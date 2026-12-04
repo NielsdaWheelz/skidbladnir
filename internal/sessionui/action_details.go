@@ -40,6 +40,9 @@ func (d actionDetail) closeSummary() string {
 			unknown++
 		}
 	}
+	if r.Failure != nil && r.Failure.Code == "ManagedWriterExitUnconfirmed" {
+		return d.name + " · terminal closed, local agent exit unconfirmed"
+	}
 	if closed > 0 && closed == len(r.Targets) && r.CleanupFailure != nil && r.Failure == nil && len(r.FenceFailures) == 0 {
 		return d.name + " closed · former parent cleanup unconfirmed"
 	}
@@ -83,7 +86,7 @@ func (m *model) historyText() []string {
 		if d.request.TerminalOnly {
 			lines = append(lines, "close without interrupting")
 		} else {
-			lines = append(lines, "interrupt and close")
+			lines = append(lines, "close sessions")
 		}
 		lines = append(lines, "couldn’t check what would close · nothing sent", "preview · "+d.previewFailure.Code)
 		if d.previewFailure.Message != "" {
@@ -95,11 +98,11 @@ func (m *model) historyText() []string {
 	if r.TerminalOnly {
 		lines = append(lines, "close without interrupting")
 	} else {
-		lines = append(lines, "interrupt and close")
+		lines = append(lines, "close sessions")
 	}
 	if r.Failure != nil {
 		reason := fleetview.ErrorMessage(*r.Failure, d.request)
-		if r.Failure.Dispatch == "unknown" {
+		if r.Failure.Dispatch == "unknown" && r.Failure.Code != "ManagedCloseUnconfirmed" && r.Failure.Code != "ManagedWriterExitUnconfirmed" {
 			reason = "step unconfirmed · " + r.Failure.Code
 		}
 		lines = append(lines, "operation · "+reason)
@@ -120,7 +123,7 @@ func (m *model) historyText() []string {
 		case "not_sent":
 			line += " · close not sent"
 		}
-		if !r.TerminalOnly {
+		if t.WillInterrupt(r.TerminalOnly) {
 			line += " · interrupt " + strings.ReplaceAll(t.Interrupt, "_", " ")
 		}
 		lines = append(lines, line)

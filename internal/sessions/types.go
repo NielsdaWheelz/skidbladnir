@@ -14,51 +14,41 @@ import (
 )
 
 type Config struct {
-	WorkerExecutable string
-	TmuxPath         string
-	ShellPath        string // a hostconfig.Resolve shell; sessions trusts it
-	SocketName       string
-	Workdir          *workdir.Service
-	Profiles         []agentruntime.Profile
-	Machine          machine.Handle
-	CheckpointPath   string
+	NewThreadMaxPermission string
+	WorkerExecutable       string
+	LaunchRouter           string
+	TmuxPath               string
+	ShellPath              string // a hostconfig.Resolve shell; sessions trusts it
+	SocketName             string
+	Workdir                *workdir.Service
+	Profiles               []agentruntime.Profile
+	Machine                machine.Handle
+	CheckpointPath         string
 }
 
-type LaunchKind string
-
-const (
-	LaunchAgent    LaunchKind = "agent"
-	LaunchTerminal LaunchKind = "terminal"
-)
-
-type CreateInput struct {
-	Interface        api.AgentInterface
-	Kind             LaunchKind
-	CWD              string
-	Profile          string
-	Model            *string
-	Effort           *string
-	OptionalTmuxName string
-	Worker           *WorkerLaunch
-	Parent           *api.SessionRef
-	Admission        string
-	Objective        string
-	Group            group.Label
+type TerminalInput struct {
+	CWD, OptionalTmuxName, Admission, Objective string
+	Parent                                      *api.SessionRef
+	Group                                       group.Label
 }
 
-// WorkerLaunch runs the profile in a managed terminal. A nil key allocates
-// a fresh socket. Jobs and asides supply their stable key for later contact.
-type WorkerLaunch struct {
-	Key  []byte
-	Fork *ReviewFork
+type createInput struct {
+	TerminalInput
+	Profile       string
+	Model, Effort *string
+	Worker        *workerLaunch
 }
 
-// ReviewFork describes the historical prefix the child must verify before readiness.
-type ReviewFork struct {
-	Thread   string
-	Cutoff   string
-	Evidence string
-	Settings string
+type workerLaunch struct {
+	SideChatFrom                           *api.ReviewSideChatFrom
+	SwitchThread                           string
+	ForkNative, ForkTurn                   string
+	Key                                    []byte
+	LaunchID, ResumeThread, ProfileCommand string
+	RestoreArchive                         string
+	RetainedAccount                        string
+	NewThreadPermission                    string
+	CheckpointRestore                      bool
 }
 
 type ShellInput struct {
@@ -73,16 +63,17 @@ type SetGroupInput struct {
 }
 
 type KillInput struct {
+	Managed       *api.PeerForeground
 	CloseID       string
 	TmuxID        string
 	IdentityToken string
 }
 
 type OpenTerminalInput struct {
-	TmuxID        string
-	IdentityToken string
-	Columns       int
-	Rows          int
+	TerminalTarget
+	Generation string
+	Columns    int
+	Rows       int
 }
 
 type Naming struct {
@@ -97,8 +88,8 @@ type RenameInput struct {
 }
 
 type Session struct {
-	screen           tmuxclient.ScreenTarget // the selected pane's target, pid and screen as the row read them
-	activity         int64                   // the row's window_activity (unix seconds)
+	activeRawOwner   *tmuxclient.RawOwner
+	RawPanes         []api.RawPane
 	foreground       *processinfo.Observation
 	foregroundFailed bool
 	TmuxID           string
@@ -110,7 +101,6 @@ type Session struct {
 	Agent            *agentruntime.Agent
 	AgentLabel       string             // configured label in the settings that attributed Agent.Profile
 	TerminalStatus   api.TerminalStatus // zero (invalid) until agentcontrol observes the session
-	TerminalFooter   *api.TerminalFooter
 	Connection       *api.Connection
 	Objective        string
 	Group            group.Label
@@ -127,26 +117,6 @@ type Session struct {
 // ForegroundFailed reports that this sample could not identify the pane's
 // foreground process. Agent and Connection are then unknown, not absent.
 func (session Session) ForegroundFailed() bool { return session.foregroundFailed }
-
-// ScreenKey is an agent session's screen as its inventory row and foreground
-// sample proved it (tmux-exec-budget.md a3): lifetime, session, selected pane,
-// pane pid, size, alternate screen, the whole foreground sample, its provider
-// and the window's last output. Equal keys with no output after a capture
-// prove the capture still shows the screen.
-type ScreenKey struct {
-	screen     tmuxclient.ScreenTarget
-	foreground processinfo.Observation
-	provider   agentruntime.Provider
-	activity   int64
-}
-
-// Activity is the window's last output, at tmux's one-second resolution.
-func (key ScreenKey) Activity() time.Time { return time.Unix(key.activity, 0) }
-
-// ScreenKey is defined only for a session with an Agent.
-func (session Session) ScreenKey() ScreenKey {
-	return ScreenKey{screen: session.screen, foreground: *session.foreground, provider: session.Agent.Provider, activity: session.activity}
-}
 
 type Inventory struct {
 	ObservedAt time.Time

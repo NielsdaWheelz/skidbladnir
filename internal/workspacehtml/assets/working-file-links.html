@@ -1,0 +1,13 @@
+<script>
+  // Let the receiving viewer ask before leaving an active document.
+  window.addEventListener("click", event => {
+    if (!event.isTrusted || event.defaultPrevented || event.button !== 0) return;
+    const link = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+    if (!link || !link.hasAttribute("href") || link.hasAttribute("download")) return;
+    let url;
+    try { url = new URL(link.href, location.href); } catch { return; }
+    if (!["http:", "https:"].includes(url.protocol) || url.origin === location.origin) return;
+    event.preventDefault();
+    parent.postMessage({ type: "working-file-link", url: url.href }, "*");
+  });
+</script>

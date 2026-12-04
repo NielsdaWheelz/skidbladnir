@@ -137,6 +137,15 @@ internal fun DashboardScreen(
             )
 
             state.notice?.let { NoticePanel(tone = NoticeTone.Failure, body = it) }
+            for (draft in controller.savedComposers) {
+                val target = draft.composerPage?.target ?: continue
+                val host = controller.machineLabel(draft.pane.lifetime.machine)
+                TextButton(onClick = { controller.savedComposer = draft to
+                    (if (draft.outbox.any { it.note } || draft.note.segments.isNotEmpty()) Composer.Note else Composer.Main) }) {
+                    Text("Saved draft · $host · ${target.word("profile")} · ${target.word("thread")}")
+                }
+            }
+            DraftRecoveryEntry(controller.draftRecovery)
 
             state.forgeRecovery?.let { recovery ->
                 NoticePanel(
@@ -764,8 +773,13 @@ private fun forgeRecoveryMessage(
             }
             "$label: create outcome unknown. $repair"
         }
-        is ForgeRecovery.ReviewReady ->
-            "$label refreshed. Review its sessions before resuming this draft."
+        is ForgeRecovery.ReviewReady -> when {
+            recovery.launchId != null -> "$label: launch outcome unknown. Resume the draft to check that launch."
+            recovery.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt ->
+                "$label: workspace approval unconfirmed. Resume the draft to check its receipt."
+            recovery.workspaceTrust != null -> "$label: resume the draft to review workspace trust."
+            else -> "$label refreshed. Review its sessions before resuming this draft."
+        }
     }
 }
 

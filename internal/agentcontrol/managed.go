@@ -1,22 +1,40 @@
 package agentcontrol
 
 import (
-	"context"
+	"encoding/json"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
-	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func workerDetection(value managedworker.Response) detection {
-	status := api.TerminalStatus{Source: api.SourceTerminal, Reason: api.ReasonRecognized, Notice: api.NoticeNone, Interaction: api.InteractionNone}
+func workerStatus(value managedworker.Response) api.TerminalStatus {
+	attention := api.AttentionForReason(value.Attention.Reason)
+	if attention.Kind != value.Attention.Kind {
+		attention = api.Attention{}
+	}
+	const lastRFC3339Second = 253402300799 // 9999-12-31 23:59:59 UTC
+	var reset int64
+	if attention.Kind == "usage_limit" && json.Unmarshal(value.Attention.ResetsAt, &reset) == nil && reset > 0 && reset <= lastRFC3339Second {
+		attention.ResetsAt = time.Unix(reset, 0).UTC()
+	}
+	status := api.TerminalStatus{Source: api.SourceTerminal, Reason: api.ReasonRecognized, Interaction: api.InteractionNone, Attention: attention}
 	switch value.State {
 	case "idle":
 		status.Activity = api.ActivityIdle
 	case "working", "needs-input":
 		status.Activity = api.ActivityWorking
+	case "unavailable":
+		if attention.Kind == "" {
+			attention = api.AttentionForReason("connection_lost")
+		}
+		return api.TerminalStatus{
+			Source: api.SourceUnavailable, Reason: api.ReasonWorkerUnavailable,
+			Activity: api.ActivityUnknown, Interaction: api.InteractionUnknown,
+			Attention: attention,
+		}
 	default:
-		return detection{status: api.UnknownStatus(api.ReasonCaptureFailed)}
+		return api.UnknownStatus(api.ReasonWorkerStatusFailed)
 	}
 	switch value.Interaction {
 	case "":
@@ -25,37 +43,8 @@ func workerDetection(value managedworker.Response) detection {
 	case "question":
 		status.Interaction = api.InteractionQuestion
 	default:
-		return detection{status: api.UnknownStatus(api.ReasonCaptureFailed)}
+		return api.UnknownStatus(api.ReasonWorkerStatusFailed)
 	}
-	composerState := composerEmpty
-	if value.Draft {
-		composerState = composerDraft
-	}
-	return detection{status: status, composer: composerState, rules: []string{"worker.status"}}
-}
 
-func (service *Service) sendWorker(ctx context.Context, expected sessions.Session, target sessions.TerminalTarget, text string, initial bool) (api.WriteResult, error) {
-	current, err := service.sessions.ResolveTerminal(ctx, target)
-	if err != nil {
-		return api.WriteResult{}, err
-	}
-	if current.Agent == nil || *current.Agent != *expected.Agent {
-		return api.WriteResult{}, sessions.ErrTerminalTargetChanged
-	}
-	request := managedworker.Request{Op: "peer", Brief: text}
-	if initial {
-		request.Mode = "initial"
-	}
-	value, err := managedworker.Call(ctx, current.Agent.WorkerSocket, request)
-	if err != nil {
-		return terminalWriteResult(sessions.ErrTerminalWriteUnknown)
-	}
-	switch {
-	case value.State == "accepted":
-		return terminalWriteResult(nil)
-	case value.State == "failed":
-		return api.WriteResult{}, &TerminalInputBlockedError{Reason: value.Reason}
-	default:
-		return terminalWriteResult(sessions.ErrTerminalWriteUnknown)
-	}
+	return status
 }

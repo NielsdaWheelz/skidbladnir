@@ -200,11 +200,11 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		if slices.Contains(claims.Canceled, request.CloseID) {
 			return nil, branchChanged()
 		}
-		if node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || request.Mode == "interrupt" && node.Target.PaneID != want.Target.PaneID {
+		if node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || request.Mode != "terminal" && node.Target.PaneID != want.Target.PaneID {
 			return nil, branchChanged()
 		}
 		fence := closeFence{ID: request.CloseID, Mode: request.Mode}
-		if request.Mode == "interrupt" {
+		if request.Mode != "terminal" {
 			fence.PaneID = node.Target.PaneID
 		}
 		if claims.Fence != nil {

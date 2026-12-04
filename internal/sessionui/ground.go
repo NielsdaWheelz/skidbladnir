@@ -2,14 +2,14 @@ package sessionui
 
 import (
 	"context"
+	"image/color"
+	"math"
 	"os"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
-	"image/color"
-	"math"
-	"strings"
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
@@ -17,7 +17,7 @@ import (
 
 const groundQuery = ansi.RequestForegroundColor + ansi.RequestBackgroundColor + ansi.RequestPrimaryDeviceAttributes
 
-var plainPigments = [bronzeRole + 1]color.Color{
+var plainPigments = [faintRole + 1]color.Color{
 	mutedRole: color.RGBA{R: 0xAA, G: 0xA6, B: 0x9D, A: 0xff},
 	goldRole:  ansi.BrightYellow,
 	emberRole: ansi.BrightRed,
@@ -28,12 +28,12 @@ var plainPigments = [bronzeRole + 1]color.Color{
 type groundExpired struct{}
 
 type ground struct {
-	profile      colorprofile.Profile
-	noColor      bool
-	note         string // empty while the probe is pending
-	ink, base    color.Color
-	raise, forge color.Color
-	pigments     [bronzeRole + 1]color.Color
+	profile                     colorprofile.Profile
+	noColor                     bool
+	note                        string // empty while the probe is pending
+	ink, base                   color.Color
+	raise, forge, ask, add, del color.Color
+	pigments                    [faintRole + 1]color.Color
 }
 
 func terminalGround(output *os.File) ground {
@@ -135,6 +135,32 @@ func (g *ground) settle(answered bool) {
 		g.pigments[goldRole+role(i)] = pick(pigment, end, 4.5)
 	}
 	g.raise, g.forge = raise, forge
+	// A new surface is optional. Preserve the established palette when a
+	// terminal theme cannot carry the text that belongs on that surface.
+	surface := func(tint color.NRGBA, percent int, roles ...role) color.Color {
+		bg := mix(base, tint, percent)
+		light := luminance(bg)
+		if contrast(inkLight, light) < 4.5 {
+			return nil
+		}
+		for _, role := range roles {
+			if contrast(luminance(g.pigments[role]), light) < 4.5 {
+				return nil
+			}
+		}
+		return bg
+	}
+	g.ask = surface(pigments[1], 11, quietRole, emberRole, goldRole)
+	for step := 0; step <= 100; step++ {
+		faint := mix(raise, ink, step)
+		light := luminance(faint)
+		if contrast(light, onRaise) >= 4.5 && contrast(light, onForge) >= 4.5 && (g.ask == nil || contrast(light, luminance(g.ask)) >= 4.5) {
+			g.pigments[faintRole] = faint
+			break
+		}
+	}
+	g.add = surface(pigments[2], 17, mossRole, quietRole)
+	g.del = surface(pigments[1], 17, emberRole, quietRole)
 	g.note = "colours: full; derived from the terminal's own colours."
 }
 
@@ -173,4 +199,13 @@ func (l line) filled(background color.Color, width int) line {
 		l = append(l, span{text: strings.Repeat(" ", width), background: background})
 	}
 	return l
+}
+
+// The nearest half of the margin carries the adjacent surface colour.
+func (g *ground) lip(width int, fill color.Color, top bool) string {
+	glyph := "▀"
+	if top {
+		glyph = "▄"
+	}
+	return g.renderLine(line{{text: strings.Repeat(glyph, width), foreground: fill}})
 }

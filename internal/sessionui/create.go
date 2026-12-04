@@ -30,19 +30,31 @@ const (
 const (
 	formMachine = iota
 	formLaunch
-	formInterface
 	formName
 	formDirectory
 	formGroup
 	formParent
+	formAdditionalDirectories
 	formCreate
 )
 
 type createDraft struct {
+	defaults               *draftDefaults
+	options                *api.NewThreadSelection
+	send                   *createPrompt
 	machine                fleetclient.Machine
 	name, directory, group string
+	additionalDirectory    string
+	additionalDirectories  []string
+	trustAdditionalDirs    bool
 	launch                 launchChoice
-	agentInterface         api.AgentInterface
+	scratch                bool
+	newWorktree            bool
+	retained               *retainedSelection
+	agentLaunch            *fleetclient.Request
+	trust                  *createTrust
+	trustOffset            int
+	inspection             fleetclient.Ref
 	parent                 *api.SessionRef
 	parentQuery            string
 }
@@ -56,6 +68,8 @@ func (choice launchChoice) label() string {
 	switch {
 	case choice.kind == fleetclient.LaunchTerminal:
 		return "terminal"
+	case choice.kind == fleetclient.LaunchAgent && choice.profile == "":
+		return "new-thread defaults"
 	case choice.profile == "terminal":
 		return "terminal (profile)"
 	default:
@@ -108,7 +122,7 @@ func (m *model) openDraft(form createDraft, field int, seeded bool) tea.Cmd {
 	m.defaultDirectories()
 	m.startCandidate()
 	m.inform("")
-	return nil
+	return m.loadNewThreadDefaults()
 }
 
 func (m *model) seededDraft() tea.Cmd {
@@ -202,6 +216,9 @@ func (m *model) parentRow(id api.SessionRef) *fleetclient.Row {
 func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	label := m.form.machine.Label
 	cwd, terms, problem := parseDirectoryDraft(m.form.directory)
+	if m.form.scratch {
+		cwd, terms, problem = "", nil, ""
+	}
 	if problem == "" && len(terms) != 0 {
 		problem = "choose a matching directory"
 	}
@@ -225,7 +242,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		return fleetclient.Request{}, refusal, formCreate
 	}
 	launch := m.form.launch
-	if launch.kind != fleetclient.LaunchTerminal && !declaresLaunch(m.draftPeer(), launch.profile) {
+	if launch.kind != fleetclient.LaunchTerminal && !declaresLaunch(m.draftPeer(), m.resolvedDraftProfile()) {
 		return fleetclient.Request{}, label + ": choose a launch; nothing was sent.", formCreate
 	}
 	if refusal := m.foldRoom(m.fold); refusal != "" {
@@ -234,23 +251,65 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if refusal := m.attachRefusal(); refusal != "" {
 		return fleetclient.Request{}, refusal, formCreate
 	}
-	agentInterface := m.form.agentInterface
-	if launch.kind == fleetclient.LaunchTerminal {
-		agentInterface = ""
-	}
-	if agentInterface == api.InterfaceManaged && !m.managedAvailable() {
-		return fleetclient.Request{}, "managed launch is unavailable for this profile.", formInterface
-	}
 	id, err := machine.Parse(m.form.machine.Handle)
 	if err != nil {
 		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
 	}
-	return fleetclient.Request{Operation: "start", Interface: agentInterface, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}, "", formCreate
-}
-
-func (m *model) managedAvailable() bool {
-	peer := m.draftPeer()
-	return peer != nil && m.form.launch.kind == fleetclient.LaunchAgent && slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool { return p.Key == m.form.launch.profile && p.Managed })
+	request := fleetclient.Request{Operation: "start", Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}
+	if launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
+		v := m.defaultsCurrent()
+		if v == nil || v.page.Effective.Selection == nil {
+			return fleetclient.Request{}, "review new-thread defaults for this project · ctrl-e to retry", formLaunch
+		}
+		request.ExpectedAccount = v.page.Effective.Selection.Account
+		request.DefaultsRevision = v.page.DefaultsRevision
+		if options := m.form.options; options != nil {
+			if options.Account != request.ExpectedAccount || options.Profile != v.page.Effective.Selection.Profile {
+				return fleetclient.Request{}, "the selected profile account changed · review new-thread settings", formLaunch
+			}
+			request.Model, request.Effort = &options.Model, &options.Effort
+		}
+	}
+	if len(m.form.additionalDirectories) != 0 || m.form.additionalDirectory != "" {
+		scope, _ := m.retainedScope()
+		if scope.account == "" || (request.ExpectedAccount != "" && request.ExpectedAccount != scope.account) {
+			return fleetclient.Request{}, "the selected profile account is unavailable", formLaunch
+		}
+		request.ExpectedAccount = scope.account
+		request.AdditionalDirectories = slices.Clone(m.form.additionalDirectories)
+		if path := m.form.additionalDirectory; path != "" {
+			if !strings.HasPrefix(path, "/") || slices.Contains(request.AdditionalDirectories, path) {
+				return fleetclient.Request{}, "enter a distinct absolute directory", formAdditionalDirectories
+			}
+			request.AdditionalDirectories = append(request.AdditionalDirectories, path)
+		}
+		request.TrustAdditionalDirs = m.form.trustAdditionalDirs
+	}
+	request.NewWorktree, request.Scratch = m.form.newWorktree, m.form.scratch
+	if request.NewWorktree {
+		request.WorktreeRepositories, request.AdditionalDirectories = request.AdditionalDirectories, nil
+		request.TrustAdditionalDirs = false
+	}
+	if selected := m.form.retained; selected != nil {
+		scope, _ := m.retainedScope()
+		row := selected.row
+		if scope != selected.scope || row.CWD != cwd {
+			return fleetclient.Request{}, "saved conversation selection changed · choose again", formLaunch
+		}
+		if request.NewWorktree {
+			if row.Archived {
+				return fleetclient.Request{}, "choose an active saved conversation to fork", formLaunch
+			}
+			request.ForkFrom = &row.Conversation
+		} else {
+			request.SelectedRetained = true
+			request.Conversation = &row.Conversation
+		}
+		request.Profile = scope.profile
+		request.ExpectedAccount = row.Conversation.Account
+		request.RestoreArchive = row.Archived
+	}
+	return request, "", formCreate
 }
 
 func (m *model) advanceChoice() (string, string) {
@@ -279,7 +338,11 @@ func (m *model) advanceChoice() (string, string) {
 func (m *model) advanceForm() tea.Cmd {
 	switch m.field {
 	case formDirectory:
-		m.form.directory, _ = m.directoryAcceptance()
+		directory, _ := m.directoryAcceptance()
+		if m.form.directory != directory {
+			m.form.retained = nil
+		}
+		m.form.directory = directory
 		m.clearDirectorySearch()
 	case formParent:
 		m.form.parent, m.form.parentQuery = nil, ""
@@ -290,7 +353,15 @@ func (m *model) advanceForm() tea.Cmd {
 		m.form.group, _ = m.advanceChoice()
 	}
 	m.inform("")
-	return m.focusForm((m.field + 1) % (formCreate + 1))
+	return tea.Batch(m.stepForm(1), m.refreshChangedDefaults())
+}
+
+func (m *model) stepForm(step int) tea.Cmd {
+	next := (m.field + step + formCreate + 1) % (formCreate + 1)
+	if scope, _ := m.retainedScope(); next == formAdditionalDirectories && scope.provider == "" {
+		next += step
+	}
+	return m.focusForm(next)
 }
 
 func (m *model) focusForm(field int) tea.Cmd {
@@ -344,33 +415,42 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		m.parentSelection.cycle(m.parentChoices(m.form.parentQuery, nil), direction < 0)
 	case formGroup:
 		m.groupSelection.cycle(m.groupChoices(m.form.group), direction < 0)
-	case formInterface:
-		choices := []api.AgentInterface{api.InterfaceAuto, api.InterfaceNative}
-		if m.managedAvailable() {
-			choices = []api.AgentInterface{api.InterfaceAuto, api.InterfaceManaged, api.InterfaceNative}
-		}
-		m.form.agentInterface = cycleChoice(choices, cmp.Or(m.form.agentInterface, api.InterfaceAuto), direction)
 	case formLaunch:
 		if peer := m.draftPeer(); peer != nil && peer.OK {
-			options := make([]launchChoice, 0, len(peer.Profiles)+1)
+			options := []launchChoice{{kind: fleetclient.LaunchAgent}}
 			for _, profile := range peer.Profiles {
 				options = append(options, launchChoice{kind: fleetclient.LaunchAgent, profile: profile.Key})
 			}
-			m.form.launch = cycleChoice(append(options, launchChoice{kind: fleetclient.LaunchTerminal}), m.form.launch, direction)
+			launch := cycleChoice(append(options, launchChoice{kind: fleetclient.LaunchTerminal}), m.form.launch, direction)
+			if m.form.launch != launch {
+				m.form.additionalDirectory, m.form.additionalDirectories = "", nil
+				m.form.trustAdditionalDirs = false
+				m.form.newWorktree, m.form.scratch = false, false
+				m.form.retained = nil
+			}
+			m.form.launch = launch
+			m.form.options = nil
+			return m.loadNewThreadDefaults()
 		}
 	case formMachine:
 		previous := m.form.machine.Handle
 		m.cycleMachine(direction)
 		if m.form.machine.Handle != previous {
+			m.form.additionalDirectory, m.form.additionalDirectories = "", nil
+			m.form.trustAdditionalDirs = false
+			m.form.newWorktree, m.form.scratch = false, false
+			m.form.retained = nil
 			m.form.directory = ""
 			if m.form.launch.kind != fleetclient.LaunchTerminal {
 				m.form.launch = launchChoice{kind: fleetclient.LaunchTerminal}
 				if peer := m.draftPeer(); len(peer.Profiles) != 0 {
-					m.form.launch = launchChoice{kind: fleetclient.LaunchAgent, profile: peer.Profiles[0].Key}
+					m.form.launch = launchChoice{kind: fleetclient.LaunchAgent}
 				}
 			}
 			m.defaultDirectories()
 			m.inform("")
+			m.form.options = nil
+			return m.loadNewThreadDefaults()
 		}
 	}
 	return nil
@@ -386,6 +466,8 @@ func (m *model) draftText() string {
 		return m.form.parentQuery
 	case formGroup:
 		return m.form.group
+	case formAdditionalDirectories:
+		return m.form.additionalDirectory
 	default:
 		return ""
 	}
@@ -396,6 +478,10 @@ func (m *model) setDraftText(value string) tea.Cmd {
 	case formName:
 		m.form.name = value
 	case formDirectory:
+		if m.form.directory != value {
+			m.form.scratch = false
+			m.form.retained = nil
+		}
 		m.form.directory = value
 		return m.searchDirectory()
 	case formParent:
@@ -404,40 +490,193 @@ func (m *model) setDraftText(value string) tea.Cmd {
 	case formGroup:
 		m.form.group = value
 		m.groupSelection.reset(value, m.groupChoices(value))
+	case formAdditionalDirectories:
+		m.form.additionalDirectory = value
+		m.form.trustAdditionalDirs = false
 	}
 	return nil
 }
 
+func (m *model) parkCreateDraft(notice string) tea.Cmd {
+	draft := m.form
+	m.parkedLaunch = &draft
+	m.fold = fold{}
+	m.clearDirectorySearch()
+	m.inform(notice)
+	return nil
+}
+
 func (m *model) draftKeys() []key {
+	if m.form.trust != nil {
+		return m.createTrustKeys()
+	}
+	if v := m.form.defaults; v != nil && v.editor != nil {
+		return m.newThreadEditorKeys()
+	}
+	if p := m.form.send; p != nil && p.open {
+		return m.initialPromptKeys()
+	}
+	if retained := m.form.agentLaunch; retained != nil {
+		request := *retained
+		request.Observe = true
+		return []key{
+			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1,
+				act: func(m *model) tea.Cmd { return m.execute(request, m.form.machine.Label) }},
+			{keys: []string{"esc"}, show: "esc", label: "park launch", keep: true,
+				act: func(m *model) tea.Cmd {
+					return m.parkCreateDraft("launch parked · N checks the same launch")
+				}},
+		}
+	}
+
 	advance := key{keys: []string{"tab", "enter"}, show: "tab", label: "next", rank: 1,
 		can: func(m *model) string { _, refusal := m.advanceChoice(); return refusal },
 		act: (*model).advanceForm}
 	keys := []key{advance,
 		{keys: []string{"shift+tab"}, show: "shift-tab", label: "back", rank: 3,
-			act: func(m *model) tea.Cmd { return m.focusForm((m.field + formCreate) % (formCreate + 1)) }},
+			act: func(m *model) tea.Cmd { return m.stepForm(-1) }},
 		{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
-			act: func(m *model) tea.Cmd { m.fold = fold{}; m.clearDirectorySearch(); return nil }},
+			act: func(m *model) tea.Cmd {
+				if p := m.form.send; p != nil {
+					p.releaseFiles()
+					m.form.send = nil
+				}
+				m.fold = fold{}
+				m.clearDirectorySearch()
+				return nil
+			}},
+	}
+	if m.form.launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
+		if scope, _ := m.retainedScope(); scope.provider != "" || m.form.launch.profile == "" {
+			keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: "initial message", rank: 2, act: (*model).openInitialPrompt})
+		}
+		keys = append(keys, key{keys: []string{"ctrl+e"}, show: "ctrl-e", label: "new-thread settings", keep: true, act: (*model).openNewThreadEditor})
+	}
+	if m.field == formAdditionalDirectories {
+		keys = append(keys,
+			key{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "keep directory and add another", rank: 2,
+				can: func(m *model) string {
+					path := m.form.additionalDirectory
+					if !strings.HasPrefix(path, "/") || slices.Contains(m.form.additionalDirectories, path) {
+						return "enter a distinct absolute directory"
+					}
+					return ""
+				}, act: func(m *model) tea.Cmd {
+					m.form.additionalDirectories = append(m.form.additionalDirectories, m.form.additionalDirectory)
+					m.form.additionalDirectory = ""
+					return nil
+				}},
+			key{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "remove last kept directory", rank: 3,
+				can: func(m *model) string {
+					if len(m.form.additionalDirectories) == 0 {
+						return "no kept directory"
+					}
+					return ""
+				}, act: func(m *model) tea.Cmd {
+					m.form.additionalDirectories = m.form.additionalDirectories[:len(m.form.additionalDirectories)-1]
+					m.form.trustAdditionalDirs = false
+					return nil
+				}})
+		if scope, _ := m.retainedScope(); !m.form.newWorktree && scope.provider == "Claude" &&
+			(m.form.additionalDirectory != "" || len(m.form.additionalDirectories) != 0) {
+			label := "trust listed dirs for this launch"
+			if m.form.trustAdditionalDirs {
+				label = "clear additional dir trust"
+			}
+			keys = append(keys, key{keys: []string{"ctrl+t"}, show: "ctrl-t", label: label, rank: 2,
+				act: func(m *model) tea.Cmd {
+					m.form.trustAdditionalDirs = !m.form.trustAdditionalDirs
+					return nil
+				}})
+		}
+	}
+	if !m.form.inspection.IsZero() {
+		keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "inspect terminal", rank: 4,
+			act: func(m *model) tea.Cmd { return m.enter(m.form.inspection.Reference) }})
+	}
+	if scope, _ := m.retainedScope(); scope.provider != "" && m.field == formDirectory &&
+		(m.form.retained == nil || !m.form.retained.row.Archived) {
+		if m.form.retained == nil {
+			label := "no project"
+			if m.form.scratch {
+				label = "choose a folder"
+			}
+			keys = append(keys, key{keys: []string{"alt+s"}, show: "alt-s", label: label, rank: 2,
+				act: func(m *model) tea.Cmd {
+					m.form.scratch, m.form.newWorktree = !m.form.scratch, false
+					return m.loadNewThreadDefaults()
+				}})
+		}
+		label := "new worktree"
+		if m.form.retained != nil {
+			label = "fork in a new worktree"
+		}
+		if m.form.newWorktree {
+			label = "use this checkout"
+		}
+		keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: label, rank: 2,
+			act: func(m *model) tea.Cmd {
+				m.form.newWorktree, m.form.scratch = !m.form.newWorktree, false
+				return nil
+			}})
+	}
+	if scope, _ := m.retainedScope(); m.field == formDirectory && scope.provider != "" {
+		keys = append(keys, key{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "browse worktrees", rank: 2,
+			can: func(m *model) string {
+				cwd, _, _ := parseDirectoryDraft(m.form.directory)
+				if m.form.directory == "" || cwd == "" {
+					return "choose a repository directory"
+				}
+				return m.foldRoom(fold{kind: foldConversations})
+			},
+			act: func(m *model) tea.Cmd { return m.openConversationPicker(true) }})
+	}
+	if m.form.launch.kind == fleetclient.LaunchAgent {
+		keys = append(keys, key{keys: []string{"ctrl+f"}, show: "ctrl-f", label: "saved conversations", rank: 2,
+			can: func(m *model) string {
+				if _, refusal := m.retainedScope(); refusal != "" {
+					return refusal
+				}
+				return m.foldRoom(fold{kind: foldConversations})
+			}, act: (*model).openConversations})
+	}
+	if m.form.retained != nil {
+		keys = append(keys, key{keys: []string{"ctrl+n"}, show: "ctrl-n", label: "new conversation", rank: 3,
+			act: func(m *model) tea.Cmd {
+				m.form.retained = nil
+				return m.loadNewThreadDefaults()
+			}})
 	}
 	switch m.field {
-	case formInterface:
-		if m.form.launch.kind == fleetclient.LaunchAgent {
-			keys = append(keys,
-				key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2,
-					act: func(m *model) tea.Cmd { return m.chooseForm(-1) }},
-				key{keys: []string{"right", "space", " "},
-					act: func(m *model) tea.Cmd { return m.chooseForm(1) }},
-			)
-		}
 	case formCreate:
 		keys[0].keys, keys[0].rank = []string{"tab"}, 2
 		request, refusal, field := m.draftRequest()
-		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "create", rank: 1,
+		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: m.draftCreateLabel(), rank: 1,
 			can: func(*model) string { return refusal },
 			onRefusal: func(m *model) {
 				m.field = field
 				m.startCandidate()
 			},
-			act: func(m *model) tea.Cmd { return m.execute(request, m.form.machine.Label) }})
+			act: func(m *model) tea.Cmd {
+				if p := m.form.send; p != nil && (p.text != "" || len(p.files) > 0 || len(p.selected) > 0) {
+					return m.submitInitialPrompt(false)
+				}
+				if request.Kind == fleetclient.LaunchAgent {
+					request.ID = newUUID()
+					peer := m.draftPeer()
+					index := slices.IndexFunc(peer.Profiles, func(p api.Profile) bool { return p.Key == m.resolvedDraftProfile() })
+					if index >= 0 && peer.Profiles[index].Provider == "Claude" {
+						account := peer.Profiles[index].AccountScope
+						if !api.ValidSHA256(account) {
+							m.fail("the selected Claude account could not be verified")
+							return nil
+						}
+						return m.inspectCreateWorkspace(request, account)
+					}
+					m.form.agentLaunch = &request
+				}
+				return m.execute(request, m.form.machine.Label)
+			}})
 	case formMachine, formLaunch, formDirectory, formGroup, formParent:
 		keys = append(keys,
 			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2,

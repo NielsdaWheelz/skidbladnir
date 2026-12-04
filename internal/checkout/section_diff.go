@@ -2,18 +2,19 @@ package checkout
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"errors"
 	"slices"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
+var ErrNotRepository = errors.New("the workspace is outside a git checkout")
+
 // SectionDiff freezes an admitted checkout section or a commit still listed in it.
 // Each history walk uses the full object names resolved by the new observation.
 func (service *Service) SectionDiff(ctx context.Context, folder, worktree string, target api.ReviewCheckout) ([]api.ReviewBlock, bool, error) {
-	if !target.Valid() {
+	if worktree == "" || !target.Valid() {
 		return nil, false, ErrRowChanged
 	}
 	var files []statusFile
@@ -35,33 +36,13 @@ func (service *Service) SectionDiff(ctx context.Context, folder, worktree string
 		if repo.Changed == 0 {
 			return nil, false, ErrRowChanged
 		}
-		base, err := service.diffBase(ctx, worktree, repo.baseOID)
+		changed, err := service.workingChanges(ctx, worktree, repo.baseOID, files, "", true, &out)
 		if err != nil {
 			return nil, false, err
 		}
-		if err := service.runDiff(ctx, worktree, &out, "diff", false, "--ignore-submodules=dirty", "-M", base, "--"); err != nil {
-			return nil, false, err
-		}
-		for _, file := range files {
-			if out.clipped {
-				break
-			}
-			if file.Code != "N" {
-				continue
-			}
-			info, err := os.Lstat(filepath.Join(worktree, file.Path))
-			if os.IsNotExist(err) {
-				return nil, false, ErrRowChanged
-			}
-			if err != nil {
-				return nil, false, err
-			}
-			if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-				continue
-			}
-			if err := service.runDiff(ctx, worktree, &out, "diff", true, "--no-index", "--", "/dev/null", noIndexPath(file.Path)); err != nil {
-				return nil, false, err
-			}
+		text := strings.TrimSuffix(string(out.text), "\n")
+		if text != "" {
+			return printablePatchBlocks(workingPatchBlocks(source, text, changed, out.clipped)), out.clipped, nil
 		}
 	} else {
 		if err := service.readHistory(ctx, worktree, repo); err != nil {
@@ -104,9 +85,46 @@ func (service *Service) SectionDiff(ctx context.Context, folder, worktree string
 			return nil, false, err
 		}
 	}
-	content := strings.TrimSuffix(strings.ToValidUTF8(string(out.text), "�"), "\n")
+	content := strings.TrimSuffix(string(out.text), "\n")
 	if content == "" {
 		content = "no patch available"
 	}
-	return []api.ReviewBlock{{Source: source, VisibleText: content}}, out.clipped, nil
+	return printablePatchBlocks(historyPatchBlocks(source, content)), out.clipped, nil
+}
+
+// Keep log prose intact. Only Git's ---/+++ pair before a hunk identifies the two sides.
+func historyPatchBlocks(source api.ReviewSource, content string) []api.ReviewBlock {
+	var blocks []api.ReviewBlock
+	start, offset := 0, 0
+	current := source
+	inPatch, inHunk := false, false
+	flush := func(end int) {
+		if end > start {
+			blocks = append(blocks, api.ReviewBlock{Source: current, VisibleText: strings.TrimSuffix(content[start:end], "\n")})
+		}
+		start = end
+	}
+	for row := range strings.SplitAfterSeq(content, "\n") {
+		line := strings.TrimSuffix(row, "\n")
+		if oid, isCommit := strings.CutPrefix(line, "commit "); isCommit && (len(oid) == 40 || len(oid) == 64) && strings.Trim(oid, "0123456789abcdef") == "" {
+			flush(offset)
+			current, inPatch, inHunk = source, false, false
+			current.BaseOID = oid
+		} else if strings.HasPrefix(line, "diff --") {
+			flush(offset)
+			current.OldPath, current.NewPath = "", ""
+			inPatch, inHunk = strings.HasPrefix(line, "diff --git "), false
+		} else if inPatch && !inHunk {
+			if path, ok := strings.CutPrefix(line, "--- "); ok {
+				current.OldPath = patchPath(path, "a/", "")
+			}
+			if path, ok := strings.CutPrefix(line, "+++ "); ok {
+				current.NewPath = patchPath(path, "b/", "")
+			}
+			inHunk = strings.HasPrefix(line, "@@ ")
+		}
+		offset += len(row)
+	}
+	flush(len(content))
+	return blocks
 }

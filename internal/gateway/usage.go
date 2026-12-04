@@ -72,7 +72,8 @@ func (g *Gateway) readProfileUsage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	g.collectQuota(r.Context(), true)
+	ctx := r.Context()
+	g.collectQuota(ctx, true)
 	seen := make(map[string]bool)
 	var reads sync.WaitGroup
 	for _, key := range query["detail"] {
@@ -84,14 +85,40 @@ func (g *Gateway) readProfileUsage(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[account] = true
-		reads.Go(func() { g.prepareQuota(r.Context(), key) })
+		reads.Go(func() { g.prepareQuota(ctx, key) })
 	}
 	reads.Wait()
+	writeJSON(w, http.StatusOK, g.currentProfileUsage(), &errorInternal)
+}
+
+func (g *Gateway) currentProfileUsage() api.QuotaProfiles {
 	g.usage.mu.Lock()
+	defer g.usage.mu.Unlock()
 	local, _ := g.fleet.Watch()
 	profiles := quota.Project(local.QuotaProfiles, quota.CurrentBindings(local, g.usage.bindings), g.usage.accounts, time.Now())
-	g.usage.mu.Unlock()
-	writeJSON(w, http.StatusOK, api.QuotaProfiles{Version: api.QuotaProtocol, FleetID: local.FleetID, ConfigRevision: local.ConfigRevision, Profiles: profiles}, &errorInternal)
+	return api.QuotaProfiles{Version: api.QuotaProtocol, FleetID: local.FleetID, ConfigRevision: local.ConfigRevision, Profiles: profiles}
+}
+
+// The fleet binds allowance readings to configured profiles. A running thread can
+// outlive a reassignment of its profile name to another account.
+func (g *Gateway) conversationLimits(ctx context.Context, target api.ReviewTarget) *api.QuotaProfileView {
+	key := agentruntime.ProfileKey(target.Profile)
+	revision := g.sessions.SettingsRevision()
+	configured, ok := g.sessions.Profile(key)
+	if !ok || string(configured.Provider) != target.Foreground.Provider || agentruntime.ConfiguredAccountScope(configured) != target.Account {
+		return nil
+	}
+	g.observeQuota(ctx, true, target.Profile)
+	report := g.currentProfileUsage()
+	if g.sessions.SettingsRevision() != revision {
+		return nil
+	}
+	for _, profile := range report.Profiles {
+		if profile.Key == target.Profile && profile.Provider == target.Foreground.Provider {
+			return &profile
+		}
+	}
+	return nil
 }
 
 func (g *Gateway) prepareReset(w http.ResponseWriter, r *http.Request) {
@@ -337,7 +364,7 @@ func (g *Gateway) collectQuota(parent context.Context, active bool) {
 		if machine.Machine == local.Machine {
 			reads.Go(func() { g.observeQuota(ctx, active, "") })
 		} else if target := local.Route(machine); target.Origin != "" {
-			reads.Go(func() { observed[index], _ = g.quotaPeers.ReadHostQuota(ctx, target, active, "") })
+			reads.Go(func() { observed[index], _ = g.peers.ReadHostQuota(ctx, target, active, "") })
 		}
 	}
 	reads.Wait()

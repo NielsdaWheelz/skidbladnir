@@ -17,9 +17,21 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey, val agentInterface: AgentInterface = AgentInterface.Auto) : LaunchChoice
+    data class Agent(val profile: ProfileKey) : LaunchChoice
     data object Terminal : LaunchChoice
 }
+
+@Serializable internal data class ComposerShareForge(
+    val launchId: String,
+    val machine: MachineHandle,
+    val cwd: String,
+    val profile: ProfileKey,
+    val provider: AgentProvider,
+    val account: String,
+    val parent: SessionLifetime?,
+    val scratch: Boolean,
+    val newWorktree: Boolean,
+)
 
 internal data class ForgeDraft(
     val machineHandle: MachineHandle,
@@ -29,6 +41,16 @@ internal data class ForgeDraft(
     val objective: String,
     val group: GroupLabel? = null,
     val parent: ParentChoice? = null,
+    val retained: RetainedConversation? = null,
+    val newWorktree: Boolean = false,
+    val scratch: Boolean = false,
+    val expectedAccount: String? = null,
+    val additionalDirectories: List<String> = emptyList(),
+    val trustAdditionalDirs: Boolean = false,
+    val implicitProfile: Boolean = false,
+    val scopedDefaults: ScopedThreadDefaults? = null,
+    val options: ThreadSelection? = null,
+    val shareId: String? = null,
 )
 
 internal fun compareCaseInsensitiveUtf8(first: String, second: String): Int {
@@ -56,26 +78,63 @@ internal data class ForgeForm(
     val group: GroupDraft = GroupDraft.Chosen(""),
     val parent: ParentChoice? = null,
     val parentQuery: String = "",
+    val retained: RetainedConversation? = null,
+    val newWorktree: Boolean = false,
+    val scratch: Boolean = false,
+    val additionalDirectoryText: String = "",
+    val trustAdditionalDirs: Boolean = false,
+    val scopedDefaults: ScopedThreadDefaults? = null,
+    val options: ThreadSelection? = null,
+    val shareId: String? = null,
 ) {
+    val defaults: NewThreadDefaults?
+        get() = scopedDefaults?.takeIf { it.machine == machineHandle && it.cwd == defaultsDirectory && it.profile == launch }?.report
+
+    val resolvedLaunch: LaunchChoice?
+        get() = launch ?: defaults?.effective?.selection?.let { LaunchChoice.Agent(ProfileKey(it.profile)) }
+
+    val defaultsDirectory: String?
+        get() = if (scratch) "" else when (val input = classifyWorkingDirectory(cwd)) {
+            WorkingDirectoryInput.Home -> "~"
+            is WorkingDirectoryInput.Literal -> input.path.encoded
+            else -> null
+        }
+
     constructor(draft: ForgeDraft) : this(
         draft.machineHandle,
-        draft.cwd,
-        draft.launch,
+        draft.cwd.takeIf { draft.retained == null }.orEmpty(),
+        draft.launch.takeUnless { draft.implicitProfile },
         draft.optionalTmuxName,
         draft.objective,
         GroupDraft.Chosen(draft.group?.text.orEmpty()),
         draft.parent,
+        retained = draft.retained,
+        newWorktree = draft.newWorktree, scratch = draft.scratch,
+        additionalDirectoryText = draft.additionalDirectories.joinToString("\n"),
+        trustAdditionalDirs = draft.trustAdditionalDirs,
+        options = draft.options, scopedDefaults = draft.scopedDefaults, shareId = draft.shareId,
     )
 
     fun submission(): ForgeDraft? {
-        if (machineHandle == null || launch == null || parentQuery.isNotEmpty()) return null
-        val directory = when (val input = classifyWorkingDirectory(cwd)) {
+        val selected = resolvedLaunch ?: return null
+        if (machineHandle == null || parentQuery.isNotEmpty()) return null
+        if (shareId != null && (selected !is LaunchChoice.Agent || retained != null)) return null
+        if (newWorktree && retained != null && retained.archived) return null
+        if (scratch && (retained != null || newWorktree || selected !is LaunchChoice.Agent)) return null
+        val directory = if (scratch) "" else retained?.cwd ?: when (val input = classifyWorkingDirectory(cwd)) {
             WorkingDirectoryInput.Home -> "~"
             is WorkingDirectoryInput.Literal -> input.path.encoded
             is WorkingDirectoryInput.Query, WorkingDirectoryInput.Invalid -> return null
         }
         val chosen = group as? GroupDraft.Chosen ?: return null
-        return ForgeDraft(machineHandle, directory, launch, optionalTmuxName, objective, groupLabelOf(chosen.text), parent)
+        val extraDirectories = additionalDirectoryText.lineSequence().filter { it.isNotEmpty() }.toList()
+        if (extraDirectories.any { !it.startsWith('/') } || extraDirectories.toSet().size != extraDirectories.size) return null
+        return ForgeDraft(machineHandle, directory, selected, optionalTmuxName, objective.takeIf { retained == null }.orEmpty(),
+            groupLabelOf(chosen.text), parent, retained, newWorktree, scratch = scratch, additionalDirectories = extraDirectories,
+            trustAdditionalDirs = trustAdditionalDirs, implicitProfile = launch == null && retained == null,
+            scopedDefaults = scopedDefaults?.takeIf { defaults != null && retained == null },
+            expectedAccount = (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
+            options = options.takeIf { retained == null }, shareId = shareId)
     }
 }
 
@@ -85,6 +144,8 @@ internal data class ForgeState(
     val failure: ForgeFailure,
     val surface: ForgeSurface,
     val directorySearch: DirectorySearchState = DirectorySearchState.Idle,
+    val launchId: String? = null,
+    val workspaceTrust: WorkspaceTrustDecision? = null,
     val quota: ForgeQuotaState? = form.quotaTarget()?.let(::ForgeQuotaState),
 ) {
     fun admissibleSubmission(): ForgeDraft? =
@@ -92,16 +153,30 @@ internal data class ForgeState(
 
     fun withForm(proposed: ForgeForm): ForgeState {
         val machineChanged = proposed.machineHandle != form.machineHandle
-        val next = if (machineChanged) proposed.copy(
-            cwd = "",
-        ) else proposed
+        val profileChanged = proposed.launch != form.launch
+        val conversationContextChanged = machineChanged || profileChanged || proposed.cwd != form.cwd
+        val scoped = when {
+            machineChanged -> proposed.copy(
+                cwd = "", retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
+            )
+            profileChanged -> proposed.copy(retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false)
+            conversationContextChanged -> proposed.copy(retained = null)
+            else -> proposed
+        }
+        val next = if (conversationContextChanged || scoped.scratch != form.scratch) {
+            scoped.copy(scopedDefaults = null, options = null)
+        } else scoped
         val target = next.quotaTarget()
         val nextQuota = quota?.takeIf { it.target == target } ?: target?.let(::ForgeQuotaState)
-        val leaveSurface = machineChanged || (surface == ForgeSurface.Quota && nextQuota !== quota)
+        val leaveSurface = machineChanged || (surface == ForgeSurface.Quota && nextQuota !== quota) ||
+            (surface is ForgeSurface.Conversations && conversationContextChanged)
+        val sameSelection = !machineChanged && next.launch == form.launch && next.retained == form.retained
+        val retainAttention = sameSelection && failure.launchRejection?.launchAttention != null
         return copy(
             form = next,
+            workspaceTrust = workspaceTrust.takeIf { !conversationContextChanged && next.retained == form.retained },
             quota = nextQuota,
-            failure = ForgeFailure.None,
+            failure = if (retainAttention) failure else ForgeFailure.None,
             surface = if (leaveSurface) ForgeSurface.Form else surface,
             directorySearch = if (machineChanged || next.cwd != form.cwd) DirectorySearchState.Idle else directorySearch,
         )
@@ -241,7 +316,7 @@ internal enum class ApiErrorCode {
     DirectoryListingUnavailable, DirectoryListingTooLarge,
     DirectorySearchUnavailable, DirectorySearchTooLarge,
     TerminalContextUnavailable,
-    TerminalTargetChanged, TerminalUnavailable, TerminalInputBlocked,
+    TerminalTargetChanged, TerminalUnavailable,
     ProfileUnknown, SessionNameInvalid, ObjectiveInvalid, GroupInvalid,
     SessionNameConflict, SessionNameChanged, SessionNotFound,
     SessionIdentityMismatch, BranchProtocolMismatch, BranchChanged,
@@ -250,13 +325,11 @@ internal enum class ApiErrorCode {
     TerminalConfigurationUnsupported,
 }
 
-/** Declared in needs-input order: the first four queue. The host never sends Ready. */
+/** Declared in needs-input order: the first three queue. The host never sends Ready. */
 @Serializable internal enum class SessionSign {
     @SerialName("request") Request,
     @SerialName("error") Error,
     @SerialName("ready") Ready,
-    @SerialName("interrupted") Interrupted,
-    @SerialName("menu") Menu,
     @SerialName("working") Working,
     @SerialName("idle") Idle,
     @SerialName("unknown") Unknown,
@@ -271,7 +344,7 @@ internal data class SessionStatusContent(
     val evidence: String?,
     val secondary: String?,
 ) {
-    val queued: Boolean get() = sign <= SessionSign.Interrupted
+    val queued: Boolean get() = sign <= SessionSign.Ready
 }
 
 /** The host's presentation and the phone's overlays for the card, queue and session sheet. */

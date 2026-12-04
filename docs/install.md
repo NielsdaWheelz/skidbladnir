@@ -23,6 +23,18 @@ script on Ubuntu, or through pacman on Arch. It never installs Codex, Claude Cod
 or any other provider, nor zoxide, SSH or mosh. Providers are optional; ordinary
 shells work without them.
 
+the signed host archive includes the session worker, its private python runtime
+and a private javascript engine for optional workflows. a managed session uses
+the provider cli and account you selected on that computer.
+
+the first explicit preview of generated reply html downloads a verified chrome headless shell
+to `$XDG_CACHE_HOME/skidbladnir/tools/chrome-headless-shell` (default `~/.cache/skidbladnir/tools/chrome-headless-shell`).
+the download is about 105 mb on macos and 132 mb on linux. the installed version uses about
+215 mb and 296 mb respectively. later previews reuse it. publishing can measure an already
+installed browser and otherwise uses the page's declared height. on linux the shell needs its
+system libraries and a non-root account permitted to start chrome's user-namespace sandbox.
+a launch failure is returned to the preview caller.
+
 Using skid on one computer needs no account and no network. Reaching a computer
 from your phone or from another computer needs a Tailscale account, with every
 device signed in to the same tailnet. The installer and `skid connect` check the
@@ -126,7 +138,7 @@ The paths are fixed, and the installer keeps no record of what it wrote.
 | Path | What |
 | --- | --- |
 | `~/.local/bin/skid` | Link to the current release's binary |
-| `$XDG_DATA_HOME/skidbladnir/releases/VERSION-SHA` | The installed release; `current` links to it. Older releases are deleted once the new one has started |
+| `$XDG_DATA_HOME/skidbladnir/releases/VERSION-SHA` | the installed release. `current` selects it. updates keep the files of active session workers and remove unoccupied releases after the gateway is ready |
 | `$XDG_CONFIG_HOME/skidbladnir/config.yaml` | Your [configuration](#configuration), written once with no profiles and never rewritten |
 | `$XDG_CONFIG_HOME/skidbladnir/machine-handle` | This computer's identity, written once on the first start |
 | `$XDG_STATE_HOME/skidbladnir/` | Private state: the fleet, notification state, the workspace checkpoint; on macOS also `serve.log` |
@@ -150,7 +162,10 @@ notarized. The release signature covers it, and the installer also checks its
 code signature. The installer downloads it with curl, which does not quarantine
 files, so Gatekeeper does not ask about it.
 
-gateway-only updates preserve tmux sessions and programs. terminal runtime
+gateway-only updates preserve tmux sessions and programs. a managed launch pane
+keeps its original release, including while its login shell is still starting.
+a later update frees the files after the pane closes and its worker exits.
+close the sessions using a release before reinstalling that exact copy. terminal runtime
 replacement and uninstall have separate preflight requirements; see
 [installation](architecture.md#installation).
 
@@ -259,13 +274,26 @@ an installed bash or zsh. Until a computer joins a fleet, its own `config.yaml`
 is the one that applies: set it there and restart its gateway (see
 [troubleshooting](#troubleshooting)).
 
-To open a session's folder from the browser's right sidebar, set `editor:`, for
-example `editor: 'code "$1"'`. It runs on the computer showing skid, not where
-the session runs, and receives the folder as `"$1"`. It runs through `/bin/sh
--c` with the browser's `PATH`: name a file on `PATH`, or give its path; a shell
-alias or function is not found. Every computer runs the same text, so name a
-command each one has. The button is offered only for sessions on the computer
-showing skid.
+Set `editor: 'code "$1"'` to use a configured editor. In a managed
+conversation, **Open in editor on host** passes the selected file to the
+session machine. **Open folder on host** passes the agent's working directory.
+The browser's right sidebar opens folders for sessions on the viewing machine.
+Both use the host's configured shell command. Use an executable on its service
+`PATH` or an absolute executable path. Quote `"$1"` to keep a filename with
+spaces together.
+
+idle saved conversations settle after seven days by default. a pull request on the thread’s branch can settle it when it closes or merges after the latest user input. pinned, snoozed, exempt or busy threads stay in place. choose **never auto-settle** in the conversation lifecycle menu to exempt one thread.
+
+set `auto_settle.after_days` to 1–90 days or `off`. `on_merge` defaults to true. `keep_pull_requests` defaults to false and protects threads with a pull request from inactivity. each setting inherits from the fleet, then the machine, then the project. a machine-specific project takes precedence. when every scope has both inactivity and merge disabled, automatic settlement stops. while enabled anywhere on the host, a recently closed unmerged pull request can settle its thread.
+
+```yaml
+auto_settle:
+  after_days: 14
+  machines:
+    macbook:
+      projects:
+        /absolute/project/path: {on_merge: false, keep_pull_requests: true}
+```
 
 ## Update
 
@@ -289,6 +317,110 @@ or lock cleanup failure remains exit 1 even when the original refusal was an
 action. no terminal shutdown is implied by exit 2.
 After the hub updates, `skid status` lists it at its old version until you run
 `skid connect` on it ([issue](issues/hub-self-report-after-update.md)).
+
+### retiring the preview markdown editor
+
+pause new edits. keep the old clients, workers and gateways running until
+any open editors finish and outstanding saves settle. on each preview client,
+including a separate rc install, run the check from the new source checkout
+with that client's actual absolute state directory.
+
+```sh
+python3 -I scripts/check-preview-markdown "$client_state" > "$receipt_dir/markdown-recovery.json"
+```
+
+retain the receipt for each state directory. it lists exact recovery paths,
+file digests and pending reader action ids. observe each pending save by its
+original id on the old host and reopen the old reader to settle its journal.
+include saves initiated by direct callers. if a save remains uncertain, keep
+its intended text and compare it with the workspace file before deciding how
+to reconcile it. a later edit can obscure an earlier successful save. rerun
+the check after settlement. preserve the listed files at their original paths
+through the upgrade and verify their digests afterward.
+
+### upgrading from v0.37.0
+
+use the new release’s verified bootstrap for this transition. the released
+`skid update` expects a flat `release.json` inside the signed archive. both
+its ordinary and `--restart-terminals` paths stop at archive validation when
+given a new `release-v2.json` archive. the old service remains available to
+finish work. the new installer keeps `current/release.json` at its installed
+path. subsequent compatible releases use ordinary `skid update`.
+
+the inspected predecessor is v0.37.0. if an earlier release's service
+definition or stored work cannot be identified, settle its work on that host
+and use the verified bootstrap from the v0.37.0 release
+(`bash install v0.37.0`) before following this sequence.
+
+1. pause the callers that can start or send work. include jarvis intake and
+   retry workers, peer callers, desktop and phone pending sends, ssh users,
+   raw tmux clients and local native agents. keep the original gateway and
+   result observers running during settlement. a disconnected caller can own
+   an unclaimed action absent from every execution host.
+2. settle each original id with its owner. for an old delegated job, run
+   `skid job result ID --machine MACHINE --offset 0 --json`. read subsequent
+   pages at 32768-byte offsets to the reported length, verify the complete
+   decoded answer against its sha256, and save it with the reported outcome.
+   then run `skid job ack ID --machine MACHINE --json`. finish passage
+   transfers and their acknowledgements at both ends. settle pending parent
+   admissions with the original hub and participants. confirm the disposition
+   of unclaimed editor submissions and queued turns on the original worker.
+   a missing reservation or a quiet screen leaves a caller's intent unresolved.
+3. after old agent writers have exited, let the old gateway save the workspace.
+   keep the terminal service and ordinary shells running. stage a host
+   configuration the new installer can read, preserving the accepted shell
+   and profiles.
+   run the reviewed `bash install VERSION --source-sha SHA` with callers paused.
+   its first inspection reports outstanding work while the original gateway
+   can still settle it. once that passes, the installer stops the gateway,
+   waits for its process to exit, checks the listener and rereads the local
+   stores and panes before replacement. an old agent-start pane keeps its
+   launch command after the agent exits. close that pane once its work is settled.
+   leave `--restart-terminals` out to preserve running shell processes.
+4. if the second inspection finds a late admission, the old release link and
+   service definitions are still in place. the gateway stays stopped because
+   restarting it admits fresh old requests. to recover, keep all independent
+   writers paused, confirm the original gateway can read its host configuration,
+   then run the printed service commands. with the default installation paths:
+
+   ```sh
+   # macos
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.plist"
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.notifications.plist"
+   # linux
+   systemctl --user start skidbladnir.service
+   ```
+
+   verify the original host and version with `skid status --json`, settle the
+   reported ids, and rerun the new bootstrap. the successful installer starts
+   its gateway and notification service where applicable. reopen callers after
+   verifying the new gateway and the original shell.
+
+   if replacement has already started, the error identifies the release
+   selected by `current/release.json` and prints the pinned bootstrap command.
+   keep callers paused, preserve the checkpoint, correct the reported failure
+   and rerun that bootstrap. once `current` selects the new release, starting
+   the gateway runs that release.
+
+if v0.37.0 was already uninstalled, use the same private state and fleet
+configuration. uninstall kept the jobs and passages even though it removed the
+release. the new installer examines that retained state. if it finds an
+unacknowledged record, restore the verified original v0.37.0 installation on
+those paths, keep callers paused, and recover it by its original id.
+a compatible uninstall writes matching private records under
+`$XDG_DATA_HOME/skidbladnir/releases` and `$XDG_STATE_HOME/skidbladnir`.
+restore the complete directories together at their original paths. the installer
+can recognize a compatible backup even when copied files receive new inodes.
+a file-by-file overlay can mix admissions from different releases. reconcile
+those records with their original hosts before using such a restore.
+install and uninstall check the gateway service’s home and xdg paths
+before stopping it. use the paths printed in a mismatch refusal.
+
+the stopped gateway fences requests to that gateway. a local worker can drain a
+queue on its own. a shell, an attached tmux client or a process using the
+worker's unix socket can also write independently. hold these writers and
+manual service restarts for the entire interval. retain unresolved records and
+their original stores if their owners cannot settle them.
 
 ### checkpoint-preserving runtime restart
 

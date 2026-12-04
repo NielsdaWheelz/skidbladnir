@@ -5,9 +5,29 @@ desktop and android · implementation spec
 ## what the user does
 
 1. **save.** ordinary mac drag selects for copy and preserves keyboard focus. option–left-drag saves to the shelf and focuses its new row. on android, long-press, adjust the handles and release. save only from finished replies. earlier replies stay available while the agent works.
-2. **write.** choose a row. `q` inserts a citation at the main caret. `n` starts a separate note to this agent. `a` opens the new-session form for a child question. type after the citation, escape to the shelf and repeat on another row. `x` removes only the loose selection.
+2. **write.** choose a row. `q` inserts a citation at the main caret. `n` starts a separate note to this agent. `a` opens the new-session form for a child question. type after the citation, use ctrl+right to return to the shelf and repeat on another row. `x` removes only the loose selection.
 3. **send.** enter sends when idle or steers when supported. tab queues for the next turn in a busy editor offering queue. shift+enter inserts a newline. in the child form tab navigates and enter on the ready question opens the child. android offers labeled **send**, **queue** and **open child** actions. software return inserts a newline.
 4. **jump.** click a citation in a draft or sent message, or press `j` on a shelf row. the original words light up in their scrollable conversation. escape or android back restores the caller, caret, position and follow setting, even across sessions. other viewers keep their places.
+
+**desktop requests and stops.** a blocking request opens above the footer when the composer has focus and the draft is empty. a draft, selection or open picker keeps focus. option+i switches between the draft and the request. inside a simple choice list a digit submits that choice immediately, including a grant that lasts for the session. tab moves to the optional note. forms keep their own field keys.
+
+escape closes the current view, returns from a jump or dismisses a suggestion first. it closes a child draft or note and returns transcript or shelf focus to the composer. at the composer or a blocking request, escape sends the offered root stop once. an unsettled receipt can be checked with ctrl+c. on claude the provider interrupts the turn running when the request reaches it. ctrl+] leaves the conversation, including in `skid enter`.
+
+**source selections.** select across the visible cells of each block. copy and quote use the original bytes between the first and last selected cells, including enclosed markdown syntax. a closed body contributes no bytes. finding or jumping to an occurrence opens its fold and step.
+
+**linked files.** select a completed reply. in the terminal, press **o** and choose the file. on android, tap **inspect file** or **linked files**. for a saved conversation, use **alt-h** in the terminal picker or tap **read history** on android. skid shows the source machine and resolved path. choose **open file** to read it. an external html report keeps its headings and tables. scripts, forms and neighboring files stay inactive. svg opens as source text. select the link again if the file changes.
+
+**pull requests.** type `#` in the composer to search the selected checkout. enter attaches the selected title, branches, state and address to the draft. `ctrl+l` saves a bookmark on the conversation. a full github pull-request url can be saved offline. skid fills in its details when that checkout can read it again. android offers the same choices under **pull requests**.
+
+use `ctrl+w` or **watch** to follow a pull request until checks finish or the request closes. stopping the watch keeps the bookmark. new review comments collect quietly. a change to checks or pull-request state can still queue a status notice.
+
+open **review comments** with `ctrl+r` in the pull-request picker. read a full comment, select it, and repeat in the order you want. press `a` or tap **add to draft**. the draft keeps each selected version, including its author, permalink and original wording. send when ready. if a comment changed before you selected it, reopen its latest version.
+
+use `skid pull-requests --ref <session> --comment-history --json` to page through observations, or `--watch-event <id>` for one event. `--select-remark` reads the full comment for its event, pull request, kind, id and version.
+
+**share into android.** choose skid from another app’s share sheet, then choose the machine, project and profile in **new conversation**. shared text and supported files appear in the new conversation’s main draft. review them and press **send** when ready. **discard** removes the pending share.
+
+**open a linked draft.** `skid://threads/<machine-handle>/<app-thread-id>?prompt=<url-encoded-text>` opens that conversation’s main composer on an enrolled machine. choose **keep mine** or **replace** if the draft already has different text. attached files stay with the draft. copying selected references also carries readable text. **paste as text** inserts that text directly.
 
 **lifetimes.** the shelf is local to one viewer and session until skid quits. the worker owns the shared main draft. each device keeps private notes and unsent child questions. each sent message keeps its own numbered citations across devices and restarts.
 
@@ -16,6 +36,70 @@ desktop and android · implementation spec
 **copy.** skid receives plain drag during mouse tracking. desktop owns this temporary highlight and a clickable **copy** action that keeps keyboard focus. copy on the viewing mac with `pbcopy` via stdin, or on verified remote-terminal clipboards with `tea.SetClipboard` (osc 52). choose the clipboard at the outer viewing client before tmux. use the mac pasteboard only for an identified local gui terminal. an ssh login on a mac is remote. verify both paths with different clipboard sentinels. saving leaves the clipboard alone.
 
 **android.** a compact tray, labeled 48 dp targets and a full-width editor keep controls reachable above gboard. preserve caret, draft and reading position across rotation and child visits.
+
+**generated pages and figures.** select a published page and open its title to read the saved copy. local images stay with that copy after the original files move. select a reply diagram or tool image and open **item details** to choose a figure. **view source** shows the text that produced a diagram.
+
+**embedded tools.** select the original tool result and press `v` in a graphical terminal, or tap **open app** on android. the viewer names the tool and conversation before asking you to send a message, change context, copy text or save a file. a confirmed message enters the ordinary queue. a context change applies to later inputs in that conversation. clearing it leaves previously delivered messages in the provider’s history. press `v` again to close the desktop viewer. on graphical linux, saving uses zenity or kdialog when installed. ssh and headless linux terminals show the text result.
+
+**file changes.** in the terminal, open the actions menu with `ctrl+g`. choose
+`d` for checkout changes or `e` for agent edits. the checkout includes other
+people’s uncommitted and untracked files. press `b` to search local and remote-tracking
+branches or choose an automatic base. the diff shows changes since the shared
+commit, including current edits. the reader remembers the choice for this
+conversation and checkout. agent edits show what the selected
+conversation or work item actually changed. use `[` and `]` to move between
+checkout files, or `tab` between files in one native patch. when the checkout
+diff is truncated, the file list comes first. later pages show the retained patch.
+enter reads the selected file’s current contents. `o` opens it in the configured editor on the
+session host. `esc` returns to the same diff or draft. on android open **changes**
+and choose the file, then **view file** or **open in editor on host**. the file
+reader shows up to one mib of utf-8 text. a service restart or missing file can
+leave an old edit readable after its working copy is unavailable.
+
+to quote code, select lines in the file or diff, write your comment and choose
+**add to draft**. you can add another selection before sending. each quote keeps
+the exact lines you reviewed, even after the agent edits or renames the file.
+the viewer leaves workspace files untouched, including markdown checkboxes.
+
+**working html.** press `v` in the file reader, or tap **preview on this device**. the file opens offline. skid asks before it can contact each outside site. check the displayed scheme, host and port. the permission strip lists your choices until you close the preview. a browser that cannot verify the choices shows the original html source.
+
+approving a site reloads the file and can clear unfinished form entries. approve a listed form site before typing. the form shows the response status when the browser can read it. an unreadable response or a redirect leaves the outcome unknown. check the receiving site before sending again. skid keeps the original file and your agent draft.
+
+**host terminal.** in the desktop reader, press `ctrl+g`, then `h`. choose a shell pane on this host or open a new shell in the conversation’s folder. type into the shell while the transcript stays visible. drag across the exact characters to quote, or press `ctrl+g`, then `s`, to choose whole lines with the arrows and space. enter attaches the selection to the draft. sending requires a separate enter in the composer. a terminal citation retains the selected bytes and its original shell session and pane. on android, open the conversation’s terminal, select output, and choose **attach** to return to the draft.
+
+from a selected shell on its host, press `ctrl+g`, then `l` to list local tcp listeners. choose one, press enter to review its process and port, then `y` to send that process one termination signal. refresh if the process or socket has changed. a listener that shares its process or process group needs attention in the shell.
+
+**project actions.** press `ctrl+g`, `h`, then `a` on the host. choose a command with the arrows and read it with page up or page down. `i` imports the displayed command from `t3.json` into this project's local actions. `n` creates one, `e` edits it, and `ctrl+s` saves the changes. press enter on an active command to run it in its own shell in the thread's checkout.
+
+each project can assign one setup command and one settle command. setup runs on worktree creation. switch off **async setup** to wait for a successful exit before the agent starts. agent-initiated creation requires full access to run setup. **on settle** runs in the thread's owned worktree. **stop on settle** closes that action's terminal when the thread settles. a failed setup or settle command leaves its terminal open for inspection.
+
+in the terminal main composer, `ctrl+s` stashes the draft and its attachments. press it in an empty composer to restore the sole entry or choose among several. `ctrl+g`, then `b`, opens the stash to browse or delete. it holds 100 entries until you restore or delete them. review text before restoring it in another project. linked conversations and citation chips need their original conversation. files need their original environment. their private copies expire after 24 hours. use `option+f` to remove or replace an expired file before sending.
+
+**resume at reset.** when a provider reports a failed turn and a future reset time, open work with `ctrl+g`, then `w`. select the limit, choose **resume at reset**, and confirm. skid schedules one new turn in that conversation with the message “Continue where you left off.” a native workflow still needs its own controls. scheduling is off for each new failure. **cancel scheduled resume** withdraws the request before the worker claims it.
+
+**hide chat until reset** controls visibility independently. after the deadline, the host checks the original account and checkout and can reopen the conversation. a later snooze, an occupied draft, or active work holds the retry.
+
+## questions and attachments
+
+codex can leave an optional question and keep working. open its card to answer
+the fields in order. enter sends your answers, tab queues them for the next
+turn, and **dismiss without answering** closes the card. your main draft stays
+where you left it. a question that needs an answer before work can continue
+still uses its original prompt.
+
+choose **attach file** and select files in the order you want. skid keeps a
+private copy. open a chip to see the bytes you picked. in the terminal, enter
+previews, esc returns, and x removes the selected file. a photo marked
+**prepared as jpeg** uses the prepared copy. **file only** means the agent
+receives the original as a file. for example, codex receives an animated gif
+this way so it keeps every frame. a recalled file stored only on the host needs
+a connection to preview. in the cli, repeat `--attach PATH` in the order you
+want the files sent.
+
+when a question permits files, use its attachment picker. the files can be the
+whole answer. **paste clipboard image** also works on macos and on a local
+linux desktop with `wl-paste` or `xclip`. on ssh and headless terminals,
+**attach file** reads paths on the machine running the viewer.
 
 ## capability contract
 
@@ -118,7 +202,7 @@ remove `shift+r`, `shift+p`, `f6`, the full-screen reader, phone read entry, dur
 | temporary red journey | required green |
 | --- | --- |
 | ordinary drag while typing. try saving a streaming rewrite with partial escape bytes and a finished reply. save the second repeated phrase across wraps. cross items and wide/combining glyphs. resize, page out, jump, scroll and return. repeat by touch. | normal copy retains focus. only finished replies enter the shelf. the exact original lights up on this viewer only. no clipboard change on save, no resize, original caret and follow restored. cold lookup stays responsive. a missing occurrence never jumps to its twin. |
-| start with `left▏right`. quote there. separately send or queue two excerpts and comments, then remove their shelf entries. submit a cited main message from the tty. edit on the phone with gboard composing, lose the connection and kill the app before acknowledgement. race an approval and restart. | exact submitted message, one effect, no unintended approval, recovered local words appear exactly once, including after a conflict. tty-sent citations reopen on the phone. native reports actual capabilities. |
+| start with `left▏right`. quote there. separately send or queue two excerpts and comments, then remove their shelf entries. submit a cited main message from the tty. edit on the phone with gboard composing, lose the connection and kill the app before acknowledgement. race an approval and restart. | exact submitted message, one effect, a typed draft retains focus when an approval arrives, recovered local words appear exactly once, including after a conflict. tty-sent citations reopen on the phone. native reports actual capabilities. |
 | accept duplicate-text starts, repeated identical steers and a queued dispatch on each provider. force one claude steer across the turn boundary. reopen on the other device and after restart. | sent numbers stay fixed, each binds to its own accepted item and original range. codex steers stay on the observed root. claude reports delivery in the next turn when that occurs. unresolved sends never borrow a duplicate’s identity. |
 | ask in both provider directions, switch model, send with history off and on. include a tool call, a long result and a later excluded sentinel. interrupt a transfer over 128 kib, repeat a page, corrupt it and test model refusal. lose launch and first-input acknowledgements. | first/middle/last bytes and destination match preview, excluded words absent, one child and at most one first input. corrupt input never reaches the provider. a refused question remains editable. a revised question after a native capacity refusal opens one fresh child under the same parent. |
 | rotate with gboard open, return from a child, reopen after process death and worker restart. test all desktop widths, native copy and stale worker. upgrade an old offline phone and an unresolved legacy send. | touch and keyboard work. loose shelf expires on quit, sent citations persist. old pending action stays abandoned. mismatched components make zero writes. |

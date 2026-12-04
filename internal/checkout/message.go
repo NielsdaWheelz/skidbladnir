@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
@@ -143,16 +144,58 @@ func (prefix *textPrefix) Write(data []byte) (int, error) {
 const messageSchema = `{"type":"object","properties":{"subject":{"type":"string"},"body":{"type":"string"}},"required":["subject","body"],"additionalProperties":false}`
 
 func (service *Service) generateMessage(ctx context.Context, folder string, profile agentruntime.Profile, scratch, prompt string) (message, error) {
+	encoded, err := service.generateStructured(ctx, folder, profile, scratch, prompt, "", messageSchema)
+	if err != nil {
+		return message{}, err
+	}
+
+	var result message
+	if strictjson.Decode(encoded, &result) != nil || strings.TrimSpace(result.Subject) == "" ||
+		strings.ContainsRune(result.Subject, 0) || strings.ContainsRune(result.Body, 0) {
+		return message{}, errors.New("the model returned an invalid message.")
+	}
+	return result, nil
+}
+
+// GenerateThreadTitle runs the enrolled native executable without opening a conversation writer.
+func GenerateThreadTitle(ctx context.Context, home, executable string, profile agentruntime.Profile, prompt string) (string, error) {
+	scratch, err := os.MkdirTemp("", "skid-title-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(scratch)
+	const schema = `{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}`
+	encoded, err := New(home, "").generateStructured(ctx, scratch, profile, scratch, prompt, executable, schema)
+	if err != nil {
+		return "", err
+	}
+	var response struct {
+		Title string `json:"title" required:"true"`
+	}
+	if err := strictjson.Decode(encoded, &response); err != nil {
+		return "", errors.New("the model returned an invalid title.")
+	}
+	title := strings.TrimSpace(response.Title)
+	if title == "" || len([]rune(title)) > 160 || strings.IndexFunc(title, unicode.IsControl) >= 0 {
+		return "", errors.New("the model returned an invalid title.")
+	}
+	return title, nil
+}
+
+func (service *Service) generateStructured(ctx context.Context, folder string, profile agentruntime.Profile, scratch, prompt, executable, schemaJSON string) ([]byte, error) {
 	var command *exec.Cmd
 	var wire capped
 	var encoded []byte
 	switch profile.Provider {
 	case agentruntime.ProviderClaude:
+		if executable == "" {
+			executable = "claude"
+		}
 		account, err := user.Current()
 		if err != nil {
-			return message{}, errors.New("the local account could not be read.")
+			return nil, errors.New("the local account could not be read.")
 		}
-		command = exec.CommandContext(ctx, "claude", "-p", "--output-format", "json", "--json-schema", messageSchema,
+		command = exec.CommandContext(ctx, executable, "-p", "--output-format", "json", "--json-schema", schemaJSON,
 			"--model", "claude-haiku-5-5", "--tools", "", "--no-session-persistence", "--strict-mcp-config",
 			"--disable-slash-commands", "--permission-mode", "dontAsk", "--safe-mode", "--settings", `{"disableAllHooks":true}`)
 		command.Env = slices.Concat(service.environment, []string{
@@ -162,12 +205,16 @@ func (service *Service) generateMessage(ctx context.Context, folder string, prof
 			command.Env = append(command.Env, "CLAUDE_CONFIG_DIR="+profile.ClaudeConfigDir)
 		}
 	case agentruntime.ProviderCodex:
-		schema := filepath.Join(scratch, "schema.json")
-		if err := os.WriteFile(schema, []byte(messageSchema), 0o600); err != nil {
-			return message{}, err
+		enrolled := executable != ""
+		if !enrolled {
+			executable = "codex"
 		}
-		command = exec.CommandContext(ctx, "codex", "exec", "--ephemeral", "-s", "read-only", "-m", "gpt-6-luna",
-			"--ignore-user-config", "--ignore-rules", "-c", `model_reasoning_effort="low"`,
+		schema := filepath.Join(scratch, "schema.json")
+		if err := os.WriteFile(schema, []byte(schemaJSON), 0o600); err != nil {
+			return nil, err
+		}
+		command = exec.CommandContext(ctx, executable, "exec", "--ephemeral", "-s", "read-only", "-m", "gpt-6-luna",
+			"--ignore-rules", "-c", `model_reasoning_effort="low"`,
 			"-c", `approval_policy="never"`, "-c", "project_doc_max_bytes=0", "-c", `web_search="disabled"`,
 			"--disable", "hooks", "--disable", "shell_tool", "--disable", "view_image", "--disable", "image_generation",
 			"--disable", "computer_use", "--disable", "browser_use", "--disable", "in_app_browser", "--disable", "apps",
@@ -175,23 +222,54 @@ func (service *Service) generateMessage(ctx context.Context, folder string, prof
 			"--disable", "code_mode", "--disable", "code_mode_host", "--disable", "sleep_tool", "--disable", "goals",
 			"--output-schema", schema, "--output-last-message", filepath.Join(scratch, "message.json"), "-")
 		command.Env = slices.Concat(service.environment, []string{"CODEX_HOME=" + profile.Home})
+		args := []string{"--ignore-user-config"}
+		if enrolled {
+			// The selected profile owns its model transport. Keep it, but disable its MCP tools.
+			list := exec.CommandContext(ctx, executable, "mcp", "list", "--json")
+			list.Env, list.Dir = command.Env, folder
+			var output capped
+			list.Stdout = &output
+			var servers []struct {
+				Name    string
+				Enabled bool
+			}
+			if runCommand(ctx, list) != nil || json.Unmarshal(output.buffer.Bytes(), &servers) != nil {
+				return nil, errors.New("could not verify the enrolled profile's tools.")
+			}
+			args = []string{"--skip-git-repo-check"}
+			var entries []string
+			for _, server := range servers {
+				if !server.Enabled {
+					continue
+				}
+				name, _ := json.Marshal(server.Name)
+				entries = append(entries, string(name)+"={enabled=false}")
+				if !strings.ContainsAny(server.Name, ".=") {
+					args = append(args, "-c", "mcp_servers."+server.Name+".enabled=false")
+				}
+			}
+			if len(entries) > 0 {
+				args = append(args, "-c", "mcp_servers={"+strings.Join(entries, ",")+"}")
+			}
+		}
+		command.Args = slices.Insert(command.Args, len(command.Args)-1, args...)
 	default:
-		return message{}, errors.New("the agent profile cannot write a message.")
+		return nil, errors.New("the agent profile cannot write a message.")
 	}
 	command.Dir, command.Stdin, command.Stdout = folder, strings.NewReader(prompt), &wire
 	runErr := runCommand(ctx, command)
 	if profile.Provider == agentruntime.ProviderCodex {
 		if runErr != nil {
-			return message{}, runErr
+			return nil, runErr
 		}
 		file, err := os.Open(filepath.Join(scratch, "message.json"))
 		if err != nil {
-			return message{}, errors.New("codex returned no message.")
+			return nil, errors.New("codex returned no message.")
 		}
 		defer file.Close()
 		encoded, err = io.ReadAll(io.LimitReader(file, maximumOutputBytes+1))
 		if err != nil || len(encoded) > maximumOutputBytes {
-			return message{}, errors.New("codex returned an unreadable message.")
+			return nil, errors.New("codex returned an unreadable message.")
 		}
 	} else {
 		var reply struct {
@@ -202,9 +280,9 @@ func (service *Service) generateMessage(ctx context.Context, folder string, prof
 		}
 		if json.Unmarshal(wire.buffer.Bytes(), &reply) != nil {
 			if runErr != nil {
-				return message{}, runErr
+				return nil, runErr
 			}
-			return message{}, errors.New("claude returned an unreadable message.")
+			return nil, errors.New("claude returned an unreadable message.")
 		}
 		if reply.Error || runErr != nil {
 			if reply.Error {
@@ -214,20 +292,15 @@ func (service *Service) generateMessage(ctx context.Context, folder string, prof
 				}
 				detail = lastLine(detail)
 				if detail != "" {
-					return message{}, errors.New(detail)
+					return nil, errors.New(detail)
 				}
 			}
 			if runErr != nil {
-				return message{}, runErr
+				return nil, runErr
 			}
-			return message{}, errors.New("claude failed to write the message.")
+			return nil, errors.New("claude failed to write the message.")
 		}
 		encoded = reply.Value
 	}
-	var result message
-	if strictjson.Decode(encoded, &result) != nil || strings.TrimSpace(result.Subject) == "" ||
-		strings.ContainsRune(result.Subject, 0) || strings.ContainsRune(result.Body, 0) {
-		return message{}, errors.New("the model returned an invalid message.")
-	}
-	return result, nil
+	return encoded, nil
 }

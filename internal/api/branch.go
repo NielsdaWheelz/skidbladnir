@@ -6,8 +6,10 @@ import (
 	"strings"
 )
 
+// The managed launch cutover fences old callers before they can reserve a parent.
+const BranchProtocol = 3
+
 const (
-	BranchProtocol       = 2
 	BaseParentRevision   = "base"
 	ParentEditUnseen     = "unseen"
 	ParentEditCommitted  = "committed"

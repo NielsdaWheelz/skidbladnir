@@ -3,13 +3,6 @@ package dev.niels.skidbladnir
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-@Serializable internal enum class TerminalInteraction {
-    @SerialName("none") None, @SerialName("permission") Permission, @SerialName("question") Question,
-    @SerialName("confirmation") Confirmation, @SerialName("setup") Setup, @SerialName("input") Input,
-    @SerialName("menu") Menu, @SerialName("unknown") Unknown,
-}
-/** The aside uses the observed interaction to distinguish permission from other requests. */
-@Serializable internal data class TerminalStatus(val interaction: TerminalInteraction)
 @Serializable internal enum class TerminalWriteOutcome {
     @SerialName("written") Written, @SerialName("unknown") Unknown,
 }

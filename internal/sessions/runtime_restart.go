@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,14 +23,14 @@ import (
 // stops the explicitly selected server. It never admits a server for live use.
 // The owner must have paused session creators and finished terminal work.
 type RuntimeRestart struct {
-	Process                                         process.Observation
-	Sessions, Panes, AgentPanes, InferredAgentPanes int
-	pending                                         bool
-	manager                                         *Manager
-	observed                                        tmux.ServerObservation
-	present                                         bool
-	recipe                                          checkpoint
-	lock                                            *os.File
+	Process                     process.Observation
+	Sessions, Panes, AgentPanes int
+	pending                     bool
+	manager                     *Manager
+	observed                    tmux.ServerObservation
+	present                     bool
+	recipe                      checkpoint
+	lock                        *os.File
 }
 
 // PrepareRuntimeRestart validates a complete recoverable checkpoint after the
@@ -39,7 +40,7 @@ func PrepareRuntimeRestart(ctx context.Context, config Config, observed tmux.Ser
 	if err != nil {
 		return nil, err
 	}
-	lock, failure := manager.acquireRecoveryLock()
+	lock, failure := manager.acquireRecoveryLock(true)
 	if failure != nil {
 		return nil, errors.New("the workspace checkpoint writer is still active")
 	}
@@ -77,14 +78,7 @@ func PrepareRuntimeRestart(ctx context.Context, config Config, observed tmux.Ser
 		restart.Panes += len(window.Panes)
 	}
 	restart.AgentPanes = len(recipe.Agents)
-	_, _, counts := planRecoveryStartups(recipe, manager.settings.Load())
-	restart.InferredAgentPanes = counts.InferredPanes
-	if !gone {
-		if failure := manager.writeCheckpoint(fresh); failure != nil {
-			return nil, errors.New("the validated workspace checkpoint could not be saved")
-		}
-		restart.recipe = fresh
-	}
+	restart.recipe = fresh
 	return restart, nil
 }
 
@@ -162,7 +156,7 @@ func (restart *RuntimeRestart) validate(ctx context.Context) (checkpoint, error)
 			}
 		}
 	}
-	_, _, counts := planRecoveryStartups(recipe, manager.settings.Load())
+	_, _, _, counts := manager.planRecoveryStartups(ctx, recipe, manager.settings.Load())
 	if counts.SkippedAgentPanes != 0 || counts.RequestedPanes != len(recipe.Agents) {
 		return checkpoint{}, errors.New("the workspace checkpoint cannot resume every saved agent with the current profiles")
 	}
@@ -184,11 +178,12 @@ func (restart *RuntimeRestart) validate(ctx context.Context) (checkpoint, error)
 	if failure != nil || fresh.Source != recipe.Source {
 		return checkpoint{}, errors.New("the workspace checkpoint source or graph changed")
 	}
-	if !sameRestartWorkspace(recipe.workspace(), fresh.workspace()) {
+	settled := manager.settledRetirements(recipe)
+	if !manager.sameRetiredWorkspace(ctx, *recipe, fresh, settled) {
 		return checkpoint{}, errors.New("the workspace checkpoint is stale; let the current gateway capture the unchanged workspace before restarting")
 	}
 	settings := manager.settings.Load()
-	before := observeRecoveryAgents(ctx, fresh.workspace(), settings)
+	before := manager.observeRecoveryAgents(ctx, fresh.workspace(), settings)
 	foreground := make(map[string]process.Observation)
 	for _, window := range fresh.Windows {
 		for _, pane := range window.Panes {
@@ -197,47 +192,54 @@ func (restart *RuntimeRestart) validate(ctx context.Context) (checkpoint, error)
 				return checkpoint{}, errors.New("a terminal foreground process cannot be inspected")
 			}
 			foreground[pane.Key] = current
-			if _, recognized := agentruntime.Classify(current); !recognized {
-				if _, saved := recipe.Agents[pane.Key]; saved {
+			observation, found := before[pane.Key]
+			if _, recognized := agentruntime.Classify(current); !recognized && !found {
+				if _, saved := recipe.Agents[pane.Key]; saved && settled[pane.Key].Receipt.ID == "" {
 					return checkpoint{}, errors.New("a saved agent is no longer the terminal foreground")
 				}
-				if current.ExecutableBase() != "bash" && current.ExecutableBase() != "zsh" {
+				if !process.InteractiveRootShell(process.PID(pane.PID), current, settings.shellPath) {
 					return checkpoint{}, errors.New("a terminal has unrecognized foreground work; finish it before restarting terminals")
 				}
 				continue
 			}
-			observation, found := before[pane.Key]
 			saved, hasSaved := recipe.Agents[pane.Key]
 			if !found || !hasSaved || saved.Resume == nil || observation.reason != "" || observation.foreground != current || observation.provider != saved.Provider || observation.profile != saved.Resume.Profile || observation.scope != saved.Resume.AccountScope {
 				return checkpoint{}, errors.New("a terminal agent has no current, attributable resume target")
 			}
 		}
 	}
-	if len(before) != len(recipe.Agents) {
+	if len(before)+len(settled) != len(recipe.Agents) {
 		return checkpoint{}, errors.New("the checkpoint does not cover every current terminal agent")
 	}
 	discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	confirmed := discoverRecoveryConversations(discovery, settings.profiles, before)
-	for _, found := range confirmed {
-		saved := recipe.Agents[found.PaneKey]
-		if found.Reason != "" || found.ID != saved.Resume.ID || found.Source != saved.Resume.Source {
+	confirmed := discoverRecoveryConversations(discovery, before)
+	if len(confirmed) != len(before) {
+		return checkpoint{}, errors.New("a provider could not confirm its saved conversation")
+	}
+	for key, target := range confirmed {
+		saved := recipe.Agents[key].Resume
+		if target.thread != saved.ID || !slices.Equal(target.additionalDirectories, saved.AdditionalDirectories) {
 			return checkpoint{}, errors.New("a saved conversation resume target cannot be freshly confirmed")
+		}
+		if options := saved.ClaudeOptions; options != nil &&
+			(target.model != options.Model || target.effort != options.Effort || target.workspace != before[key].pane.CWD) {
+			return checkpoint{}, errors.New("Claude's effective resume settings changed after the checkpoint")
 		}
 	}
 	final, failure := manager.captureCheckpoint(ctx, observed.Identity, ids)
 	if failure != nil || final.Source != fresh.Source || !sameRestartWorkspace(fresh.workspace(), final.workspace()) {
 		return checkpoint{}, errors.New("the terminal workspace changed during checkpoint validation")
 	}
-	after := observeRecoveryAgents(ctx, final.workspace(), settings)
+	after := manager.observeRecoveryAgents(ctx, final.workspace(), settings)
 	for key, first := range before {
 		last, found := after[key]
 		if !found || last.reason != "" || first.foreground != last.foreground || first.profile != last.profile || first.scope != last.scope || !maps.Equal(first.environment, last.environment) {
 			return checkpoint{}, errors.New("a terminal agent changed during checkpoint validation")
 		}
-		result := confirmed[key]
-		if result.Source == agentruntime.ConversationTitleMatch && !agentruntime.ConversationTitleMatches(first.provider, result, last.pane.Title) {
-			return checkpoint{}, errors.New("a terminal conversation title changed during checkpoint validation")
+		target, err := observeWorkerResume(discovery, last)
+		if err != nil || !target.matches(confirmed[key]) {
+			return checkpoint{}, errors.New("the worker changed conversations during checkpoint validation")
 		}
 	}
 	for _, window := range final.Windows {
@@ -261,4 +263,32 @@ func sameRestartWorkspace(before, after tmux.Workspace) bool {
 	left, leftErr := json.Marshal(before)
 	right, rightErr := json.Marshal(after)
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
+}
+
+func (m *Manager) sameRetiredWorkspace(ctx context.Context, before, after checkpoint, settled map[string]retirementAttempt) bool {
+	left, right := before.workspace(), after.workspace()
+	if sameRestartWorkspace(left, right) {
+		return true
+	}
+	if len(settled) == 0 {
+		return false
+	}
+	automatic, err := m.tmux.AutomaticWindowNames(ctx, before.Source.Server)
+	if err != nil {
+		return false
+	}
+	right.Windows = append([]tmux.WorkspaceWindow(nil), right.Windows...)
+	for i, w := range right.Windows {
+		op, retired := settled[w.ActivePaneKey]
+		if !retired || op.AutoWindow != w.Key || !automatic[w.Key] {
+			continue
+		}
+		for _, old := range left.Windows {
+			if old.Key == w.Key {
+				right.Windows[i].Name = old.Name
+				break
+			}
+		}
+	}
+	return sameRestartWorkspace(left, right)
 }

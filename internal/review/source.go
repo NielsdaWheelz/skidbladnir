@@ -15,22 +15,27 @@ import (
 // contains an offset, never a copy of the patch or authority to select a repo.
 func DiffPage(page api.ReviewPage, request api.ReviewPageRequest) (api.ReviewPage, error) {
 	cursor := request.Cursor
-	request.Cursor = ""
+	page, err := CodePage(page, request)
+	if err != nil || request.CodeQuote != nil {
+		return page, err
+	}
 	if cursor == "" {
 		if data, _ := api.EncodeJSON(page); len(data)+1 <= api.ReviewResponseLimit {
 			return page, nil
 		}
 	}
+	request.Cursor = ""
 	document, err := api.EncodeJSON(struct {
 		Request api.ReviewPageRequest
 		Blocks  []api.ReviewBlock
 		Clipped bool
-	}{request, page.Blocks, page.ClippedAfter})
+		File    *api.WorkspaceFilePreview `json:",omitempty"`
+	}{request, page.Blocks, page.ClippedAfter, page.FilePreview})
 	if err != nil {
 		return api.ReviewPage{}, err
 	}
-	hash := sha256.Sum256(document)
-	digest := hex.EncodeToString(hash[:])
+	sum := sha256.Sum256(document)
+	digest := hex.EncodeToString(sum[:])
 	index, offset := 0, 0
 	if cursor != "" {
 		fields := strings.Split(cursor, ":")

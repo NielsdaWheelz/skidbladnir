@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"path/filepath"
+	"strings"
 )
 
 // ErrProcessAbsent and ErrProcessNotPermitted are the closed set of stable
@@ -54,6 +55,38 @@ func ObserveForeground(panePID PID) (Observation, error) {
 	return Observe(foreground)
 }
 
+// InteractiveRootShell distinguishes the configured login shell from a shell
+// running a script, including a script which is itself the pane root. The
+// installer separately requires the operator to finish work at the prompt.
+func InteractiveRootShell(panePID PID, fg Observation, configured string) bool {
+	if panePID != fg.PID || fg.ProcessGroup != panePID || fg.SessionID != panePID {
+		return false
+	}
+	shell, err := filepath.EvalSymlinks(configured)
+	if err != nil || shell != fg.Executable {
+		return false
+	}
+	raw, err := observeArguments(panePID)
+	if err != nil || len(raw) == 0 || raw[len(raw)-1] != 0 {
+		return false
+	}
+	args := bytes.Split(raw[:len(raw)-1], []byte{0})
+	if strings.TrimPrefix(filepath.Base(string(args[0])), "-") != filepath.Base(shell) {
+		return false
+	}
+	for _, b := range args[1:] {
+		flag := string(b)
+		if flag == "--login" || flag == "--norc" || flag == "--noprofile" {
+			continue
+		}
+		if len(flag) < 2 || flag[0] != '-' || strings.Trim(flag[1:], "ilf") != "" {
+			return false
+		}
+	}
+	after, err := ObserveForeground(panePID)
+	return err == nil && after == fg
+}
+
 // ObserveForegroundEnvironment reads expected.PID's allowlisted environment,
 // then requires terminalPID's foreground to still equal expected. expected must
 // be a sample the caller has just taken: it opens the bracket this closes.
@@ -90,7 +123,7 @@ func allowedEnvironment(contents []byte) (map[string]string, error) {
 		}
 		key := string(name)
 		switch key {
-		case "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HOME", "SKIDBLADNIR_CONNECTION", "SKID_MANAGED_SOCKET", "SKID_MANAGED_PROVIDER":
+		case "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HOME", "SKIDBLADNIR_CONNECTION", "SKID_MANAGED_SOCKET", "SKID_MANAGED_PROVIDER", "SKID_LAUNCH_ID", "SKID_RESUME_THREAD":
 		default:
 			continue
 		}

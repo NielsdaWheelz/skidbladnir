@@ -104,6 +104,9 @@ func (native *nativeBridge) close() {
 // call sends one operation to the native side and waits for its reply. Post
 // runs on the calling thread; every other operation dispatches to main.
 func (native *nativeBridge) call(ctx context.Context, operation string, value, result any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	encoded, _ := json.Marshal(value)
 	native.mu.Lock()
 	native.next++

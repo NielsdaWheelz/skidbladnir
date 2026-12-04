@@ -24,6 +24,8 @@ class SkidNotificationApplication : Application() {
     internal val notifications by lazy { NotificationOwner(this) }
     override fun onCreate() {
         super.onCreate()
+        // A killed viewer cannot release its verified working copy.
+        cacheDir.listFiles { _, name -> name.startsWith(ATTACHMENT_PREVIEW_PREFIX) }?.forEach { it.delete() }
         firebasePush = FirebasePush(this)
         firebasePush.status()
     }

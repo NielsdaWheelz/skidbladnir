@@ -128,13 +128,22 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 			return
 		}
 		slots := make(map[api.SessionRef]bool, len(file.Records))
-		for _, stored := range file.Records {
+		for index := range file.Records {
+			stored := &file.Records[index]
 			slot := stored.Key.SessionRef()
 			if !stored.valid() || slots[slot] {
 				observer.fail("admit", errors.New("invalid or duplicate notification record"))
 				return
 			}
 			slots[slot] = true
+			// Preserve episode and acknowledgement counters on the old format.
+			if cause := stored.Cause; cause != nil && cause.Kind == "action" {
+				if cause.Request.Request() {
+					cause.LegacyNotice = ""
+				} else {
+					stored.Cause = nil
+				}
+			}
 		}
 	}
 	if file.FleetID != observer.fleetID {

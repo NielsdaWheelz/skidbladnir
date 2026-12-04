@@ -88,9 +88,19 @@ func serveStandalone(stdout io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	executable, err = filepath.EvalSymlinks(executable)
+	if err != nil {
+		return err
+	}
+	release := filepath.Dir(executable)
 	manager, err := sessions.New(sessions.Config{
-		WorkerExecutable: filepath.Join(home, ".local", "share", "dev-server", "skid-worker", "bin", "provider-runtime-worker"),
-		Machine:          handle, CheckpointPath: filepath.Join(state, "workspace.json"), TmuxPath: tmux, ShellPath: local.Settings.Shell, Workdir: workingDirectories, Profiles: profiles})
+		WorkerExecutable:       filepath.Join(release, "managed", "bin", "skid-managed-worker"),
+		LaunchRouter:           filepath.Join(release, "providers", "skid-agent-launch"),
+		NewThreadMaxPermission: local.Settings.NewThreadMaxPermission, Machine: handle, CheckpointPath: filepath.Join(state, "workspace.json"), TmuxPath: tmux, ShellPath: local.Settings.Shell, Workdir: workingDirectories, Profiles: profiles})
 	if err != nil {
 		return err
 	}
@@ -136,7 +146,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 				}
 			}
 			profiles := agentruntime.ResolveProfiles(next.Settings, home)
-			if !manager.ApplySettings(ctx, profiles, next.Settings.Shell) {
+			if !manager.ApplySettings(ctx, profiles, next.Settings.Shell, next.Settings.NewThreadMaxPermission) {
 				return
 			}
 			client.Adopt(next)

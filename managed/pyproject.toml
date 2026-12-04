@@ -1,0 +1,33 @@
+[project]
+name = "skid-managed-worker"
+version = "0.1.0"
+description = "Skid's local Codex and Claude Code session worker"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "claude-agent-sdk==0.2.130",
+  "jsonschema==4.26.0",
+  "markdown-it-py==4.0.0",
+  "mcp==1.30.0",
+  "prompt-toolkit==3.0.53",
+  "pydantic==2.13.4",
+  "wcwidth==0.9.4",
+  "websockets==16.1.1",
+]
+
+[project.scripts]
+skid-managed-worker = "skid_managed.__main__:main"
+
+[build-system]
+requires = ["uv_build==0.13.4"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "skid_managed"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP"]
+ignore = ["E501"]

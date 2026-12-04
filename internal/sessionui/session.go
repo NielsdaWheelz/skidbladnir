@@ -5,13 +5,16 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/signal"
 	"slices"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
@@ -48,6 +51,9 @@ type searchMsg struct {
 type revealMsg struct{ generation int }
 
 type model struct {
+	triage                triageNotice
+	launches              []*desktopLaunch
+	recapFocus            *desktopReviewFocus
 	ground                ground
 	ctx                   context.Context
 	client                *fleetclient.Client
@@ -77,6 +83,8 @@ type model struct {
 	now                   time.Time // shared by every projection of this update
 	revealGeneration      int
 	form                  createDraft
+	parkedLaunch          *createDraft
+	worktreeRemoval       *worktreeRemoval
 	field                 int
 	groupSelection        groupSelection
 	parentSelection       fieldSelection[api.SessionRef]
@@ -101,6 +109,9 @@ type model struct {
 	rail                  rail
 	managed               *passageView
 	managedViews          map[fleetclient.Reference]*passageView
+	freshContexts         map[api.ReviewThreadRef]freshThreadState
+	dismissedPrompts      map[api.ReviewThreadRef]string
+	keepFullHistory       map[api.ReviewThreadRef]bool
 	readerTTY             *readerTerminal
 	terminalLent          bool
 	side                  side
@@ -117,6 +128,7 @@ type model struct {
 	usageNext     time.Time
 	usageDemand   []quotaDemand
 	quotaDetails  quotaDetails
+	usageHistory  *usageHistoryView
 	quotaReceipts map[quotaReceiptKey]quotaReceipt
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
@@ -140,16 +152,18 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	if err != nil {
 		return err
 	}
-	browserContext, cancel := context.WithCancel(ctx)
+	browserContext, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
 	m := &model{
 		ground: terminalGround(output),
 		ctx:    browserContext, client: client,
 		rail:   rail{client: compositorClient, state: state},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
 	}
+	m.recapFocus = startDesktopReviewFocus(browserContext, client)
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile)).Run()
+	m.recapFocus.close()
 	cancel()
 	m.rail.mutations.Wait()
 	m.closeReaders()
@@ -166,7 +180,7 @@ func (m *model) Init() tea.Cmd {
 	if m.readerTTY != nil {
 		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.refresh(false), m.refreshUsage(nil), tick(), m.waitForCompositor())
+	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshUsage(nil), tick(), m.waitForCompositor())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -202,11 +216,37 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 	}
 	ctx, client := m.ctx, m.client
 	return func() tea.Msg {
+		if request.Operation == "start" && request.ID != "" {
+			return actionMsg{owner: owner, machine: machine, subject: subject, result: createAgent(ctx, client, request, subject)}
+		}
 		return actionMsg{owner: owner, machine: machine, subject: subject, result: client.Execute(ctx, request)}
 	}
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if r, ok := message.(linkedFileRead); ok {
+		r.view.accept(r)
+		return m, nil
+	}
+	if r, ok := message.(savedHistoryRead); ok {
+		if p := m.fold.conversations; p != nil && r.view == p.history {
+			r.view.accept(r)
+		}
+		return m, nil
+	}
+	if r, ok := message.(defaultsRead); ok {
+		return m, m.settleDefaults(r)
+	}
+	if r, ok := message.(attachmentPreviewRead); ok {
+		r.apply()
+		return m, nil
+	}
+	if r, ok := message.(draftPromptRead); ok {
+		return m, m.acceptDraftPrompt(r)
+	}
+	if cmd, handled := m.updateDraftLaunch(message); handled {
+		return m, cmd
+	}
 	if command, handled := m.updateReader(message); handled {
 		return m, command
 	}
@@ -249,14 +289,26 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BlurMsg:
 		m.blurred = true
 		m.touch = touch{}
+		if p := m.fold.conversations; p != nil {
+			p.stop()
+		}
 		if m.searchState != directorySearchIdle {
 			m.clearDirectorySearch()
 		}
 	case tea.FocusMsg:
+		wasBlurred := m.blurred
 		m.blurred = false
+		if p := m.fold.conversations; p != nil && wasBlurred {
+			command = m.searchConversations(p.query)
+		}
 	case tickMsg:
+		for _, p := range m.managedViews {
+			if !p.stopReceipt.expires.IsZero() && !p.now().Before(p.stopReceipt.expires) {
+				p.stopReceipt = actionCaption{}
+			}
+		}
 		if m.rail.client == nil {
-			return m, tea.Batch(m.refresh(false), tick())
+			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
 		}
 		if !m.feedback.expires.IsZero() && !m.now.Before(m.feedback.expires) {
 			m.feedback = actionCaption{}
@@ -267,7 +319,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), tick())
+		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
 	case revealMsg:
 		if message.generation == m.revealGeneration && !m.reveal.IsZero() {
 			if m.now.Sub(m.reveal) < revealFrames*revealFrame {
@@ -297,6 +349,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case usageMsg:
 		m.acceptUsage(message)
+	case usageHistoryMsg:
+		if m.fold.usageHistory == message.view {
+			message.view.accept(message)
+		}
+	case usagePriceMsg:
+		command = m.acceptUsagePrice(message)
 	case quotaPrepareMsg:
 		m.acceptQuotaPreparation(message)
 	case quotaRedeemMsg:
@@ -334,6 +392,31 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.onPreview(message)
 	case searchMsg:
 		command = m.onSearch(message)
+	case createTrustResponse:
+		m.settleCreateWorkspace(message)
+	case layoutCommandMsg:
+		m.settleLayoutCommand(message)
+	case worktreeRemovalMsg:
+		command = m.settleWorktreeRemoval(message)
+	case triageBatch:
+		message.notice.accept(message)
+		if p := m.fold.conversations; p != nil {
+			command = m.searchConversations(p.query)
+		}
+	case triageSynced:
+		if p := m.fold.conversations; p != nil {
+			command = m.searchConversations(p.query)
+		}
+	case lifecycleReply:
+		if p := m.fold.conversations; p != nil && p.lifecycle == message.menu {
+			p.lifecycle.accept(message)
+		}
+	case savedConversationActionMsg:
+		command = m.settleSavedConversationAction(message)
+	case conversationOrderMsg:
+		command = m.acceptConversationOrder(message)
+	case conversationSearchMsg:
+		m.onConversationSearch(message)
 	case tea.PasteMsg, tea.KeyPressMsg:
 		if paste, ok := message.(tea.PasteMsg); ok && paste.Content == "" {
 			break
@@ -405,6 +488,11 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	}
 	if operation == "start" && result.OK {
 		created := result.Value.(fleetclient.StartResult)
+		if m.form.agentLaunch != nil && m.form.agentLaunch.ID == created.LaunchID &&
+			(created.Failure == nil || created.Failure.Dispatch != "unknown") {
+			m.form.agentLaunch = nil
+			m.form.inspection = created.InspectionRef
+		}
 		if created.Failure != nil {
 			failure := *created.Failure
 			failure.Target = created.Target
@@ -461,6 +549,29 @@ func (m *model) onActionFailure(operation, subject string, failure *fleetclient.
 		return
 	}
 	text := subject + ": " + fleetview.ErrorMessage(*failure, m.pending)
+	if operation == "start" && m.pending.Kind == fleetclient.LaunchAgent && failure.Dispatch == "not_sent" {
+		switch failure.Code {
+		case "ManagedSessionProtocolMismatch", "AgentSessionProtocolMismatch":
+			text = "update skid on the execution host before starting an agent."
+		case "unavailable":
+			text = subject + ": reconnect to the host and try again."
+		case "protocol_error", "output_limit":
+			text = subject + ": could not verify launch support. check the connection and try again."
+		default:
+			if failure.Message != "" {
+				text = subject + ": " + displaytext.SingleLine(failure.Message)
+			}
+		}
+	}
+	if operation == "start" && m.pending.ID != "" && failure.Dispatch == "unknown" {
+		text = "launch outcome unknown · check launch " + m.pending.ID
+	}
+	if operation == "start" && failure.Code == "launch_refused" {
+		text = "agent launch refused · " + displaytext.SingleLine(failure.Message)
+		if !m.form.inspection.IsZero() {
+			text += " · ctrl-o inspects terminal " + m.form.inspection.Handle()
+		}
+	}
 	if operation == "start" && m.fold.kind == foldDraft && (failure.Code == "WorkingDirectoryInvalid" || failure.Code == "WorkingDirectoryUnavailable") {
 		m.focusForm(formDirectory)
 	}
@@ -472,7 +583,6 @@ func (m *model) onActionFailure(operation, subject string, failure *fleetclient.
 func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.Cmd {
 	// Creation is a separate sample. Do not attach its observation metadata
 	// to this peer's earlier inventory receipt.
-	value.Session.TerminalFooter = nil
 	m.endSearch()
 	if m.view.kind == viewNeedsInput || m.view.kind == viewGroup && m.view.label != value.Session.Group {
 		m.view = selectedView{kind: viewGroup, label: value.Session.Group}

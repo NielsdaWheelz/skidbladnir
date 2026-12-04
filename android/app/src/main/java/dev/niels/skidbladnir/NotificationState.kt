@@ -16,6 +16,10 @@ import kotlinx.serialization.json.Json
 @Serializable internal data class NotificationRow(
     val slot: String, val ref: String, val title: String = "", val body: String = "", val episode: Long = 0,
     val delivery: NotificationDelivery, val readyGeneration: Long = 0, val foreground: NotificationForeground? = null,
+    val decision: NotificationDecision? = null,
+)
+@Serializable internal data class NotificationDecision(
+    val account: String, val thread: String, val epoch: String, val id: String, val requestId: String? = null,
 )
 @Serializable internal enum class NotificationDelivery { @SerialName("post") Post, @SerialName("keep") Keep, @SerialName("clear") Clear }
 /** disabled | unconfigured | active | unavailable; sent only to phones. */
@@ -41,6 +45,7 @@ internal fun notificationReference(encoded: String): NotificationKey? = try {
 /** One native notice as the os shows it; slot is its tag. */
 internal data class NotificationNotice(
     val slot: String, val machine: String, val ref: String, val title: String, val body: String, val episode: Long,
+    val decision: NotificationDecision? = null,
 )
 /** cancel removes the slot; otherwise a post, audible or a silent replacement. */
 internal data class NotificationEffect(val notice: NotificationNotice, val cancel: Boolean, val audible: Boolean)
@@ -59,7 +64,7 @@ internal fun reconcileNotifications(
         if (machine.availability != NotificationAvailability.Fresh) continue
         for (row in machine.sessions) {
             rows += row.slot
-            val want = NotificationNotice(row.slot, machine.machine, row.ref, row.title, row.body, row.episode)
+            val want = NotificationNotice(row.slot, machine.machine, row.ref, row.title, row.body, row.episode, row.decision)
             val copy = copies[row.slot]
             when (row.delivery) {
                 // alerted covers a post the os has not surfaced yet.

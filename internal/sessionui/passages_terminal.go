@@ -1,0 +1,538 @@
+package sessionui
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"slices"
+	"strings"
+
+	"unicode"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+)
+
+type shellChoice struct {
+	label  string
+	target fleetclient.RawTerminalTarget
+}
+
+type shellViewport struct {
+	wraps               []bool
+	drawer              *passageTerminal
+	rows                []string
+	x, top, room, width int
+}
+
+type passageTerminal struct {
+	servers           []api.TerminalListener
+	project           *projectActionMenu
+	wraps, frozenWrap []bool
+	selection         reading
+	painted           shellViewport
+	ctx               context.Context
+	cancel            context.CancelFunc
+	origin            api.ReviewConversation
+	epoch             string
+	choices           []shellChoice
+	choice            shellChoice
+	row               int
+	stage             *compositor.ShellDrawer
+	mode              string
+	frame             []string
+	frozen            []string
+	anchor            int
+	revision          int64
+	editor            string
+	draft             []api.ReviewSegment
+}
+
+// Each result belongs to one drawer visit. A delayed frame cannot be adopted
+// by a reopened drawer or change the snapshot a user is selecting from.
+type passageTerminalEvent struct {
+	servers           *api.TerminalListeners
+	project           *api.ProjectActions
+	projectError      string
+	projectSaveFailed bool
+	view              *passageView
+	drawer            *passageTerminal
+	choices           []shellChoice
+	created           *shellChoice
+	frame             api.TerminalGrid
+	err               error
+}
+
+func (p *passageView) openHostTerminal() tea.Cmd {
+	if p.latest.Conversation == nil || p.latest.Target == nil || !p.workCurrent || p.child != nil || p.note {
+		p.notice = "open a live main conversation to choose its host terminal"
+		return nil
+	}
+	d := p.newTerminalDrawer()
+	return func() tea.Msg {
+		event := passageTerminalEvent{view: p, drawer: d}
+		result := p.client.InventoryMachine(d.ctx, p.ref.Machine)
+		if !result.OK {
+			event.err = result.Error
+			return event
+		}
+		peer := result.Value.(fleetclient.Peer)
+		for _, session := range peer.Sessions {
+			for _, pane := range session.RawPanes {
+				if session.Agent != nil && session.Ref.SessionEqual(p.ref) && pane.PaneID == p.ref.PaneID {
+					continue
+				}
+				event.choices = append(event.choices, shellChoice{fmt.Sprintf("%s · %s · %s", session.Name, pane.PaneID, pane.CWD), session.RawTerminal(pane)})
+			}
+		}
+		return event
+	}
+}
+
+func (p *passageView) newTerminalDrawer() *passageTerminal {
+	ctx, cancel := context.WithCancel(p.ctx)
+	d := &passageTerminal{ctx: ctx, cancel: cancel, origin: *p.latest.Conversation, epoch: p.latest.Epoch, mode: "loading", anchor: -1}
+	p.terminalDrawer = d
+	p.sendAfterEdit = nil
+	p.notice = ""
+	return d
+}
+
+func (p *passageView) closeHostTerminal() {
+	if d := p.terminalDrawer; d != nil {
+		d.cancel()
+		if d.stage != nil {
+			d.stage.Close()
+		}
+		p.terminalDrawer = nil
+	}
+}
+
+func (p *passageView) shellDimensions() (int, int) {
+	return max(20, min(1024, p.width/2-2)), max(5, min(512, p.height-5))
+}
+
+func (p *passageView) visitShell(choice shellChoice) tea.Cmd {
+	d := p.terminalDrawer
+	width, height := p.shellDimensions()
+	stage, err := compositor.OpenShellDrawer(d.ctx, p.stateDir, choice.target.Encode(), width, height)
+	if err != nil {
+		p.notice = err.Error()
+		d.mode = "choose"
+		return nil
+	}
+	d.stage, d.choice, d.mode = stage, choice, "starting"
+	p.notice = ""
+	return p.nextShellFrame()
+}
+
+func (p *passageView) nextShellFrame() tea.Cmd {
+	d := p.terminalDrawer
+	return func() tea.Msg {
+		event := passageTerminalEvent{view: p, drawer: d}
+		if event.err = d.stage.WaitOutput(d.ctx); event.err == nil {
+			event.frame, event.err = p.client.ShellGrid(d.ctx, d.choice.target)
+		}
+		return event
+	}
+}
+
+func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
+	d := p.terminalDrawer
+	if d != event.drawer || d == nil {
+		return nil
+	}
+	if event.project != nil || event.projectError != "" {
+		if d.mode != "project-wait" || d.project == nil {
+			return nil
+		}
+		d.mode = "project"
+		if event.project != nil {
+			d.project.view = *event.project
+			d.project.selected = min(d.project.selected, max(0, len(event.project.Actions)+len(event.project.Available)-1))
+		}
+		d.project.problem = event.projectError
+		if event.projectSaveFailed {
+			d.mode = "project-edit"
+		}
+		if event.created != nil {
+			return p.visitShell(*event.created)
+		}
+		return nil
+	}
+	if event.servers != nil {
+		d.servers = event.servers.Rows
+		d.row = 0
+		d.mode = "listeners"
+		p.notice = event.servers.Notice
+		if event.err != nil {
+			p.notice = "listener request unconfirmed · refresh on the local host"
+		}
+		return nil
+	}
+	if event.err != nil {
+		p.notice = "host terminal unavailable · " + displaytext.SingleLine(event.err.Error())
+		p.closeHostTerminal()
+		return nil
+	}
+	if d.mode == "loading" || d.mode == "running-command" {
+		if event.created != nil {
+			return p.visitShell(*event.created)
+		}
+		d.choices, d.mode = event.choices, "choose"
+		return nil
+	}
+	d.frame, d.wraps = event.frame.Rows, event.frame.Wrapped
+	if d.mode == "starting" {
+		d.mode = "live"
+	}
+	return p.nextShellFrame()
+}
+
+func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
+	d := p.terminalDrawer
+	k := key.String()
+	if k == "ctrl+]" || k == "esc" && d.mode == "running-command" {
+		if d.mode == "running-command" {
+			p.notice = "command outcome unknown · inspect the host terminals before running again"
+		}
+		p.closeHostTerminal()
+		return nil
+	}
+	if strings.HasPrefix(d.mode, "project") {
+		return p.projectActionKey(key)
+	}
+	switch d.mode {
+	case "loading", "starting":
+		if k == "esc" {
+			p.closeHostTerminal()
+		}
+	case "choose":
+		switch k {
+		case "a":
+			return p.requestProjectAction("inspect", api.ProjectAction{})
+		case "esc":
+			p.closeHostTerminal()
+		case "down":
+			d.row = min(len(d.choices), d.row+1)
+		case "up":
+			d.row = max(0, d.row-1)
+		case "enter":
+			if d.row < len(d.choices) {
+				return p.visitShell(d.choices[d.row])
+			}
+			d.mode = "loading"
+			return func() tea.Msg {
+				event := passageTerminalEvent{view: p, drawer: d}
+				res := p.client.Execute(d.ctx, fleetclient.Request{Operation: "shell", Ref: p.ref})
+				if !res.OK {
+					event.err = res.Error
+					return event
+				}
+				row := res.Value.(fleetclient.ObservedSession).Session
+				if len(row.RawPanes) != 1 {
+					event.err = fmt.Errorf("shell created · reopen the list to choose its pane")
+					return event
+				}
+				target := row.RawTerminal(row.RawPanes[0])
+				event.created = &shellChoice{row.Name + " · " + target.PaneID, target}
+				return event
+			}
+		}
+	case "listeners", "listener-confirm", "listener-wait":
+		return p.listenerKey(k)
+	case "actions":
+		switch k {
+		case "l":
+			return p.requestListeners("")
+		case "s":
+			// Freeze exactly the screen shown in the drawer, including its
+			// whitespace. Subsequent shell output never extends the range.
+			d.frozen, d.frozenWrap = d.frame, d.wraps
+			for len(d.frozen) > 0 && d.frozen[len(d.frozen)-1] == "" {
+				d.frozen = d.frozen[:len(d.frozen)-1]
+			}
+			if len(d.frozen) == 0 {
+				p.notice = "no terminal output to select"
+				return nil
+			}
+			d.row = len(d.frozen) - 1
+			d.anchor = -1
+			p.freezeShellEditor(d)
+			d.mode = "select"
+		case "g":
+			_ = d.stage.Key("C-g", "")
+			d.mode = "live"
+		case "x":
+			p.closeHostTerminal()
+		case "esc", "i", "ctrl+g":
+			d.mode = "live"
+		}
+	case "drag", "picked":
+		switch k {
+		case "esc":
+			d.mode = "live"
+		case "enter":
+			if d.mode == "picked" {
+				return p.attachTerminalSelection()
+			}
+		}
+	case "select":
+		switch k {
+		case "up":
+			d.row = max(0, d.row-1)
+		case "down":
+			d.row = min(len(d.frozen)-1, d.row+1)
+		case "home":
+			d.row = 0
+		case "end":
+			d.row = len(d.frozen) - 1
+		case "space", " ":
+			d.anchor = d.row
+		case "esc":
+			d.mode = "live"
+			p.notice = ""
+		case "enter":
+			return p.attachTerminalSelection()
+		}
+	case "live":
+		if k == "ctrl+g" {
+			d.mode = "actions"
+			return nil
+		}
+		named, text := shellKey(key)
+		if named != "" || text != "" {
+			if err := d.stage.Key(named, text); err != nil {
+				p.notice = "shell input unavailable"
+			}
+		}
+	}
+	return nil
+}
+
+func shellKey(key tea.KeyPressMsg) (string, string) {
+	if key.Text != "" && key.Mod&(tea.ModCtrl|tea.ModAlt|tea.ModSuper) == 0 {
+		return "", key.Text
+	}
+	name := map[rune]string{tea.KeyEnter: "Enter", tea.KeyTab: "Tab", tea.KeyEscape: "Escape", tea.KeyBackspace: "BSpace", tea.KeyDelete: "DC", tea.KeyUp: "Up", tea.KeyDown: "Down", tea.KeyLeft: "Left", tea.KeyRight: "Right", tea.KeyHome: "Home", tea.KeyEnd: "End", tea.KeyPgUp: "PageUp", tea.KeyPgDown: "PageDown", tea.KeySpace: "Space"}[key.Code]
+	if key.Code >= tea.KeyF1 && key.Code <= tea.KeyF12 {
+		name = fmt.Sprintf("F%d", key.Code-tea.KeyF1+1)
+	}
+	if key.Mod&tea.ModCtrl != 0 && key.Code >= '[' && key.Code <= '_' {
+		return "", string(rune(key.Code & 31))
+	}
+	if name == "" {
+		if key.Code < 33 || key.Code > 126 || !unicode.IsLetter(key.Code) && !unicode.IsDigit(key.Code) {
+			return "", ""
+		}
+		name = string(key.Code)
+	}
+	if key.Mod&tea.ModShift != 0 {
+		name = "S-" + name
+	}
+	if key.Mod&tea.ModAlt != 0 {
+		name = "M-" + name
+	}
+	if key.Mod&tea.ModCtrl != 0 {
+		name = "C-" + name
+	}
+	return name, ""
+}
+
+func (p *passageView) attachTerminalSelection() tea.Cmd {
+	d := p.terminalDrawer
+	if d.mode == "select" && d.anchor < 0 {
+		p.notice = "press space on the first line, then enter to attach"
+		return nil
+	}
+	if !p.workCurrent || p.latest.Conversation == nil || *p.latest.Conversation != d.origin || p.latest.Epoch != d.epoch || p.localUnavailable || p.note || p.child != nil || p.editorPending() || p.local.Edit != nil || p.local.Delivery != nil || p.local.WaitRevision != 0 || p.sending || p.local.Conflict || p.local.ID != d.editor || p.local.Revision != d.revision || !slices.EqualFunc(d.draft, p.local.Draft, passageSameSegment) {
+		p.notice = "draft or conversation changed · review it before attaching"
+		return nil
+	}
+	var first, last bookPos
+	if d.mode == "picked" {
+		first, last = d.selection.sorted()
+	} else {
+		lo, hi := min(d.anchor, d.row), max(d.anchor, d.row)
+		first, last = bookPos{lo, 0}, bookPos{hi, len(d.frozen[hi])}
+	}
+	offset := func(pos bookPos) int {
+		n := pos.offset
+		for i, row := range d.frozen[:pos.block] {
+			n += len(row)
+			if !d.frozenWrap[i] {
+				n++
+			}
+		}
+		return n
+	}
+	var logical strings.Builder
+	for i, row := range d.frozen {
+		if i > 0 && !d.frozenWrap[i-1] {
+			logical.WriteByte('\n')
+		}
+		logical.WriteString(row)
+	}
+	window := logical.String()
+	start, end := offset(first), offset(last)
+	selected := window[start:end]
+	if strings.TrimSpace(selected) == "" || len(selected) > api.ReviewTextLimit {
+		p.notice = "select a nonempty excerpt of at most 32 kib"
+		return nil
+	}
+	prefix := window[:end]
+	target := d.choice.target
+	citation := api.ReviewCitation{ID: newUUID(), Text: selected, Route: target.SessionRef(), Parts: []api.ReviewAnchor{{Source: api.ReviewSource{Kind: "terminal", PaneID: target.PaneID, Scope: target.Generation}, StartByte: end - len(selected), EndByte: end, PrefixDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(prefix)))}}}
+	caret := p.local.Caret
+	left, right := passageSplit(p.local.Draft, caret)
+	chip := api.ReviewSegment{Citation: &citation}
+	if _, err := review.RenderSegments(append(append(left, chip), right...)); err != nil {
+		p.notice = "excerpt and draft exceed the composer limit or contain unsupported text · select less"
+		return nil
+	}
+	p.focus = passageEditor
+	cmd := p.changeEditor(caret, caret, []api.ReviewSegment{chip})
+	if cmd != nil {
+		p.closeHostTerminal()
+		p.notice = "terminal excerpt attached · enter sends the draft"
+	}
+	return cmd
+}
+
+func (p *passageView) freezeShellEditor(d *passageTerminal) {
+	d.editor, d.revision, d.draft = p.local.ID, p.local.Revision, slices.Clone(p.local.Draft)
+}
+
+func (p *passageView) shellPointer(msg tea.MouseMsg, shown shellViewport) {
+	d := p.terminalDrawer
+	if shown.drawer != d || len(shown.rows) == 0 {
+		return
+	}
+	mouse := msg.Mouse()
+	y := mouse.Y - 3
+	switch msg.(type) {
+	case tea.MouseClickMsg:
+		if d.mode != "live" || mouse.Button != tea.MouseLeft || y < 0 || y >= shown.room || y+shown.top >= len(shown.rows) || mouse.X < shown.x || mouse.X >= shown.x+shown.width {
+			return
+		}
+		d.frozen, d.frozenWrap = shown.rows, shown.wraps
+		blocks := make([]api.ReviewBlock, len(d.frozen))
+		for i, row := range d.frozen {
+			blocks[i].VisibleText = row
+		}
+		d.selection = reading{page: api.ReviewPage{Blocks: blocks}, cells: make([]cellIndex, len(blocks))}
+		p.freezeShellEditor(d)
+		d.mode = "drag"
+	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		if d.mode != "drag" {
+			return
+		}
+	default:
+		return
+	}
+	row := min(len(d.frozen)-1, shown.top+min(shown.room-1, max(0, y)))
+	column := min(shown.width, max(0, mouse.X-shown.x))
+	pos := d.selection.atX(blockSpan{row, 0, len(d.frozen[row])}, column)
+	if _, ok := msg.(tea.MouseClickMsg); ok {
+		d.selection.anchor = pos
+	}
+	d.selection.caret = pos
+	if _, ok := msg.(tea.MouseReleaseMsg); ok {
+		d.mode = "picked"
+	}
+}
+
+func (p *passageView) paintTerminal(place func(int, int, int, string), x, width int) {
+	d := p.terminalDrawer
+	line := func(y int, s string) { place(x, y, width, displaytext.SingleLine(s)) }
+	line(0, "host terminal")
+	if strings.HasPrefix(d.mode, "project") {
+		p.paintProjectActions(line, width)
+		return
+	}
+	switch d.mode {
+	case "running-command":
+		line(2, "running selected command…")
+	case "loading", "starting":
+		line(2, "opening host terminal…")
+	case "listeners", "listener-confirm", "listener-wait":
+		p.paintListeners(line)
+	case "choose":
+		line(1, "choose a shell pane")
+		room := max(1, p.height-6)
+		top := max(0, d.row-room+1)
+		for i := top; i <= min(len(d.choices), top+room-1); i++ {
+			word := "new shell here"
+			if i < len(d.choices) {
+				word = d.choices[i].label
+			}
+			prefix := "  "
+			if i == d.row {
+				prefix = "› "
+			}
+			line(3+i-top, prefix+word)
+		}
+		line(p.height-2, "↑↓ choose · enter open · a project actions · esc close")
+	default:
+		line(1, d.choice.label)
+		rows, wraps := d.frame, d.wraps
+		if d.mode == "select" || d.mode == "picked" || d.mode == "drag" {
+			rows, wraps = d.frozen, d.frozenWrap
+		}
+		room := max(1, p.height-5)
+		top := max(0, len(rows)-room)
+		if d.mode == "select" {
+			top = min(top, max(0, d.row-room/2))
+		}
+		d.painted = shellViewport{drawer: d, rows: rows, wraps: wraps, x: x, top: top, room: room, width: width}
+		for i := top; i < min(len(rows), top+room); i++ {
+			prefix := ""
+			if d.mode == "select" {
+				prefix = "  "
+				if i == d.row {
+					prefix = "› "
+				} else if d.anchor >= 0 && i >= min(d.row, d.anchor) && i <= max(d.row, d.anchor) {
+					prefix = "│ "
+				}
+			}
+			if d.mode == "drag" || d.mode == "picked" {
+				lo, hi := d.selection.sorted()
+				if i >= lo.block && i <= hi.block {
+					a, b := 0, len(rows[i])
+					if i == lo.block {
+						a = lo.offset
+					}
+					if i == hi.block {
+						b = hi.offset
+					}
+					raw := rows[i]
+					selection := []span{
+						{text: displaytext.SingleLine(raw[:a])},
+						{text: displaytext.SingleLine(raw[a:b]), inverse: true},
+						{text: displaytext.SingleLine(raw[b:])},
+					}
+					place(x, 3+i-top, width, p.ground.renderLine(selection))
+					continue
+				}
+			}
+			line(3+i-top, prefix+rows[i])
+		}
+		hint := "shell input · drag to select · ctrl+g actions"
+		if d.mode == "drag" || d.mode == "picked" {
+			hint = "enter attach selection · esc cancel"
+		}
+		if d.mode == "actions" {
+			line(2, "l local listeners")
+			hint = "s select excerpt · i input · x close · g sends ctrl+g"
+		}
+		if d.mode == "select" {
+			hint = "↑↓ line · space anchor · enter attach · esc cancel"
+		}
+		line(p.height-2, hint)
+	}
+	line(p.height-1, p.notice)
+}

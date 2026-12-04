@@ -65,13 +65,56 @@ func (client *Client) reply(ctx context.Context, request Request) Result {
 	if selected.Machine == "" {
 		return Failed("reply_address_unavailable", "not_sent")
 	}
-	body, _ := json.Marshal(struct {
-		Text string `json:"text"`
-	}{request.Text})
-	if len(body) > MaximumInputBytes {
-		return Failed("input_limit", "not_sent")
+	inventory := client.InventoryMachine(ctx, selected.Machine)
+	if !inventory.OK {
+		return inventory
 	}
-	return client.call(ctx, selected, "peer_reply", address.digest, body)
+	var matched Session
+	var foreground api.PeerForeground
+	for _, row := range inventory.Value.(Peer).Sessions {
+		if row.Agent == nil || row.Connection != nil {
+			continue
+		}
+		actor := api.PeerForeground{Provider: row.Agent.Provider, PID: row.Agent.PID, StartIdentity: row.Agent.StartIdentity}
+		if !api.ValidPeerForeground(actor) {
+			continue
+		}
+		result := client.terminalAddress(ctx, selected, row.Ref.Reference, &actor)
+		if !result.OK {
+			switch result.Error.Code {
+			case "ReplyAddressUnavailable", "TerminalUnavailable", "TerminalTargetChanged", "SessionNotFound", "SessionIdentityMismatch":
+				continue // This foreground no longer holds a return address.
+			}
+			return result
+		}
+		if result.Value.(api.PeerAddress).Digest != address.digest {
+			continue
+		}
+		if matched.Agent != nil {
+			return Failed("reply_address_ambiguous", "not_sent")
+		}
+		matched, foreground = row, actor
+	}
+	if matched.Agent == nil {
+		return Failed("reply_address_unavailable", "not_sent")
+	}
+	request.Operation, request.ID, request.Mode = "send", newActionID(), "direct"
+	request.ReviewForeground = &foreground
+	result := client.managedWrite(ctx, request, matched.Ref.Reference)
+	if result.Error != nil && result.Error.Dispatch == "unknown" {
+		result.Error.ActionID = request.ID
+		result.Error.Target = matched.Ref
+	}
+	return result
+}
+
+func (client *Client) terminalAddress(ctx context.Context, target peer, ref Reference, foreground *api.PeerForeground) Result {
+	body, _ := json.Marshal(struct {
+		IdentityToken string              `json:"identityToken"`
+		PaneID        string              `json:"paneId"`
+		Foreground    *api.PeerForeground `json:"foreground,omitempty"`
+	}{ref.IdentityToken, ref.PaneID, foreground})
+	return client.call(ctx, target, "terminal_address", ref.TmuxID, body)
 }
 
 // withReplyAddress verifies one source and composes one line before either
@@ -107,15 +150,10 @@ func (client *Client) withReplyAddress(ctx context.Context, request Request) (te
 			prefixLength++
 		}
 	}
-	body, _ := json.Marshal(struct {
-		IdentityToken string              `json:"identityToken"`
-		PaneID        string              `json:"paneId"`
-		Foreground    *api.PeerForeground `json:"foreground,omitempty"`
-	}{source.IdentityToken, source.PaneID, source.Foreground})
 	// An unreachable implicit source must leave time for one-way delivery.
 	addressContext, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	foundAddress := client.call(addressContext, target, "terminal_address", source.TmuxID, body)
+	foundAddress := client.terminalAddress(addressContext, target, source.Reference, source.Foreground)
 	if !foundAddress.OK {
 		if explicit {
 			return "", false, foundAddress.Error
@@ -125,7 +163,7 @@ func (client *Client) withReplyAddress(ctx context.Context, request Request) (te
 	value := foundAddress.Value.(api.PeerAddress)
 	text = displaytext.SingleLine(value.Sender) + " on " + displaytext.SingleLine(target.Label) + " · skid reply " +
 		machineID[:prefixLength] + "." + value.Digest + "\n" + request.Text
-	if len(text) > api.MaximumTerminalTextBytes {
+	if !api.ValidPromptText(text) {
 		return "", false, Failed("input_limit", "not_sent").Error
 	}
 	return text, true, nil

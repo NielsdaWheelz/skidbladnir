@@ -10,6 +10,14 @@ import kotlinx.serialization.json.*
 
 internal data class ChildProfileChoice(val machine: MachineHandle, val host: String, val profile: ProfileChoice)
 
+private fun asideWrite(fields: JsonObjectBuilder.() -> Unit = {}) = buildJsonObject {
+    fields()
+    put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
+}
+
+private fun JsonObject.confirmedChild() =
+    objectAt("launchReceipt")?.takeIf { it.word("state") == "created" }?.objectAt("child")
+
 /** The child's configured destination, as `api.ReviewAsideSetup` requires it for a context transfer. */
 @Serializable internal data class ChildSetup(val machine: MachineHandle, val profile: String, val provider: String, val account: String,
     val model: String, val cwd: String) {
@@ -32,6 +40,7 @@ internal data class ChildPreview(val manifest: JsonObject, val length: Int, val 
     val manifest: JsonObject? = null,
     val confirmed: Boolean = false,
     val retrySetup: ChildSetup? = null,
+    val workspaceTrust: WorkspaceTrustDecision? = null,
 )
 
 /**
@@ -53,6 +62,11 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
     private var action = draft?.action ?: reviewId()
     private var prepared = draft?.manifest
     private var retrySetup = draft?.retrySetup
+    var workspaceTrust by mutableStateOf(draft?.workspaceTrust)
+        private set
+    val selectedWorkspaceTrust get() = workspaceTrust.takeIf { retrySetup == null || retrySetup == setup }
+    private var hasExistingChild by mutableStateOf(false)
+    val requiresWorkspaceTrust get() = !hasExistingChild && setup?.provider == "Claude" && setup != retrySetup
     val hasPreparation get() = prepared != null
     var confirmed by mutableStateOf(draft?.confirmed ?: false)
         private set
@@ -64,12 +78,15 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
     init {
         if (!confirmed) {
             citation?.let { question.insert(listOf(ReviewSegment(citation = it), ReviewSegment(text = "\n"))) }
-            if (citation != null && prepared != null) { prepared = null; action = reviewId() }
+            if (prepared != null && (citation != null || requiresWorkspaceTrust && workspaceTrust?.phase != WorkspaceTrustPhase.Ready)) {
+                prepared = null
+                action = reviewId()
+            }
         }
         persist()
     }
 
-    fun persist() = save(ChildDraft(question.saved(), aside, action, setup, includeChat, start, prepared, confirmed, retrySetup))
+    fun persist() = save(ChildDraft(question.saved(), aside, action, setup, includeChat, start, prepared, confirmed, retrySetup, workspaceTrust))
     fun finish() { if (canFinish) save(null) }
 
     fun candidates(): List<JsonObject> = question.segments.mapNotNull { it.citation }
@@ -82,27 +99,85 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         preview = null
         prepared = null
         if (old != null) action = reviewId()
+        val decision = workspaceTrust
+        if (retrySetup == null && decision != null && setup?.trustSelection() != decision.selection) {
+            workspaceTrust = null
+            aside = reviewId()
+        }
         persist()
         return old?.word("actionId")
     }
 
     suspend fun cancelPreparation(id: String) {
         try {
-            api.request(parent.lifetime.machine, "DELETE", listOf("review-context", id))
+            api.request(parent.lifetime.machine, "DELETE", listOf("review-context", id), asideWrite())
         } catch (_: ReviewCallFailure) { Unit }
     }
 
-    suspend fun prepare(target: JsonObject) {
-        val chosen = setup ?: throw ReviewCallFailure(null, "choose an agent")
-        val candidates = candidates()
-        if (includeChat && candidates.isEmpty()) throw ReviewCallFailure(null, "history needs a finished reply")
-        preflight(chosen.machine)
+    private fun ChildSetup.trustSelection() = WorkspaceTrustSelection(machine, profile, account, cwd, aside)
+
+    private fun releasePreviousChild(chosen: ChildSetup) {
         if (retrySetup != null && retrySetup != chosen) {
             aside = reviewId()
             retrySetup = null
+            workspaceTrust = null
         }
+    }
+
+    suspend fun advanceWorkspaceTrust(shown: WorkspaceTrustDecision?) {
+        if (!requiresWorkspaceTrust || selectedWorkspaceTrust !== shown) return
+        val chosen = setup ?: return
+        releasePreviousChild(chosen)
+        val credential = api.paired(chosen.machine)
+        val decision = workspaceTrust
+        val result = if (decision == null || decision.phase == WorkspaceTrustPhase.Refused) {
+            if (decision != null) {
+                if (!confirmed) aside = reviewId()
+                workspaceTrust = null
+                persist()
+            }
+            GatewayClient.inspectWorkspaceTrust(credential, chosen.trustSelection(), exactCwd = confirmed)
+        } else {
+            if (decision.selection != chosen.trustSelection() || decision.phase == WorkspaceTrustPhase.Ready) return
+            val grant = decision.phase == WorkspaceTrustPhase.ApprovalNeeded
+            val observation = if (grant) decision.beginGrant() else decision
+            workspaceTrust = observation
+            persist()
+            GatewayClient.checkWorkspaceTrust(credential, observation, grant)
+        }
+        when (result) {
+            is GatewayResult.Success -> {
+                workspaceTrust = result.value
+                status = null
+                persist()
+            }
+            is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
+        }
+    }
+
+    private fun qualifiedSetup(chosen: ChildSetup): ChildSetup {
+        if (chosen.provider != "Claude") return chosen
+        val decision = workspaceTrust
+        if (retrySetup == chosen) {
+            // Existing child birth is reused. Retain the canonical setup it was launched under.
+            return decision?.takeIf { it.selection == chosen.trustSelection() }
+                ?.let { chosen.copy(cwd = it.target.cwd) } ?: chosen
+        }
+        if (decision?.phase != WorkspaceTrustPhase.Ready || decision.selection != chosen.trustSelection()) {
+            throw ReviewCallFailure(null, "Check workspace trust before preparing this question.")
+        }
+        return chosen.copy(cwd = decision.target.cwd)
+    }
+
+    suspend fun prepare(target: JsonObject) {
+        val selected = setup ?: throw ReviewCallFailure(null, "choose an agent")
+        releasePreviousChild(selected)
+        val chosen = qualifiedSetup(selected)
+        val candidates = candidates()
+        if (includeChat && candidates.isEmpty()) throw ReviewCallFailure(null, "history needs a finished reply")
+        preflight(chosen.machine)
         question.composition = null
-        val body = buildJsonObject {
+        val body = asideWrite {
             put("source", productJson.encodeToJsonElement(parent.lifetime))
             if (includeChat) put("range", buildJsonObject {
                 put("target", target)
@@ -127,6 +202,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
     private suspend fun preflight(destination: MachineHandle) {
         if (destination != parent.lifetime.machine) api.requirePassages(parent.lifetime.machine)
         api.requirePassages(destination, worker = true)
+        api.requireManagedSession(destination)
     }
 
     suspend fun showPage(offset: Int) {
@@ -178,7 +254,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         while (offset < length) {
             val page = pageAt(manifest, offset)
             val progress = api.read<JsonObject>(destination, "PUT", listOf("review-asides", aside, "input", manifest.word("actionId")!!),
-                buildJsonObject { put("manifest", manifest); put("page", page.getValue("page")) }, mapOf("offset" to offset.toString()))
+                asideWrite { put("manifest", manifest); put("page", page.getValue("page")) }, mapOf("offset" to offset.toString()))
             val next = progress.getValue("nextOffset").jsonPrimitive.int
             val sealed = progress["sealed"]?.jsonPrimitive?.boolean == true
             if (next < offset + bytes(page).size || next > length || sealed != (next == length) ||
@@ -193,7 +269,12 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
     /** Reserve the turn at the parent's home, then launch the child and submit exactly one first input. */
     suspend fun open(observed: suspend (SessionLifetime) -> TmuxSession?) {
         val prepared = preview ?: throw ReviewCallFailure(null, "preview first")
-        val machine = MachineHandle(prepared.manifest.getValue("destination").jsonObject.word("machine")!!)
+        val destination = prepared.manifest.getValue("destination").jsonObject
+        val machine = MachineHandle(destination.word("machine")!!)
+        if (!hasExistingChild) {
+            val chosen = qualifiedSetup(setup ?: throw ReviewCallFailure(null, "choose an agent"))
+            if (destination != chosen.wire(parent.lifetime)) throw ReviewCallFailure(null, "Question destination changed. Preview it again.")
+        }
         preflight(machine)
         val citations = if (prepared.manifest.word("citationSha256") != null)
             pageAt(prepared.manifest, 0).objectAt("citationManifest") else null
@@ -201,9 +282,10 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         canResume = false
         persist()
         var turn = api.read<JsonObject>(home.machine, "PUT", turnPath,
-            buildJsonObject { put("context", prepared.manifest); put("mode", "direct"); citations?.let { put("citationManifest", it) } })
+            asideWrite { put("context", prepared.manifest); put("mode", "direct"); citations?.let { put("citationManifest", it) } })
         turn = resume(turn, prepared.manifest)
-        val launched = turn.objectAt("launchReceipt")?.objectAt("child")
+        val launched = turn.confirmedChild()
+        hasExistingChild = launched != null
         val receipt = turn.objectAt("receipt")?.word("state")
         child = launched?.let { ref -> observed(SessionLifetime(machine, ref.word("tmuxId")!!, ref.word("identityToken")!!)) }
             ?.let { SessionTarget(machine, it) }
@@ -230,14 +312,15 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         }
         if (retained.word("asideId") != aside || retained.word("actionId") != action) throw ReviewCallFailure(null, "child question changed")
         val host = retained.objectAt("launch")?.objectAt("setup")?.word("machine")?.let(::MachineHandle) ?: return
-        val turn = reconcileInput(retained, host, null)
-        val target = turn.objectAt("launchReceipt")?.objectAt("child")
+        val turn = resume(retained, null)
+        val target = turn.confirmedChild()
+        hasExistingChild = target != null
         child = target?.let { ref -> observed(SessionLifetime(host, ref.word("tmuxId")!!, ref.word("identityToken")!!)) }
             ?.let { SessionTarget(host, it) }
         if (!reopenRefusedQuestion(turn, host)) {
             val receipt = turn.objectAt("receipt")
             val launch = turn.objectAt("launchReceipt")?.word("state")
-            canResume = receipt == null && launch !in setOf("unknown", "refused")
+            canResume = receipt == null && launch != "refused"
             canFinish = receipt?.word("state") in setOf("accepted", "steered", "queued")
             status = when {
                 receipt?.word("state") == "claimed" -> "child opened · checking delivery"
@@ -274,11 +357,13 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         } else {
             aside = reviewId()
             retrySetup = null
+            workspaceTrust = null
         }
         action = reviewId()
         prepared = null
         preview = null
         confirmed = false
+        hasExistingChild = false
         canResume = false
         canFinish = false
         persist()
@@ -290,7 +375,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         return true
     }
 
-    private suspend fun resume(start: JsonObject, manifest: JsonObject): JsonObject {
+    private suspend fun resume(start: JsonObject, manifest: JsonObject?): JsonObject {
         var turn = start
         if (turn.word("asideId") != aside || turn.word("actionId") != action) throw ReviewCallFailure(null, "turn differs")
         val setup = turn.getValue("launch").jsonObject.getValue("setup").jsonObject
@@ -315,29 +400,47 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             stage(submit)
             api.read<JsonObject>(host, "PUT", inputPath, input)
         }
-        return if (observed == receipt) turn else api.read(home.machine, "PUT", turnPath + "receipt", observed)
+        return if (observed == receipt) turn else api.read(home.machine, "PUT", turnPath + "receipt",
+            asideWrite { put("receipt", observed) })
     }
 
-    private suspend fun bind(turn: JsonObject, manifest: JsonObject, setup: JsonObject, host: MachineHandle): JsonObject {
+    private suspend fun bind(turn: JsonObject, manifest: JsonObject?, setup: JsonObject, host: MachineHandle): JsonObject {
         val supervisor = productJson.decodeFromJsonElement<SessionLifetime>(setup.getValue("supervisor"))
         val launchPath = listOf("review-asides", aside)
         val admission = aside.replace("-", "")
         val retained = turn.objectAt("launchReceipt")
         val pendingAdmission = turn["admissionPending"]?.jsonPrimitive?.boolean == true
-        if (retained != null && (retained.word("state") == "refused" && !pendingAdmission || retained.word("state") == "unknown")) return turn
-        var child = if (pendingAdmission && retained != null) retained else try { api.read<JsonObject>(host, "GET", launchPath) }
+        if (retained?.word("state") == "refused" && !pendingAdmission) return turn
+        val previous = if (pendingAdmission && retained != null) retained else try { api.read<JsonObject>(host, "GET", launchPath) }
             catch (e: ReviewCallFailure) { if (e.missing) null else throw e }
-        if (child == null) {
-            if (retained != null) return turn
+        var child = previous ?: run {
+            if (retained != null || manifest == null) return turn
             stage(manifest)
             val reservation = api.read<JsonObject>(supervisor.machine, "POST", listOf("sessions", supervisor.tmuxId, "branch"), buildJsonObject {
                 put("protocol", BRANCH_PROTOCOL); put("action", "reserve"); put("identityToken", supervisor.identityToken)
                 put("machine", host.encoded); put("id", admission)
             })
-            child = if (reservation.word("disposition") == "reserved") api.read<JsonObject>(host, "PUT", launchPath, turn.getValue("launch").jsonObject)
-                else api.read<JsonObject>(host, "GET", launchPath)
+            if (reservation.word("disposition") == "reserved") {
+                val launch = turn.getValue("launch").jsonObject
+                api.read<JsonObject>(host, "PUT", launchPath, asideWrite {
+                    put("setup", launch.getValue("setup")); put("context", launch.getValue("context"))
+                })
+            } else api.read<JsonObject>(host, "GET", launchPath)
         }
-        if (child.word("digest") != turn.word("launchDigest") || child.word("asideId") != aside) throw ReviewCallFailure(null, "child launch differs")
+        fun checkBirth(value: JsonObject) {
+            if (value.word("digest") != turn.word("launchDigest") || value.word("asideId") != aside) {
+                throw ReviewCallFailure(null, "child launch differs")
+            }
+        }
+        checkBirth(child)
+        var pendingReads = 0
+        while (child.word("state") in setOf("launching", "unknown")) {
+            if (manifest == null || pendingReads == 34) return turn
+            delay(350)
+            child = api.read<JsonObject>(host, "GET", launchPath)
+            checkBirth(child)
+            pendingReads++
+        }
         suspend fun complete(born: JsonObject?) = api.request(supervisor.machine, "POST", listOf("sessions", supervisor.tmuxId, "branch"), buildJsonObject {
             put("protocol", BRANCH_PROTOCOL); put("action", "complete"); put("identityToken", supervisor.identityToken); put("id", admission)
             if (born != null) put("registration", buildJsonObject {
@@ -345,26 +448,30 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
                 put("child", buildJsonObject { put("machine", host.encoded); put("tmuxId", born.getValue("tmuxId")); put("identityToken", born.getValue("identityToken")) })
             })
         })
-        suspend fun bound(observed: JsonObject, admissionPending: Boolean = false) = api.read<JsonObject>(home.machine, "PUT", turnPath + "binding", buildJsonObject {
+        suspend fun bound(observed: JsonObject, admissionPending: Boolean = false) = api.read<JsonObject>(home.machine, "PUT", turnPath + "binding", asideWrite {
             put("launch", observed)
             if (admissionPending) put("admissionPending", true)
             observed.objectAt("ready")?.let { put("target", it) }
         })
         when (child.word("state")) {
-            "launching" -> return turn
-            "unknown" -> Unit // keep the supervisor admission pending for an ambiguous birth
-            "refused" -> try { complete(child.objectAt("child")) } catch (e: ReviewCallFailure) { bound(child, admissionPending = true); throw e }
+            "refused" -> {
+                if (child.objectAt("ready") != null) throw ReviewCallFailure(null, "refused child has a writable target")
+                try { complete(child.objectAt("terminal") ?: child.objectAt("child")) }
+                catch (e: ReviewCallFailure) { bound(child, admissionPending = true); throw e }
+            }
             "created" -> complete(child.objectAt("child") ?: throw ReviewCallFailure(null, "child missing from launch"))
             else -> throw ReviewCallFailure(null, "unknown launch state")
         }
         var out = bound(child)
-        if (child.word("state") != "created" || child.objectAt("ready") != null) return out
+        if (child.word("state") != "created" || child.objectAt("ready") != null || manifest == null) return out
         // Wait briefly for the exact child socket; a slower launch stays discoverable for an explicit resume.
         repeat(34) {
             delay(350)
             val observed = api.read<JsonObject>(host, "GET", launchPath)
-            if (observed.word("state") !in setOf("created", "refused") || observed.objectAt("child") != child.objectAt("child") ||
-                observed.word("digest") != turn.word("launchDigest")) throw ReviewCallFailure(null, "child launch changed")
+            checkBirth(observed)
+            if (observed.word("state") !in setOf("created", "refused") || observed.objectAt("child") != child.objectAt("child")) {
+                throw ReviewCallFailure(null, "child launch changed")
+            }
             if (observed.objectAt("ready") != null || observed.word("state") == "refused") { out = bound(observed); return out }
         }
         return out

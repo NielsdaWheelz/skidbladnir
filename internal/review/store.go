@@ -23,9 +23,11 @@ var (
 )
 
 type Store struct {
-	mu      sync.Mutex
-	path    string
-	machine string
+	managedLibexec  string
+	documentReaders chan struct{}
+	mu              sync.Mutex
+	path            string
+	machine         string
 	// A claim without a live dispatcher is reconciled only by observation.
 	dispatching map[string]bool
 	launching   map[string]bool
@@ -33,8 +35,8 @@ type Store struct {
 	resultRetirements map[string]string
 }
 
-func New(dir, machine string) *Store {
-	return &Store{path: filepath.Join(dir, "passage-actions.json"), machine: machine, dispatching: map[string]bool{}, launching: map[string]bool{}}
+func New(dir, machine, managedLibexec string) *Store {
+	return &Store{managedLibexec: managedLibexec, documentReaders: make(chan struct{}, 2), path: filepath.Join(dir, "passage-actions.json"), machine: machine, dispatching: map[string]bool{}, launching: map[string]bool{}}
 }
 
 type reservation struct {
@@ -50,20 +52,28 @@ type collection struct {
 }
 
 type InputClaim struct {
-	ContextHome  *api.SessionRef `json:",omitempty"`
-	Home         string          `json:",omitempty"`
-	ContextAside string          `json:",omitempty"`
-	Socket       string          `json:",omitempty"`
-	WantResult   bool            `json:",omitempty"`
-	Mode         string
-	Receipt      api.ReviewReceipt
+	GoalClear          bool                        `json:",omitempty"`
+	QueueEditUpload    bool                        `json:"queueEditUpload,omitempty"`
+	QueueEditAttempted bool                        `json:",omitempty"`
+	PlanPath           string                      `json:",omitempty"`
+	ThreadReferences   []api.ReviewThreadReference `json:",omitempty"`
+	ContextHome        *api.SessionRef             `json:",omitempty"`
+	Home               string                      `json:",omitempty"`
+	ContextAside       string                      `json:",omitempty"`
+	Socket             string                      `json:",omitempty"`
+	WantResult         bool                        `json:",omitempty"`
+	Mode               string
+	Receipt            api.ReviewReceipt
 }
 
 type document struct {
-	AsideLaunches map[string]api.ReviewAsideChild
-	Revision      uint64
-	Reviews       map[string]*collection
-	Inputs        map[string]InputClaim
+	// Questions are keyed by the winning caller action, including dismissals.
+	Questions      map[string]QuestionDecision         `json:",omitempty"`
+	WorkflowStarts map[string]api.ReviewWorkflowSource `json:",omitempty"`
+	AsideLaunches  map[string]api.ReviewAsideChild
+	Revision       uint64
+	Reviews        map[string]*collection
+	Inputs         map[string]InputClaim
 	// Key presence fences deleted home identities. Only aside-result/ keys retain an acknowledgement fingerprint.
 	Retired map[string]string
 }
@@ -120,6 +130,15 @@ func (s *Store) claim(id string, active map[string]bool, prepare func(*document)
 }
 
 func (s *Store) write(d *document) error {
+	// Never rewrite a store that contains an input this wire schema cannot
+	// reproduce. Its original bytes are needed for old-owner disposition.
+	for _, review := range d.Reviews {
+		for _, entry := range review.Deliveries {
+			if entry.Delivery.Digest != digest(entry.Delivery.Input) {
+				return errors.New("passage actions require disposition with their previous writer")
+			}
+		}
+	}
 	b, err := json.Marshal(d)
 	if err != nil {
 		return err

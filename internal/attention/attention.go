@@ -2,7 +2,10 @@
 // reconcile against and the acknowledgement they return.
 package attention
 
-import "errors"
+import (
+	"errors"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+)
 
 var ErrUnavailable = errors.New("notifications unavailable")
 
@@ -36,14 +39,15 @@ type Machine struct {
 // Session is one session lifetime. Title, Body and Episode are set unless
 // Delivery is Clear; ReadyGeneration and Foreground only while ready is pending.
 type Session struct {
-	Slot            string      `json:"slot"` // native notice identifier
-	Ref             string      `json:"ref"`  // exact click and entry target
-	Title           string      `json:"title,omitempty"`
-	Body            string      `json:"body,omitempty"`
-	Episode         int64       `json:"episode,omitempty"`
-	Delivery        Delivery    `json:"delivery"`
-	ReadyGeneration int64       `json:"readyGeneration,omitempty"`
-	Foreground      *Foreground `json:"foreground,omitempty"`
+	Slot            string              `json:"slot"` // native notice identifier
+	Ref             string              `json:"ref"`  // exact click and entry target
+	Title           string              `json:"title,omitempty"`
+	Body            string              `json:"body,omitempty"`
+	Episode         int64               `json:"episode,omitempty"`
+	Decision        api.PendingDecision `json:"decision,omitzero"`
+	Delivery        Delivery            `json:"delivery"`
+	ReadyGeneration int64               `json:"readyGeneration,omitempty"`
+	Foreground      *Foreground         `json:"foreground,omitempty"`
 }
 
 type Foreground struct {

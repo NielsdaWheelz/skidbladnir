@@ -1,0 +1,398 @@
+package sessions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+)
+
+// RetirementInventory only observes. In particular, it neither adopts an
+// unstamped server nor asks a provider to stop. Call it before pausing clients.
+type RetirementEntry struct {
+	PaneID, Profile, Provider, Account, Thread, Epoch, State, Reason string
+	Executable                                                       string
+	Managed, Compatible, Native, ForegroundUnknown                   bool
+	writer                                                           agentWriter
+	autoWindow                                                       string
+}
+
+func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEntry, error) {
+	server, present, err := manager.tmux.InspectServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	boot, err := process.BootIdentity()
+	if err != nil {
+		return nil, err
+	}
+	var panes []tmux.PaneProcess
+	if present {
+		panes, err = manager.tmux.ReadPaneProcesses(ctx, server.Identity)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var entries []RetirementEntry
+	seenPanes, seenSockets := map[string]bool{}, map[string]bool{}
+	settings := manager.settings.Load()
+	for _, pane := range panes {
+		if seenPanes[pane.PaneID] {
+			continue
+		}
+		seenPanes[pane.PaneID] = true
+		row := RetirementEntry{PaneID: pane.PaneID, State: "blocked"}
+		agent, fg, err := observeAgent(process.PID(pane.PID), settings.profiles, true)
+		switch {
+		case err != nil || fg == nil:
+			row.ForegroundUnknown = true
+			row.Reason = "the foreground process could not be verified"
+		case agent == nil:
+			if process.InteractiveRootShell(process.PID(pane.PID), *fg, settings.shellPath) {
+				continue
+			}
+			// A predecessor gateway can leave a native writer in an ordinary shell.
+			_, row.Native = agentruntime.Classify(*fg)
+			row.Reason = "finish foreground work in this terminal"
+		case agent.WorkerSocket == "":
+			row.Native = true
+			row.Profile, row.Provider = string(agent.Profile), agent.Provider.String()
+			row.Reason = "close the native agent when its work is settled"
+		default:
+			row.Profile, row.Provider = string(agent.Profile), agent.Provider.String()
+			row.Managed = true
+			socket := agent.WorkerSocket
+			if _, err = managedworker.SocketKey(filepath.Dir(manager.recovery.path), socket); err != nil {
+				row.Reason = "the worker socket does not belong to this host"
+				break
+			}
+			seenSockets[socket] = true
+			profile, found := settings.byKey[agent.Profile]
+			if !found {
+				row.Reason = "the worker profile cannot be attributed"
+				break
+			}
+			row.Account, err = agentruntime.AccountScope(profile)
+			env, envErr := process.ObserveForegroundEnvironment(process.PID(pane.PID), *fg)
+			id := env["SKID_LAUNCH_ID"]
+			marker, markerErr := privatefile.Read(manager.workerLockPath(socket), 37)
+			if err != nil || envErr != nil || !api.ValidUUID(id) || markerErr != nil || string(marker) != id+"\n" {
+				row.Reason = "this worker requires manual exit after its outstanding work is settled"
+				break
+			}
+			if err = managedworker.CheckSessionProtocol(ctx, socket); err != nil {
+				row.Reason = "this worker cannot verify conditional retirement; settle it in its original release"
+				break
+			}
+			row.Compatible, row.Executable = true, fg.Executable
+			status, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "session-retire-status"})
+			row.Thread, row.Epoch = status.Thread, status.Epoch
+			if err != nil || !api.ValidAgentThread(row.Thread) || !api.ValidUUID(row.Epoch) {
+				row.Reason = "the worker could not confirm the thread and retirement capability"
+				break
+			}
+			row.writer = agentWriter{Conversation: api.AgentConversation{Provider: row.Provider, Account: row.Account, Thread: row.Thread}, LaunchID: id, Boot: boot, Socket: socket, PID: fg.PID, Start: fg.StartIdentity,
+				Target: &api.Target{TmuxID: pane.SessionID, IdentityToken: server.Identity.SessionToken(pane.SessionID), PaneID: pane.PaneID}}
+			after, err := process.ObserveForeground(process.PID(pane.PID))
+			if err != nil || after != *fg {
+				row.Reason = "the foreground changed during retirement inspection"
+				break
+			}
+			if status.State == "ready" {
+				row.State = "ready"
+			} else {
+				row.Reason = status.Reason
+				if row.Reason == "" {
+					row.Reason = "the native worker could not verify a settled session"
+				}
+			}
+		}
+		entries = append(entries, row)
+	}
+	if present {
+		last, err := manager.tmux.ReadPaneProcesses(ctx, server.Identity)
+		if err != nil || !slices.Equal(panes, last) {
+			return nil, errors.New("the terminal workspace changed during retirement inspection")
+		}
+	}
+	// A native daemon can retain its generation lease after its pane disappears.
+	// Never authorize a workspace shutdown from the absence of a tmux row.
+	dir := filepath.Join(filepath.Dir(manager.recovery.path), "agent-writers")
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, f.Name())
+		data, err := privatefile.Read(path, 1<<16)
+		var saved agentWriter
+		if err != nil || strictjson.Decode(data, &saved) != nil || manager.writerPath(saved.Conversation) != path {
+			return nil, errors.New("a saved conversation writer cannot be inspected")
+		}
+		saved, err = manager.readWriter(saved.Conversation)
+		if err != nil {
+			return nil, err
+		}
+		if seenSockets[saved.Socket] || manager.previousWriterExited(saved, boot) {
+			continue
+		}
+		row := RetirementEntry{Provider: saved.Conversation.Provider, Account: saved.Conversation.Account, Thread: saved.Conversation.Thread, State: "blocked", Managed: true, Reason: "the previous worker or native daemon has no verified exit", writer: saved}
+		if saved.Target != nil {
+			row.PaneID = saved.Target.PaneID
+		}
+		entries = append(entries, row)
+	}
+	return entries, nil
+}
+
+type retirementReceipt struct {
+	ID     string `json:"id"`
+	Thread string `json:"thread"`
+	Epoch  string `json:"epoch"`
+	State  string `json:"state"`
+}
+
+type retirementAttempt struct {
+	Receipt    retirementReceipt `json:"receipt"`
+	Writer     agentWriter       `json:"writer"`
+	AutoWindow string            `json:"autoWindow,omitempty"`
+}
+
+func (m *Manager) retirementPath(id string) string {
+	return filepath.Join(filepath.Dir(m.recovery.path), "agent-retirements", id+".json")
+}
+
+func (m *Manager) readRetirement(id string) (retirementAttempt, error) {
+	var a retirementAttempt
+	data, err := privatefile.Read(m.retirementPath(id), 1<<16)
+	if err != nil {
+		return a, err
+	}
+	if strictjson.Decode(data, &a) != nil || a.Writer.LaunchID != id || !api.ValidUUID(a.Receipt.ID) || !api.ValidUUID(a.Receipt.Epoch) || a.Receipt.Thread != a.Writer.Conversation.Thread {
+		return a, errors.New("invalid saved retirement identity")
+	}
+	switch a.Receipt.State {
+	case "pending", "blocked", "retired":
+		return a, nil
+	}
+	return a, errors.New("invalid saved retirement state")
+}
+
+func (m *Manager) retirementObservation(a retirementAttempt) (string, error) {
+	marker := filepath.Join(managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), "managed-"+filepath.Base(a.Writer.Socket)+".retired.json")
+	data, err := privatefile.Read(marker, 4096)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var r retirementReceipt
+	if strictjson.Decode(data, &r) != nil || !api.ValidUUID(r.ID) || !api.ValidUUID(r.Epoch) || !api.ValidAgentThread(r.Thread) || (r.State != "retired" && r.State != "draining" && r.State != "blocked") {
+		return "", errors.New("invalid native retirement receipt")
+	}
+	if r.ID != a.Receipt.ID {
+		if r.State == "draining" {
+			return "", errors.New("another native retirement is unresolved")
+		}
+		return "", nil
+	}
+	if r.Thread != a.Receipt.Thread || r.Epoch != a.Receipt.Epoch {
+		return "", errors.New("native retirement receipt changed target")
+	}
+	return r.State, nil
+}
+
+// A crashed installer can leave a settled worker's original shell behind. A
+// terminal receipt, its matching saved attempt and the released generation
+// together preserve that checkpoint entry across installer or gateway restart.
+func (m *Manager) settledRetirements(recipe *checkpoint) map[string]retirementAttempt {
+	settled := map[string]retirementAttempt{}
+	for pane, agent := range recipe.Agents {
+		if agent.Resume == nil {
+			continue
+		}
+		c := api.AgentConversation{Provider: agent.Provider.String(), Account: agent.Resume.AccountScope, Thread: agent.Resume.ID}
+		w, err := m.readWriter(c)
+		if err != nil {
+			continue
+		}
+		a, err := m.readRetirement(w.LaunchID)
+		if err != nil || a.Writer.Conversation != c || a.Writer.Socket != w.Socket || a.Writer.Boot != recipe.Source.BootID {
+			continue
+		}
+		target := a.Writer.Target
+		if target == nil || target.PaneID != pane || target.IdentityToken != recipe.Source.Server.SessionToken(target.TmuxID) {
+			continue
+		}
+		state, err := m.retirementObservation(a)
+		if err == nil && state == "retired" && m.previousWriterExited(a.Writer, recipe.Source.BootID) {
+			settled[pane] = a
+		}
+	}
+	return settled
+}
+
+// retireWorker runs with the external checkpoint writer held and all gateway
+// effects fenced. An unknown native attempt is observed. A lost dispatch may
+// rejoin only its original worker using that worker's durable idempotent id.
+func (manager *Manager) retireWorker(ctx context.Context, row RetirementEntry) error {
+	w := row.writer
+	path := manager.retirementPath(w.LaunchID)
+	attempt, err := manager.readRetirement(w.LaunchID)
+	if err == nil {
+		same := attempt.Receipt.Thread == row.Thread && attempt.Receipt.Epoch == row.Epoch && attempt.Writer.PID == w.PID && attempt.Writer.Start == w.Start
+		if attempt.Receipt.State != "blocked" && !same {
+			return errors.New("the prior retirement has a different target")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	save := func() error {
+		b, err := json.Marshal(attempt)
+		if err != nil {
+			return err
+		}
+		return privatefile.WriteFile(path, b)
+	}
+	if attempt.Receipt.ID == "" || attempt.Receipt.State == "blocked" {
+		id := localLaunchID("retire", w.LaunchID+"\x00"+row.Epoch+"\x00"+attempt.Receipt.ID)
+		attempt = retirementAttempt{Writer: w, AutoWindow: row.autoWindow, Receipt: retirementReceipt{ID: id, Thread: row.Thread, Epoch: row.Epoch, State: "pending"}}
+		if err := save(); err != nil {
+			return err
+		}
+	}
+	observation, err := manager.retirementObservation(attempt)
+	if err != nil {
+		return err
+	}
+	if observation == "" && attempt.Receipt.State == "pending" {
+		// The worker pins the first native effect for this id before its first
+		// native call. A duplicate reads that record without signaling again.
+		// Only redeliver to the same still-live, still-ready original generation.
+		p, err := process.Observe(w.PID)
+		if err != nil || p.StartIdentity != w.Start {
+			return errors.New("original retirement worker exited")
+		}
+		data, err := privatefile.Read(manager.workerLockPath(w.Socket), 37)
+		if err != nil || string(data) != w.LaunchID+"\n" {
+			return errors.New("original retirement generation changed")
+		}
+		status, err := managedworker.Call(ctx, w.Socket, managedworker.Request{Op: "session-retire-status"})
+		if err != nil || status.State != "ready" || status.Thread != attempt.Receipt.Thread || status.Epoch != attempt.Receipt.Epoch {
+			return errors.New("original retirement target is unavailable or no longer ready")
+		}
+		event, err := managedworker.Call(ctx, w.Socket, managedworker.Request{Op: "session-retire", SessionProtocol: api.ManagedSessionProtocol, ID: attempt.Receipt.ID, Thread: attempt.Receipt.Thread, Epoch: attempt.Receipt.Epoch})
+		if err == nil && event.State == "blocked" {
+			attempt.Receipt.State = "blocked"
+			return errors.Join(fmt.Errorf("worker in pane %s refused retirement: %s", row.PaneID, event.Reason), save())
+		}
+	}
+	poll, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tick := time.NewTicker(30 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		state, err := manager.retirementObservation(attempt)
+		if err == nil {
+			switch state {
+			case "retired":
+				if manager.previousWriterExited(w, w.Boot) {
+					attempt.Receipt.State = "retired"
+					return save()
+				}
+			case "blocked":
+				attempt.Receipt.State = "blocked"
+				return errors.Join(errors.New("the native provider refused retirement"), save())
+			}
+		}
+		select {
+		case <-poll.Done():
+			return fmt.Errorf("retirement of pane %s is unresolved; observe operation %s", row.PaneID, attempt.Receipt.ID)
+		case <-tick.C:
+		}
+	}
+}
+
+// Retire rechecks every live target before issuing the first effect, then
+// verifies the exact server and pane graph again with only idle shells left.
+func (restart *RuntimeRestart) Retire(ctx context.Context) error {
+	if restart.lock == nil {
+		return errors.New("the checkpoint writer is required")
+	}
+	if restart.pending {
+		return nil
+	}
+	manager := restart.manager
+	entries, err := manager.RetirementInventory(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range entries {
+		a := restart.recipe.Agents[row.PaneID]
+		if row.State != "ready" {
+			return fmt.Errorf("pane %s: %s", row.PaneID, row.Reason)
+		}
+		if a.Resume == nil || row.Provider != a.Provider.String() || row.Account != a.Resume.AccountScope || row.Thread != a.Resume.ID || row.Profile != string(a.Resume.Profile) {
+			return errors.New("a retirement target changed since the workspace checkpoint")
+		}
+	}
+	settled := manager.settledRetirements(&restart.recipe)
+	if len(entries)+len(settled) != len(restart.recipe.Agents) {
+		return errors.New("a checkpointed worker is missing from the retirement inventory")
+	}
+	auto, err := manager.tmux.AutomaticWindowNames(ctx, restart.observed.Identity)
+	if err != nil {
+		return err
+	}
+	if failure := manager.writeCheckpoint(restart.recipe); failure != nil {
+		return errors.New("the validated workspace checkpoint could not be saved")
+	}
+	for _, row := range entries {
+		for _, window := range restart.recipe.Windows {
+			if window.ActivePaneKey == row.PaneID && auto[window.Key] {
+				row.autoWindow = window.Key
+				break
+			}
+		}
+		if err = manager.retireWorker(ctx, row); err != nil {
+			return err
+		}
+	}
+	remaining, err := manager.RetirementInventory(ctx)
+	if err != nil {
+		return err
+	}
+	if len(remaining) != 0 {
+		return errors.New("new or unresolved foreground work remains after retirement")
+	}
+	ids := make([]string, 0, len(restart.recipe.Sessions))
+	for _, s := range restart.recipe.Sessions {
+		ids = append(ids, s.Key)
+	}
+	fresh, fail := manager.captureCheckpoint(ctx, restart.observed.Identity, ids)
+	if fail != nil || fresh.Source != restart.recipe.Source {
+		return errors.New("the terminal source changed during conditional retirement")
+	}
+	settled = manager.settledRetirements(&restart.recipe)
+	if len(settled) != len(restart.recipe.Agents) || !manager.sameRetiredWorkspace(ctx, restart.recipe, fresh, settled) {
+		return errors.New("the terminal workspace changed during conditional retirement")
+	}
+	return nil
+}

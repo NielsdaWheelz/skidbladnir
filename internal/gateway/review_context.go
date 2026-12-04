@@ -30,8 +30,8 @@ func (g *Gateway) reviewContext(w http.ResponseWriter, r *http.Request) {
 		page, err := g.reviews.ContextPage(action, offset)
 		reviewResult(w, page, err)
 	case http.MethodDelete:
-		if r.ContentLength != 0 {
-			reviewError(w, review.ErrInvalid)
+		req, ok := decodeJSON[api.ReviewContextCancel](w, r)
+		if !ok || !requireManagedReviewProtocol(w, req.SessionProtocol) {
 			return
 		}
 		if err := g.reviews.CancelContext("", action); err != nil {
@@ -41,18 +41,15 @@ func (g *Gateway) reviewContext(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodPut:
 		req, ok := decodeJSON[api.ReviewContextPrepare](w, r)
-		if !ok {
+		if !ok || !requireManagedReviewProtocol(w, req.SessionProtocol) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		var history func(io.Writer) (api.ReviewContextBounds, error)
 		if req.Range != nil {
-			var err error
-			history, err = g.reviewHistoryWriter(ctx, *req.Range)
-			if err != nil {
-				reviewError(w, err)
-				return
+			history = func(out io.Writer) (api.ReviewContextBounds, error) {
+				return g.writeReviewHistory(ctx, out, *req.Range)
 			}
 		}
 		manifest, err := g.reviews.PrepareContext(ctx, action, req, history)
@@ -70,8 +67,8 @@ func (g *Gateway) reviewContext(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) reviewAsideInput(w http.ResponseWriter, r *http.Request) {
 	aside, action := r.PathValue("s"), r.PathValue("a")
 	if r.Method == http.MethodDelete {
-		if r.ContentLength != 0 {
-			reviewError(w, review.ErrInvalid)
+		req, ok := decodeJSON[api.ReviewContextCancel](w, r)
+		if !ok || !requireManagedReviewProtocol(w, req.SessionProtocol) {
 			return
 		}
 		if err := g.reviews.CancelContext(aside, action); err != nil {
@@ -87,7 +84,7 @@ func (g *Gateway) reviewAsideInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, ok := decodeJSON[api.ReviewContextStage](w, r)
-	if !ok {
+	if !ok || !requireManagedReviewProtocol(w, page.SessionProtocol) {
 		return
 	}
 	progress, err := g.reviews.StageContext(aside, action, offset, page)
@@ -98,24 +95,22 @@ func (g *Gateway) reviewAsideInput(w http.ResponseWriter, r *http.Request) {
 	reviewResult(w, progress, err)
 }
 
-func (g *Gateway) reviewHistoryWriter(ctx context.Context, r api.ReviewContextRange) (func(io.Writer) (api.ReviewContextBounds, error), error) {
+func (g *Gateway) writeReviewHistory(ctx context.Context, out io.Writer, r api.ReviewContextRange) (api.ReviewContextBounds, error) {
 	t := r.Target
 	pane := sessions.TerminalTarget{TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID}
 	source, actor, err := g.reviewActor(ctx, pane)
 	actor.Thread = t.Thread
 	if err != nil || actor != t || source.Agent == nil || source.Agent.WorkerSocket == "" {
-		return nil, review.ErrStale
+		return api.ReviewContextBounds{}, review.ErrStale
 	}
 	if err := managedworker.CheckPassageProtocol(ctx, source.Agent.WorkerSocket); err != nil {
-		return nil, err
+		return api.ReviewContextBounds{}, err
 	}
-	return func(out io.Writer) (api.ReviewContextBounds, error) {
-		return writeHistoryRange(out, r, func(cursor string) (managedworker.Page, error) {
-			readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			return managedworker.ReviewPage(readCtx, source.Agent.WorkerSocket, cursor, t.Thread)
-		})
-	}, nil
+	return writeHistoryRange(out, r, func(cursor string) (managedworker.Page, error) {
+		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return managedworker.ReviewPage(readCtx, source.Agent.WorkerSocket, cursor, t.Thread)
+	})
 }
 
 func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string) (managedworker.Page, error)) (bounds api.ReviewContextBounds, err error) {
@@ -126,7 +121,7 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 	for _, target := range r.Candidates {
 		pending[target] = true
 	}
-	type boundary struct{ turn, cutoff string }
+	type boundary struct{ nativeThread, turn, cutoff string }
 	enclosing := make(map[boundary]bool)
 
 	for {
@@ -152,7 +147,7 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 			// A native row can be split across transport pages. Observe the candidate once,
 			// then keep writing all windows of the actual endpoint.
 			reply := item.IsReply()
-			enclosure := boundary{item.Turn, item.Cutoff}
+			enclosure := boundary{item.NativeThread, item.Turn, item.Cutoff}
 			resolved := false
 			if pending[item] {
 				delete(pending, item)
@@ -176,8 +171,11 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 				started = true
 				bounds.MissingBefore = false
 			}
+			if item.Projection != api.ReviewItemProjectionVersion(item.Provider, item.ItemKind) {
+				return bounds, errContextGap
+			}
 			if !block.Sealed || item.Cutoff == "" || item.Kind != "item" ||
-				item.Thread != r.Target.Thread || item.Provider != r.Candidates[0].Provider || item.Projection != r.Candidates[0].Projection {
+				item.Thread != r.Target.Thread || item.Provider != r.Candidates[0].Provider {
 				return bounds, errContextEndpoint
 			}
 			if block.StartByte != 0 && !block.Continues(previous) {
@@ -222,14 +220,14 @@ func (g *Gateway) verifyAsideInput(action string, in api.ReviewInput, socket str
 		return nil
 	}
 	if !review.ValidSealedInput(in) || ref.Manifest.ActionID != action ||
-		socket != managedworker.SocketPath(g.stateDir, asideWorkerKey(ref.AsideID)) {
+		socket != g.sessions.AgentLaunchSocket(ref.AsideID) {
 		return review.ErrStale
 	}
 	child, _, err := g.reviews.AsideChild(ref.AsideID)
 	if err != nil {
 		return err
 	}
-	if child.State != "created" || child.Ready == nil || *child.Ready != in.Target ||
+	if child.State != "created" || child.Ready == nil || *child.Ready != in.Target || child.ReadyEpoch != in.Epoch ||
 		child.EffectiveModel != ref.EffectiveModel || child.Destination == nil || *child.Destination != ref.Manifest.Destination {
 		return review.ErrStale
 	}

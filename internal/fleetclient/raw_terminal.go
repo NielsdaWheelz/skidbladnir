@@ -1,0 +1,70 @@
+package fleetclient
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+)
+
+// RawTerminalTarget carries one selected inventory row across to the terminal
+// process. Session control references continue to identify a pane separately.
+type RawTerminalTarget struct {
+	Reference
+	Generation string `json:"generation"`
+}
+
+func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
+	ref := row.Ref.Reference
+	ref.PaneID = pane.PaneID
+	return RawTerminalTarget{Reference: ref, Generation: pane.Generation}
+}
+
+func (target RawTerminalTarget) valid() bool {
+	return target.Reference.valid() && api.ValidUUID(target.Generation)
+}
+
+func (target RawTerminalTarget) Encode() string {
+	encoded, _ := json.Marshal(target)
+	return base64.RawURLEncoding.EncodeToString(encoded)
+}
+
+func DecodeRawTerminalTarget(encoded string) (RawTerminalTarget, error) {
+	var target RawTerminalTarget
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if len(encoded) > 4096 || err != nil || json.Unmarshal(data, &target) != nil || !target.valid() || target.Encode() != encoded {
+		return RawTerminalTarget{}, errors.New("invalid raw terminal target")
+	}
+	return target, nil
+}
+
+func (client *Client) ShellGrid(ctx context.Context, target RawTerminalTarget) (api.TerminalGrid, error) {
+	var grid api.TerminalGrid
+	request := map[string]string{"identityToken": target.IdentityToken, "paneId": target.PaneID, "generation": target.Generation}
+	err := client.Review(ctx, target.Machine, http.MethodPost, "/v1/sessions/"+target.TmuxID+"/terminal/grid", request, &grid)
+	if err == nil && (grid.Generation != target.Generation || len(grid.Rows) == 0 || len(grid.Rows) != len(grid.Wrapped)) {
+		err = Failed("TerminalTargetChanged", "not_sent").Error
+	}
+	return grid, err
+}
+
+// RunShellBlock opens only the raw pane returned for this explicit run. A lost reply is ambiguous.
+func (client *Client) RunShellBlock(ctx context.Context, in api.ReviewShellRun) (RawTerminalTarget, error) {
+	var result api.ObservedSession
+	ref := in.Target.Session
+	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/reviews/"+ref.Handle()+"/shell-blocks", in, &result); err != nil {
+		return RawTerminalTarget{}, err
+	}
+	row, ok := clientSession(result.Session, ref.Machine)
+	if !ok || result.Session.Agent != nil || row.Connection != nil || len(row.RawPanes) != 1 || row.RawPanes[0].PaneID != row.ActivePaneID {
+		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
+	}
+	target := row.RawTerminal(row.RawPanes[0])
+	if !target.valid() {
+		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
+	}
+	return target, nil
+}

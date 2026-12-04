@@ -13,13 +13,22 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+type fieldEdit int
+
+const (
+	insertTyped fieldEdit = iota
+	insertPaste
+	eraseLast
+)
+
 func (m *model) backspace() tea.Cmd {
-	return m.editText("", true)
+	return m.editText("", eraseLast)
 }
 
 // editText changes the active field. Erasing is a key action, so an empty
 // insertion leaves even an accepted parent and its candidate alone.
-func (m *model) editText(text string, erase bool) tea.Cmd {
+func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
+	erase := edit == eraseLast
 	if !erase && text == "" {
 		return nil
 	}
@@ -34,6 +43,13 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 	case m.fold.lost != nil:
 		draft := m.fold.lost
 		draft.text = change(draft.text)
+	case m.fold.usageHistory != nil && m.fold.usageHistory.priceScreen == "edit":
+		d := m.fold.usageHistory.draft
+		if next := change(d.fields[d.field]); (d.field != 0 || !d.existing) && next != d.fields[d.field] {
+			d.fields[d.field] = next
+			d.touched[d.field] = true
+			d.error = ""
+		}
 	case m.busy:
 	case m.fold.kind == foldNone && m.sessionSearch.typing:
 		if !erase {
@@ -44,6 +60,26 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 		m.editMetadataText(change(m.metadata.draft))
 	case m.fold.kind == foldParent && !m.parentEditor.settling && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
+	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
+		return nil
+	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
+		p := m.fold.conversations
+		value := change(p.bulkWake)
+		if len(value) <= 16 {
+			p.bulkWake = value
+		}
+	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
+		query := m.fold.conversations.query
+		if value := change(query); value != query {
+			return m.searchConversations(value)
+		}
+	case m.fold.kind == foldDraft && m.form.defaults != nil && m.form.defaults.editor != nil:
+		m.editDefaultsText(change)
+	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
+		if edit == insertPaste && !m.form.send.waiting && m.form.send.field == "" {
+			return m.pasteInitialPrompt(text)
+		}
+		return m.editInitialPrompt(change)
 	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
 		draft := m.draftText()
 		if value := change(draft); value != draft {
@@ -55,6 +91,14 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
+	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
+		action, back := p.lifecycle.key(message)
+		if back {
+			p.lifecycle = nil
+			return m.searchConversations(p.query)
+		}
+		return action
+	}
 	pressed := message.String()
 	if m.quotaDetails.pending != nil {
 		return nil
@@ -99,7 +143,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.closeFold()
 		return nil
 	}
-	return m.editText(message.Text, false)
+	return m.editText(message.Text, insertTyped)
 }
 
 // closeFold presses each open fold's escape until none is open, so every fold
@@ -151,6 +195,8 @@ func (m *model) keys() []key {
 		entries = m.lostKeys()
 	case m.fold.kind == foldDetails:
 		entries = m.detailKeys()
+	case m.fold.kind == foldUsageHistory:
+		entries = m.usageHistoryKeys()
 	case m.fold.kind == foldQuota:
 		entries = m.quotaDetailKeys()
 	case m.fold.kind == foldBranch:
@@ -175,8 +221,38 @@ func (m *model) keys() []key {
 		entries = m.metadataKeys()
 	case m.fold.kind == foldDraft:
 		entries = m.draftKeys()
+	case m.fold.kind == foldConversations:
+		entries = m.conversationKeys()
 	case m.fold.kind == foldTerminal:
 		entries = m.terminalKeys()
+	case m.fold.kind == foldRawPane:
+		entries = []key{
+			{keys: []string{"up"}, show: "↑↓", label: "choose pane", rank: 2, act: func(m *model) tea.Cmd {
+				m.fold.rawIndex = max(0, m.fold.rawIndex-1)
+				return nil
+			}},
+			{keys: []string{"down"}, act: func(m *model) tea.Cmd {
+				m.fold.rawIndex = min(len(m.fold.rawPanes)-1, m.fold.rawIndex+1)
+				return nil
+			}},
+			{keys: []string{"enter"}, show: "enter", label: "attach", rank: 1, act: func(m *model) tea.Cmd {
+				choice := m.fold
+				m.fold = fold{}
+				row := m.rowForReference(choice.request.Ref)
+				pane := choice.rawPanes[choice.rawIndex]
+				if row == nil || !row.Available || !slices.ContainsFunc(row.Session.RawPanes, func(current api.RawPane) bool {
+					return current.PaneID == pane.PaneID && current.Generation == pane.Generation
+				}) {
+					m.fail("the selected shell pane changed. reopen the pane chooser.")
+					return nil
+				}
+				return m.openRawPane(row, pane)
+			}},
+			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd {
+				m.fold = fold{}
+				return nil
+			}},
+		}
 	case m.fold.kind == foldKeys:
 		entries = []key{{keys: []string{"esc", "q", "?"}, show: "esc", label: "close", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }}}
@@ -238,12 +314,22 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
 			can: func(m *model) string {
+				if m.parkedLaunch != nil {
+					return m.foldRoom(fold{kind: foldDraft})
+				}
 				if m.peerIndex(defaultMachine.Handle) < 0 {
 					return defaultMachine.Label + " is no longer listed; nothing was sent."
 				}
 				return m.foldRoom(fold{kind: foldDraft})
 			},
 			act: func(m *model) tea.Cmd {
+				if saved := m.parkedLaunch; saved != nil {
+					m.parkedLaunch = nil
+					return m.openDraft(*saved, formCreate, false)
+				}
+				if i := m.peerIndex(defaultMachine.Handle); i >= 0 && len(m.peers[i].Profiles) > 0 {
+					draft.launch = launchChoice{kind: fleetclient.LaunchAgent}
+				}
 				return m.openDraft(draft, formMachine, false)
 			}},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
@@ -256,18 +342,24 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {
+				if m.parkedLaunch != nil {
+					return "a launch is parked · N checks its receipt"
+				}
 				if refusal := localRowGuard("create")(m); refusal != "" {
 					return refusal
 				}
 				return m.foldRoom(fold{kind: foldDraft, seeded: true})
 			},
 			act: (*model).seededDraft},
-		{keys: []string{"x"}, show: "x", label: "interrupt and close…", group: "session", rank: 5,
+		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
 			can: rowGuard("close", false), act: (*model).openClose},
 		{keys: []string{"s"}, show: "s", label: "interrupt…", group: "session", rank: 9,
 			can: func(m *model) string {
 				if refusal := rowGuard("interrupt", false)(m); refusal != "" {
 					return refusal
+				}
+				if m.selectedRow().Session.Agent != nil {
+					return "open the conversation to see its available controls."
 				}
 				return m.foldRoom(m.interruption())
 			}, act: func(m *model) tea.Cmd { m.fold = m.interruption(); return nil }},
@@ -285,6 +377,8 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
 		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: func(m *model) tea.Cmd { m.openParent(); return nil }},
+		{keys: []string{"P"}, show: "P", label: "shell panes…", group: "session",
+			can: rowGuard("choose a shell pane", true), act: func(m *model) tea.Cmd { return m.chooseRawPane(m.selectedRow()) }},
 		{keys: []string{"tab"}, show: "tab", label: "next needing input", group: "session", rank: 4,
 			can: queuedGuard(1), act: queuedMove(1)},
 		{keys: []string{"shift+tab"}, show: "shift-tab", label: "previous", group: "session",
@@ -302,6 +396,7 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"d"}, show: "d", label: "read checkout changes", group: "session",
 			can: (*model).checkoutShortcutRefusal, act: func(m *model) tea.Cmd { return m.sideShortcut(sideDiff) }},
 		m.usageKey(11),
+		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "usage history", group: "browser", rank: 13, act: (*model).openUsageHistory},
 		{keys: []string{"U"}, show: "U", label: "usage details", group: "browser", rank: 12, act: (*model).openQuotaDetails},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
@@ -535,7 +630,6 @@ func (m *model) keyMap(width, capacity int) []line {
 		label string
 	}{
 		{api.SignRequest, " request"}, {api.SignError, " error"}, {api.SignReady, " ready"},
-		{api.SignInterrupted, " interruption"}, {api.SignMenu, " menu"},
 		{api.SignWorking, " working"}, {api.SignIdle, " idle"}, {api.SignUnknown, " unknown"},
 		{api.SignTerminal, " terminal"}, {"", ": work continues"},
 	} {

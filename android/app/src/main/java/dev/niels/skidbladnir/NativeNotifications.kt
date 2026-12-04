@@ -11,14 +11,16 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
 
 private const val NEEDS_INPUT_CHANNEL = "needs-input"
 private const val NOTIFICATION_OPEN = "dev.niels.skidbladnir.NOTIFICATION_OPEN"
 private const val NOTICE_SLOT = "skid.slot"
 private const val NOTICE_MACHINE = "skid.machine"
 private const val NOTICE_REFERENCE = "skid.reference"
+private const val NOTICE_DECISION = "skid.decision"
 private const val NOTICE_EPISODE = "skid.episode"
-internal data class NotificationClick(val ref: String, val slot: String, val episode: Long)
+internal data class NotificationClick(val ref: String, val slot: String, val episode: Long, val decision: NotificationDecision?)
 
 /** The os notification shade, one notice per slot (tag = slot, id 0). Only the owner's sync loop calls it. */
 internal class NativeNotifications(private val context: Context) {
@@ -38,11 +40,13 @@ internal class NativeNotifications(private val context: Context) {
             val extras = status.notification.extras
             NotificationNotice(status.tag.orEmpty(), extras.getString(NOTICE_MACHINE).orEmpty(), extras.getString(NOTICE_REFERENCE).orEmpty(),
                 extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
-                extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(), extras.getLong(NOTICE_EPISODE))
+                extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(), extras.getLong(NOTICE_EPISODE),
+                extras.getString(NOTICE_DECISION)?.let { productJson.decodeFromString<NotificationDecision>(it) })
         }
     } catch (_: SecurityException) { null }
 
     fun post(notice: NotificationNotice, silent: Boolean) {
+        val decision = notice.decision?.let { productJson.encodeToString(it) }
         val click = Intent(context, MainActivity::class.java).apply {
             action = NOTIFICATION_OPEN
             data = Uri.Builder().scheme("skid-notice").authority("open").appendPath(notice.slot).appendPath(notice.episode.toString()).build()
@@ -50,6 +54,7 @@ internal class NativeNotifications(private val context: Context) {
             putExtra(NOTICE_SLOT, notice.slot)
             putExtra(NOTICE_EPISODE, notice.episode)
             putExtra(NOTICE_REFERENCE, notice.ref)
+            putExtra(NOTICE_DECISION, decision)
         }
         val dismiss = Intent(context, NotificationDismissReceiver::class.java).apply {
             data = Uri.Builder().scheme("skid-notice").authority("dismiss").appendPath(notice.slot).appendPath(notice.episode.toString()).build()
@@ -69,6 +74,7 @@ internal class NativeNotifications(private val context: Context) {
             .setExtras(android.os.Bundle().apply {
                 putString(NOTICE_MACHINE, notice.machine)
                 putString(NOTICE_REFERENCE, notice.ref)
+                putString(NOTICE_DECISION, decision)
                 putLong(NOTICE_EPISODE, notice.episode)
             })
             .build()
@@ -87,7 +93,10 @@ internal fun notificationClick(intent: Intent): NotificationClick? {
     if (intent.action != NOTIFICATION_OPEN) return null
     val ref = intent.getStringExtra(NOTICE_REFERENCE) ?: return null
     val slot = intent.getStringExtra(NOTICE_SLOT) ?: return null
-    return NotificationClick(ref, slot, intent.getLongExtra(NOTICE_EPISODE, 0))
+    val decision = intent.getStringExtra(NOTICE_DECISION)?.let {
+        try { productJson.decodeFromString<NotificationDecision>(it) } catch (_: IllegalArgumentException) { return null }
+    }
+    return NotificationClick(ref, slot, intent.getLongExtra(NOTICE_EPISODE, 0), decision)
 }
 
 /** A swipe acknowledges the episode for the owner on every device. */

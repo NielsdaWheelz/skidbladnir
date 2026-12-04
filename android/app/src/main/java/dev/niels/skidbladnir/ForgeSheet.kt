@@ -1,8 +1,12 @@
 package dev.niels.skidbladnir
 
 import androidx.compose.animation.animateColorAsState
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,6 +53,7 @@ internal fun ForgeSheet(
     machines: List<MachineState>,
     controller: SkidbladnirController,
 ) {
+    val savingUsagePrice = remember { mutableStateOf(false) }
     val pageVisible = forge.surface != ForgeSurface.Form
     var lit by remember { mutableStateOf(false) }
     var focusDirectoryOnReturn by remember { mutableStateOf(false) }
@@ -60,13 +65,18 @@ internal fun ForgeSheet(
     LaunchedEffect(Unit) { lit = true }
 
     ModalBottomSheet(
-        onDismissRequest = if (forge.surface == ForgeSurface.Quota) controller::closeForgeQuota else controller::dismissForge,
+        onDismissRequest = when (forge.surface) {
+            ForgeSurface.Quota -> controller::closeForgeQuota
+            ForgeSurface.UsageHistory -> { { if (!savingUsagePrice.value) controller.closeUsageHistory() } }
+            is ForgeSurface.Conversations -> controller::closeForgeConversations
+            else -> controller::dismissForge
+        },
         modifier = if (pageVisible) Modifier.fillMaxHeight() else Modifier,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = NidavellirShapes.Sheet,
         containerColor = containerColor,
-        sheetGesturesEnabled = forge.quota?.spending == null,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !pageVisible),
+        sheetGesturesEnabled = forge.quota?.spending == null && !savingUsagePrice.value,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !pageVisible, shouldDismissOnClickOutside = !savingUsagePrice.value),
     ) {
         when (val surface = forge.surface) {
             ForgeSurface.Form -> ForgeFormContent(forge, machines, controller, focusDirectoryOnReturn) {
@@ -78,28 +88,35 @@ internal fun ForgeSheet(
                 enabled = machines.singleOrNull { it.machine.handle == surface.picker.machine.handle }?.canMutate == true,
                 onReturnToField = { focusDirectoryOnReturn = true },
             )
+            is ForgeSurface.Conversations -> {
+                val machine = machines.singleOrNull { it.machine.handle == surface.request.scope.machine }
+                val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == surface.request.scope.profile }
+                ForgeConversationScreen(surface, profile?.label.orEmpty(), forge.form.conversationDirectoryFilter() != null,
+                    forge.form.conversationScope(machine) == surface.request.scope, controller,
+                    forge.form.conversationScope(machine, allowCached = true) == surface.request.scope)
+            }
             ForgeSurface.Quota -> {
                 val quota = checkNotNull(forge.quota)
                 ForgeQuotaScreen(quota, machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
             }
+            ForgeSurface.UsageHistory -> UsageHistoryScreen(machines.map { it.machine }.distinctBy { it.handle }, controller, savingUsagePrice)
         }
     }
 }
 
 internal data class SessionFormChoice<T>(val value: T, val label: String, val enabled: Boolean = true)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun <T> SessionChoiceField(
     label: String,
     choices: List<SessionFormChoice<T>>,
     selected: T?,
+    wrap: Boolean = false,
     onSelect: (T) -> Unit,
 ) {
     Text(label, color = Muted, style = MaterialTheme.typography.labelLarge)
-    Row(
-        Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    val chips: @Composable () -> Unit = {
         for (choice in choices) {
             key(choice.value) {
                 FilterChip(
@@ -110,6 +127,11 @@ internal fun <T> SessionChoiceField(
                 )
             }
         }
+    }
+    if (wrap) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { chips() }
+    } else {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { chips() }
     }
 }
 
@@ -136,35 +158,115 @@ private fun ForgeFormContent(
         machines.singleOrNull { it.machine.handle == handle }
     }
     val inventory = selected?.inventory?.lastSnapshot()
-    val fieldsEnabled = !forge.pending && selected?.canMutate == true
-    val rejection = (forge.failure as? ForgeFailure.Definite)?.rejection
+    val trust = forge.workspaceTrust
+    val agent = forge.form.resolvedLaunch as? LaunchChoice.Agent
+    val profile = inventory?.profiles?.singleOrNull { it.key == agent?.profile }
+    val trustAction = if (forge.launchId == null && (profile?.provider == AgentProvider.Claude || trust != null)) {
+        workspaceTrustAction(trust)
+    } else null
+    val editable = !forge.pending && forge.launchId == null && trust?.phase != WorkspaceTrustPhase.AwaitingReceipt
+    val fieldsEnabled = editable && selected?.canMutate == true
+    val receiptRead = forge.launchId == null && trust?.phase == WorkspaceTrustPhase.AwaitingReceipt
+    val rejection = forge.failure.launchRejection
+    val inspection = forge.failure as? ForgeFailure.InspectTerminal
+    val retained = forge.form.retained
+    val shareId = forge.form.shareId
+    val share = controller.composerEntry.inbox.singleOrNull { it.id == shareId }
+    var pickingFor by remember { mutableStateOf<ForgeForm?>(null) }
+    val pickingFiles = controller.composerEntry.pickingInitial
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val original = pickingFor
+        pickingFor = null
+        val provider = profile?.provider
+        if (uris.isNotEmpty() && original == forge.form && fieldsEnabled && shareId == null && profile?.managed == true && provider != null) {
+            controller.composerEntry.pickInitial(uris, provider, forge.form)
+        } else if (uris.isNotEmpty()) controller.composerEntry.notice = "destination changed · select the files again"
+    }
+    val canUseShare = shareId == null || share != null && (forge.launchId != null ||
+        profile?.managed == true && profile.provider != null && !profile.accountScope.isNullOrBlank())
+    val conversationScope = forge.form.conversationScope(selected)
+    val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
+    val canSubmitProfile = forge.launchId != null || agent == null || profile != null &&
+        (retained != null || !profile.managed || forge.form.defaults?.effective?.selection?.matches(profile) == true)
 
     SheetForm(actions = {
-        Button(
-            onClick = controller::forge,
-            enabled = forge.admissibleSubmission() != null && selected?.canMutate == true &&
-                (forge.form.launch !is LaunchChoice.Agent || inventory?.profiles?.any { it.key == forge.form.launch.profile } == true),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            if (forge.pending) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
+        WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), trust) {
+            (forge.failure as? ForgeFailure.Unresolved)?.let {
+                Text(it.message, color = noticeToneColor(NoticeTone.Failure))
             }
-            Text(selected?.let { "Create on ${it.machine.label.text}" } ?: "Choose a machine")
+            rejection?.takeIf { it.launchAttention == null && inspection == null && it.code != ApiErrorCode.GroupInvalid }?.let {
+                Text(it.message, color = noticeToneColor(NoticeTone.Failure))
+            }
+            Button(
+                onClick = { controller.forge(trust) },
+                enabled = !pickingFiles && canUseShare && forge.admissibleSubmission() != null &&
+                    (if (receiptRead) selected?.access == MachineAccess.Ready
+                    else selected?.canMutate == true && canSubmitProfile && canSubmitConversation),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (forge.pending) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(when {
+                    forge.launchId != null -> "Check launch"
+                    selected == null -> "Choose a machine"
+                    trustAction != null -> trustAction
+                    retained?.archived == true -> "Restore on ${selected.machine.label.text}"
+                    retained != null -> "Resume on ${selected.machine.label.text}"
+                    else -> "Create on ${selected.machine.label.text}"
+                })
+            }
         }
     }) { maxSuggestionsHeight ->
         SheetTitle("Create dwarf")
         Canvas(Modifier.fillMaxWidth().height(12.dp)) {
             drawFretBand(Gold.copy(alpha = 0.40f))
         }
+        if (share != null) {
+            Text("Shared draft", color = Gold)
+            if (share.text.isNotEmpty()) Text(share.text, maxLines = 4)
+            for (file in share.attachments) key(share.id, file) {
+                val entry = controller.composerEntry
+                val remove = { entry.removeInitialAttachment(share, file) }
+                AttachmentPreviewChip(file.displayLabel, file.descriptor, host = false,
+                    remove = remove.takeIf { editable && share.forge == null }) { output ->
+                    readPrivateAttachment(entry.attachmentFile(share, file), file.descriptor, output)
+                }
+            }
+            for (source in share.sources) Text(source.name)
+            for (warning in share.warnings) Text(warning, color = Muted)
+            TextButton(enabled = !forge.pending, onClick = { controller.discardForgeShare(share) }) { Text("Discard share") }
+        } else if (shareId != null) {
+            Text("Shared draft unavailable", color = Muted)
+        } else if (editable) {
+            if (profile?.managed == true && retained == null && profile.provider != null) {
+                TextButton(enabled = fieldsEnabled && !pickingFiles, onClick = {
+                    pickingFor = forge.form
+                    pick.launch(arrayOf("*/*"))
+                }) { Text("Attach file") }
+            }
+            for (item in controller.composerEntry.inbox) {
+                val label = item.text.lineSequence().firstOrNull { it.isNotBlank() } ?: item.fileLabels.firstOrNull()
+                TextButton(onClick = { controller.openShareForge(item) }) {
+                    Text(listOfNotNull(if (item.forge == null) "Use shared draft" else "Check shared draft launch", label)
+                        .joinToString(" · "), maxLines = 2)
+                }
+            }
+        }
         SessionChoiceField(
             "Machine",
-            machines.map { SessionFormChoice(it.machine.handle, forgeMachineChoiceLabel(it), !forge.pending && it.canMutate) },
+            machines.map { SessionFormChoice(it.machine.handle, forgeMachineChoiceLabel(it), editable && it.canMutate) },
             forge.form.machineHandle,
         ) { handle -> controller.updateForgeDraft { it.copy(machineHandle = handle) } }
+        if (machines.isNotEmpty() && editable) {
+            TextButton(onClick = controller::openUsageHistory) {
+                Text("Usage history")
+            }
+        }
         val quota = forge.quota
-        if (quota != null && quota.declared != false &&
-            (quota.view != null || inventory?.profiles?.any { it.key == quota.target && it.provider != null } == true)) {
+        if (forge.launchId == null && quota != null && quota.declared != false &&
+            (quota.view != null || profile?.provider != null)) {
             ForgeQuotaDisclosure(quota, controller::openForgeQuota)
         }
         if (selected == null) {
@@ -173,24 +275,89 @@ private fun ForgeFormContent(
                 color = Muted,
             )
         } else {
-            val agent = forge.form.launch as? LaunchChoice.Agent
             SessionChoiceField(
                 "Launch on ${selected.machine.label.text}",
-                inventory?.profiles.orEmpty().map { SessionFormChoice<LaunchChoice>(LaunchChoice.Agent(it.key), it.label, fieldsEnabled) } +
-                    SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled),
-                agent?.let { LaunchChoice.Agent(it.profile) } ?: forge.form.launch,
-            ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
-            if (agent != null && inventory?.profiles?.any { it.key == agent.profile && it.managed } == true) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((choice, label) in listOf(AgentInterface.Auto to "Auto · Managed", AgentInterface.Managed to "Managed", AgentInterface.Native to "Native")) {
-                        FilterChip(
-                            selected = agent.agentInterface == choice,
-                            onClick = { controller.updateForgeDraft { it.copy(launch = agent.copy(agentInterface = choice)) } },
-                            enabled = fieldsEnabled,
-                            label = { Text(label) },
-                        )
+                buildList<SessionFormChoice<LaunchChoice?>> {
+                    add(SessionFormChoice(null, "Use new-thread defaults", fieldsEnabled))
+                    for (choice in inventory?.profiles.orEmpty()) {
+                        if (shareId == null || choice.managed) add(SessionFormChoice(LaunchChoice.Agent(choice.key), choice.label, fieldsEnabled))
                     }
+                    if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled))
+                },
+                forge.form.launch, wrap = true,
+            ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
+            if (retained == null && forge.form.launch != LaunchChoice.Terminal && editable) {
+                NewThreadSettings(forge.form, selected, fieldsEnabled, controller)
+            }
+            if (profile?.provider != null && (retained == null || !retained.archived)) {
+                SessionChoiceField(
+                    "Checkout",
+                    buildList {
+                        add(SessionFormChoice("folder", if (retained == null) "Use this folder" else "Resume here", fieldsEnabled))
+                        add(SessionFormChoice("worktree", if (retained == null) "New worktree" else "Fork in new worktree", fieldsEnabled))
+                        if (retained == null) add(SessionFormChoice("scratch", "No project", fieldsEnabled))
+                    },
+                    if (forge.form.scratch) "scratch" else if (forge.form.newWorktree) "worktree" else "folder",
+                ) { checkout -> controller.updateForgeDraft { it.copy(newWorktree = checkout == "worktree", scratch = checkout == "scratch") } }
+            }
+            if (profile?.provider != null && forge.launchId == null) {
+                OutlinedTextField(
+                    value = forge.form.additionalDirectoryText,
+                    onValueChange = { value ->
+                        controller.updateForgeDraft { it.copy(additionalDirectoryText = value, trustAdditionalDirs = false) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = fieldsEnabled,
+                    label = { Text(if (forge.form.newWorktree) "Repositories (optional)" else "Additional directories (optional)") },
+                    supportingText = { Text(if (forge.form.newWorktree) "One repository path per line. Leave empty to use the project defaults." else "One absolute path per line on the selected machine.") },
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                )
+                if (!forge.form.newWorktree && profile.provider == AgentProvider.Claude && forge.form.additionalDirectoryText.isNotBlank()) {
+                    SessionChoiceField(
+                        "Additional folder trust",
+                        listOf(SessionFormChoice(false, "Use existing trust", fieldsEnabled),
+                            SessionFormChoice(true, "Trust these folders for this launch", fieldsEnabled)),
+                        forge.form.trustAdditionalDirs,
+                    ) { trustOnce -> controller.updateForgeDraft { it.copy(trustAdditionalDirs = trustOnce) } }
                 }
+            }
+            if (rejection != null && (rejection.launchAttention != null || inspection != null)) {
+                val message = if (rejection.launchAttention != null) rejection.message else "Agent launch refused · ${rejection.message}"
+                Text(message, color = noticeToneColor(NoticeTone.Failure))
+                inspection?.let {
+                    TextButton(onClick = { controller.inspectRefusedLaunch(it.pane) }) { Text("Inspect terminal") }
+                }
+            }
+            if (shareId == null && conversationScope != null && forge.launchId == null) {
+                val focus = LocalFocusManager.current
+                val keyboard = LocalSoftwareKeyboardController.current
+                TextButton(
+                    onClick = {
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        controller.openForgeConversations()
+                    },
+                    enabled = fieldsEnabled,
+                ) {
+                    Text(if (retained == null) "Browse conversations" else "Choose another conversation")
+                }
+                if (forge.form.conversationDirectoryFilter() != null) {
+                    TextButton(onClick = {
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        controller.openForgeConversations(worktrees = true)
+                    }, enabled = fieldsEnabled) { Text("Browse worktrees") }
+                }
+            }
+            if (retained != null) {
+                Text(if (canSubmitConversation) retained.selectionLabel else "Profile changed or unavailable.",
+                    style = MaterialTheme.typography.bodyLarge)
+                Text("Uses the saved working directory.", color = Muted)
+                TextButton(
+                    onClick = { controller.updateForgeDraft { it.copy(retained = null) } },
+                    enabled = editable,
+                ) { Text("Clear conversation") }
             }
             forgeUnavailableCopy(selected)?.let { notice ->
                 Text(notice.message, color = noticeToneColor(notice.tone))
@@ -211,7 +378,7 @@ private fun ForgeFormContent(
                 autoCorrectEnabled = false,
             ),
         )
-        OutlinedTextField(
+        if (forge.form.resolvedLaunch is LaunchChoice.Agent && retained == null) OutlinedTextField(
             value = forge.form.objective,
             onValueChange = { value -> controller.updateForgeDraft { it.copy(objective = value) } },
             modifier = Modifier.fillMaxWidth(),
@@ -220,7 +387,7 @@ private fun ForgeFormContent(
             minLines = 2,
             maxLines = 4,
         )
-        DirectoryField(
+        if (retained == null && !forge.form.scratch) DirectoryField(
             forge = forge,
             machine = selected,
             enabled = fieldsEnabled,
@@ -238,7 +405,7 @@ private fun ForgeFormContent(
             draft = forge.form.group,
             labels = observedGroups(machines),
             rejection = rejection?.takeIf { it.code == ApiErrorCode.GroupInvalid }?.message,
-            enabled = !forge.pending,
+            enabled = editable,
             expanded = expandedField == ForgeEntryField.Group,
             onExpandedChange = { expanded ->
                 if (expanded) expandedField = ForgeEntryField.Group
@@ -261,7 +428,7 @@ private fun ForgeFormContent(
             text = chosen?.let { bound -> choices.find { it.lifetime == bound.lifetime }?.label ?: bound.label } ?: query,
             label = "parent (optional)",
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = NidavellirType.Data),
-            enabled = !forge.pending,
+            enabled = editable,
             expanded = expandedField == ForgeEntryField.Parent,
             onExpandedChange = { if (it) expandedField = ForgeEntryField.Parent else if (expandedField == ForgeEntryField.Parent) expandedField = null },
             onChange = { text -> controller.updateForgeDraft { it.copy(parent = null, parentQuery = text) } },
@@ -284,9 +451,6 @@ private fun ForgeFormContent(
             items(choices.filter { it.label.contains(query, ignoreCase = true) }, key = { dashboardCardKey(it.lifetime).encoded }) { parent ->
                 SuggestionTextChoice(parent.label) { choose(parent) }
             }
-        }
-        rejection?.takeIf { it.code != ApiErrorCode.GroupInvalid }?.let {
-            Text(it.message, color = noticeToneColor(NoticeTone.Failure))
         }
     }
 }

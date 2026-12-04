@@ -35,8 +35,9 @@ func preparePeer(ctx context.Context, request *fleetclient.Request, machine stri
 	if err != nil {
 		return
 	}
-	agent, recognized := agentruntime.Classify(foreground)
-	if !recognized {
+	environment, err := process.ObserveForegroundEnvironment(panePID, foreground)
+	agent, recognized := agentruntime.ManagedForeground(foreground, environment)
+	if err != nil || !recognized {
 		return
 	}
 	// Inherited tmux variables outlive the agent that originally exported

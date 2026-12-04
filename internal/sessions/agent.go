@@ -2,7 +2,6 @@ package sessions
 
 import (
 	"errors"
-	"path/filepath"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -29,8 +28,8 @@ func paneForeground(panePID processinfo.PID) (*processinfo.Observation, error) {
 	return &foreground, nil
 }
 
-// observeAgent samples the pane's foreground once, recognizes a local provider
-// and attributes its profile from profiles. A foreground change during the
+// observeAgent samples the pane foreground and attributes managed workers
+// to their configured profile. A foreground change during the
 // environment read fails the sample; another failed read leaves the profile
 // unattributed.
 func observeAgent(panePID processinfo.PID, profiles []agentruntime.Profile, admitsManaged bool) (*agentruntime.Agent, *processinfo.Observation, error) {
@@ -38,25 +37,22 @@ func observeAgent(panePID processinfo.PID, profiles []agentruntime.Profile, admi
 	if err != nil || foreground == nil {
 		return nil, nil, err
 	}
-	agent, found := agentruntime.Classify(*foreground)
-	if !found && !admitsManaged {
+	if !admitsManaged {
+		return nil, foreground, nil
+	}
+	// The provider subprocess can inherit its worker's environment.
+	if _, native := agentruntime.Classify(*foreground); native {
 		return nil, foreground, nil
 	}
 	environment, err := processinfo.ObserveForegroundEnvironment(panePID, *foreground)
 	if errors.Is(err, processinfo.ErrForegroundMismatch) {
 		return nil, nil, err
 	}
-	if !found {
-		socket := environment["SKID_MANAGED_SOCKET"]
-		provider := agentruntime.Provider(environment["SKID_MANAGED_PROVIDER"])
-		if err != nil || !filepath.IsAbs(socket) || (provider != agentruntime.ProviderCodex && provider != agentruntime.ProviderClaude) {
-			return nil, foreground, nil
-		}
-		agent = agentruntime.Agent{Provider: provider, PID: foreground.PID, StartIdentity: foreground.StartIdentity, WorkerSocket: socket}
+	agent, found := agentruntime.ManagedForeground(*foreground, environment)
+	if err != nil || !found {
+		return nil, foreground, nil
 	}
-	if err == nil {
-		agent.Profile = agentruntime.MatchProfile(profiles, agent.Provider, environment)
-	}
+	agent.Profile = agentruntime.MatchProfile(profiles, agent.Provider, environment)
 	return &agent, foreground, nil
 }
 
@@ -110,7 +106,7 @@ func (manager *Manager) TerminalContext(connection string) (api.TerminalContext,
 	if _, err := manager.workdir.ParseStart(cwd); err != nil {
 		result.CWD = ""
 	}
-	if agent, found := agentruntime.Classify(foreground); found {
+	if agent, found := agentruntime.ManagedForeground(foreground, environment); found {
 		settings := manager.settings.Load()
 		key := agentruntime.MatchProfile(settings.profiles, agent.Provider, environment)
 		result.Agent = &api.ContextAgent{Provider: agent.Provider.String(), Profile: string(key), Label: settings.byKey[key].Label}

@@ -66,14 +66,10 @@ func (d *branchDialog) text(width int) (header, rows []string) {
 	case d.plan == nil:
 		header = wrapped("checking what would close with "+subject+"…", width)
 	default:
-		header = wrapped(fleetview.CloseQuestion(d.plan.Targets, d.plan.TerminalOnly), width)
-		effect := "the listed sessions close leaves first. shared or remote work may continue."
-		if !d.plan.TerminalOnly {
-			effect = "send one interrupt to each selected pane, then close its session after confirmed delivery. shared or remote work may continue."
-		}
-		header = append(header, wrapped(effect, width)...)
-		for _, target := range d.plan.Targets {
-			rows = append(rows, wrapped(target.Name+" on "+target.Label, width)...)
+		question, effect, targets := fleetview.ClosePreview(d.plan.Targets, d.plan.TerminalOnly)
+		header = append(wrapped(question, width), wrapped(effect, width)...)
+		for _, target := range targets {
+			rows = append(rows, wrapped(target, width)...)
 		}
 	}
 	return

@@ -124,7 +124,7 @@ import kotlinx.serialization.json.put
     init { require(version == 2) }
 }
 
-internal fun ForgeForm.quotaTarget(): ProfileKey? = (launch as? LaunchChoice.Agent)?.profile
+internal fun ForgeForm.quotaTarget(): ProfileKey? = (resolvedLaunch as? LaunchChoice.Agent)?.profile
 
 internal data class QuotaConfirmation(
     val profile: ProfileKey, val route: ResetRoute, val grant: QuotaGrant, val requestId: String,

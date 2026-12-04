@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -343,11 +343,7 @@ func (m *model) openEditor(editor, folder string) tea.Cmd {
 	}
 	s.editing = true
 	current := s.visit
-	command := exec.Command("/bin/sh", "-c", editor, "sh", folder)
-	command.Env = slices.DeleteFunc(os.Environ(), func(value string) bool {
-		return strings.HasPrefix(value, "TMUX=") || strings.HasPrefix(value, "TMUX_PANE=")
-	})
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	command := hostconfig.EditorCommand(editor, "", folder)
 	return func() tea.Msg { return editorMsg{visit: current, err: command.Run()} }
 }
 

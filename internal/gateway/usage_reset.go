@@ -55,7 +55,7 @@ func (g *Gateway) prepareQuota(parent context.Context, key string) api.QuotaPrep
 			} else {
 				// Give other candidates their share of the fleet read deadline.
 				attempt, done := context.WithTimeout(ctx, 5*time.Second)
-				host, _ = g.quotaPeers.ReadHostQuota(attempt, target, true, key)
+				host, _ = g.peers.ReadHostQuota(attempt, target, true, key)
 				done()
 			}
 			current, _ = g.fleet.Watch()

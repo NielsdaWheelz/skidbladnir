@@ -1,0 +1,1 @@
+export const PROJECT_TRACKED_FOLDERS_MAX = 128;

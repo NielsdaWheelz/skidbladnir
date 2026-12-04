@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -26,6 +27,7 @@ const (
 	mossRole
 	frostRole
 	bronzeRole
+	faintRole
 )
 
 type pointerKind uint8
@@ -73,7 +75,8 @@ type pointerControl struct {
 // Layout uses plain sanitized text; finished fragments receive design-language
 // accents. Labels remain complete without color.
 type span struct {
-	background                    color.Color
+	link                          string
+	background, foreground        color.Color
 	pointer                       *pointerControl
 	preview                       *branchDialog
 	text                          string
@@ -106,12 +109,16 @@ func (g *ground) renderLine(l line) string {
 	var rendered strings.Builder
 	for _, part := range l {
 		var style ansi.Style
-		if pigment := g.pigments[part.role]; !g.noColor && pigment != nil {
+		pigment := part.foreground
+		if pigment == nil {
+			pigment = g.pigments[part.role]
+		}
+		if !g.noColor && pigment != nil {
 			style = style.ForegroundColor(pigment)
 		}
 		if g.raise == nil {
 			switch part.role {
-			case quietRole:
+			case quietRole, faintRole:
 				style = style.Faint()
 			case bronzeRole:
 				style = style.Reverse(true)
@@ -138,7 +145,14 @@ func (g *ground) renderLine(l line) string {
 				style = style.UnderlineColor(pigment)
 			}
 		}
+		linked := !g.noColor && (strings.HasPrefix(part.link, "https://") || strings.HasPrefix(part.link, "http://")) && !strings.ContainsFunc(part.link, unicode.IsControl)
+		if linked {
+			rendered.WriteString(ansi.SetHyperlink(part.link))
+		}
 		rendered.WriteString(style.Styled(part.text))
+		if linked {
+			rendered.WriteString(ansi.ResetHyperlink())
+		}
 	}
 	return rendered.String()
 }
@@ -151,10 +165,6 @@ func signSpan(sign api.StatusSign) span {
 		return span{text: "!", role: emberRole, bold: true}
 	case api.SignReady:
 		return span{text: "●", role: mossRole}
-	case api.SignInterrupted:
-		return span{text: "■", role: mutedRole}
-	case api.SignMenu:
-		return span{text: "≡", role: mutedRole}
 	case api.SignWorking:
 		return span{text: "▸", role: frostRole}
 	case api.SignIdle:
@@ -230,8 +240,19 @@ func (m *model) paint() paintedBrowser {
 }
 
 func (m *model) View() tea.View {
+	var scope reviewFocusTarget
+	if r := m.recapFocus; r != nil {
+		if m.rail.client != nil {
+			r.event, r.focused = m.rail.state.FocusEvents, m.rail.state.Focused
+		}
+		defer func() { r.show(scope) }()
+	}
 	if m.managed != nil {
-		return m.managed.View()
+		view := m.managed.View()
+		if !m.terminalLent && !m.rail.state.StageKeys {
+			scope = m.managed.displayedFocusTarget()
+		}
+		return view
 	}
 	painted := m.paint()
 	// A listing that moved under a still pointer underlines nothing. The ink role
@@ -469,6 +490,9 @@ func (m *model) noticeLines(width int) []line {
 	for _, peer := range m.peers {
 		if !peer.OK && peer.Error != nil {
 			suffix := " unavailable (" + displaytext.SingleLine(peer.Error.Code) + ")"
+			if m.fold.kind == foldUsageHistory {
+				suffix = " · terminal list unavailable"
+			}
 			if len(peer.Sessions) > 0 {
 				suffix += "; its listing is stale"
 			}
@@ -589,6 +613,20 @@ func wrappedParagraphs(paragraphs []string, width int) []string {
 			for row := range strings.SplitSeq(physical, "\n") {
 				rows = append(rows, row)
 			}
+		}
+	}
+	return rows
+}
+
+// Keep each key with its action when the footer spans multiple rows.
+func keyHintRows(width int, hints ...string) []string {
+	var rows []string
+	for _, hint := range hints {
+		last := len(rows) - 1
+		if last >= 0 && ansi.StringWidth(rows[last])+3+ansi.StringWidth(hint) <= width {
+			rows[last] += " · " + hint
+		} else {
+			rows = append(rows, wrapped(hint, width)...)
 		}
 	}
 	return rows

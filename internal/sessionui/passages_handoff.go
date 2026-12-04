@@ -1,0 +1,289 @@
+package sessionui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+)
+
+type passageSwitch struct {
+	ID      string           `json:"id"`
+	Profile string           `json:"profile"`
+	Account string           `json:"account"`
+	Source  api.ReviewTarget `json:"source"`
+	Epoch   string           `json:"epoch"`
+}
+
+type passageSwitchResult struct {
+	source *passageView
+	id     string
+	result fleetclient.Result
+}
+
+func (p *passageView) switchOptions() []api.Profile {
+	if p.browser == nil || !p.workCurrent || p.latest.Target == nil || !api.ValidUUID(p.latest.Epoch) {
+		return nil
+	}
+	peer := p.browser.peerIndex(p.ref.Machine)
+	if peer < 0 || !p.browser.peers[peer].OK {
+		return nil
+	}
+	var result []api.Profile
+	for _, profile := range p.browser.peers[peer].Profiles {
+		if profile.Managed && profile.Key != p.latest.Target.Profile && api.ValidSHA256(profile.AccountScope) {
+			result = append(result, profile)
+		}
+	}
+	return result
+}
+
+func (p *passageView) openSwitch() tea.Cmd {
+	if p.local.Switch != nil {
+		return p.checkSwitch()
+	}
+	if p.local.Dirty || p.local.Conflict || p.local.Edit != nil || p.editing || p.sending || p.local.Delivery != nil || p.local.SideChat != nil {
+		p.notice = "finish the pending draft or delivery before switching"
+		return nil
+	}
+	p.switchChoices = p.switchOptions()
+	p.switchRow = 0
+	if len(p.switchChoices) == 0 {
+		p.notice = "no other provider profile is available"
+	}
+	return nil
+}
+
+func (p *passageView) switchKey(key string) tea.Cmd {
+	switch key {
+	case "esc":
+		p.switchChoices = nil
+	case "up":
+		p.switchRow = max(0, p.switchRow-1)
+	case "down":
+		p.switchRow = min(len(p.switchChoices)-1, p.switchRow+1)
+	case "enter":
+		profile := p.switchChoices[p.switchRow]
+		p.switchChoices = nil
+		if !slices.Contains(p.switchOptions(), profile) {
+			p.notice = "provider profile changed · select it again"
+			return nil
+		}
+		p.local.Switch = &passageSwitch{newUUID(), profile.Key, profile.AccountScope, *p.latest.Target, p.latest.Epoch}
+		if !p.persist() {
+			p.local.Switch = nil
+			return nil
+		}
+		return p.checkSwitch()
+	}
+	return nil
+}
+
+func (p *passageView) checkSwitch() tea.Cmd {
+	pending := p.local.Switch
+	if pending == nil || p.switchBusy {
+		return nil
+	}
+	p.switchBusy, p.notice = true, "switching provider…"
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(p.ctx, 45*time.Second)
+		defer cancel()
+		request := fleetclient.Request{Operation: "switch", Ref: p.ref, ID: pending.ID, Profile: pending.Profile, ExpectedAccount: pending.Account, Epoch: pending.Epoch, ReviewTarget: &pending.Source}
+		for {
+			result := p.client.Execute(ctx, request)
+			receipt, ok := result.Value.(api.AgentSwitchReceipt)
+			if !result.OK || !ok || receipt.State != "unknown" || ctx.Err() != nil {
+				return passageSwitchResult{p, pending.ID, result}
+			}
+			select {
+			case <-ctx.Done():
+				return passageSwitchResult{p, pending.ID, result}
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	}
+}
+
+func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
+	p := event.source
+	attempt := p.local.Switch
+	if attempt == nil || event.id != attempt.ID {
+		return nil
+	}
+	p.switchBusy = false
+	receipt, ok := event.result.Value.(api.AgentSwitchReceipt)
+	if !ok || receipt.State == "unknown" {
+		if failure := event.result.Error; failure != nil && failure.Code == "AgentLaunchConflict" {
+			p.notice = "switch id belongs to another request"
+			p.local.Switch = nil
+			p.persist()
+		} else if failure != nil && failure.Code == "AgentSwitchRefused" {
+			p.notice = "could not switch · " + strings.TrimPrefix(reviewError(failure), "provider switch refused: ")
+			p.local.Switch = nil
+			p.persist()
+		} else if failure != nil {
+			p.notice = "switch unconfirmed · " + reviewError(failure) + " · option+v checks again"
+		} else {
+			p.notice = "switch unconfirmed · option+v checks the same request"
+		}
+		return nil
+	}
+	if receipt.State != "created" || receipt.Target == nil {
+		p.notice = "could not switch · " + displaytext.SingleLine(receipt.Reason)
+		p.local.Switch = nil
+		p.persist()
+		return nil
+	}
+	target := receipt.Target
+	ref := fleetclient.Reference{Machine: p.ref.Machine, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
+	next := m.reader(ref, p.name, p.cwd, attempt.Profile)
+	if err := next.receiveSwitch(attempt.ID, p); err != nil {
+		p.notice = "provider ready · " + err.Error()
+		return nil
+	}
+	p.local.Switch = nil
+	p.persist()
+	if !p.visible() {
+		p.notice = "provider ready · open the new session"
+		return nil
+	}
+	next.previous = p.previous
+	return m.resumeReader(next)
+}
+
+// The host restores the shared editor. Files and the note belong to this
+// client. Retain the source journal so a failed or interrupted copy can retry.
+func (next *passageView) receiveSwitch(id string, p *passageView) error {
+	if next.local.ReceivedSwitch == id {
+		return nil
+	}
+	if next.localUnavailable || p.localUnavailable {
+		return errors.New("local draft unavailable")
+	}
+	if next.local.Dirty || next.local.Edit != nil || len(next.local.Note) != 0 ||
+		len(next.local.MainAttachments) != 0 || len(next.local.NoteAttachments) != 0 {
+		return errors.New("existing local drafts kept in both panes")
+	}
+	if p.local.Edit != nil || p.local.Delivery != nil || p.local.Conflict ||
+		p.local.Dirty && (next.latest.Editor == nil || !slices.EqualFunc(p.local.Base, next.latest.Editor.Segments, passageSameSegment)) {
+		return errors.New("an unresolved draft remains in the original pane")
+	}
+	for _, group := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments} {
+		for _, file := range group {
+			if file.CacheID == "" {
+				continue
+			}
+			original, err := fleetclient.OpenReviewAttachment(p.attachmentPath(file), file.Descriptor.Kind)
+			if err == nil {
+				if original.MatchDraft(file.Descriptor, true) {
+					var copy *fleetclient.ReviewAttachmentFile
+					copy, err = original.Snapshot(next.attachmentPath(file))
+					if copy != nil {
+						_ = copy.Close()
+					}
+				} else {
+					err = errors.New("attachment changed")
+				}
+				_ = original.Close()
+			}
+			if err != nil {
+				return errors.New("original attachment unavailable")
+			}
+		}
+	}
+
+	previous := next.local
+	if p.local.Dirty {
+		next.local.Draft, next.local.Dirty = slices.Clone(p.local.Draft), true
+	}
+	if slices.EqualFunc(p.local.Draft, next.local.Draft, passageSameSegment) {
+		next.local.Caret = p.local.Caret
+	}
+	next.local.MainThreads = slices.Clone(p.local.MainThreads)
+	next.local.MainAttachments = slices.Clone(p.local.MainAttachments)
+	next.local.Note, next.local.NoteCaret = slices.Clone(p.local.Note), p.local.NoteCaret
+	next.local.NoteThreads = slices.Clone(p.local.NoteThreads)
+	next.local.NoteAttachments = slices.Clone(p.local.NoteAttachments)
+	next.local.ReceivedSwitch = id
+	if !next.persist() {
+		next.local = previous
+		return errors.New("could not save the receiving draft")
+	}
+	next.note = p.note
+	return nil
+}
+
+func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
+	move, target := page.WorktreeHandoff, page.Target
+	if move == nil || !p.workCurrent || target == nil || p.local.ReceivedSwitch == move.ID ||
+		!api.ValidUUID(move.ID) || !api.ValidUUID(move.EditorID) || !api.ValidUUID(move.Epoch) ||
+		move.From.Thread != target.Thread || move.From.Account != target.Account || move.From.Profile != target.Profile ||
+		move.From.Foreground.Provider != target.Foreground.Provider || move.From.Session.Machine != p.ref.Machine {
+		return
+	}
+	ref := fleetclient.Reference{Machine: p.ref.Machine, TmuxID: move.From.Session.TmuxID, IdentityToken: move.From.Session.IdentityToken, PaneID: move.From.PaneID}
+	if ref == p.ref {
+		return
+	}
+	var source *passageView
+	if p.browser != nil {
+		source = p.browser.managedViews[ref]
+	}
+	if source == nil || source.local.ID != move.EditorID {
+		// A cold client can have several independently parked readers under
+		// one session handle. Only the proven old editor can own these files.
+		source = nil
+		dir := filepath.Join(p.stateDir, "passage-viewer", ref.Handle())
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			p.notice = "could not open the original draft"
+			return
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			raw, err := privatefile.ReadAll(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			var local passageEditorState
+			if err != nil || json.Unmarshal(raw, &local) != nil {
+				p.notice = "could not open the original draft"
+				return
+			}
+			hasSelection := len(local.MainAttachments)+len(local.NoteAttachments)+len(local.NoteThreads)+len(local.MainThreads) > 0
+			hasText := local.Dirty || local.Edit != nil || local.Caret != 0 || len(local.Note) > 0
+			if local.ID != move.EditorID || (!hasSelection && !hasText) {
+				continue
+			}
+			if source != nil {
+				p.notice = "several original viewers have drafts · open the worktree in the original viewer"
+				return
+			}
+			source = &passageView{local: local, journal: path}
+		}
+	}
+	if source == nil {
+		previous := p.local.ReceivedSwitch
+		p.local.ReceivedSwitch = move.ID
+		if !p.persist() {
+			p.local.ReceivedSwitch = previous
+		}
+		return
+	}
+	if err := p.receiveSwitch(move.ID, source); err != nil {
+		p.notice = err.Error()
+	}
+}

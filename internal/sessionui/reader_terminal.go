@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -13,6 +15,7 @@ import (
 )
 
 type readerTerminal struct {
+	savedOnly     bool
 	program       *tea.Program
 	input, output *os.File
 	inputMu       sync.RWMutex
@@ -67,18 +70,37 @@ func (t *readerTerminal) restore() error {
 
 type readerTerminalEnded terminalclient.Result
 
-func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, row fleetclient.Session, input, output *os.File) error {
-	tty := &readerTerminal{input: input, output: output}
-	if err := tty.acquireInput(); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancel(ctx)
+func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, row *fleetclient.Session, input, output *os.File) error {
+	tty := &readerTerminal{input: input, output: output, savedOnly: row == nil}
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
 	m := &model{ctx: ctx, client: client, readerTTY: tty, cursor: -1,
 		ground: terminalGround(output)}
 	m.initRoster()
-	m.managed = m.reader(ref, row.Name, row.CWD, row.Agent.Profile)
+	if row == nil {
+		p := m.reader(ref, "", "", "")
+		tty.savedOnly = false
+		if p.localUnavailable || p.local.Recipient == nil {
+			cancel()
+			m.closeReaders()
+			return errors.New("host unavailable · no saved reader for this exact pane")
+		}
+		r := p.local.Recipient
+		p.name, p.profile = r.Name, r.Profile
+		p.latestFailure = "offline"
+		p.note = len(p.local.Note) != 0 || len(p.local.NoteAttachments) != 0
+		m.managed = p
+	} else {
+		m.managed = m.reader(ref, row.Name, row.CWD, row.Agent.Profile)
+	}
+	if err := tty.acquireInput(); err != nil {
+		cancel()
+		m.closeReaders()
+		return err
+	}
+	m.recapFocus = startDesktopReviewFocus(ctx, client)
 	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(tty), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile))
 	_, err := tty.program.Run()
+	m.recapFocus.close()
 	cancel()
 	tty.done.Wait()
 	m.closeReaders()
@@ -87,7 +109,7 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient
 
 // Release only the terminal. The event loop stays alive to settle outstanding
 // reader writes while the native client owns input and output.
-func (m *model) directTerminal(ref fleetclient.Reference) tea.Cmd {
+func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
 	tty, p := m.readerTTY, m.managed
 	if err := tty.Close(); err != nil {
 		tty.err = err
@@ -103,11 +125,16 @@ func (m *model) directTerminal(ref fleetclient.Reference) tea.Cmd {
 	}
 	p.sendAfterEdit = nil
 	p.drag = false
+	p.cancelDictation()
 	p.retireCheckout()
 	m.terminalLent = true
+	if r := m.recapFocus; r != nil {
+		r.event, r.focused = 0, false
+		r.show(reviewFocusTarget{})
+	}
 	done := make(chan readerTerminalEnded, 1)
 	tty.done.Go(func() {
-		done <- readerTerminalEnded(terminalclient.Run(m.ctx, m.client, ref, tty.input, tty.output))
+		done <- readerTerminalEnded(terminalclient.Run(m.ctx, m.client, target, tty.input, tty.output))
 	})
 	return func() tea.Msg { return <-done }
 }

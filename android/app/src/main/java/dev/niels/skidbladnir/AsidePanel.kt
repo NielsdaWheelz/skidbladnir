@@ -55,14 +55,16 @@ import kotlinx.coroutines.launch
     }
     LaunchedEffect(origin) {
         if (q.setup == null && origin != null) {
-            choose(profiles.find { it.machine == parent.machineHandle && it.profile.key.encoded == ownProfile }, page.model.orEmpty(), parent.session.cwd.orEmpty())
+            choose(profiles.find { it.machine == parent.machineHandle && it.profile.key.encoded == ownProfile }, page.model.orEmpty(),
+                page.workspaceCwd ?: parent.session.cwd.orEmpty())
         }
     }
     LaunchedEffect(q) {
         if (q.confirmed) act { q.checkResult(controller::awaitSession) }
     }
     val setup = q.setup
-    val editable = !busy && !q.confirmed
+    val trust = q.selectedWorkspaceTrust
+    val editable = !busy && !q.confirmed && trust?.phase != WorkspaceTrustPhase.AwaitingReceipt
     var models by remember(setup?.machine, setup?.profile, setup?.account) { mutableStateOf(emptyList<String>()) }
     LaunchedEffect(setup?.machine, setup?.profile, setup?.account) {
         setup?.let { chosen ->
@@ -83,21 +85,32 @@ import kotlinx.coroutines.launch
     ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, shape = NidavellirShapes.Sheet) {
         Box(Modifier.fillMaxWidth().imePadding()) {
             SheetForm(actions = {
-                if (preview == null) {
-                    Button(
-                        enabled = !busy && setup != null && origin != null && validDirectory && hasQuestion,
-                        onClick = { act { if (q.hasPreparation) q.showPage(0) else q.prepare(requireNotNull(origin)) } },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Preview question") }
-                } else {
-                    Button(enabled = !busy && (!q.confirmed || q.canResume), onClick = { act {
-                        q.open(controller::awaitSession)
-                        val child = q.child
-                        if (child != null && q.status == null) {
-                            controller.openTerminal(child)
-                            onDismiss()
+                val shown = q.selectedWorkspaceTrust
+                val trustAction = if (q.requiresWorkspaceTrust) workspaceTrustAction(shown) else null
+                WorkspaceTrustFormActions(host?.host ?: shown?.selection?.machine?.encoded.orEmpty(), shown) {
+                    if (preview == null || trustAction != null) {
+                        key(trustAction) {
+                            Button(
+                                enabled = !busy && setup != null && (shown?.phase == WorkspaceTrustPhase.AwaitingReceipt ||
+                                    origin != null && validDirectory && hasQuestion),
+                                onClick = { act {
+                                    if (trustAction != null) q.advanceWorkspaceTrust(shown)
+                                    else if (q.hasPreparation) q.showPage(0)
+                                    else q.prepare(requireNotNull(origin))
+                                } },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(trustAction ?: "Preview question") }
                         }
-                    } }, modifier = Modifier.fillMaxWidth()) { Text(if (q.confirmed) "Resume opening" else "Open child") }
+                    } else {
+                        Button(enabled = !busy && (!q.confirmed || q.canResume), onClick = { act {
+                            q.open(controller::awaitSession)
+                            val child = q.child
+                            if (child != null && q.status == null) {
+                                controller.openTerminal(child)
+                                onDismiss()
+                            }
+                        } }, modifier = Modifier.fillMaxWidth()) { Text(if (q.confirmed) "Resume opening" else "Open child") }
+                    }
                 }
             }) { suggestionsHeight ->
                 SheetTitle("Ask in a new session")

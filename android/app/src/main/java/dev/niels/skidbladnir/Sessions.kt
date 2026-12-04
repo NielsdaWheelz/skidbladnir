@@ -14,11 +14,6 @@ import kotlinx.serialization.encoding.Encoder
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
 @Serializable internal enum class AgentProvider { Codex, Claude }
-@Serializable internal enum class AgentInterface {
-    @SerialName("auto") Auto,
-    @SerialName("managed") Managed,
-    @SerialName("native") Native,
-}
 @Serializable internal data class ProfileChoice(
     val key: ProfileKey,
     val label: String,
@@ -33,7 +28,8 @@ import kotlinx.serialization.encoding.Encoder
     val provider: AgentProvider,
     val pid: Long,
     val startIdentity: String,
-    @SerialName("interface") val agentInterface: AgentInterface? = null,
+    val sessionProtocol: String? = null,
+    val paneId: String? = null,
     val profile: ProfileKey? = null,
     /** The host's configured label for [profile]; absent when unset or unconfigured. */
     val label: String? = null,
@@ -65,6 +61,20 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
 
 @Serializable internal data class SessionLifetime(val machine: MachineHandle, val tmuxId: String, val identityToken: String)
 
+@Serializable internal data class RawPane(
+    val paneId: String,
+    val generation: String,
+    val windowId: String,
+    val windowIndex: Int,
+    val paneIndex: Int,
+    val cwd: String,
+    val command: String,
+) {
+    val label: String get() = "$windowIndex:$paneIndex · $command · $cwd"
+
+    fun sameBinding(other: RawPane): Boolean = paneId == other.paneId && generation == other.generation
+}
+
 /** An [agent] is always the local foreground: the host never reports one beside a [connection]. */
 @Serializable internal data class TmuxSession(
     val tmuxId: String,
@@ -82,13 +92,14 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val cwd: String? = null,
     val activeCommand: String? = null,
     val agent: AgentRuntime? = null,
-    val terminalStatus: TerminalStatus,
     val status: StatusPresentation,
     val connection: RemoteConnection? = null,
+    val rawPanes: List<RawPane> = emptyList(),
 ) {
     val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
-    /** A managed agent renders its conversation; native agents and shells stay terminals. */
-    val managed: Boolean get() = agent?.agentInterface == AgentInterface.Managed
+    /** A managed agent renders its conversation; other panes stay terminals. */
+    val managed: Boolean get() =
+        agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL && agent.paneId == activePaneId
     val isTopLevel: Boolean get() = !parentUnresolved && parent == null
 
     /** tmux reuses session ids, so one lifetime is the id plus the gateway's identity token. */

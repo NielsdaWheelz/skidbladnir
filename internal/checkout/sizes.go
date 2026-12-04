@@ -17,6 +17,21 @@ type paths struct {
 	path, from string
 }
 
+// A blank path is followed by the original and current name in separate fields.
+func numstatField(field string) (lineCount, string, bool) {
+	added, rest, _ := strings.Cut(field, "\t")
+	removed, name, ok := strings.Cut(rest, "\t")
+	if !ok {
+		return lineCount{}, "", false
+	}
+	if added == "-" && removed == "-" {
+		return lineCount{reason: "binary"}, name, true
+	}
+	a, aErr := strconv.Atoi(added)
+	r, rErr := strconv.Atoi(removed)
+	return lineCount{added: a, removed: r}, name, aErr == nil && rErr == nil && a >= 0 && r >= 0
+}
+
 // numstat consumes the complete NUL-delimited result. A rename's counts are
 // followed by separate source and destination fields, each of which may contain tabs.
 func (service *Service) numstat(ctx context.Context, folder string, noIndex bool, args ...string) (map[paths]lineCount, bool) {
@@ -32,20 +47,11 @@ func (service *Service) numstat(ctx context.Context, folder string, noIndex bool
 		case 1:
 			remaining = 0
 		default:
-			added, rest, _ := strings.Cut(field, "\t")
-			removed, path, ok := strings.Cut(rest, "\t")
+			var path string
+			var ok bool
+			count, path, ok = numstatField(field)
 			if !ok {
 				return false
-			}
-			if added == "-" && removed == "-" {
-				count = lineCount{reason: "binary"}
-			} else {
-				a, aErr := strconv.Atoi(added)
-				r, rErr := strconv.Atoi(removed)
-				if aErr != nil || rErr != nil || a < 0 || r < 0 {
-					return false
-				}
-				count = lineCount{added: a, removed: r}
 			}
 			from, field = "", path
 			if path == "" { // rename

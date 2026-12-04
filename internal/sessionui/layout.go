@@ -13,7 +13,6 @@ import (
 const (
 	groupColumn = iota
 	profileColumn
-	modelColumn
 	placeColumn
 	columnCount
 
@@ -78,7 +77,7 @@ func (m *model) chrome() frame {
 		f.notices = f.notices[:min(limit, len(f.notices))]
 		f.body -= len(f.notices)
 	}
-	if m.band && m.fold.kind != foldQuota {
+	if m.band && m.fold.kind != foldQuota && m.fold.kind != foldUsageHistory {
 		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
 		f.body -= len(f.band)
 	}
@@ -151,7 +150,9 @@ func (m *model) frame() frame {
 		caption = line{{text: ansi.Truncate("new terminal on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.fold.kind == foldDraft && !m.fold.seeded:
 		caption = line{{text: ansi.Truncate("new session on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
-	case m.cursor >= 0:
+	case m.fold.savedConversationPicker():
+		caption = line{{text: ansi.Truncate("saved conversations on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
+	case m.cursor >= 0 && m.fold.kind != foldUsageHistory:
 		caption = m.tableCaption(f, len(f.rows) < len(m.rows), room)
 	}
 	if f.width < 12 {
@@ -159,7 +160,7 @@ func (m *model) frame() frame {
 		return f
 	}
 	var quota line
-	if len(f.band) == 0 && m.fold.kind != foldQuota {
+	if len(f.band) == 0 && m.fold.kind != foldQuota && m.fold.kind != foldUsageHistory && !m.fold.savedConversationPicker() {
 		quota = m.weeklyQuota(f.width - caption.width() - 6)
 	}
 	f.rule = rule(caption, quota, f.width)
@@ -221,7 +222,7 @@ func (m *model) fitColumns(room int) tableColumns {
 	target := min(m.extent.name, 40)
 	columns := tableColumns{width: [columnCount]int{
 		groupColumn: min(m.extent.group, 16), profileColumn: min(max(len("unknown"), m.extent.profile), 16),
-		modelColumn: 20, placeColumn: 24,
+		placeColumn: 24,
 	}}
 
 	first := profileColumn
@@ -266,10 +267,6 @@ func (m *model) rowCells(row fleetclient.Row) [placeColumn]string {
 		cells[profileColumn] = displaytext.SingleLine(agent.Profile)
 		if cells[profileColumn] == "" {
 			cells[profileColumn] = "unknown"
-		}
-		cells[modelColumn] = "—"
-		if current.Kind == "local" && row.Session.TerminalFooter != nil {
-			cells[modelColumn] = displaytext.SingleLine(string(*row.Session.TerminalFooter))
 		}
 	}
 	return cells
@@ -371,7 +368,7 @@ func (m *model) tableLines(f frame) []line {
 			title[1:].mark(pointerTarget{kind: pointerChoose, view: selectedView{kind: viewGroup, label: node.heading}})
 			lines[placement.heading] = title
 		}
-		selected := index == m.cursor
+		selected := index == m.cursor && !m.fold.savedConversationPicker() && m.fold.kind != foldUsageHistory
 		status := m.statusView(row)
 		sign := signSpan(status.Sign)
 		if status.WorkContinues {

@@ -23,11 +23,10 @@ type ProfileKey string
 type Profile struct {
 	Key             ProfileKey
 	Label           string
-	ResumeCommand   string
-	Managed         bool
 	Command         string
 	Provider        Provider
 	Home            string // canonical; set exactly when Provider is
+	AuthHome        string // configured account directory passed to the deployment router
 	ClaudeConfigDir string // exact native keychain selector; empty for the default home
 }
 
@@ -36,7 +35,7 @@ type Profile struct {
 func ResolveProfiles(settings hostconfig.Settings, home string) []Profile {
 	profiles := make([]Profile, 0, len(settings.Profiles))
 	for _, item := range settings.Profiles {
-		profile := Profile{Key: ProfileKey(item.Name), Label: item.Label, Command: item.Command, ResumeCommand: item.ResumeCommand, Managed: item.Managed}
+		profile := Profile{Key: ProfileKey(item.Name), Label: item.Label, Command: item.Command}
 		switch item.Provider {
 		case "":
 		case "codex":
@@ -50,6 +49,7 @@ func ResolveProfiles(settings hostconfig.Settings, home string) []Profile {
 			panic("unadmitted profile provider")
 		}
 		if profile.Provider != "" {
+			profile.AuthHome = item.Home
 			profile.Home = canonicalHome(item.Home)
 		}
 		profiles = append(profiles, profile)
@@ -61,6 +61,23 @@ func ResolveProfiles(settings hostconfig.Settings, home string) []Profile {
 // environment names (CODEX_HOME or CLAUDE_CONFIG_DIR, else HOME/.codex or
 // HOME/.claude), or "" when none or several do.
 func MatchProfile(profiles []Profile, provider Provider, environment map[string]string) ProfileKey {
+	home := environmentHome(provider, environment)
+	if home == "" {
+		return ""
+	}
+	var key ProfileKey
+	for _, profile := range profiles {
+		if profile.Provider == provider && profile.Home == home {
+			if key != "" {
+				return ""
+			}
+			key = profile.Key
+		}
+	}
+	return key
+}
+
+func environmentHome(provider Provider, environment map[string]string) string {
 	name, directory := "CODEX_HOME", ".codex"
 	if provider == ProviderClaude {
 		name, directory = "CLAUDE_CONFIG_DIR", ".claude"
@@ -75,17 +92,13 @@ func MatchProfile(profiles []Profile, provider Provider, environment map[string]
 	if !filepath.IsAbs(home) {
 		return ""
 	}
-	home = canonicalHome(home)
-	var key ProfileKey
-	for _, profile := range profiles {
-		if profile.Provider == provider && profile.Home == home {
-			if key != "" {
-				return ""
-			}
-			key = profile.Key
-		}
-	}
-	return key
+	return canonicalHome(home)
+}
+
+// ObservedAccountScope identifies a native account even when its home matches
+// several named launch profiles.
+func ObservedAccountScope(provider Provider, environment map[string]string) (string, error) {
+	return AccountScope(Profile{Provider: provider, Home: environmentHome(provider, environment)})
 }
 
 func canonicalHome(home string) string {

@@ -151,8 +151,9 @@ func (m *model) selectableQuotaGrants() []api.QuotaGrant {
 	d := &m.quotaDetails
 	route, review := d.preparation.Route, d.preparation.View
 	view := m.quotaProfile(d.key)
-	if route == nil || d.checking || d.unavailable || view == nil || view.State != api.QuotaReady ||
-		view.BankedCount == nil || *view.BankedCount != route.Count || m.now.Sub(route.Order.At) >= usageStaleAfter ||
+	if route == nil || d.checking || d.unavailable || view == nil || view.State != api.QuotaReady || review.State != api.QuotaReady ||
+		view.BankedCount == nil || *view.BankedCount != route.Count || !route.Order.Detail ||
+		m.now.Before(route.Order.At) || m.now.Sub(route.Order.At) >= usageStaleAfter ||
 		!sameQuotaAccountLabels(*view, review) {
 		return nil
 	}
@@ -210,6 +211,8 @@ func (m *model) submitQuotaConfirmation() tea.Cmd {
 	}
 	route := d.preparation.Route
 	if confirmation.id != (quotaReceiptKey{m.usageFleet, d.key}) || route == nil || route.Order.Compare(confirmation.input.Order) != 0 ||
+		route.Machine != confirmation.machine || route.AccountScope != confirmation.input.AccountScope || route.Seat != confirmation.input.Seat ||
+		route.Count != *confirmation.input.Count ||
 		!slices.ContainsFunc(m.selectableQuotaGrants(), confirmation.input.Grant.Equal) {
 		d.next = time.Time{}
 		d.preparation, d.grant = api.QuotaPreparation{}, nil
@@ -275,6 +278,7 @@ func (m *model) quotaDetailKeys() []key {
 		{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 3, act: (*model).refreshManually},
 	}
+	keys = append(keys, key{keys: []string{"h"}, show: "h", label: "usage history", rank: 1, act: (*model).openUsageHistory})
 	grants := m.selectableQuotaGrants()
 	if len(grants) > 0 {
 		selected := slices.IndexFunc(grants, func(grant api.QuotaGrant) bool { return d.grant != nil && grant.Equal(*d.grant) })

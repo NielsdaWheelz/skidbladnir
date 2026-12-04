@@ -85,26 +85,26 @@ func observeCurrentDirectory(pid PID) (string, error) {
 	return C.GoString((*C.char)(unsafe.Pointer(&path[0]))), nil
 }
 
-func observeEnvironment(pid PID) (map[string]string, error) {
+func darwinProcessArguments(pid PID) ([]byte, []byte, error) {
 	mib := []C.int{C.CTL_KERN, C.KERN_ARGMAX}
 	var argmax C.int
 	size := C.size_t(unsafe.Sizeof(argmax))
 	if C.sysctl(&mib[0], 2, unsafe.Pointer(&argmax), &size, nil, 0) != 0 || argmax <= 0 {
-		return nil, errors.New("read Darwin argument limit")
+		return nil, nil, errors.New("read Darwin argument limit")
 	}
 	buffer := make([]byte, int(argmax))
 	mib = []C.int{C.CTL_KERN, C.KERN_PROCARGS2, C.int(pid)}
 	size = C.size_t(len(buffer))
 	if result, err := C.sysctl(&mib[0], 3, unsafe.Pointer(&buffer[0]), &size, nil, 0); result != 0 {
-		return nil, classifyProcargsError(err)
+		return nil, nil, classifyProcargsError(err)
 	}
 	buffer = buffer[:int(size)]
 	if len(buffer) < int(unsafe.Sizeof(C.int(0))) {
-		return nil, errors.New("Darwin process arguments are incomplete")
+		return nil, nil, errors.New("Darwin process arguments are incomplete")
 	}
 	argc := *(*C.int)(unsafe.Pointer(&buffer[0]))
 	if argc < 0 {
-		return nil, errors.New("Darwin process argument count is invalid")
+		return nil, nil, errors.New("Darwin process argument count is invalid")
 	}
 	boundary := int(unsafe.Sizeof(argc))
 	for boundary < len(buffer) && buffer[boundary] != 0 {
@@ -113,13 +113,15 @@ func observeEnvironment(pid PID) (map[string]string, error) {
 	for boundary < len(buffer) && buffer[boundary] == 0 {
 		boundary++
 	}
+	start := boundary
 	for argument := 0; argument < int(argc); argument++ {
 		end := bytes.IndexByte(buffer[boundary:], 0)
 		if end < 0 {
-			return nil, errors.New("Darwin process argument is incomplete")
+			return nil, nil, errors.New("Darwin process argument is incomplete")
 		}
 		boundary += end + 1
 	}
+	arguments := buffer[start:boundary]
 	for boundary < len(buffer) && buffer[boundary] == 0 {
 		boundary++
 	}
@@ -127,7 +129,20 @@ func observeEnvironment(pid PID) (map[string]string, error) {
 	if end := bytes.Index(environment, []byte{0, 0}); end >= 0 {
 		environment = environment[:end+1]
 	}
-	return allowedEnvironment(environment)
+	return arguments, environment, nil
+}
+
+func observeEnvironment(pid PID) (map[string]string, error) {
+	_, environ, err := darwinProcessArguments(pid)
+	if err != nil {
+		return nil, err
+	}
+	return allowedEnvironment(environ)
+}
+
+func observeArguments(pid PID) ([]byte, error) {
+	arguments, _, err := darwinProcessArguments(pid)
+	return arguments, err
 }
 
 func observeOnce(pid PID) (Observation, error) {

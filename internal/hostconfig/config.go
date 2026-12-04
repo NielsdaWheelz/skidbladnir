@@ -11,10 +11,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"go.yaml.in/yaml/v3"
@@ -24,6 +27,9 @@ const DefaultYAML = `version: 1
 profiles: []
 # shell: /bin/zsh
 # terminal: apple-terminal
+# new_thread_max_permission: supervised  # supervised, auto-accept-edits, auto or full-access
+# auto_settle: {after_days: 7, on_merge: true, keep_pull_requests: false}
+# usage_history_retention_days: 92  # positive number of days, or unlimited
 # default_machine: laptop
 # editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
 # replace profiles: [] with:
@@ -32,19 +38,14 @@ profiles: []
 #     command: codex-work
 #     provider: codex
 #     home: ~/.codex-work
-#     resume_command: 'codex-work resume "$1"'
-# resume_command is used only for recovery. $1 is the saved conversation id;
-# quote it as "$1" and use the same provider home as command.
 `
 
 type Profile struct {
-	Name          string `yaml:"name" json:"name"`
-	Label         string `yaml:"label,omitempty" json:"label"`
-	Command       string `yaml:"command" json:"command"`
-	ResumeCommand string `yaml:"resume_command,omitempty" json:"resume_command,omitempty"`
-	Managed       bool   `yaml:"managed,omitempty" json:"managed,omitempty"`
-	Provider      string `yaml:"provider,omitempty" json:"provider,omitempty"`
-	Home          string `yaml:"home,omitempty" json:"home,omitempty"`
+	Name     string `yaml:"name" json:"name"`
+	Label    string `yaml:"label,omitempty" json:"label"`
+	Command  string `yaml:"command" json:"command"`
+	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Home     string `yaml:"home,omitempty" json:"home,omitempty"`
 }
 
 // AndroidPush contains public Firebase client options, never sender credentials.
@@ -82,21 +83,27 @@ func (p AndroidPush) Validate() error {
 
 // Config is config.yaml. Its json form is the fleet's accepted settings.
 type Config struct {
-	AndroidPush    *AndroidPush `yaml:"android_push,omitempty" json:"android_push,omitempty"`
-	Version        int          `yaml:"version" json:"version"`
-	Profiles       []Profile    `yaml:"profiles" json:"profiles"`
-	Shell          string       `yaml:"shell,omitempty" json:"shell,omitempty"`
-	Terminal       string       `yaml:"terminal,omitempty" json:"terminal,omitempty"`
-	DefaultMachine string       `yaml:"default_machine,omitempty" json:"default_machine,omitempty"`
-	Editor         string       `yaml:"editor,omitempty" json:"editor,omitempty"`
+	AutoSettle                *SettlementSettings `yaml:"auto_settle,omitempty" json:"auto_settle,omitempty"`
+	NewThreadMaxPermission    string              `yaml:"new_thread_max_permission,omitempty" json:"new_thread_max_permission,omitempty"`
+	UsageHistoryRetentionDays string              `yaml:"usage_history_retention_days,omitempty" json:"usage_history_retention_days,omitempty"`
+	AndroidPush               *AndroidPush        `yaml:"android_push,omitempty" json:"android_push,omitempty"`
+	Version                   int                 `yaml:"version" json:"version"`
+	Profiles                  []Profile           `yaml:"profiles" json:"profiles"`
+	Shell                     string              `yaml:"shell,omitempty" json:"shell,omitempty"`
+	Terminal                  string              `yaml:"terminal,omitempty" json:"terminal,omitempty"`
+	DefaultMachine            string              `yaml:"default_machine,omitempty" json:"default_machine,omitempty"`
+	Editor                    string              `yaml:"editor,omitempty" json:"editor,omitempty"`
 }
 
 type Settings struct {
-	Shell          string    `json:"shell"`
-	Terminal       string    `json:"terminal"`
-	DefaultMachine string    `json:"defaultMachine"`
-	Editor         string    `json:"editor"`
-	Profiles       []Profile `json:"profiles"`
+	AutoSettle                *SettlementSettings `json:"autoSettle,omitempty"`
+	NewThreadMaxPermission    string              `json:"newThreadMaxPermission,omitempty"`
+	UsageHistoryRetentionDays int                 `json:"usageHistoryRetentionDays,omitempty"`
+	Shell                     string              `json:"shell"`
+	Terminal                  string              `json:"terminal"`
+	DefaultMachine            string              `json:"defaultMachine"`
+	Editor                    string              `json:"editor"`
+	Profiles                  []Profile           `json:"profiles"`
 }
 
 // Parse admits config.yaml: at most 64 KiB, one yaml document decoded strictly
@@ -129,11 +136,27 @@ func Parse(data []byte) (Config, error) {
 
 // validate holds the rules the types cannot express and fills each blank label
 // with its profile name.
+func validateNewThreadPermission(value string) error {
+	if value != "" && value != "supervised" && api.PermissionLabel(value) == "" {
+		return errors.New("new_thread_max_permission: expected supervised, auto-accept-edits, auto or full-access")
+	}
+	return nil
+}
+
 func validate(c *Config) error {
+	if err := c.AutoSettle.validate(); err != nil {
+		return err
+	}
+	if err := validateNewThreadPermission(c.NewThreadMaxPermission); err != nil {
+		return err
+	}
 	if c.AndroidPush != nil {
 		if err := c.AndroidPush.Validate(); err != nil {
 			return err
 		}
+	}
+	if _, err := retentionDays(c.UsageHistoryRetentionDays); err != nil {
+		return err
 	}
 	if c.Version != 1 {
 		return errors.New("version: required integer 1")
@@ -148,6 +171,40 @@ func validate(c *Config) error {
 		return errors.New("config.editor: expected nonblank command without nul bytes")
 	}
 	return validateProfiles(c.Profiles)
+}
+
+const defaultUsageHistoryDays = 92
+
+func retentionDays(value string) (int, error) {
+	switch value {
+	case "":
+		return defaultUsageHistoryDays, nil
+	case "unlimited":
+		return -1, nil
+	}
+	days, err := strconv.Atoi(value)
+	if err != nil || days <= 0 {
+		return 0, errors.New("usage_history_retention_days: expected positive days or unlimited")
+	}
+	return days, nil
+}
+
+// UsageHistoryCutoff includes the exact lower bound. Old applied fleet
+// settings omit the field and receive the same default as an empty config.
+func (s Settings) UsageHistoryCutoff(now time.Time) time.Time {
+	days := s.UsageHistoryRetentionDays
+	if days == 0 {
+		days = defaultUsageHistoryDays
+	}
+	// Beyond the oldest representable native timestamp there is no cutoff.
+	if days < 0 || days > 366*now.Year() {
+		return time.Time{}
+	}
+	cutoff := now.UTC().AddDate(0, 0, -days)
+	if cutoff.Before(time.Time{}) {
+		return time.Time{}
+	}
+	return cutoff
 }
 
 // Both human YAML and saved desired settings pass these rules before they can become launch profiles.
@@ -180,15 +237,6 @@ func validateProfiles(profiles []Profile) error {
 		if p.Provider != "" && p.Provider != "codex" && p.Provider != "claude" {
 			return fmt.Errorf("%s.provider: expected codex or claude", prefix)
 		}
-		if p.ResumeCommand != "" && (strings.TrimSpace(p.ResumeCommand) == "" || !utf8.ValidString(p.ResumeCommand) || strings.ContainsRune(p.ResumeCommand, 0)) {
-			return fmt.Errorf("%s.resume_command: expected nonblank command without nul bytes", prefix)
-		}
-		if p.Managed && p.Provider == "" {
-			return fmt.Errorf("%s.managed: requires a codex or claude profile", prefix)
-		}
-		if p.ResumeCommand != "" && p.Provider == "" {
-			return fmt.Errorf("%s.resume_command: requires provider", prefix)
-		}
 		if p.Home != "" && p.Provider == "" {
 			return fmt.Errorf("%s.home: requires provider", prefix)
 		}
@@ -220,7 +268,18 @@ func (c Config) ValidateMachines(names []string) error {
 // execute ("" when there is no login shell fails it). Provider homes default and
 // expand against home.
 func Resolve(c Config, name, home, loginShell string) (Settings, error) {
-	s := Settings{Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: slices.Clone(c.Profiles)}
+	if err := validateNewThreadPermission(c.NewThreadMaxPermission); err != nil {
+		return Settings{}, err
+	}
+	if err := c.AutoSettle.validate(); err != nil {
+		return Settings{}, err
+	}
+	s := Settings{AutoSettle: c.AutoSettle, NewThreadMaxPermission: c.NewThreadMaxPermission, Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: slices.Clone(c.Profiles)}
+	days, err := retentionDays(c.UsageHistoryRetentionDays)
+	if err != nil {
+		return Settings{}, err
+	}
+	s.UsageHistoryRetentionDays = days
 	if err := validateProfiles(s.Profiles); err != nil {
 		return Settings{}, err
 	}

@@ -18,10 +18,6 @@ type InventoryRow struct {
 	ID, Name, PaneID         string
 	PanePID, AttachedClients int
 	Title, CWD, Command      string
-	// Selected pane screen facts: the a2 capture guard and the a3 reuse key.
-	PaneWidth, PaneHeight int
-	AlternateOn           bool
-	WindowActivity        int64 // unix seconds
 	// Format holds the raw #{@skid_…} values as tmux format lookup, and so every
 	// guard, sees them; it is the sample and is never projected. LocalSession
 	// holds the session-local values admitted as [A-Za-z0-9_.-]+ tokens, else "".
@@ -33,10 +29,138 @@ var metadataOptions = [...]string{"@skid_character", AutoNameOption, GroupOption
 
 const FamilyOption = "@skid_family_b64"
 
-// rowFormat includes eight builtins, the local metadata, then the
-// selected pane's screen facts.
+// rowFormat includes eight builtins and six metadata values.
 var rowFormat = "S" + inventoryFields("session_id", "session_name", "pane_id", "pane_pid", "session_attached", "pane_title", "pane_current_path", "pane_current_command") +
-	inventoryFields(metadataOptions[:]...) + inventoryFields("pane_width", "pane_height", "alternate_on", "window_activity")
+	inventoryFields(metadataOptions[:]...)
+
+// PaneProcess is a session's link to a live pane. Linked windows may yield
+// multiple rows for one pane. This observation also covers inactive windows.
+type PaneProcess struct {
+	WindowID               string
+	WindowIndex, PaneIndex int
+	SessionID              string
+	PaneID                 string
+	PID                    int
+	CWD                    string
+}
+
+type AgentStartPane struct {
+	PaneID, Release string
+}
+
+// AgentStartPanes identifies a nonempty agent command in the original pane argv,
+// even while the login shell is still starting. Only the pane id and installed
+// release name leave tmux. Ordinary terminal-exec panes have an empty argument.
+func (client Client) AgentStartPanes(ctx context.Context, expected ServerIdentity) ([]AgentStartPane, error) {
+	const arguments = `/skidbladnir[^ ]* terminal-exec [A-Za-z0-9_-]+ [A-Za-z0-9_-]+ [A-Za-z0-9_-]+$`
+	const release = `/releases/(v[0-9.]+-[0-9a-f]+)` + arguments
+	const source = `#{?#{m/r:` + release + `,#{pane_start_command}},#{s|.*` + release + `|\1|:pane_start_command},#{?#{m/r:/current` + arguments + `,#{pane_start_command}},current,}}`
+	const format = `#{pane_id}|` + source
+	list := commandText("list-panes", "-a", "-f", `#{m/r:`+arguments+`,#{pane_start_command}}`, "-F", format)
+	server, text, err := client.batch(ctx, commandText("if-shell", "-F", "#{server_sessions}", list, ""))
+	if err != nil {
+		return nil, err
+	}
+	if server != expected {
+		return nil, WorkspaceSourceChanged
+	}
+	var panes []AgentStartPane
+	for _, line := range strings.Fields(string(text)) {
+		pane, name, ok := strings.Cut(line, "|")
+		if !ok || !ValidID(pane, '%') {
+			return nil, WorkspaceProtocolInvalid
+		}
+		panes = append(panes, AgentStartPane{pane, name})
+	}
+	return panes, nil
+}
+
+// AutomaticWindowNames marks labels tmux recomputes as the foreground
+// changes. A restart may expect that single change when a worker stops.
+func (client Client) AutomaticWindowNames(ctx context.Context, expected ServerIdentity) (map[string]bool, error) {
+	list := commandText("list-windows", "-a", "-F", "#{window_id}|#{automatic-rename}")
+	server, transcript, err := client.batch(ctx, commandText("if-shell", "-F", "#{server_sessions}", list, ""))
+	if err != nil {
+		return nil, err
+	}
+	if server != expected {
+		return nil, WorkspaceSourceChanged
+	}
+	names := map[string]bool{}
+	for line := range strings.SplitSeq(string(transcript), "\n") {
+		if line == "" {
+			continue
+		}
+		id, automatic, ok := strings.Cut(line, "|")
+		if !ok || !ValidID(id, '@') {
+			return nil, WorkspaceProtocolInvalid
+		}
+		switch automatic {
+		case "0", "off":
+			names[id] = false
+		case "1", "on":
+			names[id] = true
+		default:
+			return nil, WorkspaceProtocolInvalid
+		}
+	}
+	return names, nil
+}
+
+func (client Client) ReadPaneProcesses(ctx context.Context, expected ServerIdentity) ([]PaneProcess, error) {
+	panes, _, err := client.readOuterPaneProcesses(ctx, expected)
+	if err != nil || len(panes) == 0 {
+		return panes, err
+	}
+	anchors, err := client.readRawAnchors(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for i, pane := range panes {
+		if owner, ok := anchors[pane.PID]; ok && owner.PaneID == pane.PaneID {
+			panes[i].PID, panes[i].CWD = owner.ShellPID, owner.CWD
+		}
+	}
+	return panes, nil
+}
+
+// The outer pane PID is the anchor itself. Keep it until ownership has been
+// joined; controls and checkout-holder inspection need the shell behind it.
+func (client Client) readOuterPaneProcesses(ctx context.Context, expected ServerIdentity) ([]PaneProcess, map[string]int, error) {
+	list := commandText("list-panes", "-a", "-F", inventoryFields("session_id", "pane_id", "pane_pid", "pane_current_path", "window_id", "window_index", "pane_index", "session_attached"))
+	server, transcript, err := client.batch(ctx, commandText("if-shell", "-F", "#{server_sessions}", list, ""))
+	if err != nil {
+		return nil, nil, err
+	}
+	if server != expected {
+		return nil, nil, WorkspaceSourceChanged
+	}
+	var panes []PaneProcess
+	attached := map[string]int{}
+	for len(transcript) != 0 {
+		fields, rest, err := parseInventoryFields(transcript, 8, "pane_process")
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ValidID(fields[0], '$') || !ValidID(fields[1], '%') {
+			return nil, nil, WorkspaceProtocolInvalid
+		}
+		pid, err := strconv.Atoi(fields[2])
+		if err != nil || pid < 0 {
+			return nil, nil, WorkspaceProtocolInvalid
+		}
+		windowIndex, windowErr := strconv.Atoi(fields[5])
+		paneIndex, paneErr := strconv.Atoi(fields[6])
+		count, countErr := strconv.Atoi(fields[7])
+		if countErr != nil || count < 0 || !ValidID(fields[4], '@') || windowErr != nil || paneErr != nil || windowIndex < 0 || paneIndex < 0 {
+			return nil, nil, WorkspaceProtocolInvalid
+		}
+		attached[fields[0]] = count
+		panes = append(panes, PaneProcess{SessionID: fields[0], PaneID: fields[1], PID: pid, CWD: fields[3], WindowID: fields[4], WindowIndex: windowIndex, PaneIndex: paneIndex})
+		transcript = rest
+	}
+	return panes, attached, nil
+}
 
 // ReadCurrentInventory reads every session of whichever server runs, in one
 // client (two when an inherited @skid_ definition exists). Server is that
@@ -165,15 +289,12 @@ func parseRow(input []byte) (InventoryRow, []byte, error) {
 	if len(input) == 0 || input[0] != 'S' {
 		return InventoryRow{}, nil, &ProtocolError{Record: "inventory_row", Reason: "unexpected_marker"}
 	}
-	fields, rest, err := parseInventoryFields(input[1:], 18, "inventory_row")
+	fields, rest, err := parseInventoryFields(input[1:], 14, "inventory_row")
 	if err != nil {
 		return InventoryRow{}, nil, err
 	}
 	pid, pidErr := strconv.Atoi(fields[3])
 	attached, attachedErr := strconv.Atoi(fields[4])
-	width, widthErr := strconv.Atoi(fields[14])
-	height, heightErr := strconv.Atoi(fields[15])
-	activity, activityErr := strconv.ParseInt(fields[17], 10, 64)
 	invalidField := 0
 	switch {
 	case !ValidID(fields[0], '$'):
@@ -186,14 +307,7 @@ func parseRow(input []byte) (InventoryRow, []byte, error) {
 		invalidField = 4
 	case attachedErr != nil || attached < 0:
 		invalidField = 5
-	case widthErr != nil || width < 0:
-		invalidField = 15
-	case heightErr != nil || height < 0:
-		invalidField = 16
-	case fields[16] != "0" && fields[16] != "1":
-		invalidField = 17
-	case activityErr != nil || activity < 0:
-		invalidField = 18
+
 	}
 	if invalidField != 0 {
 		return InventoryRow{}, nil, &ProtocolError{Record: "inventory_row", Field: invalidField, Reason: "invalid_value"}
@@ -201,7 +315,6 @@ func parseRow(input []byte) (InventoryRow, []byte, error) {
 	return InventoryRow{
 		ID: fields[0], Name: fields[1], PaneID: fields[2], PanePID: pid, AttachedClients: attached,
 		Title: fields[5], CWD: fields[6], Command: fields[7],
-		PaneWidth: width, PaneHeight: height, AlternateOn: fields[16] == "1", WindowActivity: activity,
 		Format: SessionMetadata{Character: fields[8], AutoName: fields[9], Group: fields[10], Profile: fields[11], Objective: fields[12], Family: fields[13]},
 	}, rest, nil
 }

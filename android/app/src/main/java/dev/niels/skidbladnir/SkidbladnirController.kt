@@ -1,10 +1,13 @@
 package dev.niels.skidbladnir
 
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +21,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.encodeToJsonElement
+import okio.utf8Size
 
 internal sealed interface SkidbladnirUiState {
     data object Booting : SkidbladnirUiState
@@ -48,6 +53,7 @@ internal sealed interface SkidbladnirUiState {
         val rename: SessionEdit? = null,
         val stop: TerminalStop? = null,
         val shellPending: Boolean = false,
+        val excerptDestination: TerminalDraftTarget? = null,
     ) : SkidbladnirUiState {
         val target: SessionTarget get() = attempt.target
     }
@@ -71,7 +77,11 @@ internal fun fleetReconnectCanCancel(state: SkidbladnirUiState.FleetConnect): Bo
 internal sealed interface ForgeRecovery {
     val draft: ForgeDraft
     data class RefreshRequired(override val draft: ForgeDraft) : ForgeRecovery
-    data class ReviewReady(override val draft: ForgeDraft) : ForgeRecovery
+    data class ReviewReady(
+        override val draft: ForgeDraft,
+        val launchId: String? = null,
+        val workspaceTrust: WorkspaceTrustDecision? = null,
+    ) : ForgeRecovery
 }
 /** One stop admission. A callback can release only its own button. */
 internal class TerminalStop(val machine: MachineHandle)
@@ -105,6 +115,10 @@ internal data class ForgeCarry(val forge: ForgeState?, val recovery: ForgeRecove
 internal fun forgeCarry(state: SkidbladnirUiState): ForgeCarry {
     val dashboard = state as? SkidbladnirUiState.Dashboard ?: return ForgeCarry(null, null)
     val forge = dashboard.forge
+    if (forge?.pending == true && (forge.launchId != null || forge.workspaceTrust != null)) {
+        val failure = forge.launchId?.let { ForgeFailure.Unresolved("Launch outcome unknown · check launch $it") }
+        return ForgeCarry(forge.copy(pending = false, failure = failure ?: ForgeFailure.None), dashboard.forgeRecovery)
+    }
     return if (forge?.pending == true) {
         ForgeCarry(
             null,
@@ -160,6 +174,9 @@ internal class SkidbladnirController(
         override fun changed() = publish()
         override fun inventoryReadStarting() = notifications.refresh()
         override fun inventoryRead(handle: MachineHandle) {
+            reviewGateway.triage.sync(handle) {
+                (activeForge()?.surface as? ForgeSurface.Conversations)?.request?.takeIf { it.scope.machine == handle }?.let { refineForgeConversations(it) }
+            }
             publish(handle)
             advanceTerminalRename(handle)
             advanceGroupEditor(handle)
@@ -168,11 +185,41 @@ internal class SkidbladnirController(
         }
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
     }, closeActions.lanes)
-    val reviewGateway = ReviewGateway(gatewayTransport(machines::credential))
-    // Passage state per session lifetime: the shelf and reading position live until the process ends,
-    // the drafts in their private journal. Rotation keeps this controller, so both survive it.
-    private val readers = mutableMapOf<SessionLifetime, ConversationReader>()
-    private val drafts = mutableMapOf<SessionLifetime, SessionDrafts>()
+    val reviewGateway = ReviewGateway(machines::credential, applicationContext.noBackupFilesDir, app)
+    val composerEntry = ComposerEntry(applicationContext, this, app)
+
+    val entryReady get() = foreground != null && state != SkidbladnirUiState.Booting
+
+    fun showEntryTarget(target: SessionTarget) {
+        val dashboard = state as? SkidbladnirUiState.Dashboard
+        if (dashboard?.forge != null || dashboard?.groupEditor != null || dashboard?.close != null)
+            throw ReviewCallFailure(null, "Finish the open form, then open the conversation link again")
+        savedComposer = null
+        inspectingClose = null
+        val shown = state as? SkidbladnirUiState.Terminal
+        if (shown?.target?.pane != target.pane || shown.attempt.rawPane != null) {
+            enterTerminal(target.machineHandle, target.session, rawPane = null)
+        } else showConversation(true)
+    }
+    fun retryPassageFocusClose(report: PassageFocusReport) {
+        app.launch { reviewGateway.retryPassageFocusClose(report) }
+    }
+
+    val draftRecovery = prepareDraftLayout(applicationContext.noBackupFilesDir)
+    // A session can visit multiple panes. Keep each reader and private draft at its own address.
+    private val readers = mutableMapOf<PaneRef, ConversationReader>()
+    private val drafts = mutableStateMapOf<PaneRef, SessionDrafts>()
+    var savedComposer by mutableStateOf<Pair<SessionDrafts, Composer>?>(null)
+    val savedComposers get() = drafts.values.filter { draft ->
+        val pane = draft.pane
+        val machine = machines[pane.lifetime.machine]
+        machine != null && draft.composerPage?.target != null && (!machine.canMutate || draft.outbox.isNotEmpty() ||
+            draft.hasPrivateWordsOrFiles && machine.inventory.lastSnapshot()?.sessions.orEmpty().none {
+                it.tmuxId == pane.lifetime.tmuxId && it.identityToken == pane.lifetime.identityToken && it.activePaneId == pane.paneId
+            })
+    }
+    private val freshContexts = mutableStateMapOf<Pair<String, String>, FreshThreadState>()
+    private val keepFullHistory = mutableStateMapOf<Pair<String, String>, Boolean>()
     /** Managed sessions show their conversation over a held terminal; native sessions stay terminals. */
     var conversationShown by mutableStateOf(true)
         private set
@@ -184,14 +231,150 @@ internal class SkidbladnirController(
             .filter { it.isFile && retiredDraft.matches(it.name) }.forEach { it.delete() }
     }
 
-    fun reader(target: SessionTarget) = readers.getOrPut(target.lifetime) { ConversationReader(reviewGateway, target.pane) }
-    fun drafts(target: SessionTarget) = drafts.getOrPut(target.lifetime) {
-        SessionDrafts(reviewGateway, target.pane, draftFile(applicationContext.noBackupFilesDir, target.lifetime))
+    fun reader(target: SessionTarget) = reader(target.pane)
+    private fun reader(pane: PaneRef) = readers.getOrPut(pane) { ConversationReader(reviewGateway, pane) }
+    fun drafts(target: SessionTarget) = drafts(target.pane)
+    private fun drafts(pane: PaneRef): SessionDrafts = drafts.getOrPut(pane) {
+        SessionDrafts(reviewGateway, pane, draftFile(applicationContext.noBackupFilesDir, pane), freshContexts, keepFullHistory, ::drafts)
+    }
+
+    suspend fun openClaimedFork(source: SessionTarget, fork: PassageFork) {
+        val pane = drafts(source).claimFork(fork)
+        reader(pane).poll(fork.expectedConversation())
+        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != source.pane) return
+        val life = pane.lifetime
+        claimNavigation()
+        openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
+    }
+
+    suspend fun switchProvider(parent: SessionTarget, profile: ProfileChoice?) {
+        val old = drafts(parent)
+        val (attempt, receipt) = old.switchProvider(profile)
+        val result = receipt.target
+        if (receipt.state != "created" || result == null) throw ReviewCallFailure(null, "Switch pending · check provider again")
+        val tmux = result.word("tmuxId") ?: throw ReviewCallFailure(null, "Receiving session unavailable")
+        val identity = result.word("identityToken") ?: throw ReviewCallFailure(null, "Receiving session changed")
+        val id = result.word("paneId") ?: throw ReviewCallFailure(null, "Receiving pane unavailable")
+        val lifetime = SessionLifetime(parent.machineHandle, tmux, identity)
+        val next = PaneRef(lifetime, id)
+        val session = awaitSession(lifetime) { it.activePaneId == id && it.managed && it.agent?.profile == attempt.profile.key }
+        val expected = ReviewConversation(requireNotNull(attempt.profile.provider).name, requireNotNull(attempt.profile.accountScope), receipt.thread)
+        val reader = reader(next)
+        reader.poll(expected, fullPage = true)
+        val newPage = reader.latest
+        if (next == parent.pane || session?.activePaneId != id || !session.managed || !reader.workCurrent ||
+            newPage?.conversation != expected || newPage.target?.word("profile") != attempt.profile.key.encoded) {
+            throw ReviewCallFailure(null, "Receiving session changed · check again")
+        }
+        val newDraft = drafts(next)
+        newDraft.observe(newPage)
+        newDraft.receiveSwitch(attempt, old)
+        old.switched(attempt.id)
+        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane == parent.pane) {
+            openTerminal(SessionTarget(parent.machineHandle, session))
+        }
+    }
+
+    suspend fun openSideChat(parent: SessionTarget, receipt: SideChatReceipt) {
+        val source = requireNotNull(receipt.sideChatFrom)
+        val child = requireNotNull(receipt.child)
+        val ready = requireNotNull(receipt.ready)
+        val id = child.word("tmuxId")
+        val identity = child.word("identityToken")
+        val paneId = child.word("paneId")
+        val thread = ready.word("thread")
+        val provider = ready.objectAt("foreground")?.word("provider")
+        val account = ready.word("account")
+        if (id.isNullOrEmpty() || identity.isNullOrEmpty() || paneId.isNullOrEmpty() || thread.isNullOrEmpty() ||
+            provider.isNullOrEmpty() || account.isNullOrEmpty() || thread != receipt.asideId || thread == source.target.word("thread") ||
+            ready.word("profile") != source.target.word("profile") || account != source.target.word("account") ||
+            provider != source.target.objectAt("foreground")?.word("provider")) {
+            throw ReviewCallFailure(null, "Side chat receipt changed · check again")
+        }
+        val lifetime = SessionLifetime(parent.machineHandle, id, identity)
+        if (lifetime == parent.lifetime || ready.word("paneId") != paneId ||
+            ready["session"] != productJson.encodeToJsonElement(lifetime)) {
+            throw ReviewCallFailure(null, "Side chat target changed · check again")
+        }
+        val childPane = PaneRef(lifetime, paneId)
+        val childReader = reader(childPane)
+        childReader.poll(ReviewConversation(provider, account, thread), fullPage = true)
+        val page = childReader.latest
+        val session = awaitSession(lifetime)
+        if (!childReader.workCurrent || page?.target != ready || page.epoch != receipt.readyEpoch ||
+            page.environmentId != source.environmentId || session?.activePaneId != paneId || !session.managed ||
+            (state as? SkidbladnirUiState.Terminal)?.target?.pane != parent.pane) {
+            throw ReviewCallFailure(null, "Side chat target unavailable · check again")
+        }
+        val parentDraft = drafts(parent)
+        parentDraft.sendSideChatQuestion(receipt, drafts(childPane))
+        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != parent.pane) return
+        parentDraft.finishSideChat(receipt)
+        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane == parent.pane) {
+            openTerminal(SessionTarget(parent.machineHandle, session))
+        }
+    }
+
+    fun returnFromAttachmentPicker(pick: ReviewAttachmentPick, uris: List<Uri>) {
+        val pane = pick.pane
+        val reader = reader(pane)
+        if (pick.question == null) reader.composer = if (pick.note) Composer.Note else Composer.Main
+        if (pick.onPhone || pick.question == null && machines[pane.lifetime.machine]?.canMutate == false) {
+            savedComposer = drafts(pane) to (if (pick.note) Composer.Note else Composer.Main)
+        } else if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != pane) {
+            val life = pane.lifetime
+            claimNavigation()
+            openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
+        }
+        if (uris.isNotEmpty() || pick.question != null) app.launch {
+            val draft = drafts(pane)
+            try {
+                if (pick.question != null) {
+                    reader.poll()
+                    val live = reader.latest
+                    if (!reader.workCurrent || live == null) throw ReviewCallFailure(null, "question unavailable · select the file again")
+                    draft.observe(live)
+                }
+                draft.addAttachments(pick, applicationContext.contentResolver, uris)
+            } catch (failure: ReviewCallFailure) {
+                reader.notice = failure.message
+            } catch (_: IOException) {
+                reader.notice = "could not save the selected attachment"
+            } finally {
+                if (pick.question != null) draft.returnToQuestion(pick)
+            }
+        }
+    }
+
+    fun returnFromTranscriptPicker(pane: PaneRef) {
+        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane == pane) return
+        val life = pane.lifetime
+        claimNavigation()
+        openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
     }
 
     fun showConversation(shown: Boolean) {
+        val current = state as? SkidbladnirUiState.Terminal
+        val destination = current?.excerptDestination
+        if (!shown && current != null && current.target.session.managed && current.attempt.rawPane == null) {
+            val origin = excerptDestination(current)
+            if (origin == null) {
+                notificationFailure("Wait for the conversation to load")
+                return
+            }
+            state = current.copy(excerptDestination = origin)
+        }
+        if (shown && destination != null && current.attempt.rawPane != null) {
+            val session = sessionAt(destination.pane.lifetime.machine, destination.pane.lifetime)
+            if (session == null || session.activePaneId != destination.pane.paneId || !session.managed) {
+                notificationFailure("Original conversation unavailable")
+                return
+            }
+            claimNavigation()
+            enterTerminal(destination.pane.lifetime.machine, session, null)
+            return
+        }
         conversationShown = shown
-        if (!shown) attachment?.resumeViewport()
     }
 
     /** Open a citation's own session and light up its original there; back returns to [from]. */
@@ -223,27 +406,20 @@ internal class SkidbladnirController(
     }
 
     fun sessionAt(machine: MachineHandle, ref: SessionLifetime): TmuxSession? = machines[machine]?.inventory?.observedSessionAt(ref)
-    suspend fun awaitSession(ref: SessionLifetime): TmuxSession? {
-        sessionAt(ref.machine, ref)?.let { return it }
+    suspend fun awaitSession(ref: SessionLifetime, accepts: (TmuxSession) -> Boolean = { true }): TmuxSession? {
+        sessionAt(ref.machine, ref)?.takeIf(accepts)?.let { return it }
         machines.refresh(ref.machine)
         repeat(12) {
             delay(300)
-            sessionAt(ref.machine, ref)?.let { return it }
+            sessionAt(ref.machine, ref)?.takeIf(accepts)?.let { return it }
         }
         return null
     }
+    fun machineLabel(machine: MachineHandle) = machines[machine]?.machine?.label?.text ?: machine.encoded
+
     fun childProfiles(): List<ChildProfileChoice> = machines.all.flatMap { host ->
         host.inventory.lastSnapshot()?.profiles.orEmpty().filter { it.managed && it.provider != null && it.accountScope != null }
             .map { ChildProfileChoice(host.machine.handle, host.machine.label.text, it) }
-    }
-
-    /** Native agents: literal insert of selected screen words, where the host verified prompt paste. */
-    fun insertLiteral(target: SessionTarget, capture: ScreenCapture) {
-        app.launch {
-            val message = try { reviewGateway.insertLiteral(target, capture.selected).label(target.session.tmuxName) }
-                catch (e: ReviewCallFailure) { e.message.orEmpty() }
-            android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
-        }
     }
 
     private val branches = Branches(machines::credential)
@@ -251,13 +427,15 @@ internal class SkidbladnirController(
 
     private val textSize = TerminalTextSize(applicationContext, app, ::publish)
     private val attachment get() = (state as? SkidbladnirUiState.Terminal)?.attempt
+    private val rawSelections = mutableMapOf<SessionLifetime, RawPane>()
     private var directorySearch: Job? = null
+    private var conversationRead: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
-    private class NotificationOpen(val key: NotificationKey) {
+    private class SessionOpen(val key: NotificationKey, val managed: Boolean?, val decision: NotificationDecision?) {
         var read: Job? = null
     }
-    private var notificationOpen: NotificationOpen? = null
+    private var sessionOpen: SessionOpen? = null
     private var pendingDashboardNotice: String? = null
     private var retainedForgeCarry: ForgeCarry? = null
 
@@ -290,7 +468,7 @@ internal class SkidbladnirController(
         val connectState = state as? SkidbladnirUiState.FleetConnect
         if (connectState?.phase == FleetConnectPhase.Scanning) {
             machines.start(span)
-            resolveNotificationOpen()
+            resolveSessionOpen()
             pendingFleetScan?.let { encoded ->
                 pendingFleetScan = null
                 acceptFleetScan(encoded)
@@ -317,6 +495,24 @@ internal class SkidbladnirController(
             machines.install(stored.credentials)
             machines.start(span)
             notifications.fleetChanged()
+            span.launch {
+                for (pane in draftRecovery.savedComposers) drafts(pane)
+                while (isActive) {
+                    for (draft in drafts.values.toList()) {
+                        if (draft.outbox.none { it.failure == null } || machines[draft.pane.lifetime.machine]?.canMutate != true) continue
+                        try {
+                            draft.replayOnPhone()
+                        } catch (failure: ReviewCallFailure) {
+                            reader(draft.pane).notice = failure.message
+                        } catch (failure: IOException) {
+                            reader(draft.pane).notice = failure.localizedMessage
+                        } catch (_: IllegalArgumentException) {
+                            reader(draft.pane).notice = "queued message response could not be read"
+                        }
+                    }
+                    delay(2_000)
+                }
+            }
             when {
                 stored.unreadable -> state = SkidbladnirUiState.FleetConnect(
                     mode = connectState?.mode ?: FleetConnectMode.Install,
@@ -344,7 +540,8 @@ internal class SkidbladnirController(
                     watchFleet()
                 }
             }
-            resolveNotificationOpen()
+            resolveSessionOpen()
+            composerEntry.resolveLink()
         }
     }
 
@@ -361,17 +558,20 @@ internal class SkidbladnirController(
             is SkidbladnirUiState.Dashboard -> state = current.copy(
                 refreshing = false,
                 forge = current.forge?.let(::workingDirectoryPickerAfterForegroundInvalidation)?.let { forge ->
-                    forge.copy(quota = forge.quota?.let { quota ->
-                        quota.copy(
-                            reading = false,
-                            selectedGrant = null,
-                            confirmation = null,
-                            spending = null,
-                            route = null,
-                            failed = quota.failed || quota.spending != null,
-                            outcome = quota.spending?.let { quotaReceipts[it.profile] } ?: quota.outcome,
-                        )
-                    })
+                    forge.copy(
+                        surface = if (forge.surface is ForgeSurface.Conversations) ForgeSurface.Form else forge.surface,
+                        quota = forge.quota?.let { quota ->
+                            quota.copy(
+                                reading = false,
+                                selectedGrant = null,
+                                confirmation = null,
+                                spending = null,
+                                route = null,
+                                failed = quota.failed || quota.spending != null,
+                                outcome = quota.spending?.let { quotaReceipts[it.profile] } ?: quota.outcome,
+                            )
+                        },
+                    )
                 },
             )
             is SkidbladnirUiState.Terminal -> publishDashboard()
@@ -540,6 +740,50 @@ internal class SkidbladnirController(
         )
     }
 
+    fun openShareForge(share: ComposerShare) {
+        if (share !in composerEntry.inbox) return
+        val active = activeForge()
+        if (active?.pending == true || active?.quota?.spending != null ||
+            active?.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt ||
+            active?.launchId != null && active.form.shareId != share.id) return
+        if (active?.form?.retained != null || active?.form?.launch == LaunchChoice.Terminal ||
+            active != null && share.forge != null && active.form.shareId != share.id) {
+            composerEntry.notice = "Finish the open form first · the share is saved"
+            return
+        }
+        if (state is SkidbladnirUiState.Terminal) detachToSessions()
+        val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
+        if (dashboard.close != null || dashboard.groupEditor != null) return
+        val pinned = share.forge
+        if (pinned == null) {
+            if (dashboard.forge == null) openForge()
+            updateForgeDraft { form -> form.copy(shareId = share.id, retained = null,
+                launch = form.launch.takeUnless { it == LaunchChoice.Terminal }) }
+        } else {
+            claimNavigation()
+            cancelDirectorySearch()
+            // The host owns the launch parameters. Recovery observes this id and never resubmits them.
+            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile), "", "",
+                parent = pinned.parent?.let { ParentChoice(it, it.tmuxId) }, newWorktree = pinned.newWorktree,
+                scratch = pinned.scratch, shareId = share.id)
+            state = dashboard.copy(forge = ForgeState(form, pending = false, failure = ForgeFailure.None,
+                surface = ForgeSurface.Form, launchId = pinned.launchId))
+        }
+    }
+
+    fun discardForgeShare(share: ComposerShare) {
+        val forge = activeForge() ?: return
+        if (forge.pending || forge.form.shareId != share.id || share !in composerEntry.inbox) return
+        composerEntry.removeShare(share)
+        if (composerEntry.inbox.none { it.id == share.id }) {
+            val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
+            state = dashboard.copy(
+                forge = forge.withForm(forge.form.copy(shareId = null)).takeIf { share.forge == null },
+                forgeRecovery = dashboard.forgeRecovery?.takeUnless { it.draft.shareId == share.id },
+            )
+        }
+    }
+
     fun browseWorkingDirectoryHome() {
         val forge = (state as? SkidbladnirUiState.Dashboard)?.forge ?: return
         if (forge.surface == ForgeSurface.Form) requestDirectory(HomeDirectory.Home)
@@ -624,8 +868,7 @@ internal class SkidbladnirController(
         if (!literal && directory !in workingDirectoryChoices(forge, machine)) return false
         if (forge.form.cwd != directory.encoded) claimNavigation()
         cancelDirectorySearch()
-        state = current.copy(forge = forge.copy(
-            form = forge.form.copy(cwd = directory.encoded),
+        state = current.copy(forge = forge.withForm(forge.form.copy(cwd = directory.encoded)).copy(
             failure = forge.failure.afterWorkingDirectoryChoice(),
             directorySearch = DirectorySearchState.Idle,
         ))
@@ -668,7 +911,8 @@ internal class SkidbladnirController(
         val current = state as? SkidbladnirUiState.Dashboard ?: return
         val forge = current.forge ?: return
         val handle = forge.form.machineHandle ?: return
-        if (foreground == null || forge.pending || !machines.canMutate(handle)) return
+        if (foreground == null || forge.pending || forge.launchId != null ||
+            forge.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt || !machines.canMutate(handle)) return
         val active = (forge.surface as? ForgeSurface.DirectoryPicker)?.picker
         val machine = active?.machine ?: machines[handle]?.machine ?: return
         claimNavigation()
@@ -691,13 +935,16 @@ internal class SkidbladnirController(
         val current = state as? SkidbladnirUiState.Dashboard ?: return
         val recovery = current.forgeRecovery as? ForgeRecovery.ReviewReady ?: return
         val target = current.machines.singleOrNull { it.machine.handle == recovery.draft.machineHandle } ?: return
-        if (!target.canMutate) return
+        if (!target.canMutate && (target.access != MachineAccess.Ready ||
+                recovery.workspaceTrust?.phase != WorkspaceTrustPhase.AwaitingReceipt)) return
         claimNavigation()
         state = current.copy(
             forge = ForgeState(
                 ForgeForm(recovery.draft),
                 pending = false,
-                failure = ForgeFailure.None,
+                failure = recovery.launchId?.let { ForgeFailure.Unresolved("Launch outcome unknown · check launch $it") } ?: ForgeFailure.None,
+                launchId = recovery.launchId,
+                workspaceTrust = recovery.workspaceTrust,
                 surface = ForgeSurface.Form,
             ),
             forgeRecovery = null,
@@ -710,8 +957,12 @@ internal class SkidbladnirController(
         if (!forge.pending && forge.quota?.spending == null) {
             claimNavigation()
             cancelDirectorySearch()
+            conversationRead?.cancel()
             cancelForgeQuotaRead()
-            state = current.copy(forge = null)
+            val saved = if (forge.launchId != null || forge.workspaceTrust != null) {
+                ForgeRecovery.ReviewReady(checkNotNull(forge.form.submission()), forge.launchId, forge.workspaceTrust)
+            } else null
+            state = current.copy(forge = null, forgeRecovery = saved ?: current.forgeRecovery)
         }
     }
 
@@ -723,7 +974,8 @@ internal class SkidbladnirController(
     fun updateForgeDraft(transform: (ForgeForm) -> ForgeForm) {
         val current = state as? SkidbladnirUiState.Dashboard ?: return
         val forge = current.forge ?: return
-        if (forge.pending || forge.quota?.spending != null) return
+        if (forge.pending || forge.launchId != null || forge.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt ||
+            forge.quota?.spending != null) return
         val proposed = transform(forge.form)
         if (proposed.machineHandle != null && machines[proposed.machineHandle] == null) return
         val updated = forge.withForm(proposed)
@@ -732,9 +984,215 @@ internal class SkidbladnirController(
         if (quotaTargetChanged) cancelForgeQuotaRead()
         if (updated != forge) claimNavigation()
         if (directoryChanged) cancelDirectorySearch()
+        if (forge.surface is ForgeSurface.Conversations && updated.surface == ForgeSurface.Form) conversationRead?.cancel()
         state = current.copy(forge = updated)
         if (directoryChanged) scheduleDirectorySearch()
         if (quotaTargetChanged) pollForgeQuota()
+    }
+
+    fun openForgeConversations(worktrees: Boolean = false) {
+        val forge = activeForge() ?: return
+        if (forge.surface != ForgeSurface.Form || forge.pending || forge.launchId != null ||
+            forge.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt) return
+        val scope = forge.form.conversationScope(forge.form.machineHandle?.let { machines[it] }) ?: return
+        val directory = forge.form.conversationDirectoryFilter()
+        if (worktrees && directory == null) return
+        requestForgeConversations(ForgeConversationRequest(scope, directory, "", worktrees = worktrees))
+    }
+
+    fun refineForgeConversations(request: ForgeConversationRequest, query: String? = null, matchDirectory: Boolean? = null, shelf: String? = null) {
+        val forge = activeForge() ?: return
+        val current = (forge.surface as? ForgeSurface.Conversations)?.request ?: return
+        if (current.pickerLease !== request.pickerLease ||
+            forge.form.conversationScope(machines[request.scope.machine], allowCached = !request.worktrees) != request.scope) return
+        val nextQuery = query ?: current.query
+        if (nextQuery.utf8Size() > 256 || nextQuery.hasDisplayUnsafeCodePoint()) return
+        val directory = when (matchDirectory) {
+            true -> forge.form.conversationDirectoryFilter()
+            false -> null
+            null -> current.cwd
+        }
+        requestForgeConversations(ForgeConversationRequest(request.scope, directory, nextQuery, request.pickerLease, shelf = shelf ?: current.shelf))
+    }
+
+    private fun requestForgeConversations(request: ForgeConversationRequest) {
+        val span = foreground ?: return
+        conversationRead?.cancel()
+        cancelDirectorySearch()
+        updateForge(userEdit = true) { it.copy(surface = ForgeSurface.Conversations(request), directorySearch = DirectorySearchState.Idle) }
+        conversationRead = span.launch {
+            if (request.query.isNotBlank()) delay(200)
+            val read = machines.request(request.scope.machine, { GatewayClient.agentConversations(it, request) }) { result ->
+                updateForge { forge ->
+                    val currentScope = forge.form.conversationScope(machines[request.scope.machine])
+                    forge.completeConversations(request, if (currentScope == request.scope) result else GatewayResult.Failure(GatewayFailure.Transport))
+                }
+            }
+            if (read == null) {
+                updateForge { it.completeConversations(request, GatewayResult.Failure(GatewayFailure.Transport)) }
+            } else try {
+                read.join()
+            } finally {
+                read.cancel()
+            }
+        }
+    }
+
+    fun moveForgeConversation(request: ForgeConversationRequest, row: RetainedConversation, neighbor: RetainedConversation) {
+        val span = foreground ?: return
+        val forge = activeForge() ?: return
+        val picker = forge.surface as? ForgeSurface.Conversations ?: return
+        val rows = (picker.result as? GatewayResult.Success)?.value?.conversations ?: return
+        if (picker.request !== request || picker.ordering || reviewGateway.triage.busy || request.shelf != "active" ||
+            forge.form.conversationScope(machines[request.scope.machine]) != request.scope || row.lifecycle?.state != "active") return
+        val group = rows.filter { (it.pinned == true) == (row.pinned == true) }
+        if (row !in group || neighbor !in group || kotlin.math.abs(group.indexOf(row) - group.indexOf(neighbor)) != 1) return
+        val credential = machines.credential(request.scope.machine) ?: return
+        val move = ConversationMove(row.conversation.thread, neighbor.conversation.thread, group.map { it.conversation.thread })
+        updateForge { it.copy(surface = picker.copy(ordering = true, notice = null)) }
+        span.launch {
+            val plan = (GatewayClient.agentConversations(credential, request, move) as? GatewayResult.Success)?.value?.orderPlan.orEmpty()
+            val current = activeForge()?.surface as? ForgeSurface.Conversations ?: return@launch
+            if (current.request !== request || !current.ordering) return@launch
+            val actions = plan.mapNotNull { change ->
+                val target = group.singleOrNull { it.conversation.thread == change.thread } ?: return@mapNotNull null
+                val seen = target.lifecycle ?: return@mapNotNull null
+                val operation = if (seen.pinnedAt == null) "reorder-active" else "reorder-pinned"
+                val selection = SavedVisibilityScope(request.scope.profile.encoded, target.conversation.account, target.cwd)
+                val body = kotlinx.serialization.json.buildJsonObject {
+                    visibilityChange(operation, selection).forEach { (key, value) -> put(key, value) }
+                    put("orderKey", kotlinx.serialization.json.JsonPrimitive(change.key))
+                    put("previousOrderKey", kotlinx.serialization.json.JsonPrimitive(change.previous))
+                }
+                TriageAction(request.scope.machine, change.thread, body, seen)
+            }
+            if (actions.isEmpty() || actions.size != plan.size) {
+                updateForge { it.copy(surface = current.copy(ordering = false, notice = "Conversation order changed or move unavailable.")) }
+            } else {
+                updateForge { it.copy(surface = current.copy(ordering = false)) }
+                reviewGateway.triage.run(actions) { refineForgeConversations(request) }
+            }
+        }
+    }
+
+    fun changeForgeConversation(request: ForgeConversationRequest, row: RetainedConversation, confirmedDelete: Boolean = false, archive: Boolean = false) {
+        val span = foreground ?: return
+        val forge = activeForge() ?: return
+        val picker = forge.surface as? ForgeSurface.Conversations ?: return
+        val op = if (confirmedDelete) "thread.delete_archived" else if (archive) "app.archive" else row.pinOperation ?: return
+        if (picker.request !== request || picker.pendingAction?.running == true || forge.form.conversationScope(machines[request.scope.machine]) != request.scope ||
+            (picker.result as? GatewayResult.Success)?.value?.conversations?.contains(row) != true) return
+        if (confirmedDelete) {
+            if (!row.archived || !row.deleteArchived || request.scope.provider != AgentProvider.Codex) return
+        } else if (archive) {
+            if (row.archived || row.lifecycle != null) return
+        } else {
+            val pin = if (row.pinned == true) "unpin" else "pin"
+            if (row.archived || op !in setOf("thread.$pin", "app.$pin")) return
+        }
+        val credential = machines.credential(request.scope.machine) ?: return
+        val action = SavedConversationAction(request.scope.profile.encoded, row.cwd, row.conversation, op, confirm = confirmedDelete)
+        val id = picker.pendingAction?.takeIf { it.action == action }?.id ?: UUID.randomUUID().toString()
+        val pending = PendingSavedConversationAction(id, action, true)
+        updateForge { it.copy(surface = picker.copy(pendingAction = pending, notice = null)) }
+        span.launch {
+            val receipt = (GatewayClient.changeConversation(credential, id, action) as? GatewayResult.Success)?.value
+            val current = activeForge()?.surface as? ForgeSurface.Conversations ?: return@launch
+            if (current.request !== request || current.pendingAction != pending) return@launch
+            when {
+                receipt?.actionId != id || receipt.state == "unknown" ->
+                    updateForge { it.copy(surface = current.copy(pendingAction = pending.copy(running = false), notice = "Change unconfirmed. Choose the same action to check.")) }
+                receipt.state in setOf("applied", "observed") && (receipt.conversation == row.conversation || receipt.nativeId == row.conversation.thread) -> {
+                    if (op.startsWith("app.")) {
+                        val scope=SavedVisibilityScope(request.scope.profile.encoded,row.conversation.account,row.cwd)
+                        reviewGateway.triage.remembered(TriageAction(request.scope.machine,row.conversation.thread,visibilityChange(op.removePrefix("app."),scope),row.lifecycle ?: ConversationVisibility("active"),id))
+                    }
+                    if (confirmedDelete) updateForge { currentForge ->
+                        if (currentForge.form.retained?.conversation == row.conversation)
+                            currentForge.withForm(currentForge.form.copy(retained = null))
+                        else currentForge
+                    }
+                    refineForgeConversations(request)
+                }
+                else -> updateForge { it.copy(surface = current.copy(pendingAction = null, notice = "Saved conversation changed or unavailable.")) }
+            }
+        }
+    }
+
+    fun closeForgeConversations() {
+        if (activeForge()?.surface !is ForgeSurface.Conversations) return
+        conversationRead?.cancel()
+        updateForge(userEdit = true) { it.copy(surface = ForgeSurface.Form) }
+    }
+
+    fun selectForgeConversation(request: ForgeConversationRequest, row: RetainedConversation) {
+        if (foreground == null) return
+        updateForge(userEdit = true) { forge ->
+            if (forge.form.conversationScope(machines[request.scope.machine]) == request.scope) forge.selectConversation(request, row)
+            else forge
+        }
+    }
+
+    fun selectForgeWorktreeDirectory(request: ForgeConversationRequest, row: ForgeWorktree) {
+        updateForge(userEdit = true) { forge ->
+            if (forge.form.conversationScope(machines[request.scope.machine]) == request.scope) forge.selectWorktreeDirectory(request, row)
+            else forge
+        }
+    }
+
+    var forgeWorktreeRemoval by mutableStateOf<ForgeWorktreeRemovalAttempt?>(null)
+        private set
+
+    suspend fun worktreeLayout(
+        request: ForgeConversationRequest, selection: ProjectLayoutSelection?, revoke: Boolean,
+    ): ProjectLayoutSettings? {
+        val forge = activeForge() ?: return null
+        val picker = forge.surface as? ForgeSurface.Conversations ?: return null
+        if (foreground == null || !request.worktrees || picker.request !== request ||
+            forge.form.conversationScope(machines[request.scope.machine]) != request.scope) return null
+        val credential = machines.credential(request.scope.machine) ?: return null
+        return requestLayoutSettings(credential, request.cwd ?: return null, selection, revoke)
+    }
+
+    fun removeForgeWorktree(request: ForgeConversationRequest, input: ForgeWorktreeRemoval) {
+        val forge = activeForge() ?: return
+        val picker = forge.surface as? ForgeSurface.Conversations ?: return
+        val page = (picker.result as? GatewayResult.Success)?.value ?: return
+        if (foreground == null || forgeWorktreeRemoval?.let { it.receipt == null } == true || picker.request !== request || !request.worktrees ||
+            forge.form.conversationScope(machines[request.scope.machine]) != request.scope ||
+            page.worktrees.orEmpty().singleOrNull { it.root == input.root }?.removal(request.scope, page.worktreeSource)
+                ?.withLiveConfirmation(request, forgeWorktreeRemoval) != input) return
+        val credential = machines.credential(request.scope.machine) ?: return
+        runForgeWorktreeRemoval(credential, ForgeWorktreeRemovalAttempt(UUID.randomUUID().toString(), request, input))
+    }
+
+    fun observeForgeWorktreeRemoval() {
+        val attempt = forgeWorktreeRemoval ?: return
+        if (foreground == null || attempt.running || attempt.receipt != null) return
+        val credential = machines.credential(attempt.scope.machine) ?: return
+        runForgeWorktreeRemoval(credential, attempt.copy(running = true, observing = true))
+    }
+
+    private fun runForgeWorktreeRemoval(credential: MachineCredential, attempt: ForgeWorktreeRemovalAttempt) {
+        forgeWorktreeRemoval = attempt
+        app.launch {
+            val input = attempt.input
+            val receipt = (GatewayClient.worktreeRemoval(credential, attempt.id, input.takeUnless { attempt.observing })
+                as? GatewayResult.Success)?.value
+            if (receipt?.actionId != attempt.id || receipt.state !in setOf("applied", "observed", "retained", "refused")) {
+                forgeWorktreeRemoval = attempt.copy(running = false)
+                return@launch
+            }
+            forgeWorktreeRemoval = attempt.copy(running = false, receipt = receipt)
+            val picker = activeForge()?.surface as? ForgeSurface.Conversations ?: return@launch
+            val source = (picker.result as? GatewayResult.Success)?.value?.worktreeSource
+            val request = picker.request
+            if (request.worktrees && request.scope == attempt.scope &&
+                (source == input.cwd || request.cwd == attempt.request.cwd)) {
+                requestForgeConversations(ForgeConversationRequest(request.scope, request.cwd, "",
+                    request.pickerLease, worktrees = true))
+            }
+        }
     }
 
     private var quotaRead: Job? = null
@@ -747,6 +1205,56 @@ internal class SkidbladnirController(
     }
 
     private fun activeForge() = (state as? SkidbladnirUiState.Dashboard)?.forge
+
+    fun setNewThreadSelection(selection: ThreadSelection?) {
+        updateForgeDraft { it.copy(launch = selection?.let { s -> LaunchChoice.Agent(ProfileKey(s.profile)) }) }
+        updateForgeDraft { it.copy(options = selection) }
+    }
+
+    fun applyNewThreadDefaults(machine: MachineHandle, cwd: String, launch: LaunchChoice?, defaults: NewThreadDefaults?) {
+        val forge = activeForge() ?: return
+        if (forge.form.machineHandle != machine || forge.form.defaultsDirectory != cwd || forge.form.launch != launch ||
+            forge.form.retained != null || forge.pending || forge.launchId != null) return
+        val updated = forge.withForm(forge.form.copy(scopedDefaults = defaults?.let { ScopedThreadDefaults(machine, cwd, launch, it) }))
+        updateForge { updated.copy(failure = forge.failure,
+            workspaceTrust = updated.workspaceTrust.takeIf { forge.form.resolvedLaunch == updated.form.resolvedLaunch }) }
+        if (updated.quota !== forge.quota) pollForgeQuota()
+    }
+
+    fun openUsageHistory() {
+        val forge = activeForge() ?: return
+        if (forge.surface != ForgeSurface.Form || forge.pending || forge.launchId != null ||
+            forge.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt) return
+        cancelDirectorySearch()
+        updateForge(userEdit = true) { it.copy(surface = ForgeSurface.UsageHistory, directorySearch = DirectorySearchState.Idle) }
+    }
+
+    fun closeUsageHistory() {
+        if (activeForge()?.surface == ForgeSurface.UsageHistory) updateForge(userEdit = true) { it.copy(surface = ForgeSurface.Form) }
+    }
+
+    suspend fun readUsageHistory(machine: MachineHandle, filter: UsageHistoryFilter): GatewayResult<UsageHistoryReport> {
+        val unavailable = GatewayResult.Failure(GatewayFailure.Transport)
+        val credential = machines.credential(machine) ?: return unavailable
+        if (!machines.polled(machine)) return unavailable
+        val result = GatewayClient.usageHistory(credential, filter)
+        if (!sameAuthority(credential, machines.credential(machine))) return unavailable
+        if (result is GatewayResult.Failure) machines.accessFailure(machine, result.failure)
+        return result
+    }
+
+    suspend fun writeUsagePrice(machine: MachineHandle, change: UsagePriceChange): GatewayResult<UsagePriceChange> {
+        val credential = machines.credential(machine)
+        if (credential == null || !machines.polled(machine)) return GatewayResult.Failure(
+            GatewayFailure.Api(ApiErrorCode.InternalError, "Machine unavailable", MutationDispatch.NotSent))
+        val result = GatewayClient.call(credential, "PUT", listOf("v1", "usage-history", "price"),
+            change.body(), 200, { body ->
+                productJson.decodeFromString<UsagePriceChange>(body).also { require(it == change) }
+            })
+        if (!sameAuthority(credential, machines.credential(machine))) return GatewayResult.Failure(GatewayFailure.Transport)
+        if (result is GatewayResult.Failure) machines.accessFailure(machine, result.failure)
+        return result
+    }
 
     private var quotaFleet: String? = null
     private var quotaRevision = 0L
@@ -988,37 +1496,138 @@ internal class SkidbladnirController(
         if (forge.surface == ForgeSurface.Quota && forge.quota?.reading != true) refreshForgeQuota()
     }
 
-    fun forge() {
+    fun forge(shownTrust: WorkspaceTrustDecision?) {
         val current = state as? SkidbladnirUiState.Dashboard ?: return
         val forge = current.forge ?: return
         val draft = forge.admissibleSubmission() ?: return
         val handle = draft.machineHandle
+        val agent = draft.launch as? LaunchChoice.Agent
+        val share = draft.shareId?.let { id -> composerEntry.inbox.singleOrNull { it.id == id } ?: return }
+        if (share != null && share.forge?.launchId != forge.launchId) return
+        if (forge.workspaceTrust !== shownTrust) return
+        val machine = machines[handle]
+        if (forge.launchId == null && shownTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt) {
+            if (shownTrust.selection.machine == handle && machine?.access == MachineAccess.Ready) {
+                requestForgeWorkspace(forge, handle, shownTrust) { GatewayClient.checkWorkspaceTrust(it, shownTrust, grant = false) }
+            }
+            return
+        }
         if (!machines.canMutate(handle)) return
+        if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
+        val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == agent?.profile }
+        if (forge.launchId == null && agent != null && profile == null) return
+        if (share != null && forge.launchId == null &&
+            (profile?.managed != true || profile.provider == null || profile.accountScope.isNullOrBlank())) return
+        if (forge.launchId == null && draft.retained == null && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
+        if (forge.launchId == null && draft.retained == null && draft.expectedAccount != null && draft.expectedAccount != profile?.accountScope) {
+            updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account changed. Choose the profile again.")) }
+            return
+        }
+        if (forge.launchId == null && draft.additionalDirectories.isNotEmpty() && profile?.accountScope == null) {
+            updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account is unavailable.")) }
+            return
+        }
+        if (forge.launchId == null && (profile?.provider == AgentProvider.Claude || shownTrust != null)) {
+            val account = profile?.accountScope
+            if (profile?.provider != AgentProvider.Claude || account.isNullOrBlank()) {
+                updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected Claude profile account is unavailable.")) }
+                return
+            }
+            if (shownTrust == null || shownTrust.phase == WorkspaceTrustPhase.Refused) {
+                val selection = WorkspaceTrustSelection(handle, profile.key.encoded, account, draft.cwd, reviewId(), draft.scratch)
+                requestForgeWorkspace(forge, handle, null) { GatewayClient.inspectWorkspaceTrust(it, selection, draft.retained != null) }
+                return
+            }
+            if (shownTrust.selection != WorkspaceTrustSelection(handle, profile.key.encoded, account, draft.cwd, shownTrust.selection.launchId, draft.scratch)) {
+                updateForge { it.copy(workspaceTrust = null,
+                    failure = ForgeFailure.Unresolved("The selected Claude profile account or directory changed. Inspect again.")) }
+                return
+            }
+            if (shownTrust.phase == WorkspaceTrustPhase.ApprovalNeeded) {
+                val decision = shownTrust.beginGrant()
+                requestForgeWorkspace(forge, handle, decision) { GatewayClient.checkWorkspaceTrust(it, decision, grant = true) }
+                return
+            }
+            if (shownTrust.phase != WorkspaceTrustPhase.Ready) return
+        }
+        val launchId = forge.launchId ?: shownTrust?.selection?.launchId ?: if (agent != null) reviewId() else null
+        val submission = when {
+            shownTrust != null -> draft.copy(cwd = if (draft.scratch) "" else shownTrust.target.cwd, expectedAccount = shownTrust.target.account)
+            draft.retained == null && profile?.accountScope != null -> draft.copy(expectedAccount = profile.accountScope)
+            draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
+            else -> draft
+        }
+        if (share != null && forge.launchId == null) {
+            val pin = ComposerShareForge(checkNotNull(launchId), handle, submission.cwd, checkNotNull(profile).key,
+                checkNotNull(profile.provider), checkNotNull(submission.expectedAccount), draft.parent?.lifetime,
+                draft.scratch, draft.newWorktree)
+            if (!composerEntry.pinForge(share, pin)) {
+                updateForge { it.copy(failure = ForgeFailure.Unresolved("Shared draft changed · reopen it before creating a conversation")) }
+                return
+            }
+        }
         claimNavigation()
         state = current.copy(
             forge = forge.copy(
                 pending = true,
+                launchId = launchId,
                 failure = ForgeFailure.None,
                 surface = ForgeSurface.Form,
             ),
         )
-        machines.mutate(handle, Reservation.Inventory, { branches.create(it, draft) }) { _, result ->
+        machines.mutate(handle, Reservation.Inventory, call = {
+            if (launchId == null) branches.create(it, submission)
+            else branches.createAgent(it, submission, launchId, observe = forge.launchId != null)
+        }, beforeAccessLoss = { failure ->
+            if (forge.launchId == null && gatewayRefusedBeforeDispatch(failure)) {
+                if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
+                updateForge { active ->
+                    if (active.pending && active.form === forge.form) active.copy(launchId = null, workspaceTrust = null)
+                    else active
+                }
+            }
+        }) { _, result ->
             machines.refresh(handle)
             val active = (state as? SkidbladnirUiState.Dashboard)?.forge ?: return@mutate
             if (!active.pending || active.form !== forge.form) return@mutate
             when (result) {
                 is GatewayResult.Success -> {
+                    val target = SessionTarget(handle, result.value.session)
+                    result.value.refusal?.let { rejection ->
+                        if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
+                        machines.settle(handle)
+                        updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
+                            failure = ForgeFailure.InspectTerminal(rejection, target.pane)) }
+                        return@mutate
+                    }
                     result.value.warning?.let {
                         pendingDashboardNotice = it
                         android.widget.Toast.makeText(applicationContext, it, android.widget.Toast.LENGTH_LONG).show()
                     }
-                    enterCreatedTerminal(SessionTarget(handle, result.value.session))
+                    val pinnedShare = share?.let { original ->
+                        composerEntry.inbox.singleOrNull { it.id == original.id && it.forge?.launchId == launchId }
+                    }
+                    val pin = pinnedShare?.forge
+                    if (share != null && (pin == null || target.session.agent?.provider != pin.provider ||
+                            target.session.agent.profile?.let { it != pin.profile } == true)) {
+                        machines.settle(handle)
+                        updateForge { it.copy(pending = false, failure = ForgeFailure.Unresolved("Shared draft destination changed · check launch")) }
+                        return@mutate
+                    }
+                    enterCreatedTerminal(target)
+                    if (pinnedShare != null) composerEntry.applyShare(pinnedShare, target)
                 }
                 is GatewayResult.Failure -> {
                     val failure = result.failure
                     if (failure is GatewayFailure.Api && gatewayRefusedBeforeDispatch(failure)) {
+                        if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
-                        updateForge { it.copy(pending = false, failure = ForgeFailure.Definite(failure), surface = ForgeSurface.Form) }
+                        updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
+                            form = if (failure.wireCode == "new_thread_defaults_changed") it.form.copy(scopedDefaults = null) else it.form,
+                            failure = ForgeFailure.Definite(failure), surface = ForgeSurface.Form) }
+                    } else if (launchId != null) {
+                        updateForge { it.copy(pending = false,
+                            failure = ForgeFailure.Unresolved("Launch outcome unknown · check launch $launchId")) }
                     } else {
                         machines.fail(handle, failure)
                         val dashboard = state as? SkidbladnirUiState.Dashboard ?: return@mutate
@@ -1032,13 +1641,97 @@ internal class SkidbladnirController(
         }
     }
 
-    fun newTerminalFrom(attempt: TerminalAttachment, shown: TmuxSession) {
+    private fun requestForgeWorkspace(
+        forge: ForgeState, handle: MachineHandle, decision: WorkspaceTrustDecision?,
+        request: suspend (MachineCredential) -> GatewayResult<WorkspaceTrustDecision>,
+    ) {
+        claimNavigation()
+        updateForge { it.copy(pending = true, workspaceTrust = decision, failure = ForgeFailure.None) }
+        val job = machines.request(handle, request) { result ->
+            updateForge { active ->
+                if (!active.pending || active.form !== forge.form || active.workspaceTrust !== decision) return@updateForge active
+                when (result) {
+                    is GatewayResult.Success -> active.copy(pending = false, workspaceTrust = result.value)
+                    is GatewayResult.Failure -> active.copy(pending = false,
+                        failure = ForgeFailure.Unresolved(gatewayFailureMessage(result.failure)))
+                }
+            }
+        }
+        if (job == null) updateForge { it.copy(pending = false) }
+    }
+
+    fun inspectRefusedLaunch(pane: PaneRef) {
+        val failure = activeForge()?.failure as? ForgeFailure.InspectTerminal ?: return
+        if (failure.pane != pane) return
+        val lifetime = pane.lifetime
+        claimNavigation()
+        openSessionReference(NotificationKey(lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken, pane.paneId), managed = false)
+    }
+
+    private fun excerptDestination(source: SkidbladnirUiState.Terminal): TerminalDraftTarget? {
+        source.excerptDestination?.let { return it }
+        if (!source.target.session.managed || !conversationShown || source.attempt.rawPane != null) return null
+        val reader = reader(source.target)
+        val page = reader.latest?.takeIf { reader.workCurrent } ?: return null
+        val editor = page.editor ?: return null
+        return TerminalDraftTarget(source.target.pane, page.conversation ?: return null, page.epoch ?: return null,
+            editor.id, editor.revision)
+    }
+
+    fun attachTerminalSelection(attempt: TerminalAttachment, capture: ScreenCapture) {
+        val source = state as? SkidbladnirUiState.Terminal ?: return
+        val destination = source.excerptDestination ?: return
+        val pane = attempt.rawPane ?: return
+        if (source.attempt !== attempt || !attempt.rawInputAllowed || !terminalPageLive(attempt.status)) return
+        val text = capture.selected
+        if (text.isBlank() || text.length > 64_000) {
+            notificationFailure("Select 1–64,000 characters of terminal output")
+            return
+        }
+        val citation = capture.citation(attempt.target.lifetime, pane)
+        app.launch {
+            try {
+                val reader = reader(destination.pane)
+                reader.poll(destination.conversation, fullPage = true)
+                val active = state as? SkidbladnirUiState.Terminal ?: return@launch
+                if (active.attempt !== attempt || active.excerptDestination != destination) return@launch
+                val boundPane = active.machine.inventory.observedSessionAt(attempt.target.lifetime)?.rawPanes?.any(pane::sameBinding) == true
+                if (!boundPane || !active.machine.canMutate || !attempt.rawInputAllowed || !terminalPageLive(attempt.status)) {
+                    throw ReviewCallFailure(null, "Shell pane changed · select the excerpt again")
+                }
+                val latest = reader.latest
+                val owner = sessionAt(destination.pane.lifetime.machine, destination.pane.lifetime)
+                if (!reader.workCurrent || latest == null || latest.conversation != destination.conversation || latest.epoch != destination.epoch ||
+                    latest.editor?.id != destination.editor || latest.editor.revision != destination.revision ||
+                    owner?.activePaneId != destination.pane.paneId || !owner.managed) {
+                    throw ReviewCallFailure(null, "Original conversation changed · select the excerpt again")
+                }
+                val draft = drafts(destination.pane)
+                draft.observe(latest)
+                draft.attachTerminal(citation)
+                reader.composer = Composer.Main
+                reader.composerFocused = true
+                claimNavigation()
+                enterTerminal(destination.pane.lifetime.machine, owner, null)
+            } catch (failure: ReviewCallFailure) {
+                notificationFailure(failure.message ?: "Could not attach terminal selection")
+            } catch (_: IOException) {
+                notificationFailure("Could not save terminal selection")
+            }
+        }
+    }
+
+    fun newTerminalFrom(attempt: TerminalAttachment, shown: TmuxSession, fromConversation: Boolean = false) {
         val source = state as? SkidbladnirUiState.Terminal ?: return
         val remote = shown.connection != null
         if (source.attempt != attempt || source.target.session.activePaneId != shown.activePaneId ||
             remote != (source.target.session.connection != null) ||
-            source.shellPending || source.close != null || source.rename != null ||
-            !terminalActionAdmissible(source.machine.canMutate, source.attempt.status)) return
+            source.shellPending || source.close != null || source.rename != null || source.stop != null) return
+        if (fromConversation) {
+            val destination = source.excerptDestination ?: return
+            if (conversationShown || attempt.rawPane != null || !source.target.session.managed || remote ||
+                destination.pane != source.target.pane || !source.machine.canMutate) return
+        } else if (!terminalActionAdmissible(source.machine.canMutate, attempt.status)) return
         val handle = source.target.machineHandle
         if (!machines.canMutate(handle)) return
         claimNavigation()
@@ -1057,13 +1750,39 @@ internal class SkidbladnirController(
             verifyVisibleInventory()
             return
         }
+        createLocalTerminal(source) { GatewayClient.createShell(it, source.target) }
+    }
+
+    fun runOutputCommand(target: SessionTarget, run: ReviewShellRun) {
+        val source = state as? SkidbladnirUiState.Terminal ?: return
+        val reader = reader(target)
+        if (source.target.pane != target.pane || source.attempt.rawPane != null || !conversationShown ||
+            !reader.workCurrent || reader.latest?.epoch != run.epoch || reader.latest?.target != run.target ||
+            source.shellPending || source.close != null || source.rename != null || source.stop != null ||
+            !machines.canMutate(target.machineHandle)) return
+        claimNavigation()
+        createLocalTerminal(source) { credential ->
+            GatewayClient.call(credential, "POST", listOf("v1", "reviews", target.lifetime.reviewHandle, "shell-blocks"),
+                productJson.encodeToString(ReviewShellRun.serializer(), run), 201, { raw ->
+                    decodeCreatedSession(raw).also { session ->
+                        val pane = session.rawPanes.single()
+                        require(session.agent == null && session.connection == null &&
+                            pane.paneId == session.activePaneId && pane.generation.isNotBlank())
+                    }
+                })
+        }
+    }
+
+    private fun createLocalTerminal(source: SkidbladnirUiState.Terminal,
+        create: suspend (MachineCredential) -> GatewayResult<TmuxSession>) {
+        val handle = source.target.machineHandle
         state = source.copy(shellPending = true)
-        machines.mutate(handle, Reservation.Inventory, { GatewayClient.createShell(it, source.target) }) { _, result ->
+        machines.mutate(handle, Reservation.Inventory, create) { _, result ->
             machines.refresh(handle)
             val current = state as? SkidbladnirUiState.Terminal ?: return@mutate
             if (current.attempt != source.attempt || !current.shellPending) return@mutate
             when (result) {
-                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(handle, result.value))
+                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(handle, result.value), excerptDestination(source))
                 is GatewayResult.Failure -> {
                     val definite = gatewayRefusedBeforeDispatch(result.failure)
                     if (definite) machines.settle(handle) else machines.fail(handle, result.failure)
@@ -1148,53 +1867,86 @@ internal class SkidbladnirController(
 
     /** A newer local choice or notification owns navigation, including while the fleet starts. */
     fun claimNavigation() {
-        val previous = notificationOpen
-        notificationOpen = null
+        composerEntry.cancelLink()
+        val previous = sessionOpen
+        sessionOpen = null
         previous?.read?.cancel()
     }
 
-    fun openNotificationReference(ref: String) {
+    fun openNotificationReference(ref: String, decision: NotificationDecision?) {
         val key = notificationReference(ref) ?: return
         claimNavigation()
         if (activeForge()?.quota?.spending != null) {
             notificationFailure("A usage reset is in progress. Open the terminal after the result arrives.")
             return
         }
-        notificationOpen = NotificationOpen(key)
-        if (foreground != null && state != SkidbladnirUiState.Booting) resolveNotificationOpen()
+        openSessionReference(key, managed = if (decision == null) null else true, decision = decision)
     }
 
-    private fun resolveNotificationOpen() {
-        val open = notificationOpen ?: return
+    private fun openSessionReference(key: NotificationKey, managed: Boolean?, decision: NotificationDecision? = null) {
+        sessionOpen = SessionOpen(key, managed, decision)
+        if (foreground != null && state != SkidbladnirUiState.Booting) resolveSessionOpen()
+    }
+
+    private fun resolveSessionOpen() {
+        val open = sessionOpen ?: return
         val handle = MachineHandle(open.key.machine)
         val machine = machines[handle]?.machine?.takeUnless { state is SkidbladnirUiState.FleetConnect }
         val read = machine?.let {
             machines.read(handle) { result ->
-                if (notificationOpen !== open) return@read
-                notificationOpen = null
-                when (result) {
-                    is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
-                    is GatewayResult.Success -> {
-                        val session = result.value.sessions.singleOrNull {
-                            it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken
-                        }
-                        if (session == null) notificationFailure("that session lifetime is no longer available.")
-                        else {
+                if (sessionOpen !== open) return@read
+                try {
+                    when (result) {
+                        is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
+                        is GatewayResult.Success -> {
+                            val session = result.value.sessions.singleOrNull {
+                                it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken &&
+                                    it.activePaneId == open.key.paneId && (open.managed == null || it.managed == open.managed)
+                            }
+                            if (session == null) {
+                                notificationFailure("That pane is no longer available.")
+                                return@read
+                            }
+                            open.decision?.let { decision ->
+                                val reader = reader(SessionTarget(handle, session))
+                                val prompt = reader.noticeRequest(session.agent!!.provider, decision)
+                                if (sessionOpen !== open) return@read
+                                if (prompt == null) {
+                                    notificationFailure("This request is no longer pending.")
+                                    return@read
+                                }
+                                reader.notificationPrompt = prompt
+                            }
                             inspectingClose = null
-                            enterTerminal(handle, session)
+                            when {
+                                open.managed == true || open.managed == null && session.managed ->
+                                    enterTerminal(handle, session, rawPane = null)
+                                open.managed == null -> {
+                                    val raw = session.rawPanes.singleOrNull { it.paneId == open.key.paneId }
+                                    if (raw == null) notificationFailure("That pane is no longer available.")
+                                    else enterTerminal(handle, session, rawPane = raw)
+                                }
+                                else -> enterTerminal(handle, session)
+                            }
                         }
                     }
+                } catch (e: ReviewCallFailure) {
+                    if (sessionOpen === open) notificationFailure(e.message.orEmpty())
+                } catch (_: IllegalArgumentException) {
+                    if (sessionOpen === open) notificationFailure("Could not read the pending request.")
+                } finally {
+                    if (sessionOpen === open) sessionOpen = null
                 }
             }
         }
         if (read == null) {
-            notificationOpen = null
+            sessionOpen = null
             notificationFailure("that session's machine is unavailable.")
         } else {
             open.read = read
             read.invokeOnCompletion { cause ->
                 if (cause is kotlinx.coroutines.CancellationException) app.launch {
-                    if (notificationOpen === open) notificationOpen = null
+                    if (sessionOpen === open) sessionOpen = null
                 }
             }
         }
@@ -1210,30 +1962,41 @@ internal class SkidbladnirController(
         }
     }
 
-    /** Every entry starts Preparing; the gateway checks the session lifetime at attach. */
-    private fun enterTerminal(handle: MachineHandle, session: TmuxSession) {
+    private fun enterTerminal(
+        handle: MachineHandle,
+        session: TmuxSession,
+        rawPane: RawPane? = rawSelections[SessionLifetime(handle, session.tmuxId, session.identityToken)]
+            ?: session.rawPanes.singleOrNull().takeUnless { session.agent != null },
+        excerptDestination: TerminalDraftTarget? = null,
+    ) {
         val machine = machines[handle] ?: return
+        if (rawPane == null && session.agent != null && !session.managed) {
+            notificationFailure("Update Skid on the execution host to open this conversation.")
+            return
+        }
         attachment?.detach()
         textSize.sheet(open = false)
         conversationShown = true
         val target = SessionTarget(handle, session)
+        if (rawPane != null) rawSelections[target.lifetime] = rawPane
         state = SkidbladnirUiState.Terminal(
             machine = machine,
             machines = machines.all,
-            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, notifications, { conversationShown && target.session.managed }) {
+            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, rawPane, notifications) {
                 machines.accessFailure(handle, it)
             },
             textSize = textSize.state,
             close = null,
+            excerptDestination = excerptDestination,
         )
         publish()
         // The saved size is loaded before the page exists; the page is created only once it is Ready.
         if (textSize.state == TerminalTextSizeState.Unavailable) textSize.read()
     }
 
-    private fun enterCreatedTerminal(target: SessionTarget) {
+    private fun enterCreatedTerminal(target: SessionTarget, destination: TerminalDraftTarget? = null) {
         dashboardEntry.followCreatedMembership(target.session.group)
-        enterTerminal(target.machineHandle, target.session)
+        enterTerminal(target.machineHandle, target.session, excerptDestination = destination)
     }
 
     fun openTextSize() {
@@ -1329,14 +2092,34 @@ internal class SkidbladnirController(
         }
     }
 
-    /** No inventory read: the gateway checks the lifetime at attach, and the adopted session is the latest observed one. */
+    fun selectRawPane(pane: RawPane, session: TmuxSession? = null) {
+        val current = state as? SkidbladnirUiState.Terminal ?: return
+        if (!current.machine.canMutate || current.close != null || current.rename != null ||
+            current.stop != null || current.shellPending
+        ) return
+        val observed = current.machine.inventory.observedSession(session ?: current.target.session) ?: return
+        val selected = observed.rawPanes.singleOrNull(pane::sameBinding) ?: return
+        if (current.attempt.rawPane?.sameBinding(selected) == true && current.attempt.status is TerminalUiStatus.Connected) return
+        claimNavigation()
+        enterTerminal(current.target.machineHandle, observed, selected, excerptDestination(current))
+    }
+
+    fun refreshRawPanes() {
+        val target = (state as? SkidbladnirUiState.Terminal)?.target ?: return
+        machines.refresh(target.machineHandle)
+    }
+
     fun reattachTerminal() {
         val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.close?.pending == true || !terminalActionAdmissible(current.machine.canMutate, current.attempt.status)) return
+        if (!current.attempt.rawPaneAvailable || current.close?.pending == true ||
+            !terminalActionAdmissible(current.machine.canMutate, current.attempt.status)
+        ) return
         claimNavigation()
         enterTerminal(
             current.target.machineHandle,
             current.machine.inventory.observedSession(current.target.session) ?: current.target.session,
+            current.attempt.rawPane,
+            current.excerptDestination,
         )
     }
 
@@ -1349,9 +2132,12 @@ internal class SkidbladnirController(
     }
 
     fun stopTerminal(target: SessionTarget) {
+        if (target.session.agent != null) return
         val handle = target.machineHandle
         val machine = machines[handle] ?: return
         if (!machines.canMutate(handle)) return
+        val session = machine.inventory.observedSession(target.session) ?: return
+        if (session.agent != null || session.activePaneId != target.session.activePaneId) return
         val stop = TerminalStop(handle)
         val current = state
         state = when (current) {
@@ -1405,7 +2191,10 @@ internal class SkidbladnirController(
 
     private fun prepareClose(target: SessionTarget, terminalOnly: Boolean) {
         val machine = machines[target.machineHandle] ?: return
-        if (closeActions.pending || machine.inventory.observedSession(target.session) == null) return
+        val observed = machine.inventory.observedSession(target.session) ?: return
+        if (closeActions.pending) return
+        if (!terminalOnly && (target.session.agent != null || observed.agent != null ||
+                observed.activePaneId != target.session.activePaneId)) return
         val close = CloseState(machine.machine, target, false, terminalOnly)
         state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> if (machine.canMutate && current.groupEditor == null && current.close == null && current.stop == null) current.copy(close = close) else return
@@ -1457,6 +2246,20 @@ internal class SkidbladnirController(
         } ?: return
         val plan = close.plan ?: return
         if (closeActions.pending || close.pending || !machines.canMutate(close.target.machineHandle)) return
+        if (!plan.terminalOnly) {
+            for (member in plan.members) {
+                val handle = member.lifetime.machine
+                val row = (machines[handle]?.inventory as? InventoryState.Fresh)?.observedSessionAt(member.lifetime)
+                if (row == null || row.activePaneId != member.node.target.paneId) {
+                    notificationFailure("Refresh the sessions and review the close targets again.")
+                    return
+                }
+                if (row.agent != null) {
+                    notificationFailure("This branch includes an agent. Use close terminal only.")
+                    return
+                }
+            }
+        }
         val pending = close.copy(pending = true)
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> current.copy(close = pending)
@@ -1492,7 +2295,10 @@ internal class SkidbladnirController(
         when (val current = state) {
             is SkidbladnirUiState.Dashboard -> {
                 val affectedForge = current.forge?.takeIf { it.form.machineHandle == handle }
-                if (affectedForge != null) cancelDirectorySearch()
+                if (affectedForge != null) {
+                    cancelDirectorySearch()
+                    conversationRead?.cancel()
+                }
                 state = current.copy(
                     notice = message,
                     forge = affectedForge?.copy(
@@ -1544,11 +2350,26 @@ internal class SkidbladnirController(
                 )
             }
             is SkidbladnirUiState.Terminal -> all.firstOrNull { it.machine.handle == current.target.machineHandle }?.let { machine ->
-                // A live attachment follows tmux's active pane. Only an accepted read can move its controls to that pane.
+                // The inventory can update the current foreground and retire a raw binding.
                 val session = (machine.inventory as? InventoryState.Fresh)?.observedSession(current.target.session)?.takeIf {
                     inventoryRead == machine.machine.handle || it.activePaneId == current.target.session.activePaneId
                 }
-                if (session != null) current.attempt.observe(session)
+                if (session != null) {
+                    // The old writer deliberately exits before its successor is ready.
+                    // Keep its managed reader and receipt until the switch resolves.
+                    // Settlement can also close the writer while its app-level dialog is open.
+                    val reader = readers[current.target.pane]
+                    val draft = drafts[current.target.pane]
+                    val heldQuestion = !session.managed && conversationShown && (reader?.messageQuestionOpen == true ||
+                        draft != null && draft.answerAttempts.any { it.decision != null && it.belongsTo(draft.composerPage?.target) })
+                    if (draft?.providerSwitch == null && reader?.visibilityOpen != true && !heldQuestion) {
+                        current.attempt.observe(session)
+                    }
+                } else if (inventoryRead == machine.machine.handle && machine.inventory is InventoryState.Fresh &&
+                    current.attempt.rawPane != null
+                ) {
+                    current.attempt.observe(current.target.session.copy(rawPanes = emptyList()))
+                }
                 current.copy(
                     machine = machine,
                     machines = all,

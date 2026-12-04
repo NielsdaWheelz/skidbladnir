@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Build the private, relocatable worker runtime inside one signed host release."""
+
+import csv
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
+PYTHON = "3.12.13"
+PBS = "20260807"
+NODE = "26.13.1"
+PLATFORMS = {
+    "darwin-arm64": ("aarch64-apple-darwin", "aarch64-apple-darwin",
+                     "25baa97c65b3f0aa90e21131b4f9e80aef8899e8144006db8a9d2c1ab9e807e3"),
+    "linux-amd64": ("x86_64-unknown-linux-gnu", "x86_64-manylinux_2_39",
+                    "506191be3ee7bd190a8834dcdc1b3bc70aab50608deccc711935aa007239cabd"),
+}
+# v26.13.1/SHASUMS256.txt, signed by Node release key 20B1A390B168D356.
+NODE_ARCHIVES = {
+    "darwin-arm64": ("darwin-arm64", "af6202f5370a3a5209e85dc543758dfd9f44c8726626a236730cd603a67a8559"),
+    "linux-amd64": ("linux-x64", "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"),
+}
+
+
+def download(cache, name, url, digest):
+    path = cache / name
+    if not path.is_file():
+        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as tmp:
+            pending = Path(tmp.name)
+        try:
+            subprocess.run(["curl", "-fsSL", "--retry", "2", "--proto", "=https", "--proto-redir",
+                            "=https", url, "-o", pending], check=True)
+            verify(pending, digest)
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+    verify(path, digest)
+    return path
+
+
+def verify(path, digest):
+    with path.open("rb") as stream:
+        checksum = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(block)
+    if checksum.hexdigest() != digest:
+        raise SystemExit(f"runtime dependency checksum differs: {path.name}")
+
+
+def unpack_python(cache, target, arch, digest, notice_manifest):
+    name = f"cpython-{PYTHON}+{PBS}-{arch}-install_only_stripped.tar.gz"
+    url = f"https://github.com/astral-sh/python-build-standalone/releases/download/{PBS}/{name}"
+    with tarfile.open(download(cache, name, url, digest), "r:gz") as archive:
+        for entry in archive:
+            rel = Path(entry.name).relative_to("python")
+            # Ship the interpreter and its runtime libraries. pip, build aliases and
+            # its bundled wheel installer have no place on the session launch path.
+            if not entry.isfile() or not (str(rel) == "bin/python3.12" or
+                                         rel.parts[0] == "lib"):
+                continue
+            if any(part in ("site-packages", "ensurepip", "pkgconfig", "__pycache__") for part in rel.parts):
+                continue
+            dest = target / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(entry) as src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+    # Archive compression is not a source identity. Pin the component notices
+    # by file content at the commit tagged for this interpreter build.
+    revision = "00c8a06113f11220667c3bcf5fab1672ff9e78ef"
+    notices = target / "licenses"
+    notices.mkdir()
+    for line in notice_manifest.read_text().splitlines():
+        checksum, name = line.split()
+        url = f"https://raw.githubusercontent.com/astral-sh/python-build-standalone/{revision}/{name}"
+        shutil.copyfile(download(cache, f"{PBS}-{name}", url, checksum), notices / name)
+
+
+def unpack_node(cache, platform, scratch, *, include_npm=False):
+    arch, digest = NODE_ARCHIVES[platform]
+    name = f"node-v{NODE}-{arch}"
+    archive = f"{name}.tar.xz"
+    path = download(cache, archive, f"https://nodejs.org/dist/v{NODE}/{archive}", digest)
+    members = [f"{name}/bin/node", f"{name}/LICENSE"]
+    if include_npm:
+        members.append(f"{name}/lib/node_modules/npm")
+    subprocess.run(["tar", "-xJf", path, "-C", scratch, *members], check=True)
+    return scratch / name
+
+
+def unpack_linux_atomics(cache, directory, notices):
+    # Node depends on libatomic. A stock Ubuntu base has libgcc and libstdc++
+    # but omits this library. Keep it private to the workflow process family.
+    # Digests come from the snapshot's signed noble-updates amd64 package index.
+    base = "https://snapshot.ubuntu.com/ubuntu/20261125T000000Z/pool/main/g/gcc-14/"
+    version = "14.2.0-4ubuntu2~24.04.1"
+    directory.mkdir(parents=True)
+    members = (
+        ("libatomic1", "fe49cbbc7be753528380c724a8eef5f1e31dffa9221f692c5069048d81c7449d",
+         "./usr/lib/x86_64-linux-gnu/libatomic.so.1.2.0", directory / "libatomic.so.1"),
+        ("gcc-14-base", "b95c172411a7fdae70307cf33a9f5320ba5e056b556454543dd5b679d5ce1c4f",
+         "./usr/share/doc/gcc-14-base/copyright", notices),
+    )
+    for package, digest, member, dest in members:
+        name = f"{package}_{version}_amd64.deb"
+        path = download(cache, name, base + name, digest)
+        data = subprocess.check_output(["ar", "-p", path, "data.tar.zst"])
+        dest.write_bytes(subprocess.check_output(["tar", "--zstd", "-xOf", "-", member], input=data))
+    gpl = download(cache, "gcc-14.2.0-COPYING3",
+                   "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-14.2.0/COPYING3",
+                   "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903")
+    with notices.open("ab") as out:
+        out.write(f"\nCorresponding Ubuntu source: {base}gcc-14_{version}.dsc\n\n".encode())
+        out.write(gpl.read_bytes())
+
+
+def build_workflows(project, platform, cache, scratch, root):
+    host = {("Darwin", "arm64"): "darwin-arm64", ("Linux", "x86_64"): "linux-amd64"}
+    native = host.get((os.uname().sysname, os.uname().machine))
+    if not native:
+        raise SystemExit("workflow builds require an arm64 macOS or amd64 Linux host")
+    builder = unpack_node(cache, native, scratch, include_npm=True)
+    env = dict(os.environ)
+    libs = root / "lib/workflow" if platform == "linux-amd64" else scratch / "workflow"
+    if "linux-amd64" in (native, platform):
+        notices = root / "licenses/LICENSE.libatomic.txt" if platform == "linux-amd64" else scratch / "libatomic.txt"
+        unpack_linux_atomics(cache, libs, notices)
+    if native == "linux-amd64":
+        env["LD_LIBRARY_PATH"] = str(libs) + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+    libexec = root / "libexec"
+    libexec.mkdir()
+    subprocess.run([project / "workflows/build", libexec], check=True, env={
+        **env,
+        "NODE": str(builder / "bin/node"),
+        "NPM": str(builder / "lib/node_modules/npm/bin/npm-cli.js"),
+        "PATH": str(builder / "bin") + os.pathsep + os.environ.get("PATH", os.defpath),
+    })
+    runtime = builder if native == platform else unpack_node(cache, platform, scratch)
+    launcher = libexec / "skid-workflow-node"
+    if platform == "linux-amd64":
+        (runtime / "bin/node").replace(libs / "node")
+        launcher.write_text('#!/bin/sh\nlib=$(CDPATH= cd -P -- "$(dirname "$0")/../lib/workflow" && pwd -P) || exit 1\n'
+                            'export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\nexec "$lib/node" "$@"\n')
+    else:
+        (runtime / "bin/node").replace(launcher)
+    (runtime / "LICENSE").replace(root / "licenses/LICENSE.node.txt")
+
+
+def build_image_prepare(source, platform, cache, root):
+    executable = root / "libexec/skid-image-prepare"
+    if platform == "darwin-arm64":
+        directory = source / "macos/image-prepare"
+        subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-target", "arm64-apple-macos26.0",
+                        "-module-name", "SkidImagePrepare", "-file-prefix-map", f"{directory}=macos/image-prepare",
+                        directory / "main.swift", "-o", executable], check=True)
+        return
+
+    inputs = source / "deployment/managed"
+    for line in (inputs / "image-codec-linux.sha256").read_text().splitlines():
+        digest, target, url = line.split()
+        if target == "wheel":
+            path = download(cache, url.rsplit("/", 1)[1], url, digest)
+            with zipfile.ZipFile(path) as archive:
+                archive.extractall(root / "lib/python3.12/site-packages")
+        else:
+            path = download(cache, Path(target).name, url, digest)
+            shutil.copyfile(path, root / target)
+    shutil.copyfile(inputs / "image-prepare.py", root / "libexec/image-prepare.py")
+    executable.write_text('#!/bin/sh\nhere=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P) || exit 1\n'
+                          'exec "$here/../bin/python3.12" -I -B "$here/image-prepare.py" "$@"\n')
+
+
+def build(source, platform, output):
+    arch, wheel_platform, digest = PLATFORMS[platform]
+    version = subprocess.check_output(["uv", "--version"], text=True).split()[1]
+    if version != "0.13.4":
+        raise SystemExit("building the managed runtime requires uv 0.13.4")
+    project = source / "managed"
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "skid-managed-build"
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        scratch = Path(tmp)
+        root = scratch / "managed"
+        unpack_python(cache, root, arch, digest, source / "deployment/managed/python-runtime-notices.sha256")
+        site = root / "lib/python3.12/site-packages"
+        requirements = scratch / "requirements.txt"
+        subprocess.run(["uv", "--no-config", "export", "--project", project, "--locked", "--no-dev",
+                        "--no-emit-project", "--output-file", requirements], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["uv", "--no-config", "pip", "install", "--python-version", PYTHON,
+                        "--python-platform", wheel_platform, "--require-hashes", "--only-binary", ":all:",
+                        "--no-deps", "--link-mode", "copy", "--target", site, "-r", requirements],
+                       check=True, env={**os.environ, "UV_COMPILE_BYTECODE": "false"})
+        # The Python SDK runs the enrolled native CLI. Strip its duplicate CLI
+        # and the console scripts generated for the build machine.
+        if (site / "bin").is_dir():
+            shutil.rmtree(site / "bin")
+        (site / ".lock").unlink(missing_ok=True)
+        (site / "claude_agent_sdk/_bundled/claude").unlink()
+        for record in site.glob("*.dist-info/RECORD"):
+            if not any(p.is_file() and p.name.lower().startswith(("license", "licence", "copying"))
+                       for p in record.parent.rglob("*")):
+                raise SystemExit(f"installed wheel has no license file: {record.parent.name}")
+            with record.open(newline="") as stream:
+                rows = [row for row in csv.reader(stream) if (site / row[0]).is_file()]
+            with record.open("w", newline="") as stream:
+                csv.writer(stream).writerows(rows)
+        subprocess.run(["uv", "--no-config", "build", "--wheel", "--out-dir", scratch, project],
+                       check=True)
+        wheel, = scratch.glob("*.whl")
+        with zipfile.ZipFile(wheel) as archive:
+            archive.extractall(site)
+        build_workflows(project, platform, cache, scratch, root)
+        build_image_prepare(source, platform, cache, root)
+        if platform == "darwin-arm64":
+            speech = source / "macos/speech"
+            subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
+                            "-target", "arm64-apple-macos26.0", "-module-name", "SkidDictation",
+                            "-file-prefix-map", f"{speech}=macos/speech",
+                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                            "-Xlinker", speech / "Info.plist", speech / "Dictation.swift", speech / "AppleSpeechEngine.swift",
+                            "-o", root / "libexec/skid-apple-speech"], check=True)
+            shutil.copyfile(speech / "LICENSE", root / "licenses/LICENSE.apple-speech.txt")
+            preview = source / "macos/preview"
+            subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
+                            "-target", "arm64-apple-macos26.0", "-module-name", "SkidFilePreview",
+                            "-file-prefix-map", f"{preview}=macos/preview", preview / "FilePreview.swift", preview / "ImagePreview.swift",
+                            preview / "CaptureWindow.swift",
+                            "-o", root / "libexec/skid-file-preview"], check=True)
+        shutil.copyfile(source / "deployment/managed/check-imports.py", root / "libexec/check-imports.py")
+        launcher = root / "bin/skid-managed-worker"
+        launcher.write_text('#!/bin/sh\nbin=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P) || exit 1\n'
+                            'exec "$bin/python3.12" -I -B -m skid_managed "$@"\n')
+        for path in root.rglob("*"):
+            execute = path.is_dir() or path in (launcher, root / "bin/python3.12", root / "libexec/skid-workflow-node",
+                                                root / "libexec/skid-image-prepare", root / "lib/workflow/node",
+                                                root / "libexec/skid-apple-speech", root / "libexec/skid-file-preview")
+            path.chmod(0o755 if execute else 0o644)
+        root.chmod(0o755)
+        root.rename(output)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4 or sys.argv[2] not in PLATFORMS:
+        sys.exit("usage: build-managed-worker SOURCE_DIR {darwin-arm64|linux-amd64} ABSOLUTE_OUTPUT")
+    build(Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]).resolve())

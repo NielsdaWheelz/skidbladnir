@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -16,6 +17,8 @@ import (
 
 const (
 	sessionIdentityHeader        = "Skidbladnir-Session-Identity"
+	terminalPaneHeader           = "Skidbladnir-Pane-Id"
+	terminalGenerationHeader     = "Skidbladnir-Pane-Generation"
 	terminalPresenceInterval     = 2 * time.Second
 	terminalObservationTimeout   = 3 * time.Second
 	terminalLivenessInterval     = 10 * time.Second
@@ -44,13 +47,56 @@ func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.R
 		return
 	}
 	identityToken := identityValues[0]
+	paneValues := request.Header.Values(terminalPaneHeader)
+	generations := request.Header.Values(terminalGenerationHeader)
+	if len(paneValues) != 1 || !tmux.ValidID(paneValues[0], '%') || len(generations) != 1 || !api.ValidUUID(generations[0]) {
+		writeError(writer, errorInvalidRequest)
+		return
+	}
 	resolve, cancelResolve := context.WithTimeout(request.Context(), 5*time.Second)
-	err := gateway.sessions.ResolveSession(resolve, id, identityToken)
+	inventory, err := gateway.sessions.List(resolve)
 	cancelResolve()
 	if err != nil {
 		writeError(writer, sessionFailure(err))
 		return
 	}
+	var admittedPane string
+	for _, session := range inventory.Sessions {
+		if session.TmuxID != id {
+			continue
+		}
+		if session.IdentityToken != identityToken {
+			writeError(writer, errorSessionIdentityMismatch)
+			return
+		}
+		if session.ActivePaneID == paneValues[0] && session.Agent != nil && session.Agent.WorkerSocket != "" {
+			writeError(writer, errorManagedSessionProtocol)
+			return
+		}
+		if session.ActivePaneID == paneValues[0] && session.ForegroundFailed() {
+			writeError(writer, errorTerminalUnavailable)
+			return
+		}
+		for _, owner := range session.RawPanes {
+			if owner.PaneID == paneValues[0] && owner.Generation == generations[0] {
+				admittedPane = owner.PaneID
+				break
+			}
+		}
+		if admittedPane == "" {
+			writeError(writer, errorTerminalTargetChanged)
+			return
+		}
+		break
+	}
+	if admittedPane == "" {
+		writeError(writer, errorSessionNotFound)
+		return
+	}
+	// A client can distinguish an admitted pane from an older gateway that
+	// accepted the upgrade while ignoring its pane headers, before sending input.
+	writer.Header().Set(terminalPaneHeader, admittedPane)
+	writer.Header().Set(terminalGenerationHeader, generations[0])
 	connection, err := websocket.Accept(writer, request, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		writer.(*trackedResponseWriter).errorCode = errorInvalidRequest.Code
@@ -72,7 +118,8 @@ func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.R
 		return
 	}
 	cleanupErr = gateway.runTerminal(ctx, connection, sessions.OpenTerminalInput{
-		TmuxID: id, IdentityToken: identityToken, Columns: initial.Columns, Rows: initial.Rows,
+		TerminalTarget: sessions.TerminalTarget{TmuxID: id, IdentityToken: identityToken, PaneID: admittedPane},
+		Generation:     generations[0], Columns: initial.Columns, Rows: initial.Rows,
 	})
 }
 
@@ -319,6 +366,9 @@ func writeTerminalErrorAndClose(parent context.Context, connection *websocket.Co
 }
 
 func terminalCodeForSessionError(err error) terminal.ErrorCode {
+	if errors.Is(err, sessions.ErrTerminalTargetChanged) {
+		return terminal.ErrorReconnectRequired
+	}
 	if errors.Is(err, sessions.ErrTerminalConfigurationUnsupported) {
 		return terminal.ErrorTerminalConfigurationUnsupported
 	}
@@ -337,10 +387,10 @@ func terminalCodeForSessionError(err error) terminal.ErrorCode {
 // closeSession ends the session's live connections, waits for their cleanup for at most six seconds while
 // keeping the last two seconds of ctx's deadline for deletion, then deletes the session only if its lifetime
 // still matches identityToken. Cleanup failure is logged and never vetoes deletion.
-func (gateway *Gateway) closeSession(ctx context.Context, tmuxID, identityToken, closeID string) (closeErr error) {
+func (gateway *Gateway) closeSession(ctx context.Context, input sessions.KillInput) (closeErr error) {
 	defer func() {
 		if !errors.Is(closeErr, sessions.ErrSessionDeleteUnknown) {
-			gateway.finishClose(ctx, identityToken, closeID, closeErr == nil)
+			gateway.finishClose(ctx, input.IdentityToken, input.CloseID, closeErr == nil || errors.Is(closeErr, sessions.ErrManagedWriterExitUnconfirmed))
 		}
 	}()
 	startedAt := time.Now()
@@ -351,7 +401,7 @@ func (gateway *Gateway) closeSession(ctx context.Context, tmuxID, identityToken,
 	}
 	cleanup, cancelCleanup := context.WithDeadline(ctx, cleanupDeadline)
 	err := gateway.endConnections(cleanup, func(connection *liveConnection) bool {
-		return connection.sessionID == tmuxID && connection.identityToken == identityToken
+		return connection.sessionID == input.TmuxID && connection.identityToken == input.IdentityToken
 	})
 	cancelCleanup()
 	if err != nil {
@@ -360,10 +410,10 @@ func (gateway *Gateway) closeSession(ctx context.Context, tmuxID, identityToken,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := gateway.sessions.Kill(ctx, sessions.KillInput{TmuxID: tmuxID, IdentityToken: identityToken, CloseID: closeID}); err != nil {
+	if err := gateway.sessions.Kill(ctx, input); err != nil {
 		return err
 	}
-	gateway.logger.Info("Session.Killed", "skidbladnir.duration.ms", time.Since(startedAt).Milliseconds(), "skidbladnir.session.tmux_id", tmuxID)
+	gateway.logger.Info("Session.Killed", "skidbladnir.duration.ms", time.Since(startedAt).Milliseconds(), "skidbladnir.session.tmux_id", input.TmuxID)
 	return nil
 }
 

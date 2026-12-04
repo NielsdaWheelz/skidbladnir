@@ -38,6 +38,7 @@ type State struct {
 	StageKeys     bool
 	Returns       int
 	Focused       bool
+	FocusEvents   uint64
 	Side          bool
 	SideClicks    int
 	SideClick     [5]int // down x, down y, controls revision, up x, up y
@@ -72,13 +73,13 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
 		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t" +
-		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_side_down}"
+		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_side_down}\t#{@skid_focus_events}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 12 {
+	if len(fields) != 13 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -128,6 +129,10 @@ func (client *Client) State() (State, error) {
 				return State{}, errors.New("invalid compositor state")
 			}
 		}
+	}
+	state.FocusEvents, err = strconv.ParseUint(fields[12], 10, 64)
+	if err != nil {
+		return State{}, errors.New("invalid compositor state")
 	}
 	state.Live, state.StageKeys, state.Focused = fields[3] == "1", fields[4] == "1", fields[7] == "1"
 	state.Visit, state.End = fields[5], fields[6]

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 )
 
@@ -56,6 +57,7 @@ type WorkspaceSession struct {
 	Key               string          `json:"key"`
 	Name              string          `json:"name"`
 	Character         string          `json:"character"`
+	Profile           string          `json:"profile,omitempty"`
 	Group             string          `json:"group,omitempty"`
 	NativeGroup       string          `json:"nativeGroup,omitempty"`
 	Family            string          `json:"family,omitempty"`
@@ -80,10 +82,11 @@ type WorkspaceWindow struct {
 }
 
 type WorkspacePane struct {
-	Key   string `json:"key"`
-	CWD   string `json:"cwd"`
-	PID   int    `json:"-"`
-	Title string `json:"-"`
+	OwnedShell bool   `json:"ownedShell,omitempty"`
+	Key        string `json:"key"`
+	CWD        string `json:"cwd"`
+	PID        int    `json:"-"`
+	Title      string `json:"-"`
 }
 
 func (s WorkspaceSession) nativeKey() string { return s.Key }
@@ -107,7 +110,7 @@ func (w Workspace) SameTopology(other Workspace) bool {
 	sessions, windows := byNativeKey(other.Sessions), byNativeKey(other.Windows)
 	for _, a := range w.Sessions {
 		b := sessions[a.Key]
-		if b == nil || a.Character != b.Character || a.NativeGroup != b.NativeGroup || a.Family != b.Family ||
+		if b == nil || a.Character != b.Character || a.Profile != b.Profile || a.NativeGroup != b.NativeGroup || a.Family != b.Family ||
 			a.ActiveWindowIndex != b.ActiveWindowIndex || !slices.Equal(a.Links, b.Links) {
 			return false
 		}
@@ -127,6 +130,9 @@ func (w Workspace) SameTopology(other Workspace) bool {
 type WorkspaceStartup struct {
 	Launch       string
 	MayChangeCwd bool
+	// RestoreWorkspace sets this for each final pane whose launch might have
+	// reached tmux. Placeholder shells never mark a provider startup.
+	MayHaveStarted bool
 }
 
 // InspectServer observes the running server, if any. It never returns
@@ -251,6 +257,9 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			branch = commandText("new-session", append(args, terminal...)...)
 		}
 		branch += " ; " + commandText("set-option", "-t", "="+name+":", "renumber-windows", "off")
+		if session.Profile != "" {
+			branch += " ; " + commandText("set-option", "-t", "="+name+":", "--", "@skid_profile", session.Profile)
+		}
 		if session.Family != "" {
 			branch += " ; " + commandText("set-option", "-t", "="+name+":", FamilyOption, session.Family)
 		}
@@ -293,7 +302,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 	var stagingID string
 	for _, window := range recipe.Windows {
 		first := window.Panes[0]
-		terminal, err := client.TerminalCommand(first.CWD, startupByPane[first.Key].Launch)
+		terminal, err := client.restoredTerminal(first, startupByPane[first.Key])
 		if err != nil {
 			return nil, err
 		}
@@ -305,7 +314,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 		} else {
 			args = append(args, "-t", stagingID+":")
 		}
-		output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText(command, append(args, terminal...)...))
+		output, err := client.restorePane(ctx, server, startupByPane, first.Key, commandText(command, append(args, terminal...)...))
 		if err != nil {
 			return nil, err
 		}
@@ -338,12 +347,12 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			if width > height {
 				direction = "-h"
 			}
-			terminal, err := client.TerminalCommand(pane.CWD, startupByPane[pane.Key].Launch)
+			terminal, err := client.restoredTerminal(pane, startupByPane[pane.Key])
 			if err != nil {
 				return nil, err
 			}
 			args := []string{"-d", "-P", "-F", "#{pane_id}", direction, "-t", last, "-c", formatLiteral(pane.CWD)}
-			output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("split-window", append(args, terminal...)...)+" ; "+commandText("select-layout", "-t", windowID, "tiled"))
+			output, err := client.restorePane(ctx, server, startupByPane, pane.Key, commandText("split-window", append(args, terminal...)...)+" ; "+commandText("select-layout", "-t", windowID, "tiled"))
 			if err != nil {
 				return nil, err
 			}
@@ -429,6 +438,25 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 	return &WorkspaceMapping{Sessions: sessionIDs, Panes: paneIDs}, nil
 }
 
+func (client Client) restoredTerminal(pane WorkspacePane, startup WorkspaceStartup) ([]string, error) {
+	if pane.OwnedShell && startup.Launch == "" {
+		return client.RawTerminalCommand(pane.CWD, api.NewUUID())
+	}
+	return client.TerminalCommand(pane.CWD, startup.Launch)
+}
+
+func (client Client) restorePane(ctx context.Context, server ServerIdentity, startups map[string]WorkspaceStartup, key, command string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), command)
+	if start, exists := startups[key]; exists && !errors.Is(err, WorkspaceTopologyChanged) {
+		start.MayHaveStarted = true
+		startups[key] = start
+	}
+	return output, err
+}
+
 func (client Client) recoveryQueue(ctx context.Context, conditions []string, branch string) (string, error) {
 	const complete = "SKIDBLADNIR_RECOVERY_COMPLETE"
 	output, err := client.Output(ctx, "restore-workspace", "if-shell", "-F", andFormatConditions(conditions), branch+" ; display-message -p -l '"+complete+"'", "display-message -p -l '"+identityMismatchMarker+"'")
@@ -458,7 +486,7 @@ func verifyRestoredWorkspace(expected, actual Workspace, sessionIDs, windowIDs, 
 	groups, oldGroups := make(map[string]string), make(map[string]string)
 	for _, session := range expected.Sessions {
 		fresh, exists := sessions[sessionIDs[session.Key]]
-		if !exists || fresh.Name != session.Name || fresh.Character != session.Character || fresh.Group != session.Group || fresh.Family != session.Family || fresh.ActiveWindowIndex != session.ActiveWindowIndex || len(fresh.Links) != len(session.Links) || (session.NativeGroup == "") != (fresh.NativeGroup == "") {
+		if !exists || fresh.Name != session.Name || fresh.Character != session.Character || fresh.Profile != session.Profile || fresh.Group != session.Group || fresh.Family != session.Family || fresh.ActiveWindowIndex != session.ActiveWindowIndex || len(fresh.Links) != len(session.Links) || (session.NativeGroup == "") != (fresh.NativeGroup == "") {
 			return fmt.Errorf("%w: session facts", invalid)
 		}
 		for _, link := range session.Links {
@@ -773,6 +801,7 @@ func parseWorkspace(input []byte, ids []string) (Workspace, error) {
 		}
 		workspace.Sessions[session].Family = metadata.Family
 		workspace.Sessions[session].Character = metadata.Character
+		workspace.Sessions[session].Profile = metadata.Profile
 		workspace.Sessions[session].Group = group.DecodeMetadata(metadata.Group).String()
 	}
 	if len(input) != 0 {

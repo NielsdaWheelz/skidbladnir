@@ -3,7 +3,6 @@ package notifier
 import (
 	"encoding/base64"
 	"encoding/json"
-	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
@@ -35,33 +34,39 @@ type record struct {
 }
 
 type cause struct {
-	Kind    string          `json:"kind"` // ready | action
-	Request api.Interaction `json:"request,omitempty"`
-	Notice  api.Notice      `json:"notice,omitempty"`
+	Kind         string              `json:"kind"` // ready | action
+	Decision     api.PendingDecision `json:"decision,omitzero"`
+	Request      api.Interaction     `json:"request,omitempty"`
+	LegacyNotice string              `json:"notice,omitempty"` // persisted by the screen observer
 }
 
-// valid admits the closed sets project and text switch on; the rest of the
-// file is this observer's own output.
+// valid checks records read from disk, including causes from the screen observer.
 func (r record) valid() bool {
 	if r.Phase != quiet && r.Phase != armed && r.Phase != ready && r.Phase != baseline {
 		return false
 	}
 	c := r.Cause
-	return c == nil ||
-		c.Kind == "ready" && c.Request == "" && c.Notice == "" ||
-		c.Kind == "action" && (c.Request != "" || c.Notice != "") &&
-			(c.Request == "" || c.Request.Valid() && c.Request.Request()) &&
-			(c.Notice == "" || c.Notice == api.NoticeError || c.Notice == api.NoticeInterrupted)
+	if c != nil && c.Decision != (api.PendingDecision{}) && (c.Kind != "action" || !c.Decision.Valid()) {
+		return false
+	}
+	if c == nil || c.Kind == "ready" && c.Request == "" && c.LegacyNotice == "" {
+		return true
+	}
+	if c.Kind != "action" || c.Request == "" && c.LegacyNotice == "" {
+		return false
+	}
+	switch c.Request {
+	case "", api.InteractionQuestion, api.InteractionPermission, "confirmation", "setup", "input":
+	default:
+		return false
+	}
+	return c.LegacyNotice == "" || c.LegacyNotice == "error" || c.LegacyNotice == "interrupted"
 }
 
 // slotID names one session lifetime: the native notice identifier.
 func slotID(ref fleetclient.Reference) string {
 	data, _ := json.Marshal(ref.SessionRef()) // string fields always encode
 	return base64.RawURLEncoding.EncodeToString(data)
-}
-
-func nonIdle(status api.TerminalStatus) bool {
-	return status.Interaction.Request() || status.Interaction == api.InteractionMenu || status.Activity == api.ActivityStarting || status.Activity == api.ActivityWorking
 }
 
 func idle(status api.TerminalStatus) bool {
@@ -72,23 +77,7 @@ func (c cause) text() string {
 	if c.Kind == "ready" {
 		return "ready"
 	}
-	parts := []string{}
-	if c.Request != "" {
-		parts = append(parts, c.Request.RequestText())
-	}
-	if c.Notice != "" {
-		parts = append(parts, c.Notice.Text())
-	}
-	return strings.Join(parts, " · ")
-}
-
-// current reports that the terminal still shows the cause.
-func current(c cause, status api.TerminalStatus) bool {
-	if c.Kind == "ready" {
-		return idle(status) && status.Notice == api.NoticeNone
-	}
-	return (c.Request == "" && !status.Interaction.Request() || c.Request == status.Interaction) &&
-		(c.Notice == "" && status.Notice != api.NoticeError && status.Notice != api.NoticeInterrupted || c.Notice == status.Notice)
+	return c.Request.RequestText()
 }
 
 // observe retains uncertainty but replaces positive identity and complete
@@ -117,7 +106,7 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 			next := record{Key: ref, Foreground: foreground, Phase: baseline, ParentRevision: session.Revision}
 			// A clean sample or a proven replacement ends the baseline. A
 			// sampling gap alone cannot forget the old foreground.
-			if status.Source == api.SourceTerminal && (foreground == nil || idle(status) && status.Notice == api.NoticeNone) {
+			if status.Source == api.SourceTerminal && (foreground == nil || idle(status)) {
 				next.Phase = quiet
 			} else if foreground == nil && sameRevision {
 				next.Foreground = previous.Foreground
@@ -137,7 +126,7 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 	}
 	qualified := identityKnown && !same
 	if foreground != nil && status.Source == api.SourceTerminal {
-		busy, settled := nonIdle(status), idle(status)
+		busy, settled := status.Interaction.Request() || status.Activity == api.ActivityWorking, idle(status)
 		if busy {
 			next.Phase = armed
 		} else if settled && next.Phase == armed {
@@ -146,25 +135,19 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 		}
 		// Retire a known obsolete visible cause before choosing its successor.
 		if next.Cause != nil {
-			if next.Cause.Kind == "ready" && busy || next.Cause.Kind == "action" && (status.Interaction == api.InteractionNone || status.Interaction == api.InteractionMenu) && status.Notice == api.NoticeNone {
+			if next.Cause.Kind == "ready" && busy || next.Cause.Kind == "action" && status.Interaction == api.InteractionNone {
 				next.Cause = nil
 				qualified = true
 			}
 		}
 		var successor *cause
-		if status.Interaction.Request() || status.Notice != api.NoticeNone {
-			successor = &cause{Kind: "action"}
-			if status.Interaction.Request() {
-				successor.Request = status.Interaction
-			}
-			if status.Notice != api.NoticeNone {
-				successor.Notice = status.Notice
-			}
+		if status.Interaction.Request() {
+			successor = &cause{Kind: "action", Request: status.Interaction, Decision: status.Decision}
 			qualified = true
 		} else if settled && next.Phase == ready {
 			successor = &cause{Kind: "ready"}
 			qualified = true
-		} else if settled || next.Cause == nil && (status.Interaction == api.InteractionNone || status.Interaction == api.InteractionMenu) && status.Notice == api.NoticeNone {
+		} else if settled || next.Cause == nil && status.Interaction == api.InteractionNone {
 			qualified = true
 		}
 		if successor != nil {
@@ -189,8 +172,9 @@ func project(rec record, s seen) attention.Session {
 	if c == nil || rec.AttentionEpisode == rec.HandledEpisode || c.Kind == "ready" && rec.ReadyGeneration <= rec.AckedReadyGeneration {
 		return row
 	}
+	row.Decision = c.Decision
 	row.Title, row.Body, row.Episode, row.Delivery = displaytext.SingleLine(s.name), c.text(), rec.AttentionEpisode, attention.Keep
-	if terminal && current(*c, s.status) && (c.Kind != "ready" || pending) {
+	if terminal && (c.Kind == "ready" && pending || c.Kind == "action" && c.Request == s.status.Interaction) {
 		row.Delivery = attention.Post
 	}
 	return row

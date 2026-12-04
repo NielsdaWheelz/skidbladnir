@@ -128,17 +128,7 @@ internal fun ForgeQuotaScreen(
                 else if (!quota.reading) Text("Allowance unavailable", color = Muted)
             } else when (profile.provider) {
                 AgentProvider.Codex -> {
-                    profile.windowsAt?.let { Text(measurementText(it, now), color = Muted) }
-                    profile.fiveHour?.let { Text(windowText("5h", it.usedPercent, it.resetsAt, now)) }
-                    profile.sevenDay?.let { Text(windowText("7d", it.usedPercent, it.resetsAt, now)) }
-                    for (meter in profile.meters) {
-                        Text(meter.label.ifBlank { "Allowance" }, style = MaterialTheme.typography.titleSmall)
-                        meter.measuredAt?.let { Text(measurementText(it, now), color = Muted) }
-                        for (window in meter.windows) {
-                            Text(windowText(durationText(window.durationMinutes), window.usedPercent, window.resetsAt, now))
-                        }
-                    }
-                    HorizontalDivider()
+                    AccountAllowanceWindows(profile, now)
                     val count = profile.bankedCount
                     Text(when (count) {
                         null -> "Banked reset balance unknown"
@@ -167,21 +157,8 @@ internal fun ForgeQuotaScreen(
                 AgentProvider.Claude -> {
                     Text("Match this profile’s account in the browser to manage its resets.", color = Muted)
                     TextButton(onClick = { openLink(CLAUDE_USAGE_SETTINGS) }) { Text("Open Claude usage settings") }
-                    val claude = profile.claudeUsage
-                    if (claude == null && !quota.reading) {
-                        Text("Allowance unavailable", color = Muted)
-                    }
-                    for ((label, window) in listOf(
-                        "5h" to claude?.fiveHour, "7d" to claude?.sevenDay, "Fable · 7d" to claude?.fableSevenDay,
-                    )) {
-                        if (window == null) continue
-                        Text(windowText(label, window.usage?.usedPercent, window.reset?.resetsAt, now,
-                            noDeadline = window.reset != null && window.reset.resetsAt == null))
-                        window.usage?.let { Text(measurementText(it.fetchedAt, now), color = Muted) }
-                        window.reset?.takeIf { it.fetchedAt != window.usage?.fetchedAt }?.let {
-                            Text("Refill checked ${localTime(it.fetchedAt)}", color = Muted)
-                        }
-                    }
+                    if (profile.claudeUsage == null && !quota.reading) Text("Allowance unavailable", color = Muted)
+                    AccountAllowanceWindows(profile, now)
                 }
             }
         }
@@ -280,4 +257,37 @@ private fun localTime(at: Instant, precise: Boolean = false): String {
             .appendLiteral(' ').appendOffset("+HH:MM", "+00:00").toFormatter()
     } else DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
     return formatter.withZone(ZoneId.systemDefault()).format(at)
+}
+
+@Composable
+internal fun AccountAllowanceWindows(profile: ProfileQuota, now: Instant) {
+    when (profile.provider) {
+        AgentProvider.Codex -> {
+            profile.windowsAt?.let { Text(measurementText(it, now), color = Muted) }
+            profile.fiveHour?.let { Text(windowText("5h", it.usedPercent, it.resetsAt, now)) }
+            profile.sevenDay?.let { Text(windowText("7d", it.usedPercent, it.resetsAt, now)) }
+            for (meter in profile.meters) {
+                Text(meter.label.ifBlank { "Allowance" }, style = MaterialTheme.typography.titleSmall)
+                meter.measuredAt?.let { Text(measurementText(it, now), color = Muted) }
+                for (window in meter.windows) {
+                    Text(windowText(durationText(window.durationMinutes), window.usedPercent, window.resetsAt, now))
+                }
+            }
+            HorizontalDivider()
+        }
+        AgentProvider.Claude -> {
+            val claude = profile.claudeUsage
+            for ((label, window) in listOf(
+                "5h" to claude?.fiveHour, "7d" to claude?.sevenDay, "Fable · 7d" to claude?.fableSevenDay,
+            )) {
+                if (window == null) continue
+                Text(windowText(label, window.usage?.usedPercent, window.reset?.resetsAt, now,
+                    noDeadline = window.reset != null && window.reset.resetsAt == null))
+                window.usage?.let { Text(measurementText(it.fetchedAt, now), color = Muted) }
+                window.reset?.takeIf { it.fetchedAt != window.usage?.fetchedAt }?.let {
+                    Text("Refill checked ${localTime(it.fetchedAt)}", color = Muted)
+                }
+            }
+        }
+    }
 }

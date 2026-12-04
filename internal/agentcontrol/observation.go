@@ -3,6 +3,7 @@ package agentcontrol
 import (
 	"context"
 	"errors"
+	"net"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -19,103 +20,96 @@ type ObservationFailure struct {
 	Elapsed time.Duration
 }
 
-// unobserved is the status of a session whose screen is never read:
-// process_failed, remote_context or provider_unrecognized; false for a
-// recognized local agent. A failed foreground sample leaves Agent and
-// Connection unknown, not absent, so it is decided before them.
-func unobserved(session sessions.Session) (detection, bool) {
+// terminalStatus handles inventory rows that have no local managed worker.
+func terminalStatus(session sessions.Session) (api.TerminalStatus, bool) {
 	switch {
 	case session.ForegroundFailed():
-		return detection{status: api.UnknownStatus(api.ReasonProcessFailed)}, true
+		return api.UnknownStatus(api.ReasonProcessFailed), true
 	case session.Connection != nil:
-		return detection{status: api.UnknownStatus(api.ReasonRemoteContext)}, true
+		return api.UnknownStatus(api.ReasonRemoteContext), true
 	case session.Agent == nil:
-		return detection{status: api.UnknownStatus(api.ReasonProviderUnrecognized)}, true
+		return api.UnknownStatus(api.ReasonProviderUnrecognized), true
+	default:
+		return api.TerminalStatus{}, false
 	}
-	return detection{}, false
 }
 
-// failedDetection is the unavailable status of a failed observation stage. An
-// expired ctx outranks the stage, whose error is then the deadline's doing.
-func failedDetection(ctx context.Context, err error) detection {
-	reason := api.ReasonCaptureFailed
-	switch {
-	case ctx.Err() != nil:
-		reason = api.ReasonObservationTimeout
-	case errors.Is(err, sessions.ErrTerminalObservationChanged):
-		reason = api.ReasonForegroundChanged
-	case errors.Is(err, sessions.ErrTerminalProcessFailed):
-		reason = api.ReasonProcessFailed
+func observe(ctx context.Context, session sessions.Session, target *api.ReviewTarget, review, explain bool) api.Inspect {
+	var inspected api.Inspect
+	if review && target != nil {
+		inspected.Review = &api.ReviewControls{Target: *target, Activity: "unknown", AvailableModes: []string{}}
 	}
-	return detection{status: api.UnknownStatus(reason)}
-}
+	if explain {
+		inspected.Diagnostics = &api.Diagnostics{Rules: []string{}}
+	}
+	if status, ok := terminalStatus(session); ok {
+		inspected.TerminalStatus = status
+		return inspected
+	}
 
-// A sample's status, rules, and optional review controls describe one actor
-// observed at one point in time. A failed observation offers no input mode.
-type observation struct {
-	detection
-	review *api.ReviewControls
-}
-
-func (service *Service) sample(ctx context.Context, session sessions.Session) (detection, error) {
-	observed, err := service.observe(ctx, session, nil)
-	return observed.detection, err
-}
-
-func (service *Service) observe(ctx context.Context, session sessions.Session, target *api.ReviewTarget) (observation, error) {
-	var observed observation
-	if target != nil {
-		observed.review = &api.ReviewControls{Target: *target, Activity: "unknown", AvailableModes: []string{}}
-	}
-	if read, ok := unobserved(session); ok {
-		observed.detection = read
-		return observed, nil
-	}
-	eligible := target != nil && target.Profile != ""
-	if socket := session.Agent.WorkerSocket; socket != "" {
-		op := "status"
-		if eligible {
-			op = "review-controls"
-		}
-		value, err := managedworker.Call(ctx, socket, managedworker.Request{Op: op})
-		if err != nil {
-			observed.detection = failedDetection(ctx, err)
-			return observed, nil
-		}
-		observed.detection = workerDetection(value)
-		if eligible && observed.status.Source != api.SourceUnavailable && value.Thread != "" {
-			controls := observed.review
-			controls.Activity, controls.Target.Thread = value.State, value.Thread
-			controls.CurrentRoot, controls.EditorRevision = value.CurrentRoot, value.EditorRevision
-			controls.Epoch = value.Epoch
-			controls.Editor = value.Editor
-			controls.PendingInteraction = value.PendingInteraction
-			if value.AvailableModes != nil {
-				controls.AvailableModes = value.AvailableModes
-			}
-		}
-		return observed, nil
-	}
-	frame, err := service.sessions.ObservePane(ctx, session)
-	if err != nil {
-		if ctx.Err() == nil && errors.Is(err, sessions.ErrTerminalTargetChanged) {
-			return observation{}, err
-		}
-		observed.detection = failedDetection(ctx, err)
-		return observed, nil
-	}
-	provider := session.Agent.Provider
-	screen := parseScreen(frame)
-	read := readProvider(provider, screen)
-	observed.detection = read.detection()
+	op := "status"
+	eligible := review && target != nil && target.Profile != ""
 	if eligible {
-		observed.review.Activity = string(read.activity)
-		if draft, ok := read.nativeEditor(provider, frame, screen); ok {
-			observed.review.EditorRevision = draft.revision()
-			observed.review.AvailableModes = []string{"insert"}
+		op = "review-controls"
+	}
+	socket := session.Agent.WorkerSocket
+	value, err := managedworker.Call(ctx, socket, managedworker.Request{Op: op})
+	if err != nil {
+		inspected.TerminalStatus = workerObservationFailure(ctx, err)
+		return inspected
+	}
+	inspected.TerminalStatus = workerStatus(value)
+	if p := value.PendingInteraction; target != nil && p != nil && inspected.TerminalStatus.Interaction.Request() && p.Kind == value.Interaction {
+		decision := api.PendingDecision{Account: target.Account, Thread: value.Thread, Epoch: value.Epoch, ID: p.ID, RequestID: p.RequestID}
+		if decision.Valid() {
+			inspected.TerminalStatus.Decision = decision
 		}
 	}
-	return observed, nil
+	available := inspected.TerminalStatus.Source != api.SourceUnavailable
+	if explain && (available || inspected.TerminalStatus.Attention.Kind != "") {
+		inspected.Diagnostics.Rules = []string{"worker.status"}
+	}
+	if !eligible {
+		return inspected
+	}
+
+	controls := inspected.Review
+	controls.UnavailableModes = value.UnavailableModes
+	if available && value.Thread != "" {
+		controls.Activity, controls.Target.Thread = value.State, value.Thread
+		controls.CurrentRoot, controls.EditorRevision = value.CurrentRoot, value.EditorRevision
+		controls.Epoch = value.Epoch
+		if value.EnvironmentID != "" {
+			controls.EnvironmentID = value.EnvironmentID
+			controls.Capabilities = []string{api.ReviewSideChatCapability, api.ReviewThreadReferencesCapability}
+		}
+		controls.Editor = value.Editor
+		controls.PendingInteraction, controls.PendingInteractions = value.PublicInteractions()
+		if value.SessionProtocol == api.ManagedSessionProtocol || managedworker.CheckSessionProtocol(ctx, socket) == nil {
+			controls.SessionProtocol = api.ManagedSessionProtocol
+		}
+		controls.Work = value.PublicWork()
+		if controls.SessionProtocol == api.ManagedSessionProtocol {
+			controls.AvailableActions = value.AvailableActions
+		}
+		if api.ValidUUID(controls.Epoch) {
+			controls.Commands = value.Commands
+		}
+		if value.AvailableModes != nil {
+			controls.AvailableModes = value.AvailableModes
+		}
+	}
+	return inspected
+}
+
+func workerObservationFailure(ctx context.Context, err error) api.TerminalStatus {
+	if ctx.Err() != nil {
+		return api.UnknownStatus(api.ReasonObservationTimeout)
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return api.UnknownStatus(api.ReasonObservationTimeout)
+	}
+	return api.UnknownStatus(api.ReasonWorkerStatusFailed)
 }
 
 // ReviewTarget binds a resolved pane to the configured provider account. A
@@ -123,7 +117,7 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 func (service *Service) ReviewTarget(machine string, session sessions.Session) (api.ReviewTarget, error) {
 	target := api.ReviewTarget{Session: api.SessionRef{Machine: machine, TmuxID: session.TmuxID, IdentityToken: session.IdentityToken}, PaneID: session.ActivePaneID}
 	a := session.Agent
-	if a == nil {
+	if a == nil || a.WorkerSocket == "" {
 		return target, nil
 	}
 	profile, found := service.sessions.Profile(a.Profile)
@@ -156,16 +150,5 @@ func (service *Service) TerminalInspect(parent context.Context, target sessions.
 		bound, accountErr = service.ReviewTarget(machine, session)
 		actor = &bound
 	}
-	read, err := service.observe(ctx, session, actor)
-	if err != nil {
-		return api.Inspect{}, err
-	}
-	inspected := api.Inspect{TerminalStatus: read.status, Review: read.review}
-	if explain {
-		if read.rules == nil {
-			read.rules = []string{}
-		}
-		inspected.Diagnostics = &api.Diagnostics{Rules: read.rules}
-	}
-	return inspected, accountErr
+	return observe(ctx, session, actor, review, explain), accountErr
 }
