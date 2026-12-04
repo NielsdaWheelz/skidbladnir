@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"strconv"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
@@ -41,16 +40,15 @@ func (app *app) openSession(ctx context.Context, ref string) clickResult {
 	}
 	terminal := local.Settings.Terminal
 	bundle, prepare, create, focus := "", "", "", ""
-	// The shell quotes argv; AppleScript needs a separate string literal.
-	command := strconv.Quote(result.command)
 	switch terminal {
 	case "ghostty":
 		bundle = "com.mitchellh.ghostty"
-		prepare = "set cfg to new surface configuration\nset command of cfg to " + command + "\nset wait after command of cfg to true\n"
+		prepare = "set cfg to new surface configuration\nset command of cfg to sessionCommand\nset wait after command of cfg to true\n"
 		create, focus = "set created to new window with configuration cfg", "activate window created"
 	case "apple-terminal":
 		bundle = "com.apple.Terminal"
-		create, focus = "set created to do script "+command, "activate"
+		terminal = "terminal"
+		create, focus = "set created to do script sessionCommand", "activate"
 	default:
 		return result
 	}
@@ -64,12 +62,15 @@ func (app *app) openSession(ctx context.Context, ref string) clickResult {
 	}
 	// Preparation has no window effect. Once creation starts, a lost reply
 	// cannot establish failure. A focus error cannot undo a confirmed window.
-	script := "tell application id " + strconv.Quote(bundle) + "\n" + prepare +
-		"try\n" + create + "\non error messageText number errorNumber\n" +
-		"if errorNumber is -1743 or errorNumber is -1744 then return \"denied\"\nreturn \"unknown\"\nend try\n" +
+	const deniedError = "on error number errorNumber\nif errorNumber is -1743 or errorNumber is -1744 then return \"denied\"\n"
+	if prepare != "" {
+		prepare = "try\n" + prepare + deniedError + "return \"unavailable\"\nend try\n"
+	}
+	script := "on run argv\nset sessionCommand to item 1 of argv\ntell application id \"" + bundle + "\"\n" + prepare +
+		"try\n" + create + "\n" + deniedError + "return \"unknown\"\nend try\n" +
 		"if created is missing value then return \"unknown\"\n" +
-		"try\n" + focus + "\non error\nreturn \"unfocused\"\nend try\nend tell\nreturn \"opened\""
-	if err := bridge.call(ctx, "launch", script, &result.outcome); err != nil {
+		"try\n" + focus + "\non error\nreturn \"unfocused\"\nend try\nend tell\nreturn \"opened\"\nend run"
+	if err := bridge.call(ctx, "launch", map[string]string{"script": script, "command": result.command}, &result.outcome); err != nil {
 		result.outcome = "unknown"
 	}
 	switch result.outcome {
@@ -79,7 +80,7 @@ func (app *app) openSession(ctx context.Context, ref string) clickResult {
 		result.message, result.command = "the session opened in "+terminal+". select its window.", ""
 	case "denied":
 		result.message = denied
-	case "unavailable": // compilation failed before the create command
+	case "unavailable": // compilation or setup failed before the create command
 	default:
 		result.outcome, result.message = "unknown", uncertainWindow
 	}

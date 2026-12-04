@@ -218,13 +218,18 @@ int skid_native_run(const char *port_name) {
 }
 
 void skid_native_stop(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    CFRunLoopRef main = CFRunLoopGetMain();
+    // A denial alert runs its own event loop. AppKit's stop: would exit only
+    // that loop. Dismiss it there and stop the application in its outer mode.
+    CFRunLoopPerformBlock(main, (__bridge CFStringRef)NSModalPanelRunLoopMode, ^{ [NSApp abortModal]; });
+    CFRunLoopPerformBlock(main, kCFRunLoopDefaultMode, ^{
         [NSApp stop:nil];
         NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
             location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
             subtype:0 data1:0 data2:0];
         [NSApp postEvent:event atStart:NO];
     });
+    CFRunLoopWakeUp(main);
 }
 
 // Apple requires a running target and an off-main permission check. Opening
@@ -316,12 +321,18 @@ void skid_native_send(uint64_t request, const char *operation, const char *paylo
                 AuthorizeTerminal(request, args);
             } else if ([op isEqual:@"launch"]) {
                 NSDictionary *error = nil;
-                NSAppleScript *script = [[NSAppleScript alloc] initWithSource:args];
+                NSAppleScript *script = [[NSAppleScript alloc] initWithSource:args[@"script"]];
                 if (![script compileAndReturnError:&error]) {
                     Reply(request, YES, @"unavailable");
                     return;
                 }
-                NSAppleEventDescriptor *answer = [script executeAndReturnError:&error];
+                // Pass the exact shell command as data to the local script's run handler.
+                NSAppleEventDescriptor *run = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass
+                    eventID:kAEOpenApplication targetDescriptor:nil returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+                NSAppleEventDescriptor *arguments = [NSAppleEventDescriptor listDescriptor];
+                [arguments insertDescriptor:[NSAppleEventDescriptor descriptorWithString:args[@"command"]] atIndex:1];
+                [run setParamDescriptor:arguments forKeyword:keyDirectObject];
+                NSAppleEventDescriptor *answer = [script executeAppleEvent:run error:&error];
                 NSInteger code = [error[NSAppleScriptErrorNumber] integerValue];
                 Reply(request, YES, answer.stringValue ?: (code == errAEEventNotPermitted ? @"denied" : @"unknown"));
             } else if ([op isEqual:@"health"]) {
