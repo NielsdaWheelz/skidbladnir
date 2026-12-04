@@ -2026,7 +2026,7 @@ def observe(worker: CodexWorker, method: str, params: _Args) -> None:
         worker.terminal.changed()
     if method == "mcpServer/startupStatus/updated" and params.get("failureReason") == "reauthenticationRequired":
         server = state.oauth_servers.get(params.get("name", ""))
-        if (server and server.attempt and server.attempt.outcome == "connected"
+        if (server and server.attempt and server.attempt.outcome in ("authenticated", "connected")
                 and server.attempt.environment == params.get("environmentId")):
             server.attempt = None
             worker.terminal.changed()

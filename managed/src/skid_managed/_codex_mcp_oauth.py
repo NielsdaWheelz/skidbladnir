@@ -113,7 +113,7 @@ class Server:
             if attempt.outcome == "authorizing" and attempt.deadline <= monotonic():
                 attempt.outcome = "expired"
                 attempt.url = attempt.state = attempt.redirect = ""
-            if attempt.outcome in ("submitted", "connected"):
+            if attempt.outcome in ("submitted", "authenticated", "connected"):
                 return []
             if attempt.outcome == "authorizing":
                 return [
@@ -210,45 +210,48 @@ class Server:
         authorize()
         attempt.outcome = "submitted"
         attempt.url = attempt.state = attempt.redirect = ""
-        if not attempt.received.done():
-            # Connect directly to the issued loopback socket. No proxy, redirect,
-            # browser or response body participates in the native receipt.
-            try:
-                async with asyncio.timeout(3):
-                    reader, writer = await asyncio.open_connection(
-                        "::1" if redirect.hostname == "::1" else "127.0.0.1", redirect.port
-                    )
-                    try:
-                        authorize()
-                        if not attempt.received.done() and monotonic() < attempt.deadline:
-                            writer.write(
-                                (
-                                    f"GET {redirect.path}?{query} HTTP/1.1\r\n"
-                                    f"Host: {redirect.netloc}\r\nConnection: close\r\n\r\n"
-                                ).encode("ascii")
-                            )
-                            await writer.drain()
-                            await reader.read(1)
-                    finally:
-                        writer.close()
-                        await writer.wait_closed()
-            except (TimeoutError, OSError):
-                # The viewer may have reached the native listener directly.
-                pass
         try:
-            async with asyncio.timeout(min(8, max(0, attempt.deadline - monotonic()))):
-                success = await asyncio.shield(attempt.received)
-        except TimeoutError:
-            attempt.outcome = "unconfirmed"
-            raise IncompleteNativeAction(
-                attempt.login, partial=False, reason="Sign-in unconfirmed. Start sign-in again."
-            ) from None
-        if not success:
-            attempt.outcome = "failed"
-            raise IncompleteNativeAction(
-                attempt.login,
-                partial=False,
-                reason="Sign-in did not complete. Start sign-in again.",
-            )
-        attempt.outcome = "authenticated"
-        return attempt.login
+            if not attempt.received.done():
+                # Connect directly to the issued loopback socket. No proxy, redirect,
+                # browser or response body participates in the native receipt.
+                try:
+                    async with asyncio.timeout(3):
+                        reader, writer = await asyncio.open_connection(
+                            "::1" if redirect.hostname == "::1" else "127.0.0.1", redirect.port
+                        )
+                        try:
+                            authorize()
+                            if not attempt.received.done() and monotonic() < attempt.deadline:
+                                writer.write(
+                                    (
+                                        f"GET {redirect.path}?{query} HTTP/1.1\r\n"
+                                        f"Host: {redirect.netloc}\r\nConnection: close\r\n\r\n"
+                                    ).encode("ascii")
+                                )
+                                await writer.drain()
+                                await reader.read(1)
+                        finally:
+                            writer.close()
+                            await writer.wait_closed()
+                except (TimeoutError, OSError):
+                    # The viewer may have reached the native listener directly.
+                    pass
+            try:
+                async with asyncio.timeout(min(8, max(0, attempt.deadline - monotonic()))):
+                    success = await asyncio.shield(attempt.received)
+            except TimeoutError:
+                raise IncompleteNativeAction(
+                    attempt.login, partial=False, reason="Sign-in unconfirmed. Start sign-in again."
+                ) from None
+            if not success:
+                attempt.outcome = "failed"
+                raise IncompleteNativeAction(
+                    attempt.login,
+                    partial=False,
+                    reason="Sign-in did not complete. Start sign-in again.",
+                )
+            attempt.outcome = "authenticated"
+            return attempt.login
+        finally:
+            if attempt.outcome == "submitted":
+                attempt.outcome = "unconfirmed"
