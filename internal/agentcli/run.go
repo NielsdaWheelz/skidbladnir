@@ -177,6 +177,7 @@ skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
   current snapshot is available. --work-id reads the selected work page in
   the pinned conversation (provider, account and thread). a Claude run or
   phase shows the native workflow inspection. a child shows its transcript.
+  a queued message includes its text and current digest for skid action queue.edit.
 `},
 	{"input-history", `skid input-history HANDLE --machine HOST --stdin --json [--history-scope session|project]
   reads a literal query from stdin. empty stdin lists recent inputs.
@@ -412,7 +413,8 @@ skid send HANDLE (TEXT | --stdin)
 	{"join", `skid join [--name NAME] [--json]
   reads an invitation from skid connect on stdin and joins this computer to
   that fleet, restarting its service; a failure changes nothing. a computer
-  whose name the fleet already has needs --name.
+  whose name the fleet already has needs --name. after joining, run skid connect
+  once on this computer so other devices can reach it. discard that invitation.
 `},
 	{"status", `skid status [--config STATE] [--json]
   lists each device. this computer shows its current release, origin and
