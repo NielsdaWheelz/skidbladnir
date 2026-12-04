@@ -407,15 +407,19 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 		return
 	}
 	value := "profile default"
-	if w.text != "" {
-		value = w.text + " tokens"
+	if n := r.window.AutoCompactWindow; n != nil {
+		value = groupedWindow(*n)
 	}
 	v.problem = ""
 	if w.check {
 		v.problem = "saved window · " + value
-		if previous != w.text {
+		attempted := "profile default"
+		if n, err := strconv.Atoi(strings.TrimSpace(previous)); err == nil {
+			attempted = groupedWindow(n)
+		}
+		if attempted != value {
 			w.text = previous
-			v.problem += ". your edit · " + cmp.Or(previous, "profile default") + ". enter replaces it."
+			v.problem += ". your edit · " + attempted + ". enter replaces it."
 		}
 		w.check = false
 	}
@@ -667,7 +671,9 @@ func (m *model) newThreadEditorLines(width int) []line {
 		rows = append(rows, line{{text: "uses an extra provider request · claude applies changes on restart", role: quietRole}})
 	}
 	if v.problem != "" {
-		rows = append(rows, line{{text: displaytext.SingleLine(v.problem), role: quietRole}})
+		for _, text := range wrapped(displaytext.SingleLine(v.problem), width) {
+			rows = append(rows, line{{text: text, role: quietRole}})
+		}
 	}
 	if e.waiting {
 		rows = append(rows, line{{text: "waiting for machine…", role: quietRole}})

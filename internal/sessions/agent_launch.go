@@ -60,24 +60,16 @@ func (settings agentLaunchSettings) matches(other agentLaunchSettings) bool {
 	return settings.Profile == other.Profile && settings.CWD == other.CWD && settings.CommandDigest == other.CommandDigest && settings.AutoCompactWindow == other.AutoCompactWindow
 }
 
-func (manager *Manager) conversationBirthSettings(id string, conversation api.AgentConversation) (*agentLaunchSettings, error) {
-	birth, err := manager.readBirth(id)
-	if err != nil {
-		return nil, err
-	}
-	if birth.Receipt.State != "created" || birth.Conversation == nil || *birth.Conversation != conversation ||
-		!conversation.MatchesAccount(birth.Provider, birth.Account) {
-		return nil, nil
-	}
-	return birth.Settings, nil
+func (birth agentBirth) matchesConversation(conversation api.AgentConversation) bool {
+	return birth.Conversation != nil && *birth.Conversation == conversation && conversation.MatchesAccount(birth.Provider, birth.Account)
 }
 
 func (manager *Manager) exactLaunchSettings(id string, conversation api.AgentConversation) (*agentLaunchSettings, error) {
-	settings, err := manager.conversationBirthSettings(id, conversation)
-	if err != nil || !settings.exactReopenAllowed() {
+	birth, err := manager.readBirth(id)
+	if err != nil || birth.Receipt.State != "created" || !birth.matchesConversation(conversation) || !birth.Settings.exactReopenAllowed() {
 		return nil, errors.New("original_launch_settings_unverified")
 	}
-	return settings, nil
+	return birth.Settings, nil
 }
 
 // An explicit recovery carries its original Skid choice, including inherit. A
@@ -90,18 +82,20 @@ func (manager *Manager) launchCompactionWindow(profile, account string, conversa
 		return original.AutoCompactWindow, nil
 	}
 	if conversation != nil {
-		var prior *agentLaunchSettings
+		// The host pins the choice before reserving the writer. A refused or
+		// unconfirmed dispatch still carries that choice for an ordinary retry.
+		var prior agentBirth
 		held, err := manager.readWriter(*conversation)
 		if err == nil {
-			prior, err = manager.conversationBirthSettings(held.birthID(), *conversation)
+			prior, err = manager.readBirth(held.birthID())
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, nil
 		}
-		if err != nil || prior == nil {
+		if err != nil || prior.Settings == nil || prior.Receipt.State == "reattached" || !prior.matchesConversation(*conversation) {
 			return 0, err
 		}
-		return prior.AutoCompactWindow, nil
+		return prior.Settings.AutoCompactWindow, nil
 	}
 	choice, err := manager.newThreadStore().CompactionWindow(profile, account)
 	if err != nil || choice.AutoCompactWindow == nil {
