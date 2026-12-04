@@ -128,7 +128,7 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 			p.local.Switch = nil
 			p.persist()
 		} else if failure != nil && failure.Code == "AgentSwitchRefused" {
-			p.notice = "could not switch · " + reviewError(failure)
+			p.notice = "could not switch · " + strings.TrimPrefix(reviewError(failure), "provider switch refused: ")
 			p.local.Switch = nil
 			p.persist()
 		} else if failure != nil {

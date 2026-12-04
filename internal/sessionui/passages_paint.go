@@ -301,8 +301,17 @@ func (p *passageView) paint() string {
 	}
 	stage(p.height-1, p.ground.renderLine(frameLine(keyWords(footer), right, p.textW)))
 	if message := p.messageLine(); len(message) > 0 && bottom > 1 {
-		bottom--
-		stage(bottom, p.ground.renderLine(message))
+		style := message[0]
+		rows := wrapped(strings.TrimSpace(style.text), max(1, p.textW-2))
+		count := min(len(rows), bottom-1)
+		bottom -= count
+		for i, row := range rows[:count] {
+			if i == count-1 && count < len(rows) {
+				row = "… " + rows[len(rows)-1]
+			}
+			style.text = "  " + row
+			stage(bottom+i, p.ground.renderLine(line{style}))
+		}
 	}
 	if p.latest.CurrentRoot != "" && bottom > 1 {
 		bottom--
