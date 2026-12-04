@@ -227,7 +227,7 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
     val profileKey = profile.key.encoded
     val account = requireNotNull(profile.accountScope)
     var open by remember { mutableStateOf(false) }
-    var rebound by remember { mutableStateOf(false) }
+    var reselect by remember { mutableStateOf(false) }
     var check by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<CompactionWindow?>(null) }
     var text by remember { mutableStateOf("") }
@@ -236,7 +236,7 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
     var notice by remember { mutableStateOf<String?>(null) }
     val coroutine = rememberCoroutineScope()
     fun exchange(save: Boolean, preview: Boolean = false) {
-        if (waiting || rebound) return
+        if (waiting || reselect) return
         val raw = text.trim()
         val value = raw.toIntOrNull()
         if (save && raw.isNotEmpty() && (raw.any { it !in '0'..'9' } || value == null || value !in 100_000..1_000_000)) {
@@ -278,9 +278,11 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
                 saved = null
                 check = check || save
                 val refusal = failure as? ReviewCallFailure
-                rebound = refusal?.wireCode == "ClaudeCompactionAccountChanged"
+                reselect = refusal?.wireCode in setOf("ClaudeCompactionAccountChanged", "ClaudeCompactionProfileUnavailable")
                 problem = when (refusal?.wireCode) {
                     "ClaudeCompactionWindowStale" -> "Changed elsewhere. Not saved. Reload to check."
+                    "ClaudeCompactionProfileUnavailable" -> if (save) "Profile unavailable. Not saved. Go back to select a profile." else "Claude profile unavailable. Go back to select a profile."
+                    "ClaudeCompactionHomeUnavailable" -> if (save) "Account home unavailable. Not saved. Reload to check." else "Account home unavailable. Reload to check."
                     "ClaudeCompactionAccountChanged" -> if (save) "Account changed. Not saved. Go back to select its current account." else "Account changed. Go back to select its current account."
                     else -> when {
                         save && refusal?.notSent == true -> "Not sent. Reload to check the saved window."
@@ -297,12 +299,12 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
     if (!open) {
         val window = saved
         val summary = when {
-            rebound -> "Select current account"
+            reselect -> "Select a profile"
             window != null -> window.autoCompactWindow?.let { NumberFormat.getIntegerInstance().format(it) + " tokens" } ?: "Profile default"
             waiting -> "Reading profile…"
             else -> "Unavailable · open to retry"
         }
-        OutlinedButton(onClick = { exchange(false) }, enabled = enabled && !waiting && !rebound) { Text("Summary window · $summary") }
+        OutlinedButton(onClick = { exchange(false) }, enabled = enabled && !waiting && !reselect) { Text("Summary window · $summary") }
         notice?.let { Text(it, color = Muted) }
         return
     }
@@ -323,10 +325,10 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
             }
         },
         confirmButton = {
-            if (!rebound) TextButton(enabled = enabled && !waiting, onClick = { exchange(saved != null) }) {
+            if (!reselect) TextButton(enabled = enabled && !waiting, onClick = { exchange(saved != null) }) {
                 Text(if (waiting) "Waiting…" else if (saved == null) "Reload" else "Save window")
             }
         },
-        dismissButton = { TextButton(enabled = !waiting, onClick = { open = false; check = false }) { Text(if (rebound) "Back" else "Cancel") } },
+        dismissButton = { TextButton(enabled = !waiting, onClick = { open = false; check = false }) { Text(if (reselect) "Back" else "Cancel") } },
     )
 }
