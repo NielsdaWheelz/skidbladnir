@@ -604,12 +604,15 @@ class ReviewView:
     def observe_turn(self, native: str, record: dict) -> None:
         key = native, record["id"]
         previous = self.turns.get(key, {})
+        old, new = previous.get("state"), record.get("state")
         facts = {**previous, **record}
-        # A stale history read must never reopen a completed turn or erase its native failure.
-        if previous.get("state") in ("stopped", "failed") or (
-            previous.get("state") == "done" and record.get("state") == "running"
-        ):
-            facts["state"] = previous["state"]
+        # A later journal read can still see a successful assistant row before an interrupt.
+        if old in ("stopped", "failed") and new == "done" or old in ("done", "stopped", "failed") and new == "running":
+            facts = {**record, **previous}
+            if "endedAt" not in previous:
+                facts.pop("endedAt", None)
+        elif new in ("stopped", "failed") and old != new and "endedAt" not in record:
+            facts.pop("endedAt", None)
         _remember(self.turns, key, facts, 2048)
         if self.history and self.history.native == native and previous != facts:
             self.history.remember_turn(facts)

@@ -55,6 +55,7 @@ from ._review_items import (
     codex_code_files,
     codex_file_change,
     display_json,
+    review_timestamp,
     tool_content,
     visible_text,
 )
@@ -3156,8 +3157,8 @@ def _review_turn(native: dict) -> dict:
     if state:
         record["state"] = state
     for source, name in (("startedAt", "startedAt"), ("completedAt", "endedAt")):
-        if type(stamp := native.get(source)) is int:
-            record[name] = datetime.fromtimestamp(stamp, UTC).isoformat()
+        if stamp := review_timestamp(native.get(source)):
+            record[name] = stamp
     return record
 
 

@@ -10,6 +10,8 @@ import unicodedata
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from ._archive_codec import timestamp
+from .archive import ArchiveError
 from .errors import SessionMismatch
 
 PANE_OUTPUT = "pane-output"
@@ -120,6 +122,14 @@ def in_conversation(row: dict[str, Any], thread: str) -> dict[str, Any]:
     if source.get("provider") != "codex" or source.get("thread") == thread:
         return row
     return {**row, "source": {**source, "nativeThread": source["thread"], "thread": thread}}
+
+
+def review_timestamp(value: object) -> str | None:
+    try:
+        stamp = timestamp(value)
+    except ArchiveError:
+        return None
+    return stamp.isoformat() if stamp else None
 
 
 def visible_text(text: str) -> str:

@@ -29,7 +29,14 @@ from ._input_attachments import (
     original_image_digest,
 )
 from ._input_history import InputBindings, TimedInput, native_input_text
-from ._review_items import ProposedPlan, block, display_json, tool_content, visible_text
+from ._review_items import (
+    ProposedPlan,
+    block,
+    display_json,
+    review_timestamp,
+    tool_content,
+    visible_text,
+)
 from ._review_steps import claude_step
 from ._workflow_output import CLAUDE_SENT_MESSAGE
 from .errors import SessionMismatch
@@ -1693,17 +1700,19 @@ class ClaudeHistory:
                         record = {"id": root}
                         if (start := self.review_positions.get(root)) is not None:
                             prompt = rows[start]
-                            if prompt["starts"] and prompt.get("timestamp"):
-                                record["startedAt"] = prompt["timestamp"]
+                            if prompt["starts"] and (stamp := review_timestamp(prompt.get("timestamp"))):
+                                record["startedAt"] = stamp
                         ending = None
                         if finished := self.finished.get(root):
-                            ending = self.visible[finished[-1]]
+                            last = finished[-1]
+                            if last + 1 == len(self.visible) or self.visible[last + 1].get("turn") != root:
+                                ending = self.visible[last]
                         elif (end := self.review_positions.get(addr.get("review_cutoff"))) is not None:
                             ending = rows[end]
                         if ending:
                             record["state"] = "failed" if ending.get("error") else "done"
-                            if ending.get("timestamp"):
-                                record["endedAt"] = ending["timestamp"]
+                            if stamp := review_timestamp(ending.get("timestamp")):
+                                record["endedAt"] = stamp
                         turns[root] = record
                     blocks.extend(items if step == 1 else reversed(items))
                     if items and addr.get("review_finishes_turn"):
