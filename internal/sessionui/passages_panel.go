@@ -19,11 +19,11 @@ type answerHit struct {
 }
 
 type passagePanel struct {
-	title, hint string
-	rows        []line
-	cursor      int
-	fill        color.Color
-	choices     map[int]answerHit
+	title, hint, status string
+	rows                []line
+	cursor              int
+	fill                color.Color
+	choices             map[int]answerHit
 }
 
 func (p *passageView) bottomPanel() *passagePanel {
@@ -52,6 +52,12 @@ func (p *passageView) bottomPanel() *passagePanel {
 	q := p.answer
 	if q == nil {
 		return nil
+	}
+	if p.answerForm != nil {
+		panel := p.answerForm.panel(p.answerFormOffer(), p.textW)
+		panel.title = "? " + panel.title
+		panel.fill = p.ground.ask
+		return panel
 	}
 	if q.ResponseMode == "message" {
 		return p.messageQuestionPanel()
@@ -92,7 +98,7 @@ func (p *passageView) bottomPanel() *passagePanel {
 			prefix = strings.Repeat(" ", ansi.StringWidth(prefix))
 		}
 	}
-	if q.AllowsNote || q.AllowsText {
+	if q.AllowsNote || q.Form == nil && q.AllowsText {
 		label := "note"
 		if !q.AllowsNote || p.answerChoice == len(q.Choices) {
 			label = "answer"
@@ -130,9 +136,20 @@ func (p *passageView) bottomPanel() *passagePanel {
 	var hints []string
 	if writable {
 		if len(q.Choices) > 0 && !p.noteField {
-			hints = append(hints, "digit answers", "↑↓ choice")
+			if q.Form == nil {
+				hints = append(hints, "digit answers")
+			}
+			hints = append(hints, "↑↓ choice")
 		}
-		if len(q.Choices) > 0 && (q.AllowsNote || q.AllowsText) {
+		if q.Form != nil {
+			if actionFormSupported(p.answerFormOffer()) {
+				panel.rows = append(panel.rows, line{{text: "  f fill form · " + displaytext.SingleLine(q.Form.Label), role: quietRole}})
+				hints = append([]string{"f fill form"}, hints...)
+			} else {
+				status = "unsupported form"
+			}
+		}
+		if len(q.Choices) > 0 && (q.AllowsNote || q.Form == nil && q.AllowsText) {
 			hints = append(hints, "tab field")
 		}
 		hints = append(hints, "enter confirms")
@@ -160,6 +177,12 @@ func (p *passageView) bottomPanel() *passagePanel {
 
 func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int, string)) (int, string) {
 	room := max(0, min(bottom-2, p.height/2-1))
+	hasStatus := panel.status != "" && room > 1
+	if hasStatus {
+		bottom--
+		room--
+		stage(bottom, p.ground.renderLine(line{{text: "  " + panel.status, role: quietRole}}.filled(panel.fill, p.textW)))
+	}
 	n := min(room, len(panel.rows))
 	start := min(max(0, panel.cursor-n+1), len(panel.rows)-n)
 	if !p.shortcutsOpen && p.answer != nil && p.answerTop >= 0 {

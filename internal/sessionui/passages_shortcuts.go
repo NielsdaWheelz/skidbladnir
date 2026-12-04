@@ -25,6 +25,8 @@ func (p *passageView) shortcuts() []passageShortcut {
 		cmd(letter, label, k.String(), on, func() tea.Cmd { return p.conversationKey(k) })
 	}
 	ctrl := tea.ModCtrl
+	_, stop := p.stopOffer()
+	stop = stop && !p.unsettledAction() && p.stoppedRoot != p.latest.CurrentRoot
 	edit := p.focus == passageEditor
 	prompt := edit && p.child == nil
 	main := p.candidatePage() && !p.note && p.child == nil
@@ -45,6 +47,8 @@ func (p *passageView) shortcuts() []passageShortcut {
 			k := tea.KeyPressMsg{Code: code, Mod: mod}
 			cmd(0, label, k.String(), on, func() tea.Cmd { return p.answerKey(k) })
 		}
+		cmd(0, "leave conversation", "ctrl+]", true, func() tea.Cmd { return p.key(tea.KeyPressMsg{Code: ']', Mod: ctrl}) })
+		cmd(0, "undo last change", "ctrl+z", p.triage.caption() != "", func() tea.Cmd { return p.triage.reverse(p.ctx, p.client) })
 		if p.answerForm != nil {
 			key("next form field", tea.KeyTab, 0, true)
 			key("previous form field", tea.KeyTab, tea.ModShift, true)
@@ -97,9 +101,7 @@ func (p *passageView) shortcuts() []passageShortcut {
 				}
 			}
 		}
-		cmd(0, "leave conversation", "ctrl+]", true, func() tea.Cmd { return p.key(tea.KeyPressMsg{Code: ']', Mod: ctrl}) })
-		cmd(0, "undo last change", "ctrl+z", p.triage.caption() != "", func() tea.Cmd { return p.triage.reverse(p.ctx, p.client) })
-		add(0, "stop turn", tea.KeyEscape, 0, p.latest.CurrentRoot != "")
+		add(0, "stop turn", tea.KeyEscape, 0, stop)
 		return list
 	}
 	cmd('h', "host terminal", "ctrl+g h", main, p.openHostTerminal)
@@ -163,18 +165,55 @@ func (p *passageView) shortcuts() []passageShortcut {
 	})
 	cmd('u', "fresh draft", "alt+u", p.local.WaitUnknown && p.local.WaitRevision != 0 && p.local.Delivery == nil, p.freshDraft)
 	cmd('g', "actions", "ctrl+g", true, openActions)
-	if p.child != nil {
-		add(0, "previous child field", tea.KeyTab, tea.ModShift, true)
-	}
 	cmd(0, "leave conversation", "ctrl+]", true, func() tea.Cmd { return p.key(tea.KeyPressMsg{Code: ']', Mod: ctrl}) })
 	cmd(0, "undo last change", "ctrl+z", p.triage.caption() != "", func() tea.Cmd { return p.triage.reverse(p.ctx, p.client) })
+	if child := p.child; child != nil && edit {
+		add(0, "close child form", tea.KeyEscape, 0, !child.busy())
+		switch {
+		case child.busy():
+			return list
+		case child.Trust != nil && (!child.Trust.ready() || !child.preview):
+			add(0, "trust the child project", 'y', 0, child.Trust.State == "needs_approval")
+			add(0, "continue child setup", tea.KeyEnter, 0, child.Trust.State == "unknown" || child.Trust.ready())
+			add(0, "scroll up", tea.KeyUp, 0, true)
+			add(0, "scroll down", tea.KeyDown, 0, true)
+			return list
+		case child.preview:
+			add(0, "launch child", tea.KeyEnter, 0, true)
+			add(0, "earlier preview", tea.KeyPgUp, 0, true)
+			add(0, "later preview", tea.KeyPgDown, 0, true)
+			add(0, "scroll up", tea.KeyUp, 0, true)
+			add(0, "scroll down", tea.KeyDown, 0, true)
+			add(0, "previous source", tea.KeyLeft, 0, true)
+			add(0, "next source", tea.KeyRight, 0, true)
+			return list
+		case child.Confirmed:
+			add(0, "check launch", tea.KeyEnter, 0, true)
+			return list
+		}
+		add(0, "next child field", tea.KeyTab, 0, true)
+		add(0, "previous child field", tea.KeyTab, tea.ModShift, true)
+		label := "next child field"
+		if child.field >= childQuestion {
+			label = "submit child request"
+		}
+		add(0, label, tea.KeyEnter, 0, true)
+		if child.field != childQuestion {
+			change := child.field == childMachine || child.field == childLaunch || child.field == childInclude || child.field == childModel && len(child.models) > 0
+			add(0, "previous setting", tea.KeyLeft, 0, change)
+			add(0, "next setting", tea.KeyRight, 0, change)
+			add(0, "include conversation context", tea.KeySpace, 0, child.field == childInclude)
+			add(0, "delete last character", tea.KeyBackspace, 0, child.field == childModel || child.field == childDirectory)
+			return list
+		}
+	}
 	add(0, "focus conversation", tea.KeyUp, ctrl, true)
 	add(0, "focus shelf", tea.KeyRight, ctrl, true)
 	add(0, "previous page", tea.KeyPgUp, 0, true)
 	add(0, "next page", tea.KeyPgDown, 0, true)
 	if edit {
-		add(0, "send", tea.KeyEnter, 0, true)
-		add(0, "queue or accept suggestion", tea.KeyTab, 0, true)
+		add(0, "send", tea.KeyEnter, 0, p.child == nil)
+		add(0, "queue or accept suggestion", tea.KeyTab, 0, p.child == nil)
 		add(0, "insert a newline", tea.KeyEnter, tea.ModShift, true)
 		add(0, "paste inline", 'v', ctrl, true)
 		add('r', "previous input", 'r', ctrl, true)
@@ -201,16 +240,27 @@ func (p *passageView) shortcuts() []passageShortcut {
 			add(0, "item detail", 'd', 0, p.selectedDetailBlock() != nil)
 			add(0, "refresh work", 'r', 0, p.window.WorkID != "")
 		} else {
-			add(0, "open selected shelf entry", tea.KeyEnter, 0, true)
+			family := p.familyShelf.selected.kind != 0
+			label := "open selected citation"
+			if family {
+				label = "open family entry"
+			}
+			add(0, label, tea.KeyEnter, 0, family || len(p.shelf) > 0)
 			for _, a := range []struct {
 				k rune
 				s string
 			}{{'x', "remove citation"}, {'q', "quote citation"}, {'n', "note with citation"}, {'j', "jump to citation"}, {'a', "ask with citation"}} {
-				add(0, a.s, a.k, 0, len(p.shelf) > 0)
+				add(0, a.s, a.k, 0, !family && len(p.shelf) > 0)
 			}
 		}
 	}
-	add(0, "dismiss or stop", tea.KeyEscape, 0, p.latest.CurrentRoot != "" || !edit || p.note || p.child != nil || p.reveal != nil || p.jumpBack || p.seekCancel != nil || p.promptSuggestion() != nil)
+	if p.child == nil {
+		if !edit || p.note || p.reveal != nil || p.jumpBack || p.seekCancel != nil || p.promptSuggestion() != nil {
+			add(0, "return to draft", tea.KeyEscape, 0, true)
+		} else {
+			add(0, "stop turn", tea.KeyEscape, 0, stop)
+		}
+	}
 	return list
 }
 
