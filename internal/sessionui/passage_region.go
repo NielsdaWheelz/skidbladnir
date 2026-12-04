@@ -1179,9 +1179,6 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 		}
 	}
 	p.rows = area[top:end]
-	if p.follow {
-		p.startY += height - len(p.rows)
-	}
 	for j, row := range p.rows {
 		i := row.at.block
 		block := p.book.page.Blocks[i]
