@@ -261,6 +261,7 @@ type ReviewBlock struct {
 	PlanExport       *ReviewPlanExportPage `json:"planExport,omitempty"`
 	EditFiles        []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
 	Warning          bool                  `json:"warning,omitempty"`
+	ProgressKind     string                `json:"progressKind,omitempty"` // Codex pane print from a native usage or diff update.
 	Detail           *ReviewItemDetail     `json:"detail,omitempty"`
 	StartByte        int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
 	ID               string                `json:"id"`

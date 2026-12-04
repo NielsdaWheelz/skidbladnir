@@ -788,6 +788,7 @@ class ReviewView:
         *,
         warning: str = "",
         recap: tuple[str, str] | None = None,
+        progress_kind: Literal["usage", "diff"] | None = None,
     ) -> bool:
         """Record a public print, atomically with its recap cadence when present."""
         if not conversation or len(work_id.encode()) > 256 or "\0" in work_id:
@@ -805,6 +806,7 @@ class ReviewView:
             "source": {"kind": PANE_OUTPUT, "provider": provider, "thread": conversation},
             "visibleText": visible_text(text),
             **({"workId": work_id} if work_id else {}),
+            **({"progressKind": progress_kind} if progress_kind else {}),
             **({"codex_warning": warning} if warning else {}),
         }
         if recap is None:

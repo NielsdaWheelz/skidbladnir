@@ -1659,10 +1659,12 @@ class CodexWorker:
             self._show_output("codex decision failed · connection closed")
             self._reader.cancel()
 
-    def _show_output(self, text: str, work_id: str = "") -> None:
+    def _show_output(
+        self, text: str, work_id: str = "", *, progress_kind: Literal["usage", "diff"] | None = None
+    ) -> None:
         text = visible_text(text)
         self.terminal.show(text)
-        self.view.observe_output("codex", self.thread_id, work_id, text)
+        self.view.observe_output("codex", self.thread_id, work_id, text, progress_kind=progress_kind)
 
     def _observe_hook(self, thread: str, params: dict[str, Any], *, completed: bool) -> None:
         run = params["run"]
@@ -1993,7 +1995,7 @@ class CodexWorker:
                 self.view.note_gap("provider_projection_unverified")
         elif method == "turn/diff/updated":
             turn.progress["diff"] = params["diff"]
-            self._show_output(params["diff"], scope)
+            self._show_output(params["diff"], scope, progress_kind="diff")
         elif method == "turn/plan/updated":
             lines = [f"{step['status']} · {step['step']}" for step in params["plan"]]
             if isinstance(explanation := params.get("explanation"), str) and explanation:
@@ -2011,7 +2013,7 @@ class CodexWorker:
             turn.progress["usage"] = (
                 f"tokens · {usage['inputTokens']} in · {usage['outputTokens']} out"
             )
-            self._show_output(turn.progress["usage"], scope)
+            self._show_output(turn.progress["usage"], scope, progress_kind="usage")
         elif method == "error":
             self._show_output(str(params["error"]["message"]), scope)
         elif method.startswith("turn/") and method != "turn/moderationMetadata":
