@@ -32,10 +32,12 @@ func actionOfferLabel(offer api.ReviewAvailableAction) string {
 	return offer.Operation
 }
 
-const claudeMCPCallback = "claude.mcp.oauth.complete"
+func isMCPCallback(operation string) bool {
+	return operation == "claude.mcp.oauth.complete" || operation == "codex.mcp.oauth.complete"
+}
 
 func signInURL(offer api.ReviewAvailableAction) string {
-	if offer.Operation == claudeMCPCallback {
+	if isMCPCallback(offer.Operation) {
 		u, err := url.Parse(offer.Current)
 		if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" {
 			return offer.Current
@@ -74,6 +76,9 @@ func (f *passageActionForm) choices(field api.ReviewActionField) []string {
 }
 
 func (f *passageActionForm) insert(offer api.ReviewAvailableAction, text string) {
+	if text == "" {
+		return
+	}
 	fields := offer.Forms[f.variant].Fields
 	if len(fields) == 0 {
 		return
@@ -176,7 +181,8 @@ func (f *passageActionForm) edit(offer api.ReviewAvailableAction, event tea.KeyP
 	case "delete":
 		f.values[field.Key] = value[:f.caret] + value[nextByte(value, f.caret):]
 	case "ctrl+u":
-		f.values[field.Key], f.caret = "", 0
+		delete(f.values, field.Key)
+		f.caret = 0
 		delete(f.nulls, field.Key)
 	default:
 		f.insert(offer, event.Text)
@@ -191,8 +197,11 @@ func (f *passageActionForm) arguments(offer api.ReviewAvailableAction) (api.Revi
 			args[field.Key] = json.RawMessage("null")
 			continue
 		}
-		value := f.values[field.Key]
+		value, present := f.values[field.Key]
 		blank := strings.TrimSpace(value) == ""
+		if offer.Operation == "" && field.Kind == "text" && !field.Required {
+			blank = !present
+		}
 		if offer.Operation == "queue.edit" && field.Key == "text" {
 			if problem := promptProblem(value); problem != "" {
 				return nil, problem
@@ -256,7 +265,9 @@ func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(in
 		line++
 	}
 	current := offer.Current
-	if current != "" {
+	if isMCPCallback(offer.Operation) {
+		current = ""
+	} else if current != "" {
 		current = "current · " + current
 	}
 	for _, detail := range []string{offer.Scope, current} {
@@ -270,7 +281,9 @@ func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(in
 	for i, field := range form.Fields[first:min(len(form.Fields), first+room)] {
 		focused := first+i == f.field
 		value := f.values[field.Key]
-		if f.nulls[field.Key] {
+		if _, present := f.values[field.Key]; offer.Operation == "" && field.Kind == "text" && !field.Required && value == "" && present {
+			value = "(empty string)"
+		} else if f.nulls[field.Key] {
 			value = "(clear)"
 		} else if value == "" && field.Required {
 			value = "(required)"
@@ -287,12 +300,28 @@ func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(in
 			}
 			value = value[start:f.caret] + "▏" + value[f.caret:]
 		}
-		stage(line+i, displaytext.SingleLine(marker+field.Label+" · "+value))
+		label := field.Label
+		if field.Required && offer.Operation == "" && value != "(required)" {
+			label += " (required)"
+		}
+		if title := field.ChoiceLabels[f.values[field.Key]]; field.Kind == "choice" && title != "" {
+			value = title
+		}
+		if isMCPCallback(offer.Operation) && f.values[field.Key] != "" {
+			value = "(address entered)"
+		}
+		stage(line+i, displaytext.SingleLine(marker+label+" · "+value))
 	}
 	if f.problem != "" {
 		stage(end-1, displaytext.SingleLine(f.problem))
 	}
 	help := "enter confirms · esc cancels"
+	if offer.Operation == "" {
+		help = "enter sends form · esc back"
+		if f.field < len(form.Fields) && f.problem == "" {
+			stage(end-1, displaytext.SingleLine(form.Fields[f.field].Description))
+		}
+	}
 	if signInURL(offer) != "" {
 		help = "ctrl+y copies sign-in link · " + help
 	}
@@ -307,6 +336,9 @@ func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(in
 		if len(form.Fields) > 1 {
 			help = "tab next field · " + help
 		}
+	}
+	if offer.Operation == "" && len(form.Fields) > 0 && form.Fields[f.field].Kind == "text" {
+		help = "ctrl+u unset · " + help
 	}
 	stage(end, help)
 }

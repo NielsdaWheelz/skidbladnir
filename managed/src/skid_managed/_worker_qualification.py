@@ -51,6 +51,14 @@ _NATIVE_MAGIC = {
 }
 _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 _OPERATION = re.compile(r"[a-z][a-z0-9_.-]*\Z")
+# The application server owns each pending callback. Its actual request supplies
+# the form, permission choices and optional turn; unrelated approvals cannot use these grants.
+_CODEX_TOOL_ANSWERS = frozenset(
+    f"request.answer.{family}.{scope}{effect}"
+    for scope in ("root", "child", "root-thread", "child-thread")
+    for family in ("mcp-form", "mcp-confirm", "mcp-permission")
+    for effect in (("",) if family == "mcp-form" else ("", ".session", ".always"))
+)
 _PRECONTACT_OPERATIONS = {
     "session.start",
     "session.add_dirs",
@@ -338,6 +346,9 @@ def qualification_checker(
             if settings.get("manual_compaction") is True:
                 operations |= {"thread.compact" if provider == "codex" else "compact"}
             if provider == "codex":
+                operations |= _CODEX_TOOL_ANSWERS
+                if settings.get("mcp_oauth") is True:
+                    operations |= {"codex.mcp.oauth.start", "codex.mcp.oauth.complete"}
                 if settings.get("feedback_upload") is True:
                     operations |= {"feedback.upload"}
                 if settings.get("default_mode_request_user_input") == "true":
@@ -350,7 +361,9 @@ def qualification_checker(
                     "request.answer.worktree-handoff.root",
                     "request.answer.pull-request-unlink.root",
                     "request.answer.command.root",
+                    "request.answer.command.root.standing",
                     "request.answer.file.root",
+                    "request.answer.file.root.standing",
                     "request.answer.question.root",
                     "request.answer.command.child",
                     "request.answer.file.child",
@@ -369,8 +382,12 @@ def qualification_checker(
                     "fork_conversation",
                     "request.answer.bash.root",
                     "request.answer.bash.child",
+                    "request.answer.bash.root.session",
+                    "request.answer.bash.child.session",
                     "request.answer.tool.root",
                     "request.answer.tool.child",
+                    "request.answer.tool.root.session",
+                    "request.answer.tool.child.session",
                     "request.answer.question.root",
                     "request.answer.question.child",
                 }

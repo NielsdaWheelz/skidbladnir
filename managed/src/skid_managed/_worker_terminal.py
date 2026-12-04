@@ -23,7 +23,7 @@ from wcwidth import iter_graphemes, wcwidth
 
 from ._prompt_text import trim_prompt, valid_prompt
 from ._question_history import QuestionFiles
-from ._review_items import visible_text
+from ._review_items import display_json, visible_text
 from ._review_view import ReviewView
 from ._worker_review import ReviewInputs, segment_units
 from ._worker_terminal_focus import ReportFocus, TerminalFocus
@@ -66,6 +66,7 @@ class _Prompt:
     file_source: tuple[str, str] | None
     note_available: bool | Callable[[], bool]
     allows_skip: bool
+    form: dict[str, Any] | None
     selected: str = ""
 
     @property
@@ -80,6 +81,7 @@ class WorkerTerminal:
         control: Callable[[str], Coroutine[Any, Any, None]],
         reply: Callable[[str, str, str], Coroutine[Any, Any, None]],
     ) -> None:
+        self.review_epoch = ""
         self.review_view = ReviewView()
         self.mcp_sign_in_notices: set[tuple[str, str]] = set()
         self.question_files: QuestionFiles
@@ -324,6 +326,7 @@ class WorkerTerminal:
                 **({"request_id": prompt.request_id} if prompt.request_id else {}),
                 **({"work_id": prompt.work_id} if prompt.work_id else {}),
                 **({"choices": list(prompt.choices)} if prompt.choices else {}),
+                **({"form": prompt.form} if prompt.form is not None else {}),
                 "allows_text": prompt.allows_text,
                 **({"allows_attachments": True} if prompt.file_source else {}),
                 **({"allows_note": True} if prompt.allows_note else {}),
@@ -380,6 +383,33 @@ class WorkerTerminal:
         prompt = self._prompts[0]
         enabled = prompt.enabled()
         self.show(f"{prompt.message}\n{prompt.instructions if enabled else _ANSWER_UNAVAILABLE}")
+        if enabled and prompt.form:
+            self.show(f"{prompt.form['label']} · enter the answers as a json object")
+            fields = prompt.form["fields"]
+            defaults = {field["key"]: field["default"] for field in fields if "default" in field}
+            if defaults or not fields:
+                text = display_json(defaults)
+                self._input.default_buffer.document = Document(text, cursor_position=len(text))
+            if not fields:
+                self.show("there are no fields to fill. enter sends the empty object.")
+            for field in fields:
+                details = [field["kind"], "required" if field["required"] else "optional"]
+                if choices := field.get("choices"):
+                    labels = field.get("choiceLabels", {})
+                    details.append("one of " + ", ".join(
+                        f"{display_json(value)} ({labels[value]})" if value in labels else display_json(value)
+                        for value in choices
+                    ))
+                if "min" in field:
+                    details.append(f"minimum {field['min']}")
+                if "default" in field:
+                    details.append("default " + display_json(field["default"]))
+                if description := field.get("description"):
+                    details.append(description)
+                label = field["label"]
+                if label != field["key"]:
+                    label += f" ({field['key']})"
+                self.show(f"  {label} · " + " · ".join(details))
         if enabled and prompt.allows_note:
             self.show("enter a choice, then tab to add a note")
         if enabled and prompt.allows_skip:
@@ -402,6 +432,7 @@ class WorkerTerminal:
         file_source: tuple[str, str] | None = None,
         allows_note: bool | Callable[[], bool] = False,
         allows_skip: bool = False,
+        form: dict[str, Any] | None = None,
     ) -> tuple[str, str]:
         prompt = _Prompt(
             str(uuid4()),
@@ -420,6 +451,7 @@ class WorkerTerminal:
             file_source,
             allows_note,
             allows_skip,
+            form,
         )
         buffer = self._input.default_buffer
         first = not self._prompts

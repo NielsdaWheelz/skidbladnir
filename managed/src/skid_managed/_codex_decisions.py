@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import shlex
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
+from ._action_forms import field
+from ._structured_output import OutputSchemaMismatch, parse_structured_output
+from ._value_types import thaw_json_value
 from .errors import ProtocolDefect
 
 
@@ -27,50 +31,143 @@ def policy_effect(decision: object) -> str:
 
 def mcp_family(params: dict[str, Any]) -> str:
     mode = params.get("mode")
+    if not isinstance(params.get("serverName"), str) or not params["serverName"]:
+        return ""
+    if mode == "url":
+        return "mcp-unfillable"
     meta = params.get("_meta") or {}
     if not isinstance(meta, dict):
         return ""
-    if mode == "url":
-        try:
-            url = urlsplit(params["url"])
-            valid = (
-                url.scheme == "https" and url.hostname and not url.username and url.password is None
-            )
-        except (KeyError, TypeError, ValueError):
-            return ""
-        # The built-in connector has its own authentication and refresh flow.
-        return "mcp-url" if valid and params.get("serverName") != "codex_apps" and not meta else ""
     schema = params.get("requestedSchema")
     if mode != "form" or not isinstance(schema, dict) or schema.get("type") != "object":
         return ""
     fields = schema.get("properties")
     if not isinstance(fields, dict):
         return ""
+    if not fields and schema.get("required"):
+        return "mcp-unfillable"
     if kind := meta.get("codex_approval_kind"):
         return "mcp-permission" if kind == "mcp_tool_call" and not fields else ""
     if not fields:
         return "mcp-confirm"
-    # The native TUI uses its simple approval dialog if any field cannot be entered.
-    if any(
-        not isinstance(field, dict) or field.get("type") not in ("string", "boolean")
-        for field in fields.values()
-    ):
-        return "mcp-fallback"
     return "mcp-form"
+
+
+@dataclass
+class ElicitationForm:
+    fields: list[dict[str, Any]]
+    valid_content: Callable[[dict[str, Any]], bool]
+
+    def response(self, answer: str) -> dict[str, Any] | None:
+        if answer in ("decline", "cancel"):
+            return {"action": answer, "content": None}
+        try:
+            content = thaw_json_value(parse_structured_output(answer))
+        except OutputSchemaMismatch:
+            return None
+        if isinstance(content, dict) and self.valid_content(content):
+            return {"action": "accept", "content": content}
+        return None
+
+
+def _elicitation_field(key: str, definition: object, required: bool) -> dict[str, Any] | None:
+    if not isinstance(definition, dict) or not key:
+        return None
+    match definition.get("type"):
+        case "string":
+            kind = "text"
+        case "integer" | "boolean" as kind:
+            pass
+        case _:
+            return None
+    title = definition.get("title")
+    row = field(key, title if isinstance(title, str) and title else key, kind, required=required)
+    description = definition.get("description")
+    if isinstance(description, str) and description:
+        row["description"] = description
+    if "oneOf" in definition:
+        options = definition["oneOf"]
+        if not isinstance(options, list) or not all(
+            isinstance(option, dict) and isinstance(option.get("const"), str) for option in options
+        ):
+            return None
+        values = [option["const"] for option in options]
+        names = [option.get("title") for option in options]
+    else:
+        values = definition.get("enum")
+        names = definition.get("enumNames")
+    if values is not None:
+        if (
+            kind != "text"
+            or not isinstance(values, list)
+            or not values
+            or not all(isinstance(value, str) for value in values)
+        ):
+            return None
+        row.update(kind="choice", choices=values)
+        if isinstance(names, list):
+            labels = {
+                value: label
+                for value, label in zip(values, names, strict=False)
+                if isinstance(label, str) and label and label != value
+            }
+            if labels:
+                row["choiceLabels"] = labels
+    minimum = definition.get("minimum")
+    if kind == "integer" and type(minimum) is int and -(2**63) <= minimum < 2**63:
+        row["min"] = minimum
+    return row
+
+
+def elicitation_form(schema: dict[str, Any]) -> ElicitationForm | None:
+    """Describe the native fields, or return None when required information cannot be entered."""
+    from jsonschema import Draft202012Validator
+
+    properties = schema["properties"]
+    required = schema.get("required", [])
+    if not isinstance(required, list) or any(
+        not isinstance(key, str) or key not in properties for key in required
+    ):
+        return None
+    result = []
+    for key, definition in properties.items():
+        row = _elicitation_field(key, definition, key in required)
+        if row is None:
+            if key in required:
+                return None
+            continue
+        default = definition.get("default")
+        if default is not None and Draft202012Validator(
+            definition, format_checker=Draft202012Validator.FORMAT_CHECKER
+        ).is_valid(default):
+            row["default"] = default
+        result.append(row)
+    # Only displayed keys may travel back, even if a server offered other optional fields.
+    validator = Draft202012Validator(
+        {
+            **schema,
+            "properties": {row["key"]: properties[row["key"]] for row in result},
+            "additionalProperties": False,
+        },
+        format_checker=Draft202012Validator.FORMAT_CHECKER,
+    )
+    return ElicitationForm(result, validator.is_valid)
 
 
 def mcp_choices(family: str, params: dict[str, Any]) -> dict[str, dict[str, Any]]:
     allow: dict[str, Any] = {"action": "accept", "content": None}
     decline = {"action": "decline", "content": None}
     cancel: dict[str, Any] = {"action": "cancel", "content": None}
-    if family == "mcp-url":
-        return {"finished external step": allow, "decline": decline}
     choices = {"allow once": allow}
     if family in ("mcp-confirm", "mcp-permission"):
         persistence = (params.get("_meta") or {}).get("persist", [])
         if isinstance(persistence, str):
             persistence = [persistence]
-        for value, label in (("session", "allow this session"), ("always", "always allow")):
+        subject = "this tool" if family == "mcp-permission" else "this request"
+        for value, label in (
+            ("session", f"allow {subject} for this session"),
+            ("always", f"always allow {subject}"),
+        ):
             if isinstance(persistence, list) and value in persistence:
                 choices[label] = {**allow, "_meta": {"persist": value}}
     if family == "mcp-permission":

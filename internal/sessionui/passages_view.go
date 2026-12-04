@@ -143,6 +143,7 @@ type passageView struct {
 	answerTarget      api.ReviewTarget
 	answerEpoch       string
 	answerManaged     bool
+	answerForm        *passageActionForm
 	answerText        string
 	answerField       int
 	answerChoice      int

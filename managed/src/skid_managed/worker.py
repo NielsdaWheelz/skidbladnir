@@ -587,6 +587,7 @@ class Worker:
             native_thread=provider.thread_id,
         )
         self.editor = self.inputs
+        self.terminal.review_epoch = self.editor.epoch
         if self.conversation.switch and self.conversation.history:
             switch_id = self.conversation.launch_id
             draft = self.conversation.history.receive(switch_id)

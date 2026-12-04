@@ -122,7 +122,7 @@ private fun ConversationPage?.workWithTargets(): List<ReviewWork> {
         val id = action.target?.takeIf { action.isWorkControl() && ids.add(it) } ?: return@mapNotNull null
         val label = when {
             id == target?.word("thread") -> "Conversation"
-            action.operation.startsWith("claude.mcp.oauth.") -> action.title
+            action.isMcpCallback || action.operation == "claude.mcp.oauth.start" || action.operation == "codex.mcp.oauth.start" -> action.title
             else -> "Control target"
         }
         ReviewWork(id = id, kind = "control", state = "", label = label)

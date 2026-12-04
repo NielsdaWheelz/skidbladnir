@@ -156,6 +156,7 @@ type WorkView struct {
 
 type wireInteraction struct {
 	ResponseMode            string                     `json:"response_mode"`
+	Form                    *api.ReviewActionForm      `json:"form"`
 	Fields                  []api.ReviewQuestionField  `json:"fields"`
 	Status                  string                     `json:"status"`
 	Answers                 []api.ReviewQuestionAnswer `json:"answers"`

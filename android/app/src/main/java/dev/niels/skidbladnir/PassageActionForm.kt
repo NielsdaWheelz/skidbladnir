@@ -21,7 +21,7 @@ import kotlinx.serialization.json.*
     val current: String? = null,
     val forms: List<ReviewActionForm> = emptyList(),
 ) {
-    val isMcpCallback: Boolean get() = operation == "claude.mcp.oauth.complete"
+    val isMcpCallback: Boolean get() = operation == "claude.mcp.oauth.complete" || operation == "codex.mcp.oauth.complete"
     val title: String get() = if (operation == "session.interrupt") "Interrupt current turn" else label ?: operation
     val supported: Boolean get() = forms.isNotEmpty() && forms.all { form ->
         form.fields.all { it.kind in listOf("text", "choice", "integer", "boolean", "json") }
@@ -45,6 +45,9 @@ import kotlinx.serialization.json.*
     val nullable: Boolean = false,
     val dependsOn: String? = null,
     val choicesBy: Map<String, List<String>> = emptyMap(),
+    val default: JsonPrimitive? = null,
+    val description: String? = null,
+    val choiceLabels: Map<String, String> = emptyMap(),
 )
 
 @Serializable private data class SavedActionForm(
@@ -84,12 +87,14 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
 
     fun value(field: ReviewActionField) = values[field.key].orEmpty()
 
+    fun argumentsContain(field: ReviewActionField) = field.key in values
+
     fun setValue(field: ReviewActionField, value: String) {
         if (offer.operation == "queue.edit" && field.key == "text") {
             promptError = promptEditProblem(value) { value(field) }
             if (promptError != null) return
         } else if (value.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) return
-        if (value.isEmpty()) values.remove(field.key) else values[field.key] = value
+        if (value.isEmpty() && !(offer.operation.isEmpty() && field.kind == "text")) values.remove(field.key) else values[field.key] = value
         cleared.remove(field.key)
         for (dependent in form.fields) {
             if (dependent.dependsOn == field.key && values[dependent.key] !in choices(dependent)) {
@@ -115,7 +120,11 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
             }
             val prompt = offer.operation == "queue.edit" && field.key == "text"
             if (prompt && promptProblem(value) != null) return null
-            val blank = if (prompt) value.all(Char::isPromptSpace) else value.isBlank()
+            val blank = when {
+                prompt -> value.all(Char::isPromptSpace)
+                offer.operation.isEmpty() && field.kind == "text" && !field.required -> field.key !in values
+                else -> value.isBlank()
+            }
             if (blank && prompt && attachmentOnly) {
                 args[field.key] = JsonPrimitive(value)
                 continue
@@ -198,7 +207,8 @@ internal fun PassageActionForm(offer: ReviewAvailableAction, state: ActionFormSt
                 }
                 field.kind == "choice" || field.kind == "boolean" -> {
                     val choices = state.choices(field)
-                    ActionChoices(field.label, listOf("") + choices, value, enabled = !state.isCleared(field)) {
+                    val label = if (offer.operation.isEmpty() && field.required) "${field.label} (required)" else field.label
+                    ActionChoices(label, listOf("") + choices, value, enabled = !state.isCleared(field), titles = field.choiceLabels) {
                         state.setValue(field, it)
                     }
                 }
@@ -216,10 +226,17 @@ internal fun PassageActionForm(offer: ReviewAvailableAction, state: ActionFormSt
                         supportingText = supporting?.let { hint -> { Text(hint) } },
                         singleLine = field.kind == "integer",
                         maxLines = if (offer.operation == "queue.edit") 8 else Int.MAX_VALUE,
-                        keyboardOptions = if (field.kind == "integer") KeyboardOptions(keyboardType = KeyboardType.Number)
+                        visualTransformation = if (offer.isMcpCallback) androidx.compose.ui.text.input.PasswordVisualTransformation()
+                            else androidx.compose.ui.text.input.VisualTransformation.None,
+                        keyboardOptions = if (offer.isMcpCallback) KeyboardOptions(keyboardType = KeyboardType.Password)
+                            else if (field.kind == "integer") KeyboardOptions(keyboardType = KeyboardType.Number)
                             else KeyboardOptions.Default)
+                    if (offer.operation.isEmpty() && field.kind == "text" && !field.required && state.argumentsContain(field)) {
+                        TextButton(onClick = { state.clear(field, false) }) { Text("Omit ${field.label}") }
+                    }
                 }
             }
+            field.description?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             if (field.nullable) Row {
                 Checkbox(checked = state.isCleared(field), onCheckedChange = { state.clear(field, it) })
                 Text("Clear ${field.label}")
@@ -230,17 +247,17 @@ internal fun PassageActionForm(offer: ReviewAvailableAction, state: ActionFormSt
 
 @Composable
 internal fun ActionChoices(
-    label: String, choices: List<String>, selected: String, enabled: Boolean = true, select: (String) -> Unit,
+    label: String, choices: List<String>, selected: String, enabled: Boolean = true, titles: Map<String, String> = emptyMap(), select: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     val unset = "Unspecified"
     Box {
         OutlinedButton(onClick = { open = true }, enabled = enabled && choices.any(String::isNotEmpty)) {
-            Text("$label · ${selected.ifEmpty { unset }}")
+            Text("$label · ${titles[selected] ?: selected.ifEmpty { unset }}")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (choice in choices) {
-                DropdownMenuItem(text = { Text(choice.ifEmpty { unset }) }, onClick = {
+                DropdownMenuItem(text = { Text(titles[choice] ?: choice.ifEmpty { unset }) }, onClick = {
                     open = false
                     select(choice)
                 })

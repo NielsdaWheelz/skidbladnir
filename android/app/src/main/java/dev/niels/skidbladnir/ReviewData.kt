@@ -85,6 +85,7 @@ internal fun messageQuestionOutcome(state: String?, sentConfirmed: Boolean): Str
     val allowsNote: Boolean = false,
     val allowsSkip: Boolean = false,
     val answerUnavailableReason: String? = null,
+    val form: ReviewActionForm? = null,
     val responseMode: String? = null, val fields: List<ReviewQuestionField> = emptyList(),
     val status: String? = null, val answers: List<ReviewQuestionAnswer> = emptyList(), val answerRoot: String? = null,
 ) {

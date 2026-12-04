@@ -203,6 +203,10 @@ func (p *passageView) paint() string {
 		return strings.Join(lines, "\n")
 	}
 	if p.answer != nil {
+		if p.answerForm != nil {
+			p.answerForm.paint(p.answerFormOffer(), stage, p.height-2, p.textW)
+			return strings.Join(lines, "\n")
+		}
 		if p.answer.ResponseMode == "message" {
 			p.paintMessageQuestion(stage)
 			return strings.Join(lines, "\n")
@@ -312,7 +316,7 @@ func (p *passageView) paint() string {
 				answer = p.answer.Choices[p.answerChoice]
 			default:
 				answer = "choose an answer"
-				if p.answer.AllowsText {
+				if p.answer.Form == nil && p.answer.AllowsText {
 					answer += " or write a custom answer"
 				}
 			}
@@ -334,6 +338,14 @@ func (p *passageView) paint() string {
 			stage(p.height-1, displaytext.SingleLine(p.notice))
 		} else if p.answerBusy != "" {
 			stage(p.height-1, "uploading question files…")
+		}
+		if p.answer.Form != nil {
+			label = displaytext.SingleLine(p.answer.Form.Label)
+			if actionFormSupported(p.answerFormOffer()) {
+				hints = "f fill form · " + hints
+			} else {
+				answer = "unsupported form"
+			}
 		}
 		stage(answerRow, label+"  "+displaytext.SingleLine(answer))
 		if p.editingChoiceNote() {

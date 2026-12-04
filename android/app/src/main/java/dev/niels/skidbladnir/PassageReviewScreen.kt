@@ -45,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -816,13 +817,22 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
     val answerAvailable = managed && prompt != null && prompt.answerUnavailableReason.isNullOrEmpty() &&
         (reader.workCurrent || prompt.isMessageQuestion)
-    val freeText = answerAvailable && prompt?.allowsText == true
+    val offer = prompt?.form?.let { ReviewAvailableAction(operation = "", label = it.label, forms = listOf(it)) }
+    val formState = if (offer != null && offer.supported) key(fingerprint) {
+        rememberSaveable(saver = ActionFormState.saver(offer)) {
+            val defaults = offer.forms.single().fields.mapNotNull { field ->
+                field.default?.contentOrNull?.let { field.key to it }
+            }.toMap()
+            ActionFormState(offer, defaults)
+        }
+    } else null
+    val freeText = answerAvailable && offer == null && prompt?.allowsText == true
     val selectedChoice = prompt?.choices?.firstOrNull { it == choice }
     val files = prompt?.let(drafts::questionDraft)?.files.orEmpty()
     fun saveWords() {
         prompt?.let { drafts.editQuestion(it, choice, words.text, note.text) }
     }
-    val response = selectedChoice ?: words.text.takeIf { freeText }
+    val response = selectedChoice ?: formState?.arguments()?.toString() ?: words.text.takeIf { freeText }
     val selectedNote = note.text.takeIf { selectedChoice != null && prompt?.allowsNote == true }.orEmpty()
     fun submit(request: ReviewInteraction, value: String, detail: String) {
         open = false
@@ -902,7 +912,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     prompt.instructions?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelMedium) }
                     for (option in prompt.choices) FilterChip(selected = choice == option, onClick = {
                         if (choice != option) note = TextFieldValue()
-                        choice = option.takeUnless { it == choice && freeText }
+                        choice = option.takeUnless { it == choice && (freeText || formState != null) }
                         saveWords()
                     },
                         enabled = enabled && answerAvailable, label = { Text(option) })
@@ -912,7 +922,10 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                             saveWords()
                         }, Modifier.fillMaxWidth(), enabled = enabled, label = { Text("Optional note") })
                     }
-                    if (freeText) OutlinedTextField(if (choice == null) words else TextFieldValue(), {
+                    if (offer != null) {
+                        if (formState != null && selectedChoice == null) PassageActionForm(offer, formState)
+                        else Text(if (formState == null) "Unsupported form · ${offer.title}" else offer.title)
+                    } else if (freeText) OutlinedTextField(if (choice == null) words else TextFieldValue(), {
                         words = it
                         choice = null
                         note = TextFieldValue()
@@ -943,7 +956,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     (files.isEmpty() || selectedChoice == null) &&
                     '\u0000' !in response && '\u0000' !in selectedNote &&
                     response.encodeToByteArray().size + selectedNote.encodeToByteArray().size <= REVIEW_PAYLOAD_BYTES,
-                    onClick = { submit(prompt, requireNotNull(response), selectedNote) }) { Text("Answer") }
+                    onClick = { submit(prompt, requireNotNull(response), selectedNote) }) { Text(if (offer != null && selectedChoice == null) "Submit form" else "Answer") }
             }
         },
         dismissButton = { TextButton(onClick = ::collapse) { Text(if (messageGroup != null) "Collapse" else "Back") } })

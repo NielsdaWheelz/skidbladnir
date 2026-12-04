@@ -7,7 +7,7 @@ import importlib
 import json
 import os
 from collections.abc import AsyncIterator, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -16,6 +16,14 @@ from ._claude_guidance import ClaudeApprovalGuidance
 from ._claude_history import ClaudeHistory
 from ._claude_resume_dialog import ClaudeResumeDialogs
 from .errors import NativeWriterExitUnconfirmed, SdkUnavailable, UnsupportedCapability
+
+
+@dataclass(frozen=True)
+class _PermissionRequest:
+    tool_id: str
+    system_received: int
+    may_add_rules: bool
+    may_offer_whole_tool: bool
 
 
 class ClaudePermissionRequests:
@@ -27,7 +35,7 @@ class ClaudePermissionRequests:
         self.thread = thread
         self.system_received = 0
         self.system_projected = 0
-        self.tools: dict[str, tuple[str, int]] = {}
+        self.tools: dict[str, _PermissionRequest] = {}
         self.owner_answers: dict[str, Callable[[], bool]] = {}
         self.submitted = submitted
         self.closed = closed
@@ -40,12 +48,12 @@ class ClaudePermissionRequests:
             self.owner_answers[identifier] = enabled
 
     def for_tool(self, tool_id: str | None) -> str:
-        matches = [request for request, (tool, _) in self.tools.items() if tool == tool_id]
+        matches = [request for request, ask in self.tools.items() if ask.tool_id == tool_id]
         return matches[0] if len(matches) == 1 else ""
 
     def awaiting_work(self, request: str) -> bool:
         matched = self.tools.get(request)
-        return matched is not None and self.system_projected < matched[1]
+        return matched is not None and self.system_projected < matched.system_received
 
     def received(self, packet: dict[str, Any]) -> None:
         if packet.get("type") == "system" and packet.get("session_id") == self.thread:
@@ -68,7 +76,17 @@ class ClaudePermissionRequests:
             and isinstance(tool := request.get("tool_use_id"), str)
             and tool
         ):
-            self.tools[identifier] = tool, self.system_received
+            # The typed SDK callback drops these native policy fields.
+            self.tools[identifier] = _PermissionRequest(
+                tool,
+                self.system_received,
+                not any(request.get(key) for key in (
+                    "suppress_always_allow_rule", "managed_rules_only", "requires_user_interaction",
+                    "server_policy_ask_only", "plan_floor_ask_only", "matched_ask_rule", "hook_asked",
+                )),
+                request.get("decision_reason_type") in (None, "other")
+                and not request.get("blocked_path"),
+            )
 
     def wrote(self, identifier: str, response: dict[str, Any]) -> None:
         answer = response.get("response")
