@@ -58,6 +58,7 @@ type passageLocalEdit struct {
 }
 
 type passageEditorState struct {
+	Recipient      *passageRecipient               `json:"recipient,omitempty"`
 	StashReceipt   *passageStashReceipt            `json:"stashReceipt,omitempty"`
 	ReceivedSwitch string                          `json:"receivedSwitch,omitempty"`
 	Switch         *passageSwitch                  `json:"switch,omitempty"`
@@ -277,7 +278,7 @@ func (p *passageView) reapplyEditor() tea.Cmd {
 	return p.flushEditor()
 }
 
-func (p *passageView) readLocal() {
+func (p *passageView) readLocal(savedOnly bool) {
 	if p.stateDir == "" {
 		p.localUnavailable = true
 		return
@@ -307,13 +308,42 @@ func (p *passageView) readLocal() {
 			slices.SortStableFunc(candidates, func(a, b string) int { return claimed[b] - claimed[a] })
 		}
 	}
-	candidates = append(candidates, filepath.Join(dir, newUUID()+".json"))
+	var fresh string
+	if !savedOnly {
+		fresh = filepath.Join(dir, newUUID()+".json")
+		candidates = append(candidates, fresh)
+	}
+	waitForEditor := false
 	for _, candidate := range candidates {
+		if candidate == fresh && waitForEditor {
+			return
+		}
 		ctx, cancel := context.WithTimeout(p.ctx, 25*time.Millisecond)
 		lock, err := privatefile.Lock(ctx, candidate+".lock")
 		cancel()
 		if err != nil {
 			continue
+		}
+		data, err := privatefile.ReadAll(candidate)
+		var saved passageEditorState
+		if err == nil {
+			err = json.Unmarshal(data, &saved)
+		}
+		if (saved.Recipient != nil && !saved.Recipient.valid(p.ref)) ||
+			savedOnly && (err != nil || saved.Recipient == nil || !saved.Recipient.valid(p.ref)) {
+			lock.Close()
+			continue
+		}
+		// Older journals were indexed by session alone. The worker's durable
+		// editor id proves which conversation owns an established draft.
+		if err == nil && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0) {
+			if p.latest.Editor == nil {
+				waitForEditor = true
+			}
+			if p.latest.Editor == nil || saved.ID == "" || saved.ID != p.latest.Editor.ID {
+				lock.Close()
+				continue
+			}
 		}
 		p.journal = candidate
 		prior := p.cancel
@@ -321,14 +351,15 @@ func (p *passageView) readLocal() {
 			prior()
 			_ = lock.Close()
 		}
-		data, err := privatefile.ReadAll(candidate)
 		if errors.Is(err, os.ErrNotExist) {
 			return
 		}
-		if err != nil || json.Unmarshal(data, &p.local) != nil {
+		if err != nil {
 			p.notice = "could not open local draft"
 			p.localUnavailable = true
 		} else {
+			p.local = saved
+			p.journalSaved = true
 			// A retired selection has no current wire representation. Keep the
 			// original journal available for disposition with its old client.
 			var retired struct {
@@ -365,6 +396,7 @@ func (p *passageView) persist() bool {
 	if err == nil {
 		err = privatefile.WriteFile(p.journal, data)
 	}
+	p.journalSaved = err == nil
 	if err != nil {
 		p.notice = "could not save local draft"
 		return false
@@ -425,6 +457,11 @@ func (p *passageView) editorText() (*[]api.ReviewSegment, *int) {
 		return &p.local.FollowUp, &p.local.FollowCaret
 	}
 	return &p.local.Draft, &p.local.Caret
+}
+
+func (p *passageView) canOpenNote() bool {
+	return p.child == nil && p.journal != "" && !p.localUnavailable &&
+		(p.local.Recipient != nil || p.latest.Conversation != nil || p.local.ID != "" || len(p.local.Note) > 0 || len(p.local.NoteAttachments) > 0)
 }
 
 func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) tea.Cmd {
@@ -990,7 +1027,8 @@ func (p *passageView) sendDelivery(id string, req *api.ReviewDeliveryRequest) te
 		return nil
 	}
 	p.notice = "sending…"
-	return p.callDelivery(http.MethodPut, id, req)
+	send := p.callDelivery(http.MethodPut, id, req)
+	return tea.Batch(send, p.tick())
 }
 
 func (p *passageView) inspectDelivery() tea.Cmd {

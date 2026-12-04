@@ -76,6 +76,10 @@ func (g *Gateway) claudeCompactionWindow(w http.ResponseWriter, r *http.Request)
 		writeError(w, apiError{api.Error{Code: "ClaudeCompactionWindowInvalid", Message: err.Error()}, http.StatusBadRequest})
 	case errors.Is(err, newthread.ErrCompactionWindowStale):
 		writeError(w, apiError{api.Error{Code: "ClaudeCompactionWindowStale", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, sessions.ErrClaudeCompactionProfileUnavailable):
+		writeError(w, apiError{api.Error{Code: "ClaudeCompactionProfileUnavailable", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, sessions.ErrClaudeCompactionHomeUnavailable):
+		writeError(w, apiError{api.Error{Code: "ClaudeCompactionHomeUnavailable", Message: err.Error()}, http.StatusConflict})
 	case errors.Is(err, sessions.ErrClaudeCompactionAccount):
 		writeError(w, apiError{api.Error{Code: "ClaudeCompactionAccountChanged", Message: err.Error()}, http.StatusConflict})
 	case err != nil:

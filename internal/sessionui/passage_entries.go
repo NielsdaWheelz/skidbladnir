@@ -76,6 +76,9 @@ func entries(page api.ReviewPage) []entry {
 		}
 		if s.Object != "" {
 			f.Object = s.Object
+			if page.WorkspaceCWD != "" && (f.Verb == "read" || f.Verb == "edit" || f.Verb == "write") {
+				f.Object = strings.TrimPrefix(f.Object, strings.TrimSuffix(page.WorkspaceCWD, "/")+"/")
+			}
 		}
 		if s.State != "" {
 			f.State = s.State

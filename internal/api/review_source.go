@@ -119,6 +119,7 @@ type ReviewQuestionAnswer struct {
 
 type ReviewInteraction struct {
 	ResponseMode            string                 `json:"responseMode,omitempty"`
+	Form                    *ReviewActionForm      `json:"form,omitempty"`
 	Fields                  []ReviewQuestionField  `json:"fields,omitempty"`
 	Status                  string                 `json:"status,omitempty"`
 	Answers                 []ReviewQuestionAnswer `json:"answers,omitempty"`

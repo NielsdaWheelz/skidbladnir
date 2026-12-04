@@ -120,6 +120,10 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 }
 
 func (p *passageView) pasteAnswer(text string, plain bool) {
+	if p.answerForm != nil {
+		p.answerForm.insert(p.answerFormOffer(), text)
+		return
+	}
 	message := p.answer.ResponseMode == "message"
 	draft := p.questionDraft()
 	value := draft.value(p.answerField)

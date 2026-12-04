@@ -197,7 +197,7 @@ func (p *passageView) workRows() []passageWorkRow {
 		label := "control target"
 		if p.latest.Target != nil && offer.Target == p.latest.Target.Thread {
 			label = "conversation"
-		} else if strings.HasPrefix(offer.Operation, "claude.mcp.oauth.") {
+		} else if isMCPCallback(offer.Operation) || offer.Operation == "claude.mcp.oauth.start" || offer.Operation == "codex.mcp.oauth.start" {
 			label = actionOfferLabel(offer)
 		}
 		rows = append(rows, passageWorkRow{work: api.ReviewWork{ID: offer.Target, Label: label}})
@@ -425,7 +425,7 @@ func (p *passageView) submitWorkReceipt(pending *passageWorkReceipt) tea.Cmd {
 		return nil
 	}
 	p.local.WorkReceipt = pending
-	if pending.Action.Operation == claudeMCPCallback {
+	if isMCPCallback(pending.Action.Operation) {
 		// Recovery reads the receipt by id. Only the live submission needs the code.
 		saved := *pending
 		saved.Action.Arguments = nil

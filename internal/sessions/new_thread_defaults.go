@@ -143,20 +143,31 @@ func (m *Manager) resolveNewThread(request *api.AgentLaunchRequest) (permission 
 	return page.Effective.Permission, remember, nil
 }
 
-var ErrClaudeCompactionAccount = errors.New("the claude profile or account changed. select its current account")
+var (
+	ErrClaudeCompactionProfileUnavailable = errors.New("the selected claude profile is no longer available on this machine")
+	ErrClaudeCompactionHomeUnavailable    = errors.New("the selected claude account directory is unavailable on this machine")
+	ErrClaudeCompactionAccount            = errors.New("the selected claude profile now points to a different account")
+)
 
 func (m *Manager) claudeCompactionAccount(profile, account string) error {
 	p, ok := m.Profile(agentruntime.ProfileKey(profile))
-	if ok && p.Provider == agentruntime.ProviderClaude && agentruntime.ConfiguredAccountScope(p) == account {
-		if p.AuthHome != "" {
-			p.Home = p.AuthHome
-		}
-		bound, err := agentruntime.AccountScope(p)
-		if err == nil && bound == account {
-			return nil
-		}
+	if !ok || p.Provider != agentruntime.ProviderClaude {
+		return ErrClaudeCompactionProfileUnavailable
 	}
-	return ErrClaudeCompactionAccount
+	if agentruntime.ConfiguredAccountScope(p) != account {
+		return ErrClaudeCompactionAccount
+	}
+	if p.AuthHome != "" {
+		p.Home = p.AuthHome
+	}
+	bound, err := agentruntime.AccountScope(p)
+	if err != nil {
+		return ErrClaudeCompactionHomeUnavailable
+	}
+	if bound != account {
+		return ErrClaudeCompactionAccount
+	}
+	return nil
 }
 
 func (m *Manager) ClaudeCompactionWindow(profile, account string) (api.ClaudeCompactionWindow, error) {

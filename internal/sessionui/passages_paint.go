@@ -308,7 +308,7 @@ func (p *passageView) paint() string {
 			p.startY++
 		}
 		gaps := p.window.Gaps
-		if len(gaps) == 0 {
+		if p.follow && len(gaps) == 0 {
 			gaps = p.latest.Gaps
 		}
 		if len(gaps) > 0 {
@@ -413,6 +413,9 @@ func (p *passageView) footerHint() string {
 		}
 		if p.latestFailure != "" || p.latest.Activity == "offline" {
 			hint = "retrying · sending unavailable"
+			if p.note {
+				hint = "reconnect to send · option+n main draft"
+			}
 		}
 		return displaytext.SingleLine(hint)
 	}
@@ -627,12 +630,17 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 		left = append(left, span{text: " · " + displaytext.SingleLine(label), role: quietRole})
 	}
 	left = append(left, span{text: "  " + folder, role: quietRole})
-	identity := p.profile
+	identity, short := "", ""
 	if c := p.latest.Conversation; c != nil {
 		identity = strings.ToLower(c.Provider)
-		if p.profile != "" {
-			identity += " · " + p.profile
-		}
+	}
+	if r, ok := p.currentRecipient(); ok {
+		identity, short = strings.ToLower(r.Conversation.Provider)+" · "+r.Label, r.Profile
+	} else if r := p.local.Recipient; r != nil && r.valid(p.ref) && (p.latest.Conversation == nil || r.Conversation == *p.latest.Conversation) {
+		identity, short = strings.ToLower(r.Conversation.Provider)+" · last used "+r.Label, "last used "+r.Profile
+	}
+	if ansi.StringWidth(identity) > max(1, (p.textW-(x-p.startX))/2) && short != "" {
+		identity = short
 	}
 	width := p.textW - (x - p.startX)
 	place(x, 0, width, p.ground.renderLine(frameLine(left, identity, width)))
@@ -649,6 +657,9 @@ func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
 		tag = "question"
 	case p.note:
 		tag = "note · main draft kept"
+		if !p.workCurrent && (len(p.local.Note) > 0 || len(p.local.NoteAttachments) > 0) && p.journalSaved && !p.localUnavailable {
+			tag = "note · saved on this device"
+		}
 	case p.latest.Editor != nil && p.latest.Editor.PendingClaimed || p.local.WaitRevision != 0 || p.local.Delivery != nil && p.local.Delivery.Scope == "main":
 		tag = "next message"
 	}

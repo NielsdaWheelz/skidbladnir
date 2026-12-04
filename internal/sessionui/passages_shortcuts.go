@@ -45,6 +45,29 @@ func (p *passageView) shortcuts() []passageShortcut {
 			k := tea.KeyPressMsg{Code: code, Mod: mod}
 			cmd(0, label, k.String(), on, func() tea.Cmd { return p.answerKey(k) })
 		}
+		if p.answerForm != nil {
+			key("next form field", tea.KeyTab, 0, true)
+			key("previous form field", tea.KeyTab, tea.ModShift, true)
+			key("previous form field", tea.KeyUp, 0, true)
+			key("next form field", tea.KeyDown, 0, true)
+			key("previous choice or character", tea.KeyLeft, 0, true)
+			key("next choice or character", tea.KeyRight, 0, true)
+			key("start of value", tea.KeyHome, 0, true)
+			key("end of value", tea.KeyEnd, 0, true)
+			key("start of value", 'a', ctrl, true)
+			key("end of value", 'e', ctrl, true)
+			key("clear value", 'u', ctrl, true)
+			key("delete before cursor", tea.KeyBackspace, 0, true)
+			key("delete after cursor", tea.KeyDelete, 0, true)
+			if fields := q.Form.Fields; len(fields) > 0 {
+				f := fields[p.answerForm.field]
+				key("set null", 'l', ctrl, f.Nullable)
+				key("next choice", tea.KeySpace, 0, f.Kind == "choice" || f.Kind == "boolean")
+			}
+			key("send form", tea.KeyEnter, 0, true)
+			key("return to request", tea.KeyEscape, 0, true)
+			return list
+		}
 		key("paste question text inline", 'v', ctrl, true)
 		key("question files", 'f', tea.ModAlt, p.questionAllowsFiles())
 		key("next request", 'n', ctrl, len(p.answerPanels()) > 1)
@@ -60,12 +83,15 @@ func (p *passageView) shortcuts() []passageShortcut {
 			key("queue answers", tea.KeyTab, 0, true)
 			key("dismiss question", 'd', tea.ModAlt, true)
 		} else if q.ResponseMode != "message" && p.answerManaged && p.answerBusy == "" && p.answerAttempt() == nil && p.answerFeedback == "" && q.AnswerUnavailableReason == "" {
+			if q.Form != nil {
+				key("fill form", 'f', 0, actionFormSupported(p.answerFormOffer()))
+			}
 			key("previous choice", tea.KeyUp, 0, len(q.Choices) > 0)
 			key("next choice", tea.KeyDown, 0, len(q.Choices) > 0)
-			key("switch answer field", tea.KeyTab, 0, (q.AllowsNote || q.AllowsText) && len(q.Choices) > 0)
+			key("switch answer field", tea.KeyTab, 0, (q.AllowsNote || q.Form == nil && q.AllowsText) && len(q.Choices) > 0)
 			key("confirm answer", tea.KeyEnter, 0, true)
 			key("skip request", 's', tea.ModAlt, q.AllowsSkip)
-			if !p.noteField {
+			if q.Form == nil && !p.noteField {
 				for i := range min(9, len(q.Choices)) {
 					key("answer "+q.Choices[i], rune('1'+i), 0, true)
 				}
@@ -104,7 +130,11 @@ func (p *passageView) shortcuts() []passageShortcut {
 	cmd('d', "file changes", "alt+d", p.canReadDiff("workspace-diff"), func() tea.Cmd { return p.openPassageDiff("workspace-diff", api.ReviewWork{}) })
 	cmd('e', "agent edits", "alt+e", p.canReadDiff("edits"), func() tea.Cmd { return p.openPassageDiff("edits", api.ReviewWork{}) })
 	cmd('k', "link a conversation", "alt+k", prompt && p.canReferenceThreads(), p.openThreadPicker)
-	cmd('n', "write a separate note", "alt+n", p.canReferenceThreads() || len(p.local.Note) > 0 || len(p.local.NoteAttachments) > 0 || len(p.attachmentRecoveries(true)) > 0, func() tea.Cmd { p.note, p.child, p.focus = true, nil, passageEditor; return nil })
+	noteLabel := "write a separate note"
+	if p.note {
+		noteLabel = "return to main draft"
+	}
+	cmd('n', noteLabel, "alt+n", p.canOpenNote(), func() tea.Cmd { p.note, p.focus = !p.note, passageEditor; return nil })
 	cmd('o', "open folder in host editor", "alt+o", p.workCurrent && p.latest.WorkspaceCWD != "" && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), func() tea.Cmd { return p.launchHostEditor(api.ReviewSource{NewPath: "."}) })
 	cmd('p', "cite a file", "alt+p", prompt && p.canReferenceWorkspace(), p.openWorkspacePicker)
 	if edit {

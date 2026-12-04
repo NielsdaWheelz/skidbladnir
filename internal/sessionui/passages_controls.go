@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -81,6 +82,7 @@ func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
 	p.answer = &prompt
 	p.answerTop = -1
 	p.noteField = false
+	p.answerForm = nil
 	p.answerTarget, p.answerEpoch = *p.latest.Target, p.latest.Epoch
 	p.answerManaged = p.candidatePage()
 	if prompt.ResponseMode == "message" {
@@ -253,6 +255,42 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 	}()
+	if p.answerForm != nil {
+		switch key.String() {
+		case "esc":
+			p.answerForm = nil
+			return nil
+		case "enter":
+			return p.callbackAnswerKey(key)
+		case "ctrl+n", "alt+i":
+			p.answerForm = nil
+		default:
+			p.answerForm.edit(p.answerFormOffer(), key)
+			return nil
+		}
+	}
+	if key.String() == "f" && prompt.Form != nil && p.answerManaged && prompt.AnswerUnavailableReason == "" &&
+		p.answerAttempt() == nil && p.answerFeedback == "" && p.answerBusy == "" {
+		if offer := p.answerFormOffer(); actionFormSupported(offer) {
+			p.answerForm = &passageActionForm{values: make(map[string]string)}
+			for _, field := range prompt.Form.Fields {
+				if len(field.Default) == 0 {
+					continue
+				}
+				value := string(field.Default)
+				if field.Kind == "text" || field.Kind == "choice" {
+					if json.Unmarshal(field.Default, &value) != nil {
+						continue
+					}
+				}
+				p.answerForm.values[field.Key] = value
+			}
+			if len(prompt.Form.Fields) > 0 {
+				p.answerForm.caret = len(p.answerForm.values[prompt.Form.Fields[0].Key])
+			}
+		}
+		return nil
+	}
 	switch key.String() {
 	case "ctrl+v":
 		p.plainPaste = true
@@ -308,15 +346,19 @@ func (p *passageView) instantChoice(i int) tea.Cmd {
 	return p.callbackAnswerKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 }
 
+func (p *passageView) answerFormOffer() api.ReviewAvailableAction {
+	return api.ReviewAvailableAction{Label: p.answer.Form.Label, Scope: p.answer.Message, Forms: []api.ReviewActionForm{*p.answer.Form}}
+}
+
 func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 	choices := p.answer.Choices
 	p.answerTop = -1
-	if !p.noteField && key.Mod == 0 && key.Code >= '1' && key.Code <= '9' && len(choices) > 0 {
+	if p.answer.Form == nil && !p.noteField && key.Mod == 0 && key.Code >= '1' && key.Code <= '9' && len(choices) > 0 {
 		return p.instantChoice(int(key.Code - '1'))
 	}
 	switch key.String() {
 	case "tab":
-		if len(choices) > 0 && (p.answer.AllowsNote || p.answer.AllowsText) {
+		if len(choices) > 0 && (p.answer.AllowsNote || p.answer.Form == nil && p.answer.AllowsText) {
 			p.noteField = !p.noteField
 			if p.noteField && !p.answer.AllowsNote {
 				p.answerChoice = len(choices)
@@ -335,7 +377,7 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 	case "down":
 		if len(choices) != 0 {
 			last := len(choices) - 1
-			if p.answer.AllowsText {
+			if p.answer.AllowsText && p.answer.Form == nil {
 				last++
 			}
 			next := min(last, p.answerChoice+1)
@@ -369,6 +411,19 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 			if !p.answer.AllowsSkip {
 				return nil
 			}
+		} else if p.answerForm != nil {
+			args, problem := p.answerForm.arguments(p.answerFormOffer())
+			if problem != "" {
+				p.answerForm.problem = problem
+				return nil
+			}
+			encoded, err := json.Marshal(args)
+			if err != nil || len(encoded) > api.ReviewTextLimit {
+				p.answerForm.problem = "form exceeds answer limit"
+				return nil
+			}
+			text = string(encoded)
+			p.answerForm = nil
 		} else if p.answerChoice >= 0 && p.answerChoice < len(choices) {
 			text = choices[p.answerChoice]
 			if p.answer.AllowsNote {
@@ -425,7 +480,7 @@ func (p *passageView) editingAnswerText() bool {
 		return false
 	}
 	choices := len(p.answer.Choices)
-	return p.noteField && p.editingChoiceNote() || p.answer.AllowsText && (choices == 0 || p.noteField && p.answerChoice == choices)
+	return p.noteField && p.editingChoiceNote() || p.answer.Form == nil && p.answer.AllowsText && (choices == 0 || p.noteField && p.answerChoice == choices)
 }
 
 func (p *passageView) editingChoiceNote() bool {
@@ -439,7 +494,7 @@ func (p *passageView) insertAnswerText(text string) {
 	if !p.noteField && len(p.answer.Choices) > 0 {
 		if p.answer.AllowsNote {
 			p.noteField = true
-		} else if p.answer.AllowsText {
+		} else if p.answer.Form == nil && p.answer.AllowsText {
 			p.noteField = true
 			p.answerChoice = len(p.answer.Choices)
 		}

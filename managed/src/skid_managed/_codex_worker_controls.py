@@ -6,18 +6,17 @@ import asyncio
 import json
 import re
 import shlex
-import sys
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from . import _codex_daemon as daemon
 from . import _codex_diagnostics as diagnostics
+from . import _codex_mcp_oauth as oauth
 from . import _codex_worker_config as config
 from . import _project_init
 from ._action_forms import field as action_field
@@ -128,7 +127,6 @@ _SLASH_SPACE = (
 _PRESET_SAVE = "preset.save"
 _PRESET_CLEAR = "preset.clear"
 _PRESET_COMMAND = "preset.command"
-_MCP_OAUTH = "mcp.oauth"
 _RECAP = "thread.recap"
 _AUTO_RECAP = "thread.recap.automatic"
 _RECAP_DELAY = 30 * 60
@@ -250,8 +248,7 @@ class _Controls:
     preset_command_ids: dict[str, str] = field(default_factory=dict)
     preset_sources: dict[str, tuple[bool, ...]] = field(default_factory=dict)
     presets_discovered: bool = False
-    oauth_servers: dict[str, _Args] = field(default_factory=dict)
-    oauth_attempts: dict[str, tuple[str, str]] = field(default_factory=dict)
+    oauth_servers: dict[str, oauth.Server] = field(default_factory=dict)
     refresh_task: asyncio.Task[None] | None = None
     refresh_needed: bool = False
 
@@ -774,13 +771,15 @@ async def _refresh_user_controls(worker: CodexWorker, state: _Controls) -> None:
         for slot in _preset_table(layer["config"]):
             if slot in _PRESET_SLOTS:
                 sources.setdefault(slot, []).append(is_user)
+    global_callback = (result["config"].get("mcp_oauth_callback_url"), result["config"].get("mcp_oauth_callback_port"))
     previous_servers = state.oauth_servers
     state.oauth_servers = {
-        name: server
+        name: old if (old := previous_servers.get(name)) and old.config == server
+        and old.global_callback == global_callback else oauth.Server(server, global_callback)
         for name, server in _object(result["config"].get("mcp_servers") or {}).items()
         if isinstance(server, dict)
         and server.get("enabled", True) is True
-        and _browser_url(server.get("url"))
+        and oauth.web_url(server.get("url"))
         and not server.get("auth")
     }
     identities = {}
@@ -965,8 +964,8 @@ def _preset_command(
                     return "settings.permissions", None, {"preset": label}
             return None
         case ("mcp", arguments):
-            if name := _preset_oauth_name(arguments):
-                return _MCP_OAUTH, "mcp/" + name, {"openOnHost": True}
+            if (name := _preset_oauth_name(arguments)) and (server := state.oauth_servers.get(name)):
+                return oauth.START, server.start, {}
     return None
 
 
@@ -1474,28 +1473,8 @@ def available(worker: CodexWorker) -> list[_Args]:
             for slot, (text, _) in state.presets.items()
             if _preset_is_prompt(text)
         )
-        if sys.platform == "darwin":
-            rows.extend(
-                {
-                    "operation": _MCP_OAUTH,
-                    "target": f"mcp/{name}",
-                    "label": "Sign in using the host browser",
-                    "scope": "this configured MCP server",
-                    "forms": [
-                        form(
-                            action_field(
-                                "openOnHost",
-                                "Open the host browser",
-                                "boolean",
-                                required=True,
-                                mustBeTrue=True,
-                            )
-                        )
-                    ],
-                }
-                for name in sorted(state.oauth_servers)
-                if state.oauth_attempts.get(name, ("", ""))[1] != "authorizing"
-            )
+        for name, server in sorted(state.oauth_servers.items()):
+            rows.extend(server.offers(name, thread, worker.terminal.review_epoch))
         if state.requirements is not None:
             choices = [
                 label
@@ -1735,7 +1714,7 @@ def available(worker: CodexWorker) -> list[_Args]:
             ):
                 continue
             preset_forms = [form()]
-            if operation == _MCP_OAUTH or is_project_init:
+            if is_project_init:
                 preset_forms = effect["forms"]
             elif operation == "settings.permissions" and command_args["preset"] == _FULL_ACCESS:
                 preset_forms = [form(_confirm_full_access())]
@@ -1845,13 +1824,14 @@ def work(worker: CodexWorker) -> list[_Args]:
     )
     rows.extend(
         {
-            "id": login,
+            "id": attempt.login,
             "parent_id": f"mcp/{name}",
             "kind": "mcp_oauth",
-            "state": status,
+            "state": attempt.outcome,
             "label": f"Sign in to {name}",
         }
-        for name, (login, status) in state.oauth_attempts.items()
+        for name, server in state.oauth_servers.items()
+        if (attempt := server.attempt)
     )
     if state.recap is not None:
         turn, item, text = state.recap
@@ -2044,14 +2024,23 @@ def observe(worker: CodexWorker, method: str, params: _Args) -> None:
         elif params.get("operation") == "deleted":
             state.attachments.pop(aid, None)
         worker.terminal.changed()
+    if method == "mcpServer/startupStatus/updated" and params.get("failureReason") == "reauthenticationRequired":
+        server = state.oauth_servers.get(params.get("name", ""))
+        if (server and server.attempt and server.attempt.outcome == "connected"
+                and server.attempt.environment == params.get("environmentId")):
+            server.attempt = None
+            worker.terminal.changed()
     if method == "mcpServer/oauthLogin/completed":
         name = params.get("name")
-        if isinstance(name, str) and (attempt := state.oauth_attempts.get(name)):
-            if params.get("loginId") == attempt[0] and type(params.get("success")) is bool:
-                state.oauth_attempts[name] = (
-                    attempt[0],
-                    "authenticated" if params["success"] else "failed",
-                )
+        if isinstance(name, str) and (server := state.oauth_servers.get(name)):
+            attempt = server.attempt
+            if (attempt and params.get("loginId") == attempt.login
+                    and attempt.epoch == worker.terminal.review_epoch
+                    and type(params.get("success")) is bool and not attempt.received.done()):
+                attempt.received.set_result(params["success"])
+                if not params["success"]:
+                    attempt.outcome = "failed"
+                    attempt.url = attempt.state = attempt.redirect = ""
                 worker.terminal.changed()
     if state.observing is not None:
         state.observing(method, params)
@@ -2873,101 +2862,79 @@ async def _rewind(
     return f"codex-rpc/{rpc_ids[0]}", removed
 
 
-def _browser_url(value: object) -> bool:
-    if not isinstance(value, str) or any(ord(char) < 32 for char in value):
-        return False
-    try:
-        url = urlsplit(value)
-    except ValueError:
-        return False
-    return bool(
-        url.hostname
-        and url.username is None
-        and url.password is None
-        and (
-            url.scheme == "https"
-            or url.scheme == "http"
-            and url.hostname
-            in (
-                "localhost",
-                "127.0.0.1",
-                "::1",
-            )
-        )
-    )
-
-
-async def _open_oauth_browser(url: str) -> None:
-    process = await asyncio.create_subprocess_exec(
-        "/usr/bin/open", url, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
-    )
-    try:
-        async with asyncio.timeout(5):
-            if await process.wait() == 0:
-                return
-    except TimeoutError:
-        process.kill()
-        await process.wait()
-    raise AgentRuntimeError(
-        "the host browser did not accept the sign-in", code="oauth_handoff_failed"
-    )
-
-
 async def _mcp_oauth(
-    worker: CodexWorker,
-    state: _Controls,
-    target: str,
-    args: _Args,
+    worker: CodexWorker, state: _Controls, operation: str, target: str, args: _Args,
     authorize: Callable[[], None],
 ) -> str:
-    _keys(args, "openOnHost")
-    if args.get("openOnHost") is not True:
-        raise InvalidAgentRequest("sign-in needs consent to open the host browser")
-    name = target.removeprefix("mcp/")
-    selected = state.oauth_servers.get(name)
     await _refresh_user_controls(worker, state)
-    if selected is None or state.oauth_servers.get(name) != selected:
-        raise UnsupportedCapability("the configured HTTP MCP server changed")
+    start = operation == oauth.START
+    _keys(args, *(() if start else ("callbackUrl",)))
+    selected = next((
+        (name, server) for name, server in state.oauth_servers.items()
+        if (server.start == target if start else server.attempt and server.attempt.target == target)
+    ), None)
+    if selected is None:
+        raise UnsupportedCapability("The selected sign-in changed", reason="mcp_sign_in_expired")
 
-    early: dict[str, bool] = {}
+    name, server = selected
+    params: _Args = {"threadId": worker.thread_id, "serverName": name, "detail": "toolsAndAuthOnly"}
 
-    def completed(event: str, params: _Args) -> None:
-        if (
-            event == "mcpServer/oauthLogin/completed"
-            and params.get("name") == name
-            and isinstance(login := params.get("loginId"), str)
-            and type(params.get("success")) is bool
-        ):
-            early[login] = params["success"]
+    async def status() -> _Args:
+        reply = _object(await worker.client.request("mcpServerStatus/list", params, on_write=authorize))
+        rows = reply.get("data")
+        if (not isinstance(rows, list) or len(rows) != 1 or reply.get("nextCursor")
+                or not isinstance(rows[0], dict) or rows[0].get("name") != name
+                or rows[0].get("pluginId") is not None or rows[0].get("environmentId") not in (None, "local")
+                or not oauth.same_origin(rows[0].get("httpOrigin"), server.config["url"])):
+            raise UnsupportedCapability("The selected MCP registration changed")
+        return _object(rows[0])
 
-    state.observing = completed
-    try:
-        result = _object(
-            await worker.client.request(
-                "mcpServer/oauth/login",
-                {"threadId": worker.thread.id, "name": name, "timeoutSecs": 120},
-                on_write=authorize,
-            )
-        )
-    finally:
-        state.observing = None
-    login = _id(result.get("loginId"))
-    url = result.get("authorizationUrl")
-    if not isinstance(url, str) or not _browser_url(url):
-        raise ProtocolDefect("Codex returned an invalid sign-in address")
-    status = "authorizing"
-    if login in early:
-        status = "authenticated" if early[login] else "failed"
-    state.oauth_attempts[name] = (login, status)
-    if status == "authorizing":
+    if start:
+        row = await status()
+        if row.get("runtimeStatus") != "authenticationRequired" and row.get("authStatus") != "notLoggedIn":
+            raise UnsupportedCapability("This MCP server has not requested sign-in")
+        # The app-server can emit its completion before the login RPC returns.
+        early: dict[str, bool] = {}
+
+        def observed(event: str, details: _Args) -> None:
+            if (event == "mcpServer/oauthLogin/completed" and details.get("name") == name
+                    and isinstance(login := details.get("loginId"), str)
+                    and type(details.get("success")) is bool):
+                early[login] = details["success"]
+
+        state.observing = observed
         try:
-            authorize()
-        except UnsupportedCapability:
-            raise AgentRuntimeError(
-                "sign-in qualification changed", code="oauth_handoff_unverified"
-            ) from None
-        await _open_oauth_browser(url)
-    return login
+            login = await server.begin(worker, name, row.get("environmentId"), authorize)
+        finally:
+            state.observing = None
+        if login in early and server.attempt:
+            server.attempt.received.set_result(early[login])
+        return login
+
+    attempt = server.attempt
+    if attempt is None:
+        raise UnsupportedCapability("Start sign-in again", reason="mcp_sign_in_expired")
+    params["environmentId"] = attempt.environment
+    if (await status()).get("environmentId") != attempt.environment:
+        raise UnsupportedCapability("The selected MCP registration changed")
+    native = await server.finish(worker, args.get("callbackUrl"), authorize)
+    try:
+        # Native completion confirms the OAuth exchange. Only a fresh read of
+        # this thread's registration proves that Codex can use the connection.
+        async with asyncio.timeout(5):
+            while True:
+                row = await status()
+                if row.get("environmentId") == attempt.environment and row.get("runtimeStatus") == "connected" and row.get("authStatus") == "oAuth" and row.get("toolsError") is None:
+                    await _refresh_user_controls(worker, state)
+                    if state.oauth_servers.get(name) is server and server.attempt is not None:
+                        server.attempt.outcome = "connected"
+                        return native
+                    break
+                await asyncio.sleep(0.25)
+    except (TimeoutError, AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError):
+        pass
+    raise IncompleteNativeAction(native, partial=True, reason=
+        "Codex accepted the sign-in but could not confirm the connection. Restart the agent session.")
 
 
 def recap_focus(worker: CodexWorker, viewer: str, sequence: int, focus: str) -> str:
@@ -3524,11 +3491,7 @@ async def apply(
                 operation, native_target, command_args = await _resolve_preset_command(
                     worker, state, target
                 )
-                if operation == _MCP_OAUTH:
-                    _keys(args, "openOnHost")
-                    if args.get("openOnHost") is not True:
-                        raise InvalidAgentRequest("sign-in needs consent to open the host browser")
-                elif operation == "settings.permissions" and command_args["preset"] == _FULL_ACCESS:
+                if operation == "settings.permissions" and command_args["preset"] == _FULL_ACCESS:
                     _keys(args, "confirm")
                     command_args = {**command_args, "confirm": args.get("confirm")}
                 else:
@@ -3776,8 +3739,8 @@ async def _dispatch(
                 if history := worker.view.history:
                     with history.db:
                         history.discard_turns(removed)
-        case "mcp.oauth":
-            native = await _mcp_oauth(worker, state, target, args, authorize)
+        case oauth.START | oauth.COMPLETE:
+            native = await _mcp_oauth(worker, state, operation, target, args, authorize)
         case "preset.save" | "preset.clear":
             native = await _change_preset(worker, state, operation, target, args)
         case "preset.run":

@@ -34,11 +34,11 @@ type newThreadEditor struct {
 }
 
 type compactionEditor struct {
-	open, loading    bool
-	profile, account string
-	check            bool
-	text             string
-	saved            *api.ClaudeCompactionWindow
+	open, loading, reselect bool
+	profile, account        string
+	check                   bool
+	text                    string
+	saved                   *api.ClaudeCompactionWindow
 }
 
 type defaultsRead struct {
@@ -343,6 +343,14 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 	}
 }
 
+func groupedWindow(n int) string {
+	text := strconv.Itoa(n)
+	for i := len(text) - 3; i > 0; i -= 3 {
+		text = text[:i] + "," + text[i:]
+	}
+	return text
+}
+
 func (v *draftDefaults) settleCompaction(r defaultsRead) {
 	w := r.editor.window
 	w.loading = false
@@ -358,11 +366,29 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 		}
 		var failure *fleetclient.Failure
 		if errors.As(r.err, &failure) {
+			if r.saved && failure.Dispatch == "not_sent" {
+				v.problem = "not sent. ctrl-r to check the saved window."
+			}
 			switch failure.Code {
 			case "ClaudeCompactionWindowStale":
 				v.problem = "changed elsewhere. not saved. ctrl-r to check."
+			case "ClaudeCompactionProfileUnavailable":
+				w.reselect = true
+				v.problem = "claude profile unavailable. esc to select a profile."
+				if r.saved {
+					v.problem = "profile unavailable. not saved. esc to select a profile."
+				}
+			case "ClaudeCompactionHomeUnavailable":
+				v.problem = "account home unavailable. ctrl-r to check."
+				if r.saved {
+					v.problem = "account home unavailable. not saved. ctrl-r to check."
+				}
 			case "ClaudeCompactionAccountChanged":
-				v.problem = "account changed. select the profile again."
+				w.reselect = true
+				v.problem = "account changed. esc to select its current account."
+				if r.saved {
+					v.problem = "account changed. not saved. esc to select its current account."
+				}
 			}
 		}
 		return
@@ -381,15 +407,19 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 		return
 	}
 	value := "profile default"
-	if w.text != "" {
-		value = w.text + " tokens"
+	if n := r.window.AutoCompactWindow; n != nil {
+		value = groupedWindow(*n)
 	}
 	v.problem = ""
 	if w.check {
 		v.problem = "saved window · " + value
-		if previous != w.text {
+		attempted := "profile default"
+		if n, err := strconv.Atoi(strings.TrimSpace(previous)); err == nil {
+			attempted = groupedWindow(n)
+		}
+		if attempted != value {
 			w.text = previous
-			v.problem += ". your edit · " + cmp.Or(previous, "profile default") + ". enter replaces it."
+			v.problem += ". your edit · " + attempted + ". enter replaces it."
 		}
 		w.check = false
 	}
@@ -429,11 +459,16 @@ func (m *model) compactionWindow(save bool) tea.Cmd {
 		return nil
 	}
 	if !m.editorClaudeProfile() {
-		v.problem = "account changed. go back and select the profile again."
+		if w := e.window; w != nil {
+			w.reselect = true
+			w.check = save
+			w.saved = nil
+		}
+		v.problem = "account changed. not sent. esc to select its current account."
 		return nil
 	}
 	w := e.window
-	if w == nil || w.loading {
+	if w == nil || w.loading || w.reselect {
 		return nil
 	}
 	method := http.MethodGet
@@ -480,9 +515,20 @@ func (m *model) newThreadEditorKeys() []key {
 			return nil
 		}
 		keys := []key{
-			{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { w.open = false; w.check = false; v.problem = ""; return nil }},
-			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "reload", rank: 2, act: func(*model) tea.Cmd { return m.compactionWindow(false) }},
+			{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd {
+				w.open = false
+				w.check = false
+				v.problem = ""
+				if w.reselect {
+					e.field = 1
+				}
+				return nil
+			}},
 		}
+		if w.reselect {
+			return keys
+		}
+		keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "reload", rank: 2, act: func(*model) tea.Cmd { return m.compactionWindow(false) }})
 		if w.saved != nil {
 			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "save", keep: true, act: func(*model) tea.Cmd { return m.compactionWindow(true) }},
 				key{keys: []string{"backspace"}, act: (*model).backspace},
@@ -494,7 +540,7 @@ func (m *model) newThreadEditorKeys() []key {
 		for {
 			order := defaultEditorOrder
 			e.field = order[(slices.Index(order, e.field)+len(order)+delta)%len(order)]
-			if (e.field != 4 || e.scope != 0) && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow) {
+			if (e.field != 4 || e.scope != 0) && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
 				break
 			}
 		}
@@ -589,8 +635,10 @@ func (m *model) newThreadEditorLines(width int) []line {
 				values[i] = "update host to edit"
 			} else if w := e.window; w != nil {
 				switch {
+				case w.reselect:
+					values[i] = "select a profile"
 				case w.saved != nil && w.saved.AutoCompactWindow != nil:
-					values[i] = strconv.Itoa(*w.saved.AutoCompactWindow) + " · profile"
+					values[i] = groupedWindow(*w.saved.AutoCompactWindow) + " · profile"
 				case w.saved != nil:
 					values[i] = "profile default"
 				case w.loading:
@@ -623,7 +671,9 @@ func (m *model) newThreadEditorLines(width int) []line {
 		rows = append(rows, line{{text: "uses an extra provider request · claude applies changes on restart", role: quietRole}})
 	}
 	if v.problem != "" {
-		rows = append(rows, line{{text: displaytext.SingleLine(v.problem), role: quietRole}})
+		for _, text := range wrapped(displaytext.SingleLine(v.problem), width) {
+			rows = append(rows, line{{text: text, role: quietRole}})
+		}
 	}
 	if e.waiting {
 		rows = append(rows, line{{text: "waiting for machine…", role: quietRole}})

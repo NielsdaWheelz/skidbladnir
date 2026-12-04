@@ -287,6 +287,8 @@ class ClaudeWorker:
             if await asyncio.to_thread(history.locate, empty_session_id, str(cwd)):
                 resume = empty_session_id
         thread = resume or empty_session_id or str(uuid4())
+        from ._claude_permissions import session_choices
+
         permissions = ClaudePermissionRequests(thread, guidance.decision_submitted, closed)
 
         # SDK permissions fire for asks. A profile's allowed rules or explicit
@@ -345,8 +347,6 @@ class ClaudeWorker:
                     json.dumps(inputs, ensure_ascii=False, indent=2) + "\n\n" if inputs else ""
                 ) + script
             heading = context.title or f"claude requested {name}"
-            # This callback can answer only the selected native tool use. Its
-            # proposed persistent rule changes are never part of allow-once.
             operation = ""
             if name and request_id and context.tool_use_id:
                 family = "bash" if name == "Bash" else "tool"
@@ -374,19 +374,17 @@ class ClaudeWorker:
                 )
 
             note_operation = operation + ".note" if name == "Bash" else ""
-            choices = ("allow once", "deny")
-            descriptions = []
-            for suggestion in context.suggestions or ():
-                destination = {
-                    "session": "this session and its agents",
-                    "localSettings": "local project settings, including future sessions",
-                    "projectSettings": "shared project settings, including future sessions",
-                    "userSettings": "account settings across projects",
-                }.get(suggestion.destination, "destination not verified")
-                descriptions.append(
-                    f"suggested permission for {destination} (saving unavailable)\n"
-                    + json.dumps(suggestion.to_dict(), ensure_ascii=False)
+            session_operation = operation + ".session"
+            session_rules = {}
+            ask = permissions.tools.get(request_id)
+            if ask and ask.may_add_rules and not init_tool and worker.permits(session_operation):
+                session_rules = await session_choices(
+                    name, context.suggestions, ask.may_offer_whole_tool,
+                    worker.client._query._send_control_request,
                 )
+            choices = ("allow once", *session_rules, "deny", "cancel turn")
+            if init_tool:
+                choices = ("allow once", "deny")
             answer, note = await terminal.ask(
                 "approval",
                 "\n".join(
@@ -397,7 +395,6 @@ class ClaudeWorker:
                             context.description,
                             context.decision_reason,
                             details,
-                            *descriptions,
                         ],
                     )
                 ),
@@ -416,6 +413,10 @@ class ClaudeWorker:
             def enabled() -> bool:
                 return (
                     worker.permits(operation)
+                    and (
+                        answer not in session_rules
+                        or permissions.tools.get(request_id) is ask and worker.permits(session_operation)
+                    )
                     and (not init_tool or current_init_request())
                     and (not note or worker.permits(note_operation))
                 )
@@ -423,11 +424,15 @@ class ClaudeWorker:
             permissions.prepare_answer(request_id, enabled)
             if init is not None and init_tool and answer == "deny" and enabled():
                 init.denied = True
-            if answer == "deny":
-                return sdk.PermissionResultDeny(message=note or "permission denied by the owner")
+            if answer in ("deny", "cancel turn"):
+                canceled = answer == "cancel turn"
+                reason = "turn canceled by the owner" if canceled else "permission denied by the owner"
+                return sdk.PermissionResultDeny(message=note or reason, interrupt=canceled)
             if note:
                 guidance.prepare(request_id, context.tool_use_id, work_id, note, enabled)
-            return sdk.PermissionResultAllow(updated_input=command)
+            return sdk.PermissionResultAllow(
+                updated_input=command, updated_permissions=session_rules.get(answer)
+            )
         saved_cwd: str | None = None
 
         if resume:

@@ -39,26 +39,34 @@ type agentBirth struct {
 
 // Settings belong to the birth, independent of the mutable writer lease.
 type agentLaunchSettings struct {
-	AutoCompactWindow int     `json:"autoCompactWindow,omitempty"` // zero leaves Claude in charge of its window
-	PendingCheckout   bool    `json:"pendingCheckout,omitempty"`
-	Profile           string  `json:"profile"`
-	CWD               string  `json:"cwd"`
-	Model             *string `json:"model,omitempty"`
-	Effort            *string `json:"effort,omitempty"`
-	CommandDigest     string  `json:"commandDigest"`
+	// A birth can pin its window even when replaying its workspace trust is forbidden.
+	OneLaunchWorkspaceTrust bool    `json:"oneLaunchWorkspaceTrust,omitempty"`
+	AutoCompactWindow       int     `json:"autoCompactWindow,omitempty"` // zero leaves Claude in charge of its window
+	PendingCheckout         bool    `json:"pendingCheckout,omitempty"`
+	Profile                 string  `json:"profile"`
+	CWD                     string  `json:"cwd"`
+	Model                   *string `json:"model,omitempty"`
+	Effort                  *string `json:"effort,omitempty"`
+	CommandDigest           string  `json:"commandDigest"`
 
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+}
+
+func (settings *agentLaunchSettings) exactReopenAllowed() bool {
+	return settings != nil && !settings.PendingCheckout && !settings.OneLaunchWorkspaceTrust
 }
 
 func (settings agentLaunchSettings) matches(other agentLaunchSettings) bool {
 	return settings.Profile == other.Profile && settings.CWD == other.CWD && settings.CommandDigest == other.CommandDigest && settings.AutoCompactWindow == other.AutoCompactWindow
 }
 
+func (birth agentBirth) matchesConversation(conversation api.AgentConversation) bool {
+	return birth.Conversation != nil && *birth.Conversation == conversation && conversation.MatchesAccount(birth.Provider, birth.Account)
+}
+
 func (manager *Manager) exactLaunchSettings(id string, conversation api.AgentConversation) (*agentLaunchSettings, error) {
 	birth, err := manager.readBirth(id)
-	if err != nil || birth.Receipt.State != "created" || birth.Conversation == nil ||
-		*birth.Conversation != conversation || !conversation.MatchesAccount(birth.Provider, birth.Account) ||
-		birth.Settings == nil || birth.Settings.PendingCheckout {
+	if err != nil || birth.Receipt.State != "created" || !birth.matchesConversation(conversation) || !birth.Settings.exactReopenAllowed() {
 		return nil, errors.New("original_launch_settings_unverified")
 	}
 	return birth.Settings, nil
@@ -74,20 +82,27 @@ func (manager *Manager) launchCompactionWindow(profile, account string, conversa
 		return original.AutoCompactWindow, nil
 	}
 	if conversation != nil {
+		// The host pins the choice before reserving the writer. A refused or
+		// unconfirmed dispatch still carries that choice for an ordinary retry.
+		var prior agentBirth
 		held, err := manager.readWriter(*conversation)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			prior, err = manager.readBirth(held.birthID())
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		if err != nil || prior.Settings == nil || prior.Receipt.State == "reattached" || !prior.matchesConversation(*conversation) {
 			return 0, err
 		}
-		if err == nil {
-			if prior, err := manager.exactLaunchSettings(held.birthID(), *conversation); err == nil && prior.Profile == profile {
-				return prior.AutoCompactWindow, nil
-			}
-		}
-		return 0, nil
+		return prior.Settings.AutoCompactWindow, nil
 	}
 	choice, err := manager.newThreadStore().CompactionWindow(profile, account)
 	if err != nil || choice.AutoCompactWindow == nil {
 		return 0, err
+	}
+	if !api.ValidClaudeCompactionWindow(*choice.AutoCompactWindow) {
+		return 0, errors.New("the saved claude summary window is outside 100,000–1,000,000 tokens. change it in profile settings or clear it")
 	}
 	return *choice.AutoCompactWindow, nil
 }
@@ -604,6 +619,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	if err == nil {
 		birth.Provider = profile.Provider.String()
 		birth.Account, err = agentruntime.AccountScope(profile)
+		if err != nil && profile.Provider == agentruntime.ProviderClaude {
+			err = ErrClaudeCompactionHomeUnavailable
+		}
 	}
 	if err == nil && (provider != "" || account != "") && (birth.Provider != provider || birth.Account != account) {
 		err = errors.New("the selected provider or account changed")
@@ -724,20 +742,19 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 		// Preserve the selected directories. One-launch approval is absent
 		// from the saved command, so a new writer checks current native trust.
-		if homeTrustLaunch == "" {
-			savedCWD, pathErr := filepath.EvalSymlinks(cwd)
-			if pathErr != nil {
-				return pathErr
-			}
-			birth.Settings = &agentLaunchSettings{
-				Profile: request.Profile, CWD: savedCWD, Model: request.Model, Effort: request.Effort,
-				AutoCompactWindow:     window,
-				PendingCheckout:       request.NewWorktree,
-				CommandDigest:         fmt.Sprintf("%x", sha256.Sum256([]byte(reopen))),
-				AdditionalDirectories: roots,
-			}
+		savedCWD, pathErr := filepath.EvalSymlinks(cwd)
+		if pathErr != nil {
+			return pathErr
 		}
-		if original != nil && (birth.Settings == nil || !original.matches(*birth.Settings)) {
+		birth.Settings = &agentLaunchSettings{
+			Profile: request.Profile, CWD: savedCWD, Model: request.Model, Effort: request.Effort,
+			OneLaunchWorkspaceTrust: homeTrustLaunch != "",
+			AutoCompactWindow:       window,
+			PendingCheckout:         request.NewWorktree && homeTrustLaunch == "",
+			CommandDigest:           fmt.Sprintf("%x", sha256.Sum256([]byte(reopen))),
+			AdditionalDirectories:   roots,
+		}
+		if original != nil && (!birth.Settings.exactReopenAllowed() || !original.matches(*birth.Settings)) {
 			return errors.New("original_launch_settings_changed")
 		}
 		if ctx.Err() != nil {

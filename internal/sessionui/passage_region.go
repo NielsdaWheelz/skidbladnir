@@ -98,6 +98,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 					p.checkoutTargetGone()
 				}
 				p.notice = "source offline"
+				if failure.Code == "TerminalTargetChanged" && p.local.Recipient != nil && r.kind == passageLatest {
+					p.latestFailure, p.notice = "source changed", "saved draft kept for its original session"
+				}
 			case "ReviewPositionUnavailable":
 				p.notice = "original position unavailable"
 			case "PassageProtocolMismatch", "PassageWorkerMismatch", "ReviewSourceBusy", "ReviewWindowExpired", "ReviewWorkScopeUnavailable":
@@ -136,6 +139,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
 				p.latest.ReadRevision = next.ReadRevision
 				p.latest.Lifecycle = next.Lifecycle
+				p.rememberRecipient()
 				if p.visible() && p.follow && !p.drag {
 					p.window.Turns, p.window.Clock = next.Turns, next.Clock
 					p.window.ReadRevision = next.ReadRevision
@@ -166,6 +170,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		finished := p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working"
 		p.latest = r.page
+		if p.journal == "" && !p.localUnavailable && p.workCurrent && p.latest.Editor != nil {
+			p.readLocal(false)
+		}
+		p.rememberRecipient()
 		if p.answer != nil && p.answer.ResponseMode == "message" && p.answerManaged && next.Activity != "offline" {
 			p.answerManaged = p.currentMessageQuestion()
 		}
@@ -411,7 +419,7 @@ func (p *passageView) saveSelection() tea.Cmd {
 	if len(parts) == 0 {
 		return nil
 	}
-	if total+len(parts)-1 > api.ReviewTextLimit {
+	if len(parts) > api.ReviewSeekPartsLimit || total+len(parts)-1 > api.ReviewTextLimit {
 		p.notice = "select a shorter passage"
 		return nil
 	}

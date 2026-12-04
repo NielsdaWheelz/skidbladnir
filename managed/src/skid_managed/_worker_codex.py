@@ -18,11 +18,24 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from . import _codex_mcp_apps, _codex_stop, _project_init, _sent_message, _tool_images
+from . import (
+    _codex_mcp_apps,
+    _codex_standing,
+    _codex_stop,
+    _project_init,
+    _sent_message,
+    _tool_images,
+)
 from . import _codex_worker_controls as controls
 from ._action_forms import GOAL_STATUSES, goal_form
 from ._app_history import AppHistory
-from ._codex_decisions import command_choices, mcp_choices, mcp_family, policy_effect
+from ._codex_decisions import (
+    command_choices,
+    elicitation_form,
+    mcp_choices,
+    mcp_family,
+    policy_effect,
+)
 from ._codex_visible import assistant_markdown, delegated_output
 from ._input_attachments import (
     CODEX_ROOT_QUESTION_STEER,
@@ -211,6 +224,7 @@ class CodexWorker:
         self.portable_window: int | None = None
         self.portable_used: int | None = None
         self._native_controls: controls._Controls | None = None
+        self._standing = _codex_standing.Standing()
         self._requests: dict[CodexRequestId, asyncio.Task[None]] = {}
         self.app_captures: dict[asyncio.Task[None], str] = {}
         self.app_connections: dict[tuple[str | None, str], str] = {}
@@ -646,6 +660,7 @@ class CodexWorker:
         settings["prompt_rewind"] = pinned
         settings["manual_compaction"] = pinned
         state = self._native_controls
+        settings["mcp_oauth"] = bool(pinned and state and state.oauth_servers)
         settings["feedback_upload"] = bool(
             pinned and self.feedback_account and state
             and state.registry.can_read_config and state.registry.feedback_enabled
@@ -740,6 +755,7 @@ class CodexWorker:
             values = message.params["threadSettings"]
             if not isinstance(values, dict):
                 raise ProtocolDefect("Codex returned invalid native thread settings")
+            previous = _codex_standing.policy(self.effective)
             for key in (
                 "model",
                 "modelProvider",
@@ -759,6 +775,8 @@ class CodexWorker:
                     self.effective.pop(key, None)
             self.effective["reasoningEffort"] = values.get("effort")
             self.effective["sandbox"] = values["sandboxPolicy"]
+            if _codex_standing.policy(self.effective) != previous:
+                self._standing = _codex_standing.Standing()
 
     @property
     def connected(self) -> bool:
@@ -1530,6 +1548,15 @@ class CodexWorker:
                     if message.request_id in self._requests:
                         continue
                     if message.kind == "permission":
+                        if (
+                            params.get("threadId") == self.thread_id
+                            and params.get("turnId") == self._standing.turn
+                            and message.method in (
+                                "item/commandExecution/requestApproval",
+                                "item/fileChange/requestApproval",
+                            )
+                        ):
+                            self._standing.requested(params, message.request_id)
                         turn = self._active.get(str(params.get("turnId")))
                         item = turn.items.get(str(params.get("itemId"))) if turn else None
                         task = asyncio.create_task(
@@ -1678,6 +1705,18 @@ class CodexWorker:
         if method == "mcpServer/startupStatus/updated" and params.get("threadId") == self.thread_id:
             if params.get("status") in ("starting", "failed", "cancelled"):
                 self.app_connections.pop((params.get("environmentId"), params["name"]), None)
+        if not archival and params.get("threadId") == self.thread_id:
+            if method == "thread/closed" or (
+                method == "thread/status/changed" and params["status"]["type"] == "notLoaded"
+            ):
+                self._standing = _codex_standing.Standing()
+            elif method == "turn/started":
+                self._standing.start_turn(params["turn"]["id"])
+            elif params.get("turnId") == self._standing.turn:
+                if method == "item/completed":
+                    self._standing.completed(params["item"])
+            elif method == "turn/completed" and params["turn"]["id"] == self._standing.turn:
+                self._standing.start_turn("")
         controls.observe(self, method, params)
         if method == "account/rateLimits/updated":
             quota = params.get("rateLimits")
@@ -2332,7 +2371,9 @@ class CodexWorker:
             return await controls.apply(self, operation, target_id, args, on_native_reply)
         return f"codex-rpc/{ids[0]}"
 
-    async def _answer(self, request: CodexServerRequest, changes: object) -> None:
+    async def _answer(
+        self, request: CodexServerRequest, changes: object, *, allow_standing: bool = True,
+    ) -> None:
         params = request.params
         thread_id = str(params["threadId"])
         if thread_id != self.thread.id and thread_id not in self.client.children:
@@ -2349,43 +2390,82 @@ class CodexWorker:
             scope += "-thread"
         operation = f"request.answer.{family}.{scope}" if family else ""
 
-        if (
-            family == "mcp-permission"
-            and scope == "root"
-            and params.get("serverName") == WORKFLOW_SERVER
-            and isinstance(meta := params.get("_meta"), dict)
-            and not self.permits(operation)
-        ):
-            # These owned actions accept one native decision. Persistent grants
-            # still require the native profile's separately qualified controls.
-            if meta.get("tool_name") == HANDOFF:
-                operation = "request.answer.worktree-handoff.root"
-            elif meta.get("tool_name") in ("unlink_pull_request", "unlink_pull_requests"):
-                operation = "request.answer.pull-request-unlink.root"
-        if turn_id := params.get("turnId"):
-            turn = self._active.get(str(turn_id))
+        if request.method == "mcpServer/elicitation/request" and params.get("serverName") == WORKFLOW_SERVER:
+            # Skid's own tools have two named, single-use decisions on the root turn.
+            # An internal request can never acquire an external tool server's authority.
+            operation = ""
+            meta = params.get("_meta")
+            if family == "mcp-permission" and scope == "root" and isinstance(meta, dict):
+                if meta.get("tool_name") == HANDOFF:
+                    operation = "request.answer.worktree-handoff.root"
+                elif meta.get("tool_name") in ("unlink_pull_request", "unlink_pull_requests"):
+                    operation = "request.answer.pull-request-unlink.root"
+        turn_id = params.get("turnId")
+        turn = self._active.get(str(turn_id)) if turn_id else None
+        if turn_id:
             source_profile = turn.source_profile if turn and turn.thread == thread_id else None
         else:
             source_profile = self.qualification_settings()
         selected_grant = ""
+        standing = self._standing
+        boundary = None
+        selection: _codex_standing.Selection | None = None
+        repeat = False
 
         def source_available() -> bool:
             return source_profile is not None and source_profile == self.qualification_settings()
 
         def authorize() -> None:
+            nonlocal selection
             self.require_permits(operation)
             if not source_available():
                 raise UnsupportedCapability("Codex work settings changed before the decision")
             if selected_grant:
                 self.require_permits(selected_grant)
+            if boundary and selected_grant == operation + ".standing":
+                if (
+                    standing is not self._standing or thread_id != self.thread.id
+                    or standing.scope(
+                        family, params, request.request_id, self.effective, changes
+                    ) != boundary
+                    or (repeat and not standing.covers(boundary))
+                ):
+                    raise UnsupportedCapability("Codex approval scope changed")
+                if not repeat:
+                    selection = standing.select(params, boundary, changes)
 
         async def choice(title: str, decisions: dict[str, Any]) -> Any:
-            nonlocal selected_grant
+            nonlocal selected_grant, repeat, boundary
             grants = {
                 label: f"{operation}.{effect}"
                 for label, value in decisions.items()
                 if (effect := policy_effect(value))
             }
+            if (
+                allow_standing and scope == "root" and family in ("command", "file")
+                and "allow once" in decisions
+            ):
+                boundary = standing.scope(
+                    family, params, request.request_id, self.effective, changes
+                )
+                if boundary and self.permits(operation + ".standing"):
+                    if source_available() and standing.covers(boundary):
+                        selected_grant = operation + ".standing"
+                        repeat = True
+                        return "accept"
+                    title += "\n" + ("folders" if family == "file" else "sandbox working directory")
+                    title += "\n" + boundary.boundary
+                    if family == "command":
+                        title += "\nsandbox policy\n" + display_json(self.effective["sandbox"])
+                        title += "\nfile and network permissions\n" + boundary.permission
+                    decisions[boundary.label] = "accept"
+                    grants[boundary.label] = operation + ".standing"
+                elif family == "command":
+                    access, _ = _codex_standing.command_access(self.effective, params)
+                    if access == "require_escalated":
+                        title += "\nthis command requests execution outside the sandbox."
+                    else:
+                        title += "\nsandbox confinement is unverified for this command."
             labels = [
                 label for label in decisions if label not in grants or self.permits(grants[label])
             ]
@@ -2475,6 +2555,23 @@ class CodexWorker:
                     **({"strictAutoReview": True} if decision == "strict" else {}),
                 }
             case "mcpServer/elicitation/request":
+                schema = params.get("requestedSchema")
+                form = (
+                    elicitation_form(schema)
+                    if family == "mcp-form" and isinstance(schema, dict)
+                    else None
+                )
+                if family == "mcp-unfillable" or family == "mcp-form" and form is None:
+                    # Closing an unanswered request does not save a refusal on the tool server.
+                    await self.client.respond(
+                        request.request_id, {"action": "cancel", "content": None}
+                    )
+                    reason = (
+                        "requires an external page" if params.get("mode") == "url"
+                        else "requires a field this client cannot enter"
+                    )
+                    self._show_output(f"{params['serverName']} {reason}. request canceled.", work_id)
+                    return
                 if not family:
                     await self.terminal.ask(
                         "approval",
@@ -2501,55 +2598,43 @@ class CodexWorker:
                     # Native permission metadata also repeats the tool arguments in display text.
                     # Show the exact selection and full prompt once in the ordinary approval.
                     message = _show_operation({"serverName": WORKFLOW_SERVER, "_meta": {"tool_name": HANDOFF, "tool_params": args}})
-                if family == "mcp-form":
-                    from jsonschema import Draft202012Validator
-
-                    from ._structured_output import OutputSchemaMismatch, parse_structured_output
-                    from ._value_types import thaw_json_value
-
-                    schema = params.get("requestedSchema")
-                    if not isinstance(schema, dict):
-                        raise ProtocolDefect("Codex returned an invalid form schema")
-                    validator = Draft202012Validator(
-                        {**schema, "additionalProperties": False},
-                        format_checker=Draft202012Validator.FORMAT_CHECKER,
-                    )
-
-                    def form(value: str) -> bool:
-                        if value == "cancel":
-                            return True
-                        try:
-                            content = thaw_json_value(parse_structured_output(value))
-                        except OutputSchemaMismatch:
-                            return False
-                        return isinstance(content, dict) and validator.is_valid(content)
-
+                if form is not None:
+                    server = str(params["serverName"])
+                    meta = params.get("_meta")
+                    tool = meta.get("tool_name") if isinstance(meta, dict) else None
+                    source = f"{server} · {tool}" if isinstance(tool, str) and tool else server
+                    if source == server and turn and turn.thread == thread_id:
+                        # A standalone server request has no calling-item id on this protocol.
+                        active = [
+                            item["tool"] for item in turn.items.values()
+                            if item.get("type") == "mcpToolCall" and item.get("server") == server
+                            and isinstance(item.get("tool"), str)
+                        ]
+                        if len(active) == 1:
+                            source += f" · running tool: {active[0]}"
                     answer, _ = await self.terminal.ask(
                         "question",
-                        message,
-                        "enter the requested fields as a json object, or cancel.",
-                        form,
+                        str(params.get("message") or "provide the requested information"),
+                        f"send answers to {server}, decline to provide them, or cancel the request.",
+                        lambda value: form.response(value) is not None,
                         operation=operation,
                         source_available=source_available,
                         work_id=work_id,
                         request_id=request_id,
-                        choices=["cancel"],
+                        choices=["decline", "cancel"],
                         allows_text=True,
+                        form={"label": source, "fields": form.fields},
                     )
-                    response = (
-                        {"action": answer, "content": None}
-                        if answer == "cancel"
-                        else {
-                            "action": "accept",
-                            "content": thaw_json_value(parse_structured_output(answer)),
-                        }
-                    )
+                    submitted = form.response(answer)
+                    if submitted is None:
+                        raise ProtocolDefect("Recorded Codex reply does not match its form")
+                    response = submitted
                 else:
                     response = await choice(message, mcp_choices(family, params))
             case "item/fileChange/requestApproval":
                 decisions = {
                     "allow once": "accept",
-                    "allow these files this session": "acceptForSession",
+                    "deny and continue": "decline",
                     "cancel turn": "cancel",
                 }
                 if changes is None:
@@ -2582,7 +2667,10 @@ class CodexWorker:
             case "item/commandExecution/requestApproval":
                 decision = await choice(
                     f"codex requested command access\n{_show_operation(params)}",
-                    command_choices(params),
+                    {
+                        label: decision for label, decision in command_choices(params).items()
+                        if family != "command" or decision != "acceptForSession"
+                    },
                 )
                 response = {"decision": decision}
             case "execCommandApproval" | "applyPatchApproval":
@@ -2601,6 +2689,11 @@ class CodexWorker:
         try:
             await self.client.respond(request.request_id, response, on_write=authorize)
         except UnsupportedCapability:
+            if repeat:
+                # An automatic answer lost its scope before the actual write.
+                # No human answer was recorded. Leave the native request actionable.
+                await self._answer(request, changes, allow_standing=False)
+                return
             # The write guard rejected this response before contacting the provider.
             # Keep its native request visible until Codex withdraws it.
             await self.terminal.ask(
@@ -2615,6 +2708,9 @@ class CodexWorker:
                 request_id=request_id,
             )
             return
+        if selection is not None:
+            selection.written = True
+            standing.retain(selection)
         self.terminal.answer_submitted(request_id)
 
 
