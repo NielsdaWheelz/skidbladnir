@@ -372,7 +372,8 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         }
         return when (val result = GatewayClient.call(paired(machine), method, listOf("v1") + path, encoded, null, { it },
             query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = responseLimit,
-            conflictBody = conflictBody)) {
+            conflictBody = conflictBody, linkedFileRead = method == "POST" && body?.objectAt("linkedFile") != null &&
+                (path == listOf("review-pages") || path == listOf("app-history")))) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
         }

@@ -15,7 +15,7 @@ escape closes the current view, returns from a jump or dismisses a suggestion fi
 
 **source selections.** select across the visible cells of each block. copy and quote use the original bytes between the first and last selected cells, including enclosed markdown syntax. a closed body contributes no bytes. finding or jumping to an occurrence opens its fold and step.
 
-**linked files.** open a file link in a completed reply or use **read history** in the saved-conversation picker. skid shows the source machine and resolved path. choose **open file** to read it. an external html report keeps its headings and tables. scripts, forms and neighboring files stay inactive. svg opens as source text. select the link again if the file changes.
+**linked files.** select a completed reply. in the terminal, press **o** and choose the file. on android, tap **inspect file** or **linked files**. for a saved conversation, use **alt-h** in the terminal picker or tap **read history** on android. skid shows the source machine and resolved path. choose **open file** to read it. an external html report keeps its headings and tables. scripts, forms and neighboring files stay inactive. svg opens as source text. select the link again if the file changes.
 
 **pull requests.** type `#` in the composer to search the selected checkout. enter attaches the selected title, branches, state and address to the draft. `ctrl+l` saves a bookmark on the conversation. a full github pull-request url can be saved offline. skid fills in its details when that checkout can read it again. android offers the same choices under **pull requests**.
 

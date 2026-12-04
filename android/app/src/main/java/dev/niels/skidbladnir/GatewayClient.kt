@@ -90,10 +90,10 @@ internal fun Response.readGatewayBody(limit: Int = MAXIMUM_HTTP_BODY_BYTES): Str
  * A code this release does not know is still the gateway's answer: it reads as the generic
  * [ApiErrorCode.InternalError], with the gateway's own message and dispatch.
  */
-internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFailure {
-    if (status == 403) return GatewayFailure.Transport
+internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRead: Boolean = false): GatewayFailure {
     return try {
         val envelope = productJson.decodeFromString<ErrorEnvelope>(encoded)
+        if (status == 403 && !(linkedFileRead && envelope.code == "LinkedFileNotReadable")) return GatewayFailure.Transport
         val dispatch = when (envelope.dispatch) {
             null -> null
             "not_sent" -> MutationDispatch.NotSent
@@ -500,6 +500,7 @@ internal object GatewayClient {
         client: OkHttpClient = http,
         maximumResponseBytes: Int = MAXIMUM_HTTP_BODY_BYTES,
         conflictBody: Boolean = false, // a 409 carrying the operation's own result, as the managed editor answers a stale revision
+        linkedFileRead: Boolean = false,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.oneShotJsonBody()).build())
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
@@ -515,7 +516,7 @@ internal object GatewayClient {
                         val ownBody = it.isSuccessful || conflictBody && it.code == 409
                         val text = it.readGatewayBody(if (ownBody) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES)
                         if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) GatewayResult.Success(decode(text))
-                        else decodeGatewayHttpFailure(it.code, text).let { failure ->
+                        else decodeGatewayHttpFailure(it.code, text, linkedFileRead).let { failure ->
                             // The managed editor returns its authoritative state alongside the 409 envelope.
                             if (conflictBody && it.code == 409 &&
                                 (failure !is GatewayFailure.Api || failure.wireCode == "ReviewEditorConflict")) GatewayResult.Success(decode(text))
