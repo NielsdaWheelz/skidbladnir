@@ -30,6 +30,7 @@ from ._input_attachments import (
 )
 from ._input_history import InputBindings, TimedInput, native_input_text
 from ._review_items import ProposedPlan, block, display_json, tool_content, visible_text
+from ._review_steps import claude_step
 from ._workflow_output import CLAUDE_SENT_MESSAGE
 from .errors import SessionMismatch
 
@@ -366,6 +367,8 @@ def content_blocks(
                 row = _reply_figures.assistant(row, text)
                 if lines := commands(text):
                     row["shellLines"] = lines
+            if step := claude_step(part, row["id"], row["visibleText"]):
+                row["step"] = step
             result.append(row)
         if kind == "tool_use" and part.get("name") == "ExitPlanMode":
             if plan := proposed_plan(part.get("input")):
@@ -375,18 +378,18 @@ def content_blocks(
                         plan,
                     )
                 )
+    tool_ids = [p.get("tool_use_id") for p in parts if isinstance(p, dict) and p.get("type") == "tool_result"]
     if declined:
-        result.append(
-            block(
-                "claude", thread, turn, f"{item}/diff", "file_change", cutoff, "File edit declined"
-            )
-        )
+        row = block("claude", thread, turn, f"{item}/diff", "file_change", cutoff, "File edit declined")
+        if len(tool_ids) == 1 and tool_ids[0]:
+            row["step"] = {"id": tool_ids[0]}
+        result.append(row)
     elif isinstance(tool_result, dict) and isinstance(tool_result.get("filePath"), str):
         patch = tool_result.get("structuredPatch")
         if (
             isinstance(patch, list)
             and patch
-            and sum(isinstance(p, dict) and p.get("type") == "tool_result" for p in parts) == 1
+            and len(tool_ids) == 1
             and not any(isinstance(p, dict) and p.get("is_error") is True for p in parts)
         ):
             lines = [tool_result["filePath"]]
@@ -422,6 +425,13 @@ def content_blocks(
                             "path": tool_result["filePath"],
                         }
                     ]
+                if tool_ids[0]:
+                    row["step"] = {
+                        "id": tool_ids[0],
+                        "body": {"startByte": len(head.encode()), "endByte": len(row["visibleText"].encode())},
+                        "added": sum(line.startswith("+") for hunk in patch for line in hunk["lines"]),
+                        "removed": sum(line.startswith("-") for hunk in patch for line in hunk["lines"]),
+                    }
                 result.append(row)
     return result
 
@@ -715,6 +725,8 @@ class ClaudeHistory:
                     "type": kind,
                     "offset": offset,
                     "starts": starts,
+                    "timestamp": row.get("timestamp"),
+                    "error": row.get("isApiErrorMessage") is True,
                     "finished": kind == "assistant"
                     and (row.get("message") or {}).get("stop_reason")
                     in ("end_turn", "stop_sequence"),
@@ -1664,6 +1676,7 @@ class ClaudeHistory:
                 )
                 blocks = []
                 completions = []
+                turns = {}
                 read_bytes = 0
                 for _ in range(1 if single else 16):
                     if cancelled and cancelled():
@@ -1675,6 +1688,23 @@ class ClaudeHistory:
                     if read_bytes and read_bytes + addr["length"] > 65536:
                         break
                     items = self._blocks(stream, addr)
+                    root = addr.get("turn")
+                    if root and root not in turns:
+                        record = {"id": root}
+                        if (start := self.review_positions.get(root)) is not None:
+                            prompt = rows[start]
+                            if prompt["starts"] and prompt.get("timestamp"):
+                                record["startedAt"] = prompt["timestamp"]
+                        ending = None
+                        if finished := self.finished.get(root):
+                            ending = self.visible[finished[-1]]
+                        elif (end := self.review_positions.get(addr.get("review_cutoff"))) is not None:
+                            ending = rows[end]
+                        if ending:
+                            record["state"] = "failed" if ending.get("error") else "done"
+                            if ending.get("timestamp"):
+                                record["endedAt"] = ending["timestamp"]
+                        turns[root] = record
                     blocks.extend(items if step == 1 else reversed(items))
                     if items and addr.get("review_finishes_turn"):
                         completions.append(addr["uuid"])
@@ -1685,6 +1715,7 @@ class ClaudeHistory:
                 following = rows[index]["uuid"] if 0 <= index < len(rows) else ""
                 return {
                     "blocks": blocks,
+                    "turns": list(turns.values()),
                     "next_cursor": (f"row:{following}" if single else following)
                     if following
                     else "",

@@ -82,6 +82,8 @@ def retain(history: AppHistory, row: PublishedCall) -> None:
         )
     title = ref["title"]
     row["visibleText"] = title
+    if step := row.get("step"):
+        step.pop("body", None)  # The published title replaces the tool output in this projection.
     row["figures"] = [{"kind": "html", "ordinal": 0, "label": title}]
     manifest = [{"ordinal": 0, "length": size, "sha256": sha, "mimeType": "text/html"}]
     history._insert_detail(row, title, revision=revision, private={"assetManifest": manifest})

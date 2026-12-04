@@ -12,6 +12,7 @@ import subprocess
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeGuard
 from uuid import UUID, uuid4
@@ -86,7 +87,8 @@ class Seek:
     pending: asyncio.Task[dict[str, Any]] | None = None
     expiry: asyncio.TimerHandle | None = None
     right: tuple[str, int, int, int, str] | None = None
-    last_start: int = 0
+    context: list[dict] | None = field(default_factory=list)
+    context_left: int = VIEW_BUDGET
     running: bool = False
 
 
@@ -592,15 +594,54 @@ class ReviewView:
         self.provider_account: tuple[str, str] | None = None
         self.gaps: set[str] = set()
         self.generation = 0
+        self.turns: OrderedDict[tuple[str, str], dict] = OrderedDict()
         self.heads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.scopes: OrderedDict[str, ReviewView] | None = None
         self.cursor_salt = uuid4().hex
         self.revisions: OrderedDict[str, tuple[str, tuple[str, ...]]] = OrderedDict()
         self.revision_counter = 0
 
+    def observe_turn(self, native: str, record: dict) -> None:
+        key = native, record["id"]
+        previous = self.turns.get(key, {})
+        facts = {**previous, **record}
+        # A stale history read must never reopen a completed turn or erase its native failure.
+        if previous.get("state") in ("stopped", "failed") or (
+            previous.get("state") == "done" and record.get("state") == "running"
+        ):
+            facts["state"] = previous["state"]
+        _remember(self.turns, key, facts, 2048)
+        if self.history and self.history.native == native and previous != facts:
+            self.history.remember_turn(facts)
+
+    def stamp_page(self, page: dict) -> None:
+        roots = dict.fromkeys(
+            (source.get("originThread", source["thread"]), source["turn"])
+            for row in page["blocks"]
+            if (source := row["source"]).get("itemKind") in ("user", "userMessage")
+            and source.get("turn") and not source.get("nativeThread")
+            and (not row.get("workId") or source["provider"] == "codex" and row["workId"] == source["turn"])
+        )
+        running = page["thread"], page.get("current_root")
+        if running[1]:
+            roots[running] = None
+        turns = []
+        for key in roots:
+            record = self.turns.get(key, {})
+            if key == running:
+                turn = {"id": key[1], "state": "running"}
+                if start := record.get("startedAt"):
+                    turn["startedAt"] = start
+                turns.append(turn)
+            elif record.get("state") in ("done", "stopped", "failed"):
+                turns.append(record)
+        page.update(turns=turns, clock=datetime.now(UTC).isoformat())
+
     def observe_run(
         self, native: str, root: str, phase: str, *, limit: str = "", reset: int | None = None
     ) -> None:
+        if state := {"running": "running", "answered": "done", "failed": "failed", "interrupted": "stopped"}.get(phase):
+            self.observe_turn(native, {"id": root, "state": state})
         if self.history is not None and self.history.native == native:
             from ._app_lifecycle import native_run
 
@@ -659,6 +700,7 @@ class ReviewView:
         self.previous.clear()
         self.heads.clear()
         self.revisions.clear()
+        self.turns.clear()
         if self.scopes is not None:
             for view in self.scopes.values():
                 view.invalidate(removed)
@@ -1088,8 +1130,10 @@ class ReviewView:
 
     def snapshot(self, page: dict[str, Any], since: str, delta: bool) -> dict[str, Any]:
         blocks = tuple(_fingerprint(block) for block in page["blocks"])
-        metadata = _fingerprint({key: value for key, value in page.items() if key != "blocks"})
-        state = metadata, blocks
+        metadata = {key: value for key, value in page.items() if key not in ("blocks", "clock")}
+        if "lifecycle" in metadata:
+            metadata["lifecycle"] = {k: v for k, v in metadata["lifecycle"].items() if k != "observedAt"}
+        state = _fingerprint(metadata), blocks
         revision = next(reversed(self.revisions), "")
         if not revision or self.revisions[revision] != state:
             self.revision_counter += 1
@@ -1393,15 +1437,15 @@ class ReviewView:
                 self._index(item, seek.cursor)
                 match = parts[seek.next_part]
                 if item["source"] != match["source"]:
-                    if seek.verified:
-                        raise OccurrenceGone
+                    if seek.verified and not seal and seek.context is not None:
+                        seek.context_left -= _wire_size(item)
+                        if seek.context_left >= 0:
+                            seek.context.append(item)
+                        else:
+                            seek.context = None
                     continue
                 start, end = match["startByte"], match["endByte"]
                 hi = end
-                if seek.verified and (
-                    seek.last_start != 0 or end != len(item["visibleText"].encode())
-                ):
-                    raise OccurrenceGone
                 while item["source"] == match["source"]:
                     verified = _verify(item, match, seal)
                     seek.verified.append(verified)
@@ -1412,8 +1456,24 @@ class ReviewView:
                     match = parts[seek.next_part]
                     if match["source"] == item["source"] and match["endByte"] != start:
                         raise OccurrenceGone
-                seek.last_start = start
-                center = _center(item, start, hi)
+                if seal:
+                    if seek.next_part >= 0:
+                        continue
+                    self.cancel(token)
+                    verified = list(reversed(seek.verified))
+                    return {
+                        "seek_state": "found",
+                        "blocks": [],
+                        "citation": {"id": str(uuid4()), "text": _words(verified), "parts": verified},
+                    }
+
+                center = _center(item, start, hi, min(48 << 10, VIEW_BUDGET // (2 * len(parts))))
+                if seek.context is not None:
+                    seek.context_left -= _wire_size(center)
+                    if seek.context_left >= 0:
+                        seek.context.append(center)
+                    else:
+                        seek.context = None
                 if seek.right is None:
                     edge = center.get("startByte", 0) + len(center["visibleText"].encode())
                     seek.right = (
@@ -1426,17 +1486,6 @@ class ReviewView:
                 seek.blocks.append(center)
                 if seek.next_part < 0:
                     self.cancel(token)
-                    if seal:
-                        verified = list(reversed(seek.verified))
-                        return {
-                            "seek_state": "found",
-                            "blocks": [],
-                            "citation": {
-                                "id": str(uuid4()),
-                                "text": _words(verified),
-                                "parts": verified,
-                            },
-                        }
                     native, i, edge, raw_size, digest = seek.right
                     jump = self._cursor(Cursor(native, i, raw_size - edge, digest))
                     newer = self._forward_cursor(native, i, edge, raw_size, digest, jump)
@@ -1455,7 +1504,8 @@ class ReviewView:
                         older = self._cursor(Cursor(page["next_cursor"], newer=jump))
                     return {
                         "seek_state": "found",
-                        "blocks": list(reversed(seek.blocks)),
+                        "blocks": list(reversed(seek.context if seek.context is not None else seek.blocks)),
+                        **({"gaps": ["retention_limit"]} if seek.context is None else {}),
                         "older_cursor": older,
                         "newer_cursor": newer,
                     }
@@ -1553,9 +1603,9 @@ def _fit_window(
     return None, len(text[grapheme_boundary_before(text, len(text)) :].encode())
 
 
-def _center(item: dict[str, Any], start: int, end: int) -> dict[str, Any]:
+def _center(item: dict[str, Any], start: int, end: int, limit: int) -> dict[str, Any]:
     text = item["visibleText"]
-    if len(text.encode()) <= 48 << 10:
+    if len(text.encode()) <= limit:
         return item
     # A result may have megabytes of neighbors. Keep only real editable
     # positions around the selection. The item cursor supplies other windows.
