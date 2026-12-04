@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -82,9 +83,6 @@ def _elicitation_field(key: str, definition: object, required: bool) -> dict[str
             return None
     title = definition.get("title")
     row = field(key, title if isinstance(title, str) and title else key, kind, required=required)
-    description = definition.get("description")
-    if isinstance(description, str) and description:
-        row["description"] = description
     if "oneOf" in definition:
         options = definition["oneOf"]
         if not isinstance(options, list) or not all(
@@ -113,9 +111,32 @@ def _elicitation_field(key: str, definition: object, required: bool) -> dict[str
             }
             if labels:
                 row["choiceLabels"] = labels
-    minimum = definition.get("minimum")
-    if kind == "integer" and type(minimum) is int and -(2**63) <= minimum < 2**63:
-        row["min"] = minimum
+    hints = []
+    if kind == "text":
+        formats = {"email": "email address", "uri": "absolute URI", "date": "date (YYYY-MM-DD)",
+                   "date-time": "date and time with a time zone"}
+        if isinstance(name := definition.get("format"), str) and name in formats:
+            hints.append(formats[name])
+        for keyword, qualifier in (("minLength", "at least"), ("maxLength", "at most")):
+            if type(length := definition.get(keyword)) is int:
+                hints.append(f"{qualifier} {length} characters")
+    elif kind == "integer":
+        for keyword, qualifier in (("minimum", "at least"), ("maximum", "at most")):
+            if (bound := definition.get(keyword)) is None:
+                continue
+            if type(bound) not in (int, float) or type(bound) is float and not math.isfinite(bound):
+                return None
+            limit = math.ceil(bound) if keyword == "minimum" else math.floor(bound)
+            if keyword == "minimum" and limit >= 2**63 or keyword == "maximum" and limit < -(2**63):
+                return None  # No value this integer editor can send satisfies the bound.
+            if -(2**63) <= limit < 2**63:
+                if keyword == "minimum":
+                    row["min"] = limit
+                hints.append(f"{qualifier} {limit}")
+    if isinstance(description := definition.get("description"), str) and description:
+        hints.append(description)
+    if hints:
+        row["description"] = " · ".join(hints)
     return row
 
 
@@ -137,6 +158,11 @@ def elicitation_form(schema: dict[str, Any]) -> ElicitationForm | None:
                 return None
             continue
         default = definition.get("default")
+        if row["kind"] == "integer" and default is not None:
+            if type(default) is float and default.is_integer():
+                default = int(default)
+            if type(default) is not int or not -(2**63) <= default < 2**63:
+                default = None
         if default is not None and Draft202012Validator(
             definition, format_checker=Draft202012Validator.FORMAT_CHECKER
         ).is_valid(default):
