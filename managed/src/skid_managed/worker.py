@@ -2956,7 +2956,9 @@ class Worker:
         thread = self.provider.thread_id
         if selection := request.get("detail"):
             if (
-                set(request) - {"plan_offset", "figure"} != {"op", "account", "thread", "epoch", "detail"}
+                set(request) - {"plan_offset", "figure", "linked_file_index"} != {"op", "account", "thread", "epoch", "detail"}
+                or "linked_file_index" in request and (type(request["linked_file_index"]) is not int
+                    or request["linked_file_index"] < 0 or "plan_offset" in request or "figure" in request)
                 or not isinstance(selection, dict)
                 or set(selection) != {"sourceThreadId", "sourceItemId", "revision"}
                 or not all(isinstance(value, str) for value in selection.values())
@@ -2969,7 +2971,7 @@ class Worker:
             history = self.view.history
             if history is None:
                 return {"state": "unavailable"}
-            detail = history.item_detail(selection)
+            detail = history.item_detail(selection, link_index=request.get("linked_file_index"))
             if detail is None:
                 return {"state": "position_unavailable"}
             if "figure" in request:
@@ -2984,8 +2986,8 @@ class Worker:
                     return {"state": "position_unavailable"}
                 detail = {**detail, "visibleText": "", "figure": figure}
             detail.pop("assetManifest", None)
-            if detail.get("figures") and len(detail["visibleText"].encode()) > 64 * 1024:
-                # Large source uses the selected figure's paged source representation.
+            if "linked_file_index" in request or detail.get("figures") and len(detail["visibleText"].encode()) > 64 * 1024:
+                # Target selection needs only the source address and its exact offer.
                 detail = {**detail, "visibleText": ""}
             if "plan_offset" in request:
                 from ._proposed_plan import export_page
@@ -3527,6 +3529,7 @@ class Worker:
                     ):
                         response.update(
                             review_input_history=_INPUT_HISTORY_PROTOCOL,
+                            linked_file="review-linked-file/1",
                             thread=self.provider.thread_id,
                             epoch=self.editor.epoch,
                         )

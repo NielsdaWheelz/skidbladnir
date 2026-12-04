@@ -56,7 +56,9 @@ func (g *Gateway) appHistory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !api.ValidUUID(q.Thread) || (q.Item != "" && !api.ValidUUID(q.Item)) || len(q.After) > 4096 {
+	selection := q.LinkedFile
+	if !api.ValidUUID(q.Thread) || (q.Item != "" && !api.ValidUUID(q.Item)) || len(q.After) > 4096 ||
+		selection != nil && (q.After != "" || q.Item == "" || !selection.Valid()) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
@@ -65,9 +67,24 @@ func (g *Gateway) appHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apiError{api.Error{Code: "AppHistoryUnavailable", Message: "saved app history is unavailable for that conversation or reading position."}, http.StatusConflict})
 		return
 	}
+	if selection != nil {
+		if out.Thread.ThreadID != q.Thread || out.Thread.EnvironmentID != g.machine.String() || len(out.Messages) != 1 {
+			writeError(w, errorLinkedUnavailable)
+			return
+		}
+		row := out.Messages[0]
+		if row.ID != q.Item || row.Role != "assistant" || row.NativeThreadID == "" || row.NativeTurnID == "" || row.NativeItemID == "" {
+			writeError(w, errorLinkedUnavailable)
+			return
+		}
+		scope := []string{"saved", q.Thread, q.Item, row.Provider, row.Account, row.NativeThreadID, row.NativeTurnID, row.NativeItemID}
+		g.readLinkedFile(w, r.Context(), scope, row.LinkedFiles, *selection, nil)
+		return
+	}
 	byAccount := make(map[string]messageQuestions)
 	rows := out.Messages[:0]
 	for _, row := range out.Messages {
+		hideLinkDestinations(row.LinkedFiles)
 		if row.Provider == "codex" && (row.MessageQuestion != nil || row.Role == "user" && q.Item == "") {
 			states, found := byAccount[row.Account]
 			if !found {

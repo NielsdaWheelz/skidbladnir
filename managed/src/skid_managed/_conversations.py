@@ -752,7 +752,8 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         row = max(rows, key=lambda r: r["updated"])
         return {
             **reference_page(
-                results, row, request.get("after", ""), request.get("item", ""), with_activity=True
+                results, row, request.get("after", ""), request.get("item", ""), with_activity=True,
+                link_index=request.get("linkIndex")
             ),
             "thread": {
                 "environmentId": environment,

@@ -64,6 +64,7 @@ type Gateway struct {
 	stateDir         string
 	quota            *quota.Observer
 	usage            quotaState
+	linkedFile       linkedFileCache
 	questionMu       sync.Mutex // serializes optional question decisions with cold writer startup
 	delegationMu     sync.Mutex // serializes task admission and parent stop intent
 	pullWatchChanged chan struct{}

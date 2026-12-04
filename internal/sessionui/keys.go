@@ -60,6 +60,8 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		m.editMetadataText(change(m.metadata.draft))
 	case m.fold.kind == foldParent && !m.parentEditor.settling && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
+	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
+		return nil
 	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
 		p := m.fold.conversations
 		value := change(p.bulkWake)

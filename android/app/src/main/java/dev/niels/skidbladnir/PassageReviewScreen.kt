@@ -45,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -373,6 +374,17 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         val actor = live?.target
         if (selectedBlock != null && reader.workCurrent && page != null && page.workId == null &&
             epoch != null && page.epoch == epoch && page.conversation == live.conversation && actor != null) {
+            remember(page.blocks, selectedBlock) { reading.fileOffers(selectedBlock) }?.let { files ->
+                val item = buildJsonObject {
+                    put("kind", "conversation")
+                    put("target", target.pane.wire())
+                    put("epoch", epoch)
+                    put("conversation", productJson.encodeToJsonElement(page.conversation))
+                    put("detail", productJson.encodeToJsonElement(files.detail))
+                }
+                LinkedFileButtons(controller.reviewGateway, target.machineHandle, controller.machineLabel(target.machineHandle),
+                    "review-pages", item, files.linkedFiles, files.linkedFileNotice)
+            }
             OutputActionButton(selectedBlock, epoch, !busy && drafts.workPending == null, onTemplate = { template ->
                 act {
                     drafts.useOutputTemplate(template)

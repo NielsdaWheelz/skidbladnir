@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-from . import _mcp_apps, _published_html, _reply_figures
+from . import _linked_files, _mcp_apps, _published_html, _reply_figures
 from ._question_history import QuestionFiles, SubmittedFiles
 from ._review_items import ProposedPlan, block, item_position
 from ._worker_review import replace_file
@@ -132,11 +132,50 @@ def _role(kind: str) -> str:
 
 
 def _message_source(row: dict[str, Any]) -> str:
-    return _json({**row["source"], **{key: row[key] for key in ("detail", "shellLines", "figures", "authoredAction") if row.get(key)}})
+    source = {**row["source"], **{k: row[k] for k in ("detail", "shellLines", "figures", "authoredAction") if row.get(k)}}
+    if isinstance(row, _reply_figures.ReplyMarkdown) and row.link_catalog:
+        source["linkedFileCatalog"] = row.link_catalog
+    return _json(source)
 
 
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _original_links(results, environment, app, catalog, origin, provider, account, native, turn, item):
+    if not catalog or catalog.get("environment") != environment:
+        return None
+    owner = catalog["thread"]
+    if origin in ("live", "native") and owner == app:
+        return catalog
+    if origin != "fork" or owner == app:
+        return None
+    # A fork retains an address. Read the original host's visible app item
+    # again, including on selection, so a removed or replaced source expires.
+    from ._conversations import _records
+
+    try:
+        rows = _records(results, environment, threads={owner})
+        if not rows or any(r.get("closedReason") for r in rows):
+            return None
+        with closing(open_history(_path(results, owner))) as db:
+            found = db.execute(
+                """SELECT json_extract(m.source,'$.linkedFileCatalog') FROM messages m
+                   JOIN sessions s ON m.session=s.id JOIN details d ON d.session=s.id AND d.item=m.item
+                   JOIN app ON app.environment=? AND app.thread=?
+                   WHERE s.provider=? AND s.account=? AND s.native=? AND m.turn=? AND m.item=?
+                   AND m.kind IN ('assistant','agentMessage') AND m.origin IN ('live','native')
+                   AND d.revision=? AND json_extract(m.source,'$.detail.revision')=d.revision
+                   AND json_extract(d.block,'$.source.turn')=m.turn AND json_extract(d.block,'$.source.itemKind')=m.kind""",
+                (environment, owner, provider, account, native, turn, item, catalog["revision"]),
+            ).fetchall()
+            if len(found) == 1 and found[0][0]:
+                original = json.loads(found[0][0])
+                if original["thread"] == owner and original["environment"] == environment and original["revision"] == catalog["revision"]:
+                    return original
+    except (OSError, sqlite3.Error, ValueError):
+        pass
+    return None
 
 
 class AppHistory:
@@ -161,6 +200,7 @@ class AppHistory:
             binding["provider"],
         )
         self.account = binding["account"]
+        self.results, self.environment = results, binding["environment"]
         self.question_files = QuestionFiles(results, self.account)
         path = _path(results, self.thread)
         owner = binding["environment"], self.thread
@@ -304,7 +344,27 @@ class AppHistory:
             (self.session, item, revision, _json({**row, **(private or {}), "visibleText": text})),
         )
 
-    def item_detail(self, selection: dict[str, Any]) -> dict[str, Any] | None:
+    def local_reply(self, row: _reply_figures.ReplyMarkdown, revision: str) -> bool:
+        source = row["source"]
+        if source.get("originThread") or source["provider"] != self.provider:
+            return False
+        # A native archive may present the completed item before the live feed.
+        # Bind it to a locally admitted turn or a previously verified occurrence.
+        current = self.db.execute(
+            """SELECT origin,json_extract(source,'$.linkedFileCatalog.revision') FROM messages
+               WHERE session=? AND turn=? AND item=? AND kind=?""",
+            (self.session, source["turn"], source["item"], source["itemKind"]),
+        ).fetchone()
+        if current and current[0] not in ("live", "native"):
+            return False
+        if row.completed_here or current and current[1] == revision:
+            return True
+        return bool(row["sealed"] and self.db.execute(
+            "SELECT 1 FROM authored WHERE session=? AND turn=? LIMIT 1",
+            (self.session, source["turn"]),
+        ).fetchone())
+
+    def item_detail(self, selection: dict[str, Any], *, link_index: int | None = None) -> dict[str, Any] | None:
         found = self.db.execute(
             """SELECT d.block,s.id,s.account,s.native FROM details d JOIN sessions s ON s.id=d.session
                WHERE s.native=? AND d.item=? AND d.revision=? LIMIT 2""",
@@ -314,14 +374,21 @@ class AppHistory:
             return None
         raw, session, account, native = found[0]
         row = json.loads(raw)
-        if row.get("figures"):
+        row.pop("linkedFiles", None)
+        if row.get("figures") or row["source"]["itemKind"] in {"assistant", "agentMessage"}:
             current = self.db.execute(
-                """SELECT json_extract(source,'$.detail.revision') FROM messages
+                """SELECT json_extract(source,'$.detail.revision'),json_extract(source,'$.linkedFileCatalog'),origin FROM messages
                    WHERE session=? AND item=? AND turn=? AND kind=?""",
                 (session, selection["sourceItemId"], row["source"]["turn"], row["source"]["itemKind"]),
             ).fetchone()
             if current and current[0] and current[0] != selection["revision"]:
                 row["superseded"] = True
+            if current and current[0] == selection["revision"] and current[1]:
+                source = row["source"]
+                catalog = _original_links(self.results, self.environment, self.thread, json.loads(current[1]),
+                                          current[2], source["provider"], account, native, source["turn"], source["item"])
+                if catalog:
+                    _linked_files.project(row, catalog, link_index)
         if session != self.session:
             source = row["source"]
             if not self.db.execute(
@@ -509,6 +576,10 @@ class AppHistory:
                         "INSERT INTO sessions(provider,account,native) VALUES (?,?,?)", address
                     ).lastrowid
                 visit = visits[address]
+                copied = json.loads(original)
+                if catalog := copied.get("linkedFileCatalog"):
+                    copied["linkedFileCatalog"] = {key: catalog[key] for key in ("thread", "environment", "revision")}
+                    original = _json(copied)
                 sequence = self.db.execute(
                     """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                        VALUES ((SELECT sequence FROM next_message),?,?,?,?,?,?,?,'fork')""",
@@ -713,7 +784,7 @@ class AppHistory:
             after = 0 if ascending else 2**63 - 1
         compare, order = (">", "ASC") if ascending else ("<", "DESC")
         found = self.db.execute(
-            f"""SELECT m.sequence,m.session,s.account,s.native,m.source,coalesce(a.body,m.body),a.action,
+            f"""SELECT m.sequence,m.session,s.account,s.native,m.source,coalesce(a.body,m.body),a.action,m.origin,
                    CASE WHEN json_extract(m.source,'$.detail') IS NULL THEN
                       (SELECT json_extract(d.block,'$.detail') FROM details d WHERE d.session=m.session AND d.item=m.item
                        ORDER BY d.rowid DESC LIMIT 1) END
@@ -724,11 +795,12 @@ class AppHistory:
             (after,),
         ).fetchall()
         blocks = []
-        for _, session, account, native, source_json, body, action, detail in found[:16]:
+        for _, session, account, native, source_json, body, action, origin, detail in found[:16]:
             source = json.loads(source_json)
             selected = source.pop("detail", None)
             shell_lines = source.pop("shellLines", [])
             figures = source.pop("figures", [])
+            link_catalog = source.pop("linkedFileCatalog", None)
             echoed_action = source.pop("authoredAction", None)
             question = source.pop("messageQuestion", None)
             source.pop("questionPosition", None)
@@ -766,6 +838,11 @@ class AppHistory:
                 row["messageQuestion"] = question
             if figures:
                 row["figures"] = figures
+            if link_catalog:
+                catalog = _original_links(self.results, self.environment, self.thread, link_catalog, origin,
+                                          source["provider"], account, native, source["turn"], source["item"])
+                if catalog:
+                    _linked_files.project(row, catalog)
             if shell_lines:
                 row["shellLines"] = shell_lines
             if selected:
@@ -804,11 +881,31 @@ class AppHistory:
             return json.loads(row[0])
 
     def display(self, row: dict[str, Any]) -> dict[str, Any]:
-        if (isinstance(row, ProposedPlan | _reply_figures.ReplyMarkdown | _published_html.PublishedCall) or getattr(row, "images", None)) and "detail" not in row:
+        if (
+            (isinstance(row, ProposedPlan | _reply_figures.ReplyMarkdown | _published_html.PublishedCall)
+             or getattr(row, "images", None))
+            and "detail" not in row and not getattr(row, "completed_here", False)
+        ):
             # Claude may first supply a full ExitPlanMode item in its canonical journal.
             # Retain that occurrence along with its revision so an inclusive fork can inherit it.
             self.observe(row, origin="native")
         source = row["source"]
+        if (
+            row["sealed"] and not row.get("linkedFiles") and self._root(row)
+            and source["itemKind"] in {"assistant", "agentMessage"}
+        ):
+            # A canonical replacement can have no eligible links at all. Expire
+            # the previous offer even when this row has no immutable detail.
+            address = self.session, source["turn"], source["item"], source["itemKind"]
+            if self.db.execute(
+                """SELECT 1 FROM messages WHERE session=? AND turn=? AND item=? AND kind=?
+                   AND json_type(source,'$.linkedFileCatalog') IS NOT NULL""", address
+            ).fetchone():
+                with self.db:
+                    self.db.execute(
+                        """UPDATE messages SET source=json_remove(source,'$.linkedFileCatalog')
+                           WHERE session=? AND turn=? AND item=? AND kind=?""", address
+                    )
         if source.get("itemKind") in {"mcpToolCall", "tool_result"} and self._root(row):
             app = _mcp_apps.offer(self.db, self.thread, self.session, source["turn"], source["item"])
             if app:
@@ -870,6 +967,8 @@ class AppHistory:
         kind = source["itemKind"]
         with self.db:
             _reply_figures.retained(self, row)
+            if origin == "native" and isinstance(row, _reply_figures.ReplyMarkdown) and "detail" not in row:
+                return
             if isinstance(row, ProposedPlan) and "detail" not in row:
                 self._insert_detail(row, row.markdown)
             self.db.execute(
@@ -955,7 +1054,7 @@ class AppHistory:
         # One transaction prevents a partially imported prefix from becoming visible.
         with self.db:
             for row in recent:
-                _reply_figures.retained(self, row)
+                _reply_figures.retained(self, row, imported=True)
                 if isinstance(row, ProposedPlan):
                     self._insert_detail(row, row.markdown)
                 source = row["source"]
@@ -991,8 +1090,11 @@ def reference_page(
     selected: str = "",
     *,
     with_activity: bool = False,
+    link_index: int | None = None,
 ) -> dict[str, Any]:
     """Read only saved visible text. The caller owns the independent visibility check."""
+    if link_index is not None and (type(link_index) is not int or link_index < 0 or not selected or cursor or not with_activity):
+        raise ValueError("invalid saved link selection")
     app = binding["thread"]
     scope_key = selected or ("history" if with_activity else "messages")
     path = _path(results, app)
@@ -1002,8 +1104,9 @@ def reference_page(
         ]:
             raise ValueError("wrong app history")
         seq, offset, digest = 0, 0, ""
+        file_start, file_revision = 0, ""
         if cursor:
-            owner, scope, seq, offset, digest = json.loads(
+            owner, scope, seq, offset, digest, *files = json.loads(
                 base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
             )
             if (
@@ -1015,10 +1118,14 @@ def reference_page(
                 or offset < 0
             ):
                 raise ValueError("invalid app history cursor")
+            if files:
+                file_start, file_revision = files
+                if type(file_start) is not int or file_start < 0 or not isinstance(file_revision, str):
+                    raise ValueError("invalid link position")
         messages = db.execute(
             """SELECT m.sequence,m.role,coalesce(a.body,m.body),a.action,s.provider,s.account,
                       s.native,m.turn,m.item,m.origin,f.public_id,f.action,mc.id,json_extract(mc.metadata,'$.title'),
-                      json_extract(m.source,'$.messageQuestion')
+                      json_extract(m.source,'$.messageQuestion'),json_extract(m.source,'$.linkedFileCatalog')
                FROM messages m JOIN sessions s ON s.id=m.session
                LEFT JOIN mcp_apps mc ON mc.session=m.session AND mc.turn=m.turn AND mc.item=m.item
                LEFT JOIN fork_items f ON f.sequence=m.sequence
@@ -1029,6 +1136,7 @@ def reference_page(
         rows: list[dict] = []
         question_owners: dict[tuple[str, str], dict[str, SubmittedFiles]] = {}
         left, following = 20000, ""
+        link_bytes = _linked_files.PAGE_BYTES
         for (
             number,
             role,
@@ -1045,6 +1153,7 @@ def reference_page(
             mcp_id,
             mcp_title,
             question_json,
+            linked_files,
         ) in messages:
             if origin == "question":
                 scope = account, native
@@ -1063,10 +1172,18 @@ def reference_page(
             if offset and (
                 number != seq
                 or hashlib.sha256(text.encode()).hexdigest() != digest
-                or offset >= len(text)
+                or offset > len(text) or offset == len(text) and not file_revision
             ):
                 raise ValueError("saved message changed")
-            if not left or len(rows) >= 48:
+            catalog = None
+            if with_activity and linked_files:
+                catalog = _original_links(results, binding["environment"], app, json.loads(linked_files),
+                                          origin, provider, account, native, turn, item)
+            if file_revision and (not catalog or catalog["revision"] != file_revision or number != seq or file_start > len(catalog["entries"])):
+                raise ValueError("saved link source changed")
+            start = link_index if link_index is not None else file_start
+            links, remaining = _linked_files.page(catalog, start, link_bytes, single=link_index is not None) if catalog else ([], link_bytes)
+            if not left or len(rows) >= 48 or rows and catalog and start < len(catalog["entries"]) and not links:
                 following = _cursor(app, scope_key, number, 0, "")
                 break
             part = text[offset : offset + left]
@@ -1085,6 +1202,9 @@ def reference_page(
                     **({"actionId": action} if action else {}),
                 }
             )
+            if links:
+                rows[-1]["linkedFiles"] = links
+                link_bytes = remaining
             if (
                 question_json and origin == "live" and not inherited_id
                 and (not selected or (provider, account, native) == (binding["provider"], binding["account"], binding["native"]))
@@ -1092,17 +1212,20 @@ def reference_page(
                 group = json.loads(question_json)
                 if group["id"] == public_id:
                     rows[-1]["messageQuestion"] = group
-            if offset + len(part) < len(text):
+            next_file = start + len(links)
+            more_links = catalog and next_file < len(catalog["entries"])
+            if link_index is None and (offset + len(part) < len(text) or more_links):
                 following = _cursor(
                     app,
                     scope_key,
                     number,
                     offset + len(part),
                     hashlib.sha256(text.encode()).hexdigest(),
+                    *([next_file, catalog["revision"]] if catalog else []),
                 )
                 break
             left -= len(part)
-            offset = 0
+            offset, file_start, file_revision = 0, 0, ""
             if selected:
                 break
         if (selected or offset) and not rows:
@@ -1121,9 +1244,9 @@ def reference_page(
         }
 
 
-def _cursor(app: str, selected: str, seq: int, offset: int, digest: str) -> str:
+def _cursor(app: str, selected: str, seq: int, offset: int, digest: str, *files: int | str) -> str:
     return (
-        base64.urlsafe_b64encode(_json([app, selected, seq, offset, digest]).encode())
+        base64.urlsafe_b64encode(_json([app, selected, seq, offset, digest, *files]).encode())
         .decode()
         .rstrip("=")
     )

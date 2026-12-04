@@ -264,6 +264,8 @@ def render_text(kind: str, name: str, text: str, clipped: bool, size: int | None
 
 def render(kind: str, name: str, data: bytes) -> str:
     suffix = Path(name).suffix.lower()
+    if kind == "html":
+        return passive(data.decode("utf-8-sig"))
     if kind in {"table", "markdown", "mermaid", "text"}:
         return render_text(
             kind,

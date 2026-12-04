@@ -22,6 +22,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	LinkedFileIndex          *int                        `json:"linked_file_index,omitempty"`
 	MessageQuestionID        string                      `json:"message_question,omitempty"`
 	MCPAppSource             string                      `json:"mcp_app_source,omitempty"`
 	MCPApp                   *api.MCPAppRequest          `json:"mcp_app,omitempty"`
@@ -285,6 +286,9 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 	if request.Detail != nil {
 		input.Detail, input.Epoch, input.PlanOffset = request.Detail, request.Epoch, request.PlanOffset
 		input.Figure = request.Figure
+		if link := request.LinkedFile; link != nil {
+			input.LinkedFileIndex = &link.LinkIndex
+		}
 	}
 	if input.Delta && CheckSessionProtocol(ctx, path) != nil {
 		input.Delta = false

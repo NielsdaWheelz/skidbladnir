@@ -308,7 +308,26 @@ func capturedPage(page api.ReviewPage) reading {
 		if n := len(blocks); n > 0 && (block.Continues(blocks[n-1]) ||
 			block.Source.Kind != "item" && block.Source.Kind != "pane-output" && block.StartByte > 0 && block.Source == blocks[n-1].Source &&
 				block.StartByte == blocks[n-1].StartByte+len(blocks[n-1].VisibleText)) {
-			blocks[n-1].VisibleText += block.VisibleText
+			previous := &blocks[n-1]
+			previous.VisibleText += block.VisibleText
+			if block.Detail != nil && (previous.Detail == nil || *block.Detail == *previous.Detail) && (len(block.LinkedFiles) > 0 || block.LinkedFileNotice != "") {
+				previous.Detail = block.Detail
+				if block.LinkedFileNotice != "" {
+					previous.LinkedFileNotice = block.LinkedFileNotice
+				}
+				// Source fragments carry the original, ascending link indices. A repeated
+				// prefix is already present. Append only the newly visible tail.
+				last := -1
+				if n := len(previous.LinkedFiles); n > 0 {
+					last = previous.LinkedFiles[n-1].Index
+				}
+				for i, link := range block.LinkedFiles {
+					if link.Index > last {
+						previous.LinkedFiles = append(previous.LinkedFiles[:len(previous.LinkedFiles):len(previous.LinkedFiles)], block.LinkedFiles[i:]...)
+						break
+					}
+				}
+			}
 		} else {
 			blocks = append(blocks, block)
 		}

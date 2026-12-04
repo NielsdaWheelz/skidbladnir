@@ -11,6 +11,8 @@ from functools import lru_cache
 
 from markdown_it import MarkdownIt
 
+from . import _linked_files
+
 _MARKDOWN = MarkdownIt("commonmark")
 _PAGE = 32768
 _LIMIT = 64 << 20
@@ -55,17 +57,28 @@ def diagrams(markdown: str) -> list[str]:
 
 
 class ReplyMarkdown(dict):
-    def __init__(self, row, markdown, sources):
+    def __init__(self, row, markdown, sources, files):
         super().__init__(row)
         self.markdown = markdown
         self.sources = sources
+        self.files = files
+        self.completed_here = False
+        self.link_catalog: dict | None = None
 
 
-def assistant(row, markdown: str):
+def assistant(row, markdown: str, *, visible_markdown: str | None = None):
     sources = diagrams(markdown)
-    if not sources:
+    files = []
+    if row["source"]["itemKind"] in {"agentMessage", "assistant"}:
+        files = _linked_files.links(markdown)
+        if files and visible_markdown is not None and visible_markdown != markdown:
+            # Codex hides directive attributes. Only offer destinations that
+            # occur in both the original source and the visible Markdown.
+            authored = set(files)
+            files = [link for link in _linked_files.links(visible_markdown) if link in authored]
+    if not sources and not files:
         return row
-    return ReplyMarkdown(row, markdown, sources)
+    return ReplyMarkdown(row, markdown, sources, files)
 
 
 def image_manifest(images):
@@ -80,7 +93,7 @@ def image_manifest(images):
     ]
 
 
-def retained(history, row):
+def retained(history, row, *, imported=False):
     """Persist the small detail manifest and its exact bytes in the message transaction."""
     from ._published_html import PublishedCall, retain
 
@@ -125,8 +138,24 @@ def retained(history, row):
             "INSERT OR IGNORE INTO figure_bytes VALUES(?,?,?,?,?)",
             ((history.session, row["id"], revision, n, data) for n, _, data in images),
         )
-    row["figures"] = figures
+    if isinstance(row, ReplyMarkdown) and row.files:
+        row.link_catalog = None
+        row.pop("linkedFiles", None)
+        row.pop("linkedFileNotice", None)
+        if not imported and history.local_reply(row, revision):
+            row.link_catalog = _linked_files.catalog(row.files, revision)
+            row.link_catalog.update(thread=history.thread, environment=history.environment)
+        if not figures:
+            if not row.link_catalog:
+                return
+            # Only diagram reads need raw source. Keep hidden Codex directives
+            # out of the public detail while retaining the raw Markdown revision.
+            markdown = row["visibleText"]
+    if figures:
+        row["figures"] = figures
     history._insert_detail(row, markdown, revision=revision, private=private)
+    if isinstance(row, ReplyMarkdown) and row.link_catalog:
+        _linked_files.project(row, row.link_catalog)
 
 
 @lru_cache(maxsize=2)

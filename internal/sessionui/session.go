@@ -224,6 +224,16 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if r, ok := message.(linkedFileRead); ok {
+		r.view.accept(r)
+		return m, nil
+	}
+	if r, ok := message.(savedHistoryRead); ok {
+		if p := m.fold.conversations; p != nil && r.view == p.history {
+			r.view.accept(r)
+		}
+		return m, nil
+	}
 	if r, ok := message.(defaultsRead); ok {
 		return m, m.settleDefaults(r)
 	}

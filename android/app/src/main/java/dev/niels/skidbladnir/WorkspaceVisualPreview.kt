@@ -7,7 +7,10 @@ import android.graphics.drawable.Animatable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.pdf.PdfRenderer
-import android.net.Uri
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.os.ParcelFileDescriptor
 import android.util.Size
 import android.webkit.WebResourceRequest
@@ -15,7 +18,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ImageView
-import android.widget.VideoView
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -239,41 +241,63 @@ internal fun LocalImagePreview(file: File, name: String, failed: (String) -> Uni
 
 @Composable
 internal fun LocalMediaPreview(file: File, name: String, video: Boolean, failed: (String) -> Unit) {
-    var player by remember(file) { mutableStateOf<VideoView?>(null) }
+    val player = remember(file) { MediaPlayer() }
+    var ready by remember(file) { mutableStateOf(false) }
     var duration by remember(file) { mutableIntStateOf(0) }
     var position by remember(file) { mutableIntStateOf(0) }
     var playing by remember(file) { mutableStateOf(false) }
+    var aspect by remember(file) { mutableFloatStateOf(16f / 9f) }
+    var surface by remember(file) { mutableStateOf<Surface?>(null) }
+    val report by rememberUpdatedState(failed)
+    DisposableEffect(player) {
+        player.setOnPreparedListener {
+            duration = it.duration.coerceAtLeast(0)
+            if (video) it.seekTo(1)
+            ready = true
+        }
+        player.setOnVideoSizeChangedListener { _, width, height ->
+            if (width > 0 && height > 0) aspect = width.toFloat() / height
+        }
+        player.setOnCompletionListener { playing = false; position = duration }
+        player.setOnErrorListener { _, _, _ -> ready = false; playing = false; report("This device could not play the file"); true }
+        try {
+            // The native decoder gets one verified local descriptor, with no URI or base path.
+            file.inputStream().use { player.setDataSource(it.fd, 0, it.channel.size()) }
+            player.prepareAsync()
+        } catch (_: Exception) { report("This device could not play the file") }
+        onDispose { player.release() }
+    }
+    DisposableEffect(player, surface) {
+        player.setSurface(surface)
+        onDispose {}
+    }
     LaunchedEffect(player, playing) {
-        val active = player ?: return@LaunchedEffect
         if (playing) while (isActive) {
-            position = active.currentPosition
+            position = player.currentPosition
             delay(250)
         }
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-        AndroidView(
-            modifier = if (video) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(1.dp),
-            factory = { ctx -> VideoView(ctx).apply {
-                contentDescription = name
-                setOnPreparedListener {
-                    duration = it.duration
-                    seekTo(1)
-                    player = this
+        if (video) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = androidx.compose.ui.Alignment.Center) {
+            AndroidView(modifier = Modifier.aspectRatio(aspect), factory = { ctx ->
+                SurfaceView(ctx).apply {
+                    contentDescription = name
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) { surface = holder.surface }
+                        override fun surfaceDestroyed(holder: SurfaceHolder) { surface = null }
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                    })
                 }
-                setOnCompletionListener { playing = false; position = duration }
-                setOnErrorListener { _, _, _ -> failed("This device could not play the file"); true }
-                setVideoURI(Uri.fromFile(file))
-            } }, onRelease = { it.stopPlayback() })
+            })
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            TextButton(enabled = player != null, onClick = {
-                player?.let { p ->
-                    if (p.isPlaying) { p.pause(); playing = false }
-                    else { if (position >= duration) p.seekTo(0); p.start(); playing = true }
-                }
+            TextButton(enabled = ready, onClick = {
+                if (playing) { player.pause(); playing = false }
+                else { if (position >= duration) player.seekTo(0); player.start(); playing = true }
             }) { Text(if (playing) "Pause" else "Play") }
             Slider(value = position.toFloat().coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
-                onValueChange = { position = it.toInt(); player?.seekTo(position) },
-                enabled = duration > 0, valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                onValueChange = { position = it.toInt(); if (ready) player.seekTo(position) },
+                enabled = ready && duration > 0, valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
                 modifier = Modifier.weight(1f).semantics { contentDescription = "Playback position" })
             val seconds = position / 1000
             val end = duration / 1000

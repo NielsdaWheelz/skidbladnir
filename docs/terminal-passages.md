@@ -9,6 +9,8 @@ desktop and android · implementation spec
 3. **send.** enter sends when idle or steers when supported. tab queues for the next turn in a busy editor offering queue. shift+enter inserts a newline. in the child form tab navigates and enter on the ready question opens the child. android offers labeled **send**, **queue** and **open child** actions. software return inserts a newline.
 4. **jump.** click a citation in a draft or sent message, or press `j` on a shelf row. the original words light up in their scrollable conversation. escape or android back restores the caller, caret, position and follow setting, even across sessions. other viewers keep their places.
 
+**linked files.** open a file link in a completed reply or use **read history** in the saved-conversation picker. skid shows the source machine and resolved path. choose **open file** to read it. an external html report keeps its headings and tables. scripts, forms and neighboring files stay inactive. svg opens as source text. select the link again if the file changes.
+
 **pull requests.** type `#` in the composer to search the selected checkout. enter attaches the selected title, branches, state and address to the draft. `ctrl+l` saves a bookmark on the conversation. a full github pull-request url can be saved offline. skid fills in its details when that checkout can read it again. android offers the same choices under **pull requests**.
 
 use `ctrl+w` or **watch** to follow a pull request until checks finish or the request closes. stopping the watch keeps the bookmark. new review comments collect quietly. a change to checks or pull-request state can still queue a status notice.

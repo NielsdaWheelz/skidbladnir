@@ -56,7 +56,14 @@ func (m *Manager) AppHistory(ctx context.Context, q api.AppHistoryRequest) (api.
 	if _, err := m.describeConversation(ctx, q.Thread, true); err != nil {
 		return out, err
 	}
-	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "history": q})
+	history := map[string]any{"thread": q.Thread, "item": q.Item, "after": q.After}
+	if link := q.LinkedFile; link != nil {
+		if q.Item == "" || q.After != "" || !link.Valid() {
+			return out, ErrRetainedUnavailable
+		}
+		history["linkIndex"] = link.LinkIndex // Resolve this entry in the original host-owned item.
+	}
+	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "history": history})
 	if err != nil || m.readConversationCatalog(ctx, data, &out) != nil || out.Source != "app" || out.Messages == nil {
 		return api.ThreadReferencePage{}, ErrRetainedUnavailable
 	}

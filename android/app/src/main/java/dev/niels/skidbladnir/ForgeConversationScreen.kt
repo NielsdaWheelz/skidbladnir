@@ -64,6 +64,10 @@ internal fun ForgeConversationScreen(
     }
     val shelf = request.shelf
     val directoryMatched = request.cwd != null
+    var reading by remember(request) { mutableStateOf<RetainedConversation?>(null) }
+    reading?.let { row ->
+        SavedHistory(controller.reviewGateway, request.scope.machine, controller.machineLabel(request.scope.machine), row) { reading = null }
+    }
     var deleteSelection by remember(request) { mutableStateOf<RetainedConversation?>(null) }
     deleteSelection?.takeIf { enabled }?.let { row ->
         AlertDialog(
@@ -150,6 +154,7 @@ internal fun ForgeConversationScreen(
                                 }
                             }
                         }
+                        TextButton(enabled = enabled, onClick = { reading = row }) { Text("Read history") }
                         Row(Modifier.fillMaxWidth()) {
                             TextButton(
                                 enabled = enabled, onClick = { controller.selectForgeConversation(request, row) },
