@@ -1511,6 +1511,14 @@ checkout. the browser presents facts from those observations.
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
 | `internal/compositor` | The private browser tmux server: launch, layout, pane focus and pointer routing, stage lifetime, the right sidebar's pane, popups and every control call |
 
+### managed conversation screen
+
+the worker projects each native item into immutable visible bytes and optional step facts. a step id joins a call to its result without moving either item. body offsets refer to bytes in the complete item, including when the gateway serves a partial window. the worker reports turn state and recorded times alongside the page. the host clock also travels on unchanged responses and stays outside the revision fingerprint.
+
+the terminal derives stretches from main-thread prompts. fold state belongs to the viewer. the reader lays out graphemes, source ranges and inserted marks once per block and measure. painting, hit testing, selection and citations share those rows. expanding work changes which ranges can be selected. a citation keeps its original item and byte endpoints.
+
+the frame budgets rows for the transcript, composer or request panel, and current controls. full-screen auxiliary readers keep their own input. the header reads checkout identity at every width. a root stop uses the existing work receipt against the displayed session, pane, thread and epoch.
+
 ### Desktop concepts
 
 - **Peer**: one fleet machine as `fleet.json` lists it: label, handle, origin,
