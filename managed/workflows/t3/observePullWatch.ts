@@ -29,7 +29,7 @@ interface Observation {
   remarks: Remark[] | null;
 }
 
-export function observePullWatch(input: { before: ThreadPullRequestWatch; now: number; observation: Observation }) {
+export function observePullWatch(input: { before: ThreadPullRequestWatch; versions?: Record<string, string> | null; now: number; observation: Observation }) {
   const { before, now, observation: pr } = input;
 
   const checks = [...githubChecks(pr.checks)];
@@ -51,7 +51,7 @@ export function observePullWatch(input: { before: ThreadPullRequestWatch; now: n
     capabilities: { checksAlwaysReport: true }, headSha: pr.head, checks,
     mergeability: pr.mergeability, author: actor(pr.author), viewer: pr.viewer,
     ...(pr.removal ? {mergeQueueRemoval: pr.removal} : {}),
-  }, remarks, now);
+  }, remarks, now, input.versions ?? {});
   const evidence = report.changes.flatMap((c) => c.kind === "remarks" ? c.remarks : []);
   const closed = pr.state !== "open";
   return {

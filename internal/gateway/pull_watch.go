@@ -92,6 +92,7 @@ func (g *Gateway) observePullWatches(ctx context.Context, owner sessions.PullWat
 			return nil, review.ErrStale
 		}
 		update := sessions.PullWatchAdvance{PullWatchTarget: link}
+		update.Versions = nil // The store checks the predecessor event when committing the observation.
 		key := pullWatchKey{owner.CWD, strings.ToLower(link.URL)}
 		if owner.Settled {
 			update.Ended, update.Next = true, link.Before
@@ -115,7 +116,7 @@ func (g *Gateway) observePullWatches(ctx context.Context, owner sessions.PullWat
 				update.Ended, update.Kinds, update.Next = true, []string{"unreadable"}, link.Before
 			} else {
 				update.Snapshot = &item.pr.Snapshot
-				if err := g.workflows.EvaluatePullWatch(ctx, map[string]any{"before": link.Before, "observation": item.pr, "now": now.UnixMilli()}, &update); err != nil {
+				if err := g.workflows.EvaluatePullWatch(ctx, map[string]any{"before": link.Before, "versions": link.Versions, "observation": item.pr, "now": now.UnixMilli()}, &update); err != nil {
 					g.logger.Warn("PullRequest.WatchEvaluationDeferred", "thread", owner.Thread, "url", link.URL, "error", err)
 					continue
 				}

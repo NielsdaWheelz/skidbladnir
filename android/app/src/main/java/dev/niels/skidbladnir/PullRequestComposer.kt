@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import java.text.BreakIterator
 import java.time.Instant
 
 @Serializable internal data class PullRequestContext(
@@ -46,7 +47,7 @@ import java.time.Instant
         val asOf = updatedAt?.let { " at $it" }.orEmpty()
         val base = "pull request #$number (forge data, $stateLabel$asOf, title ${quoted(title)}, branch ${quoted(headBranch)} targeting ${quoted(baseBranch)}, $url)"
         val source = remark ?: return base
-        return "$base\nselected ${source.kind} by ${source.author} at ${source.at} (${source.url})\n${source.body}\n[end selected comment]"
+        return "$base\nselected ${source.kind} by ${source.author} at ${source.at} (${source.url}, sha256 ${source.sha256})\n${source.body}\n[end selected comment ${source.sha256}]"
     }
 }
 
@@ -64,6 +65,45 @@ private val pullUrl = Regex("""https://github\.com/[A-Za-z0-9_-]+/([A-Za-z0-9._-
         excerpt.codePointCount(0, excerpt.length) <= 200 &&
         sha256 == reviewDigest(body) && '\u0000' !in body &&
         version == reviewDigest(listOf(kind, id, author, at, url, path, reviewState, sha256).joinToString("\u0000"))
+}
+
+// Unicode subdivision flags use tag letters that are otherwise invisible.
+private val pullCommentFlags = listOf("gbeng", "gbsct", "gbwls").map { region ->
+    buildString {
+        appendCodePoint(0x1f3f4)
+        for (letter in region) appendCodePoint(0xe0000 + letter.code)
+        appendCodePoint(0xe007f)
+    }
+}.toSet()
+
+// Copy and send use the frozen body. Only the detail view calls this formatter.
+internal fun pullCommentDisplay(text: String): String = buildString {
+    val it = BreakIterator.getCharacterInstance().apply { setText(text) }
+    var start = it.first()
+    var end = it.next()
+    while (end != BreakIterator.DONE) {
+        val first = text.codePointAt(start)
+        when {
+            first == '\n'.code || first == '\r'.code && end == start + 2 ||
+                first == 0x2028 || first == 0x2029 -> append('\n')
+            first == '\t'.code -> append("    ")
+            first == 0x1f3f4 && text.substring(start, end) in pullCommentFlags -> append(text, start, end)
+            else -> {
+                var index = start
+                while (index < end) {
+                    val cp = text.codePointAt(index)
+                    val next = index + Character.charCount(cp)
+                    if (Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT.toInt() &&
+                        !(cp == 0x200d && index > start && next < end)) {
+                        append("⟨U+").append(cp.toString(16).uppercase().padStart(4, '0')).append('⟩')
+                    } else appendCodePoint(cp)
+                    index = next
+                }
+            }
+        }
+        start = end
+        end = it.next()
+    }
 }
 
 @Serializable internal data class PullWatchSelection(val event: String, val url: String, val kind: String, val id: String, val version: String)
@@ -246,11 +286,14 @@ private fun PullCommentHistory(drafts: SessionDrafts, pick: PullRequestPick, add
     // Page the display into lazy rows. Copy and attachment use the original body.
     val bodyRows = remember(opened) {
         buildList {
-            opened?.second?.remark?.body?.lineSequence()?.forEach { line ->
+            opened?.second?.remark?.body?.let(::pullCommentDisplay)?.lineSequence()?.forEach { line ->
+                val boundaries = if (line.length > 2048) BreakIterator.getCharacterInstance().apply { setText(line) } else null
                 var start = 0
                 while (line.length - start > 2048) {
                     var end = start + 2048
-                    if (line[end - 1].isHighSurrogate() && line[end].isLowSurrogate()) end--
+                    if (!requireNotNull(boundaries).isBoundary(end)) {
+                        end = boundaries.preceding(end).takeIf { it > start } ?: boundaries.following(end)
+                    }
                     add(line.substring(start, end))
                     start = end
                 }
@@ -287,7 +330,7 @@ private fun PullCommentHistory(drafts: SessionDrafts, pick: PullRequestPick, add
                         }
                     } else {
                         val r = requireNotNull(opened.second.remark)
-                        item { Text("${r.author} · ${r.at}\n${r.url}\nVersion ${r.version}") }
+                        item { Text(pullCommentDisplay("${r.author} · ${r.at}\n${r.url}\nVersion ${r.version}")) }
                         item { TextButton(onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Comment", r.body)) }) { Text("Copy body") } }
                         items(bodyRows) { line -> Text(line) }
                     }

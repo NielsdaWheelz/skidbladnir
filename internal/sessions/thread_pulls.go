@@ -52,9 +52,11 @@ func (m *Manager) ThreadPullRequests(ctx context.Context, query ThreadPullReques
 }
 
 type PullWatchTarget struct {
-	URL        string          `json:"url"`
-	Generation string          `json:"generation"`
-	Before     json.RawMessage `json:"before"`
+	LastEvent  string            `json:"lastEvent,omitempty"`
+	Versions   map[string]string `json:"versions,omitempty"`
+	URL        string            `json:"url"`
+	Generation string            `json:"generation"`
+	Before     json.RawMessage   `json:"before"`
 }
 
 type PullWatchAdvance struct {

@@ -65,12 +65,28 @@ def admit(db: sqlite3.Connection, results: Path, owner: dict, ident: str, epoch:
         return True
 
 
-def targets(state: dict[str, Any]) -> list[dict]:
-    return [
-        {"url": link["url"], "generation": link["watchId"], "before": link["watch"]}
-        for link in state.get("pullRequests", {}).values()
-        if link.get("watch")
-    ]
+def targets(db: sqlite3.Connection, state: dict[str, Any]) -> list[dict]:
+    links = {
+        link["url"].lower(): {"url": link["url"], "generation": link["watchId"], "before": link["watch"],
+                              "lastEvent": link.get("lastEvent", {}).get("id", ""), "versions": {}}
+        for link in state.get("pullRequests", {}).values() if link.get("watch")
+    }
+    legacy = {url: target["generation"] for url, target in links.items()
+              if "remarkVersions" not in target["before"]}
+    if legacy:
+        # A pre-upgrade watch has no complete remark baseline. Its watch command
+        # and subsequent observations are ordered receipts in the same database.
+        rows = db.execute("""
+            SELECT t.key, r.value->>'$.kind', r.value->>'$.id', r.value->>'$.version'
+            FROM json_each(?) t JOIN lifecycle_receipts start ON start.id=t.value
+            JOIN lifecycle_receipts e ON e.rowid>start.rowid AND e.request='pullWatchEvent',
+                 json_each(e.result,'$.sources') s, json_each(s.value,'$.event.remarks') r
+            WHERE lower(s.value->>'$.url')=t.key
+            ORDER BY e.rowid, r.key
+        """, (json.dumps(legacy),))
+        for url, kind, ident, version in rows:
+            links[url]["versions"][kind + ":" + ident] = version or ""
+    return list(links.values())
 
 
 def watches(results: Path, environment: str, after: str) -> dict:
@@ -84,8 +100,9 @@ def watches(results: Path, environment: str, after: str) -> dict:
             with closing(open_history(_path(results, thread))) as db:
                 if db.execute("SELECT environment,thread FROM app").fetchall() != [(environment, thread)]:
                     continue
+                db.execute("BEGIN")
                 state = _state(db)
-                links, pending = targets(state), list(state.get("pullWatchPending", {}).values())
+                links, pending = targets(db, state), list(state.get("pullWatchPending", {}).values())
                 if (links or pending) and not state.get("deletedAt"):
                     selected[thread] = (state, {"thread": thread, "links": links, "pending": pending})
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
@@ -154,6 +171,7 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
                 (link := links.get(u["url"].lower())) is None
                 or link.get("watchId") != u["generation"]
                 or link.get("watch") != u["before"]
+                or link.get("lastEvent", {}).get("id", "") != u.get("lastEvent", "")
                 for u in updates
             ):
                 return {"pending": []}

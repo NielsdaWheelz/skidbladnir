@@ -12,6 +12,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 func (p *passageView) canPickPull() bool {
@@ -463,6 +465,44 @@ func (p *passageView) pullHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+// Unicode defines these three subdivision flag emoji using otherwise invisible tag letters.
+var pullCommentFlags = func() map[string]bool {
+	flags := make(map[string]bool, 3)
+	for _, region := range []string{"gbeng", "gbsct", "gbwls"} {
+		flags["🏴"+strings.Map(func(r rune) rune { return r + 0xe0000 }, region)+"\U000e007f"] = true
+	}
+	return flags
+}()
+
+// Review the original comment without letting its controls alter the frame.
+// A joiner inside a grapheme and the three RGI subdivision flags are visible emoji.
+func pullCommentDisplay(text string) string {
+	var out strings.Builder
+	for g := graphemes.FromString(text); g.Next(); {
+		cluster := g.Value()
+		switch cluster {
+		case "\n", "\r\n", "\u2028", "\u2029":
+			out.WriteByte('\n')
+			continue
+		case "\t":
+			out.WriteString("    ")
+			continue
+		}
+		if pullCommentFlags[cluster] {
+			out.WriteString(cluster)
+			continue
+		}
+		for i, r := range cluster {
+			if r == '\u200d' && i > 0 && i+utf8.RuneLen(r) < len(cluster) || !displaytext.ReplacedOnDisplay(r) {
+				out.WriteRune(r)
+			} else {
+				fmt.Fprintf(&out, "⟨U+%04X⟩", r)
+			}
+		}
+	}
+	return out.String()
+}
+
 func (p *passageView) paintPullHistory(stage func(int, string)) {
 	h := p.threadPicker.history
 	hints := []string{"↑↓ choose", "enter read"}
@@ -497,8 +537,9 @@ func (p *passageView) paintPullHistory(stage func(int, string)) {
 	}()
 	if pr := h.detail; pr != nil {
 		r := pr.Remark
-		stage(2, "comment · "+displaytext.SingleLine(r.Author))
-		lines := wrapped(r.At+"\n"+r.URL+"\nversion "+r.Version+"\n\n"+r.Body, p.textW)
+		stage(2, "comment · "+pullCommentDisplay(r.Author))
+		detail := pullCommentDisplay(r.At + "\n" + r.URL + "\nversion " + r.Version + "\n\n" + r.Body)
+		lines := strings.Split(ansi.Hardwrap(detail, p.textW, true), "\n")
 		h.scroll = min(h.scroll, max(0, len(lines)-max(1, bottom-3)))
 		for i, line := range lines[h.scroll:min(len(lines), h.scroll+max(0, bottom-3))] {
 			stage(3+i, line)
