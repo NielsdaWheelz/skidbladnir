@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -157,7 +158,8 @@ func passageWorkOffers(page api.ReviewPage, id string) []api.ReviewAvailableActi
 		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" || offer.Operation == "plan.save" {
 			continue
 		}
-		if offer.Reason == "" && !actionFormSupported(offer) {
+		rootStop := page.Target != nil && (offer.Operation == "session.interrupt" && offer.Target == page.Target.Thread || offer.Operation == "work.stop" && offer.Target != "" && offer.Target == page.CurrentRoot)
+		if offer.Reason == "" && !rootStop && !actionFormSupported(offer) {
 			offer.Reason = "control details unavailable in this client"
 		}
 		offers = append(offers, offer)
@@ -372,6 +374,9 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		offer := offers[panel.action]
 		if offer.Reason == "" {
+			if offer.Operation == "session.interrupt" && offer.Target == p.latest.Target.Thread || offer.Operation == "work.stop" && offer.Target != "" && offer.Target == p.latest.CurrentRoot {
+				return p.stopTurn()
+			}
 			panel.confirm = &passageWorkConfirmation{offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch}
 			if offer.Operation == "queue.edit" {
 				return p.readScoped(passageQueueEdit, "", nil, offer.Target)
@@ -386,7 +391,7 @@ func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.Revi
 	if !p.workCurrent || page.Target == nil || page.Epoch == "" || page.Epoch != confirm.epoch || *page.Target != confirm.target ||
 		page.Target.Session != p.ref.SessionRef() || page.Target.PaneID != p.ref.PaneID ||
 		confirm.offer.Target != "" && !slices.ContainsFunc(p.workRows(), func(row passageWorkRow) bool { return row.work.ID == confirm.offer.Target }) ||
-		!slices.ContainsFunc(passageWorkOffers(page, confirm.offer.Target), func(offer api.ReviewAvailableAction) bool {
+		!slices.ContainsFunc(page.AvailableActions, func(offer api.ReviewAvailableAction) bool {
 			return reflect.DeepEqual(offer, confirm.offer)
 		}) {
 		p.workNotice = "control changed · review work again"
@@ -472,6 +477,21 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 	}
 	if pending.Action.Operation == "message.edit" {
 		defer func() { p.notice = p.workNotice }()
+	}
+	if pending.ID == p.stopID {
+		defer func() {
+			if p.local.WorkReceipt != nil {
+				p.notice = p.stopLabel("stop unconfirmed · ctrl+c opens work to check")
+				return
+			}
+			p.stopID = ""
+			if result.receipt.State == "applied" {
+				p.notice = p.stopLabel("stopped")
+				p.stopNoticeUntil = p.now().Add(2 * time.Second)
+			} else {
+				p.notice = p.stopLabel(p.workNotice)
+			}
+		}()
 	}
 	p.workBusy = false
 	receipt := result.receipt

@@ -55,7 +55,7 @@ type passageBack struct {
 }
 
 type passageReturn struct {
-	book   reading
+	book   transcriptBook
 	window api.ReviewPage
 	focus  passageFocus
 	follow bool
@@ -74,6 +74,18 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	now             func() time.Time
+	heardAt         time.Time
+	clockTicking    bool
+	stoppedRoot     string
+	stopID          string
+	stopNoticeUntil time.Time
+	requestSeen     map[string]bool
+	noteField       bool
+	panelChoice     int
+	panelHits       map[int]answerHit
+	clickedAnswer   answerHit
+
 	keptCodeNote      string // note of a quote whose reader closed under it
 	clickedFigure     *passageFigureButton
 	figureButton      passageFigureButton
@@ -182,13 +194,13 @@ type passageView struct {
 	height            int
 	focus             passageFocus
 	follow            bool
-	book              reading
+	book              transcriptBook
 	window            api.ReviewPage
 	latest            api.ReviewPage
 	shelf             []api.ReviewCitation
 	row               int
 	notice            string
-	rows              bookRows
+	rows              []transcriptRow
 	startX            int
 	startY            int
 	textW             int
@@ -209,7 +221,7 @@ type passageView struct {
 
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
-	p := &passageView{triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
+	p := &passageView{now: time.Now, triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
 		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1, speechHelper: localDesktopHelper("skid-apple-speech")}
 	p.readLocal()
 	return p
@@ -417,7 +429,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch event := msg.(type) {
 	case tea.WindowSizeMsg:
-		wasWide := p.width >= compositor.WideColumns
+		firstSize := p.width == 0
 		p.width, p.height = event.Width, event.Height
 		if d := p.terminalDrawer; d != nil && d.stage != nil {
 			w, h := p.shellDimensions()
@@ -432,7 +444,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		p.familyShelf.press = passageHit{}
 		p.drag = false
-		if !wasWide && p.width >= compositor.WideColumns {
+		if firstSize {
 			return p, p.readCheckout()
 		}
 	case triageBatch:
@@ -516,7 +528,16 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.readPainted, p.readAttempted, p.appPainted, p.appRun = "", "", "", ""
 	case tea.FocusMsg:
 		p.blurred = false
+	case passageClock:
+		if event.view == p {
+			p.clockTicking = false
+			return p, p.clockTick()
+		}
 	case passageTick:
+		if !p.stopNoticeUntil.IsZero() && !p.now().Before(p.stopNoticeUntil) {
+			p.stopNoticeUntil = time.Time{}
+			p.notice = ""
+		}
 		if event.view == p {
 			var checkout tea.Cmd
 			if p.gitLane.flight == 0 && time.Since(p.gitReadAt) >= time.Minute {
@@ -707,6 +728,22 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.inputHistory != nil || p.workspacePicker != nil || p.threadPicker != nil || p.attachmentPicker != nil || p.transcript != nil && p.transcript.mode != "" {
 			return p, nil
 		}
+		if p.answer != nil || p.shortcutsOpen {
+			if wheel, ok := event.(tea.MouseWheelMsg); ok {
+				switch wheel.Button {
+				case tea.MouseWheelUp:
+					return p, p.scroll(-3)
+				case tea.MouseWheelDown:
+					return p, p.scroll(3)
+				}
+			}
+			hit := p.clickedAnswer
+			p.clickedAnswer = answerHit{}
+			if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && hit.offer != nil && hit.offer == p.answer {
+				return p, p.instantChoice(hit.choice)
+			}
+			return p, nil
+		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
 		if p.attachmentPreview != nil {
@@ -763,6 +800,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return p, nil
 		}
+		if p.shortcutsOpen {
+			return p, nil
+		}
 		if p.answer != nil {
 			p.pasteAnswer(event.Content, plain)
 			return p, nil
@@ -793,6 +833,18 @@ func (p *passageView) takePlainPaste() bool {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if !p.stopNoticeUntil.IsZero() {
+		p.stopNoticeUntil = time.Time{}
+		p.notice = ""
+	}
+	if key.String() == "ctrl+]" && p.terminalDrawer == nil {
+		p.sendAfterEdit = nil
+		if p.previous != nil {
+			return p.back()
+		}
+		return p.leave
+	}
+
 	if v := p.attachmentPreview; v != nil {
 		if key.String() == "esc" || key.String() == "ctrl+]" {
 			v.cancel()
@@ -886,20 +938,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		p.stashPicker = nil
 	}
 	if p.shortcutsOpen {
-		p.shortcutsOpen = false
-		for _, choice := range p.shortcuts() {
-			if key.String() == string(choice.key) {
-				if choice.key == 'h' {
-					return p.openHostTerminal()
-				}
-				if choice.key == 'b' {
-					return p.promptStash(true)
-				}
-				return p.key(tea.KeyPressMsg{Code: choice.key, Mod: tea.ModAlt})
-			}
-		}
-		return nil
+		return p.actionPanelKey(key)
 	}
+
 	if detail := p.detail; detail != nil {
 		if handled, cmd := p.figureKey(key.String()); handled {
 			return cmd
@@ -947,19 +988,40 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.attachmentPicker != nil && key.String() != "ctrl+]" {
 		return p.attachmentKey(key)
 	}
-	if p.answer != nil && key.String() != "ctrl+]" {
+	if p.answer != nil && key.String() != "esc" {
 		return p.answerKey(key)
 	}
-	if p.work != nil && key.String() != "ctrl+]" {
+	if p.work != nil && p.answer == nil && key.String() != "ctrl+]" {
 		return p.workKey(key)
 	}
 	if p.familyShelf.tree != nil {
 		return p.treeKey(key.String())
 	}
+	// Named chords share the action list's availability and dispatch.
+	// Unmodified editor text is the common path and needs no action lookup.
+	if key.Mod != 0 && key.String() != "esc" {
+		for _, a := range p.shortcuts() {
+			if a.chord == key.String() {
+				return a.run()
+			}
+		}
+		if key.Text == "" {
+			return nil
+		}
+	}
+	return p.conversationKey(key)
+}
+
+func (p *passageView) conversationKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "ctrl+s":
 		return p.promptStash(false)
+	case "ctrl+]":
+		return p.key(key)
+	case "ctrl+z":
+		return p.triage.reverse(p.ctx, p.client)
 	case "ctrl+g":
+		p.panelChoice = 0
 		p.shortcutsOpen = true
 		return nil
 	case "ctrl+c":
@@ -1064,19 +1126,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	switch key.String() {
-	case "ctrl+]":
-		p.sendAfterEdit = nil
-		if p.previous != nil {
-			return p.back()
-		}
-		return p.leave
 	case "esc":
 		p.sendAfterEdit = nil
-		if cmd, handled := p.takePrompt(true); handled {
-			return cmd
-		}
-		p.windowGeneration++
 		if p.seekCancel != nil {
+			p.windowGeneration++
 			p.notice = ""
 			return p.cancelSeek()
 		}
@@ -1085,6 +1138,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		if back := p.reveal; back != nil {
 			p.book, p.window, p.focus, p.follow = back.book, back.window, back.focus, back.follow
+			p.windowGeneration++
 			p.reveal = nil
 			if p.follow {
 				p.showPage(p.latest, true)
@@ -1092,18 +1146,20 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			p.notice = ""
 			return nil
 		}
-		if p.focus == passageEditor {
-			if len(p.shelf) != 0 {
-				p.focus = passageShelf
-				return nil
-			}
-			if p.previous != nil {
-				return p.back()
-			}
-			return p.leave
+		if cmd, handled := p.takePrompt(true); handled {
+			return cmd
 		}
-		p.focus = passageEditor
-		return nil
+		if p.child != nil || p.note {
+			p.child = nil
+			p.note = false
+			p.focus = passageEditor
+			return nil
+		}
+		if p.focus != passageEditor {
+			p.focus = passageEditor
+			return nil
+		}
+		return p.stopTurn()
 	case "ctrl+up":
 		if p.follow && len(p.rows) != 0 {
 			p.book.caret = p.rows[len(p.rows)-1].pos()
@@ -1188,4 +1244,100 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+type passageClock struct{ view *passageView }
+
+func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
+	p.heardAt = p.now()
+	if previous.Epoch != p.latest.Epoch || previous.CurrentRoot != p.latest.CurrentRoot {
+		p.stoppedRoot = ""
+	}
+	p.observeRequest()
+	return p.clockTick()
+}
+
+func (p *passageView) clockTick() tea.Cmd {
+	if p.clockTicking || !p.visible() || p.latest.CurrentRoot == "" || p.latest.Clock == "" {
+		return nil
+	}
+	p.clockTicking = true
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return passageClock{p} })
+}
+
+func (p *passageView) clockLabel() string {
+	var start string
+	for _, turn := range p.latest.Turns {
+		if turn.State == "running" {
+			start = turn.StartedAt
+			break
+		}
+	}
+	begun, err := time.Parse(time.RFC3339Nano, start)
+	if err != nil {
+		return ""
+	}
+	clock, err := time.Parse(time.RFC3339Nano, p.latest.Clock)
+	if err != nil || p.heardAt.IsZero() {
+		return ""
+	}
+	age := p.now().Sub(p.heardAt)
+	if age > 5*time.Second {
+		return "last heard " + elapsedLabel(age) + " ago"
+	}
+	return elapsedLabel(max(0, clock.Sub(begun)+age))
+}
+
+func (p *passageView) stopOffer() (api.ReviewAvailableAction, bool) {
+	if !p.workCurrent || p.latest.Target == nil || p.latest.Target.Session != p.ref.SessionRef() || p.latest.Target.PaneID != p.ref.PaneID || p.latest.Epoch == "" || p.latest.CurrentRoot == "" {
+		return api.ReviewAvailableAction{}, false
+	}
+	var root api.ReviewAvailableAction
+	for _, offer := range p.latest.AvailableActions {
+		if offer.Reason != "" {
+			continue
+		}
+		if offer.Operation == "session.interrupt" && offer.Target != "" && offer.Target == p.latest.Target.Thread {
+			return offer, true
+		}
+		if offer.Operation == "work.stop" && offer.Target == p.latest.CurrentRoot {
+			root = offer
+		}
+	}
+	return root, root.Operation != ""
+}
+
+func (p *passageView) stopLabel(s string) string {
+	host := p.ref.Machine
+	for _, m := range p.client.Machines() {
+		if m.Handle == host {
+			host = m.Label
+			break
+		}
+	}
+	return displaytext.SingleLine(p.name + " on " + host + " · " + s)
+}
+
+func (p *passageView) stopTurn() tea.Cmd {
+	if p.latest.CurrentRoot == "" || p.stoppedRoot == p.latest.CurrentRoot {
+		return nil
+	}
+	if p.workBusy || p.local.WorkReceipt != nil {
+		p.notice = "another action is unsettled · ctrl+c opens work"
+		return nil
+	}
+	offer, ok := p.stopOffer()
+	if !ok {
+		p.notice = "stop is not offered right now"
+		return nil
+	}
+	cmd := p.confirmWork(passageWorkConfirmation{offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch}, api.ReviewArguments{})
+	if cmd != nil {
+		p.stopID = p.local.WorkReceipt.ID
+		p.stoppedRoot = p.latest.CurrentRoot
+		p.notice = p.stopLabel("stopping")
+	} else {
+		p.notice = p.workNotice
+	}
+	return cmd
 }
