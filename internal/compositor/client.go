@@ -42,6 +42,7 @@ type State struct {
 	Top           int
 	Visit         string
 	Live          bool
+	Presented     bool
 	End           string
 	StageKeys     bool
 	Returns       int
@@ -75,13 +76,13 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t#{@skid_top}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}"
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 9 {
+	if len(fields) != 10 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -102,6 +103,7 @@ func (client *Client) State() (State, error) {
 	}
 	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
 	state.Visit, state.End = fields[6], fields[7]
+	state.Presented = state.Visit != "" && fields[9] == state.Visit
 	return state, nil
 }
 
@@ -110,20 +112,24 @@ func (client *Client) State() (State, error) {
 // each one places it from row top before spawning, so the session starts at
 // its final size. skid-place waits for tmux, which then runs hooks queued so
 // far: it precedes the selection, whose layout hook must find the visit live.
-func (client *Client) Visit(ref string, top int) (string, error) {
+func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error) {
 	client.nextVisit++
 	visit := strconv.Itoa(client.nextVisit)
 	outcome := filepath.Join(client.directory, "outcome-"+visit)
+	selectPane := "skid-select-rail"
+	if stageKeys {
+		selectPane = "skid-select-stage"
+	}
 	args := []string{
 		"if-shell", "-F", "-t", "%0", "#{==:#{window_panes},1}",
 		"new-pane -d -B none -E -t %0", "if -F '#{@skid_live}' 'skid-retire rail'",
 		";", "if-shell", "-F", "-t", "%0", "#{window_zoomed_flag}", "resize-pane -Z -t %0",
 		";", "set-option", "-s", "@skid_top", strconv.Itoa(top),
 		";", "skid-place",
-		";", "skid-select-stage",
+		";", selectPane,
 		";", "respawn-pane", "-k", "-t", "%1", "--",
 	}
-	args = append(args, paneCommand(client.command, "stage", client.config, "--outcome", outcome, "--ref", ref)...)
+	args = append(args, paneCommand(client.command, "stage", client.config, "--outcome", outcome, "--ref", ref, "--visit", visit)...)
 	args = append(args, ";", "set-option", "-s", "@skid_visit", visit,
 		";", "set-option", "-s", "@skid_live", "1",
 		";", "set-option", "-s", "@skid_end", "",
@@ -135,6 +141,17 @@ func (client *Client) Visit(ref string, top int) (string, error) {
 		return visit, errors.Join(err, layoutErr)
 	}
 	return visit, nil
+}
+
+// PresentStage records the first output written by this visit. A replaced
+// stage cannot acknowledge the stage that followed it.
+func PresentStage(outcome string, number int) error {
+	if number == 0 { // A browser started before numbered tabs.
+		return nil
+	}
+	client := Client{directory: filepath.Dir(outcome), tmux: "tmux"}
+	visit := strconv.Itoa(number)
+	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; skid-wake")
 }
 
 func (client *Client) Keys(visit string, stage bool) error {

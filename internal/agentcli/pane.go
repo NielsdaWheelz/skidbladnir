@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -91,6 +92,10 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 		name, value := args[i], args[i+1]
 		switch name {
 		case "--config", first, second:
+		case "--visit":
+			if pane != "stage" {
+				return 2
+			}
 		default:
 			return 2
 		}
@@ -103,7 +108,15 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 		return 2
 	}
 	if pane == "stage" {
-		return runStage(ctx, flags["--config"], flags["--outcome"], flags["--ref"], input, output)
+		var visit int
+		if raw := flags["--visit"]; raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				return 2
+			}
+			visit = n
+		}
+		return runStage(ctx, flags["--config"], flags["--outcome"], flags["--ref"], visit, input, output)
 	}
 
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -130,7 +143,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 	return 0
 }
 
-func runStage(ctx context.Context, config, outcome, encodedRef string, input, output *os.File) int {
+func runStage(ctx context.Context, config, outcome, encodedRef string, visit int, input, output *os.File) int {
 	var result terminalclient.Result
 	ref, err := fleetclient.DecodeReference(encodedRef)
 	if err != nil {
@@ -141,7 +154,9 @@ func runStage(ctx context.Context, config, outcome, encodedRef string, input, ou
 		// Tmux 3.8's server_client_check_pane_resize defers a follow-up pane
 		// resize ioctl for 250 ms. Wait past that interval for the final size.
 		const settle = 275 * time.Millisecond
-		result = terminalclient.RunStage(ctx, client, ref, input, output, settle)
+		result = terminalclient.RunStage(ctx, client, ref, input, output, settle, func() error {
+			return compositor.PresentStage(outcome, visit)
+		})
 	}
 	data, err := json.Marshal(stageOutcome(result))
 	if err != nil || compositor.WriteHandoff(outcome, append(data, '\n')) != nil {

@@ -1545,7 +1545,7 @@ checkout. the browser presents facts from those observations.
 | `internal/fleetclient` | Peer routing from `fleet.json`, one HTTP/WebSocket transport, references and handles, tolerant decoding, handle resolution, remote-context resolution |
 | `internal/fleetview` | The shared status projection (`ProjectStatus`) and the shared copy (`ErrorMessage`, `WriteText`, `RecoveryNotice`, `GroupHeading`) |
 | `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's private typed visit outcome |
-| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation, the live visit, the nine tab numbers and the two sessions shown last; the window's frame beside a visit (the rail, the dividers, the tab bar and the right sidebar), the tab bar in the table and over a managed reader, the sidebar's checkout read and clicks, and the editor child |
+| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation, the live visit, nine numbered tabs and the active tab number; the window's frame beside a visit (the rail, the dividers, the tab bar and the right sidebar), the tab bar in the table and over a managed reader, the sidebar's checkout read and clicks, and the editor child |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
 | `internal/compositor` | The private browser tmux server: launch, the stage's floating pane and its rectangle (`StageSize`), pane focus and pointer routing, stage lifetime, popups and every control call |
 
@@ -1658,10 +1658,9 @@ checkout. the browser presents facts from those observations.
     through sanitization, which maps ESC to a space. Colour never carries meaning
     alone. `NO_COLOR` keeps the signs and words and strips every style, including
     the work line, the Fable underline and the pointer's underline.
-12. A visit starts on `enter`, shift+enter, a tab's digit or a click on its
-    tab, `` ` ``, `0`, a session name click or a creation and keeps its
-    reference for life. On a
-    managed session each opens its reader in place of a visit.
+12. A visit starts on `enter`, shift+enter, option+1–9, a click on a tab or
+    session name, or a creation. It keeps its reference for life. Each of
+    these opens the reader for a managed session.
     Moving the cursor shows, resizes and acknowledges nothing. Keys move by the
     owner's key or click or a visit's end. The rail reads who has them from the
     compositor before each write's result and each input but pointer motion,
@@ -1687,7 +1686,7 @@ checkout. the browser presents facts from those observations.
   before the arrow repaints. Another view in the strip and a group heading
   select the exact view and keep a surviving selection or pick the first row.
   A click anywhere on a tab of the tab bar, from its digit to its mark cell,
-  is its digit key: admitted where the keys admit the digit, so from the key
+  selects that tab number wherever its option shortcut is available, so from the key
   map it closes the map and acts, and with its refusals and notices. The current view, blank cells
   outside a control, metadata, status signs and overflow counts are inert.
 - The painted frame owns pane-cell hit areas, including clipping and overlays.
@@ -1801,11 +1800,11 @@ History owns the saved reading position and focus for each return.
   SIGTERM and SIGHUP end the visit. Each write has 5 s and is never repeated.
 - **Compositor**: `skid` requires tmux 3.8 and starts a private server attached to
   the terminal. `skid rail` runs the browser and `skid stage` runs each visit. The
-  server binds `ctrl-]`, Home, End, option with `1`–`9`, `` ` `` or `0`, the
+  server binds `ctrl-]`, Home, End, option with `1`–`9`, the
   primary button with or without option and the plain wheel, and never enter
   with a modifier, which agents use. Option with the primary button reaches
   only the pane with the keys, and only when that pane asked for the mouse.
-  The eleven option keys go to the rail's pane whoever has the keys, so no
+  The nine option shortcuts go to the rail's pane whoever has the keys, so no
   stage program receives them; while a popup is open it takes them. The server
   records whether the terminal has focus and whether the rail, a window under
   110 columns or the stage's exit ended the visit. the stage atomically publishes
@@ -1971,9 +1970,9 @@ inventory, view, window size or footer height changes.
 
 **size.** the browser draws at every window size. lines fit without wrapping,
 and from four columns the last column stays blank. a one-line window holds the
-cursor's row. the caption arrives at 2 lines, the strip at 3, hints at 8, the
-blank line under the strip at 12, the tab bar between them at 13 while a tab
-exists, and the blank before each later heading at 24.
+cursor's row. the caption arrives at 2 lines, the strip at 3, the tab bar
+below the strip at 5 while a tab exists, hints at 8, the blank below the
+strip and bar at 12, and the blank before each later heading at 24.
 the strip needs 6 columns and headings need 14. below 6 columns the strip's
 lines go to the body.
 
@@ -2053,8 +2052,7 @@ wide as the stage, so from 162 the right sidebar keeps its own first line;
 under 110 it is the window's first line. it is drawn over a visit only in
 windows of 6 rows or more, a stage needing 5, and the stage then starts on
 line 2, one row shorter. in the table with no visit it is line 2, under the
-strip, or the search box in its place, and over the strip's blank line, from
-13 rows and only where the strip is drawn; its margin is the table's and, as
+strip, or the search box in its place, from five rows wherever the strip is drawn; its margin is the table's and, as
 every table line, it leaves the last column blank. the rail beside a visit
 has none. over a managed reader it is the window's first line at every width
 in windows of 9 rows or more, a reader needing 8, and the reader below it is
@@ -2062,15 +2060,12 @@ one row shorter; a reader run alone has none. after a one-cell margin each
 tab, in number order, is its digit, a blank, its status sign as the table
 draws it, a blank, its name, one cell for the mark and two blanks. the name
 is cut as the table cuts names, to at most 20 cells, without the table's
-suffixes, and is quiet where the table's is. the tab of the session on
-screen, the visit's or the reader's own, has `▐` in its mark cell; a session
-on screen without a tab marks none. when the tabs do not fit, the last one's
-two blanks not counted, the other names shorten together from 20 cells to 7.
-then tabs lose their names, the farthest from the tab on screen first and the
-right end first on a tie, or from the right end with no tab on screen; a tab
-without its name is digit, blank, sign and two blanks. the name on screen
-goes last and takes its `▐`. what still does not fit is cut at the edge. a
-click anywhere on a tab is its digit. over a reader a press on the bar is the
+suffixes, and is quiet where the table's is. the active number keeps its
+`▐` while the list has focus and when several tabs show the same session.
+names shorten, then disappear starting farthest from the active tab. if
+the signs still do not fit, the bar shows just the numbers and the active
+mark. selecting a tab by click and by option-number uses the same action.
+over a reader a press on the bar is the
 browser's, and so is what follows while the browser holds that press, which
 a motion ends; every other pointer event is the reader's, one row up, so its
 own rows, hit areas and pointer mode are as without the bar.
@@ -2093,8 +2088,8 @@ sessions`.
 
 up or down leaves the box for the list. there every key is its table shortcut
 and `/` returns to the box with its text. enter attaches the highlighted
-session from either, and shift+enter also gives it a tab. escape ends the
-search. with a fold open, the first escape closes the fold. the
+session in the active tab from either. shift+enter opens it in a new tab.
+escape ends the search. with a fold open, the first escape closes the fold. the
 view it began in returns, and the highlight keeps its row where that view
 shows it, else returns to the row it left, as a guest where the view excludes
 it, else to
@@ -2115,7 +2110,9 @@ lanes. after name, the lanes are group in needs input (at most 16 cells),
 profile (at least the width of `unknown`, at most 16), model/effort (20) and
 place (at least 24, and the rest of the line). while any tab exists, a blank
 and the tab's digit follow the name lane on every row, blank where a row has
-none, so the digits line up. those two cells leave the names' room before any
+none. when several tabs show a session, its row shows the active number
+if applicable, otherwise its lowest number. those two cells leave the
+names' room before any
 lane is admitted, as the shown row's `▐` cell does beside a visit. names and
 groups measure all listed rows, including retained rows. profile measures
 configured profile keys. `all` and group views share starts. status, footer
@@ -2251,68 +2248,31 @@ it is pending. erasing it restores the accepted parent and `ctrl-u` drops
 that parent. a candidate or accepted parent that inventory drops reads
 unavailable and is refused.
 
-**tabs.** a tab is a number from 1 to 9 given to one session's lifetime, never
-to a pane or a row's place. a number has at most one session and a session at
-most one number. a new tab takes the lowest free number, a number never
-changes, and a tab off screen holds no terminal and reads no pages. `t` gives
-the selected session a tab or removes its own. shift+enter is `enter` that
-also gives the session a tab when it has none; it never removes one. a digit,
-or a click on its tab on the bar, opens its tab's session. the browser also
-remembers the session it showed last
-and the one before, and `` ` `` opens that earlier one, so a second press
-returns. both change when the compositor adopts a visit, also one whose
-session then fails to connect, and whenever a managed reader comes on screen:
-by `enter`, a tab key or a link inside another reader, by going back to the
-reader before, and when a visit a reader opened ends and the reader returns.
-showing the last one again changes neither. `0` moves the cursor as `tab`
-does, refused where `tab` is, and then opens its row. each opens as `enter` on
-that row would, in a visit or a managed reader, and shares two steps with the
-right sidebar's and the reader's session links, which first check the link on
-their own path: the row's attach check (`attachGuard`) refuses before
-anything moves, so a refused `0` leaves the cursor on the row it reached and a
-refused digit or `` ` `` leaves the key map open, as a refused `enter` does;
-then the row comes under the cursor (`selectLinkedRow`): a lost draft is
-parked, which a tab key meets only from inside a reader, a search ends, and a
-row the view does not draw is unfolded to or shown as a guest, `needs input`
-giving way to `all` for a child or a row whose parent is unresolved. a digit
-for the session on screen hands it the keys.
-in the table and the rail a digit, `` ` `` or `0` with option held is the same
-table key, and from the stage the rail takes it while the stage keeps the
-keys: the visit it starts gives them to its session, as every visit does; one
-for the shown session changes nothing, and a refused one leaves them in the
-stage, its notice in the browser. a key handoff drops these strokes as it
-drops all input. inside a managed reader the browser takes the same eleven
-option keys and the reader every other key, its own option keys included.
-there they are the table's own keys, whatever fold or search the table under
-the reader was left with: one that opens a session closes it as `enter` does,
-and one refused or for the reader's own session leaves it for his return. a
-tab key that opens a session leaves the reader as it is, with its draft,
-place, way back and any open question, diff or session tree, and starts a
-visit or puts another reader on screen; like every way out of a reader it
-drops a send still waiting for the draft to save. a tab key is not a link:
-what it opens records no way back and no return to the reader left, so
-readers flipped with option and `` ` `` never stack up ways back, a visit it
-asks for that then fails says so in the table, and inside a visit a reader
-opened a tab key drops that return, as an onward `enter` does. the reader's
-own links (a parent, a child, a sharer, a jump to a source) differ: a reader
-one opens shows a way back, and a visit one starts returns to the reader. a
-tab key for the reader's own session, which is another's once he moved there
-by a link or by going back, changes nothing; a refused one leaves the reader
-on screen with its notice on its last row. a
-reader run alone (direct managed entry) has no table and keeps every key.
-`enter`, a name click, a digit, a click on a tab, `` ` ``, `0`, a creation
-and `ctrl-d` change no tab. a tab or remembered session goes when no machine
-lists its lifetime, never because a view stops showing its row: an
-unreachable machine keeps it
-and a roster removal takes it. all of this lives in the browser's memory and
-ends with it. the refusals are `tab 7 is empty; nothing was opened.`, `all
-nine tabs are in use; nothing was added.`, `no session selected; nothing was
-added.` and `no earlier session; nothing was opened.` shift+enter with nine in
-use opens and says `all nine tabs are in use; no tab was added.`, which under
-110 columns he reads once `ctrl-]` ends the visit; a managed reader says it on
-its last row. these are table keys, so the rail and the key map have them, a
-fold in the table or the rail makes them what it makes any key, and the search
-box admits only shift+enter.
+**tabs.** the browser holds up to nine numbered slots and remembers which is
+active, including when the list fills the window. each slot holds a session
+lifetime. two slots can show the same session and share its terminal or reader.
+the first open takes 1. selecting a row and pressing `enter` opens it in the
+active slot. `shift+enter` takes the lowest free number, including for a session
+already open. when all nine are occupied it refuses before opening anything.
+a refused or failed open retains the previous contents and active number.
+the terminal confirms its first output to the browser locally. a first
+managed-reader open needs a successful page read. a cached reader can
+reopen while its source is offline, subject to the existing row checks.
+
+option+1 through option+9 select a numbered tab from the list, a visit or an
+embedded reader. a click names the same slot and session that were under the
+pointer when pressed. selecting another tab for the session already on screen
+just changes the active number. a tab switch preserves the managed reader's
+draft and reading position and adds no entry to its back history. ordinary
+reader links and back still navigate within the active tab. a standalone
+`skid enter` has no tab bar.
+
+in the list, `t` closes the active numbered tab and returns to the list.
+the session keeps running. the lowest surviving number becomes active.
+surviving tab numbers stay put. the final close
+leaves the list ready to open tab 1 again. a session removed from the fleet
+loses all its slots. filtering it out or losing contact with its machine
+preserves them. tabs belong to this browser run and end when it quits.
 
 **keys.** the same entries drive dispatch, hints and the `?` map. from 72 cells
 of fold text the map shows session, create and browser keys in three columns,
@@ -2326,10 +2286,9 @@ admitted entries by rank when they fit and ends with its kept close or quit
 entries, which leave from the front when they alone do not fit. beside a visit
 the kept way out is `ctrl-] back` and `q` is in the map alone. during a search
 `esc cancel` is kept last: after `q quit` in the table, in place of
-`ctrl-] back` beside a visit. `t new tab`, or `t remove tab` on a row with
-one, ranks right after `enter`. the map lists `t`, `1–9` as one entry, `` ` ``
-and `0` under session; `1–9` is available while any digit would open its tab.
-tab, shift-tab and `0` wrap through rows that need input.
+`ctrl-] back` beside a visit. the map names open in the current tab,
+new tab, close tab and option+1–9. tab and shift-tab wrap through rows
+that need input.
 movement keys close an open fold before navigating. the key map handles
 controls before printable keys supply text. a paste supplies literal text only
 to the active editable field. an empty paste preserves the value, candidate and
@@ -2520,24 +2479,9 @@ claude settings open on the viewing computer and the terminal shows the url.
   A browser open across an update starts later visits with the new release.
 - The browser accepts a literal `ctrl-]` in a paste. `escape`, `q` and `ctrl-c`
   stay in the rail when it has the keys, and the last two quit skid. A stray
-  movement key then `enter`, or a stray digit, `` ` `` or `0` alone, can switch
-  the session, mark its ready as seen and send subsequent typing there; from
-  the stage or a managed reader the same key with option held can too. A view
-  excluding the shown row omits its mark.
-- `ctrl-]` then `t` acts on the cursor's row: the session on screen, except
-  when a creation returned while the stage had the keys, when the stage took
-  the keys while a write was pending, or for a child entered from a search
-  begun in `needs input`. Under 110 columns `ctrl-]` ends the visit first, so
-  the session given a tab is reopened with `enter`; when a reader opened that
-  visit, `ctrl-]` shows that reader and `t` is typed into its draft. A managed
-  reader that shows a way back, from a link or kept from an earlier opening,
-  goes back one reader a `ctrl-]`; an open session tree in its shelf takes
-  one `ctrl-]` to close, and its question and diff ignore it. There `ctrl-]`
-  and then a table key takes more strokes; the option form takes one. A
-  notification's click opens its own window (`skid enter`), which the running
-  browser's tabs and remembered sessions never learn of; on a managed session
-  that is a reader run alone, with no table and no tab keys.
-- No stage program receives option with `1`–`9`, `` ` `` or `0`, so a shell
+  movement key then `enter`, or a stray option+number, can switch sessions
+  and send subsequent typing there. a view excluding the shown row omits its mark.
+- option+1–9 are reserved throughout a browser visit. a shell
   loses readline's and zsh's digit argument. An escape and a digit that tmux
   joins are option and that digit, so vim's escape and count become a tab key.
   The compositor's escape-time is 0, which joins them only within about 1 ms,
@@ -2547,10 +2491,9 @@ claude settings open on the viewing computer and the terminal shows the url.
   Terminal sends these keys only with "use option as meta key" on; without it
   option and a digit types its symbol into the session. Under 110 columns a
   refused option key shows nothing from the stage, which covers the browser
-  and its notice, and option with `0` walks the view from the cursor unseen,
-  as it does from a managed reader at any width. Inside a managed reader the
+  and its notice. Inside a managed reader the
   browser reads the keys itself, and its key decoder joins an escape and a
-  digit, `` ` `` or `0` that follow within its 50 ms escape timeout into the
+  digit from 1 to 9 that follow within its 50 ms escape timeout into the
   option key, so neither stroke reaches the reader. A refusal there stands on
   the reader's last row until the reader writes a notice of its own, across
   leaving and reopening the reader, and meanwhile hides the reader's `agent
@@ -2559,24 +2502,11 @@ claude settings open on the viewing computer and the terminal shows the url.
   shows only once one is drawn. An option key from the reader that starts a
   visit can draw the table over the whole window for a frame before the
   session's pane. A reader reopened within a second of its last page read can
-  run a second poll beside its own, as after `ctrl-]` and `enter`; option with
-  `` ` `` makes that round trip one stroke, so quick flips between two readers
-  can add page reads until one is left for a second. `ctrl-]` and option with
-  the digit of the reader's own session, arriving in one read, end in the
-  table: the option key finds the reader still on screen and changes nothing,
-  then the reader leaves; typed apart they end in the reader. A reader taken
-  off screen before its first page arrives shows no page when it returns, as
-  after `enter` and `ctrl-]` typed together; two quick tab keys reach it too.
+  run a second poll beside its own, as after `ctrl-]` and `enter`; option-number makes that round trip one stroke, so quick flips between two readers
+  can add page reads until one is left for a second.
   A reader draws no list,
   so over it the tab numbers show only on the bar, from 9 rows, and the
   session tree in its shelf draws the list's rows without the digits.
-- The tab keys make the `?` map four lines longer. Beside a list that fills
-  the body, three columns show every key from 34 rows, where 26 were enough
-  before, and below that the last give way to `… n more keys`; one column
-  gives four more keys to the cut. `t new tab`, ranked after `enter`, can push
-  a hint that fitted off the table's hint line. In `needs input` a digit or
-  `` ` `` for a top-level session outside the queue shows its row as a guest
-  captioned `left the queue`, as the right sidebar's click does.
 - A search covers every session and cannot be combined with a group's view.
   A session renamed by its pane title can leave the results while they are
   read, unless highlighted. Opening a session ends the search. The words are
@@ -2725,9 +2655,8 @@ claude settings open on the viewing computer and the terminal shows the url.
   cursor, guest and inventory rules are the views' own. The strip
   gives left and right a visible referent and names views. Digits or `tab`
   cycling would name different views on different days, since group views come
-  from observed labels. A tab's digit is its own, not a position: given to one
-  session, it stays until `t` takes it back or no machine lists that lifetime,
-  whatever the rows and views around it do.
+  from observed labels. A tab's number names the slot for its life,
+  independent of the selected list row or the session currently in that slot.
 - tmux composes the browser's whole-window pane and the stage floating over it
   with the terminal's own input and rendering. One pane draws everything that
   is not a session, so one painted frame decides what the pointer underlines,

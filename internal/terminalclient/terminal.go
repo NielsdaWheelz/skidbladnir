@@ -53,15 +53,15 @@ type Result struct {
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
 func Run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, input, output *os.File) Result {
-	return run(ctx, client, ref, input, output, false, 0)
+	return run(ctx, client, ref, input, output, false, 0, nil)
 }
 
 // RunStage forwards input unchanged and sends later resizes only after the size settles and changes.
-func RunStage(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, input, output *os.File, settle time.Duration) Result {
-	return run(ctx, client, ref, input, output, true, settle)
+func RunStage(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, input, output *os.File, settle time.Duration, onPresent func() error) Result {
+	return run(ctx, client, ref, input, output, true, settle, onPresent)
 }
 
-func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, input, output *os.File, stage bool, settle time.Duration) (result Result) {
+func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, input, output *os.File, stage bool, settle time.Duration, onPresent func() error) (result Result) {
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
 	defer signal.Stop(resized)
@@ -114,7 +114,13 @@ func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Refere
 			result.RestoreErr = errors.New("terminal restoration failed")
 		}
 	}()
-	result.Err = stream(ctx, connection, input, output, columns, rows, resized, presented, stage, settle)
+	result.Err = stream(ctx, connection, input, output, columns, rows, resized, func() error {
+		close(presented)
+		if onPresent != nil {
+			return onPresent()
+		}
+		return nil
+	}, stage, settle)
 	return result
 }
 
@@ -147,8 +153,8 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 }
 
 // stream cancels and joins both readers before returning ownership of stdin.
-// It closes presented after the first nonempty output is written.
-func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, presented chan<- struct{}, stage bool, settle time.Duration) error {
+// It reports presentation after the first nonempty output is written.
+func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, onPresent func() error, stage bool, settle time.Duration) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	connection.SetReadLimit(terminal.MaximumFrameBytes)
@@ -300,9 +306,11 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 					if _, err := output.Write(event.body); err != nil {
 						return errors.New("terminal output unavailable")
 					}
-					if presented != nil {
-						close(presented)
-						presented = nil
+					if onPresent != nil {
+						if err := onPresent(); err != nil {
+							return err
+						}
+						onPresent = nil
 					}
 				}
 				continue

@@ -242,19 +242,18 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 			delete(m.expanded, id)
 		}
 	}
-	// A tab and a remembered session last while a machine lists the lifetime,
+	// A tab lasts while a machine lists its session,
 	// whatever the view shows: an unreachable machine's rows stay listed.
 	for index, ref := range m.rail.tabs {
 		if m.tree[ref] == nil {
 			m.rail.tabs[index] = api.SessionRef{}
 		}
 	}
-	if m.tree[m.rail.recent] == nil {
-		m.rail.recent = api.SessionRef{}
+	if n := m.rail.unlistedReaderTab; n != 0 && m.managed != nil && m.tree[m.managed.ref.SessionRef()] != nil {
+		m.setTab(n, m.managed.ref.SessionRef())
+		m.rail.unlistedReaderTab = 0
 	}
-	if m.tree[m.rail.earlier] == nil {
-		m.rail.earlier = api.SessionRef{}
-	}
+	m.selectRemainingTab()
 	for _, node := range m.nodes {
 		session := node.row.Session
 		if session.Parent == nil && !session.ParentUnresolved {

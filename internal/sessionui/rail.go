@@ -26,15 +26,23 @@ type rail struct {
 	mutations sync.WaitGroup
 	err       error
 	// tabs[n] is the session of tab n+1, zero while that number is free.
-	// recent is the session a visit or a reader last showed, earlier the one before.
-	tabs            [9]api.SessionRef
-	recent, earlier api.SessionRef
+	tabs              [9]api.SessionRef
+	waitingReader     *readerOpen
+	unlistedReaderTab int // a newly created child may appear in the inventory after its reader opens
+	activeTab         int // 1-based, retained when the list has the keys; zero when empty.
 }
 
 type visit struct {
 	ref            fleetclient.Reference
 	id, name, host string
 	returnTo       *passageView
+	tab            int
+	presented      bool
+	// Until the first output, a rejected replacement can return to its source.
+	previous          *visit
+	previousReader    *passageView
+	previousStageKeys bool
+	restoreNotice     string
 }
 
 // One terminal visit can end on either side of its close receipt.
@@ -136,34 +144,134 @@ func (m *model) finishMovement(result movementResult) tea.Cmd {
 	return command
 }
 
-func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
+func (m *model) enter(ref fleetclient.Reference) tea.Cmd { return m.openTab(ref, 0) }
+
+func (m *model) freeTab() int {
+	return slices.Index(m.rail.tabs[:], api.SessionRef{}) + 1
+}
+
+func (m *model) currentTab() int {
+	if m.rail.activeTab != 0 {
+		return m.rail.activeTab
+	}
+	return m.freeTab()
+}
+
+func (m *model) selectRemainingTab() {
+	if n := m.rail.activeTab; n != 0 && m.rail.tabs[n-1] != (api.SessionRef{}) {
+		return
+	}
+	m.rail.activeTab = slices.IndexFunc(m.rail.tabs[:], func(ref api.SessionRef) bool {
+		return ref != (api.SessionRef{})
+	}) + 1
+}
+
+func (m *model) setTab(number int, ref api.SessionRef) {
+	if number != 0 && m.tree[ref] != nil {
+		m.rail.tabs[number-1], m.rail.activeTab = ref, number
+	}
+}
+
+func (m *model) closeTab() tea.Cmd {
+	m.cancelReaderOpen()
+	n := m.rail.activeTab
+	if n == 0 {
+		return nil
+	}
+	// Detaching a visit can fail. Retire the tab only after the visit ends.
+	if v := m.rail.visit; v != nil {
+		if err := m.rail.client.Table(v.id); err != nil {
+			m.fail("could not detach from " + v.subject() + ".")
+			return nil
+		}
+		v.returnTo, v.previous, v.previousReader, v.tab = nil, nil, nil, 0
+	}
+	m.hideReader()
+	m.rail.tabs[n-1] = api.SessionRef{}
+	m.selectRemainingTab()
+	if m.rail.visit != nil {
+		return m.readRail(nil)
+	}
+	return nil
+}
+
+// A zero number opens in the current slot. An explicit number crosses tabs
+// without adding a step to the reader's Back history.
+func (m *model) openTab(ref fleetclient.Reference, number int) tea.Cmd {
+	m.cancelReaderOpen()
 	row := m.rowForReference(ref)
 	if row == nil || row.Session.Ref.Reference != ref {
 		m.fail("session no longer listed at that pane; nothing was sent.")
 		return nil
 	}
-	m.endSearch()
-	m.fold, m.reveal = fold{}, time.Time{}
-	m.revealGeneration++
-	if m.rail.visit != nil {
-		m.rail.visit.returnTo = nil // An onward visit supersedes the reader that opened this stage.
+	tab := number
+	if tab == 0 {
+		tab = m.currentTab()
+	}
+	if m.managed != nil && m.managed.ref.SessionEqual(ref) {
+		if m.rail.client != nil {
+			m.setTab(tab, ref.SessionRef())
+		}
+		return nil
+	}
+	if v := m.rail.visit; m.managed == nil && v != nil && ref.SessionEqual(v.ref) {
+		if number != 0 && v.tab != tab {
+			v.returnTo = nil
+		}
+		v.tab = tab
+		if v.presented {
+			m.setTab(tab, ref.SessionRef())
+		}
+		if m.rail.state.StageKeys {
+			return nil
+		}
+		return m.returnStageKeys(v.id)
 	}
 	if managedSession(row.Session) {
-		return m.openManaged(row)
+		s := row.Session
+		p := m.reader(ref, s.Name, s.CWD, s.Agent.Profile)
+		return m.requestReader(readerOpen{reader: p, number: number, tab: tab})
 	}
+	m.prepareOpen(row, number)
 	if m.rail.client == nil {
 		return m.directTerminal(ref)
 	}
-	candidate := visit{
+	candidate := &visit{
 		ref: ref, name: displaytext.SingleLine(row.Session.Name), host: displaytext.SingleLine(row.Label),
+		tab: tab, previousReader: m.managed,
 	}
-	candidate.returnTo = m.managed
+	if number == 0 {
+		candidate.returnTo = m.managed
+	}
+	if v := m.rail.visit; v != nil && m.managed == nil {
+		if v.presented {
+			candidate.previous, candidate.previousStageKeys = v, m.rail.state.StageKeys
+		} else {
+			candidate.previous, candidate.previousReader = v.previous, v.previousReader
+			candidate.previousStageKeys = v.previousStageKeys
+		}
+	}
 	m.hideReader()
-	client, top := m.rail.client, m.stageTop()
+	return m.startVisit(candidate, true)
+}
+
+func (m *model) prepareOpen(row *fleetclient.Row, number int) {
+	if number != 0 {
+		m.feedback, m.activationDisarmed = actionCaption{}, false
+		m.selectLinkedRow(row)
+	}
+	m.endSearch()
+	m.fold, m.reveal = fold{}, time.Time{}
+	m.revealGeneration++
+}
+
+func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
+	client := m.rail.client
 	return m.moveKeys(func() movementResult {
-		// The returned id is the attempted start, even if tmux reported an error.
-		candidate.id, _ = client.Visit(ref.Encode(), top)
-		return movementResult{attempt: &candidate}
+		// Reserve the bar row for the first visit too. Its slot is recorded
+		// only once the stage presents output.
+		candidate.id, _ = client.Visit(candidate.ref.Encode(), 1, stageKeys)
+		return movementResult{attempt: candidate}
 	})
 }
 
@@ -173,7 +281,7 @@ func (m *model) tabbed() bool { return m.rail.tabs != ([9]api.SessionRef{}) }
 // stageTop is the first row the tab bar asks of a visit's session: 1 while a
 // tab exists. StageSize grants it where the session keeps its least height.
 func (m *model) stageTop() int {
-	if m.tabbed() {
+	if m.tabbed() || m.rail.visit != nil {
 		return 1
 	}
 	return 0
@@ -184,7 +292,7 @@ func (m *model) stage() (left, top, width, height int) {
 }
 
 func (m *model) stageFits() bool {
-	_, _, width, height := m.stage()
+	_, _, width, height := compositor.StageSize(m.rail.state.Columns, m.rail.state.Rows, 1)
 	return terminal.ValidSize(width, height)
 }
 
@@ -239,12 +347,16 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.rail.closing = nil
 		}
 		m.rail.visit = attempt
-		m.remember(attempt.ref.SessionRef())
 	}
 	current := m.rail.visit
 	if current != nil && state.Visit != current.id {
 		m.rail.err = errors.New("the compositor reported an unrequested visit")
 		return tea.Quit
+	}
+	if current != nil && !current.presented && state.Presented && m.managed == nil {
+		current.presented = true
+		m.setTab(current.tab, current.ref.SessionRef())
+		current.previous, current.previousReader = nil, nil
 	}
 	// A fold with a write in flight stays open for its result.
 	if returned && current != nil && !m.busy && m.quotaDetails.pending == nil {
@@ -252,13 +364,22 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.inform("")
 		m.endSearch()
 		m.selectVisit(current.ref)
+		if attempt != nil && current.restoreNotice != "" {
+			m.fail(current.restoreNotice)
+		}
 	}
 	if current == nil || state.Live {
 		if attempt != nil && state.Visit != attempt.id {
-			m.fail("attach failed for " + attempt.subject() + ".")
-			if p := attempt.returnTo; p != nil {
-				p.notice = m.notice
-				return m.resumeReader(p)
+			text := "attach failed for " + attempt.subject() + "."
+			if attempt.restoreNotice != "" {
+				text = attempt.restoreNotice + " · " + text
+			}
+			m.fail(text)
+			if m.managed == nil && (current == nil || !state.Live) {
+				return m.restoreAfterFailure(attempt)
+			}
+			if current != nil {
+				m.selectVisit(current.ref)
 			}
 		}
 		return nil
@@ -283,6 +404,9 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			outcome.Diagnostics = append(outcome.Diagnostics, "visit outcome could not be retired")
 		}
 		m.finishVisit(current, outcome)
+		if !current.presented && current.restoreNotice != "" {
+			m.fail(current.restoreNotice + " · " + m.notice)
+		}
 	}
 	if match := m.rail.closing; match != nil && match.visit == current && state.End != "exit" {
 		m.rail.closing = nil
@@ -292,8 +416,14 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	}
 	refresh := m.refresh(true)
 	p := current.returnTo
-	if attempt != nil && state.Visit != attempt.id && attempt.returnTo != nil {
-		p = attempt.returnTo
+	if m.managed != nil {
+		return refresh
+	}
+	if attempt != nil && state.Visit != attempt.id {
+		return tea.Batch(refresh, m.restoreAfterFailure(attempt))
+	}
+	if state.End == "exit" && !current.presented {
+		return tea.Batch(refresh, m.restoreAfterFailure(current))
 	}
 	if p != nil {
 		if m.noticeFailure {
@@ -304,12 +434,27 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	return refresh
 }
 
-// remember makes ref the session shown last when a visit or a reader brings
-// it on screen. Showing the last one again changes neither.
-func (m *model) remember(ref api.SessionRef) {
-	if ref != m.rail.recent {
-		m.rail.recent, m.rail.earlier = ref, m.rail.recent
+// A replacement respawns the pane, so returning to the preceding terminal
+// means attaching again. A restore has no previous visit of its own.
+func (m *model) restoreAfterFailure(failed *visit) tea.Cmd {
+	if p := failed.previousReader; p != nil {
+		p.notice = m.notice
+		return m.resumeReader(p)
 	}
+	return m.restoreVisit(failed.previous, failed.previousStageKeys)
+}
+
+func (m *model) restoreVisit(old *visit, stageKeys bool) tea.Cmd {
+	if old == nil {
+		return nil
+	}
+	row := m.rowForReference(old.ref)
+	if row == nil || !m.rowAttachable(*row) || m.rail.activeTab != old.tab ||
+		m.rail.tabs[old.tab-1] != old.ref.SessionRef() {
+		return nil
+	}
+	return m.startVisit(&visit{ref: row.Session.Ref.Reference, name: old.name, host: old.host,
+		returnTo: old.returnTo, tab: old.tab, restoreNotice: m.notice}, stageKeys)
 }
 
 // optionKey is whether message is one of the table's option keys, which the
@@ -333,7 +478,7 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		// and the tab bar; other input was typed before a handoff or pointed
 		// elsewhere on its pane.
 		mouse, pointer := message.(tea.MouseMsg)
-		if m.rail.err != nil || m.managed != nil || m.rail.visit != nil && m.rail.state.StageKeys &&
+		if m.rail.moving || m.rail.err != nil || m.managed != nil || m.rail.visit != nil && m.rail.state.StageKeys &&
 			!m.optionKey(message) && !(pointer && (m.onSide(mouse.Mouse().X) || m.onBar(mouse.Mouse().X, mouse.Mouse().Y))) {
 			return ended
 		}

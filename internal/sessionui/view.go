@@ -50,6 +50,7 @@ const (
 
 type pointerTarget struct {
 	kind                   pointerKind
+	tab                    int // 1–9 for pointerTab
 	ref, source            fleetclient.Reference
 	parent                 api.SessionRef
 	view                   selectedView
@@ -207,10 +208,10 @@ func (m *model) currentPointer(x, y int) pointerHit {
 
 func (m *model) paint() paintedBrowser {
 	// Over a reader the browser draws only the tab bar, the window's first line.
-	if p := m.managed; p != nil {
+	if m.managed != nil {
 		painted := paintedBrowser{width: m.rail.state.Columns}
 		if m.readerBar() {
-			painted.lines = []line{m.tabBar(m.rail.state.Columns, p.ref.SessionRef(), true)}
+			painted.lines = []line{m.tabBar(m.rail.state.Columns, true)}
 		}
 		return painted
 	}
@@ -227,7 +228,7 @@ func (m *model) paint() paintedBrowser {
 	}
 	if f.bar {
 		// The bar's own margin stands in the table's.
-		lines = append(lines, m.tabBar(f.rowWidth, api.SessionRef{}, false))
+		lines = append(lines, m.tabBar(f.rowWidth, false))
 	}
 	if f.blank {
 		lines = append(lines, nil)
@@ -334,7 +335,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	framed := paintedBrowser{lines: lines, width: s.Columns, rowWidth: list.rowWidth}
 	var bar line
 	if top > 0 {
-		bar = m.tabBar(width, m.rail.visit.ref.SessionRef(), s.StageKeys)
+		bar = m.tabBar(width, s.StageKeys)
 	}
 	if left == 0 {
 		lines[0] = bar
@@ -569,40 +570,37 @@ func strip(options []stripView, current, room int, raise color.Color) line {
 	return result
 }
 
-// tabBar draws the tabs in at most width cells: a blank, then each tab's
-// number, sign, name and mark cell, two blanks apart. The mark is the list's
-// for the session shown, gold while it has the keys, and a name is quiet where
-// the list's is. Names shorten together from 20 cells to 7, the shown one's
-// kept; then the farthest from it, or from the left end, lose theirs, the right
-// end first on a tie; its own goes last. What still does not fit is cut at the
-// edge. The last tab's two blanks never count: nobody sees them. A whole tab
-// is a pointer target; the pointer underlines its name, or a nameless tab from
-// its number to its sign.
-func (m *model) tabBar(width int, shown api.SessionRef, keys bool) line {
+// tabBar keeps the active slot visible, including when the list has focus
+// or another slot holds the very same session.
+func (m *model) tabBar(width int, keys bool) line {
 	var tabs []int // the indexes of the numbers in use
 	here := -1
 	for index, ref := range m.rail.tabs {
 		if ref == (api.SessionRef{}) {
 			continue
 		}
-		if ref == shown {
+		if index+1 == m.rail.activeTab {
 			here = len(tabs)
 		}
 		tabs = append(tabs, index)
+	}
+	active := span{text: "▐", role: quietRole, bare: true}
+	if keys {
+		active.role = goldRole
 	}
 	room, nameless := 20, make([]bool, len(tabs))
 	draw := func() line {
 		bar := line{{text: " "}}
 		for i, index := range tabs {
+			if i > 0 {
+				bar = append(bar, span{text: "  "})
+			}
 			node := m.tree[m.rail.tabs[index]]
 			tab := line{{text: strconv.Itoa(index + 1), role: quietRole}, {text: " "}, m.rowSign(node.row)}
 			if !nameless[i] {
-				cells, mark := room, span{text: " ", bare: true}
+				cells := room
 				if i == here {
-					cells, mark = 20, span{text: "▐", role: quietRole, bare: true}
-					if keys {
-						mark.role = goldRole
-					}
+					cells = 20
 				}
 				session := node.row.Session
 				name := span{text: cutName(displaytext.SingleLine(session.Name), session.NameMode, cells), bold: node.queueRank >= 0}
@@ -612,14 +610,19 @@ func (m *model) tabBar(width int, shown api.SessionRef, keys bool) line {
 				for j := range tab {
 					tab[j].bare = true
 				}
-				tab = append(tab, span{text: " ", bare: true}, name, mark)
+				tab = append(tab, span{text: " ", bare: true}, name)
 			}
-			tab.mark(pointerTarget{kind: pointerTab, ref: node.row.Session.Ref.Reference})
-			bar = append(append(bar, tab...), span{text: "  "})
+			if i == here {
+				tab = append(tab, active)
+			} else if !nameless[i] {
+				tab = append(tab, span{text: " ", bare: true})
+			}
+			tab.mark(pointerTarget{kind: pointerTab, tab: index + 1, ref: node.row.Session.Ref.Reference})
+			bar = append(bar, tab...)
 		}
 		return bar
 	}
-	fits := func() bool { return draw().width()-2 <= width }
+	fits := func() bool { return draw().width() <= width }
 	for room > 7 && !fits() {
 		room--
 	}
@@ -632,19 +635,27 @@ func (m *model) tabBar(width int, shown api.SessionRef, keys bool) line {
 		}
 	}
 	bar := draw()
-	for i := range bar {
-		width -= ansi.StringWidth(bar[i].text)
-		if width < 0 {
-			bar[i].text = ansi.Truncate(bar[i].text, ansi.StringWidth(bar[i].text)+width, "")
-			bar = bar[:i+1]
-			// A tab cut at the edge is a target only where it is drawn.
-			for j := range bar {
-				if c := bar[j].pointer; c != nil {
-					c.cells = min(c.cells, bar[j:].width())
-				}
-			}
-			return bar
+	if bar.width() <= width {
+		return bar
+	}
+
+	// In a narrow window the shortcut and its active mark take priority over
+	// the status sign. Nine numbers, their spaces and a mark fit in 18 cells.
+	bar = nil
+	for i, index := range tabs {
+		if i > 0 {
+			bar = append(bar, span{text: " "})
 		}
+		ref := m.tree[m.rail.tabs[index]].row.Session.Ref.Reference
+		number := line{{text: strconv.Itoa(index + 1), role: quietRole}}
+		if i == here {
+			number = append(number, active)
+		}
+		number.mark(pointerTarget{kind: pointerTab, tab: index + 1, ref: ref})
+		if 2*len(tabs) > width && i == here {
+			return number
+		}
+		bar = append(bar, number...)
 	}
 	return bar
 }

@@ -1,35 +1,47 @@
-# tabs: a number for the few sessions he steers, and a bar to show them
+# numbered tabs
 
-status: the owner approved this design on 2026-11-30 ("lgtm on all four") and
-ordered the build on 2026-12-01. steps 1 to 3 are built in branch
-`feat/tabs`, which carries main at `c82a359c`, pass the scratch rig's
-temporary tests, and the contract documents say what they do. main moved
-twice under the build. #479 (`c438f907`) made a
-managed session open as a view the browser draws over the whole window, not
-as a visit in the session's pane. #480 to #488 (`c82a359c`, merged into the
-branch) turned that view into the managed reader: one reader kept per session
-for the browser's life, a way back to the reader it was opened from, a way
-back from a visit it opened, links to its parent and children, and a reader
-run alone by `skid enter` with no table. this record was written before both.
-"a managed session's reader" below is the builder's reading of the approved
-design on that ground, not his ruling: his to overturn. its items 1 to 7 are
-built on main's reader; the rig's tests also cover main's own links and
-returns beside the tab keys. step 2 was built before his check; if the check
-fails the eleven bindings and the option forms go, inside a reader too. his
-check is not done: his one logged run, in ghostty
-(`spike/keys-pointer/owner-ghostty.log`), pressed letters, arrows, esc,
-ctrl-c and ctrl-z, and no option key or shift+enter; apple terminal has no
-log. step 3's bar was seen only in the rig's stand-in terminal and generated
-frames. where its rules are silent the build chose; each choice is marked
-"the build's choice" under the bar's rules below and is his to strike. still
-open: his check, his look in real ghostty and apple terminal (the bar's too),
-his word on item 3 and on the bar's choices. split screen is its own
-record, [split-screen](split-screen.md).
-line numbers below are as of `964aac47` and have moved; the quoted words still
-find their lines.
+the owner revised the bookmark design on 2026-12-04. the tabs-only branch
+starts at `89694602`. the separate no-blank build stays at `74d79b5b`.
+the [browser contract](../architecture.md#browser) describes the current rules.
 
-step 3 needs [floating-session](floating-session.md). the blank pane on every
-switch is [switch-blank](switch-blank.md), separate work.
+- in the list, enter opens the selected session in the current tab. the
+  first open gets 1. shift+enter opens in the lowest free number, even if
+  another tab holds that session. a full bar refuses a new open.
+- option+1 through option+9 select numbered tabs. a bar click selects the
+  exact number. the active mark stays visible in the full list. plain
+  digits, backtick and zero have no tab action.
+- in the list, `t` closes the active tab and leaves its session running.
+  `x` retains its separate session-close confirmation. losing the last
+  tab returns to the list. otherwise the lowest remaining tab becomes active.
+  surviving numbers stay put.
+- a failed open must preserve the old slot and leave a proposed new number
+  free. the local stage reports its first output using the existing gateway.
+  a new managed reader must fetch its first page.
+- apple terminal's default shift+enter sends ordinary enter. the owner
+  accepts this limit. there is no clickable new-tab action. use the
+  terminal's option-as-meta setting for numbered shortcuts.
+
+## verification
+
+the numbered-tab rehearsal on macbook keeps its receipt, commands and
+results in `~/Documents/code/.rehearsal-evidence/numbered-tabs-20261204/`.
+the receipt identifies the source revision. the temporary checks exercise
+the normal browser with private sessions and gateways.
+
+## remaining real-device checks
+
+in ghostty and apple terminal, verify option+number and shift+enter, the
+bar, and escape then a digit. in ghostty, switch and immediately type a
+harmless word into a disposable session. the earlier rig observed a short
+interval in which trailing input could reach the session being left.
+also look for the intermittent missing list rows reported in the earlier
+rig. the no-blank build has its own remote-host and handset checks.
+
+## earlier bookmark design and evidence
+
+the following is the historical record for the first build. the numbered-tab
+rules above supersede its bookmark rules, keyboard assignments, and approvals.
+its temporary suite measured the earlier design.
 
 ## problem
 

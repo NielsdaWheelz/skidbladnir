@@ -1,5 +1,9 @@
 # floating session: the browser draws every cell that is not a session
 
+the owner accepted the layout and pointer choices on 2026-12-04. the
+[numbered-tab rules](tabs.md) supersede the bookmark examples in this
+build record. visual checks on both real mac terminals remain open.
+
 status: the owner approved this on 2026-11-30 as the way to draw the
 [tab bar](tabs.md) ("lgtm on all four") and ordered the build on 2026-12-01.
 built 2026-12-02 in branch `feat/tabs` as one cutover, the contract with it:
@@ -276,8 +280,8 @@ what he will see change: the underline in the sidebar; the fourth-press quirk
 gone; and the dividers and the list's quiet now change on the browser's
 repaint after the keys move, a moment after tmux's own redraw would have.
 
-the build found five more (2026-12-02). each is the build's choice, not his
-ruling; he can strike any of them.
+the build recorded five more choices on 2026-12-02. the owner accepted them
+on 2026-12-04.
 
 - on a terminal skid holds to be 256-colour (the rig plays Apple Terminal so:
   `TERM=xterm-256color`, no `COLORTERM`; a real one and mosh are NOT_RUN),

@@ -564,7 +564,7 @@ a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
 reserve that cell. children indent two cells per level. space and the arrow
 reveal children inline. while any tab exists, a column of a blank and one
 quiet digit follows the name lane, so a tabbed session's number lines up with
-the others and an untabbed row leaves the digit blank; the session tree in a
+the others. for duplicate sessions use the active number when applicable, otherwise the first. an untabbed row leaves the digit blank; the session tree in a
 managed reader's shelf draws its rows without the column. the caption names an
 exceptional host or group and known direct children hidden by the current
 view. the parent editor reviews the chosen name and host, or `top-level`, with
@@ -598,7 +598,7 @@ the tab bar, with the layout in [architecture](architecture.md#browser), is
 one blank and then each tab: its quiet digit, a blank, its sign as the list
 draws it, a blank, its name in ink, quiet where the list's is, the mark cell
 and two blanks. a name is bold while its session is in the needs-input queue;
-the cursor never bolds one. the tab of the session on screen carries `▐` under the shown row's rule:
+the cursor never bolds one. the active tab carries `▐`, including over the full list,
 gold while the session has the keys and quiet while the rail has them; a
 managed reader always has the keys, so its tab's is gold. the rest of the bar
 keeps its ink whoever has the keys, as the right sidebar does, and the rail's
@@ -606,6 +606,7 @@ quiet never reaches it: it is the map for the option keys, read while the
 session has them. the pointer anywhere on a tab underlines its name, or a
 nameless tab from its digit to its sign; over a managed reader it underlines
 none.
+when space runs short, numbers and the active mark take priority over signs.
 under `NO_COLOR` the digits, signs and `▐` carry the bar.
 
 the right sidebar is 32 cells, with a blank, the sign cell, a blank, 28 cells
@@ -641,8 +642,8 @@ shared desktop outcome words. Browser copy names the session and listing host,
 reports only what was sampled or completed, and names the refused action and
 reason. Label ellipses mean a pending confirmation before sending. An empty
 draft value reads `—` and an empty directory `~`; a key has one label at every
-width. `t` reads `new tab`, or `remove tab` on a session that has one; `1–9`
-reads `go to tab`, `` ` `` `last session` and `0` `open next needing input`.
+width. the list labels `shift+enter` as `new tab`, `t` as `close tab` with its active number,
+and `option+1–9` as `go to tab`.
 Fit within 78 cells or wrap whole. A narrower window wraps outcomes and cuts
 other lines to its width. Words and signs survive stripping every style. The
 work line, the Fable underline, the pointer's underline and usage readings'

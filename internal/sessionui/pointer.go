@@ -102,6 +102,11 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 			return nil
 		}
 	}
+	if release && press.pressed.kind == pointerTab && mouse.X == press.x && mouse.Y == press.y &&
+		m.currentPointer(mouse.X, mouse.Y).target != press.pressed {
+		m.refuse(listingChanged)
+		return tea.ClearScreen
+	}
 	// While a fold or a write holds the list, a press on the sidebar still
 	// fills its control and its release acts on nothing.
 	if !m.admitsClick(painted.target) {
@@ -146,7 +151,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 }
 
 // A row click may park a lost draft and act on the clicked row. A click on a
-// tab is its digit, where the keys admit that digit.
+// tab follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
 	if target.kind == pointerTab {
 		_, admitted := m.tabKey(target)
@@ -159,8 +164,10 @@ func (m *model) admitsClick(target pointerTarget) bool {
 // sidebar's.
 func (m *model) click(target pointerTarget) tea.Cmd {
 	if target.kind == pointerTab {
-		entry, _ := m.tabKey(target)
-		return m.press(entry)
+		if entry, admitted := m.tabKey(target); admitted {
+			return m.press(entry)
+		}
+		return nil
 	}
 	if m.fold.lost != nil {
 		if target.kind != pointerAttach && target.kind != pointerDisclose {

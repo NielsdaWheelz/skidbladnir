@@ -58,7 +58,7 @@ func (m *model) chrome() frame {
 	f.strip = m.height >= 3 && m.width >= 6
 	f.blank = m.height >= 12 && f.strip
 	// The table draws the tab bar under the strip; beside a visit it is the session's.
-	f.bar = m.height >= 13 && f.blank && m.rail.visit == nil && m.tabbed()
+	f.bar = m.height >= 5 && f.strip && m.rail.visit == nil && m.tabbed()
 	f.caption = m.height >= 2
 	f.hintLine = m.height >= 8
 	for _, drawn := range [...]bool{f.strip, f.bar, f.blank, f.caption, f.hintLine} {
@@ -436,7 +436,12 @@ func (m *model) tableLines(f frame) []line {
 			finished = append(finished, name)
 			finished[len(finished)-1:].mark(pointerTarget{kind: pointerAttach, ref: row.Session.Ref.Reference})
 			used := rowNameStart + indent + ansi.StringWidth(name.text)
-			if index := slices.Index(m.rail.tabs[:], ref); index >= 0 {
+			index := slices.Index(m.rail.tabs[:], ref)
+			// A row has one digit cell. Prefer the active copy when several tabs show it.
+			if active := m.rail.activeTab; active > 0 && m.rail.tabs[active-1] == ref {
+				index = active - 1
+			}
+			if index >= 0 {
 				digit := rowNameStart + f.columns.name + 1
 				finished = append(finished, span{text: strings.Repeat(" ", max(0, digit-used))}, span{text: strconv.Itoa(index + 1), role: quietRole})
 				used = digit + 1

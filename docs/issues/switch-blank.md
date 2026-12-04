@@ -1,6 +1,6 @@
 # the session's pane goes blank on every switch
 
-status: ordered with [tabs](tabs.md) on 2026-12-01; not built. the design
+status: held separately on `feat/tabs` at `74d79b5b`. its gateway and cutover changes start at `a13ab725`. this tabs-only branch retains the earlier design record. the design
 below was worked out on 2026-11-30 against main at `964aac47`
 (`~/Documents/code/tabs-scratch/study/switch-blank-design.md` on macbook, with
 its runs) and is fitted here to what the branch holds now: main's managed
@@ -12,7 +12,7 @@ problem: opening another session kills the session's pane and starts a new
 one (`respawn-pane -k` in `Client.Visit`). the pane shows nothing from the
 kill until the new session's first output.
 
-impact: every switch flashes. [tabs](tabs.md) and its `` ` `` key make
+impact: every switch flashes. [tabs](tabs.md) and its numbered shortcuts make
 switching more frequent. to another machine the blank lasts most of the wait.
 
 this record is about a switch from one visit to another: sessions shown in

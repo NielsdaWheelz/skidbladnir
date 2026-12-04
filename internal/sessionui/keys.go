@@ -210,9 +210,9 @@ func (m *model) keys() []key {
 	case m.sessionSearch.typing:
 		// Leaving the box keeps a search; an empty box has none to keep.
 		entries = []key{
-			{keys: []string{"enter"}, show: "enter", label: "attach", rank: 1,
+			{keys: []string{"enter"}, show: "enter", label: "open", rank: 1,
 				can: rowGuard("attach", true), act: (*model).attach},
-			{keys: []string{"shift+enter"}, can: rowGuard("attach", true), act: (*model).tabAndAttach},
+			m.newTabKey(),
 			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
 				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
 			{keys: []string{"up"}, show: "↑↓", label: "move", rank: 3,
@@ -233,45 +233,27 @@ func (m *model) keys() []key {
 func (m *model) tableKeys() []key {
 	defaultMachine := m.client.DefaultMachine()
 	draft := createDraft{machine: defaultMachine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: m.view.label.String()}
-	tabLabel := "new tab"
-	if row := m.selectedRow(); row != nil && slices.Contains(m.rail.tabs[:], row.Session.Ref.SessionRef()) {
-		tabLabel = "remove tab"
+	closeLabel := "close tab"
+	if m.rail.activeTab != 0 {
+		closeLabel += " " + strconv.Itoa(m.rail.activeTab)
 	}
 	entries := []key{
-		{keys: []string{"enter"}, show: "enter", label: "attach", group: "session", rank: 1,
+		{keys: []string{"enter"}, show: "enter", label: "open", group: "session", rank: 1,
 			can: rowGuard("attach", true), act: (*model).attach},
-		{keys: []string{"shift+enter"}, can: rowGuard("attach", true), act: (*model).tabAndAttach},
-		{keys: []string{"t"}, show: "t", label: tabLabel, group: "session", rank: 2,
+		m.newTabKey(),
+		{keys: []string{"t"}, show: "t", label: closeLabel, group: "session", rank: 3,
 			can: func(m *model) string {
-				row := m.selectedRow()
-				switch {
-				case row == nil:
-					return "no session selected; nothing was added."
-				case !slices.Contains(m.rail.tabs[:], row.Session.Ref.SessionRef()) && !slices.Contains(m.rail.tabs[:], api.SessionRef{}):
-					return "all nine tabs are in use; nothing was added."
+				if m.rail.activeTab == 0 {
+					return "no open tab to close."
 				}
 				return ""
-			},
-			act: func(m *model) tea.Cmd {
-				ref := m.selectedRow().Session.Ref.SessionRef()
-				if index := slices.Index(m.rail.tabs[:], ref); index >= 0 {
-					m.rail.tabs[index] = api.SessionRef{}
-				} else {
-					m.giveTab(ref)
-				}
-				return nil
-			}},
+			}, act: (*model).closeTab},
 	}
-	// An entry cannot see which of its keys was pressed: a digit each. The key
-	// map shows one for all nine, admitted while any digit is. A refusal is
-	// enter's, before anything moves, so the map stays open as it does for enter.
-	// A tab key's option form also reaches the browser from inside a session or
-	// a reader: optionKey admits there the table's alt keys, the ones the
-	// compositor binds.
+	// A single key-map entry represents the nine numbered shortcuts.
 	shown := false
 	for index := range m.rail.tabs {
 		number := strconv.Itoa(index + 1)
-		entry := key{keys: []string{number, "alt+" + number}, label: "go to tab", group: "session",
+		entry := key{keys: []string{"alt+" + number}, label: "go to tab", group: "session",
 			can: func(m *model) string {
 				node := m.tree[m.rail.tabs[index]]
 				if node == nil {
@@ -279,30 +261,15 @@ func (m *model) tableKeys() []key {
 				}
 				return m.attachGuard(node.row)
 			},
-			act: func(m *model) tea.Cmd { return m.openSession(m.tree[m.rail.tabs[index]].row) }}
+			act: func(m *model) tea.Cmd {
+				return m.openTab(m.tree[m.rail.tabs[index]].row.Session.Ref.Reference, index+1)
+			}}
 		if !shown && (entry.refusal(m) == "" || index == len(m.rail.tabs)-1) {
-			entry.show, shown = "1–9", true
+			entry.show, shown = "option+1–9", true
 		}
 		entries = append(entries, entry)
 	}
 	entries = append(entries, []key{
-		// A visit can start after its lifetime left the tree, so earlier counts
-		// only while listed.
-		{keys: []string{"`", "alt+`"}, show: "`", label: "last session", group: "session",
-			can: func(m *model) string {
-				node := m.tree[m.rail.earlier]
-				if node == nil {
-					return "no earlier session; nothing was opened."
-				}
-				return m.attachGuard(node.row)
-			},
-			act: func(m *model) tea.Cmd { return m.openSession(m.tree[m.rail.earlier].row) }},
-		// tab, then enter: a refusal leaves the cursor on the row reached.
-		{keys: []string{"0", "alt+0"}, show: "0", label: "open next needing input", group: "session",
-			can: queuedGuard(1), act: func(m *model) tea.Cmd {
-				queuedMove(1)(m)
-				return m.openSession(*m.selectedRow())
-			}},
 		{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 2,
 			can: func(m *model) string {
 				if !m.chrome().strip {
@@ -494,78 +461,30 @@ func (m *model) attachGuard(row fleetclient.Row) string {
 
 // attach acts on the selected row once attachGuard admits it.
 func (m *model) attach() tea.Cmd {
-	row := m.selectedRow()
-	if current := m.rail.visit; current != nil && row.Session.Ref.SessionEqual(current.ref) {
-		return m.returnStageKeys(current.id)
-	}
-	return m.enter(row.Session.Ref.Reference)
+	return m.enter(m.selectedRow().Session.Ref.Reference)
 }
 
-const noTabAdded = "all nine tabs are in use; no tab was added."
-
-// tabsFull says shift+enter added no tab once its visit has moved the keys:
-// the move clears the list's notice.
-type tabsFull struct{}
-
-// tabAndAttach is enter that also gives the selected session a tab when it has
-// none. A reader it opens is on screen at once, so its last row takes the
-// refusal now.
-func (m *model) tabAndAttach() tea.Cmd {
-	if ref := m.selectedRow().Session.Ref.SessionRef(); !slices.Contains(m.rail.tabs[:], ref) && !m.giveTab(ref) {
-		command := m.attach()
-		if m.managed != nil {
-			m.refuse(noTabAdded)
-			return command
-		}
-		return tea.Sequence(command, func() tea.Msg { return tabsFull{} })
-	}
-	return m.attach()
+func (m *model) newTabKey() key {
+	return key{keys: []string{"shift+enter"}, show: "shift+enter", label: "new tab", group: "session", rank: 2,
+		can: func(m *model) string {
+			if m.freeTab() == 0 {
+				return "all nine tabs are in use; nothing was opened."
+			}
+			return rowGuard("attach", true)(m)
+		},
+		act: func(m *model) tea.Cmd {
+			return m.openTab(m.selectedRow().Session.Ref.Reference, m.freeTab())
+		}}
 }
 
-// giveTab gives ref, which has no tab, the lowest free number; false when all
-// nine are in use.
-func (m *model) giveTab(ref api.SessionRef) bool {
-	free := slices.Index(m.rail.tabs[:], api.SessionRef{})
-	if free >= 0 {
-		m.rail.tabs[free] = ref
-	}
-	return free >= 0
-}
-
-// openSession is enter on row for a tab key, which can name a session the
-// view does not list. The row's own check refuses before anything moves. The
-// session on screen with the keys needs nothing: moving the cursor would show,
-// a handoff would drop the next stroke, and enter would open its reader again.
-// A reader always has the keys.
-func (m *model) openSession(row fleetclient.Row) tea.Cmd {
-	if refusal := m.attachGuard(row); refusal != "" {
-		m.refuse(refusal)
-		return nil
-	}
-	if current := m.rail.visit; current != nil && m.rail.state.StageKeys && row.Session.Ref.SessionEqual(current.ref) ||
-		m.managed != nil && row.Session.Ref.SessionEqual(m.managed.ref) {
-		return nil
-	}
-	m.feedback, m.activationDisarmed = actionCaption{}, false
-	m.selectLinkedRow(&row)
-	// A tab key is not a link: enter would give what it opens a way back or a
-	// return to the reader on screen, so that reader leaves the screen first.
-	m.hideReader()
-	return m.attach()
-}
-
-// tabKey is the entry a click on a tab presses: its digit's, where onKey
-// admits that digit. So a click opens its tab, closes the key map first and
-// parks a lost draft beneath a reader as the digit does, and is nothing where
-// a fold or the search box takes the digit, a write is in flight or a quota
-// reset waits.
+// A bar click uses the numbered shortcut's action and admission rules.
 func (m *model) tabKey(target pointerTarget) (key, bool) {
-	index := slices.Index(m.rail.tabs[:], target.ref.SessionRef())
-	if index < 0 || m.quotaDetails.pending != nil {
+	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.ref.SessionRef() || m.quotaDetails.pending != nil {
 		return key{}, false
 	}
+	shortcut := "alt+" + strconv.Itoa(target.tab)
 	for _, entry := range m.keys() {
-		if slices.Contains(entry.keys, strconv.Itoa(index+1)) {
+		if slices.Contains(entry.keys, shortcut) {
 			return entry, true
 		}
 	}
