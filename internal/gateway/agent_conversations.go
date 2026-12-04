@@ -116,6 +116,8 @@ func (g *Gateway) agentConversationAction(w http.ResponseWriter, r *http.Request
 	receipt, err := g.sessions.ConversationAction(r.Context(), r.PathValue("id"), action, active)
 	release()
 	switch {
+	case errors.Is(err, sessions.ErrRetainedUnavailable):
+		writeError(w, apiError{api.Error{Code: "ConversationActionUnavailable", Message: "the saved conversation change could not be checked."}, http.StatusServiceUnavailable})
 	case errors.Is(err, sessions.ErrConversationActionNotFound):
 		writeError(w, apiError{api.Error{Code: "ConversationActionNotFound", Message: err.Error()}, http.StatusNotFound})
 	case errors.Is(err, sessions.ErrConversationActionInvalid):

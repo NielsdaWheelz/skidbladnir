@@ -358,7 +358,11 @@ func (manager *Manager) worktreeHolders(ctx context.Context, provider agentrunti
 	}
 	if in.OwnerThread != "" {
 		c := api.AgentConversation{Provider: provider.String(), Account: in.Account, Thread: in.OwnerThread}
-		if !manager.dormantConversation(ctx, c) {
+		dormant, err := manager.dormantConversation(ctx, c)
+		if err != nil {
+			return nil, unconfirmed
+		}
+		if !dormant {
 			live, err := manager.liveConversation(ctx, c, nil, "")
 			if err != nil || live == nil || live.Target == nil {
 				return nil, unconfirmed

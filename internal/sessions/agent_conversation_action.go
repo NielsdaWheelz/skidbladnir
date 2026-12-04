@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -73,6 +74,9 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		input.Confirm != deleteArchived ||
 		read != (input.Revision != "") || len(input.Revision) > 256 || strings.ContainsFunc(input.Revision, displaytext.IsControl) ||
 		!filepath.IsAbs(input.CWD) || filepath.Clean(input.CWD) != input.CWD || len(input.CWD) > 4096 || strings.ContainsFunc(input.CWD, displaytext.IsControl) {
+		if !first {
+			return result, ErrRetainedUnavailable
+		}
 		return result, ErrConversationActionInvalid
 	}
 	store := func() error {
@@ -82,6 +86,16 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		}
 		return privatefile.WriteFile(path, data)
 	}
+	// After writing a claim, finish that one dispatch even if the viewer leaves.
+	// Preflight and all reads still use the caller's cancellation.
+	admit := func() (context.Context, context.CancelFunc, error) {
+		record.Receipt.State = "unknown"
+		if err := store(); err != nil {
+			return nil, nil, err
+		}
+		run, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		return run, stop, nil
+	}
 	profile, found := manager.Profile(agentruntime.ProfileKey(input.Profile))
 	if appAction {
 		var change *api.AppLifecycleChange
@@ -89,10 +103,12 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 			if !found || profile.Provider.String() != input.Conversation.Provider {
 				return result, store()
 			}
-			record.Receipt.State = "unknown"
-			if err := store(); err != nil {
+			var stop context.CancelFunc
+			ctx, stop, err = admit()
+			if err != nil {
 				return result, err
 			}
+			defer stop()
 			change = &api.AppLifecycleChange{Operation: appOp, Selection: &api.SavedConversationScope{
 				Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD,
 			}}
@@ -106,6 +122,9 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		}
 		record.Receipt.State, record.Receipt.Conversation = receipt.State, &input.Conversation
 		record.Receipt.SideChats = receipt.SideChats
+		if !first {
+			return record.Receipt, nil
+		}
 		return record.Receipt, store()
 	}
 	if !found || profile.Provider != agentruntime.ProviderCodex {
@@ -119,7 +138,10 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		account.Home = profile.AuthHome
 	}
 	scope, err := agentruntime.AccountScope(account)
-	if err != nil || scope != input.Conversation.Account {
+	if err != nil {
+		return record.Receipt, ErrRetainedUnavailable
+	}
+	if scope != input.Conversation.Account {
 		if first {
 			return result, store()
 		}
@@ -130,7 +152,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 	if first {
 		app, resolved, err := manager.conversationIDs(ctx, input.Conversation.Provider, scope, input.CWD, selected.Thread, false)
 		if err != nil {
-			return result, store()
+			return result, err
 		}
 		selected.Thread, native = app, resolved
 		record.NativeThread = native
@@ -138,17 +160,27 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 			// Reserve only a currently offered exact archive. A retry may
 			// subsequently observe its absence without issuing a second delete.
 			page, err := manager.readAgentConversations(ctx, profile, input.CWD, "", selected.Thread)
-			if err != nil || page.Truncated || len(page.Conversations) != 1 ||
-				page.Conversations[0].Conversation != selected || !page.Conversations[0].DeleteArchived ||
-				!manager.dormantConversation(ctx, selected) {
+			if err != nil || page.Truncated {
+				return result, ErrRetainedUnavailable
+			}
+			if len(page.Conversations) != 1 || page.Conversations[0].Conversation != selected || !page.Conversations[0].DeleteArchived {
+				return result, store()
+			}
+			dormant, err := manager.dormantConversation(ctx, selected)
+			if err != nil {
+				return result, ErrRetainedUnavailable
+			}
+			if !dormant {
 				return result, store()
 			}
 		}
 		record.Receipt.Conversation = &selected
-		record.Receipt.State = "unknown"
-		if err := store(); err != nil {
+		var stop context.CancelFunc
+		ctx, stop, err = admit()
+		if err != nil {
 			return result, err
 		}
+		defer stop()
 	} else if record.Receipt.Conversation != nil {
 		selected = *record.Receipt.Conversation
 	}
@@ -189,25 +221,28 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 	}
 	record.Receipt.Conversation = &selected
 	record.Receipt.State, record.Receipt.NativeID = effect.State, effect.NativeID
+	if !first {
+		return record.Receipt, nil
+	}
 	return record.Receipt, store()
 }
 
 // Held under the same host gate as launch and recovery. Do not create a writer
 // claim for an operation that must never open or restore the conversation.
-func (manager *Manager) dormantConversation(ctx context.Context, c api.AgentConversation) bool {
+func (manager *Manager) dormantConversation(ctx context.Context, c api.AgentConversation) (bool, error) {
 	held, err := manager.readWriter(c)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false
+		return false, err
 	}
 	if err == nil {
 		boot, err := processinfo.BootIdentity()
 		if err != nil || !manager.previousWriterExited(held, boot) {
-			return false
+			return false, err
 		}
 	}
 	if _, present, err := manager.tmux.InspectServer(ctx); err != nil || !present {
-		return err == nil
+		return err == nil, err
 	}
 	live, err := manager.liveConversation(ctx, c, nil, "")
-	return err == nil && live == nil
+	return err == nil && live == nil, err
 }
