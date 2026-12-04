@@ -76,7 +76,7 @@ type pointerControl struct {
 // accents. Labels remain complete without color.
 type span struct {
 	link                          string
-	background                    color.Color
+	background, foreground        color.Color
 	pointer                       *pointerControl
 	preview                       *branchDialog
 	text                          string
@@ -109,7 +109,11 @@ func (g *ground) renderLine(l line) string {
 	var rendered strings.Builder
 	for _, part := range l {
 		var style ansi.Style
-		if pigment := g.pigments[part.role]; !g.noColor && pigment != nil {
+		pigment := part.foreground
+		if pigment == nil {
+			pigment = g.pigments[part.role]
+		}
+		if !g.noColor && pigment != nil {
 			style = style.ForegroundColor(pigment)
 		}
 		if g.raise == nil {

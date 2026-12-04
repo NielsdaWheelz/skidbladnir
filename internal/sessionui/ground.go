@@ -200,3 +200,12 @@ func (l line) filled(background color.Color, width int) line {
 	}
 	return l
 }
+
+// The nearest half of the margin carries the adjacent surface colour.
+func (g *ground) lip(width int, fill color.Color, top bool) string {
+	glyph := "▀"
+	if top {
+		glyph = "▄"
+	}
+	return g.renderLine(line{{text: strings.Repeat(glyph, width), foreground: fill}})
+}

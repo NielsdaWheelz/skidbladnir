@@ -221,6 +221,7 @@ type ReviewTemplate struct {
 // ReviewStep identifies one native tool call across its call, result and edit rows.
 // Body addresses the original item's UTF-8 bytes, independently of pagination.
 type ReviewStep struct {
+	Paths   []string         `json:"paths,omitempty"` // Display names for counting files, including historical edits.
 	ID      string           `json:"id"`
 	Verb    string           `json:"verb,omitempty"`
 	Object  string           `json:"object,omitempty"`
