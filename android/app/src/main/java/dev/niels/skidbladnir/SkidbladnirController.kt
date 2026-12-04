@@ -315,7 +315,7 @@ internal class SkidbladnirController(
         }
     }
 
-    fun returnFromAttachmentPicker(pick: ReviewAttachmentPick, uri: Uri?) {
+    fun returnFromAttachmentPicker(pick: ReviewAttachmentPick, uris: List<Uri>) {
         val pane = pick.pane
         val reader = reader(pane)
         if (pick.question == null) reader.composer = if (pick.note) Composer.Note else Composer.Main
@@ -326,7 +326,7 @@ internal class SkidbladnirController(
             claimNavigation()
             openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
         }
-        if (uri != null || pick.question != null) app.launch {
+        if (uris.isNotEmpty() || pick.question != null) app.launch {
             val draft = drafts(pane)
             try {
                 if (pick.question != null) {
@@ -335,7 +335,7 @@ internal class SkidbladnirController(
                     if (!reader.workCurrent || live == null) throw ReviewCallFailure(null, "question unavailable · select the file again")
                     draft.observe(live)
                 }
-                if (uri != null) draft.addAttachment(pick, applicationContext.contentResolver, uri)
+                draft.addAttachments(pick, applicationContext.contentResolver, uris)
             } catch (failure: ReviewCallFailure) {
                 reader.notice = failure.message
             } catch (_: IOException) {
@@ -2358,7 +2358,11 @@ internal class SkidbladnirController(
                     // The old writer deliberately exits before its successor is ready.
                     // Keep its managed reader and receipt until the switch resolves.
                     // Settlement can also close the writer while its app-level dialog is open.
-                    if (drafts[current.target.pane]?.providerSwitch == null && readers[current.target.pane]?.visibilityOpen != true) {
+                    val reader = readers[current.target.pane]
+                    val draft = drafts[current.target.pane]
+                    val heldQuestion = !session.managed && conversationShown && (reader?.messageQuestionOpen == true ||
+                        draft != null && draft.answerAttempts.any { it.decision != null && it.belongsTo(draft.composerPage?.target) })
+                    if (draft?.providerSwitch == null && reader?.visibilityOpen != true && !heldQuestion) {
                         current.attempt.observe(session)
                     }
                 } else if (inventoryRead == machine.machine.handle && machine.inventory is InventoryState.Fresh &&

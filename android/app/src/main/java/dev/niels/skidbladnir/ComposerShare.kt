@@ -20,6 +20,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
+@Serializable internal data class SharedSource(val id: String, val name: String, val mime: String)
+
 @Serializable internal data class ComposerShare(
     val id: String,
     val text: String,
@@ -27,7 +29,10 @@ import kotlinx.serialization.encodeToString
     val warnings: List<String>,
     val forge: ComposerShareForge? = null,
     val receivedAt: Long = 0,
-)
+    val sources: List<SharedSource> = emptyList(),
+) {
+    val fileLabels get() = attachments.map { it.displayLabel } + sources.map { it.name }
+}
 
 internal class ComposerShares(context: Context) {
     private val app = context.applicationContext
@@ -37,7 +42,6 @@ internal class ComposerShares(context: Context) {
         val ingestion = Mutex()
         val records = Any()
         var initialized: File? = null
-        val images = listOf("image/png", "image/jpeg", "image/gif", "image/webp")
     }
 
     // A process may have stopped while receiving files or retiring an inbox directory.
@@ -80,9 +84,26 @@ internal class ComposerShares(context: Context) {
         return File(directory(share.id), part.id)
     }
 
-    // The activity supplies one private UUID per delivery. The sender has no identity or target authority.
-    suspend fun receive(intent: Intent, id: String): ComposerShare = withContext(Dispatchers.IO) {
+    fun file(share: ComposerShare, source: SharedSource): File {
+        require(source in share.sources)
+        return File(directory(share.id), source.id)
+    }
+
+    suspend fun pickInitial(uris: List<Uri>, provider: AgentProvider): ComposerShare {
+        val id = reviewId()
+        return create(id) { stage ->
+            val parts = readAttachments(app.contentResolver, uris, stage, listOf(initialAttachmentRoute(provider)), emptyList())
+            ComposerShare(id, "", parts, emptyList(), receivedAt = System.currentTimeMillis())
+        }
+    }
+
+    // An external sender cannot select an account or destination for its bytes.
+    suspend fun receive(intent: Intent, id: String): ComposerShare {
         require(intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)
+        return create(id) { stage -> copyPayload(intent, id, stage) }
+    }
+
+    private suspend fun create(id: String, payload: suspend (File) -> ComposerShare): ComposerShare = withContext(Dispatchers.IO) {
         ingestion.withLock {
             openInbox()
             val destination = directory(id)
@@ -90,7 +111,7 @@ internal class ComposerShares(context: Context) {
             val stage = File(root, ".receiving-$id")
             discard(stage)
             try {
-                val share = copyPayload(intent, id, stage)
+                val share = payload(stage)
                 write(stage, share)
                 synchronized(records) {
                     Files.move(stage.toPath(), destination.toPath(), ATOMIC_MOVE)
@@ -101,6 +122,14 @@ internal class ComposerShares(context: Context) {
                 discard(stage)
             }
         }
+    }
+
+    fun removeAttachment(share: ComposerShare, part: PickedAttachment) = synchronized(records) {
+        val dir = directory(share.id)
+        if (read(dir) != share || share.forge != null || part !in share.attachments)
+            throw ReviewCallFailure(null, "Shared draft changed")
+        write(dir, share.copy(attachments = share.attachments - part))
+        file(share, part).delete()
     }
 
     fun pinForge(share: ComposerShare, launch: ComposerShareForge): Boolean = synchronized(records) {
@@ -201,7 +230,7 @@ internal class ComposerShares(context: Context) {
                 }
             }
         }
-        val files = mutableListOf<PickedAttachment>()
+        val files = mutableListOf<SharedSource>()
         for ((index, uri) in streams.withIndex()) {
             if (files.size >= ATTACHMENT_COUNT) {
                 warnings.add("only the first $ATTACHMENT_COUNT supported files were attached")
@@ -212,19 +241,11 @@ internal class ComposerShares(context: Context) {
             val part = try {
                 if (uri !in grantUris || !hasGrant(intent, uri)) throw ReviewCallFailure(null, "no shareable read grant")
                 val mime = (app.contentResolver.getType(uri) ?: intent.type).orEmpty().lowercase()
-                val allowed = if (mime.startsWith("image/")) {
-                    if (mime != "image/*" && mime !in images) throw ReviewCallFailure(null, "unsupported shared image")
-                    images
-                } else listOf(FILE_MEDIA_TYPE)
                 val family = mime.substringBefore('/').takeIf { it in listOf("image", "audio", "video") } ?: "file"
                 val extension = mime.substringAfter('/', "").takeIf { it.matches(Regex("[a-z0-9.+-]{1,32}")) } ?: "bin"
                 val fallback = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
                     ?: "shared-$family-${index + 1}.$extension"
-                val picked = readAttachment(app.contentResolver, uri, path, partId, allowed, fallbackName = fallback)
-                reviewAttachmentLimitError(null, files.map { it.descriptor } + picked.descriptor)?.let {
-                    throw ReviewCallFailure(null, it)
-                }
-                picked
+                SharedSource(partId, snapshotAttachment(app.contentResolver, uri, path, fallback), mime)
             } catch (failure: ReviewCallFailure) {
                 warnings.add("item ${index + 1}: ${failure.message}")
                 null
@@ -244,7 +265,7 @@ internal class ComposerShares(context: Context) {
         if (message.isEmpty() && files.isEmpty()) {
             throw ReviewCallFailure(null, warnings.firstOrNull() ?: "nothing usable was shared")
         }
-        return ComposerShare(id, message, files, warnings.toList(), receivedAt = System.currentTimeMillis())
+        return ComposerShare(id, message, emptyList(), warnings.toList(), receivedAt = System.currentTimeMillis(), sources = files)
     }
 
     private fun hasGrant(intent: Intent, uri: Uri): Boolean {

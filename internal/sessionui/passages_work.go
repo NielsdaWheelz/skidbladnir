@@ -154,7 +154,7 @@ func workInspectionLines(inspection *api.ReviewWorkInspection, width int) []stri
 func passageWorkOffers(page api.ReviewPage, id string) []api.ReviewAvailableAction {
 	var offers []api.ReviewAvailableAction
 	for _, offer := range page.AvailableActions {
-		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" || offer.Operation == "plan.save" || offer.Operation == api.WorkspaceMarkdownSave {
+		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" || offer.Operation == "plan.save" {
 			continue
 		}
 		if offer.Reason == "" && !actionFormSupported(offer) {
@@ -252,7 +252,10 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		if confirm.queue != nil {
 			switch key {
 			case "alt+f":
-				p.attachmentPicker = &passageAttachmentPicker{queue: confirm, choices: p.attachmentTypes("queue")}
+				p.attachmentPicker = &passageAttachmentPicker{queue: confirm}
+				if len(p.attachmentTypes("queue")) > 0 {
+					p.attachmentPicker.choices = []string{"attach"}
+				}
 				return nil
 			case "alt+k":
 				if p.canReferenceThreads() {

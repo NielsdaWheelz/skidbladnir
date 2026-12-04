@@ -88,7 +88,7 @@ private fun plainThreadFragment(text: String): ComposerFragment? {
     @Transient private val originalLinks: Map<String, String> = emptyMap()) {
     fun fallback(ref: ReviewThreadReference) = originalLinks[ref.contextId] ?: copiedThreadUrl(ref.environmentId, ref.threadId)
     fun readable() = segments.joinToString("") { segment ->
-        segment.pullRequest?.remark?.url ?: segment.pullRequest?.url ?: segment.citation?.text ?: threadLinksAsText(segment.text.orEmpty()) { ref ->
+        segment.pullRequest?.remark?.url ?: segment.pullRequest?.url ?: segment.reviewComment?.prompt() ?: segment.citation?.text ?: threadLinksAsText(segment.text.orEmpty()) { ref ->
             fallback(ref)
         }
     }
@@ -149,7 +149,8 @@ internal fun ClipData.composerFragment(): ComposerFragment? {
             productJson.decodeFromString<ComposerFragment>(Base64.getUrlDecoder().decode(encoded).decodeToString())
         } catch (_: IllegalArgumentException) { null }
         if (rich != null && rich.segments.all {
-                listOfNotNull(it.text, it.citation, it.pullRequest).size == 1 && it.pullRequest?.valid() != false
+                listOfNotNull(it.text, it.citation, it.pullRequest, it.reviewComment).size == 1 && it.pullRequest?.valid() != false &&
+                    it.reviewComment?.valid() != false
             } &&
             validThreadReferences(rich.threads, rich.segments.fieldText()) && rich.readable() == plain) return rich
     }

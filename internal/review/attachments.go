@@ -18,6 +18,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
+const messageQuestionSpool = "message-questions"
+
 type stagedAttachment struct {
 	Manifest api.ReviewAttachmentManifest `json:"manifest"`
 	Sealed   bool                         `json:"sealed"`
@@ -85,41 +87,63 @@ func (s *Store) extractDocument(ctx context.Context, path, extension string) err
 }
 
 func (s *Store) StageAttachment(ctx context.Context, socket, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
+	dir, err := s.attachmentDir(socket)
+	if err != nil {
+		return api.ReviewContextProgress{}, err
+	}
+	return s.stageAttachment(ctx, dir, socket, action, index, offset, stage)
+}
+
+func (s *Store) StageMessageQuestionAttachment(ctx context.Context, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
+	if !api.ValidUUID(stage.InteractionID) || stage.Source != nil || stage.SessionProtocol != api.ManagedSessionProtocol ||
+		stage.Target.Foreground.Provider != "Codex" || !api.ValidUUID(stage.Target.Thread) || !api.ValidSHA256(stage.Target.Account) ||
+		!stage.Attachment.Valid(stage.Target.Foreground.Provider) {
+		return api.ReviewContextProgress{}, ErrInvalid
+	}
+	return s.stageAttachment(ctx, filepath.Join(s.attachmentRoot(), messageQuestionSpool), "", action, index, offset, stage)
+}
+
+// A socket identifies worker custody. Message-question uploads remain in the
+// private action spool until the gateway resolves their actual destination.
+func (s *Store) stageAttachment(ctx context.Context, dir, socket, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
 	m := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment, InteractionID: stage.InteractionID}
 	a := m.Attachment
 	if !api.ValidUUID(action) || !api.ValidUUID(m.Epoch) || !validTarget(m.Target) ||
 		m.Target.Thread == "" || m.Target.Session.Machine != s.machine ||
-		index < 0 || index >= api.ReviewAttachmentCount || !m.ValidPart() {
+		index < 0 || index >= api.ReviewAttachmentCount || socket != "" && !m.ValidPart() {
 		return api.ReviewContextProgress{}, ErrInvalid
 	}
 	data, err := decodeSealedPage(offset, a.Length, stage.Page)
 	if err != nil {
 		return api.ReviewContextProgress{}, err
 	}
-	dir, err := s.attachmentDir(socket)
-	if err != nil {
-		return api.ReviewContextProgress{}, err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if socket == "" {
+		if err := s.checkQuestionUpload(action, stage.InteractionID, stage.Target); err != nil {
+			return api.ReviewContextProgress{}, err
+		}
+	}
 	path := filepath.Join(dir, action, strconv.Itoa(index))
 	record, err := readAttachment(path + ".json")
 	if errors.Is(err, os.ErrNotExist) {
 		if offset != 0 {
 			return api.ReviewContextProgress{}, ErrStale
 		}
-		d, err := s.load()
-		if err != nil {
-			return api.ReviewContextProgress{}, err
-		}
-		if _, claimed := d.Inputs[action]; claimed || d.reserved(action) {
-			return api.ReviewContextProgress{}, ErrStale
-		}
-		if index == 0 {
-			// An unreadable journal provides no proof and does not block a new upload.
-			consumed, _ := managedworker.AttachmentConsumptions(filepath.Dir(s.path), socket)
-			if err := expireAttachments(dir, action, socket, d, consumed); err != nil {
+		if socket != "" {
+			d, err := s.load()
+			if err != nil {
 				return api.ReviewContextProgress{}, err
+			}
+			if d.reserved(action) {
+				return api.ReviewContextProgress{}, ErrStale
+			}
+			if index == 0 {
+				// An unreadable journal provides no proof and does not block a new upload.
+				consumed, _ := managedworker.AttachmentConsumptions(filepath.Dir(s.path), socket)
+				if err := expireAttachments(dir, action, socket, d, consumed); err != nil {
+					return api.ReviewContextProgress{}, err
+				}
 			}
 		}
 		record.Manifest = m
@@ -145,12 +169,13 @@ func (s *Store) StageAttachment(ctx context.Context, socket, action string, inde
 			return api.ReviewContextProgress{}, err
 		}
 		detected := http.DetectContentType(header)
+		callback := socket != "" && stage.InteractionID != ""
 		generic := a.Kind == "file" && a.MediaType == "application/octet-stream" &&
-			(stage.InteractionID == "" || !strings.HasPrefix(detected, "image/"))
+			(!callback || !strings.HasPrefix(detected, "image/"))
 		if !generic && detected != a.MediaType {
 			return api.ReviewContextProgress{}, ErrInvalid
 		}
-		if (stage.InteractionID != "" || a.Kind == "file") && a.Length <= 16<<20 {
+		if (callback || a.Kind == "file") && a.Length <= 16<<20 {
 			extension := strings.ToLower(filepath.Ext(a.Name))
 			switch extension {
 			case ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".epub", ".ipynb":
@@ -166,6 +191,11 @@ func (s *Store) StageAttachment(ctx context.Context, socket, action string, inde
 				if err != nil {
 					return api.ReviewContextProgress{}, err
 				}
+				if socket == "" {
+					if err := s.checkQuestionUpload(action, stage.InteractionID, stage.Target); err != nil {
+						return api.ReviewContextProgress{}, err
+					}
+				}
 			}
 		}
 		record.Sealed = true
@@ -178,6 +208,17 @@ func (s *Store) StageAttachment(ctx context.Context, socket, action string, inde
 }
 
 func (s *Store) VerifyAttachments(socket, action string, target api.ReviewTarget, epoch string, attachments []api.ReviewAttachment) error {
+	return s.verifyAttachments(socket, action, target, epoch, "", attachments)
+}
+
+func (s *Store) VerifyQuestionAttachments(socket, action string, target api.ReviewTarget, epoch, group string, attachments []api.ReviewAttachment) error {
+	if !api.ValidUUID(group) {
+		return ErrInvalid
+	}
+	return s.verifyAttachments(socket, action, target, epoch, group, attachments)
+}
+
+func (s *Store) verifyAttachments(socket, action string, target api.ReviewTarget, epoch, group string, attachments []api.ReviewAttachment) error {
 	if len(attachments) == 0 {
 		return nil
 	}
@@ -193,15 +234,19 @@ func (s *Store) VerifyAttachments(socket, action string, target api.ReviewTarget
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return verifyAttachmentManifests(filepath.Join(dir, action), target, epoch, group, attachments)
+}
+
+func verifyAttachmentManifests(dir string, target api.ReviewTarget, epoch, group string, attachments []api.ReviewAttachment) error {
 	for i, a := range attachments {
-		record, err := readAttachment(filepath.Join(dir, action, strconv.Itoa(i)+".json"))
+		record, err := readAttachment(filepath.Join(dir, strconv.Itoa(i)+".json"))
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrStale
 		}
 		if err != nil {
 			return err
 		}
-		if !record.Sealed || record.Manifest != (api.ReviewAttachmentManifest{Target: target, Epoch: epoch, Attachment: a}) {
+		if !record.Sealed || record.Manifest != (api.ReviewAttachmentManifest{Target: target, Epoch: epoch, InteractionID: group, Attachment: a}) {
 			return ErrStale
 		}
 	}
@@ -232,6 +277,10 @@ func (s *Store) SweepAttachments() error {
 		if !worker.IsDir() {
 			continue
 		}
+		if worker.Name() == messageQuestionSpool {
+			failed = errors.Join(failed, expireAttachments(filepath.Join(root, messageQuestionSpool), "", "", d, nil))
+			continue
+		}
 		socket := filepath.Join(socketDir, worker.Name())
 		if _, err := managedworker.SocketKey(state, socket); err != nil {
 			continue
@@ -257,24 +306,30 @@ func expireAttachments(dir, staging, socket string, d document, consumed map[str
 		if !entry.IsDir() || !api.ValidUUID(action) || action == staging {
 			continue
 		}
-		if claim, claimed := d.Inputs[action]; claimed {
+		if claim, claimed := d.Inputs[action]; socket != "" && claimed {
 			receipt := claim.Receipt
 			proof := consumed[action]
 			rejectedEdit := claim.QueueEditUpload && (claim.Socket == "" || claim.Socket == socket) &&
 				(receipt.State == "refused" || receipt.State == "conflict" || receipt.State == "invalid")
-			if !rejectedEdit && (claim.Socket != socket || proof.ActionID != action || proof.Digest != receipt.Digest ||
+			// A pre-reservation question bind can be retried on a different
+			// worker. Only the socket bound to the ordinary claim can consume it.
+			otherQuestionWorker := d.Questions[action].Decision == "answer" && claim.Socket != "" && claim.Socket != socket
+			if !otherQuestionWorker && !rejectedEdit && (claim.Socket != socket || proof.ActionID != action || proof.Digest != receipt.Digest ||
 				proof.Epoch != receipt.Epoch || proof.Thread != receipt.Target.Thread) {
 				continue
 			}
 		} else {
-			if d.reserved(action) {
+			// A dismissal owns its action id but can never consume a staged file.
+			if socket != "" && d.Questions[action].Decision != "dismiss" && d.reserved(action) {
 				continue
 			}
 			info, err := entry.Info()
 			if err != nil {
 				return err
 			}
-			if !info.ModTime().Before(before) {
+			// The stable source has been bound before reservation. Once the
+			// disposition exists, only the worker copy can be needed for dispatch.
+			if (socket != "" || d.Questions[action].ActionID == "") && !info.ModTime().Before(before) {
 				continue
 			}
 		}

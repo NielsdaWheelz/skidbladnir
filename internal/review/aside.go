@@ -123,6 +123,9 @@ func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.Re
 	}
 	key := digest(l)
 	owned, err = s.claim(id, s.launching, func(d *document) (bool, error) {
+		if d.Questions[id].ActionID != "" || l.Context != nil && d.Questions[l.Context.ActionID].ActionID != "" {
+			return false, ErrStale
+		}
 		if prior, ok := d.AsideLaunches[id]; ok {
 			if prior.Digest != key {
 				return false, ErrStale

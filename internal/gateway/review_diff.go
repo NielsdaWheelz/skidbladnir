@@ -81,6 +81,7 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 	var preview *api.WorkspaceFilePreview
 	var markdown []byte
 	var displayText *workdir.FileText
+	var repository string
 	if in.Kind == "workspace-file" {
 		var path, content string
 		path, err = g.selectedWorkspaceFile(ctx, socket, actor, in.Epoch, binding.Workspace, in.Worktree, in.File.Path)
@@ -95,6 +96,13 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 					}
 				}
 				content, clipped, preview, err = workdir.InspectFile(selected, in.File.Path, decodeText)
+				if err == nil && preview != nil && preview.SourceText {
+					folder := in.Worktree
+					if folder == "" {
+						folder = binding.Workspace
+					}
+					repository = g.checkout.RepositoryRoot(ctx, filepath.Dir(filepath.Join(folder, in.File.Path)))
+				}
 				if in.CompleteSource && preview != nil && (preview.Kind == "markdown" || preview.Kind == "table") {
 					displayText = &workdir.FileText{Text: content, Clipped: clipped}
 				}
@@ -223,7 +231,8 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		capabilities = append(capabilities, api.ReviewWorkspaceEditorCapability)
 	}
 	page, err := review.DiffPage(api.ReviewPage{
-		Session: actor.Session, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
+		CodeRepository: repository,
+		Session:        actor.Session, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
 		Conversation: in.Conversation, Epoch: in.Epoch, WorkspaceCWD: binding.Workspace,
 		Capabilities: capabilities, ClippedAfter: clipped, Blocks: blocks, FilePreview: preview, DiffBase: diffBase, DiffRefs: diffRefs,
 	}, in)
@@ -234,7 +243,8 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 // Cursors and omission markers still describe the underlying transcript scan.
 func editReviewPage(page api.ReviewPage, turn string) api.ReviewPage {
 	out := api.ReviewPage{
-		Session: page.Session, TabLabel: page.TabLabel, WorkspaceLabel: page.WorkspaceLabel,
+		CodeWorkspace: page.CodeWorkspace,
+		Session:       page.Session, TabLabel: page.TabLabel, WorkspaceLabel: page.WorkspaceLabel,
 		Conversation: page.Conversation, Epoch: page.Epoch, WorkID: page.WorkID, Turn: turn,
 		OlderCursor: page.OlderCursor, NewerCursor: page.NewerCursor, Gaps: page.Gaps,
 		ClippedBefore: page.ClippedBefore, ClippedAfter: page.ClippedAfter, OmittedBefore: page.OmittedBefore,

@@ -29,7 +29,7 @@ from ._input_attachments import (
     original_image_digest,
 )
 from ._input_history import InputBindings, TimedInput, native_input_text
-from ._review_items import ProposedPlan, block, display_json, tool_content
+from ._review_items import ProposedPlan, block, display_json, tool_content, visible_text
 from ._workflow_output import CLAUDE_SENT_MESSAGE
 from .errors import SessionMismatch
 
@@ -408,6 +408,20 @@ def content_blocks(
                     "claude", thread, turn, f"{item}/diff", "file_change", cutoff, "\n".join(lines)
                 )
                 row["editFiles"] = [tool_result["filePath"]]
+                # The hunks begin after the single path line of the emitted text.
+                head = visible_text(tool_result["filePath"]) + "\n"
+                if (
+                    os.path.isabs(tool_result["filePath"])
+                    and row["visibleText"].startswith(head)
+                    and len(row["visibleText"]) > len(head)
+                ):
+                    row["codeFiles"] = [
+                        {
+                            "startByte": len(head.encode()),
+                            "endByte": len(row["visibleText"].encode()),
+                            "path": tool_result["filePath"],
+                        }
+                    ]
                 result.append(row)
     return result
 
@@ -1787,9 +1801,13 @@ class ClaudeHistory:
                 if not isinstance(part, dict) or part.get("type") != "text":
                     break
                 cue = part.get("text")
-                if not isinstance(cue, str) or not (
-                    match := re.fullmatch(r"\[Image: source: (.+)\]", cue)
-                ):
+                # When Claude resized this image, its native source citation
+                # also includes the coordinate transform for the displayed copy.
+                if not isinstance(cue, str) or not (match := re.fullmatch(
+                    r"\[Image: source: (.+?)(?:, original \d+x\d+, displayed at \d+x\d+\. "
+                    r"Multiply coordinates by \d+(?:\.\d+)? to map to original image\.)?\]",
+                    cue,
+                )):
                     break
                 path = Path(match[1])
                 if (

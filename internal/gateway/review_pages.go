@@ -24,9 +24,19 @@ import (
 var errorReviewSourceOffline = apiError{api.Error{Code: "ReviewSourceOffline", Message: "source offline"}, http.StatusServiceUnavailable}
 
 func validPageRequest(in api.ReviewPageRequest) bool {
+	if q := in.CodeQuote; q != nil && (!q.Valid() ||
+		in.Kind != "checkout" && in.Kind != "diff" && in.Kind != "workspace-file" && in.Kind != "workspace-diff" && in.Kind != "edits" ||
+		in.FileRevision != "" || in.FileAssets != "" || in.FileDependency != "" || in.DiffBase == "list") {
+		return false
+	}
 	t := in.Target
 	if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
 		return false
+	}
+	if p := in.AttachmentPreview; p != nil || in.Kind == "attachment-preview" {
+		return p != nil && in == (api.ReviewPageRequest{Kind: "attachment-preview", Target: t, Epoch: in.Epoch, AttachmentPreview: p}) &&
+			api.ValidUUID(in.Epoch) && p.Valid() && t.TmuxID == p.Target.Session.TmuxID &&
+			t.IdentityToken == p.Target.Session.IdentityToken && t.PaneID == p.Target.PaneID
 	}
 	if in.Prompt != nil {
 		return in == (api.ReviewPageRequest{Kind: "conversation", Target: t, Conversation: in.Conversation, Epoch: in.Epoch, Prompt: in.Prompt}) &&
@@ -110,6 +120,10 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validPageRequest(in) || in.CompleteSource && in.FileRevision != "" && r.Header.Get("Accept") != "text/html" {
 		writeError(w, errorInvalidRequest)
+		return
+	}
+	if in.AttachmentPreview != nil {
+		g.previewAttachment(w, r, in)
 		return
 	}
 	target := sessions.TerminalTarget{TmuxID: in.Target.TmuxID, IdentityToken: in.Target.IdentityToken, PaneID: in.Target.PaneID}
@@ -198,7 +212,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		reviewResult(w, api.ReviewPromptOffer{Target: actor, Epoch: in.Epoch, Prompt: *in.Prompt, EditFromHere: selected.PromptEdit}, nil)
 		return
 	}
-	view, automationWork, err := g.managedViewWithAutomation(ctx, session.Agent.WorkerSocket, actor, in)
+	view, automationWork, questions, err := g.conversationQuestionPage(ctx, session.Agent.WorkerSocket, actor, in)
 	switch {
 	case errors.Is(err, managedworker.ErrReviewUpstreamOffline):
 		writeError(w, errorReviewSourceOffline)
@@ -243,6 +257,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	if in.Epoch != "" && in.Epoch != view.Epoch {
 		reviewError(w, review.ErrStale)
 		return
+	}
+	for i := range view.Blocks {
+		view.Blocks[i].AuthoredAction = ""
 	}
 	before := actor
 	actor.Thread = view.Thread
@@ -300,6 +317,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 				}
 			}
 			composition, _ := managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch)
+			if composition.ComposerCodeQuotes == api.ReviewCodeQuoteCapability {
+				out.Capabilities = append(out.Capabilities, api.ReviewCodeQuoteCapability)
+			}
 			if composition.Attachments == api.ReviewAttachmentsCapability && len(composition.Types) != 0 {
 				out.AttachmentTypes = composition.Types
 				out.AttachmentLimits = api.OfferedAttachmentLimits(actor.Foreground.Provider, composition.Types)
@@ -335,6 +355,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		out.EditorRevision, out.Editor = view.EditorRevision, view.Editor
 		out.Modes, out.UnavailableModes = view.Modes, view.UnavailableModes
 		out.Interaction, out.PendingInteractions = view.PublicInteractions()
+		out.PendingInteractions = questions.pending(out.PendingInteractions)
 		out.Work = append(view.PublicWork(), automationWork...)
 		if view.SessionProtocol == api.ManagedSessionProtocol {
 			socket := session.Agent.WorkerSocket
@@ -362,8 +383,14 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	if in.Kind == "edits" {
 		out = editReviewPage(out, in.Turn)
+		if origin, err := managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch); err == nil &&
+			origin.ComposerCodeQuotes == api.ReviewCodeQuoteCapability && validDiffWorkspace(origin.Workspace) {
+			out.CodeWorkspace = origin.Workspace
+			out.CodeRepository = g.checkout.RepositoryRoot(ctx, origin.Workspace)
+		}
+		out, err = review.CodePage(out, in)
 	}
-	reviewResult(w, out, nil)
+	reviewResult(w, out, err)
 }
 
 func matchesReviewSelection(seek *api.ReviewSeek, citation *api.ReviewCitation) bool {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 )
 
 func (client *Client) stageQueueParts(ctx context.Context, ref Reference, request Request, view ManagedView, action *api.ReviewAction) error {
@@ -45,7 +46,12 @@ func (client *Client) stageQueueParts(ctx context.Context, ref Reference, reques
 			}
 			parts[i] = row.Attachments[from]
 		} else {
-			parts[i] = request.Attachments[next].Descriptor
+			file := request.Attachments[next]
+			route := AttachmentRoute{Provider: t.Foreground.Provider, Operation: "queue", Types: view.AttachmentTypes["queue"]}
+			if err := file.resolve(ctx, []AttachmentRoute{route}, parts[:i]); err != nil {
+				return selectionFailure(err).Error
+			}
+			parts[i] = file.Descriptor
 			next++
 		}
 	}
@@ -70,12 +76,23 @@ func (client *Client) stageQueueParts(ctx context.Context, ref Reference, reques
 
 type ReviewAttachmentFile struct {
 	Descriptor api.ReviewAttachment
+	SourceName string
+	FileOnly   bool
+	automatic  bool
+	restored   bool
 	file       *os.File
 }
 
 // OpenReviewAttachment opens a local user-selected file. Upload never passes
 // the filename's directory, and the final host verifies the byte digest.
 func OpenReviewAttachment(path, kind string) (*ReviewAttachmentFile, error) {
+	if kind == "attach" {
+		file, err := openAttachment(path, "file")
+		if err == nil {
+			file.automatic = true
+		}
+		return file, err
+	}
 	if kind != "image" && kind != "document" && kind != "file" {
 		return nil, Failed("invalid_attachment", "not_sent").Error
 	}
@@ -165,10 +182,12 @@ func (file *ReviewAttachmentFile) MatchDraft(expected api.ReviewAttachment, priv
 		actual.Name = expected.Name
 	}
 	actual.Window = expected.Window
+	actual.Animated = expected.Animated // Matches below only if the sealed bytes still have the same digest.
 	if actual != expected {
 		return false
 	}
 	file.Descriptor = actual
+	file.restored = true
 	return true
 }
 
@@ -192,25 +211,31 @@ func (file *ReviewAttachmentFile) Snapshot(path string) (*ReviewAttachmentFile, 
 	if err != nil {
 		return nil, err
 	}
-	return &ReviewAttachmentFile{Descriptor: file.Descriptor, file: sealed}, nil
+	return &ReviewAttachmentFile{Descriptor: file.Descriptor, SourceName: file.SourceName, FileOnly: file.FileOnly, restored: file.restored, file: sealed}, nil
 }
 
 func (client *Client) UploadReviewAttachment(ctx context.Context, target api.ReviewTarget, epoch, action string, index int, file *ReviewAttachmentFile) error {
-	return client.uploadAttachment(ctx, target, epoch, action, "", index, file)
+	return client.uploadAttachment(ctx, target, epoch, action, "", index, file, true)
 }
 
-func (client *Client) UploadQuestionAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction string, index int, file *ReviewAttachmentFile) error {
+func (client *Client) UploadQuestionAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction, responseMode string, index int, file *ReviewAttachmentFile) error {
 	if !api.ValidUUID(interaction) || index >= api.QuestionAttachmentCount {
 		return Failed("invalid_attachment", "not_sent").Error
 	}
-	return client.uploadAttachment(ctx, target, epoch, action, interaction, index, file)
+	return client.uploadAttachment(ctx, target, epoch, action, interaction, index, file, responseMode == "message")
 }
 
-func (client *Client) uploadAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction string, index int, file *ReviewAttachmentFile) error {
+func (client *Client) uploadAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction string, index int, file *ReviewAttachmentFile, visual bool) error {
 	attachment := file.Descriptor
 	if !api.ValidUUID(action) || !api.ValidUUID(epoch) || index < 0 || index >= api.ReviewAttachmentCount ||
 		!(api.ReviewAttachmentManifest{Target: target, Attachment: attachment, InteractionID: interaction}).ValidPart() {
 		return Failed("invalid_attachment", "not_sent").Error
+	}
+	if visual && file.restored && review.NeedsStillImage(target.Foreground.Provider, attachment) {
+		lib, err := InstalledManagedLibexec()
+		if err != nil || review.VerifyStillImage(ctx, filepath.Join(lib, "skid-image-prepare"), file.file, attachment) != nil {
+			return &Failure{Code: "ReviewAttachmentReattach", Message: review.ErrReattachImage.Error(), Dispatch: "not_sent"}
+		}
 	}
 	in := api.ReviewAttachmentStage{
 		InteractionID: interaction, SessionProtocol: api.ManagedSessionProtocol,

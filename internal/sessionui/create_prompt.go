@@ -20,12 +20,14 @@ import (
 // The unsent message belongs to this form. Each selected model is a distinct
 // profile/account/model in the current machine's live catalogue.
 type createPrompt struct {
+	preview                              *attachmentPreview
+	fileRow                              int
 	captureCancel                        context.CancelFunc
 	windowPicker                         string
 	plainPaste                           bool
 	pasteSequence                        int
 	open, waiting, background, nextDraft bool
-	field, text, path, base, fileKind    string
+	field, text, path, base              string
 	choices, selected                    []draftModel
 	row                                  int
 	files                                []*fleetclient.ReviewAttachmentFile
@@ -40,6 +42,7 @@ type draftPromptRead struct {
 	owner        *createPrompt
 	models       []draftModel
 	file         *fleetclient.ReviewAttachmentFile
+	files        []*fleetclient.ReviewAttachmentFile
 	requests     []fleetclient.Request
 	problem      string
 	captureScope retainedScope
@@ -55,7 +58,7 @@ func (p *createPrompt) releaseFiles() {
 
 func (m *model) openInitialPrompt() tea.Cmd {
 	if m.form.send == nil {
-		m.form.send = &createPrompt{fileKind: "file"}
+		m.form.send = &createPrompt{}
 	}
 	p := m.form.send
 	p.windowPicker = localWindowPicker()
@@ -110,7 +113,9 @@ func (m *model) editInitialPrompt(change func(string) string) tea.Cmd {
 	case "":
 		p.text = change(p.text)
 	case "file":
-		p.path = change(p.path)
+		if p.preview == nil && p.fileRow == 0 {
+			p.path = change(p.path)
+		}
 	case "base":
 		p.base = change(p.base)
 	}
@@ -157,27 +162,39 @@ func (m *model) pickDraftFile() tea.Cmd {
 		p.notice = "enter a local file path"
 		return nil
 	}
-	if len(p.files) >= api.ReviewAttachmentCount {
-		p.notice = "attachment limit reached"
+	paths := selectedFilePaths(p.path)
+	if len(paths) == 0 || len(p.files)+len(paths) > api.ReviewAttachmentCount {
+		p.notice = "up to 100 attachments per message"
 		return nil
 	}
-	p.waiting, p.notice = true, ""
-	path, kind := p.path, p.fileKind
+	scope, _ := m.retainedScope()
+	if scope.provider == "" {
+		p.notice = "choose a destination for the initial message"
+		return nil
+	}
+	cwd := m.newThreadCWD()
+	routes := []fleetclient.AttachmentRoute{fleetclient.InitialAttachmentRoute(scope.provider)}
+	if len(p.selected) > 0 {
+		routes = nil
+		for _, target := range p.selected {
+			routes = append(routes, fleetclient.InitialAttachmentRoute(target.provider))
+		}
+	}
+	var prior []api.ReviewAttachment
+	for _, f := range p.files {
+		prior = append(prior, f.Descriptor)
+	}
+	p.waiting, p.notice = true, "preparing "+filepath.Base(paths[0])+"…"
 	return func() tea.Msg {
-		result := draftPromptRead{owner: p}
-		f, err := fleetclient.OpenReviewAttachment(path, kind)
-		if err != nil {
-			result.problem = "could not open " + filepath.Base(path) + " as " + kind
-			return result
-		}
-		defer f.Close()
-		dir, err := os.MkdirTemp("", "skid-initial-attachment-")
-		if err == nil {
-			defer os.RemoveAll(dir)
-			result.file, err = f.Snapshot(filepath.Join(dir, "snapshot"))
-		}
-		if err != nil {
-			result.problem = "could not preserve the selected file"
+		result := draftPromptRead{owner: p, captureScope: scope, captureCWD: cwd}
+		for _, path := range paths {
+			file, err := fleetclient.PrepareInitialAttachment(m.ctx, path, routes, prior)
+			if err != nil {
+				result.problem = filepath.Base(path) + " · " + err.Error()
+				break
+			}
+			result.files = append(result.files, file)
+			prior = append(prior, file.Descriptor)
 		}
 		return result
 	}
@@ -185,28 +202,33 @@ func (m *model) pickDraftFile() tea.Cmd {
 
 func (m *model) acceptDraftPrompt(r draftPromptRead) tea.Cmd {
 	p := m.form.send
-	if p != r.owner || !p.open || m.fold.kind != foldDraft || m.readerTTY != nil || m.managed != nil {
-		if r.file != nil {
-			_ = r.file.Close()
+	if r.file != nil {
+		r.files = append(r.files, r.file)
+	}
+	discard := func() {
+		for _, f := range r.files {
+			f.Close()
 		}
+	}
+	if p != r.owner || !p.open || m.fold.kind != foldDraft || m.readerTTY != nil || m.managed != nil {
+		discard()
 		return nil
 	}
 	p.waiting = false
 	p.captureCancel = nil
 	if r.captureScope.machine != "" {
 		if scope, _ := m.retainedScope(); scope != r.captureScope || m.newThreadCWD() != r.captureCWD {
-			if r.file != nil {
-				_ = r.file.Close()
-			}
-			p.notice = "destination changed during window selection"
+			discard()
+			p.notice = "destination changed during attachment selection"
 			return nil
 		}
 	}
 	switch {
 	case r.problem != "":
+		discard()
 		p.notice = r.problem
-	case r.file != nil:
-		p.files = append(p.files, r.file)
+	case len(r.files) != 0:
+		p.files = append(p.files, r.files...)
 		p.field, p.path, p.notice = "", "", ""
 	case r.models != nil:
 		p.choices, p.row = r.models, 0
@@ -388,6 +410,11 @@ func (m *model) advanceSubmittedDraft(background bool) {
 
 func (m *model) initialPromptKeys() []key {
 	p := m.form.send
+	if v := p.preview; v != nil {
+		return []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.cancel(); p.preview = nil; return nil }},
+			{keys: []string{"up"}, show: "↑↓", label: "scroll", act: func(*model) tea.Cmd { v.scroll("up", 1); return nil }},
+			{keys: []string{"down"}, act: func(*model) tea.Cmd { v.scroll("down", 1); return nil }}}
+	}
 	if p.waiting {
 		return []key{{keys: []string{"esc"}, show: "esc", label: "cancel check", keep: true, act: func(m *model) tea.Cmd {
 			if p.captureCancel != nil {
@@ -443,18 +470,26 @@ func (m *model) initialPromptKeys() []key {
 			{keys: []string{"enter"}, show: "enter", label: "done", rank: 3, act: func(*model) tea.Cmd { p.field = ""; return nil }},
 			{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "clear models", rank: 4, act: func(*model) tea.Cmd { p.selected = nil; return nil }}}
 	case "file":
-		keys := []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "select file", rank: 1, act: (*model).pickDraftFile},
-			{keys: []string{"right"}, show: "→", label: "file type", rank: 2, act: func(*model) tea.Cmd {
-				p.fileKind = cycleChoice([]string{"file", "image", "document"}, p.fileKind, 1)
+		browse := []key{back, {keys: []string{"up"}, show: "↑↓", label: "select", rank: 1, act: func(*model) tea.Cmd { p.fileRow = max(0, p.fileRow-1); return nil }},
+			{keys: []string{"down"}, act: func(*model) tea.Cmd { p.fileRow = min(len(p.files), p.fileRow+1); return nil }}}
+		if p.fileRow > 0 && p.fileRow <= len(p.files) {
+			f := p.files[p.fileRow-1]
+			return append(browse, key{keys: []string{"enter"}, show: "enter", label: "preview", rank: 2, act: func(m *model) tea.Cmd {
+				return readAttachmentPreview(m.ctx, &p.preview, f.Descriptor, func(_ context.Context, path string) error {
+					copy, err := f.Snapshot(path)
+					if err != nil {
+						return err
+					}
+					return copy.Close()
+				})
+			}}, key{keys: []string{"x", "delete"}, show: "x", label: "remove", rank: 3, act: func(*model) tea.Cmd {
+				_ = f.Close()
+				p.files = slices.Delete(p.files, p.fileRow-1, p.fileRow)
+				p.fileRow = min(p.fileRow, len(p.files))
 				return nil
-			}},
-			{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "remove last file", rank: 3, act: func(*model) tea.Cmd {
-				if n := len(p.files); n > 0 {
-					_ = p.files[n-1].Close()
-					p.files = p.files[:n-1]
-				}
-				return nil
-			}}}
+			}})
+		}
+		keys := append(browse, erase, key{keys: []string{"enter"}, show: "enter", label: "attach file", rank: 1, act: (*model).pickDraftFile})
 		if p.windowPicker != "" {
 			keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: "capture a window", rank: 2, act: (*model).captureInitialWindow})
 		}
@@ -469,7 +504,7 @@ func (m *model) initialPromptKeys() []key {
 	return []key{back, erase, {keys: []string{"ctrl+v"}, show: "ctrl-v", label: "paste next inline", rank: 9, act: func(*model) tea.Cmd { p.plainPaste = true; p.notice = "next paste stays inline"; return nil }}, {keys: []string{"enter"}, show: "enter", label: sendLabel, rank: 1, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(false) }},
 		{keys: []string{"ctrl+b", "f6"}, show: "F6", label: "send + next draft", rank: 2, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(true) }},
 		{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "isolated models", rank: 3, act: (*model).loadDraftModels},
-		{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "attach file", rank: 4, act: func(*model) tea.Cmd { p.field = "file"; return nil }},
+		{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "attach file", rank: 4, act: func(*model) tea.Cmd { p.field, p.fileRow = "file", 0; return nil }},
 		{keys: []string{"ctrl+g"}, show: "ctrl-g", label: "base branch", rank: 5, act: func(*model) tea.Cmd { p.field = "base"; return nil }},
 		{keys: []string{"alt+enter"}, show: "alt-enter", label: "new line", rank: 6, act: func(*model) tea.Cmd { p.text += "\n"; return nil }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "check submitted", rank: 7, act: func(m *model) tea.Cmd { p.field = "status"; p.row = 0; return m.retryDraftLaunches() }}}
@@ -480,6 +515,13 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 	var rows []line
 	add := func(text string, focused bool) {
 		rows = append(rows, line{{text: displaytext.SingleLine(text), bold: focused}})
+	}
+	if v := p.preview; v != nil {
+		add("preview · "+v.name, true)
+		for _, row := range v.rows(width, max(1, capacity-1)) {
+			add(row, false)
+		}
+		return rows
 	}
 	switch p.field {
 	case "models":
@@ -533,9 +575,17 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 			add(saved, false)
 		}
 	case "file":
-		add("local "+p.fileKind+" · "+cmp.Or(p.path, "…"), true)
-		for _, f := range p.files {
-			add(attachmentLabel(f.Descriptor), false)
+		first := max(0, p.fileRow-max(1, capacity-1)+1)
+		for i := first; i <= len(p.files) && i < first+max(1, capacity-1); i++ {
+			label := "attach file · " + cmp.Or(strings.ReplaceAll(p.path, "\n", " · "), "local path (one per line)")
+			if i > 0 {
+				f := p.files[i-1]
+				label = selectionLabel(f.Descriptor, f.SourceName, f.FileOnly)
+			}
+			if i == p.fileRow {
+				label = "› " + label
+			}
+			add(label, i == p.fileRow)
 		}
 	case "base":
 		add("base branch · "+cmp.Or(p.base, "…"), true)

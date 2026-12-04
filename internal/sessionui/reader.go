@@ -222,8 +222,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			source.sendAfterEdit = nil
 			return m.resumeReader(next), true
 		}
-	case workspaceMarkdownResult:
-		owner = event.view
 	case filePreviewClosed:
 		_, command := event.view.Update(event)
 		return command, true

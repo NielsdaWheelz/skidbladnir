@@ -55,6 +55,14 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(_encode(value)).hexdigest()
 
 
+def question_queue_digest(entry: dict[str, Any]) -> str:
+    # The native payload includes ordinary files by stable path. A replacement
+    # can reuse that path with different sealed bytes.
+    files = [part["sha256"] for _, part in prompt_files(entry.get("attachment_input", {}))]
+    payload = entry["payload_sha256"]
+    return _digest([payload, files]) if files else payload
+
+
 def editor_text(text: str) -> bool:
     return "\0" not in text and all(unicodedata.category(char) != "Cs" for char in text)
 
@@ -63,10 +71,88 @@ def citation_text(text: str) -> bool:
     return all(char in "\t\n\v\f\r\u0085" or unicodedata.category(char) not in ("Cc", "Cs") for char in text)
 
 
+_SOURCE_TEXT = frozenset((
+    "kind", "paneId", "scope", "provider", "thread", "nativeThread", "originThread", "account",
+    "turn", "item", "itemKind", "cutoff", "worktree", "baseOid", "oldPath", "newPath", "hunk",
+    "asideId", "exchangeId",
+))
+_SOURCE_COUNTS = frozenset(("projection", "oldStart", "oldCount", "newStart", "newCount"))
+
+
+def _units16(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def valid_review_comment(quote: dict[str, Any]) -> bool:
+    """The shape and bounds of one code quote. Its source reader already verified the lines."""
+    if quote.keys() - {"oldPath"} != {
+        "id", "workspace", "repository", "source", "revision", "path", "start", "end", "excerpt", "comment",
+    }:
+        return False
+    source, start, end = quote["source"], quote["start"], quote["end"]
+    words = [quote[k] for k in ("id", "workspace", "repository", "revision", "excerpt", "comment")]
+    paths = [quote[k] for k in ("path", "oldPath") if k in quote]
+    if (
+        not all(isinstance(value, str) and citation_text(value) for value in (*words, *paths))
+        or not isinstance(source, dict)
+        or source.keys() - _SOURCE_TEXT - _SOURCE_COUNTS - {"code"}
+        or not all(isinstance(source[k], str) and citation_text(source[k]) for k in source.keys() & _SOURCE_TEXT)
+        or not all(type(source[k]) is int for k in source.keys() & _SOURCE_COUNTS)
+        or not all(
+            isinstance(point, dict) and point.keys() == {"side", "line"}
+            and type(point["line"]) is int and point["line"] > 0
+            for point in (start, end)
+        )
+    ):
+        return False
+    origin = source.get("code")
+    if not isinstance(origin, dict) or origin.keys() - {
+        "reader", "workspaceCwd", "worktree", "diffBase", "workId", "turn", "cursor", "file", "checkout", "start", "end"
+    } or origin.get("reader") not in ("workspace-file", "workspace-diff", "edits", "checkout", "diff"):
+        return False
+    for endpoint in (origin.get("start"), origin.get("end")):
+        if not isinstance(endpoint, dict) or endpoint.keys() != {"block", "byte"} or not (
+            type(endpoint["block"]) is int and type(endpoint["byte"]) is int and endpoint["block"] > 0 and endpoint["byte"] >= 0
+        ):
+            return False
+    sides = start["side"], end["side"]
+    match source.get("kind"):
+        case "working-file":
+            placed = sides == ("file", "file")
+        case "diff" | "checkout":
+            placed = all(side in ("old", "new") for side in sides)
+        case "item":
+            placed = all(side in ("old", "new") for side in sides) and all(
+                source.get(k) for k in ("thread", "turn", "item")
+            )
+        case _:
+            return False
+    return bool(
+        placed
+        and (sides[0] != sides[1] or end["line"] >= start["line"])
+        and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", quote["id"])
+        and re.fullmatch(r"[0-9a-f]{64}", quote["revision"])
+        and os.path.isabs(quote["workspace"])
+        and (not quote["repository"] or os.path.isabs(quote["repository"]))
+        and all(
+            path and not any(unicodedata.category(ch) == "Cc" for ch in path)
+            and all(name not in ("", ".", "..") for name in path.split("/"))
+            for path in paths
+        )
+        and quote["comment"].strip()
+        and _units16(quote["comment"]) <= 16_000
+        and _units16(quote["excerpt"]) <= 32_000
+    )
+
+
 def check_editor_size(parts: list[dict[str, Any]]) -> None:
+    # The gateway formatter owns each chip's expansion. These are the words it must contain.
     draft = "".join(
-        part["text"] if "text" in part else part["citation"]["text"] if "citation" in part
-        else part["pullRequest"]["title"] for part in parts
+        part["text"] if "text" in part
+        else part["citation"]["text"] if "citation" in part
+        else part["reviewComment"]["excerpt"] + part["reviewComment"]["comment"] if "reviewComment" in part
+        else part["pullRequest"]["title"]
+        for part in parts
     )
     if (trimmed := trim_prompt(draft)) and not valid_prompt(trimmed):
         raise ValueError("editor exceeds the prompt length limit")
@@ -102,6 +188,10 @@ def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
                 from ._thread_pulls import valid_remark
                 if not valid_remark(pr["url"], pr["remark"]):
                     raise ValueError("invalid pull request remark")
+            units.append(part)
+        elif part.keys() == {"reviewComment"} and isinstance(part["reviewComment"], dict):
+            if not valid_review_comment(part["reviewComment"]):
+                raise ValueError("invalid code quote")
             units.append(part)
         elif part.keys() == {"citation"} and isinstance(part["citation"], dict):
             citation = part["citation"]
@@ -182,6 +272,9 @@ class ReviewInputs:
         pending = self.editor.get("pending")
         for entry in self.entries.values():
             entry.pop("stopping_goal_turn", None)
+            if (entry["state"] == "queued" and entry.get("message_question")
+                    and "question_original_sha256" not in entry and "queue_revision" not in entry):
+                entry["question_original_sha256"] = question_queue_digest(entry)
             staged = entry.get("attachment_input", {})
             if (
                 entry["state"] in ("claimed", "queued")
@@ -403,6 +496,8 @@ class ReviewInputs:
             entry.update(action_id=action, request_digest=digest, epoch=request["epoch"])
         if request.get("op") == "review-input":
             entry["input_mode"] = request["mode"]
+            if group := request.get("message_question"):
+                entry["message_question"] = group
             if request.get("automatic"):
                 entry["automatic"] = request["automatic"]
             if "output_schema" in request:
@@ -570,6 +665,7 @@ class ReviewInputs:
                     "epoch",
                     "thread",
                     "brief",
+                    "message_question",
                     "attachments",
                 )
                 if k in request
@@ -591,6 +687,8 @@ class ReviewInputs:
         )
         if isinstance(text, str):
             entry.update(payload=text, payload_sha256=composed_digest(text))
+        if entry.get("message_question") and "question_original_sha256" not in entry:
+            entry["question_original_sha256"] = question_queue_digest(entry)
         if self.pending(action):
             entry["queued_editor"] = {
                 "revision": self.editor["revision"] + 1,
@@ -641,6 +739,8 @@ class ReviewInputs:
             },
             "upload": staged.get("upload_id", staged.get("action_id", "")),
             "textChanged": entry.get("queue_text_changed", False),
+            **({"segments": entry.get("queued_editor", {}).get("segments", entry.get("source_segments", []))}
+               if entry.get("source_offsets") else {}),
         }
 
     def recall(self, action: str, target: str, revision: int, witness: str, *, note: bool) -> bool:

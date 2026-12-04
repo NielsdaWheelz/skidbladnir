@@ -695,6 +695,7 @@ class ReviewView:
         conversation: str = "",
         rendered: bool = False,
         archival: bool = False,
+        question: list[dict] | None = None,
     ) -> None:
         """Accept only a whole projection supplied by the subscribed reader."""
         self.generation += 1
@@ -705,14 +706,17 @@ class ReviewView:
             self.note_gap("provider_projection_unverified")
             return
         if self.history is not None and not archival:
-            row = self.history.display(row)
-            if (
-                rendered
-                or row["sealed"]
-                or row.get("detail")
-                or row["source"]["itemKind"] in ("user", "userMessage")
-            ):
-                self.history.observe(row)
+            if question:
+                self.history.observe(row, question=question)
+            else:
+                row = self.history.display(row)
+                if (
+                    rendered
+                    or row["sealed"]
+                    or row.get("detail")
+                    or row["source"]["itemKind"] in ("user", "userMessage")
+                ):
+                    self.history.observe(row)
         window = self._observe_window(position, retain)
         if window is None:
             return

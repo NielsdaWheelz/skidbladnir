@@ -39,9 +39,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		case api.ReviewDeliveryRequest, api.ReviewEditorEdit:
 			limit = api.PromptWireLimit
 		default:
-			if method == http.MethodPut && api.ValidUUID(strings.TrimPrefix(path, "/v1/review-input/")) {
-				limit = api.WorkspaceMarkdownWireLimit
-			} else if delegation || strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
+			if delegation || strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
 				limit = api.PromptWireLimit
 			}
 		}
@@ -76,6 +74,9 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		limit = api.ReviewDeliveryResponseLimit
 	} else if delegation || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
 		limit = api.PromptResponseLimit
+	}
+	if req, ok := in.(api.ReviewPageRequest); ok && req.Kind == "attachment-preview" {
+		limit = 2 * api.ReviewPageSize // One base64 page plus its target and response envelope.
 	}
 	if strings.HasSuffix(path, "/terminal/grid") {
 		limit = 8 << 20

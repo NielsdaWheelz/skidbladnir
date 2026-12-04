@@ -55,6 +55,9 @@ func (p *passageView) shortcuts() []passageShortcut {
 	if p.canReferenceWorkspace() {
 		choices = append(choices, passageShortcut{'p', "cite a file"})
 	}
+	if p.focus == passageEditor && p.quoteNearCaret() != nil {
+		choices = append(choices, passageShortcut{'q', "saved lines of the quote at the cursor"})
+	}
 	if _, ok := p.transcriptScope(); ok {
 		choices = append(choices, passageShortcut{'t', "search transcript"})
 	}

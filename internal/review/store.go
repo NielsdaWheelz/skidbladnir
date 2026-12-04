@@ -66,6 +66,8 @@ type InputClaim struct {
 }
 
 type document struct {
+	// Questions are keyed by the winning caller action, including dismissals.
+	Questions      map[string]QuestionDecision         `json:",omitempty"`
 	WorkflowStarts map[string]api.ReviewWorkflowSource `json:",omitempty"`
 	AsideLaunches  map[string]api.ReviewAsideChild
 	Revision       uint64

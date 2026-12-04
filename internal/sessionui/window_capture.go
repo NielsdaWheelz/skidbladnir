@@ -131,7 +131,7 @@ func attachmentLabel(a api.ReviewAttachment) string {
 
 func (p *passageView) offerWindowCapture(picker *passageAttachmentPicker) {
 	if !slices.Contains(p.latest.Capabilities, api.ReviewAttachmentsCapability) ||
-		picker.question == nil && !slices.Contains(picker.choices, "image/png") {
+		picker.question == nil && !slices.Contains(p.composerAttachmentTypes(), "image/png") {
 		return
 	}
 	if program := localWindowPicker(); program != "" {

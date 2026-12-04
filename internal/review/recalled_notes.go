@@ -1,12 +1,15 @@
 package review
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -57,7 +60,7 @@ func (s *Store) RecalledNotes(socket string, target api.ReviewTarget, epoch stri
 			delivery := home.Deliveries[i].Delivery
 			input := delivery.Input
 			claim, witnessed := d.Inputs[delivery.ID], observed[delivery.ID]
-			if delivery.Digest == digest(input) && input.Target == target && input.Epoch == epoch && input.Scope == "note" && receiptMode(input) == "queue" &&
+			if delivery.Digest == digest(input) && input.Target == target && input.Epoch == epoch && input.Scope == "note" && canQueue(receiptMode(input)) &&
 				claim.Socket == socket && claim.Receipt.Digest == delivery.Digest &&
 				witnessed.ActionID == delivery.ID && witnessed.Digest == delivery.Digest &&
 				witnessed.Thread == target.Thread && witnessed.Epoch == epoch {
@@ -69,127 +72,192 @@ func (s *Store) RecalledNotes(socket string, target api.ReviewTarget, epoch stri
 	return ids
 }
 
-// StageRecalledAttachment copies a verified earlier part into ordinary staging
-// under the new action. No original input is replayed or changed.
-func (s *Store) StageRecalledAttachment(socket, originalSocket, action string, index int, stage api.ReviewAttachmentStage) (out api.ReviewContextProgress, err error) {
-	source, attachment := stage.Source, stage.Attachment
-	if source == nil || source.Edit != "" || !api.ValidUUID(source.Action) || source.Action == action || source.Index < 0 ||
-		!api.ValidUUID(action) || !api.ValidUUID(stage.Epoch) || stage.Target.Session.Machine != s.machine ||
-		index < 0 || index >= api.ReviewAttachmentCount || !attachment.Valid(stage.Target.Foreground.Provider) {
+// RetainedAttachment joins the caller's selection to custody established by the gateway.
+type RetainedAttachment struct {
+	Manifest       api.ReviewAttachmentManifest
+	Source         api.ReviewAttachmentSource
+	Editor         *api.ReviewEditor // current worker snapshot for an edited part
+	QueueUpload    string            // selected live queue entry's current upload
+	OriginalSocket string            // verified earlier writer of a recalled input
+}
+
+// retainedAttachmentPath runs under the store lock, shared by staging and read-only preview.
+func (s *Store) retainedAttachmentPath(d *document, socket string, part RetainedAttachment) (string, error) {
+	m, src := part.Manifest, part.Source
+	if !src.Valid() || !api.ValidUUID(m.Epoch) || !validTarget(m.Target) || m.Target.Thread == "" ||
+		m.Target.Session.Machine != s.machine || m.InteractionID != "" || !m.Attachment.Valid(m.Target.Foreground.Provider) {
+		return "", ErrInvalid
+	}
+	dir, err := s.attachmentDir(socket)
+	if err != nil {
+		return "", err
+	}
+	index := strconv.Itoa(src.Index)
+	if src.Edit != "" {
+		if !api.ValidUUID(m.Target.Thread) {
+			return "", ErrInvalid
+		}
+		if part.Editor == nil || !slices.ContainsFunc(part.Editor.RestoredFiles, func(set api.ReviewRestoredFiles) bool {
+			return set.Edit == src.Edit && set.Source == src.Action && src.Index < len(set.Files) && set.Files[src.Index] == m.Attachment
+		}) {
+			return "", ErrStale
+		}
+		if src.Edit != src.Action {
+			return filepath.Join(filepath.Dir(s.attachmentRoot()), "prompt-files", m.Target.Thread, src.Action, index), nil
+		}
+	}
+	prior := m
+	upload := part.QueueUpload
+	if !src.Queue {
+		owner, err := s.recalledUpload(d, socket, part)
+		if err != nil {
+			return "", err
+		}
+		dir, err = s.attachmentDir(owner.Socket)
+		if err != nil {
+			return "", err
+		}
+		upload, prior.Target, prior.Epoch = owner.Receipt.ActionID, owner.Receipt.Target, owner.Receipt.Epoch
+	}
+	if !api.ValidUUID(upload) {
+		return "", ErrStale
+	}
+	// The verified queue/withdrawal names its upload. A question answer kept
+	// the group on that upload's manifest even when it entered the ordinary queue.
+	if q := d.Questions[upload]; q.Decision == "answer" {
+		prior.InteractionID = q.GroupID
+	}
+	from := filepath.Join(dir, upload, index)
+	record, err := readAttachment(from + ".json")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrStale
+		}
+		return "", err
+	}
+	if src.Queue {
+		// A live queue can retain a sealed upload across worker epochs.
+		prior.Epoch = record.Manifest.Epoch
+	}
+	if !record.Sealed || record.Manifest != prior {
+		return "", ErrStale
+	}
+	return from, nil
+}
+
+// recalledUpload binds the withdrawal to its home delivery and the worker that owns the sealed bytes.
+// Editing a queued input can replace the upload while keeping the original run ID.
+func (s *Store) recalledUpload(d *document, socket string, part RetainedAttachment) (InputClaim, error) {
+	m, src := part.Manifest, part.Source
+	claim := d.Inputs[src.Action]
+	r := claim.Receipt
+	if claim.Socket != part.OriginalSocket || claim.Home != r.Target.Session.Handle() || r.ActionID != src.Action ||
+		r.Target.Thread != m.Target.Thread || r.Target.Session.Machine != m.Target.Session.Machine ||
+		(part.OriginalSocket == socket && (r.Target != m.Target || r.Epoch != m.Epoch)) {
+		return InputClaim{}, ErrStale
+	}
+	home, err := d.collection(claim.Home)
+	if err != nil {
+		return InputClaim{}, err
+	}
+	old := home.reservation(src.Action)
+	if old == nil || old.Delivery.Digest != r.Digest || old.Delivery.Input.Target != r.Target ||
+		old.Delivery.Input.Epoch != r.Epoch || !canQueue(receiptMode(old.Delivery.Input)) {
+		return InputClaim{}, ErrStale
+	}
+	in := old.Delivery.Input
+	files := in.Attachments
+	upload := src.Action
+	if recovered := managedworker.RecoveredQueue(filepath.Dir(s.path), part.OriginalSocket, r); recovered != nil {
+		if in.Scope != "main" && in.Scope != "note" {
+			return InputClaim{}, ErrStale
+		}
+		files, upload = recovered.Message.Attachments, recovered.Upload
+	} else if in.Scope != "note" || r.State != "interrupted" || r.Reason != "queue_recalled" {
+		return InputClaim{}, ErrStale
+	}
+	if src.Index >= len(files) || files[src.Index] != m.Attachment {
+		return InputClaim{}, ErrStale
+	}
+	owner := d.Inputs[upload]
+	if !api.ValidUUID(upload) || owner.Socket != part.OriginalSocket || owner.Receipt.ActionID != upload ||
+		owner.Receipt.Target.Thread != r.Target.Thread {
+		return InputClaim{}, ErrStale
+	}
+	return owner, nil
+}
+
+func (s *Store) StageRetainedAttachment(ctx context.Context, socket, action string, index int, part RetainedAttachment) (out api.ReviewContextProgress, err error) {
+	if !api.ValidUUID(action) || action == part.Source.Action || index < 0 || index >= api.ReviewAttachmentCount {
 		return out, ErrInvalid
 	}
 	dir, err := s.attachmentDir(socket)
 	if err != nil {
 		return out, err
 	}
-	err = s.read(func(d *document) error {
-		claim := d.Inputs[source.Action]
-		r := claim.Receipt
-		if claim.Socket != originalSocket || claim.Home != r.Target.Session.Handle() || r.ActionID != source.Action ||
-			r.Target.Thread != stage.Target.Thread ||
-			r.Target.Session.Machine != stage.Target.Session.Machine ||
-			(originalSocket == socket && (r.Target != stage.Target || r.Epoch != stage.Epoch)) {
-			return ErrStale
+	if NeedsStillImage(part.Manifest.Target.Foreground.Provider, part.Manifest.Attachment) {
+		// Bind the inspection to the authorized source before running the
+		// decoder outside the store lock. Staging below rechecks its digest.
+		var source *os.File
+		err = s.read(func(d *document) error {
+			from, err := s.retainedAttachmentPath(d, socket, part)
+			if err == nil {
+				source, err = privatefile.OpenSealed(from + ".input")
+			}
+			return err
+		})
+		if err != nil {
+			return out, err
 		}
-		home, err := d.collection(claim.Home)
+		defer source.Close()
+		if err := VerifyStillImage(ctx, filepath.Join(s.managedLibexec, "skid-image-prepare"), source, part.Manifest.Attachment); err != nil {
+			return out, err
+		}
+	}
+	err = s.read(func(d *document) error {
+		from, err := s.retainedAttachmentPath(d, socket, part)
 		if err != nil {
 			return err
 		}
-		old := home.reservation(source.Action)
-		if old == nil || old.Delivery.Digest != r.Digest || receiptMode(old.Delivery.Input) != "queue" {
-			return ErrStale
+		out, err = stageRetainedPart(d, dir, from, action, index, part.Manifest)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) ReadRetainedAttachment(socket string, part RetainedAttachment, offset int) (out api.ReviewAttachmentPreviewPage, err error) {
+	length := part.Manifest.Attachment.Length
+	if offset < 0 || offset >= length || offset%api.ReviewPageSize != 0 {
+		return out, ErrInvalid
+	}
+	err = s.read(func(d *document) error {
+		from, err := s.retainedAttachmentPath(d, socket, part)
+		if err != nil {
+			return err
 		}
-		files, upload := old.Delivery.Input.Attachments, source.Action
-		if recovered := managedworker.RecoveredQueue(filepath.Dir(s.path), originalSocket, r); recovered != nil {
-			if old.Delivery.Input.Scope != "main" && old.Delivery.Input.Scope != "note" {
+		f, err := privatefile.OpenSealed(from + ".input")
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
 				return ErrStale
 			}
-			files, upload = recovered.Message.Attachments, recovered.Upload
-		} else if old.Delivery.Input.Scope != "note" || r.State != "interrupted" || r.Reason != "queue_recalled" {
-			return ErrStale
+			return err
 		}
-		if source.Index >= len(files) || files[source.Index] != attachment {
-			return ErrStale
-		}
-
-		want := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: attachment}
-		owner := d.Inputs[upload]
-		if owner.Socket != originalSocket || owner.Receipt.ActionID != upload || owner.Receipt.Target.Thread != r.Target.Thread {
-			return ErrStale
-		}
-		sourceDir, err := s.attachmentDir(originalSocket)
+		defer f.Close()
+		info, err := f.Stat()
 		if err != nil {
 			return err
 		}
-		from := filepath.Join(sourceDir, upload, strconv.Itoa(source.Index))
-		original, err := readAttachment(from + ".json")
-		if err != nil {
+		if info.Size() != int64(length) {
+			return ErrStale
+		}
+		data := make([]byte, min(api.ReviewPageSize, length-offset))
+		if _, err := f.ReadAt(data, int64(offset)); err != nil {
 			return err
 		}
-		prior := api.ReviewAttachmentManifest{Target: owner.Receipt.Target, Epoch: owner.Receipt.Epoch, Attachment: attachment}
-		if !original.Sealed || original.Manifest != prior {
-			return ErrStale
-		}
-		out, err = stageRetainedPart(d, dir, from, action, index, want)
-		return err
+		out = api.ReviewAttachmentPreviewPage{Offset: &offset, Data: base64.StdEncoding.EncodeToString(data)}
+		return nil
 	})
 	return out, err
-}
-
-// StageQueuedAttachment copies a selected live queue part from its current sealed upload.
-func (s *Store) StageQueuedAttachment(socket, upload, action string, index int, stage api.ReviewAttachmentStage) (out api.ReviewContextProgress, err error) {
-	dir, err := s.attachmentDir(socket)
-	if err != nil {
-		return out, err
-	}
-	from := filepath.Join(dir, upload, strconv.Itoa(stage.Source.Index))
-	want := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment}
-	err = s.read(func(d *document) error {
-		prior, e := readAttachment(from + ".json")
-		if e != nil || !prior.Sealed || prior.Manifest.Attachment != want.Attachment || prior.Manifest.Target != want.Target || prior.Manifest.InteractionID != "" {
-			return ErrStale
-		}
-		out, err = stageRetainedPart(d, dir, from, action, index, want)
-		return err
-	})
-	return out, err
-}
-
-// StageEditedAttachment reuses only an exact file in the live shared draft.
-// The gateway obtains editor directly from this worker and checks the app and epoch.
-func (s *Store) StageEditedAttachment(socket, action string, index int, stage api.ReviewAttachmentStage, editor *api.ReviewEditor) (out api.ReviewContextProgress, err error) {
-	source := stage.Source
-	if editor == nil || source == nil || !api.ValidUUID(source.Edit) || !api.ValidUUID(source.Action) ||
-		!api.ValidUUID(stage.Target.Thread) || !api.ValidUUID(action) || source.Action == action || source.Index < 0 ||
-		!api.ValidUUID(stage.Epoch) || stage.Target.Session.Machine != s.machine || index < 0 || index >= api.ReviewAttachmentCount ||
-		!stage.Attachment.Valid(stage.Target.Foreground.Provider) {
-		return out, ErrInvalid
-	}
-	dir, err := s.attachmentDir(socket)
-	if err != nil {
-		return out, err
-	}
-	for _, set := range editor.RestoredFiles {
-		if set.Edit != source.Edit || set.Source != source.Action || source.Index >= len(set.Files) || set.Files[source.Index] != stage.Attachment {
-			continue
-		}
-		if source.Edit == source.Action {
-			// A recovered queue uses its original run ID as its editor group and source.
-			claim, _, err := s.Input(source.Action, false)
-			if err != nil {
-				return out, err
-			}
-			restored := *source
-			restored.Edit = ""
-			stage.Source = &restored
-			return s.StageRecalledAttachment(socket, claim.Socket, action, index, stage)
-		}
-		from := filepath.Join(filepath.Dir(s.attachmentRoot()), "prompt-files", stage.Target.Thread, source.Action, strconv.Itoa(source.Index))
-		want := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment}
-		err = s.read(func(d *document) error { out, err = stageRetainedPart(d, dir, from, action, index, want); return err })
-		return out, err
-	}
-	return out, ErrStale
 }
 
 func stageRetainedPart(d *document, dir, from, action string, index int, want api.ReviewAttachmentManifest) (out api.ReviewContextProgress, err error) {

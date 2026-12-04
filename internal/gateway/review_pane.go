@@ -57,10 +57,11 @@ func (g *Gateway) openPaneView(w http.ResponseWriter, ctx context.Context, in ap
 		}
 		if in.Kind == "edits" {
 			page = editReviewPage(page, in.Turn)
+			page, err = review.CodePage(page, in)
 		} else if in.WorkID == "" {
 			page.Capabilities = append(page.Capabilities, "edits")
 		}
-		reviewResult(w, page, nil)
+		reviewResult(w, page, err)
 		return
 	}
 	switch {

@@ -86,6 +86,49 @@ async def select_model(worker: Worker, action: str) -> bool:
     return True
 
 
+def retained_segments(entry: dict, text: str) -> tuple[list[dict], list[list[int]]]:
+    """Locate the original non-text segments, in order, in an edited UTF-8 prompt.
+
+    A forward and a backward pass must agree on every occurrence. This keeps
+    equal quotes distinct and refuses a replacement, removal or ambiguous copy.
+    """
+    source = entry.get("queued_editor", {}).get("segments", entry.get("source_segments", []))
+    offsets = entry["source_offsets"]
+    chips = [segment for segment in source if "text" not in segment]
+    if len(chips) != len(offsets) or not any("reviewComment" in chip for chip in chips):
+        raise ValueError("missing frozen quote")
+    old, new = entry["queue_text"].encode(), text.encode()
+    edits: list[list[int]] = []
+    chunks = []
+    at = prior = 0
+    for (start, end), chip in zip(offsets, chips, strict=True):
+        if not prior <= start < end <= len(old):
+            raise ValueError("invalid source span")
+        prior = end
+        chunk = old[start:end]
+        found = new.find(chunk, at)
+        if found < 0 or "citation" in chip and bool(start) != bool(found):
+            raise ValueError("edited quote")
+        at = found + len(chunk)
+        chunks.append(chunk)
+        edits.append([found, at])
+    at = len(new)
+    for (start, _), chunk in zip(reversed(edits), reversed(chunks), strict=True):
+        if new.rfind(chunk, 0, at) != start:
+            raise ValueError("ambiguous quote")
+        at = start
+    parts: list[dict] = []
+    at = 0
+    for (start, end), chip in zip(edits, chips, strict=True):
+        if at < start:
+            parts.append({"text": new[at:start].decode()})
+        parts.append(chip)
+        at = end
+    if at < len(new):
+        parts.append({"text": new[at:].decode()})
+    return parts, edits
+
+
 async def apply(worker: Worker, request: dict, entry: dict[str, Any]) -> bool:
     action, target, args = request["action_id"], request["target_id"], request.get("arguments", {})
 
@@ -113,7 +156,14 @@ async def apply(worker: Worker, request: dict, entry: dict[str, Any]) -> bool:
     if args.keys() - allowed or not isinstance(text, str):
         return fail("invalid", "invalid_arguments")
     automatic = entry.get("automatic")
-    if not automatic or automatic == "worktree-continuation":
+    offsets = entry.get("source_offsets")
+    segments = None
+    if offsets and text != entry["queue_text"]:
+        try:
+            segments, offsets = retained_segments(entry, text)
+        except (KeyError, TypeError, ValueError):
+            return fail("refused", "queue_quote_changed")
+    elif not offsets and (not automatic or automatic == "worktree-continuation"):
         text = trim_prompt(text)
     old_stage = entry.get("attachment_input", {})
     files = args.get("attachments", old_stage.get("attachments", []))
@@ -189,9 +239,15 @@ async def apply(worker: Worker, request: dict, entry: dict[str, Any]) -> bool:
         entry["payload"] = body
     if text != entry["queue_text"]:
         entry["queue_text_changed"] = True
-        entry.pop("source_segments", None)
-        if "queued_editor" in entry:
-            entry["queued_editor"]["segments"] = [{"text": text}] if text else []
+        if offsets:
+            entry["source_offsets"] = offsets
+        if segments is None:
+            entry.pop("source_segments", None)
+            segments = [{"text": text}] if text else []
+        elif "source_segments" in entry:
+            entry["source_segments"] = segments
+        if draft := entry.get("queued_editor"):
+            draft["segments"] = segments
     entry.update(
         queue_text=text,
         payload_sha256=composed_digest(prompt),

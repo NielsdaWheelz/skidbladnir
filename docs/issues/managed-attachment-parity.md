@@ -1,5 +1,11 @@
 # managed prompt attachment qualification
 
+## ordinary file selection
+
+the managed composer now selects one representation before sending. fitting images keep their original bytes. qualified still photos can be converted. files that a provider cannot use visually retain their original bytes and carry the **file only** label. the exact staged bytes remain available for inspection and retry. [selection contract](../managed-session-review-inputs.md#3-attach-file)
+
+## delivery and recovery
+
 the skid-owned worker uses the selected provider's current input capabilities for ordinary composer media. signed codex and claude both delivered ordered png, jpeg, gif and webp through direct send, next-turn queue and a steer while a real root was busy. codex requires the selected model to advertise image input. its native encoder can send a gif to the model as png. claude also delivered pdf bytes in an idle send and in the queue. its mid-turn wrapper omitted a distinct pdf from the model request despite accepting the native item, so the busy composer refuses that combination before upload. a queued pdf remains available. the shared draft survived each operation. these checks supersede the earlier profile-specific admission gates below.
 
 the running candidate supports staged typed inputs over the normal skid delivery endpoint. the execution gateway seals exact ordered descriptors and bytes before admission, and the worker binds the native user item to the composed digest. text, kind, mime and byte hash must match in native order. the delivery reservation also binds the file labels, lengths, original target and epoch. a native answer belongs to the exact receiving root and item.

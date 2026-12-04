@@ -183,13 +183,18 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
     ):
         return False
     for part in attachments:
-        if not isinstance(part, dict) or part.keys() - {"window"} != {
+        if not isinstance(part, dict) or part.keys() - {"window", "animated"} != {
             "kind",
             "mediaType",
             "name",
             "length",
             "sha256",
         }:
+            return False
+        if "animated" in part and (
+            part["animated"] is not True or part["kind"] != "image"
+            or part["mediaType"] not in ("image/gif", "image/png", "image/webp")
+        ):
             return False
         if "window" in part:
             window = part["window"]
@@ -251,6 +256,8 @@ def load_composed_input(
         or re.fullmatch(r"[A-Za-z0-9_-]{22}", socket_name) is None
     ):
         raise ValueError("invalid attachment request")
+    if provider.lower() == "codex" and any(part.get("animated") for part in request["attachments"]):
+        raise UnsupportedCapability("Codex flattens this animation. Reattach as a file to keep every frame.")
     directory = (
         results.parent / "review-passages" / "attachments" / socket_name / request.get("upload_id", request["action_id"])
     )
@@ -263,7 +270,7 @@ def load_composed_input(
         target = manifest.get("target", {})
         if (
             record.get("sealed") is not True
-            or manifest.get("interactionId")
+            or manifest.get("interactionId", "") != request.get("message_question", "")
             or manifest.get("attachment") != descriptor
             or manifest.get("epoch") != request["epoch"]
             or target.get("thread") != request["thread"]

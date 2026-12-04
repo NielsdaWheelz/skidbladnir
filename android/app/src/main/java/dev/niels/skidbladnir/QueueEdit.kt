@@ -1,31 +1,41 @@
 package dev.niels.skidbladnir
 
 import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import java.io.File
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 @Serializable internal data class QueuePickedFile(val uri: String, val name: String)
 
+internal fun queueAttachmentFile(context: Context, action: String, part: String) =
+    File(File(context.cacheDir, "queue-attachments/$action"), part)
+
 @Serializable internal data class QueueEditChanges(
     val kept: List<Int>,
-    val added: List<QueuePickedFile>,
+    @SerialName("prepared") val added: List<PickedAttachment> = emptyList(),
     val references: List<ReviewThreadReference>,
     val model: String,
+    @SerialName("added") val legacy: List<QueuePickedFile> = emptyList(),
 ) {
     val hasFiles get() = kept.isNotEmpty() || added.isNotEmpty()
 
     suspend fun prepare(request: WorkControl, row: QueuedMessage, page: ConversationPage, context: Context,
         api: ReviewGateway, pane: PaneRef): WorkControl {
+        if (legacy.isNotEmpty()) throw ReviewCallFailure(null, "remove and reattach files selected by the previous app")
+        val parts = kept.map { row.attachments[it] } + added.map { it.descriptor }
+        page.attachmentProblem("queue", false, parts)?.let { throw ReviewCallFailure(null, it) }
         val text = requireNotNull(request.arguments?.word("text"))
         val refs = references.usedIn(text)
         if (!validThreadReferences(refs, text)) throw ReviewCallFailure(null, "Choose the referenced conversation again")
@@ -39,54 +49,44 @@ import kotlinx.serialization.json.*
         // A retry can change the final slots. Each preparation gets its own action id.
         val id = reviewId()
         val targetRun = requireNotNull(request.offer.target)
-        val temporary = mutableListOf<File>()
-        try {
-            val originals = kept.map { index -> row.attachments[index] }
-            val addedParts = added.map { selected ->
-                val file = File.createTempFile("skid-queue-edit-", null, context.cacheDir)
-                temporary += file
-                val part = readAttachment(context.contentResolver, Uri.parse(selected.uri), file, reviewId(),
-                    page.attachmentTypesFor("queue")).descriptor
-                if (part.name != selected.name) throw ReviewCallFailure(null, "File changed · select it again")
-                part
-            }
-            val parts = originals + addedParts
-            page.attachmentProblem("queue", false, parts)?.let { throw ReviewCallFailure(null, it) }
-            kept.forEachIndexed { position, source ->
-                api.stageRecalledAttachment(pane.lifetime.machine, id, request.target, request.epoch, position, row.attachments[source],
-                    ReviewAttachmentSource(targetRun, source, queue = true))
-            }
-            addedParts.forEachIndexed { position, part ->
-                api.uploadAttachment(pane.lifetime.machine, id, request.target, request.epoch, originals.size + position,
-                    part, temporary[position])
-            }
-            args["attachments"] = productJson.encodeToJsonElement(parts)
-            return request.copy(id = id, arguments = JsonObject(args), queueChanges = null)
-        } finally {
-            temporary.forEach { it.delete() }
+        kept.forEachIndexed { position, source ->
+            api.stageRecalledAttachment(pane.lifetime.machine, id, request.target, request.epoch, position, row.attachments[source],
+                ReviewAttachmentSource(targetRun, source, queue = true))
         }
+        added.forEachIndexed { position, part ->
+            api.uploadAttachment(pane.lifetime.machine, id, request.target, request.epoch, kept.size + position,
+                part.descriptor, queueAttachmentFile(context, request.id, part.id))
+        }
+        args["attachments"] = productJson.encodeToJsonElement(parts)
+        return request.copy(id = id, arguments = JsonObject(args), queueChanges = null)
     }
 }
 
 @Composable
 internal fun QueueEditControls(action: WorkControl, form: ActionFormState, page: ConversationPage,
-    api: ReviewGateway, pane: PaneRef, enabled: Boolean, change: (QueueEditChanges) -> Unit) {
+    api: ReviewGateway, pane: PaneRef, live: Boolean, enabled: Boolean, act: (suspend () -> Unit) -> Unit, change: (QueueEditChanges) -> Boolean) {
     val row = requireNotNull(action.queuedMessage)
     val edit = requireNotNull(action.queueChanges)
     val context = androidx.compose.ui.platform.LocalContext.current
-    val types = page.attachmentTypesFor("queue")
+    val route = page.attachmentRoute("queue")
     var notice by remember(action.id) { mutableStateOf<String?>(null) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && enabled) {
-            val name = try {
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) it.getString(0) else null
-                }
-            } catch (_: SecurityException) { null }
-            if (name == null) notice = "Could not read the selected file"
-            else {
-                notice = null
-                change(edit.copy(added = edit.added + QueuePickedFile(uri.toString(), name)))
+    var pickerOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val owner = pickerOwner
+        pickerOwner = null
+        if (owner == action.id && enabled && uris.isNotEmpty() && route != null) act {
+            val directory = queueAttachmentFile(context, action.id, "").absoluteFile
+            val prior = edit.kept.map { row.attachments[it] } + edit.added.map { it.descriptor }
+            try {
+                val added = readAttachments(context.contentResolver, uris, directory, listOf(route), prior)
+                if (!change(edit.copy(added = edit.added + added))) {
+                    added.forEach { File(directory, it.id).delete() }
+                    notice = "queue edit changed · select the files again"
+                } else notice = null
+            } catch (failure: ReviewCallFailure) {
+                notice = failure.message
+            } catch (_: java.io.IOException) {
+                notice = "could not save the selected files"
             }
         }
     }
@@ -95,20 +95,32 @@ internal fun QueueEditControls(action: WorkControl, form: ActionFormState, page:
     }
     row.attachments.forEachIndexed { index, part ->
         Row {
-            Checkbox(index in edit.kept, enabled = enabled, onCheckedChange = { checked ->
+            Checkbox(index in edit.kept, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Keep ${part.name}" }, onCheckedChange = { checked ->
                 change(edit.copy(kept = if (checked) (edit.kept + index).sorted() else edit.kept - index))
             })
-            Text("Keep ${part.name}")
+            key(action.id, index, part, page.target, page.epoch, live) {
+                AttachmentPreviewChip(part.name, part, host = true, remove = null) { output ->
+                    if (!live) throw java.io.IOException("Reconnect to preview")
+                    if (page.target != action.target || page.epoch != action.epoch) throw java.io.IOException("Queued message changed")
+                    val source = ReviewAttachmentSource(requireNotNull(action.offer.target), index, queue = true)
+                    api.readRetainedAttachment(pane, action.target, action.epoch, source, part, output)
+                }
+            }
         }
     }
-    edit.added.forEachIndexed { index, file ->
-        TextButton(enabled = enabled, onClick = { change(edit.copy(added = edit.added.filterIndexed { i, _ -> i != index })) }) {
-            Text("Remove ${file.name}")
+    for (file in edit.added) key(action.id, file) {
+        val remove: () -> Unit = { change(edit.copy(added = edit.added - file)) }
+        AttachmentPreviewChip(file.displayLabel, file.descriptor, host = false, remove = remove.takeIf { enabled }) { output ->
+            readPrivateAttachment(queueAttachmentFile(context, action.id, file.id), file.descriptor, output)
         }
     }
-    if (types.isNotEmpty()) TextButton(enabled = enabled, onClick = {
-        pick.launch(if (FILE_MEDIA_TYPE in types) arrayOf("*/*") else types.toTypedArray())
-    }) { Text("Add file") }
+    for (old in edit.legacy) TextButton(enabled = enabled, onClick = { change(edit.copy(legacy = edit.legacy - old)) }) {
+        Text("Remove ${old.name} · reattach to use")
+    }
+    if (route != null) TextButton(enabled = enabled, onClick = {
+        pickerOwner = action.id
+        pick.launch(pickerTypes(route.types))
+    }) { Text("Attach file") }
     notice?.let { Text(it, color = Gold) }
 
     val field = form.form.fields.first { it.key == "text" }

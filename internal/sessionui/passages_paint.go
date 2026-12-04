@@ -19,8 +19,7 @@ func (p *passageView) View() tea.View {
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
 	if p.diff != nil {
-		p.diff.markdownWriter = p.canWriteMarkdown()
-		p.diff.markdownPending = p.selectedMarkdownReceipt() != nil
+		p.paintCodeQuotes()
 		view := p.diff.View()
 		view.ReportFocus = true
 		return view
@@ -139,7 +138,7 @@ func (p *passageView) paint() string {
 		title += " · " + p.latestFailure
 	} else if p.latest.Activity == "offline" {
 		title += " · offline"
-	} else if p.workCurrent && len(p.pageInteractions()) != 0 {
+	} else if p.workCurrent && p.hasBlockingInteraction() {
 		title += " · needs an answer"
 	} else if !p.workCurrent && p.latest.Revision == "" {
 		title += " · opening…"
@@ -167,11 +166,23 @@ func (p *passageView) paint() string {
 		p.paintOutputActions(stage)
 		return strings.Join(lines, "\n")
 	}
+	if v := p.attachmentPreview; v != nil {
+		stage(2, "preview · "+displaytext.SingleLine(v.name))
+		for i, line := range v.rows(p.textW, max(1, p.height-6)) {
+			stage(4+i, line)
+		}
+		stage(p.height-1, "↑↓ scroll · esc back")
+		return strings.Join(lines, "\n")
+	}
 	if p.attachmentPicker != nil {
 		p.paintAttachments(stage)
 		return strings.Join(lines, "\n")
 	}
 	if p.answer != nil {
+		if p.answer.ResponseMode == "message" {
+			p.paintMessageQuestion(stage)
+			return strings.Join(lines, "\n")
+		}
 		heading, details, _ := strings.Cut(p.answer.Message, "\n")
 		titleLines := wrapped(heading, p.textW)
 		stage(3, bold.Styled(titleLines[0]))
@@ -451,7 +462,7 @@ func (p *passageView) paint() string {
 		if files := *p.composerAttachments(p.note); len(files) != 0 {
 			names := make([]string, 0, len(files))
 			for _, file := range files {
-				name := file.Descriptor.Name
+				name := file.Descriptor.Name + preparationLabel(file.Descriptor, file.SourceName, file.FileOnly)
 				if file.stashUsable(p.latest.EnvironmentID, time.Now()) != nil {
 					name += " (reattach)"
 				}
@@ -489,7 +500,25 @@ func (p *passageView) paint() string {
 			if p.follow {
 				top = max(0, len(window)-height)
 			}
-			p.rows = window[top:min(len(window), top+height)]
+			// Card captions map to the end of the source span. They never
+			// enter the selectable text or move a later conversation item.
+			var captions map[int]string
+			for _, span := range window[top:min(len(window), top+height)] {
+				p.rows = append(p.rows, span)
+				block := p.book.page.Blocks[span.block]
+				if q := block.MessageQuestion; q != nil && !block.MoreInItem && span.end == len(block.VisibleText) {
+					if captions == nil {
+						captions = make(map[int]string)
+					}
+					captions[len(p.rows)] = messageQuestionCardLabel(q)
+					p.rows = append(p.rows, blockSpan{span.block, span.end, span.end})
+				}
+			}
+			skipped := 0
+			if p.follow {
+				skipped = max(0, len(p.rows)-height)
+			}
+			p.rows = p.rows[skipped:min(len(p.rows), skipped+height)]
 			if p.follow {
 				p.startY += height - len(p.rows)
 			}
@@ -508,6 +537,10 @@ func (p *passageView) paint() string {
 			for row, span := range p.rows {
 				y := p.startY + row
 				gutter := p.speakerWidth()
+				if caption := captions[skipped+row]; caption != "" {
+					place(p.startX+gutter, y, p.textW-gutter, dim.Styled(caption))
+					continue
+				}
 				if gutter > 0 && span.start == 0 {
 					block := p.book.page.Blocks[span.block]
 					source := block.Source
@@ -587,8 +620,10 @@ func (p *passageView) paint() string {
 		stage(p.height-1, "ctrl-z  "+caption)
 	} else if p.notice != "" {
 		stage(p.height-1, displaytext.SingleLine(p.notice))
-	} else if len(p.pageInteractions()) != 0 {
+	} else if p.hasBlockingInteraction() {
 		stage(p.height-1, "agent needs an answer · option+i")
+	} else if len(p.pageInteractions()) != 0 {
+		stage(p.height-1, "optional question · alt+i answer")
 	} else if len(p.answerPanels()) != 0 {
 		stage(p.height-1, "answer receipts · option+i")
 	} else if editor := p.latest.Editor; editor != nil && editor.Pending != "" {
@@ -666,7 +701,7 @@ func (p *passageView) line(row blockSpan, y int) string {
 				if start >= relative && start < relative+len(label) && relative+len(label) <= len(block.VisibleText) &&
 					block.VisibleText[relative:relative+len(label)] == label {
 					shown = ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled(shown)
-					p.chips = append(p.chips, passageChip{p.startX + p.speakerWidth() + column, y, width, binding.Citations[i]})
+					p.chips = append(p.chips, passageChip{x: p.startX + p.speakerWidth() + column, y: y, width: width, citation: binding.Citations[i]})
 					break
 				}
 			}
@@ -722,14 +757,17 @@ func (p *passageView) composer(width, y, height int) []string {
 		row.Reset()
 		column = 0
 	}
-	write := func(value string, cellWidth int, cite *api.ReviewCitation) {
+	write := func(value string, cellWidth int, cite *api.ReviewCitation, quote *api.ReviewComment) {
 		if column+cellWidth > width && column > 0 {
 			newLine()
 		}
 		style := ansi.Style{}
 		if cite != nil {
 			style = chip
-			chips = append(chips, passageChip{p.startX + column, len(lines), cellWidth, *cite})
+			chips = append(chips, passageChip{x: p.startX + column, y: len(lines), width: cellWidth, citation: *cite})
+		} else if quote != nil {
+			style = chip
+			chips = append(chips, passageChip{x: p.startX + column, y: len(lines), width: cellWidth, quote: quote})
 		}
 		if p.focus == passageEditor && at >= start && at < end {
 			style = style.Reverse(true)
@@ -747,13 +785,18 @@ func (p *passageView) composer(width, y, height int) []string {
 	for _, seg := range *current {
 		if seg.PullRequest != nil {
 			label := fmt.Sprintf("[#%d]", seg.PullRequest.Number)
-			write(label, len(label), nil)
+			write(label, len(label), nil, nil)
 			continue
 		}
 		if seg.Citation != nil {
 			number++
 			label := fmt.Sprintf("[%d]", number)
-			write(label, len(label), seg.Citation)
+			write(label, len(label), seg.Citation, nil)
+			continue
+		}
+		if seg.ReviewComment != nil {
+			label := ansi.Truncate("["+displaytext.SingleLine(seg.ReviewComment.Label())+"]", width, "…")
+			write(label, ansi.StringWidth(label), nil, seg.ReviewComment)
 			continue
 		}
 		if seg.Text == nil {
@@ -773,13 +816,13 @@ func (p *passageView) composer(width, y, height int) []string {
 				continue
 			}
 			shown, w := displayCell(value, clusterCell(value, ansi.StringWidth(value)), column)
-			write(shown, w, nil)
+			write(shown, w, nil, nil)
 		}
 	}
 	if at == *caret {
 		caretRow = len(lines)
 		if p.focus == passageEditor {
-			write(" ", 1, nil)
+			write(" ", 1, nil, nil)
 			caretRow = len(lines)
 		}
 	}

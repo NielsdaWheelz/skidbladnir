@@ -9,7 +9,7 @@ function run(args) {
         ["public.png", "png"], ["public.jpeg", "jpg"], ["com.compuserve.gif", "gif"],
         ["org.webmproject.webp", "webp"], ["com.microsoft.bmp", "bmp"], ["com.microsoft.ico", "ico"],
     ]
-    let count = 0, total = 0
+    let count = 0
     for (let i = 0; i < items.count; i++) {
         const item = items.objectAtIndex(i)
         let data, ext
@@ -24,8 +24,7 @@ function run(args) {
             if (!data || !data.length) throw Error("could not read the clipboard image")
             ext = "png"
         }
-        total += data.length
-        if (++count > Number(args[1]) || data.length > Number(args[2]) || total > Number(args[3])) return "oversize"
+        if (++count > Number(args[1]) || data.length > Number(args[2])) return "oversize"
         const path = args[0] + "/" + String(count).padStart(3, "0") + "." + ext
         if (!data.writeToFileAtomically(path, true)) throw Error("could not preserve the clipboard image")
     }

@@ -44,6 +44,11 @@ and choose the file, then **view file** or **open in editor on host**. the file
 reader shows up to one mib of utf-8 text. a service restart or missing file can
 leave an old edit readable after its working copy is unavailable.
 
+to quote code, select lines in the file or diff, write your comment and choose
+**add to draft**. you can add another selection before sending. each quote keeps
+the exact lines you reviewed, even after the agent edits or renames the file.
+the viewer leaves workspace files untouched, including markdown checkboxes.
+
 **working html.** press `v` in the file reader, or tap **preview on this device**. the file opens offline. skid asks before it can contact each outside site. check the displayed scheme, host and port. the permission strip lists your choices until you close the preview. a browser that cannot verify the choices shows the original html source.
 
 approving a site reloads the file and can clear unfinished form entries. approve a listed form site before typing. the form shows the response status when the browser can read it. an unreadable response or a redirect leaves the outcome unknown. check the receiving site before sending again. skid keeps the original file and your agent draft.
@@ -62,11 +67,27 @@ in the terminal main composer, `ctrl+s` stashes the draft and its attachments. p
 
 **hide chat until reset** controls visibility independently. after the deadline, the host checks the original account and checkout and can reopen the conversation. a later snooze, an occupied draft, or active work holds the retry.
 
-## files in a question answer
+## questions and attachments
 
-when an agent accepts a custom answer, open **question files** with alt+f in the terminal or tap **attach files** on android. selecting a file keeps a private copy with that question. **answer** sends the selected files to the conversation’s host. the files can be the whole answer.
+codex can leave an optional question and keep working. open its card to answer
+the fields in order. enter sends your answers, tab queues them for the next
+turn, and **dismiss without answering** closes the card. your main draft stays
+where you left it. a question that needs an answer before work can continue
+still uses its original prompt.
 
-in a local desktop terminal, **paste clipboard image** adds image bytes to the same list. ordinary text paste still inserts words. macos uses the viewing mac’s pasteboard. linux uses an available wayland display with `wl-paste`, or a local x11 display with `xclip`. on ssh and headless terminals, **add file** accepts a path on the machine running the viewer.
+choose **attach file** and select files in the order you want. skid keeps a
+private copy. open a chip to see the bytes you picked. in the terminal, enter
+previews, esc returns, and x removes the selected file. a photo marked
+**prepared as jpeg** uses the prepared copy. **file only** means the agent
+receives the original as a file. for example, codex receives an animated gif
+this way so it keeps every frame. a recalled file stored only on the host needs
+a connection to preview. in the cli, repeat `--attach PATH` in the order you
+want the files sent.
+
+when a question permits files, use its attachment picker. the files can be the
+whole answer. **paste clipboard image** also works on macos and on a local
+linux desktop with `wl-paste` or `xclip`. on ssh and headless terminals,
+**attach file** reads paths on the machine running the viewer.
 
 ## capability contract
 

@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 from . import _codex_mcp_apps, _codex_stop, _project_init, _sent_message, _tool_images
 from . import _codex_worker_controls as controls
 from ._action_forms import GOAL_STATUSES, goal_form
+from ._app_history import AppHistory
 from ._codex_decisions import command_choices, mcp_choices, mcp_family, policy_effect
 from ._codex_visible import assistant_markdown, delegated_output
 from ._input_attachments import (
@@ -38,6 +39,7 @@ from ._limits import _MAX_MESSAGE_BYTES
 from ._review_items import (
     ProposedPlan,
     block,
+    codex_code_files,
     codex_file_change,
     display_json,
     tool_content,
@@ -71,7 +73,7 @@ from .errors import (
     SessionMismatch,
     UnsupportedCapability,
 )
-from .worker import LAUNCH_ENVIRONMENT, Attention, Outcome
+from .worker import LAUNCH_ENVIRONMENT, Attention, Outcome, _valid_uuid
 
 
 @dataclass
@@ -85,6 +87,7 @@ class _Turn:
     items: dict[str, dict[str, Any]] = field(default_factory=dict)
     answer: str = ""
     final_item: str = ""
+    completed_questions: dict[str, dict[str, Any]] = field(default_factory=dict)
     progress: dict[str, str] = field(default_factory=dict)
     input_vetoed: bool = False
     review: bool = False
@@ -195,6 +198,7 @@ class CodexWorker:
         self.attention: Attention | None = None
         self.daemon_cli: tuple[Path, Path] | None = None
         self.feedback_account = ""
+        self.check_input_owner: Callable[[str, str], None] = lambda _action, _operation: None
         self.has_thread_references: Callable[[str], bool] = lambda _: False
         self.warnings: deque[tuple[str, str]] = deque(maxlen=20)
         self.quota_reset: int | None = None
@@ -516,7 +520,7 @@ class CodexWorker:
         if mode is None:
             raise ProtocolDefect("Codex did not identify this thread's history format")
         try:
-            return await _page(self.client, self.thread_id, thread, cursor, direction, mode)
+            return await _page(self.client, self.thread_id, thread, cursor, direction, mode, self.view.history)
         except CodexAppServerResponseError as error:
             if not controls.missing_fresh_memory_history(self, thread, cursor, error):
                 raise
@@ -605,11 +609,7 @@ class CodexWorker:
             self._observe_stop_item(child, turn_id, item, legacy=legacy)
             if row := _row(self.thread_id, child, turn_id, item, cutoff, streaming=not final):
                 self.view.observe(row, retain=False, conversation=self.thread_id, archival=True)
-            if (
-                item.get("type") == "agentMessage"
-                and item.get("phase") == "final_answer"
-                and turn_id in self._active
-            ):
+            if _message(item) == "final" and turn_id in self._active:
                 self._active[turn_id].answer = item["text"]
 
         if legacy:
@@ -625,6 +625,7 @@ class CodexWorker:
     def live_blocks(self) -> list[dict[str, Any]]:
         rows = []
         for turn in self._active.values():
+            rows.extend(turn.completed_questions.values())
             for item in turn.items.values():
                 if row := _row(self.thread_id, turn.thread, turn.id, item, None, streaming=True):
                     rows.append(row)
@@ -984,6 +985,13 @@ class CodexWorker:
         init_preset: bool = False,
     ) -> Outcome:
         def check_write() -> None:
+            try:
+                self.check_input_owner(action, "queue" if mode == "queue" else "send")
+            except UnsupportedCapability as error:
+                if recorded.queue_id:
+                    # queue/add already reached the provider. Only observe its original receipt.
+                    raise ProtocolDefect("The held native input can no longer be started") from error
+                raise
             if init_cwd is not None:
                 self.require_permits(_project_init.OPERATION)
                 if init_preset:
@@ -1023,6 +1031,7 @@ class CodexWorker:
                 else _native_input(text)
             ),
         }
+        self.check_input_owner(action, "queue" if mode == "queue" else "send")
         with self._expect(
             action, text, queued=mode == "queue", project_init=init_cwd is not None
         ) as recorded:
@@ -1175,11 +1184,13 @@ class CodexWorker:
             return None
 
         def check_write() -> None:
+            self.check_input_owner(action, "steer")
             self.require_permits("steer")
             if self.root_id != expected:
                 raise UnsupportedCapability("Codex cannot steer the selected turn")
             self._check_direct_input(text, action, steering=True)
 
+        self.check_input_owner(action, "steer")
         with self._expect(action, text) as recorded:
             try:
                 result = await self.client.request(
@@ -1505,7 +1516,7 @@ class CodexWorker:
                 raise ProtocolDefect("Codex has no observed live turn for this result")
             return await asyncio.shield(self._active[root].done)
         async for _turn, item, _stamp in self._history_items(self.thread.id, root):
-            if item.get("type") == "agentMessage" and item.get("phase") == "final_answer":
+            if _message(item) == "final":
                 return _outcome(turn, item["text"])
         return _outcome(turn, "")
 
@@ -1537,6 +1548,18 @@ class CodexWorker:
                         *(task for task, owner in self.app_captures.items() if owner == turn),
                         return_exceptions=True,
                     )
+                    asking = self._active.get(turn) if isinstance(turn, str) else None
+                    if (
+                        asking and asking.completed_questions and not asking.scope.partial_history
+                        and completed.get("status") == "completed" and self._history_mode(self.thread_id) == "legacy"
+                        and self.view.history and self.view.history.native == self.thread_id
+                    ):
+                        try:
+                            snapshot = await self._turn_info(self.thread_id, asking.id, full=True)
+                            if snapshot:
+                                self._bind_question_positions(asking, snapshot, self.view.history)
+                        except (CodexAppServerResponseError, ProtocolDefect):
+                            self.view.note_gap("native_window_unavailable")
                 self._observe_settings(message)
                 self._event(message.method, params)
                 if message.method == "item/completed" and isinstance(
@@ -1577,6 +1600,28 @@ class CodexWorker:
                     if turn.thread == self.thread_id and turn.id == self.root_id:
                         self.view.observe_run(self.thread_id, turn.id, "disconnected")
                     turn.done.set_result(Outcome("unknown", "provider_lost"))
+
+    @staticmethod
+    def _bind_question_positions(turn: _Turn, snapshot: dict, history: AppHistory) -> None:
+        # Legacy replay replaces native call ids with item-N. Match the entire ordered
+        # question sequence of the observed turn, then pin positions to that immutable cut.
+        if snapshot.get("id") != turn.id or turn.thread != history.native:
+            return
+        archived = [
+            (fields, item["id"], cutoff)
+            for item, cutoff in _legacy_passage_items(snapshot)
+            if isinstance(fields := _message(item), list)
+        ]
+        if [fields for fields, _, _ in archived] != [
+            row["messageQuestion"]["fields"] for row in turn.completed_questions.values()
+        ]:
+            return
+        if len({item for _, item, _ in archived}) != len(archived):
+            return
+        with history.db:
+            for live_id, (_, item, cutoff) in zip(turn.completed_questions, archived, strict=True):
+                if cutoff and cutoff.startswith("legacy-turn:"):
+                    history.bind_question_position(turn.id, live_id, item, cutoff)
 
     def _request_done(self, request_id: CodexRequestId, task: asyncio.Task[None]) -> None:
         if self._requests.get(request_id) is task:
@@ -1806,7 +1851,8 @@ class CodexWorker:
             self.terminal.changed()
             return
         if method == "turn/completed" and isinstance(native, dict):
-            incomplete = turn.items.get(turn.final_item, {}).get("text", "")
+            unfinished = turn.items.get(turn.final_item, {})
+            incomplete = unfinished.get("text", "") if _message(unfinished) == "final" else ""
             outcome = _outcome(native, turn.answer or incomplete, streaming=not turn.answer)
             if not turn.done.done():
                 turn.done.set_result(outcome)
@@ -1861,9 +1907,10 @@ class CodexWorker:
             return
         if method in ("item/started", "item/completed") and isinstance(item, dict):
             item_id = item["id"]
+            message = _message(item)
             if method == "item/started":
                 turn.items[item_id] = item
-                if item.get("type") == "agentMessage" and item.get("phase") == "final_answer":
+                if message == "final":
                     turn.final_item = item_id
                 if item.get("type") == "commandExecution":
                     self._show_output(f"running · {item.get('command', '')}", scope)
@@ -1879,9 +1926,16 @@ class CodexWorker:
                             raise ProtocolDefect("Codex reported inconsistent input ownership")
                         pending.observed = binding
                         pending.changed.set()
-                if item.get("type") == "agentMessage" and item.get("phase") == "final_answer":
+                if message == "final":
                     turn.answer = item["text"]
-            row = self._publish(turn, item, live=method == "item/started")
+            question = (
+                message if isinstance(message, list) and method == "item/completed"
+                and not archival and thread == self.thread_id and turn_id == self.root_id
+                else None
+            )
+            row = self._publish(turn, item, live=method == "item/started", question=question)
+            if row and question and row.get("messageQuestion"):
+                turn.completed_questions[item_id] = row
             if (
                 row is not None and method == "item/completed" and not archival
                 and thread == self.thread_id and turn_id == self.root_id
@@ -1931,7 +1985,9 @@ class CodexWorker:
             scope = turn.scope
         self._stop_lineage.item(self, scope, item, legacy=legacy)
 
-    def _publish(self, turn: _Turn, item: dict[str, Any], *, live: bool) -> dict[str, Any] | None:
+    def _publish(
+        self, turn: _Turn, item: dict[str, Any], *, live: bool, question: list[dict] | None = None
+    ) -> dict[str, Any] | None:
         row = _row(self.thread_id, turn.thread, turn.id, item, None, streaming=live)
         if row is not None:
             rendered = not live and item["type"] != "userMessage"
@@ -1944,6 +2000,7 @@ class CodexWorker:
                 or _native_tail(item),
                 conversation=self.thread_id,
                 rendered=rendered,
+                question=question,
             )
         if item["type"] not in _PUBLIC_ITEMS:
             self.view.note_gap("provider_projection_unverified")
@@ -2760,6 +2817,37 @@ def _native_tail(item: Mapping[str, Any]) -> bool:
     )
 
 
+def _message(item: dict[str, Any]) -> Literal["final", "prose"] | list[dict]:
+    """Classify the pinned native message identically for notifications and replay."""
+    if item.get("type") != "agentMessage":
+        return "prose"
+    if item.get("delivery") != "async":
+        return "final" if item.get("phase") == "final_answer" else "prose"
+    questions = item.get("questions")
+    if not isinstance(questions, list) or not questions:
+        return "prose"
+    fields = []
+    for ordinal, question in enumerate(questions):
+        if (
+            not isinstance(question, dict)
+            or not isinstance(title := question.get("title"), str)
+            or not title.strip()
+        ):
+            return "prose"
+        choices = question.get("options")
+        if choices is not None and not (
+            isinstance(choices, list) and all(isinstance(c, str) and c.strip() for c in choices)
+        ):
+            return "prose"
+        fields.append({
+            "ordinal": ordinal,
+            "question": title,
+            **({"choices": choices} if choices else {}),
+            "allowsAttachments": True,
+        })
+    return fields
+
+
 def _row(
     conversation: str,
     thread: str,
@@ -2787,6 +2875,11 @@ def _row(
     if not (text := _visible(item, streaming=streaming)):
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
+    if (
+        item["type"] == "userMessage" and thread == conversation
+        and isinstance(action := item.get("clientId"), str) and _valid_uuid(action)
+    ):
+        row["authoredAction"] = action
     if item["type"] == "agentMessage" and not streaming:
         from . import _reply_figures
         from ._shell_blocks import commands
@@ -2832,6 +2925,8 @@ def _row(
                 paths.append(path)
         if paths:
             row["editFiles"] = paths
+        if files := codex_code_files(item, row["visibleText"]):
+            row["codeFiles"] = files
     return row
 
 
@@ -2840,7 +2935,10 @@ def _visible(item: dict[str, Any], *, streaming: bool = False) -> str:
     if kind == "userMessage":
         return tool_content(item["content"])
     if kind == "agentMessage":
-        return assistant_markdown(item["text"], streaming=streaming)
+        text = assistant_markdown(item["text"], streaming=streaming)
+        if not text and isinstance(fields := _message(item), list):
+            return "\n\n".join(field["question"] for field in fields)
+        return text
     if kind == "plan":
         return item["text"]
     if kind == "reasoning":
@@ -2957,6 +3055,7 @@ async def _page(
     cursor: str,
     direction: str,
     history_mode: str,
+    history: AppHistory | None = None,
 ) -> dict[str, Any]:
     turn_cursor, turn, cutoff, next_turn, item_cursor = (
         json.loads(cursor) if cursor else ("", "", "", "", "")
@@ -3013,6 +3112,10 @@ async def _page(
     rows = []
     for item, sealed in native_items:
         if row := _row(conversation, thread, turn, item, sealed, streaming=not cutoff):
+            if history and thread == conversation == history.native and isinstance(fields := _message(item), list):
+                positional = history_mode == "legacy" and _positional_id(item["id"])
+                if not positional or sealed:
+                    history.display_question(row, fields, positional=positional)
             rows.append(row)
     if after:
         following = json.dumps(["", turn, cutoff, next_turn, after], separators=(",", ":"))

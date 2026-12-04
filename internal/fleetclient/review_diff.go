@@ -19,6 +19,14 @@ func (client *Client) ReviewDiff(ctx context.Context, ref Reference, in api.Revi
 		out.WorkspaceCWD != in.WorkspaceCWD || out.WorkID != in.WorkID || out.Turn != in.Turn {
 		return api.ReviewPage{}, Failed("ReviewStale", "not_sent").Error
 	}
+	if q := in.CodeQuote; q != nil {
+		c := out.ReviewComment
+		if c == nil || !c.Valid() || c.ID != q.ID || c.Revision != q.Revision || c.Comment != q.Comment || out.CodeRevision != q.Revision {
+			return api.ReviewPage{}, Failed("ReviewStale", "not_sent").Error
+		}
+	} else if out.ReviewComment != nil {
+		return api.ReviewPage{}, Failed("ReviewStale", "not_sent").Error
+	}
 	for _, block := range out.Blocks {
 		switch in.Kind {
 		case "workspace-file":

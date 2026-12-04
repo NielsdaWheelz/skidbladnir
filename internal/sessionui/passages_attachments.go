@@ -19,6 +19,8 @@ import (
 )
 
 type passageAttachment struct {
+	SourceName       string                     `json:"sourceName,omitempty"`
+	FileOnly         bool                       `json:"fileOnly,omitempty"`
 	StashEnvironment string                     `json:"stashEnvironment,omitempty"`
 	StashExpires     int64                      `json:"stashExpires,omitempty"`
 	Source           api.ReviewAttachmentSource `json:"source,omitzero"`
@@ -78,6 +80,9 @@ func (p *passageView) releaseAttachment(file passageAttachment) {
 }
 
 func (p *passageView) pruneAttachmentCache() {
+	if p.attachmentPicker != nil && p.attachmentPicker.loading {
+		return // A selected snapshot can still be on its way to this draft.
+	}
 	entries, _ := os.ReadDir(p.attachmentCache())
 	if len(entries) == 0 {
 		return
@@ -92,7 +97,7 @@ func (p *passageView) pruneAttachmentCache() {
 		}
 	}
 	for _, draft := range p.local.Questions {
-		for _, file := range draft.Files {
+		for _, file := range draft.allFiles() {
 			retained[file.CacheID] = true
 		}
 	}
@@ -121,7 +126,8 @@ func (p *passageView) pickerFiles(picker *passageAttachmentPicker) []passageAtta
 		return picker.queue.queue.added
 	}
 	if picker.question != nil {
-		return p.questionDraft().Files
+		d := p.questionDraft()
+		return d.value(p.answerField).Files
 	}
 	return *p.composerAttachments(picker.note)
 }
@@ -133,10 +139,11 @@ func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []pa
 	}
 	if picker.question != nil {
 		d := p.questionDraft()
-		if len(files) > len(d.Files) && d.Choice < len(p.answer.Choices) {
+		v := d.value(p.answerField)
+		if p.answer.ResponseMode != "message" && len(files) > len(v.Files) && d.Choice < len(p.answer.Choices) {
 			d.Choice = len(p.answer.Choices)
 		}
-		d.Files = files
+		v.Files = files
 		if !p.saveQuestion(d) {
 			return false
 		}
@@ -233,6 +240,67 @@ func passageAttachmentType(mime string) (label, kind string) {
 	return "", ""
 }
 
+func selectedFilePaths(input string) []string {
+	var paths []string
+	for _, path := range strings.Split(strings.ReplaceAll(input, "\r\n", "\n"), "\n") {
+		if path != "" {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func (p *passageView) pickerAttachmentRoutes(picker *passageAttachmentPicker) []fleetclient.AttachmentRoute {
+	if p.latest.Target == nil {
+		return nil
+	}
+	if picker.question != nil && picker.question.ResponseMode != "message" {
+		return []fleetclient.AttachmentRoute{fleetclient.QuestionAttachmentRoute()}
+	}
+	modes := []string{"direct", "queue"}
+	if picker.queue != nil {
+		modes = []string{"queue"}
+	}
+	var routes []fleetclient.AttachmentRoute
+	for _, mode := range modes {
+		types := p.attachmentTypes(mode)
+		if len(types) > 0 {
+			routes = append(routes, fleetclient.AttachmentRoute{Provider: p.latest.Target.Foreground.Provider, Operation: api.ReviewAttachmentOperation(mode, p.latest.CurrentRoot, p.freshArm().id != ""), Types: types})
+		}
+	}
+	return routes
+}
+
+func (p *passageView) pickerPrevious(picker *passageAttachmentPicker) []api.ReviewAttachment {
+	files := p.pickerFiles(picker)
+	if picker.question != nil {
+		d := p.questionDraft()
+		files = d.allFiles()
+	}
+	if picker.queue != nil {
+		files = picker.queue.queueFiles(files)
+	}
+	return attachmentDescriptors(files)
+}
+
+func selectionLabel(a api.ReviewAttachment, source string, fileOnly bool) string {
+	return attachmentLabel(a) + preparationLabel(a, source, fileOnly)
+}
+
+func preparationLabel(a api.ReviewAttachment, source string, fileOnly bool) string {
+	if fileOnly {
+		return " · file only"
+	}
+	if source != "" {
+		label := " · prepared as " + strings.TrimPrefix(a.MediaType, "image/")
+		if source != a.Name {
+			label += " from " + source
+		}
+		return label
+	}
+	return ""
+}
+
 func (p *passageView) openAttachmentPicker() {
 	if p.local.Delivery != nil || p.sending {
 		p.notice = "check pending delivery before changing attachments"
@@ -245,7 +313,10 @@ func (p *passageView) openAttachmentPicker() {
 	}
 	p.sendAfterEdit = nil
 	p.notice = ""
-	p.attachmentPicker = &passageAttachmentPicker{note: p.note, choices: types}
+	p.attachmentPicker = &passageAttachmentPicker{note: p.note}
+	if len(types) > 0 {
+		p.attachmentPicker.choices = []string{"attach"}
+	}
 	p.offerWindowCapture(p.attachmentPicker)
 }
 
@@ -277,8 +348,9 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	files := p.pickerFiles(picker)
 	if picker.mime == "" {
+		selected := p.selectedPickerFiles(picker)
 		recoveries := p.pickerRecoveries(picker)
-		firstRecovery := len(picker.choices) + len(files)
+		firstRecovery := len(picker.choices) + len(selected)
 		switch key.String() {
 		case "up":
 			picker.row = max(0, picker.row-1)
@@ -290,23 +362,37 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 					return p.pickWindow(picker)
 				}
 				if picker.choices[picker.row] == "clipboard" {
+					if p.latest.Target == nil {
+						p.notice = "attachment destination unavailable"
+						return nil
+					}
 					picker.loading = true
 					p.notice = "reading clipboard image…"
-					return func() tea.Msg { return p.pickClipboardImages(picker) }
+					routes, prior := p.pickerAttachmentRoutes(picker), p.pickerPrevious(picker)
+					target, epoch := *p.latest.Target, p.latest.Epoch
+					return func() tea.Msg { return p.pickClipboardImages(picker, target, epoch, routes, prior) }
 				}
 				picker.mime = picker.choices[picker.row]
+			} else if index := picker.row - len(picker.choices); index >= 0 && index < len(selected) {
+				return p.previewAttachment(selected[index])
 			} else if index := picker.row - firstRecovery; index >= 0 && index < len(recoveries) {
 				p.removeQueuedAttachments(recoveries[index], true)
-				picker.row = max(0, min(picker.row, len(picker.choices)+len(files)+len(p.pickerRecoveries(picker))-1))
+				picker.row = max(0, min(picker.row, firstRecovery+len(p.pickerRecoveries(picker))-1))
 			}
 		case "delete", "x":
-			if index := picker.row - len(picker.choices); index >= 0 && index < len(files) {
-				remaining := slices.Delete(slices.Clone(files), index, index+1)
-				if p.setPickerFiles(picker, remaining) {
-					p.releaseAttachment(files[index])
-					files = remaining
-					picker.row = max(0, min(picker.row, len(picker.choices)+len(files)+len(recoveries)-1))
+			index := picker.row - len(picker.choices)
+			if index >= 0 && index < len(selected) {
+				localIndex := index - (len(selected) - len(files))
+				if localIndex < 0 {
+					picker.queue.form.values[fmt.Sprintf("keep%d", selected[index].Source.Index)] = "Remove"
+				} else {
+					remaining := slices.Delete(slices.Clone(files), localIndex, localIndex+1)
+					if !p.setPickerFiles(picker, remaining) {
+						return nil
+					}
+					p.releaseAttachment(files[localIndex])
 				}
+				picker.row = max(0, min(picker.row, firstRecovery+len(recoveries)-2))
 			} else if index := picker.row - firstRecovery; index >= 0 && index < len(recoveries) {
 				p.removeQueuedAttachments(recoveries[index], false)
 				picker.row = max(0, min(picker.row, firstRecovery+len(p.pickerRecoveries(picker))-1))
@@ -322,45 +408,39 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 		if picker.path == "" {
 			return nil
 		}
-		path, err := filepath.Abs(picker.path)
-		if err != nil {
-			p.notice = "could not resolve local attachment path"
+		paths := selectedFilePaths(picker.path)
+		if len(paths) == 0 || len(files)+len(paths) > api.ReviewAttachmentCount {
+			p.notice = "up to 100 attachments per message"
 			return nil
 		}
-		mime := picker.mime
-		_, kind := passageAttachmentType(mime)
+		routes := p.pickerAttachmentRoutes(picker)
+		if len(routes) == 0 {
+			p.notice = "attachments unavailable in this conversation"
+			return nil
+		}
+		prior := p.pickerPrevious(picker)
 		picker.loading = true
-		p.notice = "reading attachment…"
+		p.notice = "preparing " + filepath.Base(paths[0]) + "…"
+		target, epoch, cache := *p.latest.Target, p.latest.Epoch, p.attachmentCache()
 		return func() tea.Msg {
-			picked := passageAttachmentPicked{view: p, picker: picker}
-			var file *fleetclient.ReviewAttachmentFile
-			var err error
-			if picker.question != nil {
-				file, err = fleetclient.OpenQuestionAttachment(path)
-			} else {
-				file, err = fleetclient.OpenReviewAttachment(path, kind)
-			}
-			if err != nil {
-				picked.err = fmt.Errorf("could not read %s", filepath.Base(path))
-				return picked
-			}
-			defer file.Close()
-			if picker.question != nil || kind == "file" && picker.queue == nil {
-				part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor}
-				picked.files = []passageAttachment{part}
-				sealed, err := file.Snapshot(p.attachmentPath(part))
+			picked := passageAttachmentPicked{view: p, picker: picker, captureTarget: &target, epoch: epoch}
+			for _, path := range paths {
+				file, err := fleetclient.PrepareReviewAttachment(p.ctx, path, routes, prior)
+				if err != nil {
+					picked.err = fmt.Errorf("%s · %w", filepath.Base(path), err)
+					break
+				}
+				part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, SourceName: file.SourceName, FileOnly: file.FileOnly}
+				sealed, err := file.Snapshot(filepath.Join(cache, part.CacheID))
+				file.Close()
 				if err != nil {
 					picked.err = fmt.Errorf("could not preserve %s", filepath.Base(path))
-				} else {
-					_ = sealed.Close()
+					break
 				}
-				return picked
+				sealed.Close()
+				picked.files = append(picked.files, part)
+				prior = append(prior, part.Descriptor)
 			}
-			if file.Descriptor.MediaType != mime {
-				picked.err = fmt.Errorf("file is %s", file.Descriptor.MediaType)
-				return picked
-			}
-			picked.files = []passageAttachment{{Path: path, Descriptor: file.Descriptor}}
 			return picked
 		}
 	default:
@@ -386,7 +466,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 	picker.cancelCapture = nil
 	if event.captureTarget != nil && (p.latest.Target == nil || *p.latest.Target != *event.captureTarget || p.latest.Epoch != event.epoch) {
 		discard()
-		p.notice = "conversation changed during window selection"
+		p.notice = "conversation changed during attachment selection"
 		return
 	}
 	if event.err != nil {
@@ -442,7 +522,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 		return
 	}
 	picker.mime, picker.path = "", ""
-	picker.row = len(picker.choices) + len(files) - 1
+	picker.row = len(picker.choices) + len(p.selectedPickerFiles(picker)) - 1
 	p.notice = ""
 }
 
@@ -454,28 +534,27 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 		stage(2, "local attachments")
 	}
 	if picker.mime != "" {
-		label, _ := passageAttachmentType(picker.mime)
-		stage(3, label+" · local file path")
-		path := displaytext.SingleLine(picker.path)
+		stage(3, "local file paths · one per line")
+		path := displaytext.SingleLine(strings.ReplaceAll(picker.path, "\n", " · "))
 		if width := ansi.StringWidth(path); width > p.textW-2 {
 			path = ansi.TruncateLeft(path, width-p.textW+3, "…")
 		}
 		stage(4, "> "+path)
-		stage(p.height-2, "enter adds file · esc back")
+		stage(p.height-2, "enter attach · esc back")
 	} else {
 		var rows []string
 		for _, mime := range picker.choices {
-			label, _ := passageAttachmentType(mime)
 			if mime == "clipboard" {
 				rows = append(rows, "paste clipboard image")
 			} else if mime == "window" {
 				rows = append(rows, "capture a window")
 			} else {
-				rows = append(rows, "add "+label)
+				rows = append(rows, "attach file")
 			}
 		}
-		for i, file := range p.pickerFiles(picker) {
-			rows = append(rows, fmt.Sprintf("%d. %s", i+1, attachmentLabel(file.Descriptor)))
+		selected := p.selectedPickerFiles(picker)
+		for i, file := range selected {
+			rows = append(rows, fmt.Sprintf("%d. %s", i+1, selectionLabel(file.Descriptor, file.SourceName, file.FileOnly)))
 		}
 		for _, entry := range p.pickerRecoveries(picker) {
 			var names []string
@@ -499,7 +578,14 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 			}
 			rows = append(rows, label)
 		}
-		visible := p.height - 6
+		help := "enter add · esc back"
+		if row := picker.row - len(picker.choices); row >= 0 && row < len(selected) {
+			help = "enter preview · x remove · esc back"
+		} else if row >= len(selected) && len(rows) > picker.row {
+			help = "enter restore · x discard · esc back"
+		}
+		hints := keyHintRows(p.textW, strings.Split(help, " · ")...)
+		visible := max(1, p.height-5-len(hints))
 		first := min(len(rows), max(0, picker.row-visible+1))
 		for i, row := range rows[first:min(len(rows), first+visible)] {
 			marker := "  "
@@ -508,7 +594,9 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 			}
 			stage(3+i, marker+displaytext.SingleLine(row))
 		}
-		stage(p.height-2, "↑↓ select · enter add · x remove · esc back to draft")
+		for i, hint := range hints {
+			stage(p.height-1-len(hints)+i, hint)
+		}
 	}
 	stage(p.height-1, displaytext.SingleLine(p.notice))
 }
@@ -535,7 +623,7 @@ func (p *passageView) stageAttachments(id string, req *api.ReviewDeliveryRequest
 				break
 			}
 			if req.Mode == "queue" && source.CacheID == "" {
-				copy := passageAttachment{CacheID: newUUID(), Descriptor: source.Descriptor}
+				copy := passageAttachment{CacheID: newUUID(), Descriptor: source.Descriptor, SourceName: source.SourceName, FileOnly: source.FileOnly}
 				event.staged[i] = copy
 				sealed, err := file.Snapshot(p.attachmentPath(copy))
 				_ = file.Close()

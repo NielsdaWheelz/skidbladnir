@@ -22,6 +22,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	MessageQuestionID        string                      `json:"message_question,omitempty"`
 	MCPAppSource             string                      `json:"mcp_app_source,omitempty"`
 	MCPApp                   *api.MCPAppRequest          `json:"mcp_app,omitempty"`
 	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
@@ -36,6 +37,7 @@ type Request struct {
 	ThreadCandidates         []api.ReviewThreadRef       `json:"candidates,omitempty"`
 	Detail                   *api.ReviewItemDetail       `json:"detail,omitempty"`
 	ThreadReferences         []api.ReviewThreadReference `json:"thread_references,omitempty"`
+	SourceOffsets            [][2]int                    `json:"source_offsets,omitempty"`
 	SourceSegments           []api.ReviewSegment         `json:"source_segments,omitempty"`
 	VerifiedThreadReferences []api.ReviewThreadReference `json:"verified_thread_references,omitempty"`
 	WorkID                   string                      `json:"work_id,omitempty"`
@@ -153,18 +155,23 @@ type WorkView struct {
 }
 
 type wireInteraction struct {
-	ID                      string   `json:"id"`
-	Kind                    string   `json:"kind"`
-	Message                 string   `json:"message"`
-	Instructions            string   `json:"instructions"`
-	RequestID               string   `json:"request_id"`
-	WorkID                  string   `json:"work_id"`
-	Choices                 []string `json:"choices"`
-	AllowsAttachments       bool     `json:"allows_attachments"`
-	AllowsText              bool     `json:"allows_text"`
-	AllowsNote              bool     `json:"allows_note"`
-	AllowsSkip              bool     `json:"allows_skip"`
-	AnswerUnavailableReason string   `json:"answer_unavailable_reason"`
+	ResponseMode            string                     `json:"response_mode"`
+	Fields                  []api.ReviewQuestionField  `json:"fields"`
+	Status                  string                     `json:"status"`
+	Answers                 []api.ReviewQuestionAnswer `json:"answers"`
+	AnswerRoot              string                     `json:"answer_root"`
+	ID                      string                     `json:"id"`
+	Kind                    string                     `json:"kind"`
+	Message                 string                     `json:"message"`
+	Instructions            string                     `json:"instructions"`
+	RequestID               string                     `json:"request_id"`
+	WorkID                  string                     `json:"work_id"`
+	Choices                 []string                   `json:"choices"`
+	AllowsAttachments       bool                       `json:"allows_attachments"`
+	AllowsText              bool                       `json:"allows_text"`
+	AllowsNote              bool                       `json:"allows_note"`
+	AllowsSkip              bool                       `json:"allows_skip"`
+	AnswerUnavailableReason string                     `json:"answer_unavailable_reason"`
 }
 
 func (v WorkView) PublicInteractions() (*api.ReviewInteraction, []api.ReviewInteraction) {
@@ -467,8 +474,6 @@ func call(ctx context.Context, path string, request, result any, limit int64) er
 	maximum := 6*api.ReviewPageSize + 1024
 	if cmd, ok := request.(Request); ok {
 		switch {
-		case cmd.Op == "review-action" && cmd.Operation == api.WorkspaceMarkdownSave:
-			maximum = api.WorkspaceMarkdownWireLimit
 		case cmd.Op == "interaction-answer" || cmd.Op == "interaction-answer-observe":
 			maximum = api.QuestionAnswerWireLimit
 		case cmd.Op == "managed-editor" || cmd.Op == "managed-editor-receipt" || cmd.Op == "review-action" && cmd.Operation == "queue.edit" ||

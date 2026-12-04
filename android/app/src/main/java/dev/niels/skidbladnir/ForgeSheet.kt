@@ -1,6 +1,8 @@
 package dev.niels.skidbladnir
 
 import androidx.compose.animation.animateColorAsState
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -170,6 +172,16 @@ private fun ForgeFormContent(
     val retained = forge.form.retained
     val shareId = forge.form.shareId
     val share = controller.composerEntry.inbox.singleOrNull { it.id == shareId }
+    var pickingFor by remember { mutableStateOf<ForgeForm?>(null) }
+    val pickingFiles = controller.composerEntry.pickingInitial
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val original = pickingFor
+        pickingFor = null
+        val provider = profile?.provider
+        if (uris.isNotEmpty() && original == forge.form && fieldsEnabled && shareId == null && profile?.managed == true && provider != null) {
+            controller.composerEntry.pickInitial(uris, provider, forge.form)
+        } else if (uris.isNotEmpty()) controller.composerEntry.notice = "destination changed · select the files again"
+    }
     val canUseShare = shareId == null || share != null && (forge.launchId != null ||
         profile?.managed == true && profile.provider != null && !profile.accountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
@@ -187,7 +199,7 @@ private fun ForgeFormContent(
             }
             Button(
                 onClick = { controller.forge(trust) },
-                enabled = canUseShare && forge.admissibleSubmission() != null &&
+                enabled = !pickingFiles && canUseShare && forge.admissibleSubmission() != null &&
                     (if (receiptRead) selected?.access == MachineAccess.Ready
                     else selected?.canMutate == true && canSubmitProfile && canSubmitConversation),
                 modifier = Modifier.fillMaxWidth(),
@@ -214,14 +226,28 @@ private fun ForgeFormContent(
         if (share != null) {
             Text("Shared draft", color = Gold)
             if (share.text.isNotEmpty()) Text(share.text, maxLines = 4)
-            for (file in share.attachments) Text(file.descriptor.name)
+            for (file in share.attachments) key(share.id, file) {
+                val entry = controller.composerEntry
+                val remove = { entry.removeInitialAttachment(share, file) }
+                AttachmentPreviewChip(file.displayLabel, file.descriptor, host = false,
+                    remove = remove.takeIf { editable && share.forge == null }) { output ->
+                    readPrivateAttachment(entry.attachmentFile(share, file), file.descriptor, output)
+                }
+            }
+            for (source in share.sources) Text(source.name)
             for (warning in share.warnings) Text(warning, color = Muted)
             TextButton(enabled = !forge.pending, onClick = { controller.discardForgeShare(share) }) { Text("Discard share") }
         } else if (shareId != null) {
             Text("Shared draft unavailable", color = Muted)
         } else if (editable) {
+            if (profile?.managed == true && retained == null && profile.provider != null) {
+                TextButton(enabled = fieldsEnabled && !pickingFiles, onClick = {
+                    pickingFor = forge.form
+                    pick.launch(arrayOf("*/*"))
+                }) { Text("Attach file") }
+            }
             for (item in controller.composerEntry.inbox) {
-                val label = item.text.lineSequence().firstOrNull { it.isNotBlank() } ?: item.attachments.firstOrNull()?.descriptor?.name
+                val label = item.text.lineSequence().firstOrNull { it.isNotBlank() } ?: item.fileLabels.firstOrNull()
                 TextButton(onClick = { controller.openShareForge(item) }) {
                     Text(listOfNotNull(if (item.forge == null) "Use shared draft" else "Check shared draft launch", label)
                         .joinToString(" · "), maxLines = 2)

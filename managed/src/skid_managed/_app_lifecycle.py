@@ -866,6 +866,11 @@ def change(
             if field == "pinOrderKey":
                 undo.pop("unpin", None)
         elif operation == "settle":
+            db.execute(
+                """UPDATE messages SET source=json_set(source,'$.messageQuestion.status','dismissed')
+                   WHERE kind='agentMessage' AND origin='live' AND json_type(source,'$.messageQuestion')='object'
+                   AND json_extract(source,'$.messageQuestion.status') IS NULL"""
+            )
             state.pop("activeOrderKey", None)
             state.pop("pinOrderKey", None)
             state.pop("pinnedAt", None)

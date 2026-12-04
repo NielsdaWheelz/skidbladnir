@@ -161,8 +161,8 @@ func (s *Service) CurrentDiff(ctx context.Context, workspace, selection string) 
 	if err != nil || len(changed) == 0 {
 		return []api.ReviewBlock{}, false, base, err
 	}
-	text := strings.TrimSuffix(strings.ToValidUTF8(string(out.text), "�"), "\n")
-	return workingPatchBlocks(source, text, changed, out.clipped), out.clipped, base, nil
+	text := strings.TrimSuffix(string(out.text), "\n")
+	return printablePatchBlocks(workingPatchBlocks(source, text, changed, out.clipped)), out.clipped, base, nil
 }
 
 // A path absent from HEAD can still exist in the merge base. Give Git one

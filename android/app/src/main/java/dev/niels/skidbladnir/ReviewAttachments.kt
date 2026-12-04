@@ -5,10 +5,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.channels.FileChannel
 import java.io.IOException
 import java.io.RandomAccessFile
-import java.nio.channels.FileChannel
-import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -31,7 +30,7 @@ internal const val QUESTION_IMAGES_TOTAL = IMAGES_TOTAL_LIMIT
 @Serializable internal data class CapturedWindow(val appName: String? = null, val windowTitle: String? = null)
 @Serializable internal data class ReviewAttachment(
     val kind: String, val mediaType: String, val name: String, val length: Int, val sha256: String,
-    val window: CapturedWindow? = null,
+    val window: CapturedWindow? = null, val animated: Boolean = false,
 )
 @Serializable internal data class ReviewAttachmentLimits(val operation: String, val maxCount: Int,
     val maxImageBytes: Int? = null, val maxTotalImageBytes: Int? = null,
@@ -60,9 +59,16 @@ internal fun reviewAttachmentLimitError(provider: String?, parts: List<ReviewAtt
 
 @Serializable internal data class ReviewAttachmentSource(val action: String, val index: Int, val edit: String? = null, val queue: Boolean = false)
 @Serializable internal data class PickedAttachment(val id: String, val descriptor: ReviewAttachment,
-    val source: ReviewAttachmentSource? = null)
+    val source: ReviewAttachmentSource? = null, val sourceName: String? = null, val fileOnly: Boolean = false) {
+    val displayLabel: String get() = when {
+        fileOnly -> "${descriptor.name} · file only"
+        sourceName != null -> "$sourceName · prepared as ${descriptor.mediaType.substringAfter('/')}"
+        else -> descriptor.name
+    }
+}
 @Serializable internal data class ReviewAttachmentPick(val pane: PaneRef, val note: Boolean, val types: List<String>,
-    val provider: String?, val target: JsonObject, val epoch: String, val question: ReviewInteraction? = null, val onPhone: Boolean = false)
+    val provider: String?, val target: JsonObject, val epoch: String, val question: ReviewInteraction? = null, val onPhone: Boolean = false,
+    val routes: List<AttachmentRoute> = emptyList(), val questionOrdinal: Int? = null)
 @Serializable private data class AttachmentProgress(val nextOffset: Int, val sealed: Boolean)
 
 private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", FILE_MEDIA_TYPE)
@@ -81,37 +87,51 @@ internal fun ConversationPage.attachmentTypesFor(mode: String, fresh: Boolean = 
     return attachmentTypes[attachmentOperation(mode, fresh)].orEmpty().filter { it in mediaTypes }
 }
 
-internal fun ConversationPage.attachmentProblem(mode: String, fresh: Boolean, parts: List<ReviewAttachment>): String? {
-    if (parts.isEmpty()) return null
-    reviewAttachmentLimitError(conversation?.provider, parts)?.let { return it }
-    val types = attachmentTypesFor(mode, fresh)
-    if (parts.any { it.mediaType !in types }) return "attachments unavailable in this send mode"
-    val native = parts.filter { it.kind != "file" }
-    if (native.isEmpty()) return null
-    val limits = attachmentLimits.firstOrNull { it.operation == attachmentOperation(mode, fresh) }
-        ?: return "reopen the conversation to refresh native attachment limits"
-    val limit = limits.maxEncodedFrameBytes
-    if (limit != null && native.sumOf { 4 * ((it.length.toLong() + 2) / 3) } >= limit)
-        return "native attachments exceed the ${limit shr 20} MiB encoded limit for this send mode"
-    return null
+@Serializable internal data class AttachmentRoute(val types: List<String>, val limits: ReviewAttachmentLimits,
+    val provider: String? = null) {
+    fun problem(parts: List<ReviewAttachment>): String? {
+        reviewAttachmentLimitError(provider.takeUnless { limits.operation == "question" }, parts)?.let { return it }
+        if (limits.operation != "question" && provider.equals("Codex", ignoreCase = true) && parts.any { it.animated })
+            return "codex flattens animated images · reattach the original as a file"
+        if (parts.size > limits.maxCount) return "this route accepts up to ${limits.maxCount} attachments"
+        if (parts.any { it.mediaType !in types }) return "attachment type unavailable on this route"
+        val images = parts.filter { it.kind == "image" }
+        if (images.any { it.length > (limits.maxImageBytes ?: 0) } ||
+            images.sumOf { it.length.toLong() } > (limits.maxTotalImageBytes ?: 0)) return "images exceed this route's byte limit"
+        if (parts.any { it.kind == "file" && it.length > (limits.maxFileBytes ?: 0) }) return "file exceeds this route's byte limit"
+        val frame = limits.maxEncodedFrameBytes
+        if (frame != null && parts.any { it.kind != "file" } && parts.filter { it.kind != "file" }.sumOf { 4 * ((it.length.toLong() + 2) / 3) } >= frame)
+            return "native attachments exceed the encoded limit for this send mode"
+        return null
+    }
 }
 
-private fun attachmentType(header: ByteArray): String? {
-    fun starts(text: String, offset: Int = 0) = text.encodeToByteArray().let { signature ->
-        header.size >= offset + signature.size && signature.indices.all { header[offset + it] == signature[it] }
-    }
-    val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
-    return when {
-        header.size >= png.size && png.indices.all { header[it] == png[it] } -> "image/png"
-        header.size >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte() -> "image/jpeg"
-        header.size >= 4 && header[0] == 0.toByte() && header[1] == 0.toByte() &&
-            header[2] in listOf(1.toByte(), 2.toByte()) && header[3] == 0.toByte() -> "image/x-icon"
-        starts("BM") -> "image/bmp"
-        starts("GIF87a") || starts("GIF89a") -> "image/gif"
-        starts("RIFF") && starts("WEBPVP8", 8) -> "image/webp"
-        starts("%PDF-") -> "application/pdf"
-        else -> null
-    }
+internal fun ConversationPage.attachmentRoute(mode: String, fresh: Boolean = false): AttachmentRoute? {
+    val types = attachmentTypesFor(mode, fresh)
+    val limits = attachmentLimits.firstOrNull { it.operation == attachmentOperation(mode, fresh) } ?: return null
+    return AttachmentRoute(types, limits, conversation?.provider).takeIf { types.isNotEmpty() }
+}
+
+internal fun ConversationPage.attachmentProblem(mode: String, fresh: Boolean, parts: List<ReviewAttachment>): String? {
+    if (parts.isEmpty()) return null
+    val route = attachmentRoute(mode, fresh) ?: return "reopen the conversation to refresh attachment offers"
+    return route.problem(parts)
+}
+
+// No live writer exists on the create form. Recheck these provisional first-send limits on import.
+internal fun initialAttachmentRoute(provider: AgentProvider): AttachmentRoute {
+    val claude = provider == AgentProvider.Claude
+    return AttachmentRoute(mediaTypes.filter { it != "application/pdf" || claude },
+        ReviewAttachmentLimits("send", ATTACHMENT_COUNT, IMAGE_LIMIT, IMAGES_TOTAL_LIMIT, FILE_LIMIT,
+            if (claude) 16 shl 20 else null), provider.name)
+}
+internal val questionAttachmentRoute = AttachmentRoute(mediaTypes.filter { it != "application/pdf" },
+    ReviewAttachmentLimits("question", QUESTION_FILE_COUNT, IMAGE_LIMIT, QUESTION_IMAGES_TOTAL, FILE_LIMIT))
+
+internal fun pickerTypes(types: List<String>): Array<String> = when {
+    FILE_MEDIA_TYPE in types -> arrayOf("*/*")
+    types.any { it.startsWith("image/") } -> (types + "image/*").distinct().toTypedArray()
+    else -> types.toTypedArray()
 }
 
 internal class AttachmentSourceFailure(cause: IOException) : IOException(cause.message, cause)
@@ -123,8 +143,8 @@ private inline fun <T> fromAttachmentSource(read: () -> T): T = try {
 }
 
 /** Keep the selected bytes private with the local draft, including after the document provider closes. */
-internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: File, id: String,
-    allowed: List<String>, question: Boolean = false, fallbackName: String? = null): PickedAttachment = withContext(Dispatchers.IO) {
+internal suspend fun snapshotAttachment(resolver: ContentResolver, uri: Uri, path: File,
+    fallbackName: String? = null): String = withContext(Dispatchers.IO) {
     try {
         val displayName = try {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -141,56 +161,63 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
             name.any { it.isISOControl() || it == '/' || it == '\\' }) throw ReviewCallFailure(null, "invalid attachment name")
         val selected = fromAttachmentSource { resolver.openInputStream(uri) } ?: throw ReviewCallFailure(null, "could not open selected file")
         selected.use { input ->
-            val header = fromAttachmentSource { input.readNBytes(16) }
-            val detected = attachmentType(header)
-            val preferredType = when {
-                question -> detected ?: FILE_MEDIA_TYPE
-                detected != null && detected in allowed -> detected
-                FILE_MEDIA_TYPE in allowed -> FILE_MEDIA_TYPE
-                else -> throw ReviewCallFailure(null, "selected file type is unavailable")
-            }
-            if (header.isEmpty()) throw ReviewCallFailure(null, "selected file is empty")
-            val preferredLimit = when {
-                preferredType.startsWith("image/") -> IMAGE_LIMIT
-                question || preferredType == FILE_MEDIA_TYPE -> FILE_LIMIT
-                else -> CLAUDE_LIMIT
-            }
-            val limit = if (!question && FILE_MEDIA_TYPE in allowed) maxOf(preferredLimit, FILE_LIMIT) else preferredLimit
-            val digest = MessageDigest.getInstance("SHA-256")
-            var size = header.size
             path.parentFile!!.mkdirs()
             FileOutputStream(path).use { output ->
-                output.write(header)
-                digest.update(header)
                 val buffer = ByteArray(CONTEXT_PAGE_BYTES)
+                var size = 0
                 while (true) {
                     ensureActive()
                     val count = fromAttachmentSource { input.read(buffer) }
                     if (count < 0) break
                     size += count
-                    if (size > limit) throw ReviewCallFailure(null, "selected file is too large")
+                    if (size > FILE_LIMIT) throw ReviewCallFailure(null, "selected file exceeds 50 MiB")
                     output.write(buffer, 0, count)
-                    digest.update(buffer, 0, count)
                 }
+                if (size == 0) throw ReviewCallFailure(null, "selected file is empty")
                 output.fd.sync()
             }
-            FileChannel.open(path.parentFile!!.toPath()).use { it.force(true) }
-            val mediaType = if (size <= preferredLimit) preferredType else FILE_MEDIA_TYPE
-            val kind = when {
-                mediaType.startsWith("image/") -> "image"
-                question || mediaType == FILE_MEDIA_TYPE -> "file"
-                else -> "document"
-            }
-            PickedAttachment(id, ReviewAttachment(kind, mediaType, name, size,
-                digest.digest().joinToString("") { "%02x".format(it) }))
         }
+        name
     } catch (_: SecurityException) {
         throw ReviewCallFailure(null, "selected file could not be read")
     }
 }
 
+/** Publish an ordered batch only after every selection has a complete private copy. */
+internal suspend fun readAttachments(resolver: ContentResolver, uris: List<Uri>, directory: File,
+    routes: List<AttachmentRoute>, prior: List<ReviewAttachment>, question: Boolean = false): List<PickedAttachment> {
+    if (routes.none { prior.size.toLong() + uris.size <= it.limits.maxCount })
+        throw ReviewCallFailure(null, "too many attachments for this route")
+    val added = mutableListOf<PickedAttachment>()
+    val paths = mutableListOf<File>()
+    var complete = false
+    try {
+        for (uri in uris) {
+            val id = reviewId()
+            val path = File(directory, id)
+            paths += path
+            directory.mkdirs()
+            val raw = File.createTempFile("selected-", ".tmp", directory)
+            try {
+                val name = snapshotAttachment(resolver, uri, raw)
+                added += withContext(Dispatchers.IO) {
+                    prepareAttachment(raw, path, id, name, routes, prior + added.map { it.descriptor }, question,
+                        try { resolver.getType(uri) } catch (_: SecurityException) { null })
+                }
+            } finally { raw.delete() }
+        }
+        if (added.isNotEmpty()) FileChannel.open(directory.toPath()).use { it.force(true) }
+        complete = true
+        return added
+    } finally {
+        if (!complete) paths.forEach { it.delete() }
+    }
+}
+
 internal suspend fun ReviewGateway.uploadAttachment(machine: MachineHandle, action: String, target: JsonObject,
     epoch: String, index: Int, attachment: ReviewAttachment, path: File, interactionId: String? = null) = withContext(Dispatchers.IO) {
+    if (interactionId == null && target.objectAt("foreground")?.word("provider").equals("Codex", ignoreCase = true))
+        requireCodexStill(path, attachment)
     RandomAccessFile(path, "r").use { file ->
         if (file.length() != attachment.length.toLong()) throw ReviewCallFailure(422, "attachment changed · select it again", notSent = true)
         val wire = productJson.encodeToJsonElement(attachment)

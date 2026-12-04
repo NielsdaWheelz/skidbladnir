@@ -98,30 +98,32 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 			return api.ReviewTarget{}, managedworker.Response{}, err
 		}
 		scope.Provider, scope.Profile, scope.Account, scope.CWD = current.Provider, current.Profile, current.Account, current.CWD
+		return g.resumeConversation(ctx, task.LaunchID, scope)
 	}
 	request := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account}
-	if task.ThreadMode == "continue" {
-		target, c, err := g.scheduledTarget(ctx, scope.Terminal, scope)
-		if err == nil {
-			return target, c, nil
-		}
-		request.Conversation = &api.AgentConversation{Provider: scope.Provider, Account: scope.Account, Thread: scope.Thread}
-		if pane, ok := g.sessions.RecordedConversationPane(*request.Conversation); ok && pane != scope.Terminal {
-			if target, c, err := g.scheduledTarget(ctx, pane, scope); err == nil {
-				return target, c, nil
-			}
-		}
-		request.SelectedRetained = true
-	} else {
-		if scope.Model != "" {
-			request.Model = &scope.Model
-		}
-		if scope.Effort != "" {
-			request.Effort = &scope.Effort
-		}
-		scope.Thread = task.LaunchID
+	if scope.Model != "" {
+		request.Model = &scope.Model
 	}
+	if scope.Effort != "" {
+		request.Effort = &scope.Effort
+	}
+	scope.Thread = task.LaunchID
 	return g.launchAutomationDestination(ctx, task.LaunchID, request, scope)
+}
+
+// Resume the specified conversation in its verified account and workspace.
+func (g *Gateway) resumeConversation(ctx context.Context, id string, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+	if target, controls, err := g.scheduledTarget(ctx, scope.Terminal, scope); err == nil {
+		return target, controls, nil
+	}
+	conversation := api.AgentConversation{Provider: scope.Provider, Account: scope.Account, Thread: scope.Thread}
+	if pane, ok := g.sessions.RecordedConversationPane(conversation); ok && pane != scope.Terminal {
+		if target, controls, err := g.scheduledTarget(ctx, pane, scope); err == nil {
+			return target, controls, nil
+		}
+	}
+	request := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account, Conversation: &conversation, SelectedRetained: true}
+	return g.launchAutomationDestination(ctx, id, request, scope)
 }
 
 func (g *Gateway) launchAutomationDestination(ctx context.Context, id string, request api.AgentLaunchRequest, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {

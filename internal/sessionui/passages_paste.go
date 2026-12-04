@@ -120,21 +120,33 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 }
 
 func (p *passageView) pasteAnswer(text string, plain bool) {
-	if !plain && p.questionAllowsFiles() && p.editingAnswerText() && !p.editingChoiceNote() && text != "" &&
-		(len(text) >= 32<<10 || len(p.answerText)+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
-		draft := p.questionDraft()
-		part := p.pastedTextFile(text, p.answer.ID, draft.Files)
+	message := p.answer.ResponseMode == "message"
+	draft := p.questionDraft()
+	value := draft.value(p.answerField)
+	size := len(p.answerText)
+	if message {
+		size = len(value.Text)
+	}
+	if !plain && p.questionAllowsFiles() && (message || p.editingAnswerText() && !p.editingChoiceNote()) && text != "" &&
+		(len(text) >= 32<<10 || size+len(text) > api.ReviewTextLimit) && len(text) <= api.QuestionFileLimit {
+		part := p.pastedTextFile(text, p.answer.ID, draft.allFiles())
 		if p.questionFilesFit([]passageAttachment{part}) {
 			if err := privatefile.WriteFile(p.attachmentPath(part), []byte(text)); err != nil {
 				p.notice = "could not save pasted text · answer kept"
 				return
 			}
 			picker := passageAttachmentPicker{question: p.answer}
-			if p.setPickerFiles(&picker, append(slices.Clone(draft.Files), part)) {
+			if p.setPickerFiles(&picker, append(slices.Clone(value.Files), part)) {
 				p.notice = "attached " + part.Descriptor.Name + " · ctrl+v before paste keeps text inline"
 			}
 			return
 		}
+	}
+	if message {
+		if p.messageQuestionWritable() {
+			p.writeMessageQuestionText(draft, text)
+		}
+		return
 	}
 	previous := p.answerText
 	p.insertAnswerText(text)

@@ -57,8 +57,8 @@ func viewerImageReader() string {
 	return ""
 }
 
-func (p *passageView) pickClipboardImages(picker *passageAttachmentPicker) passageAttachmentPicked {
-	result := passageAttachmentPicked{view: p, picker: picker, pasted: true}
+func (p *passageView) pickClipboardImages(picker *passageAttachmentPicker, target api.ReviewTarget, epoch string, routes []fleetclient.AttachmentRoute, prior []api.ReviewAttachment) passageAttachmentPicked {
+	result := passageAttachmentPicked{view: p, picker: picker, pasted: true, captureTarget: &target, epoch: epoch}
 	temp, err := os.MkdirTemp("", "skid-clipboard-")
 	if err != nil {
 		result.err = err
@@ -69,14 +69,14 @@ func (p *passageView) pickClipboardImages(picker *passageAttachmentPicker) passa
 	defer cancel()
 	if filepath.Base(picker.imageReader) == "osascript" {
 		answer, err := exec.CommandContext(ctx, picker.imageReader, "-l", "JavaScript", "-e", readMacImage, temp,
-			strconv.Itoa(api.QuestionAttachmentCount), strconv.Itoa(api.QuestionImageLimit), strconv.Itoa(api.QuestionImagesTotalLimit)).Output()
+			strconv.Itoa(api.QuestionAttachmentCount), strconv.Itoa(api.ReviewFileLimit)).Output()
 		switch message := strings.TrimSpace(string(answer)); {
 		case err != nil:
 			result.err = errors.New("could not read the local pasteboard")
 		case message == "empty":
 			result.err = errors.New("the clipboard has no image")
 		case message == "oversize":
-			result.err = errors.New("question image limit exceeded")
+			result.err = errors.New("clipboard selection exceeds the file count or size limit")
 		case message != "ready":
 			result.err = errors.New("the clipboard changed · paste again")
 		}
@@ -92,21 +92,19 @@ func (p *passageView) pickClipboardImages(picker *passageAttachmentPicker) passa
 		return result
 	}
 	for _, entry := range entries {
-		file, err := fleetclient.OpenQuestionAttachment(filepath.Join(temp, entry.Name()))
+		file, err := fleetclient.PrepareReviewAttachment(ctx, filepath.Join(temp, entry.Name()), routes, prior)
 		if err != nil {
 			result.err = err
 			break
 		}
-		part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor}
-		part.Descriptor.Name = "pasted-image" + filepath.Ext(entry.Name())
-		if part.Descriptor.Kind != "image" {
-			err = errors.New("clipboard bytes are not a supported image")
-		} else {
-			var sealed *fleetclient.ReviewAttachmentFile
-			sealed, err = file.Snapshot(p.attachmentPath(part))
-			if sealed != nil {
-				_ = sealed.Close()
-			}
+		part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, FileOnly: file.FileOnly}
+		part.Descriptor.Name = "pasted-image" + filepath.Ext(file.Descriptor.Name)
+		if file.SourceName != "" {
+			part.SourceName = "pasted-image" + filepath.Ext(entry.Name())
+		}
+		sealed, err := file.Snapshot(p.attachmentPath(part))
+		if sealed != nil {
+			_ = sealed.Close()
 		}
 		_ = file.Close()
 		result.files = append(result.files, part)
@@ -114,6 +112,7 @@ func (p *passageView) pickClipboardImages(picker *passageAttachmentPicker) passa
 			result.err = err
 			break
 		}
+		prior = append(prior, part.Descriptor)
 	}
 	return result
 }
@@ -153,12 +152,12 @@ func readLinuxImage(ctx context.Context, reader, dir string) error {
 		if err = cmd.Start(); err != nil {
 			return err
 		}
-		size, err := io.Copy(file, io.LimitReader(stdout, api.QuestionImageLimit+1))
+		size, err := io.Copy(file, io.LimitReader(stdout, api.ReviewFileLimit+1))
 		_ = stdout.Close()
-		if size > api.QuestionImageLimit {
+		if size > api.ReviewFileLimit {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			return errors.New("question image limit exceeded")
+			return errors.New("clipboard image exceeds the 50 MiB source limit")
 		}
 		if err = errors.Join(err, cmd.Wait()); err != nil {
 			return fmt.Errorf("could not read the clipboard image: %w", err)

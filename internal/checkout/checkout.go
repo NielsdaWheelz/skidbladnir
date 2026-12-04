@@ -260,3 +260,16 @@ func (service *Service) status(ctx context.Context, folder string, files *[]stat
 	report.Repository = repository
 	return report, common, nil
 }
+
+// RepositoryRoot identifies the repository containing a selected working file, if any.
+func (service *Service) RepositoryRoot(ctx context.Context, folder string) string {
+	if service == nil {
+		return ""
+	}
+	root, exit, err := service.output(ctx, folder, nil, "rev-parse", "--path-format=absolute", "--show-toplevel")
+	root = strings.TrimSuffix(root, "\n")
+	if err != nil || exit != 0 || !filepath.IsAbs(root) {
+		return ""
+	}
+	return root
+}

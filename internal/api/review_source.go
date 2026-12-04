@@ -30,6 +30,9 @@ func (r ReviewCheckout) Valid() bool {
 }
 
 type ReviewPageRequest struct {
+	CodeQuote         *ReviewCodeQuote                `json:"codeQuote,omitempty"`
+	AttachmentPreview *ReviewAttachmentPreviewRequest `json:"attachmentPreview,omitempty"`
+
 	Figure       *ReviewFigureSelection `json:"figure,omitempty"`
 	DiffBase     string                 `json:"diffBase,omitempty"`
 	UsageLimits  bool                   `json:"usageLimits,omitempty"`
@@ -101,19 +104,37 @@ type ReviewSeek struct {
 	Cancel       bool           `json:"cancel,omitempty"`
 }
 
+// A message question is an ordered group. Its reply is an ordinary conversation input.
+type ReviewQuestionField struct {
+	Ordinal           int      `json:"ordinal" required:"true"`
+	Question          string   `json:"question"`
+	Choices           []string `json:"choices,omitempty"`
+	AllowsAttachments bool     `json:"allowsAttachments,omitempty"`
+}
+type ReviewQuestionAnswer struct {
+	Ordinal     int                `json:"ordinal" required:"true"`
+	Values      []string           `json:"values" required:"true"`
+	Attachments []ReviewAttachment `json:"attachments,omitempty"`
+}
+
 type ReviewInteraction struct {
-	ID                      string   `json:"id"`
-	Kind                    string   `json:"kind"`
-	Message                 string   `json:"message"`
-	Instructions            string   `json:"instructions,omitempty"`
-	RequestID               string   `json:"requestId,omitempty"`
-	WorkID                  string   `json:"workId,omitempty"`
-	Choices                 []string `json:"choices,omitempty"`
-	AllowsAttachments       bool     `json:"allowsAttachments,omitempty"`
-	AllowsText              bool     `json:"allowsText,omitempty"`
-	AllowsNote              bool     `json:"allowsNote,omitempty"`
-	AllowsSkip              bool     `json:"allowsSkip,omitempty"`
-	AnswerUnavailableReason string   `json:"answerUnavailableReason,omitempty"`
+	ResponseMode            string                 `json:"responseMode,omitempty"`
+	Fields                  []ReviewQuestionField  `json:"fields,omitempty"`
+	Status                  string                 `json:"status,omitempty"`
+	Answers                 []ReviewQuestionAnswer `json:"answers,omitempty"`
+	AnswerRoot              string                 `json:"answerRoot,omitempty"`
+	ID                      string                 `json:"id"`
+	Kind                    string                 `json:"kind"`
+	Message                 string                 `json:"message"`
+	Instructions            string                 `json:"instructions,omitempty"`
+	RequestID               string                 `json:"requestId,omitempty"`
+	WorkID                  string                 `json:"workId,omitempty"`
+	Choices                 []string               `json:"choices,omitempty"`
+	AllowsAttachments       bool                   `json:"allowsAttachments,omitempty"`
+	AllowsText              bool                   `json:"allowsText,omitempty"`
+	AllowsNote              bool                   `json:"allowsNote,omitempty"`
+	AllowsSkip              bool                   `json:"allowsSkip,omitempty"`
+	AnswerUnavailableReason string                 `json:"answerUnavailableReason,omitempty"`
 }
 
 // ReviewProjectionVersion identifies the worker's public projection contract.
@@ -136,30 +157,31 @@ const ReviewProjectionUnverified = "provider_projection_unverified"
 
 // A source describes the words as displayed. A stored copy supplies no fork or write authority.
 type ReviewSource struct {
-	Kind         string `json:"kind"`
-	PaneID       string `json:"paneId,omitempty"`
-	Scope        string `json:"scope,omitempty"`
-	Provider     string `json:"provider,omitempty"`
-	Thread       string `json:"thread,omitempty"`
-	NativeThread string `json:"nativeThread,omitempty"`
-	OriginThread string `json:"originThread,omitempty"` // Original native root of a retained provider visit.
-	Account      string `json:"account,omitempty"`
-	Projection   int    `json:"projection,omitempty"`
-	Turn         string `json:"turn,omitempty"`
-	Item         string `json:"item,omitempty"`
-	ItemKind     string `json:"itemKind,omitempty"`
-	Cutoff       string `json:"cutoff,omitempty"`
-	Worktree     string `json:"worktree,omitempty"`
-	BaseOID      string `json:"baseOid,omitempty"` // absent on an unborn branch
-	OldPath      string `json:"oldPath,omitempty"`
-	NewPath      string `json:"newPath,omitempty"`
-	Hunk         string `json:"hunk,omitempty"`
-	OldStart     int    `json:"oldStart,omitempty"`
-	OldCount     int    `json:"oldCount,omitempty"`
-	NewStart     int    `json:"newStart,omitempty"`
-	NewCount     int    `json:"newCount,omitempty"`
-	AsideID      string `json:"asideId,omitempty"`
-	ExchangeID   string `json:"exchangeId,omitempty"`
+	Code         *ReviewCodeOrigin `json:"code,omitempty"` // Present only on a captured code comment.
+	Kind         string            `json:"kind"`
+	PaneID       string            `json:"paneId,omitempty"`
+	Scope        string            `json:"scope,omitempty"`
+	Provider     string            `json:"provider,omitempty"`
+	Thread       string            `json:"thread,omitempty"`
+	NativeThread string            `json:"nativeThread,omitempty"`
+	OriginThread string            `json:"originThread,omitempty"` // Original native root of a retained provider visit.
+	Account      string            `json:"account,omitempty"`
+	Projection   int               `json:"projection,omitempty"`
+	Turn         string            `json:"turn,omitempty"`
+	Item         string            `json:"item,omitempty"`
+	ItemKind     string            `json:"itemKind,omitempty"`
+	Cutoff       string            `json:"cutoff,omitempty"`
+	Worktree     string            `json:"worktree,omitempty"`
+	BaseOID      string            `json:"baseOid,omitempty"` // absent on an unborn branch
+	OldPath      string            `json:"oldPath,omitempty"`
+	NewPath      string            `json:"newPath,omitempty"`
+	Hunk         string            `json:"hunk,omitempty"`
+	OldStart     int               `json:"oldStart,omitempty"`
+	OldCount     int               `json:"oldCount,omitempty"`
+	NewStart     int               `json:"newStart,omitempty"`
+	NewCount     int               `json:"newCount,omitempty"`
+	AsideID      string            `json:"asideId,omitempty"`
+	ExchangeID   string            `json:"exchangeId,omitempty"`
 }
 
 // ReviewItemDetail identifies the observed version of one upstream item.
@@ -197,23 +219,28 @@ type ReviewTemplate struct {
 }
 
 type ReviewBlock struct {
-	MCPApp        *ReviewMCPApp         `json:"mcpApp,omitempty"`
-	Figures       []ReviewFigure        `json:"figures,omitempty"`
-	Figure        *ReviewFigurePage     `json:"figure,omitempty"`
-	ShellCommands []ReviewShellCommand  `json:"shellCommands,omitempty"`
-	Templates     []ReviewTemplate      `json:"templates,omitempty"`
-	EditFromHere  *ReviewPromptEdit     `json:"editFromHere,omitempty"`
-	PlanExport    *ReviewPlanExportPage `json:"planExport,omitempty"`
-	EditFiles     []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
-	Warning       bool                  `json:"warning,omitempty"`
-	Detail        *ReviewItemDetail     `json:"detail,omitempty"`
-	StartByte     int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
-	ID            string                `json:"id"`
-	WorkID        string                `json:"workId,omitempty"`
-	Source        ReviewSource          `json:"source"`
-	VisibleText   string                `json:"visibleText"`
-	Sealed        bool                  `json:"sealed,omitempty"`
-	MoreInItem    bool                  `json:"moreInItem,omitempty"`
+	CodeUnavailable bool                  `json:"-"`                        // The source reader replaced undecodable bytes.
+	AuthoredAction  string                `json:"authoredAction,omitempty"` // Private native user-input binding, removed from the public page.
+	CodeIndex       int                   `json:"codeIndex,omitempty"`      // One-based block in this source revision, including across page windows.
+	CodeFiles       []ReviewCodeFile      `json:"codeFiles,omitempty"`      // Exact provider-supplied patch extents within the original block.
+	MessageQuestion *ReviewInteraction    `json:"messageQuestion,omitempty"`
+	MCPApp          *ReviewMCPApp         `json:"mcpApp,omitempty"`
+	Figures         []ReviewFigure        `json:"figures,omitempty"`
+	Figure          *ReviewFigurePage     `json:"figure,omitempty"`
+	ShellCommands   []ReviewShellCommand  `json:"shellCommands,omitempty"`
+	Templates       []ReviewTemplate      `json:"templates,omitempty"`
+	EditFromHere    *ReviewPromptEdit     `json:"editFromHere,omitempty"`
+	PlanExport      *ReviewPlanExportPage `json:"planExport,omitempty"`
+	EditFiles       []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
+	Warning         bool                  `json:"warning,omitempty"`
+	Detail          *ReviewItemDetail     `json:"detail,omitempty"`
+	StartByte       int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
+	ID              string                `json:"id"`
+	WorkID          string                `json:"workId,omitempty"`
+	Source          ReviewSource          `json:"source"`
+	VisibleText     string                `json:"visibleText"`
+	Sealed          bool                  `json:"sealed,omitempty"`
+	MoreInItem      bool                  `json:"moreInItem,omitempty"`
 }
 
 func (b ReviewBlock) IsNativeEdit() bool {
@@ -336,6 +363,12 @@ type ReviewResumeCompaction struct {
 }
 
 type ReviewPage struct {
+	CodeRevision      string                       `json:"codeRevision,omitempty"`
+	CodeRepository    string                       `json:"-"`
+	CodeWorkspace     string                       `json:"-"` // Scope of a retained native edit, when established by its provider.
+	ReviewComment     *ReviewComment               `json:"reviewComment,omitempty"`
+	AttachmentPreview *ReviewAttachmentPreviewPage `json:"attachmentPreview,omitempty"`
+
 	DiffBase            string                   `json:"diffBase,omitempty"`
 	DiffRefs            []string                 `json:"diffRefs,omitempty"`
 	UsageLimits         *QuotaProfileView        `json:"usageLimits,omitempty"`

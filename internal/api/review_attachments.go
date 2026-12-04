@@ -38,6 +38,8 @@ type ReviewAttachment struct {
 	Length    int            `json:"length"`
 	SHA256    string         `json:"sha256"`
 	Window    CapturedWindow `json:"window,omitzero"`
+	// A true value records inspected animation. An absent value makes no claim.
+	Animated bool `json:"animated,omitempty"`
 }
 
 type ReviewAttachmentManifest struct {
@@ -76,6 +78,9 @@ func ReviewAttachmentOperation(mode, root string, fresh bool) string {
 }
 
 func (a ReviewAttachment) validNameAndDigest() bool {
+	if a.Animated && (a.Kind != "image" || a.MediaType != "image/gif" && a.MediaType != "image/png" && a.MediaType != "image/webp") {
+		return false
+	}
 	if w := a.Window; w != (CapturedWindow{}) && (a.Kind != "image" ||
 		!utf8.ValidString(w.AppName) || !utf8.ValidString(w.WindowTitle) ||
 		utf8.RuneCountInString(w.AppName) > 255 || utf8.RuneCountInString(w.WindowTitle) > 1000) {
@@ -108,7 +113,7 @@ func (m ReviewAttachmentManifest) ValidPart() bool {
 }
 
 func (a ReviewAttachment) Valid(provider string) bool {
-	if !a.validNameAndDigest() {
+	if !a.validNameAndDigest() || a.Animated && strings.EqualFold(provider, "Codex") {
 		return false
 	}
 	switch a.Kind {
@@ -136,6 +141,9 @@ func ReviewAttachmentLimitError(provider string, parts []ReviewAttachment) strin
 	for _, part := range parts {
 		switch part.Kind {
 		case "image":
+			if part.Animated && strings.EqualFold(provider, "Codex") {
+				return "codex flattens this animation · reattach as a file to keep every frame"
+			}
 			if part.Length > ReviewImageLimit {
 				return "each native image must be 10 MiB or smaller"
 			}

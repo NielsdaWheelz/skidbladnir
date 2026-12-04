@@ -125,7 +125,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		}
 		if c := inspected.Review; err == nil && c != nil && c.SessionProtocol == api.ManagedSessionProtocol && api.ValidUUID(c.Epoch) && c.Target.Thread != "" {
 			var tasks []automation.Task
-			tasks, err = gateway.scheduledTasks(ctx, c.Target)
+			c.PendingInteractions, err = gateway.currentQuestionOffers(ctx, c.Target, c.PendingInteractions)
+			if err == nil {
+				tasks, err = gateway.scheduledTasks(ctx, c.Target)
+			}
 			if err == nil {
 				work, actions := scheduleOffers(c.Target, tasks)
 				c.Work = append(c.Work, work...)

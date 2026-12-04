@@ -64,6 +64,7 @@ type Gateway struct {
 	stateDir         string
 	quota            *quota.Observer
 	usage            quotaState
+	questionMu       sync.Mutex // serializes optional question decisions with cold writer startup
 	delegationMu     sync.Mutex // serializes task admission and parent stop intent
 	pullWatchChanged chan struct{}
 	delegationWork   sync.Map // per-task reconciliation in flight
@@ -268,11 +269,9 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	switch route {
-	case "/v1/review-input/{a}":
-		tracked.requestLimit = api.WorkspaceMarkdownWireLimit
 	case questionAnswerRoute:
 		tracked.requestLimit = api.QuestionAnswerWireLimit
-	case api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
+	case "/v1/review-input/{a}", api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
 		tracked.requestLimit = api.PromptWireLimit
 	case agentSwitchRoute:
 		tracked.requestLimit = api.WorktreeContinuationWireLimit

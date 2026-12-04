@@ -10,8 +10,12 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
     let file: URL
     let title: String
     let mode: String
+    let attachment: Bool
     let renderedMarkdown: URL?
     let documentURL: URL?
+    private var pdf: NSPDFImageRep?
+    private let pdfPage = NSImageView()
+    private let pdfPosition = NSTextField(labelWithString: "")
     var reader: Process?
     var window: NSWindow?
     var loading: NSProgressIndicator?
@@ -23,7 +27,8 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
     init(file: URL, title: String, mode: String, renderedMarkdown: URL?, documentURL: URL?) {
         self.file = file
         self.title = title
-        self.mode = mode
+        self.attachment = mode.hasPrefix("attachment-")
+        self.mode = attachment ? String(mode.dropFirst("attachment-".count)) : mode
         self.renderedMarkdown = renderedMarkdown
         self.documentURL = documentURL
     }
@@ -35,10 +40,36 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         self.window = window
         window.isReleasedWhenClosed = false
         window.title = title
+        if attachment {
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if event.keyCode == 53 {
+                    window.performClose(nil)
+                    return nil
+                }
+                return event
+            }
+        }
         window.delegate = self
         if mode == "image" {
             if let image = ImagePreview(file: file) { present(image) }
             else { showError() }
+        } else if mode == "pdf" {
+            // Draw one PDF page. Its annotations, links and actions have no input handler.
+            if let data = try? Data(contentsOf: file), let document = NSPDFImageRep(data: data), document.pageCount > 0 {
+                pdf = document
+                pdfPage.imageScaling = .scaleProportionallyUpOrDown
+                let controls = NSStackView(views: [
+                    NSButton(title: "Previous", target: self, action: #selector(previousPDFPage)),
+                    pdfPosition,
+                    NSButton(title: "Next", target: self, action: #selector(nextPDFPage)),
+                ])
+                let pages = NSStackView(views: [pdfPage, controls])
+                pages.orientation = .vertical
+                pages.alignment = .centerX
+                present(pages)
+                pdfPage.widthAnchor.constraint(equalTo: pages.widthAnchor).isActive = true
+                showPDFPage(0)
+            } else { showError() }
         } else if mode == "media" {
             let viewer = AVPlayerView()
             viewer.controlsStyle = .inline
@@ -110,7 +141,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
 
     private func present(_ viewer: NSView) {
         let frame = NSView()
-        let ownership = NSTextField(labelWithString: mode == "mcp-app" ? "Conversation app" : mode == "html-output" ? "Generated output" : "Working copy at open")
+        let ownership = NSTextField(labelWithString: attachment ? "Selected attachment" : mode == "mcp-app" ? "Conversation app" : mode == "html-output" ? "Generated output" : "Working copy at open")
         ownership.font = .preferredFont(forTextStyle: .caption1)
         ownership.textColor = .secondaryLabelColor
         ownership.translatesAutoresizingMaskIntoConstraints = false
@@ -409,6 +440,18 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         alert.beginSheetModal(for: window) { _ in replyHandler([:], nil) }
     }
 
+    private func showPDFPage(_ page: Int) {
+        guard let pdf else { return }
+        pdf.currentPage = min(max(page, 0), pdf.pageCount - 1)
+        let image = NSImage(size: pdf.size)
+        image.addRepresentation(pdf)
+        pdfPage.image = image
+        pdfPosition.stringValue = "\(pdf.currentPage + 1) / \(pdf.pageCount)"
+    }
+
+    @objc private func previousPDFPage() { if let pdf { showPDFPage(pdf.currentPage - 1) } }
+    @objc private func nextPDFPage() { if let pdf { showPDFPage(pdf.currentPage + 1) } }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
@@ -421,7 +464,7 @@ private struct FilePreviewApp {
             return
         }
         guard args.count == 4 || args.count == 5,
-              ["document", "office", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text", "html", "html-output", "mcp-app"].contains(args[1]),
+              ["document", "attachment-pdf", "attachment-image", "attachment-office", "attachment-rendered", "office", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text", "html", "html-output", "mcp-app"].contains(args[1]),
               args[3].hasPrefix("/") else { exit(2) }
         let browserDocument = args[1] == "html" || args[1] == "html-output" || args[1] == "mcp-app"
         let documentURL = browserDocument && args.count == 5 ? URL(string: args[4]) : nil

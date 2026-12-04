@@ -42,6 +42,44 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
         } catch (failure: IOException) { notice = failure.message }
     }
 
+    var pickingInitial by mutableStateOf(false)
+        private set
+
+    fun pickInitial(uris: List<Uri>, provider: AgentProvider, form: ForgeForm) {
+        if (pickingInitial || uris.isEmpty()) return
+        pickingInitial = true
+        scope.launch {
+            try {
+                val share = files.pickInitial(uris, provider)
+                val active = (controller.state as? SkidbladnirUiState.Dashboard)?.forge
+                if (active?.form == form && !active.pending && active.launchId == null) {
+                    inbox = files.pending()
+                    controller.openShareForge(share)
+                } else {
+                    files.remove(share)
+                    notice = "destination changed · select the files again"
+                }
+            } catch (failure: ReviewCallFailure) { notice = failure.message }
+            catch (_: IOException) { notice = "could not save selected files" }
+            finally { pickingInitial = false }
+        }
+    }
+
+    fun attachmentFile(share: ComposerShare, part: PickedAttachment) = files.file(share, part)
+
+    fun removeInitialAttachment(share: ComposerShare, part: PickedAttachment) {
+        if (importing == share.id || share !in inbox || share.forge != null || part !in share.attachments) return
+        if (share.attachments.size == 1 && share.text.isEmpty() && share.sources.isEmpty()) {
+            controller.discardForgeShare(share)
+            return
+        }
+        try {
+            files.removeAttachment(share, part)
+            inbox = files.pending()
+        } catch (failure: ReviewCallFailure) { notice = failure.message }
+        catch (failure: IOException) { notice = failure.message }
+    }
+
     fun removeShare(share: ComposerShare): Boolean {
         if (importing == share.id) return false
         return try {
@@ -94,11 +132,10 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
                 }
                 val draft = controller.drafts(target)
                 draft.observe(page)
-                val skipped = draft.importShare(share, files) { selected(target) && share in inbox }
+                draft.importShare(share, files) { selected(target) && share in inbox }
                 files.remove(share)
                 inbox = files.pending()
                 showMain = target.pane
-                if (skipped.isNotEmpty()) notice = "Files unavailable in this draft: " + skipped.joinToString()
             } catch (failure: ReviewCallFailure) { notice = failure.message }
             catch (failure: IOException) { notice = failure.message }
             catch (_: IllegalArgumentException) { notice = "Could not verify the shared draft" }
@@ -275,7 +312,7 @@ internal fun ComposerEntryDialogs(controller: SkidbladnirController) {
     val share = entry.inbox.find { it.id == entry.offer } ?: return
     if (controller.state is SkidbladnirUiState.Dashboard || controller.state is SkidbladnirUiState.Terminal) {
         AlertDialog(onDismissRequest = { entry.offer = null }, title = { Text("Shared content") },
-            text = { Text((listOf(share.text) + share.attachments.map { it.descriptor.name } + share.warnings)
+            text = { Text((listOf(share.text) + share.fileLabels + share.warnings)
                 .filter { it.isNotEmpty() }.joinToString("\n"), maxLines = 12) },
             dismissButton = { TextButton(onClick = { entry.removeShare(share) }) { Text("Discard") } },
             confirmButton = { TextButton(onClick = {

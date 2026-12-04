@@ -99,10 +99,10 @@ import tarfile
 required = {"skidbladnir", "release-v2.json", "providers/shell-init", "providers/terminal-context-init",
             "providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
             "managed/libexec/skid-workflow-node", "managed/libexec/skid-workflow.mjs", "managed/libexec/skid-document-text.cjs", "managed/libexec/skid-html-preview.mjs",
-            "managed/libexec/check-imports.py", "managed/libexec/skid-workflow-NOTICES.txt", "managed/licenses/LICENSE.node.txt",
+            "managed/libexec/skid-image-prepare", "managed/libexec/check-imports.py", "managed/libexec/skid-workflow-NOTICES.txt", "managed/licenses/LICENSE.node.txt",
             "managed/licenses/LICENSE.cpython.txt", "third-party-notices.txt"}
 executables = {"providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
-               "managed/libexec/skid-workflow-node"}
+               "managed/libexec/skid-workflow-node", "managed/libexec/skid-image-prepare"}
 runtime = "terminal-runtime/SkidTerminals.app"
 runtime_members = {"terminal-runtime", runtime, runtime + "/Contents", runtime + "/Contents/MacOS",
                    runtime + "/Contents/Info.plist", runtime + "/Contents/MacOS/skid-terminals",
@@ -115,7 +115,13 @@ if sys.argv[2] == "darwin-arm64":
                      "terminal-runtime/SkidTerminals.app/Contents/MacOS/skid-terminals"})
 else:
     required.update({"managed/lib/workflow/node", "managed/lib/workflow/libatomic.so.1",
-                     "managed/licenses/LICENSE.libatomic.txt"})
+                     "managed/licenses/LICENSE.libatomic.txt", "managed/libexec/image-prepare.py",
+                     "managed/libexec/DisplayP3-v4.icc", "managed/libexec/Rec709-v4.icc", "managed/licenses/LICENSE.compact-icc.txt",
+                     "managed/licenses/LICENSE.libheif.txt", "managed/licenses/LICENSE.libde265.txt", "managed/licenses/LICENSE.x265.txt"})
+    site = "managed/lib/python3.12/site-packages/"
+    required.update(site + path for path in (
+        "pillow-13.0.0.dist-info/licenses/LICENSE", "pillow_heif-1.9.0.dist-info/licenses/LICENSE.txt",
+        "pillow_heif-1.9.0.dist-info/licenses/LICENSES_bundled.txt"))
     executables.add("managed/lib/workflow/node")
 seen = set()
 with tarfile.open(sys.argv[1], "r:gz") as archive:
@@ -313,7 +319,7 @@ verify_archive() (
   if [[ "$platform" == linux-amd64 ]]; then
     # Run the released bytes on the oldest supported Ubuntu userspace, also on
     # the Mac signing host. The image is the official 24.04 amd64 manifest.
-    check_runtime=(docker run --rm -i --platform linux/amd64 --network none --read-only
+    check_runtime=(docker run --rm -i --platform linux/amd64 --network none --read-only --tmpfs /tmp:size=16m
       --mount "type=bind,source=$staging_dir/managed,target=/managed,readonly"
       ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
       env -i PATH=/usr/bin:/bin HOME=/tmp /bin/sh -s -- /managed)
@@ -326,6 +332,44 @@ test "$("$worker" --managed-execution)" = skid/native-1
 test "$("$worker" --session-protocol)" = managed-session/2
 test "$("$worker" --passage-protocol)" = 1
 "$1/bin/python3.12" -I -B "$workflow/check-imports.py"
+# Exercise the shipped image entry point and its shared libraries, headless and offline.
+"$1/bin/python3.12" -I -B - "$workflow/skid-image-prepare" <<'PYCODEC'
+import base64, json, pathlib, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    source, dest = pathlib.Path(tmp, "input"), pathlib.Path(tmp, "prepared")
+    source.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))
+    for mode in ("--metadata", "--inspect"):
+        metadata = json.loads(subprocess.check_output([sys.argv[1], mode, source]))
+        if metadata != {"mediaType": "image/png", "width": 1, "height": 1, "frames": 1, "orientation": 1}:
+            sys.exit("packaged image inspection failed")
+    for jpeg_room, png_room, media, magic in (
+        ("32768", "1", "image/jpeg", b"\xff\xd8"),
+        ("0", "32768", "image/png", b"\x89PNG"),
+        ("1", "32768", "image/png", b"\x89PNG"),
+    ):
+        report = subprocess.check_output([sys.argv[1], source, dest, jpeg_room, png_room])
+        data = dest.read_bytes()
+        room = int(jpeg_room if media == "image/jpeg" else png_room)
+        if json.loads(report) != {"mediaType": media} or not data.startswith(magic) or len(data) > room:
+            sys.exit("packaged image preparation failed")
+    # A half-transparent red pixel requires the PNG room even when JPEG has room.
+    source.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DQAAAEgQGALFXOsAAAAABJRU5ErkJggg=="))
+    report = subprocess.check_output([sys.argv[1], source, dest, "1", "32768"])
+    prepared = dest.read_bytes()
+    if json.loads(report) != {"mediaType": "image/png"} or not prepared.startswith(b"\x89PNG") or len(prepared) > 32768:
+        sys.exit("packaged image helper dropped transparency")
+    refusal = subprocess.run([sys.argv[1], source, dest, "32768", "0"], capture_output=True)
+    if refusal.returncode != 65 or refusal.stdout or dest.read_bytes() != prepared:
+        sys.exit("packaged image helper accepted transparent input for a JPEG-only grant")
+    source.write_bytes(b"unsupported image")
+    refusal = subprocess.run([sys.argv[1], "--metadata", source], capture_output=True)
+    if refusal.returncode != 65 or refusal.stdout:
+        sys.exit("packaged image helper did not report a data refusal")
+    source.unlink()
+    failure = subprocess.run([sys.argv[1], "--metadata", source], capture_output=True)
+    if failure.returncode in (0, 65) or failure.stdout:
+        sys.exit("packaged image helper did not report the missing file")
+PYCODEC
 test "$("$workflow/skid-workflow-node" --version)" = v26.13.1
 test "$("$workflow/skid-workflow-node" "$workflow/skid-workflow.mjs" --version)" = skid-workflows/1
 "$workflow/skid-workflow-node" --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; new DatabaseSync(":memory:").close()'

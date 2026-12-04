@@ -65,5 +65,27 @@ func (g *Gateway) appHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apiError{api.Error{Code: "AppHistoryUnavailable", Message: "saved app history is unavailable for that conversation or reading position."}, http.StatusConflict})
 		return
 	}
+	byAccount := make(map[string]messageQuestions)
+	rows := out.Messages[:0]
+	for _, row := range out.Messages {
+		if row.Provider == "codex" && (row.MessageQuestion != nil || row.Role == "user" && q.Item == "") {
+			states, found := byAccount[row.Account]
+			if !found {
+				target := api.ReviewTarget{Session: api.SessionRef{Machine: g.machine.String()}, Thread: q.Thread, Account: row.Account, Foreground: api.PeerForeground{Provider: "Codex"}}
+				states, err = g.questionStates(r.Context(), target, nil)
+				if err != nil {
+					reviewError(w, err)
+					return
+				}
+				byAccount[row.Account] = states
+			}
+			states.project(row.MessageQuestion)
+			if q.Item == "" && row.Role == "user" && states.folded(row.NativeTurnID, row.NativeItemID, row.ActionID) {
+				continue
+			}
+		}
+		rows = append(rows, row)
+	}
+	out.Messages = rows
 	writeJSON(w, http.StatusOK, out, nil)
 }

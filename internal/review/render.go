@@ -17,6 +17,12 @@ import (
 // Source verification happens when a range is sealed or reopened.
 func ValidateSegments(segments []api.ReviewSegment) error {
 	for _, segment := range segments {
+		if c := segment.ReviewComment; c != nil {
+			if segment.Text != nil || segment.PullRequest != nil || segment.Citation != nil || !c.Valid() || !validDisplayText(c.Prompt()) {
+				return ErrInvalid
+			}
+			continue
+		}
 		if pr := segment.PullRequest; pr != nil {
 			if segment.Text != nil || segment.Citation != nil || !pr.Valid() || !validDisplayText(pr.Prompt()) {
 				return ErrInvalid
@@ -93,41 +99,66 @@ func validDisplayText(text string) bool {
 
 // RenderSegments expands citation chips in displayed order without interpreting typed numbers.
 func RenderSegments(segments []api.ReviewSegment) (string, error) {
-	text, _, _, err := renderSegments(segments)
-	return text, err
+	rendered, err := renderSegments(segments)
+	return rendered.text, err
 }
 
-// The marker positions refer to the sent bytes before soft wrap. Text accepted
-// by ValidateSegments has the same offsets under both user-item projections.
-func renderSegments(segments []api.ReviewSegment) (string, []int, []api.PositionedPullRequest, error) {
-	var pulls []api.PositionedPullRequest
+type renderedPrompt struct {
+	text     string
+	markers  []int
+	pulls    []api.PositionedPullRequest
+	comments []api.PositionedReviewComment
+	// The queue editor uses these UTF-8 byte spans to keep immutable chips
+	// when their surrounding prose changes. All writers use this formatter.
+	protected [][2]int
+}
+
+func QueueSegmentOffsets(segments []api.ReviewSegment, payload string) ([][2]int, error) {
+	rendered, err := renderSegments(segments)
+	if err != nil {
+		return nil, err
+	}
+	if rendered.text != payload || len(rendered.comments) == 0 {
+		return nil, ErrStale
+	}
+	return rendered.protected, nil
+}
+
+func renderSegments(segments []api.ReviewSegment) (renderedPrompt, error) {
+	var result renderedPrompt
 	if err := ValidateSegments(segments); err != nil {
-		return "", nil, nil, err
+		return result, err
 	}
 	var out strings.Builder
-	var markers []int
-	number := 0
 	for _, segment := range segments {
 		if segment.Text != nil {
 			out.WriteString(*segment.Text)
-		} else if pr := segment.PullRequest; pr != nil {
-			start := out.Len()
+			continue
+		}
+		start := out.Len()
+		switch {
+		case segment.ReviewComment != nil:
+			c := segment.ReviewComment
+			out.WriteString(c.Prompt())
+			result.comments = append(result.comments, api.PositionedReviewComment{Offset: start, End: out.Len(), ReviewComment: *c})
+		case segment.PullRequest != nil:
+			pr := segment.PullRequest
 			out.WriteString(pr.Prompt())
-			pulls = append(pulls, api.PositionedPullRequest{Offset: start, End: out.Len(), PullRequest: *pr})
-		} else {
-			citation := segment.Citation
-			number++
-			if out.Len() != 0 {
+			result.pulls = append(result.pulls, api.PositionedPullRequest{Offset: start, End: out.Len(), PullRequest: *pr})
+		default:
+			if start != 0 {
 				out.WriteByte('\n')
 			}
-			markers = append(markers, out.Len())
-			out.WriteString(renderCitation(number, *citation))
+			result.markers = append(result.markers, out.Len())
+			out.WriteString(renderCitation(len(result.markers), *segment.Citation))
 		}
+		result.protected = append(result.protected, [2]int{start, out.Len()})
 	}
-	if !api.ValidPromptText(out.String()) {
-		return "", nil, nil, ErrOversize
+	result.text = out.String()
+	if !api.ValidPromptText(result.text) {
+		return renderedPrompt{}, ErrOversize
 	}
-	return out.String(), markers, pulls, nil
+	return result, nil
 }
 
 func renderCitation(number int, citation api.ReviewCitation) string {
@@ -144,7 +175,7 @@ func renderCitation(number int, citation api.ReviewCitation) string {
 // ProjectQueueRecovery keeps the immutable original beside an edited withdrawal or refusal.
 func (s *Store) ProjectQueueRecovery(delivery *api.ReviewDelivery) {
 	receipt, input := delivery.Receipt, delivery.Input
-	if (input.Scope != "note" && input.Scope != "main") || receiptMode(input) != "queue" || receipt == nil ||
+	if (input.Scope != "note" && input.Scope != "main") || !canQueue(receiptMode(input)) || receipt == nil ||
 		input.Home != input.Target.Session.Handle() || delivery.Digest != digest(input) ||
 		receipt.ActionID != delivery.ID || receipt.Digest != delivery.Digest ||
 		receipt.Target != input.Target || receipt.Epoch != input.Epoch ||
@@ -161,11 +192,22 @@ func (s *Store) ProjectQueueRecovery(delivery *api.ReviewDelivery) {
 		if recovered := managedworker.RecoveredQueue(filepath.Dir(s.path), claim.Socket, *receipt); recovered != nil {
 			delivery.EditedQueue = &recovered.Message
 			if recovered.TextChanged {
-				plain := []api.ReviewSegment{}
-				if recovered.Message.Text != "" {
-					plain = append(plain, api.ReviewSegment{Text: &recovered.Message.Text})
+				switch {
+				case len(input.ReviewComments) != 0:
+					// The worker owns the edit. Verify its typed reconstruction before
+					// exposing it as the editable note.
+					if _, err := QueueSegmentOffsets(recovered.Segments, recovered.Message.Text); err == nil {
+						segments = &recovered.Segments
+					} else {
+						segments = nil
+					}
+				default:
+					plain := []api.ReviewSegment{}
+					if recovered.Message.Text != "" {
+						plain = append(plain, api.ReviewSegment{Text: &recovered.Message.Text})
+					}
+					segments = &plain
 				}
-				segments = &plain
 			}
 		}
 	}
@@ -187,22 +229,31 @@ func OriginalSegments(delivery api.ReviewDelivery) *[]api.ReviewSegment {
 	segments := make([]api.ReviewSegment, 0, 2*len(delivery.Markers)+1)
 	at := 0
 	pulls := delivery.Input.PullRequests
+	comments := delivery.Input.ReviewComments
 	// The sealed byte ranges belong to the original payload. A later change to
 	// the model-facing description must not turn a saved PR chip into text.
 	consume := func(until int) bool {
 		if until < at || until > len(payload) {
 			return false
 		}
-		for len(pulls) > 0 && pulls[0].Offset < until {
-			item := pulls[0]
-			if item.Offset < at || item.End <= item.Offset || item.End > until {
+		for len(pulls) > 0 && pulls[0].Offset < until || len(comments) > 0 && comments[0].Offset < until {
+			var offset, end int
+			var segment api.ReviewSegment
+			if len(pulls) != 0 && (len(comments) == 0 || pulls[0].Offset < comments[0].Offset) {
+				p := &pulls[0]
+				offset, end, segment, pulls = p.Offset, p.End, api.ReviewSegment{PullRequest: &p.PullRequest}, pulls[1:]
+			} else {
+				c := &comments[0]
+				offset, end, segment, comments = c.Offset, c.End, api.ReviewSegment{ReviewComment: &c.ReviewComment}, comments[1:]
+			}
+			if offset < at || end <= offset || end > until {
 				return false
 			}
-			if at < item.Offset {
-				segments = append(segments, api.ReviewSegment{Text: new(payload[at:item.Offset])})
+			if at < offset {
+				segments = append(segments, api.ReviewSegment{Text: new(payload[at:offset])})
 			}
-			segments = append(segments, api.ReviewSegment{PullRequest: &item.PullRequest})
-			at, pulls = item.End, pulls[1:]
+			segments = append(segments, segment)
+			at = end
 		}
 		if at < until {
 			segments = append(segments, api.ReviewSegment{Text: new(payload[at:until])})
@@ -236,7 +287,7 @@ func OriginalSegments(delivery api.ReviewDelivery) *[]api.ReviewSegment {
 		segments = append(segments, api.ReviewSegment{Citation: &citation})
 		at = marker + len(rendered)
 	}
-	if !consume(len(payload)) || len(pulls) != 0 {
+	if !consume(len(payload)) || len(pulls) != 0 || len(comments) != 0 {
 		return nil
 	}
 	if ValidateSegments(segments) != nil {

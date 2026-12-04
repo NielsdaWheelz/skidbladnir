@@ -65,6 +65,7 @@ type passageReturn struct {
 type passageChip struct {
 	x, y, width int
 	citation    api.ReviewCitation
+	quote       *api.ReviewComment
 }
 
 type passageCheckoutHit struct {
@@ -74,6 +75,7 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	keptCodeNote      string // note of a quote whose reader closed under it
 	clickedFigure     *passageFigureButton
 	figureButton      passageFigureButton
 	promptHit         promptHint
@@ -136,6 +138,7 @@ type passageView struct {
 	answerEpoch       string
 	answerManaged     bool
 	answerText        string
+	answerField       int
 	answerChoice      int
 	answerTop         int
 	answerBusy        string
@@ -171,6 +174,7 @@ type passageView struct {
 	sendAfterEdit     *passageSendIntent
 	deliveryArm       freshContextArm
 	attachmentPicker  *passageAttachmentPicker
+	attachmentPreview *attachmentPreview
 	workspacePicker   *passageWorkspacePicker
 	threadPicker      *passageThreadPicker
 	inputHistory      *passageInputHistory
@@ -469,6 +473,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		finished := p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working"
 		p.latest = r.page
+		if p.answer != nil && p.answer.ResponseMode == "message" && p.answerManaged && next.Activity != "offline" {
+			p.answerManaged = p.currentMessageQuestion()
+		}
 		if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil &&
 			(!sameLive || next.Epoch != previous.Epoch || picker.question != nil && !p.questionAllowsFiles()) {
 			picker.cancelCapture()
@@ -745,6 +752,10 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		}
 		for _, chip := range p.chips {
 			if m.Y == chip.y && m.X >= chip.x && m.X < chip.x+chip.width {
+				if chip.quote != nil {
+					p.openCodeQuote(*chip.quote)
+					return nil
+				}
 				return p.jump(chip.citation)
 			}
 		}
@@ -837,16 +848,14 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 	}
-	if r, ok := msg.(workspaceMarkdownResult); ok {
-		return p, p.finishMarkdown(r)
-	}
 	if p.diff != nil {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
 			if p.diff.basePicker != nil {
 				return p, p.diff.basePicker.key(p.diff, value)
 			}
-			if handled, cmd := p.markdownKey(value.String()); handled {
+			if p.diff.quote != nil {
+				_, cmd := p.diff.Update(msg)
 				return p, cmd
 			}
 			if value.String() == "esc" || value.String() == "q" || value.String() == "ctrl+c" {
@@ -854,6 +863,14 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					p.diff.visualCancel()
 				}
 				p.diff = p.diff.parent
+				return p, nil
+			}
+			if p.diff.saved != nil {
+				if value.String() == "enter" {
+					return p, p.openCurrentLines()
+				}
+			} else if value.String() == "a" {
+				p.startCodeQuote()
 				return p, nil
 			}
 			if p.diff.workspace != "" {
@@ -882,19 +899,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return p, nil
 			}
-			if p.diff.markdown != nil {
-				if click, ok := value.(tea.MouseClickMsg); ok {
-					return p, p.markdownClick(click)
-				}
-				return p, nil
-			}
 			_, command := p.diff.Update(msg)
 			return p, command
+		case tea.PasteMsg:
+			if p.diff.quote != nil {
+				_, cmd := p.diff.Update(msg)
+				return p, cmd
+			}
 		case checkoutMore:
 			_, cmd := p.diff.Update(value)
-			if value.view == p.diff && value.err == nil && p.diff.request.Kind == "workspace-file" {
-				return p, tea.Batch(cmd, p.reopenMarkdown())
-			}
 			return p, cmd
 		case passageClipboardError, filePreviewClosed:
 			_, command := p.diff.Update(msg)
@@ -949,6 +962,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case passageRead:
 		return p, p.accept(event)
+	case codeQuoteResult:
+		return p, p.acceptCodeQuote(event)
 	case passagePlanDownloaded:
 		if p.detail == event.detail {
 			if event.err != nil {
@@ -1029,12 +1044,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		workspaceEditor := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == api.ReviewWorkspaceEditorOperation
 		receipt := p.selectedPlanReceipt()
 		planSave := receipt != nil && receipt.ID == event.id
-		markdown := p.local.WorkReceipt
-		selectedMarkdown := p.selectedMarkdownReceipt() != nil
 		cmd := p.settleWork(event)
-		if markdown != nil && markdown.Action.Operation == api.WorkspaceMarkdownSave && markdown.ID == event.id && event.view == p {
-			return p, p.finishMarkdownSave(markdown, event, selectedMarkdown)
-		}
 		if planSave && event.view == p {
 			p.notice = p.workNotice
 		}
@@ -1114,6 +1124,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+	case attachmentPreviewRead:
+		event.apply()
 	case passageAttachmentPicked:
 		p.acceptAttachment(event)
 	case passageHistoryRead:
@@ -1198,6 +1210,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
+		if p.attachmentPreview != nil {
+			return p, nil
+		}
 		plain := p.takePlainPaste()
 		if d := p.terminalDrawer; d != nil {
 			if d.mode == "project-edit" && d.project.field < 2 {
@@ -1244,7 +1259,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if picker := p.attachmentPicker; picker != nil {
-			if picker.mime != "" && !picker.loading && !strings.ContainsAny(event.Content, "\r\n\x00") {
+			if picker.mime != "" && !picker.loading && !strings.ContainsRune(event.Content, 0) {
 				picker.path += event.Content
 			}
 			return p, nil
@@ -1279,6 +1294,15 @@ func (p *passageView) takePlainPaste() bool {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if v := p.attachmentPreview; v != nil {
+		if key.String() == "esc" || key.String() == "ctrl+]" {
+			v.cancel()
+			p.attachmentPreview = nil
+		} else {
+			v.scroll(key.String(), max(1, p.height-6))
+		}
+		return nil
+	}
 	p.takePlainPaste()
 	if p.outputActions != nil {
 		return p.outputActionKey(key.String())
@@ -1520,6 +1544,11 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	case "alt+k":
 		if p.focus == passageEditor && p.child == nil {
 			return p.openThreadPicker()
+		}
+		return nil
+	case "alt+q":
+		if chip := p.quoteNearCaret(); chip != nil && p.focus == passageEditor {
+			p.openCodeQuote(*chip)
 		}
 		return nil
 	case "alt+o":

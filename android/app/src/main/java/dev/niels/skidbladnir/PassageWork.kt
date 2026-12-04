@@ -107,7 +107,7 @@ private fun List<ReviewWork>.tree(): List<WorkRow> {
     }
 }
 
-private fun ReviewAvailableAction.isWorkControl() = operation != "direct" && operation != "queue" && operation != "plan.save" && operation != "workspace.markdown.save"
+private fun ReviewAvailableAction.isWorkControl() = operation != "direct" && operation != "queue" && operation != "plan.save"
 
 private fun ConversationPage?.offers(id: String?) = this?.availableActions.orEmpty().filter {
     it.target == id && it.isWorkControl()
@@ -181,6 +181,11 @@ internal fun PassageWorkDialog(api: ReviewGateway, reader: ConversationReader, d
         save = { control -> control?.takeUnless { it.offer.isMcpCallback }?.let { productJson.encodeToString(WorkControl.serializer(), it) } },
         restore = { productJson.decodeFromString(WorkControl.serializer(), it) },
     )) { mutableStateOf(opening?.let { productJson.decodeFromString(WorkControl.serializer(), it) }) }
+    fun closeEdit() {
+        val action = confirming
+        if (action?.queueChanges != null) queueAttachmentFile(context, action.id, "").deleteRecursively()
+        confirming = null
+    }
     val form = confirming?.let { action ->
         rememberSaveable(action.id, saver = ActionFormState.saver(action.offer)) { ActionFormState(action.offer, action.queuedMessage?.let { mapOf("text" to it.text) } ?: action.arguments?.word("reason")?.let { mapOf("reason" to it) }.orEmpty()) }
     }
@@ -209,7 +214,7 @@ internal fun PassageWorkDialog(api: ReviewGateway, reader: ConversationReader, d
     }
 
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!busy) { closeEdit(); onDismiss() } },
         title = {
             Column {
                 Text(if (showCommands) "Native commands and skills" else "Work")
@@ -227,8 +232,15 @@ internal fun PassageWorkDialog(api: ReviewGateway, reader: ConversationReader, d
                 if (action != null && form != null) {
                     PassageActionForm(action.offer, form)
                     if (action.queueChanges != null && action.queuedMessage != null && page != null) {
-                        QueueEditControls(action, form, page, api, reader.pane, !busy && reader.workCurrent) { changes ->
-                            if (confirming?.id == action.id) confirming = action.copy(queueChanges = changes)
+                        QueueEditControls(action, form, page, api, reader.pane, reader.workCurrent, !busy && reader.workCurrent, act) { changes ->
+                            if (confirming != action || changes.added.size > action.queueChanges.added.size &&
+                                (!action.stillOffered(reader.latest, reader.pane) || reader.latest?.attachmentRoute("queue") != page.attachmentRoute("queue"))) false else {
+                                confirming = action.copy(queueChanges = changes)
+                                for (removed in action.queueChanges.added - changes.added.toSet()) {
+                                    queueAttachmentFile(context, action.id, removed.id).delete()
+                                }
+                                true
+                            }
                         }
                     }
                     if (action.offer.operation == "session.interrupt") {
@@ -344,7 +356,15 @@ internal fun PassageWorkDialog(api: ReviewGateway, reader: ConversationReader, d
                                 drafts.workNotice = "Queued message changed · reopen it"
                                 return@act
                             }
-                            confirming = null
+                            if (action.queueChanges != null && action.queuedMessage != null) {
+                                val parts = action.queueChanges.kept.map { action.queuedMessage.attachments[it] } +
+                                    action.queueChanges.added.map { it.descriptor }
+                                requireNotNull(reader.latest).attachmentProblem("queue", false, parts)?.let {
+                                    drafts.workNotice = it
+                                    return@act
+                                }
+                            }
+                            closeEdit()
                             drafts.workControl(prepared, submit = true, cwd)
                         }
                     }
@@ -352,7 +372,7 @@ internal fun PassageWorkDialog(api: ReviewGateway, reader: ConversationReader, d
             }
         },
         dismissButton = {
-            if (confirming != null) TextButton(enabled = !busy, onClick = { confirming = null }) { Text("Cancel") }
+            if (confirming != null) TextButton(enabled = !busy, onClick = { closeEdit() }) { Text("Cancel") }
         },
     )
 }

@@ -123,12 +123,24 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 	if err != nil {
 		return api.ReviewReceipt{}, err
 	}
-	if input.FreshContext || input.CompactCommand || input.GoalCommand || len(input.PullRequests) != 0 {
+	if input.FreshContext || input.CompactCommand || input.GoalCommand || len(input.PullRequests) != 0 || len(input.ReviewComments) != 0 {
 		version, err := managedworker.ReviewCompositionTarget(ctx, socket, input.Target.Thread, input.Epoch)
-		if err != nil || len(input.PullRequests) != 0 && version.ComposerPullRequests != api.ReviewPullRequestsCapability || input.FreshContext && version.FreshContext != api.ReviewFreshContextCapability ||
+		if err != nil || len(input.ReviewComments) != 0 && version.ComposerCodeQuotes != api.ReviewCodeQuoteCapability ||
+			len(input.PullRequests) != 0 && version.ComposerPullRequests != api.ReviewPullRequestsCapability || input.FreshContext && version.FreshContext != api.ReviewFreshContextCapability ||
 			input.CompactCommand && version.ComposerCompaction != api.ReviewComposerCompactionCapability ||
 			input.GoalCommand && version.ComposerGoal != api.ReviewComposerGoalCapability {
 			return api.ReviewReceipt{}, managedworker.ErrSessionProtocol
+		}
+	}
+	var offsets [][2]int
+	if len(input.ReviewComments) != 0 {
+		offsets, err = review.QueueSegmentOffsets(source, input.Payload)
+		if err != nil {
+			return api.ReviewReceipt{}, err
+		}
+		// A main queue holds its own frozen structured editor.
+		if input.Scope == "main" {
+			source = nil
 		}
 	}
 	receipt, owned, err := g.reviews.ClaimInput(id, input)
@@ -148,11 +160,11 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 		receipt.State, receipt.Reason = "conflict", "destination changed. reopen the terminal."
 		return g.reviews.FinishInput(receipt)
 	}
-	return g.submitWorkerReviewInput(ctx, socket, input, receipt, source)
+	return g.submitWorkerReviewInput(ctx, socket, input, receipt, source, offsets)
 }
 
 // The execution claim and pane identity are established before reaching this socket.
-func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt, source []api.ReviewSegment) (api.ReviewReceipt, error) {
+func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt, source []api.ReviewSegment, offsets [][2]int) (api.ReviewReceipt, error) {
 	id, thread := receipt.ActionID, receipt.Target.Thread
 	if err := managedworker.CheckSessionProtocol(ctx, socket); err != nil {
 		receipt.State, receipt.Reason = "conflict", workerProtocolUnavailable
@@ -178,7 +190,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		edit, _ := a.QueueEdit() // validated when claiming this input
 		parts, refs, operation = edit.Attachments, edit.ThreadReferences, "queue"
 	}
-	if err := g.verifyReviewAttachments(ctx, socket, id, input.Target, input.Epoch, operation, parts); err != nil {
+	if err := g.verifyInputAttachments(ctx, socket, id, input.Target, input.Epoch, operation, parts, input.MessageQuestionID); err != nil {
 		receipt.State, receipt.Reason = "conflict", "sealed attachments unavailable or destination changed."
 		return g.reviews.FinishInput(receipt)
 	}
@@ -190,14 +202,14 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		}
 	}
 	request := managedworker.Request{
-		MCPAppSource: input.MCPAppSource,
+		MessageQuestionID: input.MessageQuestionID, MCPAppSource: input.MCPAppSource,
 		OutputSchema: input.OutputSchema, Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: refs,
 		WantResult: input.WantResult, FreshContext: input.FreshContext, CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand, GoalCommand: input.GoalCommand, Op: "review-input", ActionID: id, Thread: thread,
 		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
 		EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,
 		Home: input.Home, SealedInput: input.SealedInput,
-		Attachments: input.Attachments, SourceSegments: source,
+		Attachments: input.Attachments, SourceSegments: source, SourceOffsets: offsets,
 	}
 	if action := input.Action; action != nil {
 		request.Op, request.Operation, request.TargetID, request.Arguments = "review-action", action.Operation, action.TargetID, action.Arguments
@@ -267,6 +279,10 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 }
 
 func (g *Gateway) verifyReviewAttachments(ctx context.Context, socket, id string, target api.ReviewTarget, epoch, operation string, attachments []api.ReviewAttachment) error {
+	return g.verifyInputAttachments(ctx, socket, id, target, epoch, operation, attachments, "")
+}
+
+func (g *Gateway) verifyInputAttachments(ctx context.Context, socket, id string, target api.ReviewTarget, epoch, operation string, attachments []api.ReviewAttachment, group string) error {
 	if len(attachments) == 0 {
 		return nil
 	}
@@ -278,6 +294,9 @@ func (g *Gateway) verifyReviewAttachments(ctx context.Context, socket, id string
 		if !slices.Contains(types[operation], attachment.MediaType) {
 			return managedworker.ErrAttachmentUnavailable
 		}
+	}
+	if group != "" {
+		return g.reviews.VerifyQuestionAttachments(socket, id, target, epoch, group, attachments)
 	}
 	return g.reviews.VerifyAttachments(socket, id, target, epoch, attachments)
 }

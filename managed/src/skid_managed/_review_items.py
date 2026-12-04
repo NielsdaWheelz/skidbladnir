@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
@@ -149,6 +150,51 @@ def codex_file_change(item: dict[str, Any], *, streaming: bool) -> str:
             return "Failed to apply patch"
         case _:
             return "Patch application status unavailable"
+
+
+def codex_code_files(item: dict[str, Any], visible: str) -> list[dict[str, Any]]:
+    """Where each completed change's patch lies in the item's emitted text, in UTF-8 bytes.
+
+    Codex 0.171.0 reports an added or deleted file as its whole plain contents and an update
+    as hunks. A rename appends a "Moved to" line, which is not part of the patch.
+    """
+
+    def size(text: str) -> int:
+        # Only a control character makes the visible form differ from the native one.
+        plain = not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", text)
+        return len((text if plain else visible_text(text)).encode())
+
+    files = []
+    at = 0
+    for change in item["changes"]:
+        path, diff, kind = change.get("path"), change.get("diff"), change.get("kind")
+        if not isinstance(path, str) or not isinstance(diff, str) or not isinstance(kind, dict):
+            return []
+        start = at + size(path) + 1
+        at = start + size(diff) + 1
+        tag = {"path": path}
+        match kind:
+            case {"type": "add"}:
+                tag["plainSide"] = "new"
+            case {"type": "delete"}:
+                tag["plainSide"] = "old"
+            case {"type": "update", "move_path": str(moved)}:
+                trailer = f"\n\nMoved to: {moved}"
+                if not diff.endswith(trailer):
+                    continue
+                diff = diff[: -len(trailer)]
+                tag = {"path": moved, "oldPath": path}
+            case {"type": "update"} if kind.get("move_path") is None:
+                pass
+            case _:
+                continue
+        end = start + size(diff)
+        if start < end and all(os.path.isabs(name) for name in (path, tag["path"])):
+            files.append({"startByte": start, "endByte": end, **tag})
+    if output := item.get("_output"):
+        at += size(output) + 1
+    # Tag nothing unless these extents account for every emitted byte.
+    return files if at - 1 == len(visible.encode()) else []
 
 
 def tool_content(content: object) -> str:

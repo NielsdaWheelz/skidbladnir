@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
@@ -34,15 +35,45 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	socket, err := g.managedActor(r.Context(), req.Target)
-	if err == nil && req.InteractionID != "" {
-		var status managedworker.Response
-		status, err = managedworker.Call(r.Context(), socket, managedworker.Request{Op: "review-controls"})
+	messageFile := false
+	if req.InteractionID != "" {
+		var offer api.ReviewInteraction
 		if err == nil {
-			_, pending := status.PublicInteractions()
-			accepts := slices.ContainsFunc(pending, func(q api.ReviewInteraction) bool {
-				return q.ID == req.InteractionID && q.AllowsAttachments && q.AnswerUnavailableReason == ""
-			})
-			if status.Thread != req.Target.Thread || status.Epoch != req.Epoch || !accepts {
+			var status managedworker.Response
+			status, err = managedworker.Call(r.Context(), socket, managedworker.Request{Op: "review-controls"})
+			if err == nil {
+				if status.Thread != req.Target.Thread || status.Epoch != req.Epoch {
+					err = errManagedDestinationChanged
+				} else {
+					_, pending := status.PublicInteractions()
+					for _, q := range pending {
+						if q.ID == req.InteractionID {
+							offer = q
+							break
+						}
+					}
+				}
+			}
+		}
+		if errors.Is(err, errManagedDestinationChanged) {
+			// Staging is local. Only the later complete group answer may wake
+			// this exact retired owner; a live callback cannot be reopened.
+			offer, _, err = g.savedMessageQuestion(r.Context(), req.InteractionID, req.Target)
+		}
+		if err == nil {
+			messageFile = offer.ResponseMode == "message"
+			if offer.ID != req.InteractionID || offer.AnswerUnavailableReason != "" {
+				err = review.ErrStale
+			} else if messageFile {
+				open, e := g.currentQuestionOffers(r.Context(), req.Target, []api.ReviewInteraction{offer})
+				if e != nil {
+					err = e
+				} else if len(open) != 1 || !slices.ContainsFunc(offer.Fields, func(f api.ReviewQuestionField) bool { return f.AllowsAttachments }) {
+					err = review.ErrStale
+				} else if !req.Attachment.Valid(req.Target.Foreground.Provider) {
+					err = review.ErrInvalid
+				}
+			} else if !offer.AllowsAttachments {
 				err = review.ErrStale
 			} else if req.Attachment.Window != (api.CapturedWindow{}) {
 				_, err = attachmentTypes(r.Context(), socket, req.Target.Thread, req.Epoch)
@@ -63,45 +94,17 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out api.ReviewContextProgress
-	if req.Source == nil {
+	if messageFile {
+		out, err = g.reviews.StageMessageQuestionAttachment(r.Context(), id, index, offset, req)
+	} else if req.Source == nil {
 		out, err = g.reviews.StageAttachment(r.Context(), socket, id, index, offset, req)
-	} else if offset != 0 || req.Page != "" {
+	} else if offset != 0 || req.Page != "" || id == req.Source.Action {
 		err = review.ErrInvalid
-	} else if req.Source.Queue {
-		src := req.Source
-		if src.Edit != "" || !api.ValidUUID(src.Action) || src.Action == id || src.Index < 0 {
-			err = review.ErrInvalid
-		} else {
-			t := req.Target
-			page, e := managedworker.ReadView(r.Context(), socket, t.Foreground.Provider, t.Account, api.ReviewPageRequest{
-				Latest: true, WorkID: src.Action, Conversation: &api.ReviewConversation{Thread: t.Thread},
-			})
-			if e != nil || page.Thread != t.Thread || page.Epoch != req.Epoch || page.QueuedMessage == nil ||
-				!page.QueuedMessage.RichEdit || src.Index >= len(page.QueuedMessage.Attachments) ||
-				page.QueuedMessage.Attachments[src.Index] != req.Attachment || !api.ValidUUID(page.QueueUpload) {
-				err = review.ErrStale
-			} else {
-				out, err = g.reviews.StageQueuedAttachment(socket, page.QueueUpload, id, index, req)
-			}
-		}
-	} else if req.Source.Edit != "" {
-		var status managedworker.Response
-		status, err = managedworker.Call(r.Context(), socket, managedworker.Request{Op: "review-controls"})
-		if err == nil {
-			if status.Thread != req.Target.Thread || status.Epoch != req.Epoch {
-				err = review.ErrStale
-			} else {
-				out, err = g.reviews.StageEditedAttachment(socket, id, index, req, status.Editor)
-			}
-		}
 	} else {
-		original, _, readErr := g.reviews.Input(req.Source.Action, false)
-		if readErr != nil {
-			err = readErr
-		} else if original.Socket != socket && !g.sessions.TransferredDraft(r.Context(), original.Receipt.Target, original.Receipt.Epoch, original.Socket, req.Target) {
-			err = review.ErrStale
-		} else {
-			out, err = g.reviews.StageRecalledAttachment(socket, original.Socket, id, index, req)
+		var part review.RetainedAttachment
+		part, err = g.retainedAttachment(r.Context(), socket, req.Target, req.Epoch, *req.Source, req.Attachment)
+		if err == nil {
+			out, err = g.reviews.StageRetainedAttachment(r.Context(), socket, id, index, part)
 		}
 	}
 	if errors.Is(err, review.ErrContextChecksum) {
@@ -117,4 +120,70 @@ func attachmentTypes(ctx context.Context, socket, thread, epoch string) (map[str
 		return nil, review.ErrStale
 	}
 	return types, err
+}
+
+func (g *Gateway) previewAttachment(w http.ResponseWriter, r *http.Request, in api.ReviewPageRequest) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	p := in.AttachmentPreview
+	socket, err := g.managedActor(ctx, p.Target)
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	part, err := g.retainedAttachment(ctx, socket, p.Target, in.Epoch, p.Source, p.Attachment)
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	chunk, err := g.reviews.ReadRetainedAttachment(socket, part, p.Offset)
+	reviewResult(w, api.ReviewPage{
+		Session: p.Target.Session, Target: &p.Target, Epoch: in.Epoch, AttachmentPreview: &chunk,
+		Capabilities: []string{}, Blocks: []api.ReviewBlock{},
+	}, err)
+}
+
+// Select custody from the current worker. The caller supplies no filesystem location or upload override.
+func (g *Gateway) retainedAttachment(ctx context.Context, socket string, t api.ReviewTarget, epoch string, src api.ReviewAttachmentSource, a api.ReviewAttachment) (review.RetainedAttachment, error) {
+	part := review.RetainedAttachment{Manifest: api.ReviewAttachmentManifest{Target: t, Epoch: epoch, Attachment: a}, Source: src}
+	if !src.Valid() || src.Edit != "" && !api.ValidUUID(t.Thread) {
+		return part, review.ErrInvalid
+	}
+	status, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
+	if err != nil {
+		return part, err
+	}
+	if status.Thread != t.Thread || status.Epoch != epoch {
+		return part, review.ErrStale
+	}
+	if src.Queue {
+		page, err := managedworker.ReadView(ctx, socket, t.Foreground.Provider, t.Account, api.ReviewPageRequest{
+			Latest: true, WorkID: src.Action, Conversation: &api.ReviewConversation{Thread: t.Thread},
+		})
+		if err != nil || page.Thread != t.Thread || page.Epoch != epoch || page.QueuedMessage == nil ||
+			!page.QueuedMessage.RichEdit || src.Index >= len(page.QueuedMessage.Attachments) ||
+			page.QueuedMessage.Attachments[src.Index] != a || !api.ValidUUID(page.QueueUpload) {
+			return part, review.ErrStale
+		}
+		part.QueueUpload = page.QueueUpload
+		return part, nil
+	}
+	if src.Edit != "" {
+		part.Editor = status.Editor
+		if src.Edit != src.Action {
+			return part, nil
+		}
+		// A recovered queue uses its run ID for both the editor group and the source.
+	}
+	claim, _, err := g.reviews.Input(src.Action, false)
+	if err != nil {
+		return part, err
+	}
+	// A restored editor group already proves the current worker received this part.
+	// A bare recalled action from another writer needs the recorded handoff.
+	if src.Edit == "" && claim.Socket != socket && !g.sessions.TransferredDraft(ctx, claim.Receipt.Target, claim.Receipt.Epoch, claim.Socket, t) {
+		return part, review.ErrStale
+	}
+	part.OriginalSocket = claim.Socket
+	return part, nil
 }

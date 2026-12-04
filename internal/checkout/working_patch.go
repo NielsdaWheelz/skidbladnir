@@ -36,6 +36,18 @@ func workingPathLabel(path string) string {
 	return path
 }
 
+// A display replacement can be copied as displayed, but it cannot become a
+// literal source quotation. Keep valid patches from the same checkout available.
+func printablePatchBlocks(blocks []api.ReviewBlock) []api.ReviewBlock {
+	for i := range blocks {
+		if !utf8.ValidString(blocks[i].VisibleText) {
+			blocks[i].CodeUnavailable = true
+			blocks[i].VisibleText = strings.ToValidUTF8(blocks[i].VisibleText, "�")
+		}
+	}
+	return blocks
+}
+
 func workingPatchBlocks(source api.ReviewSource, content string, files []api.ReviewFile, clipped bool) []api.ReviewBlock {
 	// A type change produces a deletion header and an addition header for the same name.
 	patchFiles := files

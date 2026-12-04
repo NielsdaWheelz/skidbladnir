@@ -1,0 +1,8 @@
+42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca wheel https://files.pythonhosted.org/packages/e6/99/fdf65cc539e266ab93546c261bdf98411fe165c6e4e13f9dbf597097192b/pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+248e6b492e9e31489739d0d63a4ff4fa4361c1346ff9db4034db12e8f6085052 wheel https://files.pythonhosted.org/packages/f7/65/e97b795e5c4de189ac5765b6ebbf79c3c8a4a9489ebe7bc404ca07e03b46/pillow_heif-1.9.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+fa81ce652315b013359d6e8e4744335f31a50c7c192907176d3632f78a3b4596 licenses/LICENSE.libheif.txt https://raw.githubusercontent.com/strukturag/libheif/v1.23.7/COPYING
+02cc1585a20677992e0ba578fa692635dc193735f2691dc81de924b51c4e8020 licenses/LICENSE.libde265.txt https://raw.githubusercontent.com/strukturag/libde265/v1.1.3/COPYING
+d8afb1bcc7a2cfc603683b168d6987ef0a48e59e0da3693bf55c5d33b67e2b49 licenses/LICENSE.x265.txt https://raw.githubusercontent.com/Multicorewareinc/x265/4.3/COPYING
+cb51de38e482ee974c0c76b9689e16aad04bad16e226fed2f30c842d15ff3a3d libexec/DisplayP3-v4.icc https://raw.githubusercontent.com/saucecontrol/Compact-ICC-Profiles/bdd84663061bc4ae95ca70decff54f581e27f702/profiles/DisplayP3-v4.icc
+cf2a17aedc5fab20b207ee7bc42cea1d0bbf6f9f089a93973e370b2d45f7e700 libexec/Rec709-v4.icc https://raw.githubusercontent.com/saucecontrol/Compact-ICC-Profiles/bdd84663061bc4ae95ca70decff54f581e27f702/profiles/Rec709-v4.icc
+469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9 licenses/LICENSE.compact-icc.txt https://raw.githubusercontent.com/saucecontrol/Compact-ICC-Profiles/bdd84663061bc4ae95ca70decff54f581e27f702/license

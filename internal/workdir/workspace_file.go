@@ -116,7 +116,7 @@ func InspectFile(f *os.File, name string, decodeText func([]byte, bool) (*FileTe
 		}
 		binary = false
 	}
-	if kind == "" && !binary && (decodeText != nil || info.Size() > TextPreviewLimit) {
+	if kind == "" && !binary {
 		kind, mime = "text", "text/plain"
 	}
 	var preview *api.WorkspaceFilePreview
@@ -127,7 +127,8 @@ func InspectFile(f *os.File, name string, decodeText func([]byte, bool) (*FileTe
 		if n, err := io.Copy(h, io.NewSectionReader(f, int64(len(raw)), rest)); err != nil || n != rest {
 			return "", false, nil, Unavailable
 		}
-		preview = &api.WorkspaceFilePreview{Kind: kind, MediaType: mime, Length: info.Size(), Revision: hex.EncodeToString(h.Sum(nil))}
+		preview = &api.WorkspaceFilePreview{Kind: kind, MediaType: mime, Length: info.Size(), Revision: hex.EncodeToString(h.Sum(nil)),
+			SourceText: !binary && decoded == nil && (kind == "text" || kind == "markdown" || kind == "table" || kind == "html" || kind == "mermaid")}
 	}
 	if binary {
 		if preview != nil {
@@ -145,9 +146,7 @@ func InspectFile(f *os.File, name string, decodeText func([]byte, bool) (*FileTe
 	if decoded != nil {
 		return decoded.Text, decoded.Clipped, preview, nil
 	}
-	if decodeText != nil {
-		data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	}
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	return string(data), clipped, preview, nil
 }
 

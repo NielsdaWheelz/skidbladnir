@@ -78,7 +78,7 @@ from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
 from ._question_files import attached_answer, prompt_files, retain_prompt_files
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
-from ._worker_review import ReviewInputs, replace_file
+from ._worker_review import ReviewInputs, question_queue_digest, replace_file
 from ._workflow_output import MAX_CHARS, WorkflowOutput, workflow_prompt
 from .codex_app_server import CodexAppServerResponseError
 from .errors import (
@@ -94,7 +94,7 @@ from .errors import (
     UnsupportedCapability,
 )
 
-_WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WORKER_WIRE_LIMIT, _workspace_write.MARKDOWN_WIRE_LIMIT)
+_WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WORKER_WIRE_LIMIT)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
 
@@ -182,9 +182,17 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
         "op", "session_protocol", "action_id", "thread", "epoch", "digest", "mode",
         "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
         "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
-        "attachments", "thread_references", "verified_thread_references", "source_segments",
-        "output_schema", "automatic", "home", "mcp_app_source",
+        "attachments", "thread_references", "verified_thread_references", "source_segments", "source_offsets",
+        "output_schema", "automatic", "home", "mcp_app_source", "message_question",
     }:
+        return False
+    if "message_question" in request and (
+        not _valid_uuid(request["message_question"]) or request.get("scope") != "note"
+        or any(request.get(key) for key in (
+            "automatic", "mcp_app_source", "sealed_input", "output_schema", "compact_before_send",
+            "compact_command", "goal_command", "fresh_context", "thread_references",
+        ))
+    ):
         return False
     if "mcp_app_source" in request and (
         not _valid_digest(request["mcp_app_source"]) or request.get("mode") != "queue"
@@ -227,6 +235,18 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
         elif not valid_brief(brief, automatic):
             return False
 
+    if "source_offsets" in request:
+        offsets = request["source_offsets"]
+        if not isinstance(offsets, list) or not offsets or automatic or "sealed_input" in request:
+            return False
+        end, size = 0, len(request["brief"].encode())
+        for pair in offsets:
+            if not isinstance(pair, list) or len(pair) != 2 or not all(type(value) is int for value in pair):
+                return False
+            start, following = pair
+            if not end <= start < following <= size:
+                return False
+            end = following
     if "thread_references" in request or "verified_thread_references" in request:
         refs = request.get("thread_references")
         if (
@@ -844,6 +864,8 @@ class Worker:
             return
 
         if state in ("accepted", "steered") and root and item:
+            if (edited := entry.get("question_effective_sha256")) and edited != entry["question_original_sha256"]:
+                reason = "question_answer_edited"
             staged = entry.get("attachment_input", {})
             files = [(i, part["name"]) for i, part in prompt_files(staged)]
             if files:
@@ -970,6 +992,61 @@ class Worker:
             self.socket_name,
             self.provider.attachment_provider,
         )
+
+    def _owns_message_question(self, group: str) -> bool:
+        history = self.conversation.history
+        return bool(
+            history and history.native == self.provider.thread_id and history.thread == self.conversation.public
+            and history.pending_questions(group)
+        )
+
+    def _check_input_owner(self, action: str, operation: str) -> None:
+        entry = self.inputs.entries.get(action, {})
+        if not (group := entry.get("message_question")):
+            return
+        if self.retiring or self.closed.is_set() or not self._owns_message_question(group):
+            raise UnsupportedCapability("The original question is no longer open", reason="message_question_closed")
+        if operation != "queue" and (
+            (self.provider.root_id or "") != entry.get("steer_root", "")
+            or not self.provider.can_steer or self.provider.input_blocked()
+            or operation not in self.qualified_operations
+            or operation == "send" and ("steer" not in self.qualified_operations
+                                        or any(other.get("fresh_context") for _, other in self.inputs.queued()))
+            or any(p["mediaType"] not in self._attachment_types().get(operation, ())
+                   for p in entry.get("attachment_input", {}).get("attachments", ()))
+        ):
+            raise UnsupportedCapability("The direct question route changed before send", reason="message_question_needs_queue")
+
+    def _queue_message_question(self, action: str, text: Input) -> None:
+        # Called only before the first native write. Keep the original action and its sealed input.
+        entry = self.inputs.entries[action]
+        if not self._owns_message_question(entry["message_question"]):
+            self._record(action, "refused", reason="message_question_closed")
+            return
+        if reason := self._review_controls()["unavailable_modes"].get("queue"):
+            self._record(action, "refused", reason=reason)
+            return
+        if isinstance(text, ComposedInput) and (staged := entry.get("attachment_input")):
+            types = self._attachment_types().get("queue", ())
+            if any(p["mediaType"] not in types for p in staged["attachments"]):
+                self._record(action, "refused", reason="attachment_type_unavailable")
+                return
+            try:
+                self.provider.validate_input(text, "queue")
+            except InvalidAgentRequest:
+                self._record(action, "refused", reason="attachment_input_limit")
+                return
+        self._discard_unsubmitted_files(entry)
+        for key in ("start_dispatched", "steer_root", "mcp_context", "mcp_payload_sha256"):
+            entry.pop(key, None)
+        entry.setdefault("queue_text", entry["authored_text"])
+        self.inputs.admit_queue(action, text)
+        if history := self.conversation.history:
+            _app_lifecycle.sent(history.db, scheduled=False)
+        if event := self.review_changed.get(action):
+            event.set()
+        self._wake_queue()
+        self.terminal.changed()
 
     def _queue_waiting(self, entry: dict[str, Any]) -> bool:
         if (
@@ -1234,7 +1311,14 @@ class Worker:
         return prompt
 
     async def _review_steer(self, text: Input, action: str, expected_root: str) -> None:
+        original_text = text
         try:
+            entry = self.inputs.entries[action]
+            if entry.get("message_question") and (
+                self.provider.root_id != expected_root or not self.provider.can_steer or "steer" not in self.qualified_operations
+            ):
+                self._queue_message_question(action, text)
+                return
             if self.retiring or "steer" not in self.qualified_operations:
                 self._record(action, "refused", reason="control_unavailable")
                 return
@@ -1253,6 +1337,9 @@ class Worker:
             if not await _queue_edit.select_model(self, action):
                 return
             if self.provider.root_id != expected_root:
+                if entry.get("message_question"):
+                    self._queue_message_question(action, text)
+                    return
                 self._record(action, "refused", reason="turn_changed")
                 return
             # Record the attempted boundary before the provider can take or move the input.
@@ -1286,7 +1373,10 @@ class Worker:
                 )
                 self._track_result(action)
         except UnsupportedCapability as error:
-            self._record(action, "refused", reason=error.reason)
+            if error.reason == "message_question_needs_queue":
+                self._queue_message_question(action, original_text)
+            else:
+                self._record(action, "refused", reason=error.reason)
         except Exception:
             self._record(action, "unknown", reason="outcome_unconfirmed")
             if not self.provider.connected:
@@ -1313,6 +1403,8 @@ class Worker:
         elif operation == "queue.edit":
             if not await _queue_edit.apply(self, request, original):
                 return
+            if original.get("message_question"):
+                original["question_effective_sha256"] = question_queue_digest(original)
         elif not can_change:
             self.inputs.settle(action, "refused", reason="queue_changed")
             return
@@ -1585,10 +1677,25 @@ class Worker:
                     )
         history = self.conversation.history
         lifecycle = _app_lifecycle.status(history.db, self.conversation.row) if history else {}
-        if _workspace_write.workspace(self) is not None:
-            offers.append({"operation": _workspace_write.MARKDOWN_SAVE, "label": "Save workspace markdown"})
-            if self.view.history is not None:
-                offers.append({"operation": _plan_workspace.OPERATION, "label": "Save plan to workspace"})
+        if history and self.can_receive and not self.closed.is_set() and not self.retiring and history.native == self.provider.thread_id:
+            groups = history.pending_questions()
+            if groups:
+                routes = self._attachment_types()
+                files = bool(
+                    "queue" in modes and routes.get("queue")
+                    or "direct" in modes and routes.get("steer" if root else "send")
+                )
+                for group in groups:
+                    pending.append({
+                        "id": group["id"], "kind": group["kind"], "message": group["message"],
+                        "work_id": group["workId"], "response_mode": "message",
+                        "fields": group["fields"] if files else [
+                            {k: v for k, v in field.items() if k != "allowsAttachments"} for field in group["fields"]
+                        ],
+                        **({"allows_attachments": True} if files else {}),
+                    })
+        if self.view.history is not None and _workspace_write.workspace(self) is not None:
+            offers.append({"operation": _plan_workspace.OPERATION, "label": "Save plan to workspace"})
         sample = self._context_sample
         resume_compaction = (
             sample.offer() if sample and sample.stale() and "queue" in verified and self.compaction_idle()
@@ -1741,8 +1848,6 @@ class Worker:
                     self.inputs.settle(action, "unknown", reason="restart_unconfirmed")
                 finally:
                     self.terminal.changed()
-        elif operation == _workspace_write.MARKDOWN_SAVE:
-            _workspace_write.save_markdown(self, request, entry)
         elif operation == _plan_workspace.OPERATION:
             _plan_workspace.save(self, request, entry)
         elif operation == _idle_compaction.OPERATION:
@@ -2240,8 +2345,9 @@ class Worker:
         )
         attachment_types = self._attachment_types().get(operation, ()) if attachments else ()
         media_unavailable = any(part["mediaType"] not in attachment_types for part in attachments)
+        group = request.get("message_question")
         rich_question = (
-            mode == "direct"
+            not group and mode == "direct"
             and self.provider.blocking_question
             and (bool(references) or media_unavailable)
         )
@@ -2257,12 +2363,13 @@ class Worker:
         if attachments and not rich_question:
             if not attachment_sizes_fit(attachments):
                 attachment_error = "attachment_input_limit"
-            elif media_unavailable:
+            elif media_unavailable and not group:
                 attachment_error = "attachment_type_unavailable"
             else:
                 try:
                     composed = await self._load_attachments({**request, "brief": brief})
-                    self.provider.validate_input(composed, operation)
+                    if not group:
+                        self.provider.validate_input(composed, operation)
                 except InvalidAgentRequest:
                     attachment_error = "attachment_input_limit"
                 except (OSError, ValueError):
@@ -2282,6 +2389,23 @@ class Worker:
         compact_item = request.get("compact_before_send", "")
         sample = await self.claude_context_sample() if compact_item else None
         active_root = self.provider.root_id or ""
+        if group:
+            if mode == "direct" and (
+                request.get("observed_root", "") != active_root
+                or "direct" in self._review_controls()["unavailable_modes"]
+                or media_unavailable
+                or any(other.get("fresh_context") for _, other in self.inputs.queued())
+            ):
+                mode = "queue"
+                operation = "queue"
+            if composed is not None:
+                if any(p["mediaType"] not in self._attachment_types().get(operation, ()) for p in attachments):
+                    attachment_error = "attachment_type_unavailable"
+                else:
+                    try:
+                        self.provider.validate_input(composed, operation)
+                    except InvalidAgentRequest:
+                        attachment_error = "attachment_input_limit"
         if (
             request["thread"] != self.provider.thread_id
             or not self.can_receive
@@ -2291,6 +2415,8 @@ class Worker:
             and request.get("epoch") != self.editor.epoch
         ):
             self._record(action, "refused", reason="target_changed")
+        elif group and not self._owns_message_question(group):
+            self._record(action, "refused", reason="message_question_closed")
         elif explicit_compact is not None and fresh_context:
             self._record(action, "refused", reason="start_a_conversation_before_compacting")
         elif explicit_compact and self.provider.attachment_provider == "Codex":
@@ -2353,6 +2479,8 @@ class Worker:
             entry["authored_text"] = request.get("brief", "")
             if segments := request.get("source_segments"):
                 entry["source_segments"] = segments
+            if offsets := request.get("source_offsets"):
+                entry["source_offsets"] = offsets
             if references:
                 entry["thread_references"] = references
             if composed is not None:
@@ -2485,6 +2613,7 @@ class Worker:
         self, text: Input, action: str, *, queued: bool = False,
         compact: _idle_compaction.ClaudeContextSample | None = None,
     ) -> None:
+        original_text = text
         prior = bool(self.inputs.data.get("occupied"))
         provider_admitted = False
         restored_draft = bool(self.inputs.editor.get("restoredFiles"))
@@ -2492,6 +2621,11 @@ class Worker:
         try:
             grants = self.qualified_operations
             if queued and self.retiring:
+                return
+            if not queued and self.inputs.entries[action].get("message_question") and (
+                self.provider.root_id or "send" not in grants
+            ):
+                self._queue_message_question(action, text)
                 return
             if (
                 self.retiring is not None
@@ -2525,6 +2659,9 @@ class Worker:
                 elif previous != self.provider.thread_id:
                     self._record(action, "refused", reason="target_changed")
                     return
+            if (group := self.inputs.entries[action].get("message_question")) and not self._owns_message_question(group):
+                self._record(action, "refused", reason="message_question_closed")
+                return
             if not self._prepare_prompt_files(action):
                 return
             if self.parked or self.pending_checkout_roots and not self.provider.busy():
@@ -2620,6 +2757,9 @@ class Worker:
                 else:
                     outcome = await self.provider.run(self._model_context(action, text, operation="start"), admitted, action)
             except UnsupportedCapability as error:
+                if error.reason == "message_question_needs_queue":
+                    self._queue_message_question(action, original_text)
+                    return
                 outcome = Outcome("failed", error.reason)
             except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):
                 outcome = Outcome("unknown", "outcome_unconfirmed")
@@ -2627,6 +2767,7 @@ class Worker:
                     self.closed.set()
             definitive_refusal = outcome.reason in (
                 "question_text_only",
+                "message_question_closed",
                 "busy",
                 "provider_refused",
                 "control_unavailable",
@@ -2907,6 +3048,12 @@ class Worker:
                 for row in self.provider.live_blocks()
             ]
 
+        def controls_revision(controls: dict[str, Any]) -> str:
+            # Lifecycle stamps each read, including two reads of the same state.
+            lifecycle = dict(controls.get("lifecycle", {}))
+            lifecycle.pop("observedAt", None)
+            return json.dumps({**controls, "lifecycle": lifecycle}, sort_keys=True)
+
         try:
             if not work_id:
                 await self.claude_context_sample()
@@ -2939,7 +3086,7 @@ class Worker:
                         generation = view.generation
                         connected = self.provider.connected
                         live = live_rows()
-                        before = json.dumps(self._review_controls(), sort_keys=True)
+                        before = controls_revision(self._review_controls())
                         head, gaps = await view.head(read, thread)
                         page = await view.page(read, "", account, head=head)
                         controls = self._review_controls()
@@ -2947,7 +3094,7 @@ class Worker:
                             generation == view.generation
                             and connected == self.provider.connected
                             and live == live_rows()
-                            and before == json.dumps(controls, sort_keys=True)
+                            and before == controls_revision(controls)
                         ):
                             view.show_live(page, live, account, thread, gaps)
                             break
@@ -3364,6 +3511,7 @@ class Worker:
                             workspace=workspace,
                             fresh_context="review-fresh-context/1",
                             composer_pull_requests="review-pull-requests/1",
+                            composer_code_quotes="review-code-quote/1",
                             composer_compaction="review-composer-compaction/1",
                             composer_goal="review-composer-goal/1",
                             thread=self.provider.thread_id,
@@ -4239,6 +4387,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     output=worker.outputs,
                     on_native_start=record_native_owner,
                 ) as provider:
+                    provider.check_input_owner = worker._check_input_owner
                     provider.has_thread_references = lambda action: bool(
                         worker.inputs.entries.get(action, {}).get("thread_references")
                     )

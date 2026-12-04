@@ -76,7 +76,7 @@ func (p *passageView) submitClear(words []api.ReviewSegment) tea.Cmd {
 		p.notice = "fresh context unavailable in this conversation"
 		return nil
 	}
-	if len(p.pageInteractions()) != 0 || p.recalledMainInput(false) != nil {
+	if p.hasBlockingInteraction() || p.recalledMainInput(false) != nil {
 		p.notice = "finish the pending question or queue edit first"
 		return nil
 	}

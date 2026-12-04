@@ -28,10 +28,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var controller: SkidbladnirController
     private lateinit var scanner: FleetScanner
     private var attachmentPick: ReviewAttachmentPick? = null
-    private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val pick = attachmentPick
         attachmentPick = null
-        if (pick != null) controller.returnFromAttachmentPicker(pick, uri)
+        if (pick != null) controller.returnFromAttachmentPicker(pick, uris)
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         applicationContext.notificationOwner().refresh()
@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
                         onAttachmentPick = { pick ->
                             if (attachmentPick == null) {
                                 attachmentPick = pick
-                                attachmentPicker.launch(if (FILE_MEDIA_TYPE in pick.types) arrayOf("*/*") else pick.types.toTypedArray())
+                                attachmentPicker.launch(pickerTypes(pick.types))
                             }
                         },
                     )

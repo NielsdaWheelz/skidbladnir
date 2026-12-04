@@ -151,6 +151,30 @@ def build_workflows(project, platform, cache, scratch, root):
     (runtime / "LICENSE").replace(root / "licenses/LICENSE.node.txt")
 
 
+def build_image_prepare(source, platform, cache, root):
+    executable = root / "libexec/skid-image-prepare"
+    if platform == "darwin-arm64":
+        directory = source / "macos/image-prepare"
+        subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-target", "arm64-apple-macos26.0",
+                        "-module-name", "SkidImagePrepare", "-file-prefix-map", f"{directory}=macos/image-prepare",
+                        directory / "main.swift", "-o", executable], check=True)
+        return
+
+    inputs = source / "deployment/managed"
+    for line in (inputs / "image-codec-linux.sha256").read_text().splitlines():
+        digest, target, url = line.split()
+        if target == "wheel":
+            path = download(cache, url.rsplit("/", 1)[1], url, digest)
+            with zipfile.ZipFile(path) as archive:
+                archive.extractall(root / "lib/python3.12/site-packages")
+        else:
+            path = download(cache, Path(target).name, url, digest)
+            shutil.copyfile(path, root / target)
+    shutil.copyfile(inputs / "image-prepare.py", root / "libexec/image-prepare.py")
+    executable.write_text('#!/bin/sh\nhere=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P) || exit 1\n'
+                          'exec "$here/../bin/python3.12" -I -B "$here/image-prepare.py" "$@"\n')
+
+
 def build(source, platform, output):
     arch, wheel_platform, digest = PLATFORMS[platform]
     version = subprocess.check_output(["uv", "--version"], text=True).split()[1]
@@ -191,6 +215,7 @@ def build(source, platform, output):
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(site)
         build_workflows(project, platform, cache, scratch, root)
+        build_image_prepare(source, platform, cache, root)
         if platform == "darwin-arm64":
             speech = source / "macos/speech"
             subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
@@ -212,7 +237,8 @@ def build(source, platform, output):
                             'exec "$bin/python3.12" -I -B -m skid_managed "$@"\n')
         for path in root.rglob("*"):
             execute = path.is_dir() or path in (launcher, root / "bin/python3.12", root / "libexec/skid-workflow-node",
-                                                root / "lib/workflow/node", root / "libexec/skid-apple-speech", root / "libexec/skid-file-preview")
+                                                root / "libexec/skid-image-prepare", root / "lib/workflow/node",
+                                                root / "libexec/skid-apple-speech", root / "libexec/skid-file-preview")
             path.chmod(0o755 if execute else 0o644)
         root.chmod(0o755)
         root.rename(output)

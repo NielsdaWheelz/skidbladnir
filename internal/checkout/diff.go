@@ -19,6 +19,26 @@ var ErrRowChanged = errors.New("this checkout row changed. reopen the checkout."
 
 var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
+// HunkRange reads the two logical ranges from an ordinary unified patch header.
+func HunkRange(line string) (old, oldCount, next, newCount int, valid bool) {
+	m := hunkHeader.FindStringSubmatch(line)
+	if m == nil {
+		return
+	}
+	for i, dest := range []*int{&old, &oldCount, &next, &newCount} {
+		if m[i+1] == "" {
+			*dest = 1
+			continue
+		}
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return 0, 0, 0, 0, false
+		}
+		*dest = n
+	}
+	return old, oldCount, next, newCount, true
+}
+
 var patchFlags = []string{"--no-ext-diff", "--no-textconv", "--no-color", "--no-indent-heuristic", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/"}
 
 // A bare dash means stdin to Git's no-index comparison, even after --.
@@ -137,21 +157,14 @@ func (service *Service) Diff(ctx context.Context, folder, worktree string, file 
 				source.NewPath = patchPath(path, "b/", source.NewPath)
 			}
 		}
-		if m := hunkHeader.FindStringSubmatch(line); m != nil {
+		if old, oldCount, next, newCount, ok := HunkRange(line); ok {
 			if offset > start {
 				blocks = append(blocks, api.ReviewBlock{Source: source, VisibleText: content[start : offset-1]})
 			}
 			start = offset
 			source.Hunk = line
-			source.OldStart, _ = strconv.Atoi(m[1])
-			source.NewStart, _ = strconv.Atoi(m[3])
-			source.OldCount, source.NewCount = 1, 1
-			if m[2] != "" {
-				source.OldCount, _ = strconv.Atoi(m[2])
-			}
-			if m[4] != "" {
-				source.NewCount, _ = strconv.Atoi(m[4])
-			}
+			source.OldStart, source.OldCount = old, oldCount
+			source.NewStart, source.NewCount = next, newCount
 		}
 		offset = end + 1
 	}

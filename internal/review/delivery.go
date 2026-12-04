@@ -26,6 +26,19 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if len(input.ReviewComments) > 0 {
+		if input.MCPAppSource != "" || input.Action != nil || input.Automatic != "" || input.CompactCommand || input.GoalCommand {
+			return ErrInvalid
+		}
+		end := 0
+		for _, quote := range input.ReviewComments {
+			if !quote.ReviewComment.Valid() || quote.Offset < end || quote.End <= quote.Offset || quote.End > len(input.Payload) ||
+				input.Payload[quote.Offset:quote.End] != quote.ReviewComment.Prompt() {
+				return ErrInvalid
+			}
+			end = quote.End
+		}
+	}
 	if input.MCPAppSource != "" && (!api.ValidSHA256(input.MCPAppSource) || input.Scope != "note" || input.Mode != "queue" || input.Action != nil || input.GoalCommand || input.CompactCommand || input.Automatic != "" || input.SealedInput != nil || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0 || len(input.PullRequests) != 0 || input.FreshContext || input.CompactBeforeSend != "") {
 		return ErrInvalid
 	}
@@ -112,8 +125,6 @@ func validateInput(input api.ReviewInput) error {
 				return ErrOversize
 			}
 			limit = api.PromptWireLimit
-		case api.WorkspaceMarkdownSave:
-			limit = api.WorkspaceMarkdownWireLimit
 		}
 		if len(encoded) > limit {
 			return ErrOversize
@@ -189,6 +200,9 @@ func (c *collection) reservation(id string) *reservation {
 
 // One action UUID can name one home reservation, including after review deletion.
 func (d *document) reserved(id string) bool {
+	if _, ok := d.Questions[id]; ok {
+		return true
+	}
 	if _, ok := d.Inputs[id]; ok {
 		return true
 	}
@@ -212,6 +226,9 @@ func (d *document) reserved(id string) bool {
 // The native input receipt binds later, after the worker and its epoch are known.
 func (s *Store) BindWorkflowStart(id string, source api.ReviewWorkflowSource) error {
 	return s.read(func(d *document) error {
+		if _, ok := d.Questions[id]; ok {
+			return ErrStale
+		}
 		if stored, exists := d.WorkflowStarts[id]; exists {
 			if stored != source {
 				return ErrStale
@@ -228,26 +245,42 @@ func (s *Store) BindWorkflowStart(id string, source api.ReviewWorkflowSource) er
 
 // Reserve freezes the editor segments and exact destination before any effect.
 func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out api.ReviewDelivery, err error) {
+	if req.MessageQuestionID != "" {
+		return out, ErrInvalid
+	}
+	pending, err := prepareDelivery(handle, id, req)
+	if err != nil {
+		return out, err
+	}
+	err = s.editCollection(handle, req.Session, func(d *document, c *collection) error {
+		out, err = d.reserveDelivery(c, pending)
+		return err
+	})
+	return
+}
+
+func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out reservation, err error) {
 	if !api.ValidUUID(id) || (req.Scope != "main" && req.Scope != "note") ||
 		req.Session == nil || *req.Session != req.Target.Session {
 		return out, ErrInvalid
 	}
-	var text string
-	var markers []int
-	var pulls []api.PositionedPullRequest
+	var rendered renderedPrompt
 	if req.Automatic == api.WorktreeContinuation {
-		if len(req.Segments) != 1 || req.Segments[0].Text == nil || req.Segments[0].Citation != nil {
+		if len(req.Segments) != 1 || req.Segments[0].Text == nil || req.Segments[0].Citation != nil || req.Segments[0].PullRequest != nil || req.Segments[0].ReviewComment != nil {
 			return out, ErrInvalid
 		}
-		text = *req.Segments[0].Text
-	} else if text, markers, pulls, err = renderSegments(req.Segments); err != nil {
+		rendered.text = *req.Segments[0].Text
+	} else if rendered, err = renderSegments(req.Segments); err != nil {
 		return out, err
 	}
-	if req.Automatic == "" && len(markers) == 0 && len(pulls) == 0 {
+	text, markers, pulls, comments := rendered.text, rendered.markers, rendered.pulls, rendered.comments
+	if req.Automatic == "" && len(markers) == 0 && len(pulls) == 0 && len(comments) == 0 {
 		text = api.FitPromptText(text)
 	}
 	input := api.ReviewInput{
+		ReviewComments:    comments,
 		MCPAppSource:      req.MCPAppSource,
+		MessageQuestionID: req.MessageQuestionID,
 		PullRequests:      pulls,
 		CompactBeforeSend: req.CompactBeforeSend,
 		CompactCommand:    req.CompactCommand,
@@ -259,8 +292,8 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision,
 		Payload: text, Scope: req.Scope, Epoch: req.Epoch, Home: handle,
 	}
-	plain := len(pulls) == 0 && len(markers) == 0 && len(req.Attachments) == 0 && len(req.ThreadReferences) == 0 &&
-		len(req.OutputSchema) == 0 && req.Automatic == "" && req.MCPAppSource == ""
+	plain := len(pulls) == 0 && len(comments) == 0 && len(markers) == 0 && len(req.Attachments) == 0 && len(req.ThreadReferences) == 0 &&
+		len(req.OutputSchema) == 0 && req.Automatic == "" && req.MCPAppSource == "" && req.MessageQuestionID == ""
 	if plain {
 		if strings.EqualFold(api.TrimPromptText(text), "/usage-limits") {
 			return out, ErrSessionUsage
@@ -275,33 +308,36 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 	if req.CompactCommand != (plain && api.IsCompactCommand(text)) || req.GoalCommand != (plain && api.IsGoalCommand(text)) {
 		return out, ErrInvalid
 	}
-	err = s.editCollection(handle, req.Session, func(d *document, c *collection) error {
-		requestDigest := digest(req)
-		if existing := c.reservation(id); existing != nil {
-			if existing.RequestDigest != requestDigest || existing.Delivery.Input.MCPAppSource != req.MCPAppSource || existing.Delivery.WorkflowSource != req.WorkflowSource {
-				return ErrStale
-			}
-			out = existing.Delivery
-			return nil
+	var citations []api.ReviewCitation
+	for _, segment := range req.Segments {
+		if citation := segment.Citation; citation != nil {
+			citations = append(citations, *citation)
 		}
-		if err := validateInput(input); err != nil {
-			return err
+	}
+	delivery := api.ReviewDelivery{WorkflowSource: req.WorkflowSource, ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
+	return reservation{RequestDigest: digest(req), Delivery: delivery}, nil
+}
+
+// reserveDelivery runs inside the home edit, so a question winner and its input
+// become visible in the same document replacement.
+func (d *document) reserveDelivery(c *collection, pending reservation) (api.ReviewDelivery, error) {
+	delivery := pending.Delivery
+	if existing := c.reservation(delivery.ID); existing != nil {
+		if existing.RequestDigest != pending.RequestDigest || existing.Delivery.Input.MCPAppSource != delivery.Input.MCPAppSource ||
+			existing.Delivery.Input.MessageQuestionID != delivery.Input.MessageQuestionID || existing.Delivery.WorkflowSource != delivery.WorkflowSource {
+			return api.ReviewDelivery{}, ErrStale
 		}
-		if d.reserved(id) {
-			return ErrStale
-		}
-		var citations []api.ReviewCitation
-		for _, segment := range req.Segments {
-			if citation := segment.Citation; citation != nil {
-				citations = append(citations, *citation)
-			}
-		}
-		out = api.ReviewDelivery{WorkflowSource: req.WorkflowSource, ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
-		c.Deliveries = append(c.Deliveries, reservation{RequestDigest: requestDigest, Delivery: out})
-		d.changed(c)
-		return nil
-	})
-	return
+		return existing.Delivery, nil
+	}
+	if err := validateInput(delivery.Input); err != nil {
+		return api.ReviewDelivery{}, err
+	}
+	if d.reserved(delivery.ID) {
+		return api.ReviewDelivery{}, ErrStale
+	}
+	c.Deliveries = append(c.Deliveries, pending)
+	d.changed(c)
+	return delivery, nil
 }
 
 // DeliveryForWrite requires the frozen digest to match the current input schema.
@@ -329,7 +365,16 @@ func (s *Store) Delivery(handle, id string) (out api.ReviewDelivery, err error) 
 	return
 }
 
+// The worker may enqueue a direct question answer if its steer target moves
+// before provider contact. Ordinary direct sends retain their direct contract.
+const directQuestion = "question-direct"
+
+func canQueue(mode string) bool { return mode == "queue" || mode == directQuestion }
+
 func receiptMode(input api.ReviewInput) string {
+	if input.MessageQuestionID != "" && input.Mode == "direct" {
+		return directQuestion
+	}
 	if input.Action != nil || input.GoalCommand {
 		return "action"
 	}
@@ -356,16 +401,16 @@ func validReceipt(mode string, r api.ReviewReceipt, planPath string) bool {
 		(r.AcceptedItem != "" && r.State != "accepted" && r.State != "steered") {
 		return false
 	}
-	if r.NativeID != "" && mode != "action" && mode != "queue" {
+	if r.NativeID != "" && mode != "action" && !canQueue(mode) {
 		return false
 	}
 	switch r.State {
 	case "accepted":
-		return (mode == "direct" || mode == "queue") && api.ValidUUID(r.Epoch) && r.ActualRoot != "" && r.AcceptedItem != ""
+		return (mode == "direct" || canQueue(mode)) && api.ValidUUID(r.Epoch) && r.ActualRoot != "" && r.AcceptedItem != ""
 	case "steered":
-		return mode == "direct" && api.ValidUUID(r.Epoch) && r.ActualRoot != "" && r.AcceptedItem != ""
+		return (mode == "direct" || mode == directQuestion) && api.ValidUUID(r.Epoch) && r.ActualRoot != "" && r.AcceptedItem != ""
 	case "queued":
-		return (mode == "queue" || mode == "action") && r.ActualRoot == ""
+		return (canQueue(mode) || mode == "action") && r.ActualRoot == ""
 	case "claimed", "refused", "unknown":
 		return r.ActualRoot == ""
 	case "invalid", "conflict", "failed", "interrupted":
@@ -474,6 +519,13 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 		if err := validateInput(input); err != nil {
 			return false, err
 		}
+		if question, exists := d.Questions[id]; exists {
+			if question.Decision != "answer" || question.GroupID != input.MessageQuestionID || question.Handle != input.Home {
+				return false, ErrStale
+			}
+		} else if input.MessageQuestionID != "" {
+			return false, ErrStale
+		}
 		if input.Home != "" {
 			c, err := d.collection(input.Home)
 			if err != nil {
@@ -495,7 +547,7 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 			claim.QueueEditUpload = len(edit.Attachments) > 0
 			// Mark the original claim before dispatch. The writer atomically selects
 			// the effective references with the edit, including after a lost answer.
-			if original, ok := d.Inputs[a.TargetID]; !discard && ok && original.Mode == "queue" && original.Receipt.Target == input.Target {
+			if original, ok := d.Inputs[a.TargetID]; !discard && ok && canQueue(original.Mode) && original.Receipt.Target == input.Target {
 				original.QueueEditAttempted = true
 				d.Inputs[a.TargetID] = original
 			}

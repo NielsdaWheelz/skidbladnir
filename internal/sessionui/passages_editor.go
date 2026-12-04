@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -125,7 +126,7 @@ type passageSendResponse struct {
 }
 
 func passageSegmentSize(segment api.ReviewSegment) int {
-	if segment.Citation != nil || segment.PullRequest != nil {
+	if segment.Citation != nil || segment.PullRequest != nil || segment.ReviewComment != nil {
 		return 1
 	}
 	if segment.Text == nil {
@@ -716,6 +717,9 @@ func passageSameSegment(a, b api.ReviewSegment) bool {
 	if a.PullRequest != nil && b.PullRequest != nil {
 		return *a.PullRequest == *b.PullRequest
 	}
+	if a.ReviewComment != nil && b.ReviewComment != nil {
+		return reflect.DeepEqual(a.ReviewComment, b.ReviewComment) // a chip holds its read by pointer
+	}
 	return a.Citation != nil && b.Citation != nil && a.Citation.ID == b.Citation.ID
 }
 
@@ -743,6 +747,8 @@ func modeUnavailableLabel(reason string) string {
 		return "codex accepts /compact without instructions"
 	case "compaction_history_unavailable":
 		return "conversation history unavailable · reconnect to compact"
+	case "queue_quote_changed":
+		return "recall this message to edit its code quotes"
 	case "queue_command_changed":
 		return "recall this message to change it into a different command"
 	case "start_a_conversation_before_compacting":
@@ -775,6 +781,11 @@ func (p *passageView) deliveryHints() string {
 		hints = append(hints, "ctrl+r history")
 	}
 	files := *p.composerAttachments(p.note)
+	if p.latest.Target != nil {
+		if problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files)); problem != "" {
+			return problem + "  ·  option+f attachments"
+		}
+	}
 	if p.supportsDelivery("direct") && p.attachmentsFit("direct", files) {
 		label := "enter send"
 		thread, offer := p.returnCompaction()
@@ -935,6 +946,11 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	}
 	if !p.attachmentsFit(mode, files) {
 		p.notice = "attachments unavailable in this send mode"
+		if p.latest.Target != nil {
+			if reason := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files)); reason != "" {
+				p.notice = reason
+			}
+		}
 		return nil
 	}
 	if !p.note && (p.local.Dirty || p.local.Edit != nil) {

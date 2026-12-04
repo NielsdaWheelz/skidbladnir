@@ -238,7 +238,7 @@ internal fun LocalImagePreview(file: File, name: String, failed: (String) -> Uni
 }
 
 @Composable
-private fun LocalMediaPreview(file: File, name: String, video: Boolean, failed: (String) -> Unit) {
+internal fun LocalMediaPreview(file: File, name: String, video: Boolean, failed: (String) -> Unit) {
     var player by remember(file) { mutableStateOf<VideoView?>(null) }
     var duration by remember(file) { mutableIntStateOf(0) }
     var position by remember(file) { mutableIntStateOf(0) }
@@ -288,6 +288,7 @@ internal fun LocalWebPreview(file: File, name: String, diagram: Boolean = false)
     AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
         WebView(ctx).apply {
             contentDescription = name
+            settings.blockNetworkLoads = true
             settings.javaScriptEnabled = false
             settings.allowFileAccess = false
             settings.allowContentAccess = false
@@ -321,7 +322,7 @@ internal fun LocalWebPreview(file: File, name: String, diagram: Boolean = false)
 }
 
 @Composable
-private fun LocalPdfPreview(file: File, failed: (String) -> Unit) {
+internal fun LocalPdfPreview(file: File, failed: (String) -> Unit) {
     var index by remember(file) { mutableIntStateOf(0) }
     var pages by remember(file) { mutableIntStateOf(0) }
     var image by remember(file, index) { mutableStateOf<Bitmap?>(null) }

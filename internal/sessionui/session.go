@@ -227,6 +227,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if r, ok := message.(defaultsRead); ok {
 		return m, m.settleDefaults(r)
 	}
+	if r, ok := message.(attachmentPreviewRead); ok {
+		r.apply()
+		return m, nil
+	}
 	if r, ok := message.(draftPromptRead); ok {
 		return m, m.acceptDraftPrompt(r)
 	}

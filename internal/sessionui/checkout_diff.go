@@ -83,14 +83,16 @@ func reviewError(err error) string {
 }
 
 type checkoutDiff struct {
-	basePicker       *diffBasePicker
-	basePref         string
-	markdown         *workspaceMarkdownEdit
-	markdownStatus   string
-	markdownWriter   bool
-	markdownPending  bool
-	markdownRecovery string
-	markdownResume   *markdownSelection
+	basePicker *diffBasePicker
+	basePref   string
+
+	quote      *codeQuote
+	quoteOffer string             // composer the host can add lines to: "draft", "note" or none
+	marks      []codeMark         // notes of captured or saved quotes shown beneath their lines
+	saved      *api.ReviewComment // this reader shows a chip's saved copy, not a source
+	cursor     string             // cursor of the request that produced the book's first page
+	codeRows   map[int][]int      // per block, first bytes of its whole source lines
+	rowsY      []int              // screen offset of each painted text row
 
 	visualCancel  context.CancelFunc
 	workspace     string
@@ -110,11 +112,12 @@ type checkoutDiff struct {
 }
 
 type checkoutMore struct {
-	base  string
-	first bool
-	view  *checkoutDiff
-	page  api.ReviewPage
-	err   error
+	base   string
+	cursor string
+	first  bool
+	view   *checkoutDiff
+	page   api.ReviewPage
+	err    error
 }
 
 func RunCheckoutDiff(ctx context.Context, input, output *os.File) error {
@@ -150,18 +153,37 @@ func (m *checkoutDiff) fetchBase(base, cursor string) tea.Cmd {
 		request.Latest = cursor == ""
 	}
 	return func() tea.Msg {
-		var page api.ReviewPage
-		var err error
-		if request.Epoch != "" {
-			page, err = m.client.ReviewDiff(m.ctx, m.ref, request)
-		} else {
-			err = m.client.Review(m.ctx, m.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
-		}
-		return checkoutMore{view: m, page: page, err: err, base: base, first: cursor == ""}
+		page, err := m.read(request)
+		return checkoutMore{view: m, page: page, err: err, base: base, cursor: cursor, first: cursor == ""}
 	}
 }
 
+// read asks the source for one page, under the conversation's frozen scope when the request names one.
+func (m *checkoutDiff) read(request api.ReviewPageRequest) (api.ReviewPage, error) {
+	if request.Epoch != "" {
+		return m.client.ReviewDiff(m.ctx, m.ref, request)
+	}
+	var page api.ReviewPage
+	err := m.client.Review(m.ctx, m.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
+	return page, err
+}
+
 func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if m.quote != nil {
+		switch msg := message.(type) {
+		case tea.KeyPressMsg:
+			return m, m.quoteKey(msg)
+		case tea.PasteMsg:
+			if q := m.quote; q.noting && q.sent == nil {
+				q.text += strings.ReplaceAll(strings.ReplaceAll(msg.Content, "\r\n", "\n"), "\r", "\n")
+				m.reveal()
+			}
+			return m, nil
+		case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+			m.quotePointer(msg.(tea.MouseMsg))
+			return m, nil
+		}
+	}
 	step := 0
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
@@ -190,7 +212,8 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = ""
 			return m, nil
 		}
-		if m.request.Kind == "edits" || (m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && msg.first {
+		m.codeRows = nil
+		if m.request.Kind == "edits" || msg.first {
 			m.basePicker = nil
 			m.notice, m.copied, m.drag = "", "", false
 			if msg.base != m.request.DiffBase {
@@ -199,12 +222,16 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					m.notice = "could not remember this comparison"
 				}
 			}
-			m.book = capturedPage(msg.page)
+			m.book, m.cursor = capturedPage(msg.page), msg.cursor
+			m.requote()
 			return m, nil
 		}
 		top, anchor, caret := m.book.top, m.book.anchor, m.book.caret
 		m.book.page.Blocks = append(m.book.page.Blocks, msg.page.Blocks...)
 		m.book.page.NewerCursor, m.book.page.ClippedAfter = msg.page.NewerCursor, msg.page.ClippedAfter
+		if msg.page.CodeRevision != m.book.page.CodeRevision {
+			m.book.page.CodeRevision = "" // pages of two revisions cannot anchor a quote
+		}
 		m.book = capturedPage(m.book.page)
 		m.book.top, m.book.anchor, m.book.caret = top, anchor, caret
 		m.notice = ""
@@ -273,15 +300,16 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.notice = "clipboard unavailable"
 		}
-		if msg.Y >= 2 && msg.Y-2 < len(m.rows) {
+		if row, exact := m.rowAt(msg.Y); exact {
 			m.drag = true
 			m.copied = ""
-			m.book.anchor = m.book.atX(m.rows[msg.Y-2], max(0, msg.X-1))
+			m.book.anchor = m.book.atX(row, max(0, msg.X-1))
 			m.book.caret = m.book.anchor
 		}
 	case tea.MouseMotionMsg:
 		if m.drag && len(m.rows) != 0 {
-			m.book.caret = m.book.atX(m.rows[max(0, min(len(m.rows)-1, msg.Y-2))], max(0, msg.X-1))
+			row, _ := m.rowAt(msg.Y)
+			m.book.caret = m.book.atX(row, max(0, msg.X-1))
 		}
 	case tea.MouseReleaseMsg:
 		if m.drag {
@@ -305,11 +333,7 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *checkoutDiff) fileHeading(status string) string {
-	label := "current working copy"
-	if m.markdownRecovery != "" {
-		label = "workspace file on disk"
-	}
-	heading := " " + ansi.Style{}.Bold().Styled(label)
+	heading := " " + ansi.Style{}.Bold().Styled("current working copy")
 	if status != "" {
 		return heading + " · " + displaytext.SingleLine(status)
 	}
@@ -368,6 +392,10 @@ func (m *checkoutDiff) View() tea.View {
 		if len(m.book.page.Gaps) > 0 || m.book.page.OmittedBefore {
 			lines[1] += "  ·  earlier agent edits may be missing"
 		}
+	} else if chip := m.saved; chip != nil {
+		lines[0] = " saved lines · " + displaytext.SingleLine(chip.Label()) + " · esc back"
+		lines[1] = " " + ansi.Style{}.Bold().Styled("saved copy") + " · revision " +
+			ansi.Truncate(displaytext.SingleLine(chip.Revision), 12, "") + " · the current file may differ"
 	}
 	if len(m.book.page.Blocks) == 0 && m.notice == "" {
 		switch m.request.Kind {
@@ -377,12 +405,16 @@ func (m *checkoutDiff) View() tea.View {
 			lines[2] = " no retained edits in this window"
 		}
 	}
-	window := m.book.window(m.width-2, m.book.top, m.height-3)
-	from := window.rowOf(m.book.top)
-	m.rows = window[from:min(len(window), from+m.height-3)]
 	lo, hi := m.book.sorted()
 	inverse := ansi.Style{}.Reverse(true)
-	for y, row := range m.rows {
+	m.rows, m.rowsY = nil, nil
+	for y, shown := range m.screen() {
+		if shown.inserted {
+			lines[y+2] = shown.text
+			continue
+		}
+		row := shown.span
+		m.rows, m.rowsY = append(m.rows, row), append(m.rowsY, y)
 		var line strings.Builder
 		column := 0
 		cells := m.book.blockCells(row.block)
@@ -399,7 +431,7 @@ func (m *checkoutDiff) View() tea.View {
 			start = end
 		}
 		drawn := line.String()
-		if m.request.Kind != "workspace-file" && !m.drag && m.copied == "" {
+		if m.request.Kind != "workspace-file" && (m.saved == nil || m.saved.Start.Side != "file") && !m.drag && m.copied == "" {
 			start := strings.LastIndexByte(text[:row.start], '\n') + 1
 			logical := text[start:]
 			switch {
@@ -413,13 +445,18 @@ func (m *checkoutDiff) View() tea.View {
 				drawn = ansi.Style{}.ForegroundColor(ansi.Red).Styled(drawn)
 			}
 		}
-		lines[y+2] = " " + drawn
+		lines[y+2] = m.gutter(row) + drawn
 	}
 	switch {
+	case m.quote != nil:
+		lines[m.height-1] = " " + m.quoteFooter()
 	case m.notice != "":
 		lines[m.height-1] = " " + m.notice
 	case m.copied != "":
 		lines[m.height-1] = " " + ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy")
+		if m.quoteOffer != "" && m.canQuote() {
+			lines[m.height-1] += "  ·  a add these lines to " + m.quoteOffer
+		}
 	case len(m.book.page.Gaps) != 0 && m.request.Kind != "edits":
 		lines[m.height-1] = " omitted · " + displaytext.SingleLine(strings.Join(m.book.page.Gaps, ", "))
 	case m.request.Kind == "workspace-file" && (m.book.page.ClippedBefore || m.book.page.ClippedAfter || m.book.page.OmittedBefore):
@@ -431,8 +468,14 @@ func (m *checkoutDiff) View() tea.View {
 			lines[m.height-1] = " output clipped"
 		}
 	}
-	if lines[m.height-1] == "" && m.workspace != "" {
+	if lines[m.height-1] == "" && (m.workspace != "" || m.quoteOffer != "" || m.saved != nil) {
 		var hints []string
+		switch {
+		case m.saved != nil && m.saved.Source.Code != nil:
+			hints = append(hints, "enter current lines")
+		case m.quoteOffer != "" && m.canQuote():
+			hints = append(hints, "a add lines to "+m.quoteOffer)
+		}
 		if len(m.book.page.Blocks) > 1 && m.request.Kind == "workspace-diff" {
 			hints = append(hints, "[ prev · ] next file")
 		}
@@ -456,7 +499,6 @@ func (m *checkoutDiff) View() tea.View {
 		}
 		lines[m.height-1] = " " + strings.Join(hints, "  ·  ")
 	}
-	m.paintMarkdown(lines)
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, m.width, "")
 	}

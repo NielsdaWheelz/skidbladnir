@@ -4,6 +4,7 @@ package agentcli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -335,7 +336,7 @@ skid switch --ref REF --id UUID --observe --json
   forks a saved conversation and returns its handle when the child is ready.
   source pins come from skid info --json. --observe reads the original action.
 `},
-	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context | --compact-before-send ITEM] [--image PATH | --document PATH | --file PATH]... [--thread-reference JSON | --pull-request JSON]... [--stdin]
+	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context | --compact-before-send ITEM] [--attach PATH | --image PATH | --document PATH | --file PATH]... [--thread-reference JSON | --pull-request JSON]... [--stdin]
 skid send HANDLE --id UUID --observe
 skid send HANDLE (TEXT | --stdin)
   managed send uses a separate note reservation, leaving the current draft
@@ -353,14 +354,18 @@ skid send HANDLE (TEXT | --stdin)
 	{"action", `skid action HANDLE --id UUID [--epoch UUID] (--stdin | --observe)
   applies a typed managed control read from stdin, or reads the receipt.
   use the operations and targets from skid info HANDLE --json.
-  for queue.edit, use --queue-part INDEX to keep an original file (zero-based) and
-  --file, --image or --document PATH to add one. repeat in final order.
+  for queue.edit, repeat --queue-part INDEX (zero-based) or --attach PATH in the final order.
+  --file, --image and --document keep their explicit byte-exact modes.
   --epoch pins the worker lifetime from the same snapshot.
 `},
-	{"answer", `skid answer HANDLE --id INTERACTION_UUID --action-id UUID --epoch UUID --conversation JSON --stdin [--file PATH]... [--observe]
-  answers an exact qualified interaction using {"answer":"choice","note":"optional"}.
-  attach files to custom questions in input order. an empty answer without files requests skip. --observe reads the saved receipt.
-  include --stdin with --observe to also check the original answer and file descriptors.
+	{"answer", `skid answer HANDLE --id INTERACTION_UUID --action-id UUID --epoch UUID (--conversation JSON | --review-target JSON) [--stdin] [--attach PATH]... [--observe]
+  for a message question use {"responseMode":"message","decision":"answer","mode":"direct","fields":[{"ordinal":0,"values":["choice or text"]}]}.
+  copy the offered ordinals in order. use mode "queue" to queue. for local files set attachmentCount on their field and repeat --attach PATH
+  in field order. use values:[] for a files-only answer. already staged files take descriptors in attachments.
+  dismiss with {"responseMode":"message","decision":"dismiss"}. use --observe with {"responseMode":"message"} to read just the receipt.
+  the original --review-target pins a message question after its writer exits. use its handle or --ref.
+  for a native callback use {"answer":"choice","note":"optional"}. an empty answer without files requests an offered skip.
+  include --stdin with --observe to check the original payload using staged descriptors.
 `},
 	{"result", `skid result UUID (--machine HOST | --machine-id HANDLE)
   reads and verifies the full saved result before printing it.
@@ -523,7 +528,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -536,7 +541,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 		default:
 			return nil, errors.New("unknown option")
 		}
-		if name == "--image" || name == "--document" || name == "--file" || name == "--queue-part" {
+		if name == "--attach" || name == "--image" || name == "--document" || name == "--file" || name == "--queue-part" {
 			*attachments = append(*attachments, attachmentPath{kind: name[2:], path: argument})
 			continue
 		}
@@ -959,7 +964,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 		for _, part := range result.attachments {
-			if operation == "answer" && part.kind != "file" || part.kind == "queue-part" && operation != "action" || operation == "action" && !result.stdin {
+			if part.kind == "queue-part" && operation != "action" || operation == "action" && !result.stdin {
 				return result, invalid
 			}
 		}
@@ -1007,7 +1012,7 @@ func parse(args []string) (command, error) {
 		request.Observe && (!values.has("--id") || result.stdin && operation != "answer") ||
 		request.Objective != "" && (operation != "start" || request.ID == "" || request.Observe) ||
 		operation == "action" && request.ID == "" ||
-		operation == "answer" && (request.ID == "" || request.AnswerActionID == "" || request.Epoch == "" || !result.stdin && !request.Observe || !values.has("--conversation")) {
+		operation == "answer" && (request.ID == "" || request.AnswerActionID == "" || request.Epoch == "" || !result.stdin && !request.Observe || values["--conversation"] == "" && values["--review-target"] == "") {
 		return result, invalid
 	}
 	if argument := values["--conversation"]; argument != "" {
@@ -1163,7 +1168,7 @@ func parse(args []string) (command, error) {
 	}
 	if argument := values["--review-target"]; argument != "" {
 		var target api.ReviewTarget
-		if operation != "send" && operation != "side-chat" && operation != "switch" || request.ID == "" || request.Epoch == "" ||
+		if operation != "send" && operation != "side-chat" && operation != "switch" && operation != "answer" || request.ID == "" || request.Epoch == "" ||
 			len(argument) > 4096 || strictjson.Decode([]byte(argument), &target) != nil ||
 			!api.ValidPeerForeground(target.Foreground) || !api.ValidSHA256(target.Account) ||
 			target.Profile == "" || target.Thread == "" {
@@ -1317,11 +1322,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = fleetclient.MaximumManagedResultBytes
 		case "answer":
 			limit = api.QuestionAnswerWireLimit
-		case "send", "reply", "start":
-			limit = api.PromptWireLimit
-		case "action":
-			limit = api.WorkspaceMarkdownWireLimit
-		case "draft-edit":
+		case "send", "reply", "start", "action", "draft-edit":
 			limit = api.PromptWireLimit
 		case "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
 			limit = fleetclient.MaximumInputBytes
@@ -1341,7 +1342,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		case "action":
 			var action api.ReviewAction
 			valid = strictjson.Decode(text, &action) == nil && action.Operation != "" && (valid ||
-				action.Operation == "queue.edit" && len(text) <= api.PromptWireLimit || action.Operation == api.WorkspaceMarkdownSave)
+				action.Operation == "queue.edit" && len(text) <= api.PromptWireLimit)
 		case "send", "reply", "start":
 			if !api.ValidPromptString(parsed.request.Text) {
 				return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
@@ -1359,6 +1360,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
 		}
 	}
+	messageQuestion := false
+	if parsed.request.Operation == "answer" && len(parsed.attachments) > 0 {
+		var form struct {
+			ResponseMode string `json:"responseMode"`
+		}
+		messageQuestion = json.Unmarshal([]byte(parsed.request.Text), &form) == nil && form.ResponseMode == "message"
+	}
 	for index, source := range parsed.attachments {
 		if source.kind == "queue-part" {
 			n, err := strconv.Atoi(source.path)
@@ -1373,7 +1381,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		var attachment *fleetclient.ReviewAttachmentFile
 		var err error
-		if parsed.request.Operation == "answer" {
+		if parsed.request.Operation == "answer" && !messageQuestion && source.kind != "attach" {
+			if source.kind != "file" {
+				return render(parsed, fleetclient.Failed("invalid_attachment", "not_sent"), stdout, stderr)
+			}
 			attachment, err = fleetclient.OpenQuestionAttachment(source.path)
 		} else {
 			attachment, err = fleetclient.OpenReviewAttachment(source.path, source.kind)
@@ -1632,6 +1643,8 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		case api.ReviewInteractionReceipt:
 			label := "answer " + value.State
 			switch value.State {
+			case "claimed":
+				label += " · check the original receipt with --observe"
 			case "recorded":
 				label += " · full response unconfirmed"
 			case "submitted":
@@ -1642,6 +1655,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				label += " · check the original receipt with --observe"
 			case "refused":
 				label += " · " + displaytext.SingleLine(value.Reason)
+			}
+			if value.WinnerActionID != "" && value.WinnerActionID != value.ActionID {
+				label += " · won by action " + value.WinnerActionID
 			}
 			fmt.Fprintf(output, "%s · action %s\n", label, value.ActionID)
 		case fleetclient.ManagedResult:

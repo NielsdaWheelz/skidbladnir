@@ -35,6 +35,8 @@ func reviewError(w http.ResponseWriter, err error) {
 		writeError(w, errorInvalidRequest)
 	case errors.Is(err, review.ErrOversize):
 		writeError(w, errorRequestTooLarge)
+	case errors.Is(err, review.ErrReattachImage):
+		writeError(w, apiError{api.Error{Code: "ReviewAttachmentReattach", Message: err.Error()}, http.StatusUnprocessableEntity})
 	case errors.Is(err, review.ErrFilePreview):
 		writeError(w, apiError{api.Error{Code: "FilePreviewUnavailable", Message: err.Error()}, http.StatusUnprocessableEntity})
 	case errors.Is(err, review.ErrMissing):

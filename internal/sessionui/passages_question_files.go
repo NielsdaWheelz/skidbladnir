@@ -16,16 +16,52 @@ type passageQuestionDraft struct {
 	Target api.ReviewTarget      `json:"target"`
 	Epoch  string                `json:"epoch"`
 	Prompt api.ReviewInteraction `json:"prompt"`
-	Files  []passageAttachment   `json:"files,omitempty"`
-	Text   string                `json:"text,omitempty"`
-	Choice int                   `json:"choice"`
+	passageQuestionValue
+	Fields []passageQuestionValue `json:"fields,omitempty"`
+	Field  int                    `json:"field,omitempty"`
+}
+
+type passageQuestionValue struct {
+	Files  []passageAttachment `json:"files,omitempty"`
+	Text   string              `json:"text,omitempty"`
+	Choice int                 `json:"choice"`
 }
 
 func (p *passageView) questionDraft() passageQuestionDraft {
-	if d, ok := p.local.Questions[p.answer.ID]; ok && d.Target == p.answerTarget && d.Epoch == p.answerEpoch && reflect.DeepEqual(d.Prompt, *p.answer) {
-		return d
+	d := p.local.Questions[p.answer.ID]
+	if d.Target == p.answerTarget && d.Epoch == p.answerEpoch && reflect.DeepEqual(d.Prompt, *p.answer) ||
+		p.answer.ResponseMode == "message" && sameAnswerConversation(d.Target, p.answerTarget) &&
+			d.Prompt.ID == p.answer.ID && reflect.DeepEqual(d.Prompt.Fields, p.answer.Fields) {
+		d.Target, d.Epoch = p.answerTarget, p.answerEpoch
+	} else {
+		d = passageQuestionDraft{Target: p.answerTarget, Epoch: p.answerEpoch, Prompt: *p.answer}
+		d.Choice = -1
 	}
-	return passageQuestionDraft{Target: p.answerTarget, Epoch: p.answerEpoch, Prompt: *p.answer, Choice: -1}
+	if len(d.Fields) != len(p.answer.Fields) {
+		d.Fields = make([]passageQuestionValue, len(p.answer.Fields))
+		for i := range d.Fields {
+			d.Fields[i].Choice = -1
+		}
+		d.Field = 0
+	} else {
+		d.Fields = slices.Clone(d.Fields)
+	}
+	return d
+}
+
+func (d *passageQuestionDraft) value(field int) *passageQuestionValue {
+	if len(d.Fields) > 0 {
+		return &d.Fields[field]
+	}
+	return &d.passageQuestionValue
+}
+
+func (d *passageQuestionDraft) allFiles() []passageAttachment {
+	files := slices.Clone(d.Files)
+	for _, field := range d.Fields {
+		files = append(files, field.Files...)
+	}
+	return files
 }
 
 func (p *passageView) saveQuestion(d passageQuestionDraft) bool {
@@ -51,7 +87,11 @@ func (p *passageView) pruneQuestions() {
 	}
 	var expired []passageQuestionDraft
 	for id, draft := range p.local.Questions {
-		if draft.Target != *p.latest.Target || draft.Epoch != p.latest.Epoch ||
+		same := draft.Target == *p.latest.Target && draft.Epoch == p.latest.Epoch
+		if draft.Prompt.ResponseMode == "message" {
+			same = sameAnswerConversation(draft.Target, *p.latest.Target)
+		}
+		if !same ||
 			!slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return q.ID == id }) {
 			expired = append(expired, draft)
 		}
@@ -69,14 +109,20 @@ func (p *passageView) pruneQuestions() {
 		return
 	}
 	for _, draft := range expired {
-		for _, file := range draft.Files {
+		for _, file := range draft.allFiles() {
 			p.releaseAttachment(file)
 		}
 	}
 }
 
 func (p *passageView) questionAllowsFiles() bool {
-	return p.answer != nil && p.answerManaged && p.answer.AllowsAttachments && p.answer.AllowsText &&
+	if p.answer == nil {
+		return false
+	}
+	if p.answer.ResponseMode == "message" {
+		return p.messageQuestionWritable() && p.currentMessageQuestion() && p.answer.Fields[p.answerField].AllowsAttachments
+	}
+	return p.answerManaged && p.answer.AllowsAttachments && p.answer.AllowsText &&
 		p.answer.AnswerUnavailableReason == "" && p.answerAttempt() == nil && p.answerFeedback == "" &&
 		p.workCurrent && p.latest.Target != nil && *p.latest.Target == p.answerTarget && p.latest.Epoch == p.answerEpoch &&
 		slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, *p.answer) })
@@ -90,11 +136,11 @@ func (p *passageView) questionFilesFit(adding []passageAttachment) bool {
 		}
 	}
 	for _, q := range p.local.Questions {
-		if q.Epoch != p.answerEpoch || q.Target != p.answerTarget ||
+		if !(q.Epoch == p.answerEpoch && q.Target == p.answerTarget || q.Prompt.ResponseMode == "message" && sameAnswerConversation(q.Target, p.answerTarget)) ||
 			(q.Prompt.ID != p.answer.ID && (p.answer.RequestID == "" || q.Prompt.RequestID != p.answer.RequestID)) {
 			continue
 		}
-		for _, file := range q.Files {
+		for _, file := range q.allFiles() {
 			files++
 			if file.Descriptor.Kind == "image" {
 				imageBytes += file.Descriptor.Length
@@ -117,8 +163,16 @@ func (p *passageView) stageQuestion(attempt passageAnswerAttempt, draft passageQ
 	prompt := p.answer
 	return func() tea.Msg {
 		result := passageQuestionStaged{p, prompt, attempt, draft, nil}
-		for i, part := range draft.Files {
-			file, err := fleetclient.OpenQuestionAttachment(p.attachmentPath(part))
+		for i, part := range draft.allFiles() {
+			// A prepared file may contain image bytes intentionally selected
+			// as an ordinary file. Reopen with its chosen disposition.
+			var file *fleetclient.ReviewAttachmentFile
+			var err error
+			if part.Descriptor.Kind == "file" {
+				file, err = fleetclient.OpenReviewAttachment(p.attachmentPath(part), "file")
+			} else {
+				file, err = fleetclient.OpenQuestionAttachment(p.attachmentPath(part))
+			}
 			if err != nil {
 				result.err = fmt.Errorf("could not open %s", part.Descriptor.Name)
 				break
@@ -126,7 +180,7 @@ func (p *passageView) stageQuestion(attempt passageAnswerAttempt, draft passageQ
 			if !file.MatchDraft(part.Descriptor, true) {
 				err = fmt.Errorf("selected file changed")
 			} else {
-				err = p.client.UploadQuestionAttachment(p.ctx, draft.Target, draft.Epoch, attempt.Answer.ActionID, draft.Prompt.ID, i, file)
+				err = p.client.UploadQuestionAttachment(p.ctx, draft.Target, draft.Epoch, attempt.Answer.ActionID, draft.Prompt.ID, draft.Prompt.ResponseMode, i, file)
 			}
 			_ = file.Close()
 			if err != nil {
@@ -147,7 +201,11 @@ func (p *passageView) finishQuestionUpload(result passageQuestionStaged) tea.Cmd
 		p.notice = result.err.Error()
 		return nil
 	}
-	if p.answer != result.prompt || !p.questionAllowsFiles() || !reflect.DeepEqual(result.draft, p.questionDraft()) {
+	writable := p.questionAllowsFiles()
+	if p.answer != nil && p.answer.ResponseMode == "message" {
+		writable = p.messageQuestionWritable()
+	}
+	if p.answer != result.prompt || !writable || !reflect.DeepEqual(result.draft, p.questionDraft()) {
 		p.notice = "question or draft changed during upload · review it again"
 		return nil
 	}
@@ -157,7 +215,7 @@ func (p *passageView) finishQuestionUpload(result passageQuestionStaged) tea.Cmd
 func questionFileNames(files []passageAttachment) string {
 	names := make([]string, 0, len(files))
 	for _, file := range files {
-		names = append(names, file.Descriptor.Name)
+		names = append(names, file.Descriptor.Name+preparationLabel(file.Descriptor, file.SourceName, file.FileOnly))
 	}
 	return strings.Join(names, " · ")
 }

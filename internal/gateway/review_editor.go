@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 var errManagedDestinationChanged = fmt.Errorf("managed destination changed: %w", review.ErrStale)
@@ -79,6 +81,13 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	observe := r.Method == http.MethodPost
+	if !observe && slices.ContainsFunc(in.Segments, func(s api.ReviewSegment) bool { return s.ReviewComment != nil }) {
+		version, err := managedworker.ReviewCompositionTarget(r.Context(), socket, in.Target.Thread, in.Epoch)
+		if err != nil || version.ComposerCodeQuotes != api.ReviewCodeQuoteCapability {
+			reviewError(w, managedworker.ErrSessionProtocol)
+			return
+		}
+	}
 	op := "managed-editor"
 	if observe {
 		op = "managed-editor-receipt"
@@ -171,14 +180,48 @@ func (g *Gateway) cancelManagedPending(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) reviewInteraction(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	in, ok := decodeJSON[api.ReviewInteractionAnswer](w, r)
+	encoded, ok := readJSONBody(w, r)
 	if !ok {
+		return
+	}
+	var in api.ReviewInteractionAnswer
+	if strictjson.Decode(encoded, &in) != nil {
+		writeError(w, errorInvalidRequest)
 		return
 	}
 	if in.Target.Session.TmuxID != r.PathValue("session") {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
+	// A bare receipt-only read predates optional forms. Once the original
+	// offer has disappeared, its durable owner still identifies the response mode.
+	if r.Method == http.MethodPost && in.ReceiptOnly && in.ResponseMode == "" && in.Target.Foreground.Provider == "Codex" {
+		probe := in
+		probe.ResponseMode = "message"
+		if decision, err := g.reviews.ObserveMessageQuestion(id, probe); err == nil {
+			out := api.ReviewInteractionReceipt{ResponseMode: "message", InteractionID: id, ActionID: in.ActionID, Epoch: in.Epoch}
+			receipt, err := g.messageDisposition(r.Context(), out, decision, false)
+			reviewResult(w, receipt, err)
+			return
+		}
+	}
+	// A missing scalar must never be interpreted as the explicit "skip" answer.
+	if in.ResponseMode == "" {
+		var envelope struct {
+			Answer *string `json:"answer"`
+		}
+		if json.Unmarshal(encoded, &envelope) != nil || envelope.Answer == nil || in.Decision != "" || in.Mode != "" || in.Fields != nil {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+	}
+
+	if in.ResponseMode != "" {
+		receipt, err := g.messageQuestion(r.Context(), id, in, r.Method == http.MethodPut)
+		reviewResult(w, receipt, err)
+		return
+	}
+
 	if r.Method == http.MethodPost {
 		receipt, err := g.reviewInteractionReceipt(r.Context(), id, in)
 		reviewResult(w, receipt, err)
@@ -319,7 +362,7 @@ func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device 
 	receipt, err := g.currentReviewInput(ctx, id, false)
 	if errors.Is(err, review.ErrMissing) {
 		var source []api.ReviewSegment
-		if delivery.Input.Scope == "note" && delivery.Input.Automatic == "" && (len(delivery.Citations) != 0 || len(delivery.Input.PullRequests) != 0) {
+		if len(delivery.Input.ReviewComments) != 0 || delivery.Input.Scope == "note" && delivery.Input.Automatic == "" && (len(delivery.Citations) != 0 || len(delivery.Input.PullRequests) != 0) {
 			segments := review.OriginalSegments(delivery)
 			if segments == nil {
 				return receipt, review.ErrStale
@@ -421,6 +464,12 @@ func (g *Gateway) reserveManagedDelivery(ctx context.Context, handle, id, device
 	}
 	if len(req.ThreadReferences) != 0 && !threadReferenceScope(out, req.Target.Thread, req.Epoch) {
 		return api.ReviewDelivery{}, review.ErrStale
+	}
+	if slices.ContainsFunc(req.Segments, func(s api.ReviewSegment) bool { return s.ReviewComment != nil }) {
+		version, err := managedworker.ReviewCompositionTarget(ctx, socket, req.Target.Thread, req.Epoch)
+		if err != nil || version.ComposerCodeQuotes != api.ReviewCodeQuoteCapability {
+			return api.ReviewDelivery{}, managedworker.ErrSessionProtocol
+		}
 	}
 	return g.reviews.Reserve(handle, id, req)
 }

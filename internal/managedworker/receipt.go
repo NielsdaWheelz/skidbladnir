@@ -92,9 +92,32 @@ func QueueSources(stateDir, socket string, receipt api.ReviewReceipt) ([]api.Rev
 	return entry.ThreadReferences, entry.QueueTextChanged, nil
 }
 
+// QuestionQueueEdited compares the waiting answer's immutable and effective
+// text/files in the original receiving worker's atomic journal.
+func QuestionQueueEdited(stateDir, socket string, receipt api.ReviewReceipt, group string) (bool, error) {
+	entries, err := receiptEntries(stateDir, socket)
+	if err != nil {
+		return false, err
+	}
+	entry, ok := entries[receipt.ActionID]
+	if !ok || receipt.State != "queued" || entry.State != "queued" ||
+		!api.ValidUUID(group) || entry.MessageQuestion != group || entry.ActionID != receipt.ActionID ||
+		entry.RequestDigest != receipt.Digest || entry.Thread != receipt.Target.Thread || entry.Epoch != receipt.Epoch {
+		return false, errors.New("question queue receipt changed")
+	}
+	if entry.QueueRevision == "" {
+		return false, nil
+	}
+	if !api.ValidSHA256(entry.QuestionOriginalSHA256) || !api.ValidSHA256(entry.QuestionEffectiveSHA256) {
+		return false, errors.New("question queue content digest missing")
+	}
+	return entry.QuestionOriginalSHA256 != entry.QuestionEffectiveSHA256, nil
+}
+
 // QueueRecovery describes the edited input that the writer kept for a reversible
 // refusal or recall. Upload is the sealed spool that still owns its bytes.
 type QueueRecovery struct {
+	Segments    []api.ReviewSegment     `json:"segments,omitempty"`
 	Message     api.ReviewQueuedMessage `json:"message"`
 	Upload      string                  `json:"upload"`
 	TextChanged bool                    `json:"textChanged"`
@@ -116,9 +139,13 @@ func RecoveredQueue(stateDir, socket string, receipt api.ReviewReceipt) *QueueRe
 }
 
 type durableReceipt struct {
-	QueueRecovery    *QueueRecovery              `json:"queue_recovery"`
-	QueueTextChanged bool                        `json:"queue_text_changed"`
-	ThreadReferences []api.ReviewThreadReference `json:"thread_references"`
+	MessageQuestion         string                      `json:"message_question"`
+	QueueRevision           string                      `json:"queue_revision"`
+	QuestionOriginalSHA256  string                      `json:"question_original_sha256"`
+	QuestionEffectiveSHA256 string                      `json:"question_effective_sha256"`
+	QueueRecovery           *QueueRecovery              `json:"queue_recovery"`
+	QueueTextChanged        bool                        `json:"queue_text_changed"`
+	ThreadReferences        []api.ReviewThreadReference `json:"thread_references"`
 	Response
 	QueueUploadReleased bool   `json:"queue_upload_released"`
 	RequestDigest       string `json:"request_digest"`

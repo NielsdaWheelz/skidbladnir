@@ -1,6 +1,7 @@
 package dev.niels.skidbladnir
 
 import android.content.ClipboardManager
+import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
@@ -45,10 +46,11 @@ internal fun Modifier.passageKeys(send: (() -> Unit)?, queue: (() -> Unit)?, esc
         }
     }
 
-/** Shows each citation placeholder as its message-order number `[n]`, one atomic, tappable unit. */
+/** Shows each citation placeholder as its message-order number `[n]` and each code quote by its file and lines, atomic, tappable units. */
 internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewThreadReference>) : VisualTransformation {
     val citations = mutableMapOf<Int, Pair<Int, ReviewCitation>>()
     private val pulls = mutableMapOf<Int, PullRequestContext>()
+    val quotes = mutableMapOf<Int, ReviewComment>()
     private val threadLinks = (if (threads.isEmpty()) emptyList() else threadReferenceLinks(segments.fieldText()))
         .filter { link -> threads.any { it.contextId == link.groupValues[1] } }
         .associateBy { it.range.first }
@@ -57,12 +59,13 @@ internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewTh
         var number = 0
         for (segment in segments) {
             segment.citation?.let { citations[at] = ++number to it }; segment.pullRequest?.let { pulls[at] = it }
+            segment.reviewComment?.let { quotes[at] = it }
             at += segment.text?.length ?: 1
         }
     }
 
     override fun filter(text: AnnotatedString): TransformedText {
-        if (citations.isEmpty() && pulls.isEmpty() && threadLinks.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        if (citations.isEmpty() && pulls.isEmpty() && quotes.isEmpty() && threadLinks.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
         val starts = IntArray(text.length + 1)
         val originals = mutableListOf<Int>()
         val display = buildAnnotatedString {
@@ -78,6 +81,9 @@ internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewTh
                         withStyle(SpanStyle(color = Ink, background = Gold)) { append("[${chip.first}]") }
                     }
                     pulls[index] != null -> withStyle(SpanStyle(color = Ink, background = Gold)) { append("[#${pulls.getValue(index).number}]") }
+                    quotes[index] != null -> withAnnotation("reviewComment", index.toString()) {
+                        withStyle(SpanStyle(color = Ink, background = Gold)) { append("[${quotes.getValue(index).chip()}]") }
+                    }
                     thread != null -> withStyle(SpanStyle(color = Gold)) { append(thread.value.substringBefore("](") + "]") }
                     else -> append(text[index])
                 }
@@ -115,8 +121,10 @@ private fun committedPaste(before: TextFieldValue, after: TextFieldValue,
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun SegmentField(field: DraftField, label: String, onChange: (TextFieldValue) -> Unit,
     onCitation: (ReviewCitation) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    onReviewComment: (ReviewComment) -> Unit = {},
     threadReferences: List<ReviewThreadReference> = emptyList(), compact: Boolean = false,
     onPasteReference: ((TextRange, ComposerFragment) -> Unit)? = null,
+    onPasteFiles: ((List<Uri>) -> Unit)? = null,
     onPaste: ((TextFieldValue, TextRange, String) -> Boolean)? = null) {
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     fun clipboardText() = clipboard.primaryClip?.explicitComposerText()
@@ -128,7 +136,16 @@ private fun committedPaste(before: TextFieldValue, after: TextFieldValue,
         accept(range, fragment)
         return true
     }
+    fun clipboardFiles(): List<Uri>? {
+        if (onPasteFiles == null) return null
+        val data = clipboard.primaryClip ?: return null
+        return (0 until data.itemCount).map { index ->
+            val item = data.getItemAt(index)
+            item.uri?.takeIf { it.scheme == "content" && item.intent == null && item.text.isNullOrEmpty() } ?: return null
+        }.takeIf { it.isNotEmpty() }
+    }
     fun pasteFromClipboard(plain: Boolean): Boolean {
+        if (!plain) clipboardFiles()?.let { onPasteFiles?.invoke(it); return true }
         val clip = clipboardText() ?: return true
         val value = field.value
         val range = value.selection
@@ -142,7 +159,9 @@ private fun committedPaste(before: TextFieldValue, after: TextFieldValue,
     }.semantics {
         pasteText { pasteFromClipboard(false) }
     }.filterTextContextMenuComponents { it.key != TextContextMenuKeys.PasteKey }.appendTextContextMenuComponents {
-        if (clipboardText() != null) {
+        if (clipboardFiles() != null) {
+            item("skid-paste-files", "Paste files") { pasteFromClipboard(false); close() }
+        } else if (clipboardText() != null) {
             val rich = onPasteReference != null && clipboard.primaryClip?.composerFragment() != null
             item("skid-paste", if (rich) "Paste with references" else "Paste") { pasteFromClipboard(false); close() }
             item("skid-paste-plain", "Paste as text") { pasteFromClipboard(true); close() }
@@ -177,16 +196,19 @@ private fun committedPaste(before: TextFieldValue, after: TextFieldValue,
                     val text = measured.layoutInput.text
                     val glyph = listOf(caret, caret - 1).firstOrNull { it in text.indices && measured.getBoundingBox(it).contains(down.position) }
                         ?: return@awaitEachGesture
-                    val mapped = text.getStringAnnotations("citation", glyph, glyph + 1).singleOrNull()?.item?.toIntOrNull()
+                    val chip = text.getStringAnnotations(glyph, glyph + 1).singleOrNull { it.tag == "citation" || it.tag == "reviewComment" }
                         ?: return@awaitEachGesture
-                    val citation = display.citations[mapped]?.second ?: return@awaitEachGesture
+                    val mapped = chip.item.toIntOrNull() ?: return@awaitEachGesture
+                    val citation = display.citations[mapped]?.second
+                    val quote = display.quotes[mapped]
+                    if (citation == null && quote == null) return@awaitEachGesture
                     down.consume()
                     do {
                         val contact = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
                         if ((contact.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
                         contact.consume()
                     } while (contact.pressed)
-                    onCitation(citation)
+                    if (citation != null) onCitation(citation) else onReviewComment(requireNotNull(quote))
                 }
             },
             enabled = enabled, textStyle = MaterialTheme.typography.bodyLarge.copy(color = Bone), visualTransformation = display,

@@ -76,8 +76,12 @@ func (p *passageView) recheckDiff() {
 		if p.diff.visualCancel != nil {
 			p.diff.visualCancel()
 		}
-		p.diff = nil
 		p.notice = "diff scope changed · reopen"
+		if q := p.diff.quote; q != nil && q.text != "" {
+			p.keptCodeNote = q.text
+			p.notice += " · note kept for the next lines"
+		}
+		p.diff = nil
 	}
 }
 

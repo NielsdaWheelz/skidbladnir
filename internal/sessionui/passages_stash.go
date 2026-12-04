@@ -199,7 +199,7 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 				p.notice = "cannot stash this file here · remove it or select a local copy"
 				return nil
 			}
-			copy := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, StashEnvironment: entry.Origin.Environment, StashExpires: file.StashExpires}
+			copy := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, SourceName: file.SourceName, FileOnly: file.FileOnly, StashEnvironment: entry.Origin.Environment, StashExpires: file.StashExpires}
 			if copy.StashExpires == 0 {
 				copy.StashExpires = now.Add(24 * time.Hour).Unix()
 			}
@@ -489,6 +489,8 @@ func (e passageStashEntry) text() string {
 			text.WriteString(part.PullRequest.Prompt())
 		} else if part.Citation != nil {
 			text.WriteString("[" + part.Citation.Text + "]")
+		} else if part.ReviewComment != nil {
+			text.WriteString("[" + part.ReviewComment.Label() + "]")
 		}
 	}
 	for _, file := range e.Files {

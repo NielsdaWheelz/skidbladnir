@@ -156,6 +156,7 @@ type ReviewWorkflowSource struct {
 }
 
 type ReviewDeliveryRequest struct {
+	MessageQuestionID string `json:"-"` // Set only after the question owner validates the reply.
 	MCPAppSource      string `json:"-"` // Bound by the receiving app route.
 	GoalCommand       bool   `json:"goalCommand,omitempty"`
 	CompactCommand    bool   `json:"compactCommand,omitempty"`
@@ -180,11 +181,13 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
-	MCPAppSource      string                  `json:"mcpAppSource,omitempty"`
-	PullRequests      []PositionedPullRequest `json:"pullRequests,omitempty"`
-	GoalCommand       bool                    `json:"goalCommand,omitempty"`
-	CompactCommand    bool                    `json:"compactCommand,omitempty"` // Frozen from the original text-only composer.
-	CompactBeforeSend string                  `json:"compactBeforeSend,omitempty"`
+	ReviewComments    []PositionedReviewComment `json:"reviewComments,omitempty"`
+	MessageQuestionID string                    `json:"messageQuestionId,omitempty"`
+	MCPAppSource      string                    `json:"mcpAppSource,omitempty"`
+	PullRequests      []PositionedPullRequest   `json:"pullRequests,omitempty"`
+	GoalCommand       bool                      `json:"goalCommand,omitempty"`
+	CompactCommand    bool                      `json:"compactCommand,omitempty"` // Frozen from the original text-only composer.
+	CompactBeforeSend string                    `json:"compactBeforeSend,omitempty"`
 
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`

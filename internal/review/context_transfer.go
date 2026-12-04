@@ -129,7 +129,8 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 		(req.Range == nil) != (history == nil) {
 		return zero, ErrInvalid
 	}
-	question, markers, _, err := renderSegments(req.Question)
+	body, err := renderSegments(req.Question)
+	question, markers := body.text, body.markers
 	if len(question) > api.ReviewTextLimit {
 		return zero, ErrOversize
 	}

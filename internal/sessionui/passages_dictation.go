@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"io"
 	"os"
 	"os/exec"
@@ -143,15 +144,7 @@ func localDesktopHelper(name string) string {
 }
 
 func installedManagedLibexec() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	exe, err = filepath.EvalSymlinks(exe)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(exe), "managed", "libexec"), nil
+	return fleetclient.InstalledManagedLibexec()
 }
 
 func (p *passageView) cancelDictation() {

@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Read a paused preview client's state before retiring its markdown editor."""
+
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def fail(error):
+    raise error
+
+
+def entries(root):
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        return
+    if root.is_symlink() or not root.is_dir():
+        sys.exit(f"expected a directory at {root}")
+    for folder, dirs, files in os.walk(root, onerror=fail):
+        for name in sorted(files + [d for d in dirs if (Path(folder) / d).is_symlink()]):
+            yield Path(folder) / name
+
+
+if len(sys.argv) != 2:
+    sys.exit("usage: check-preview-markdown /absolute/client/state")
+state = Path(sys.argv[1])
+if not state.is_absolute() or not state.is_dir():
+    sys.exit("supply the client's existing absolute state directory")
+
+copies = []
+for path in entries(state / "markdown-edits"):
+    if path.is_symlink():
+        copies.append({"path": str(path), "link": os.readlink(path)})
+    elif path.is_file():
+        copies.append({"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    else:
+        sys.exit(f"inspect unexpected recovery entry: {path}")
+
+pending = []
+for path in entries(state / "passage-viewer"):
+    if path.parent.parent != state / "passage-viewer" or path.suffix != ".json":
+        continue
+    receipt = json.loads(path.read_bytes()).get("workReceipt") or {}
+    if receipt.get("action", {}).get("operation") == "workspace.markdown.save":
+        pending.append({"journal": str(path), "id": receipt["id"]})
+
+print(json.dumps({"state": str(state), "files": sorted(copies, key=lambda f: f["path"]),
+                  "pending": sorted(pending, key=lambda r: r["journal"])}))
+sys.exit(1 if pending else 0)

@@ -318,6 +318,26 @@ action. no terminal shutdown is implied by exit 2.
 After the hub updates, `skid status` lists it at its old version until you run
 `skid connect` on it ([issue](issues/hub-self-report-after-update.md)).
 
+### retiring the preview markdown editor
+
+pause new edits. keep the old clients, workers and gateways running until
+any open editors finish and outstanding saves settle. on each preview client,
+including a separate rc install, run the check from the new source checkout
+with that client's actual absolute state directory.
+
+```sh
+python3 -I scripts/check-preview-markdown "$client_state" > "$receipt_dir/markdown-recovery.json"
+```
+
+retain the receipt for each state directory. it lists exact recovery paths,
+file digests and pending reader action ids. observe each pending save by its
+original id on the old host and reopen the old reader to settle its journal.
+include saves initiated by direct callers. if a save remains uncertain, keep
+its intended text and compare it with the workspace file before deciding how
+to reconcile it. a later edit can obscure an earlier successful save. rerun
+the check after settlement. preserve the listed files at their original paths
+through the upgrade and verify their digests afterward.
+
 ### upgrading from v0.37.0
 
 use the new release’s verified bootstrap for this transition. the released

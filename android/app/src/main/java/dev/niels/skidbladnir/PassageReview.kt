@@ -25,12 +25,29 @@ internal class Reading(val blocks: List<ReviewBlock>) {
         val end get() = start + block.visibleText.length
     }
     val windows = mutableListOf<Window>()
+    private val questionSummaries = mutableListOf<IntRange>()
     val text = buildString {
         var previous: ReviewBlock? = null
         for (block in blocks) {
             if (previous != null) append(if (block.continues(previous)) "" else "\n\n")
             windows += Window(block, length)
             append(block.visibleText)
+            val question = block.messageQuestion
+            if (question?.isMessageQuestion == true && !block.moreInItem) {
+                val start = length
+                append('\n').append(when (question.status) {
+                    null -> "Optional question · pending"
+                    "claimed" -> "Answer claimed · awaiting delivery"
+                    else -> messageQuestionOutcome(question.status, !question.answerRoot.isNullOrBlank()) ?: "Answer outcome unknown"
+                })
+                if (question.status == "refused") question.answerUnavailableReason?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
+                for ((index, field) in question.fields.withIndex()) {
+                    val answer = question.answers.firstOrNull { it.ordinal == field.ordinal } ?: continue
+                    append("\n").append(index + 1).append(". ")
+                    append((answer.values + answer.attachments.map { it.name }).joinToString(" · "))
+                }
+                questionSummaries += start until length
+            }
             previous = block
         }
     }
@@ -49,17 +66,21 @@ internal class Reading(val blocks: List<ReviewBlock>) {
     }?.block?.detail
 
     /** The anchors a utf-16 selection covers, snapped outward to grapheme boundaries; null if any part is unfinished. */
-    fun anchors(start: Int, end: Int): List<ReviewAnchor>? = windows.mapNotNull { w ->
-        val words = w.block.visibleText
-        val from = (minOf(start, end) - w.start).coerceIn(0, words.length)
-        val to = (maxOf(start, end) - w.start).coerceIn(0, words.length)
-        if (from == to) return@mapNotNull null
-        if (!w.block.sealed || w.block.source.word("kind") != "item") return null
-        val first = snapToGrapheme(words, from, forward = false)
-        val last = snapToGrapheme(words, to, forward = true)
-        val excerpt = words.substring(first, last)
-        val startByte = w.block.startByte + words.substring(0, first).encodeToByteArray().size
-        ReviewAnchor(w.block.source, startByte, startByte + excerpt.encodeToByteArray().size, text = excerpt)
+    fun anchors(start: Int, end: Int): List<ReviewAnchor>? {
+        // Dispositions and answers are UI annotations. Their characters have no native source offsets.
+        if (questionSummaries.any { minOf(start, end) <= it.last && maxOf(start, end) > it.first }) return null
+        return windows.mapNotNull { w ->
+            val words = w.block.visibleText
+            val from = (minOf(start, end) - w.start).coerceIn(0, words.length)
+            val to = (maxOf(start, end) - w.start).coerceIn(0, words.length)
+            if (from == to) return@mapNotNull null
+            if (!w.block.sealed || w.block.source.word("kind") != "item") return null
+            val first = snapToGrapheme(words, from, forward = false)
+            val last = snapToGrapheme(words, to, forward = true)
+            val excerpt = words.substring(first, last)
+            val startByte = w.block.startByte + words.substring(0, first).encodeToByteArray().size
+            ReviewAnchor(w.block.source, startByte, startByte + excerpt.encodeToByteArray().size, text = excerpt)
+        }
     }
 
     /**
@@ -121,6 +142,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
     private val pollLock = Mutex()
     private var refreshWindow = false
     var notificationPrompt by mutableStateOf<ReviewInteraction?>(null)
+    var messageQuestionOpen = false
     var workCurrent by mutableStateOf(false)
         private set
     var latest by mutableStateOf<ConversationPage?>(null)

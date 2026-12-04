@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
@@ -531,9 +533,6 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		return api.ReviewReceipt{}, err
 	}
 	var attachments []api.ReviewAttachment
-	for _, file := range request.Attachments {
-		attachments = append(attachments, file.Descriptor)
-	}
 	if request.Operation == "send" {
 		var prior api.ReviewDelivery
 		err := client.Review(ctx, ref.Machine, http.MethodGet, deliveryPath, nil, &prior)
@@ -543,6 +542,27 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 				prior.Input.SessionProtocol != api.ManagedSessionProtocol || prior.Input.Action != nil ||
 				prior.Input.Mode != "queue" && prior.Input.Mode != "direct" {
 				return Failed("ReviewStale", "not_sent")
+			}
+			if !request.Observe {
+				// An exact replay is checked against the original receiving route.
+				// A different current turn or provider cannot change its payload.
+				operation := api.ReviewAttachmentOperation(prior.Input.Mode, prior.Input.ObservedRoot, prior.Input.FreshContext)
+				if len(request.Attachments) != len(prior.Input.Attachments) {
+					return Failed("ReviewStale", "not_sent")
+				}
+				for i, file := range request.Attachments {
+					route := AttachmentRoute{Provider: prior.Input.Target.Foreground.Provider, Operation: operation, Types: []string{prior.Input.Attachments[i].MediaType}}
+					for _, earlier := range attachments {
+						route.Types = append(route.Types, earlier.MediaType)
+					}
+					if err := file.resolve(ctx, []AttachmentRoute{route}, attachments); err != nil {
+						if errors.Is(err, review.ErrImageHelper) {
+							return selectionFailure(err)
+						}
+						return Failed("ReviewStale", "not_sent")
+					}
+					attachments = append(attachments, file.Descriptor)
+				}
 			}
 			if request.Observe {
 				// An observer supplies the action id. Its disposition belongs to the sealed send.
@@ -573,7 +593,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			if !validReceipt(out) || out.Digest != prior.Digest || out.Epoch != prior.Input.Epoch || out.Target != prior.Input.Target {
 				return Failed("protocol_error", "unknown")
 			}
-			return success(out)
+			return attachmentReceipt(out, prior.Input.Attachments)
 		}
 		if request.Observe || !asideFailure(err, "ReviewNotFound") {
 			return reviewFailure(err)
@@ -600,6 +620,14 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	}
 	if !matchesTarget(*view.Target) {
 		return Failed("ReviewStale", "not_sent")
+	}
+	if request.Operation == "send" {
+		operation := api.ReviewAttachmentOperation(request.Mode, view.CurrentRoot, request.FreshContext)
+		route := AttachmentRoute{Provider: view.Target.Foreground.Provider, Operation: operation, Types: view.AttachmentTypes[operation]}
+		attachments, err = request.selectedAttachments(ctx, []AttachmentRoute{route})
+		if err != nil {
+			return selectionFailure(err)
+		}
 	}
 	if request.Operation == "send" && len(attachments) == 0 && len(threadReferences) == 0 && len(pullPositions) == 0 {
 		if strings.EqualFold(api.TrimPromptText(request.Text), "/usage-limits") {
@@ -661,9 +689,12 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		if err := strictjson.Decode([]byte(request.Text), &action); err != nil || action.Operation == "" {
 			return Failed("invalid_input", "not_sent")
 		}
-		if len(attachments)+len(request.QueueParts) != 0 {
+		if len(request.Attachments)+len(request.QueueParts) != 0 {
 			if err := client.stageQueueParts(ctx, ref, request, view, &action); err != nil {
 				return reviewFailure(err)
+			}
+			if err := json.Unmarshal(action.Arguments["attachments"], &attachments); err != nil {
+				return Failed("invalid_attachment", "not_sent")
 			}
 		}
 		input.Action = &action
@@ -690,7 +721,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if !validReceipt(out) || out.Target != *view.Target || out.Epoch != view.Epoch || out.Digest != hex.EncodeToString(digest[:]) {
 		return Failed("protocol_error", "unknown")
 	}
-	return success(out)
+	return attachmentReceipt(out, attachments)
 }
 
 type ManagedResult struct {

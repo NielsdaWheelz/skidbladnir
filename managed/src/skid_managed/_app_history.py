@@ -132,7 +132,7 @@ def _role(kind: str) -> str:
 
 
 def _message_source(row: dict[str, Any]) -> str:
-    return _json({**row["source"], **{key: row[key] for key in ("detail", "shellLines", "figures") if row.get(key)}})
+    return _json({**row["source"], **{key: row[key] for key in ("detail", "shellLines", "figures", "authoredAction") if row.get(key)}})
 
 
 def _json(value: object) -> str:
@@ -160,7 +160,8 @@ class AppHistory:
             binding["native"],
             binding["provider"],
         )
-        self.question_files = QuestionFiles(results, binding["account"])
+        self.account = binding["account"]
+        self.question_files = QuestionFiles(results, self.account)
         path = _path(results, self.thread)
         owner = binding["environment"], self.thread
         self.db = open_history(path, owner)
@@ -712,7 +713,7 @@ class AppHistory:
             after = 0 if ascending else 2**63 - 1
         compare, order = (">", "ASC") if ascending else ("<", "DESC")
         found = self.db.execute(
-            f"""SELECT m.sequence,m.session,s.account,s.native,m.source,coalesce(a.body,m.body),
+            f"""SELECT m.sequence,m.session,s.account,s.native,m.source,coalesce(a.body,m.body),a.action,
                    CASE WHEN json_extract(m.source,'$.detail') IS NULL THEN
                       (SELECT json_extract(d.block,'$.detail') FROM details d WHERE d.session=m.session AND d.item=m.item
                        ORDER BY d.rowid DESC LIMIT 1) END
@@ -723,11 +724,14 @@ class AppHistory:
             (after,),
         ).fetchall()
         blocks = []
-        for _, session, account, native, source_json, body, detail in found[:16]:
+        for _, session, account, native, source_json, body, action, detail in found[:16]:
             source = json.loads(source_json)
             selected = source.pop("detail", None)
             shell_lines = source.pop("shellLines", [])
             figures = source.pop("figures", [])
+            echoed_action = source.pop("authoredAction", None)
+            question = source.pop("messageQuestion", None)
+            source.pop("questionPosition", None)
             if source.get("kind") == "pane-output":
                 blocks.append(
                     {
@@ -756,6 +760,10 @@ class AppHistory:
             if source.get("itemKind") in {"mcpToolCall", "tool_result"}:
                 if app := _mcp_apps.offer(self.db, self.thread, session, source["turn"], source["item"]):
                     row["mcpApp"] = app
+            if action or echoed_action:
+                row["authoredAction"] = action or echoed_action
+            if question:
+                row["messageQuestion"] = question
             if figures:
                 row["figures"] = figures
             if shell_lines:
@@ -796,7 +804,7 @@ class AppHistory:
             return json.loads(row[0])
 
     def display(self, row: dict[str, Any]) -> dict[str, Any]:
-        if (isinstance(row, (ProposedPlan, _reply_figures.ReplyMarkdown, _published_html.PublishedCall)) or getattr(row, "images", None)) and "detail" not in row:
+        if (isinstance(row, ProposedPlan | _reply_figures.ReplyMarkdown | _published_html.PublishedCall) or getattr(row, "images", None)) and "detail" not in row:
             # Claude may first supply a full ExitPlanMode item in its canonical journal.
             # Retain that occurrence along with its revision so an inclusive fork can inherit it.
             self.observe(row, origin="native")
@@ -808,12 +816,54 @@ class AppHistory:
         if _role(source.get("itemKind", "")) != "user" or not self._root(row):
             return row
         match = self.db.execute(
-            "SELECT body FROM authored WHERE session=? AND turn=? AND item=?",
+            "SELECT body,action FROM authored WHERE session=? AND turn=? AND item=?",
             (self.session, source["turn"], source["item"]),
         ).fetchone()
-        return {**row, "visibleText": match[0]} if match else row
+        return {**row, "visibleText": match[0], "authoredAction": match[1]} if match else row
 
-    def observe(self, row: dict[str, Any], *, origin: str = "live") -> None:
+    def pending_questions(self, group: str = "") -> list[dict]:
+        rows = self.db.execute(
+            """SELECT json_extract(source,'$.messageQuestion') FROM messages
+               WHERE session=? AND origin='live' AND kind='agentMessage'
+               AND json_type(source,'$.messageQuestion')='object'
+               AND json_extract(source,'$.messageQuestion.status') IS NULL
+               AND (?='' OR json_extract(source,'$.messageQuestion.id')=?) ORDER BY sequence""",
+            (self.session, group, group),
+        )
+        return [json.loads(raw) for (raw,) in rows]
+
+    def bind_question_position(self, turn: str, item: str, archived: str, cutoff: str) -> None:
+        self.db.execute(
+            """UPDATE messages SET source=json_set(source,'$.questionPosition',json_array(?,?))
+               WHERE session=? AND turn=? AND item=? AND kind='agentMessage' AND origin='live'
+               AND json_type(source,'$.messageQuestion')='object' AND json_type(source,'$.questionPosition') IS NULL""",
+            (archived, cutoff, self.session, turn, item),
+        )
+
+    def display_question(self, row: dict, fields: list[dict], *, positional: bool) -> None:
+        source = row["source"]
+        if (
+            not self._root(row) or source.get("originThread") or source.get("provider") != self.provider
+            or source.get("account", self.account) != self.account
+        ):
+            return
+        key = (
+            "json_extract(source,'$.questionPosition')=json_array(?,?)"
+            if positional else "item=?"
+        )
+        address = (source["item"], source["cutoff"]) if positional else (source["item"],)
+        matches = self.db.execute(
+            f"""SELECT json_extract(source,'$.messageQuestion') FROM messages
+                WHERE session=? AND turn=? AND kind='agentMessage' AND origin='live'
+                AND json_type(source,'$.messageQuestion')='object' AND {key} LIMIT 2""",
+            (self.session, source["turn"], *address),
+        ).fetchall()
+        if len(matches) == 1:
+            group = json.loads(matches[0][0])
+            if group["fields"] == fields:
+                row["messageQuestion"] = group
+
+    def observe(self, row: dict[str, Any], *, origin: str = "live", question: list[dict] | None = None) -> None:
         if not self._root(row):
             return
         source = row["source"]
@@ -826,7 +876,8 @@ class AppHistory:
                 """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                    VALUES ((SELECT sequence FROM next_message),?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
                    DO UPDATE SET body=excluded.body,source=excluded.source
-                   WHERE messages.body<>excluded.body OR messages.source<>excluded.source""",
+                   WHERE (messages.body<>excluded.body OR messages.source<>excluded.source)
+                   AND json_type(messages.source,'$.messageQuestion') IS NULL""",
                 (
                     self.session,
                     source["turn"],
@@ -838,6 +889,26 @@ class AppHistory:
                     origin,
                 ),
             )
+
+            if (
+                question and origin == "live" and kind == "agentMessage"
+                and self.provider == source.get("provider") == "codex" and not source.get("originThread")
+                and source.get("account", self.account) == self.account
+            ):
+                turn, item = source["turn"], source["item"]
+                group = {
+                    "id": message_id(self.thread, None, self.provider, self.account, self.native, turn, item),
+                    "kind": "question", "responseMode": "message", "workId": turn,
+                    "message": question[0]["question"], "fields": question, "allowsAttachments": True,
+                }
+                self.db.execute(
+                    """UPDATE messages SET source=json_set(source,'$.messageQuestion',json(?))
+                       WHERE session=? AND turn=? AND item=? AND kind='agentMessage' AND origin='live'
+                       AND json_type(source,'$.messageQuestion') IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM lifecycle WHERE json_extract(body,'$.settledAt') IS NOT NULL)""",
+                    (_json(group), self.session, turn, item),
+                )
+                self.display_question(row, question, positional=False)
 
     async def import_native(
         self, read: Callable[[str, str], Awaitable[dict[str, Any]]], *, adopted: bool
@@ -946,7 +1017,8 @@ def reference_page(
                 raise ValueError("invalid app history cursor")
         messages = db.execute(
             """SELECT m.sequence,m.role,coalesce(a.body,m.body),a.action,s.provider,s.account,
-                      s.native,m.turn,m.item,m.origin,f.public_id,f.action,mc.id,json_extract(mc.metadata,'$.title')
+                      s.native,m.turn,m.item,m.origin,f.public_id,f.action,mc.id,json_extract(mc.metadata,'$.title'),
+                      json_extract(m.source,'$.messageQuestion')
                FROM messages m JOIN sessions s ON s.id=m.session
                LEFT JOIN mcp_apps mc ON mc.session=m.session AND mc.turn=m.turn AND mc.item=m.item
                LEFT JOIN fork_items f ON f.sequence=m.sequence
@@ -972,6 +1044,7 @@ def reference_page(
             inherited_action,
             mcp_id,
             mcp_title,
+            question_json,
         ) in messages:
             if origin == "question":
                 scope = account, native
@@ -1012,6 +1085,13 @@ def reference_page(
                     **({"actionId": action} if action else {}),
                 }
             )
+            if (
+                question_json and origin == "live" and not inherited_id
+                and (not selected or (provider, account, native) == (binding["provider"], binding["account"], binding["native"]))
+            ):
+                group = json.loads(question_json)
+                if group["id"] == public_id:
+                    rows[-1]["messageQuestion"] = group
             if offset + len(part) < len(text):
                 following = _cursor(
                     app,

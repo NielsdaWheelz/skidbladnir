@@ -10,6 +10,8 @@ ship passages first, with managed as the default and native available. the later
 
 **accounts.** the enrolled provider tool owns sign-in, sign-out and credential renewal. skid selects the account.
 
+**workspace review.** the target viewer is read-only, including markdown checkboxes. quote the selected source or diff, or explicitly open an eligible current file in the configured host editor. the linked design governs this cut, optional codex questions and draft attachment previews. [review and attachment design](managed-session-review-inputs.md)
+
 **embedded tools.** an app may ask the receiving client to send text, update or clear the conversation context, copy approved text or save reviewed bytes locally. each effect requires confirmation for the originating app and conversation. actions that change an outside service are outside this release.
 
 **working html.** opening a file makes zero outside connections. the viewer asks once for each site during that preview. approval covers only the displayed scheme, host and port. closing the preview discards its approvals. a viewer that cannot enforce the site choices shows the original html source. approving a site reloads the rendered page and can reset unsent form fields. a submitted form reports the response status when the browser can read it. an unreadable response leaves the outcome unknown. skid never resubmits the form automatically.

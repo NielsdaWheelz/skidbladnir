@@ -45,9 +45,26 @@ func (failure *Failure) Error() string { return failure.Code }
 
 type Result struct {
 	OK bool `json:"ok"`
+	// The CLI reports only the selected manifest joined to its verified receipt.
+	SelectedAttachments []api.ReviewAttachment `json:"-"`
 	// Values are decoded at the owning transport boundary.
 	Value any      `json:"result,omitempty"`
 	Error *Failure `json:"error,omitempty"`
+}
+
+func attachmentReceipt(value any, parts []api.ReviewAttachment) Result {
+	result := success(value)
+	switch receipt := value.(type) {
+	case api.ReviewReceipt:
+		if receipt.State == "accepted" || receipt.State == "steered" || receipt.State == "queued" || receipt.State == "applied" {
+			result.SelectedAttachments = parts
+		}
+	case api.ReviewInteractionReceipt:
+		if api.RecordedInteractionAnswer(receipt.State, receipt.NativeID) && receipt.Reason == "" {
+			result.SelectedAttachments = parts
+		}
+	}
+	return result
 }
 
 func Failed(code, dispatch string) Result {
@@ -406,10 +423,19 @@ type resolved struct {
 // reference needs no inventory except for info, which reports the row.
 func (client *Client) resolve(ctx context.Context, request Request) (resolved, *Failure) {
 	ref := request.Ref
+	if target := request.ReviewTarget; request.Operation == "answer" && target != nil && ref.IsZero() {
+		ref = Reference{Machine: target.Session.Machine, TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID}
+		if !ref.valid() || request.Handle != ref.Handle() {
+			return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
+		}
+	}
 	if !ref.IsZero() && (request.Operation != "info" || request.WorkID != "") {
 		selected, ok := client.peerByMachine(ref.Machine)
 		if !ok {
 			return resolved{}, Failed("machine_unknown", "not_sent").Error
+		}
+		if request.Operation == "answer" && request.ReviewTarget != nil && request.Machine != "" && request.Machine != selected.Label && request.Machine != ref.Machine {
+			return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
 		}
 		return resolved{peer: selected, ref: ref}, nil
 	}
@@ -790,6 +816,21 @@ func knownRejection(code string) bool {
 }
 
 func (result Result) Encode(operation string) ([]byte, error) {
+	if len(result.SelectedAttachments) != 0 {
+		switch receipt := result.Value.(type) {
+		case api.ReviewReceipt:
+			result.Value = struct {
+				api.ReviewReceipt
+				Attachments []api.ReviewAttachment `json:"attachments"`
+			}{receipt, result.SelectedAttachments}
+		case api.ReviewInteractionReceipt:
+			result.Value = struct {
+				api.ReviewInteractionReceipt
+				Attachments []api.ReviewAttachment `json:"attachments"`
+			}{receipt, result.SelectedAttachments}
+		}
+	}
+
 	var encoded []byte
 	if operation == "read" && result.OK {
 		read := result.Value.(api.ReadResult)
@@ -801,6 +842,12 @@ func (result Result) Encode(operation string) ([]byte, error) {
 		}
 	}
 	limit := MaximumControlBytes
+	if len(result.SelectedAttachments) > 0 && (operation == "send" || operation == "answer" || operation == "action") {
+		limit = api.ReviewResponseLimit + 32
+	}
+	if receipt, ok := result.Value.(api.ReviewInteractionReceipt); operation == "answer" && ok && len(receipt.Attachments) > 0 {
+		limit = api.ReviewResponseLimit + 32
+	}
 	if operation == "list" {
 		limit = MaximumInventoryBytes
 	}
@@ -851,6 +898,14 @@ func (result Result) ExitCode(operation string) int {
 			return 1
 		}
 	case api.ReviewInteractionReceipt:
+		if value.ResponseMode == "message" {
+			switch value.State {
+			case "sent", "queued", "dismissed", "superseded", "removed":
+				return 0
+			default:
+				return 1
+			}
+		}
 		if !api.RecordedInteractionAnswer(value.State, value.NativeID) {
 			return 1
 		}

@@ -11,11 +11,12 @@ const ReviewWorkspacePath = "/v1/review-workspace"
 
 // Selecting a visual preview reads this exact revision from the same working file.
 type WorkspaceFilePreview struct {
-	Kind      string `json:"kind"`
-	MediaType string `json:"mediaType"`
-	Length    int64  `json:"length"`
-	Revision  string `json:"revision"`
-	Assets    string `json:"assets,omitempty"` // digest of the complete document with its workspace images
+	SourceText bool   `json:"sourceText,omitempty"` // The source rows are original UTF-8 text, suitable for a code quote.
+	Kind       string `json:"kind"`
+	MediaType  string `json:"mediaType"`
+	Length     int64  `json:"length"`
+	Revision   string `json:"revision"`
+	Assets     string `json:"assets,omitempty"` // digest of the complete document with its workspace images
 }
 
 func (p WorkspaceFilePreview) Rendered() bool {
