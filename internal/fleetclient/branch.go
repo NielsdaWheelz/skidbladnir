@@ -24,7 +24,7 @@ type CloseTarget struct {
 	Ref     Reference `json:"ref"`
 	Name    string    `json:"name"`
 	Label   string    `json:"machine"`
-	Managed bool      `json:"managed,omitempty"`
+	Managed bool      `json:"-"` // Per-target preview and dispatch choice.
 }
 
 func (target CloseTarget) WillInterrupt(terminalOnly bool) bool {
