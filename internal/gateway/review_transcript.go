@@ -374,7 +374,7 @@ func readTranscript(ctx context.Context, in api.ReviewPageRequest, page api.Revi
 
 func transcriptAssistant(b api.ReviewBlock, work string) bool {
 	s := b.Source
-	return s.Kind == "item" && s.IsReply() &&
+	return s.Kind == "item" && (s.IsReply() || s.Provider == "codex" && s.ItemKind == "plan" && b.Sealed) &&
 		(work != "" || s.NativeThread == "" && !strings.HasPrefix(strings.TrimPrefix(s.Item, "live:"), "agent:"))
 }
 

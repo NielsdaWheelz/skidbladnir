@@ -101,6 +101,7 @@ class _Turn:
     )
     items: dict[str, dict[str, Any]] = field(default_factory=dict)
     answer: str = ""
+    completed_plan: str = ""
     final_item: str = ""
     completed_questions: dict[str, dict[str, Any]] = field(default_factory=dict)
     progress: dict[str, str] = field(default_factory=dict)
@@ -111,6 +112,12 @@ class _Turn:
 
     def __post_init__(self) -> None:
         self.scope = _codex_stop.StopTurn(self.thread, self.id)
+
+    def completed_output(self, item: dict[str, Any]) -> None:
+        if _message(item) == "final":
+            self.answer = item["text"]
+        elif item["type"] == "plan" and item["text"].strip():
+            self.completed_plan = item["text"]
 
 
 @dataclass
@@ -625,8 +632,8 @@ class CodexWorker:
             self._observe_stop_item(child, turn_id, item, legacy=legacy)
             if row := _row(self.thread_id, child, turn_id, item, cutoff, streaming=not final):
                 self.view.observe(row, retain=False, conversation=self.thread_id, archival=True)
-            if _message(item) == "final" and turn_id in self._active:
-                self._active[turn_id].answer = item["text"]
+            if turn_id in self._active and (final or item["type"] != "plan"):
+                self._active[turn_id].completed_output(item)
 
         if legacy:
             for item, cutoff in _legacy_passage_items(native):
@@ -1535,10 +1542,15 @@ class CodexWorker:
             if root not in self._active:
                 raise ProtocolDefect("Codex has no observed live turn for this result")
             return await asyncio.shield(self._active[root].done)
+        plan = ""
         async for _turn, item, _stamp in self._history_items(self.thread.id, root):
             if _message(item) == "final":
-                return _outcome(turn, item["text"])
-        return _outcome(turn, "")
+                outcome = _outcome(turn, item["text"])
+                if outcome.reason != "no_final_answer":
+                    return outcome
+            if not plan and item["type"] == "plan":
+                plan = item["text"]
+        return _outcome(turn, "", completed_plan=plan)
 
     async def _receive(self) -> None:
         try:
@@ -1897,7 +1909,10 @@ class CodexWorker:
         if method == "turn/completed" and isinstance(native, dict):
             unfinished = turn.items.get(turn.final_item, {})
             incomplete = unfinished.get("text", "") if _message(unfinished) == "final" else ""
-            outcome = _outcome(native, turn.answer or incomplete, streaming=not turn.answer)
+            outcome = _outcome(
+                native, turn.answer or incomplete, streaming=not turn.answer,
+                completed_plan=turn.completed_plan,
+            )
             if not turn.done.done():
                 turn.done.set_result(outcome)
             self._active.pop(turn_id)
@@ -1972,8 +1987,7 @@ class CodexWorker:
                             raise ProtocolDefect("Codex reported inconsistent input ownership")
                         pending.observed = binding
                         pending.changed.set()
-                if message == "final":
-                    turn.answer = item["text"]
+                turn.completed_output(item)
             question = (
                 message if isinstance(message, list) and method == "item/completed"
                 and not archival and thread == self.thread_id and turn_id == self.root_id
@@ -2823,11 +2837,13 @@ def _native_digest(content: object, expected: Input | None) -> str | None:
     return native_digest(content, attachment)
 
 
-def _outcome(turn: Mapping[str, Any], answer: str, *, streaming: bool = False) -> Outcome:
+def _outcome(
+    turn: Mapping[str, Any], answer: str, *, streaming: bool = False, completed_plan: str = ""
+) -> Outcome:
     answer = visible_text(assistant_markdown(answer, streaming=streaming))
     status = turn.get("status")
     if status == "completed":
-        return Outcome("answered", answer=answer)
+        return Outcome("answered", answer=answer if answer.strip() else visible_text(completed_plan))
     if status == "interrupted":
         return Outcome("interrupted", answer=answer)
     if status == "failed":
