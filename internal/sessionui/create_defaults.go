@@ -34,20 +34,23 @@ type newThreadEditor struct {
 }
 
 type compactionEditor struct {
-	check bool
-	text  string
-	saved *api.ClaudeCompactionWindow
+	open, loading    bool
+	profile, account string
+	check            bool
+	text             string
+	saved            *api.ClaudeCompactionWindow
 }
 
 type defaultsRead struct {
-	owner      *draftDefaults
-	page       api.NewThreadDefaults
-	err        error
-	saved      bool
-	editor     *newThreadEditor
-	models     []string
-	forProfile string
-	window     *api.ClaudeCompactionWindow
+	owner       *draftDefaults
+	page        api.NewThreadDefaults
+	err         error
+	saved       bool
+	editor      *newThreadEditor
+	models      []string
+	forProfile  string
+	window      *api.ClaudeCompactionWindow
+	windowOwner *compactionEditor
 }
 
 func (m *model) newThreadCWD() string {
@@ -150,11 +153,14 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 		if v.editor != r.editor {
 			return nil
 		}
-		r.editor.waiting = false
 		if r.window != nil {
+			if r.windowOwner != r.editor.window {
+				return nil
+			}
 			v.settleCompaction(r)
 			return nil
 		}
+		r.editor.waiting = false
 		if r.err != nil {
 			v.problem = r.err.Error()
 			return nil
@@ -176,6 +182,8 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 	return nil
 }
 
+var defaultEditorOrder = []int{0, 1, 6, 2, 3, 4, 5, 7}
+
 var defaultScopes = []string{"this launch", "project default", "machine default"}
 
 func (m *model) openNewThreadEditor() tea.Cmd {
@@ -186,7 +194,7 @@ func (m *model) openNewThreadEditor() tea.Cmd {
 	v.problem = ""
 	v.editor = &newThreadEditor{}
 	m.seedDefaultEditor()
-	return nil
+	return m.previewCompaction()
 }
 
 func (m *model) seedDefaultEditor() {
@@ -223,8 +231,8 @@ func (m *model) editDefaultsText(change func(string) string) {
 	if e.waiting {
 		return
 	}
-	if w := e.window; w != nil {
-		if w.saved != nil {
+	if w := e.window; w != nil && w.open {
+		if w.saved != nil && !w.loading {
 			w.text = change(w.text)
 			m.form.defaults.problem = ""
 		}
@@ -249,6 +257,7 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 		}
 		e.scope = cycleChoice(scopes, e.scope, dir)
 		m.seedDefaultEditor()
+		return m.previewCompaction()
 	case 1:
 		options := []string{""}
 		peer := m.draftPeer()
@@ -269,6 +278,7 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 			}
 		}
 		e.model, e.effort, e.models = "", "", nil
+		return m.previewCompaction()
 	case 2:
 		if len(e.models) > 0 {
 			v.chooseModel(cycleChoice(append([]string{""}, e.models...), e.model, dir))
@@ -335,21 +345,22 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 
 func (v *draftDefaults) settleCompaction(r defaultsRead) {
 	w := r.editor.window
-	if w == nil {
-		return
-	}
+	w.loading = false
 	if r.err != nil {
 		w.saved = nil
+		if !w.open {
+			return
+		}
 		v.problem = "could not read the setting. reload to check."
 		if r.saved {
 			w.check = true
-			v.problem = "save unconfirmed. reload to check."
+			v.problem = "save not confirmed. ctrl-r to check."
 		}
 		var failure *fleetclient.Failure
 		if errors.As(r.err, &failure) {
 			switch failure.Code {
 			case "ClaudeCompactionWindowStale":
-				v.problem = "setting changed. reload to check."
+				v.problem = "changed elsewhere. not saved. ctrl-r to check."
 			case "ClaudeCompactionAccountChanged":
 				v.problem = "account changed. select the profile again."
 			}
@@ -366,6 +377,9 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 	if n := r.window.AutoCompactWindow; n != nil {
 		w.text = strconv.Itoa(*n)
 	}
+	if !w.open && !r.saved {
+		return
+	}
 	value := "profile default"
 	if w.text != "" {
 		value = w.text + " tokens"
@@ -375,12 +389,12 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 		v.problem = "saved window · " + value
 		if previous != w.text {
 			w.text = previous
-			v.problem += ". review your edit before saving."
+			v.problem += ". your edit · " + cmp.Or(previous, "profile default") + ". enter replaces it."
 		}
 		w.check = false
 	}
 	if r.saved {
-		r.editor.window = nil
+		w.open = false
 		v.problem = "saved · new conversations use " + value
 	}
 }
@@ -393,17 +407,35 @@ func (m *model) editorClaudeProfile() bool {
 	})
 }
 
+func (m *model) previewCompaction() tea.Cmd {
+	v := m.form.defaults
+	e := v.editor
+	if !v.page.SupportsClaudeCompactionWindow || !m.editorClaudeProfile() {
+		e.window = nil
+		return nil
+	}
+	if w := e.window; w != nil && w.profile == e.profile && w.account == e.account {
+		return nil
+	}
+	e.window = &compactionEditor{profile: e.profile, account: e.account}
+	return m.compactionWindow(false)
+}
+
 func (m *model) compactionWindow(save bool) tea.Cmd {
 	v := m.form.defaults
 	e := v.editor
+	if peer := m.draftPeer(); peer == nil || !peer.OK {
+		v.problem = "machine unavailable. reconnect to edit."
+		return nil
+	}
 	if !m.editorClaudeProfile() {
 		v.problem = "account changed. go back and select the profile again."
 		return nil
 	}
-	if e.window == nil {
-		e.window = &compactionEditor{}
-	}
 	w := e.window
+	if w == nil || w.loading {
+		return nil
+	}
 	method := http.MethodGet
 	profile, account := e.profile, e.account
 	path := "/v1/claude-compaction-window"
@@ -426,14 +458,14 @@ func (m *model) compactionWindow(save bool) tea.Cmd {
 	} else {
 		path += "?" + url.Values{"profile": {profile}, "account": {account}}.Encode()
 	}
-	e.waiting, v.problem = true, ""
+	w.loading, v.problem = true, ""
 	ctx, client := m.ctx, m.client
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		result := &api.ClaudeCompactionWindow{Revision: -1}
 		err := client.Review(ctx, v.host, method, path, body, result)
-		return defaultsRead{owner: v, editor: e, window: result, saved: save, err: err}
+		return defaultsRead{owner: v, editor: e, window: result, windowOwner: w, saved: save, err: err}
 	}
 }
 
@@ -443,9 +475,12 @@ func (m *model) newThreadEditorKeys() []key {
 	if e.waiting {
 		return nil
 	}
-	if w := e.window; w != nil {
+	if w := e.window; w != nil && w.open {
+		if w.loading {
+			return nil
+		}
 		keys := []key{
-			{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { e.window = nil; v.problem = ""; return nil }},
+			{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { w.open = false; w.check = false; v.problem = ""; return nil }},
 			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "reload", rank: 2, act: func(*model) tea.Cmd { return m.compactionWindow(false) }},
 		}
 		if w.saved != nil {
@@ -457,7 +492,8 @@ func (m *model) newThreadEditorKeys() []key {
 	}
 	step := func(delta int) tea.Cmd {
 		for {
-			e.field = (e.field + 8 + delta) % 8
+			order := defaultEditorOrder
+			e.field = order[(slices.Index(order, e.field)+len(order)+delta)%len(order)]
 			if (e.field != 4 || e.scope != 0) && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow) {
 				break
 			}
@@ -467,7 +503,13 @@ func (m *model) newThreadEditorKeys() []key {
 	apply := key{keys: []string{"enter"}, show: "enter", label: "apply", keep: true, act: (*model).saveDefaultEditor}
 	if e.field == 6 {
 		apply.label = "edit window"
-		apply.act = func(*model) tea.Cmd { return m.compactionWindow(false) }
+		apply.act = func(*model) tea.Cmd {
+			if e.window == nil {
+				return m.previewCompaction()
+			}
+			e.window.open = true
+			return m.compactionWindow(false)
+		}
 	}
 	keys := []key{
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.editor = nil; return nil }},
@@ -512,9 +554,9 @@ func (m *model) newThreadEditorKeys() []key {
 func (m *model) newThreadEditorLines(width int) []line {
 	v := m.form.defaults
 	e := v.editor
-	if w := e.window; w != nil {
+	if w := e.window; w != nil && w.open {
 		value := cmp.Or(w.text, "use profile default")
-		if w.saved == nil {
+		if w.saved == nil && !w.check {
 			value = "—"
 		}
 		rows := []line{{{text: "summary window · " + m.newThreadProfileLabel(e.profile), bold: true}}, {{text: "new conversations only", role: quietRole}},
@@ -522,7 +564,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 		info := "100,000–1,000,000 tokens. blank uses the profile default. claude sets the actual threshold. it may be lower."
 		if v.problem != "" {
 			info = v.problem
-		} else if e.waiting {
+		} else if w.loading {
 			info = "waiting for machine…"
 		}
 		for _, text := range wrapped(info, width) {
@@ -537,16 +579,36 @@ func (m *model) newThreadEditorLines(width int) []line {
 	}
 	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, "new conversations", ""}
 	rows := []line{{{text: "new-thread settings", bold: true}}}
-	for i, label := range labels {
+	for _, i := range defaultEditorOrder {
+		label := labels[i]
 		if i == 6 {
 			if !m.editorClaudeProfile() {
 				continue
 			}
 			if !v.page.SupportsClaudeCompactionWindow {
 				values[i] = "update host to edit"
+			} else if w := e.window; w != nil {
+				switch {
+				case w.saved != nil && w.saved.AutoCompactWindow != nil:
+					values[i] = strconv.Itoa(*w.saved.AutoCompactWindow) + " · profile"
+				case w.saved != nil:
+					values[i] = "profile default"
+				case w.loading:
+					values[i] = "reading profile…"
+				default:
+					values[i] = "unavailable · open to retry"
+				}
 			}
 		}
 		if i == 4 && e.scope == 0 || i == 5 && e.scope != 2 {
+			continue
+		}
+		if i == 7 {
+			text := "apply to launch"
+			if e.scope != 0 {
+				text = "save defaults"
+			}
+			rows = append(rows, line{{text: text, bold: e.field == i}})
 			continue
 		}
 		rows = append(rows, sessionFormField(label, displaytext.SingleLine(values[i]), width, e.field == i, i == 0 || i == 1 || i == 4 || i == 5, i == 2 || i == 3))

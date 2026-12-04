@@ -233,7 +233,8 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
     var problem by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     val coroutine = rememberCoroutineScope()
-    fun exchange(save: Boolean) {
+    fun exchange(save: Boolean, preview: Boolean = false) {
+        if (waiting) return
         val raw = text.trim()
         val value = raw.toIntOrNull()
         if (save && raw.isNotEmpty() && (raw.any { it !in '0'..'9' } || value == null || value !in 100_000..1_000_000)) {
@@ -246,7 +247,7 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
             put("expectedRevision", requireNotNull(saved).revision)
             put("autoCompactWindow", value)
         } else null
-        open = true
+        if (!preview) open = true
         waiting = true
         problem = null
         notice = null
@@ -258,7 +259,8 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
                 saved = result
                 val current = result.autoCompactWindow?.toString().orEmpty()
                 if (check && current != text) {
-                    problem = "Saved window · " + current.ifEmpty { "profile default" } + ". Review your edit before saving."
+                    problem = "Saved window · " + current.ifEmpty { "profile default" } +
+                        ". Your edit · " + text.ifEmpty { "profile default" } + ". Save window replaces it."
                 } else text = current
                 check = false
                 if (save) {
@@ -271,17 +273,24 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
                 saved = null
                 check = check || save
                 problem = when ((failure as? ReviewCallFailure)?.wireCode) {
-                    "ClaudeCompactionWindowStale" -> "Setting changed. Reload to check."
+                    "ClaudeCompactionWindowStale" -> "Changed elsewhere. Not saved. Reload to check."
                     "ClaudeCompactionAccountChanged" -> "Account changed. Select the profile again."
-                    else -> if (save) "Save unconfirmed. Reload to check." else "Could not read the setting. Reload to check."
+                    else -> if (save) "Save not confirmed. Reload to check." else "Could not read the setting. Reload to check."
                 }
             } finally {
                 waiting = false
             }
         }
     }
+    LaunchedEffect(handle, profileKey, account) { exchange(false, preview = true) }
     if (!open) {
-        OutlinedButton(onClick = { exchange(false) }, enabled = enabled) { Text("Summary window · new conversations") }
+        val window = saved
+        val summary = when {
+            window != null -> window.autoCompactWindow?.let { "$it tokens" } ?: "Profile default"
+            waiting -> "Reading profile…"
+            else -> "Unavailable · open to retry"
+        }
+        OutlinedButton(onClick = { exchange(false) }, enabled = enabled && !waiting) { Text("Summary window · $summary") }
         notice?.let { Text(it, color = Muted) }
         return
     }
