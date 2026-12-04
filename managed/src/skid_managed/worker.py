@@ -78,7 +78,7 @@ from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
 from ._question_files import attached_answer, prompt_files, retain_prompt_files
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
-from ._worker_review import ReviewInputs, question_queue_digest, replace_file
+from ._worker_review import EditorTooLarge, ReviewInputs, question_queue_digest, replace_file
 from ._workflow_output import MAX_CHARS, WorkflowOutput, workflow_prompt
 from .codex_app_server import CodexAppServerResponseError
 from .errors import (
@@ -3512,7 +3512,7 @@ class Worker:
                         response.update(
                             workspace=workspace,
                             fresh_context="review-fresh-context/1",
-                            composer_pull_requests="review-pull-requests/1",
+                            composer_pull_requests="review-pull-requests/2",
                             composer_code_quotes="review-code-quote/1",
                             composer_compaction="review-composer-compaction/1",
                             composer_goal="review-composer-goal/1",
@@ -3650,6 +3650,8 @@ class Worker:
                         try:
                             response = self.editor.edit(edit_id, epoch, edit)
                             self.terminal.changed()
+                        except EditorTooLarge:
+                            response = {"state": "oversize"}
                         except ValueError:
                             response = {"state": "invalid"}
                 case {

@@ -20,6 +20,7 @@ type watchRef struct {
 }
 
 type WatchRemark struct {
+	Version     string `json:"version"`
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`
 	Author      string `json:"author"`
@@ -67,6 +68,10 @@ var ErrPullWatchInaccessible = errors.New("this GitHub account cannot read this 
 var errWatchChanged = errors.New("the pull request changed while reading it")
 
 func (s *Service) watchRead(ctx context.Context, r watchRef, fields, declarations string, variables []string, dest any) (string, error) {
+	return s.watchReadPage(ctx, r, fields, declarations, variables, dest, s.forgeGraphQL)
+}
+
+func (s *Service) watchReadPage(ctx context.Context, r watchRef, fields, declarations string, variables []string, dest any, read func(context.Context, string, string, []string, any) error) (string, error) {
 	var data struct {
 		Viewer     struct{ Login string }
 		Repository *struct {
@@ -76,7 +81,7 @@ func (s *Service) watchRead(ctx context.Context, r watchRef, fields, declaration
 	}
 	query := "query($owner:String!,$name:String!,$number:Int!" + declarations + "){viewer{login} repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number url " + fields + "}}}"
 	vars := []string{"-f", "owner=" + r.owner, "-f", "name=" + r.name, "-F", "number=" + strconv.Itoa(r.number)}
-	if err := s.forgeGraphQL(ctx, r.folder, query, append(vars, variables...), &data); err != nil {
+	if err := read(ctx, r.folder, query, append(vars, variables...), &data); err != nil {
 		return "", err
 	}
 	if data.Repository == nil || len(data.Repository.PullRequest) == 0 || string(data.Repository.PullRequest) == "null" {
@@ -142,6 +147,7 @@ func (s *Service) WatchPullRequest(ctx context.Context, folder, address string) 
 	}
 	result.State, result.Head, result.Viewer, result.Author = result.Snapshot.State, first.HeadRefOid, viewer, first.Author.Login
 	if result.State != "open" {
+		result.Remarks = s.watchRemarks(ctx, ref, viewer)
 		return result, nil
 	}
 	if first.HeadRefOid == "" {

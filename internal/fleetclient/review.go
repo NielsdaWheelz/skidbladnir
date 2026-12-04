@@ -50,6 +50,9 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 	read := method == http.MethodGet || method == http.MethodPost && (path == "/v1/app-history" || path == api.AgentConversationsPath || path == threadReferencesPath || path == api.AgentWorktreesPath || path == api.ReviewWorkspacePath || path == api.ReviewInputHistoryPath || strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect") || strings.HasSuffix(path, "/terminal/grid") || strings.HasSuffix(path, "/terminal/listeners") ||
 		strings.Contains(path, "/managed/editor/") && strings.HasSuffix(path, "/receipt") ||
 		strings.Contains(path, "/managed/interactions/") && strings.HasSuffix(path, "/answer"))
+	if pull, ok := in.(api.ReviewPullRequestQuery); ok {
+		read = pull.Operation == ""
+	}
 	route := wireRoute{method: method, path: path, write: !read, status: http.StatusOK}
 	if _, run := in.(api.ReviewShellRun); run {
 		route.status = http.StatusCreated
@@ -73,6 +76,9 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 	if strings.Contains(path, "/deliveries/") {
 		limit = api.ReviewDeliveryResponseLimit
 	} else if delegation || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
+		limit = api.PromptResponseLimit
+	}
+	if pull, ok := in.(api.ReviewPullRequestQuery); ok && pull.Selection != nil {
 		limit = api.PromptResponseLimit
 	}
 	if req, ok := in.(api.ReviewPageRequest); ok && req.Kind == "attachment-preview" {

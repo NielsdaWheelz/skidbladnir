@@ -24,7 +24,7 @@ func ValidateSegments(segments []api.ReviewSegment) error {
 			continue
 		}
 		if pr := segment.PullRequest; pr != nil {
-			if segment.Text != nil || segment.Citation != nil || !pr.Valid() || !validDisplayText(pr.Prompt()) {
+			if segment.Text != nil || segment.Citation != nil || !pr.Valid() {
 				return ErrInvalid
 			}
 			continue

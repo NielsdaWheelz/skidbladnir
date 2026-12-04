@@ -178,10 +178,11 @@ skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
   reads a literal query from stdin. empty stdin lists recent inputs.
   returns the scoped history and the draft identity and revision.
 `},
-	{"pull-requests", `skid pull-requests HANDLE [--machine HOST] [--query QUERY] [--watch-event EVENT_ID] [--remark REVIEW_ID] [--json]
+	{"pull-requests", `skid pull-requests HANDLE [--machine HOST] [--query QUERY | --watch-event EVENT_ID | --comment-history [--cursor CURSOR] | --select-remark JSON] [--json]
 skid pull-requests --ref REF (--link NUMBER_OR_URL | --unlink URL | --watch NUMBER_OR_URL [--until checks|merged] | --unwatch URL) --id UUID [--json]
   chooses pull requests from the selected checkout. linking and unlinking change the saved thread.
-  send --pull-request accepts a selected JSON row and attaches it to one prompt.
+  comment history lists observed versions. select one with {event,url,kind,id,version}.
+  send --pull-request accepts the selected JSON object. repeat the option to attach in order.
 `},
 	{"conversations", `skid conversations HANDLE [--machine HOST] [--query QUERY] [--json]
   searches threads this session can reference. pass a row from --json with
@@ -524,11 +525,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--confirm", "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos":
+		case "--confirm", "--comment-history", "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -715,11 +716,22 @@ func parse(args []string) (command, error) {
 		}
 		result.request.PullRequestEvent = values["--watch-event"]
 	}
-	if values.has("--remark") {
-		if result.request.Operation != "pull-requests" || result.request.PullRequestOperation != "" || values["--remark"] == "" {
-			return result, errors.New("--remark requires a pull request read")
+	if values.has("--comment-history") || values.has("--select-remark") {
+		if result.request.Operation != "pull-requests" || result.request.PullRequestOperation != "" || result.request.PullRequestEvent != "" || values.has("--query") || values.has("--id") {
+			return result, errors.New("comment history and selection are separate pull request reads")
 		}
-		result.request.PullRequestRemark = values["--remark"]
+		if values.has("--select-remark") {
+			var key api.PullWatchSelection
+			raw := values["--select-remark"]
+			if values.has("--comment-history") || values.has("--cursor") || strictjson.Decode([]byte(raw), &key) != nil || !api.ValidUUID(key.Event) || !api.ValidSHA256(key.Version) || key.ID == "" || key.Kind == "" {
+				return result, errors.New("--select-remark requires one exact {event,url,kind,id,version} selection")
+			}
+			result.request.PullRequestSelection = &key
+		} else {
+			result.request.PullRequestHistory = true
+			result.request.PullRequestCursor = values["--cursor"]
+			delete(values, "--cursor")
+		}
 	}
 	if result.request.Operation == "pull-requests" && values.has("--until") {
 		setting := values["--until"]
@@ -1687,6 +1699,19 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 	case "pull-requests":
 		page := result.Value.(api.ThreadPullRequests)
+		for _, src := range page.Sources {
+			for _, r := range src.Event.Remarks {
+				fmt.Fprintf(stdout, "%s  %s  %s\n  %s\n  %s\n", displaytext.SingleLine(r.Author), displaytext.SingleLine(r.At), displaytext.SingleLine(r.URL), displaytext.SingleLine(r.Excerpt), displaytext.SingleLine(r.Version))
+			}
+		}
+		if page.NextCursor != "" {
+			fmt.Fprintln(stdout, "next cursor", displaytext.SingleLine(page.NextCursor))
+		}
+		if pr := page.Selected; pr != nil {
+			for line := range strings.SplitSeq(pr.Prompt(), "\n") {
+				fmt.Fprintln(stdout, displaytext.SingleLine(line))
+			}
+		}
 		for _, link := range page.Linked {
 			label := "details unavailable"
 			if link.Snapshot != nil {

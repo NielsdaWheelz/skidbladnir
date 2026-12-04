@@ -1,6 +1,8 @@
 """Explicit pull request links and watches in one saved app conversation."""
 
+import hashlib
 import json
+import sqlite3
 import unicodedata
 from contextlib import closing
 from datetime import UTC, datetime
@@ -15,18 +17,101 @@ from ._app_lifecycle import _save, _state
 def valid_remark(url: str, row: Any) -> bool:
     if not isinstance(row, dict) or not {"at", "id", "kind", "author", "url", "excerpt"} <= row.keys():
         return False
-    if row.keys() - {"at", "id", "kind", "author", "url", "excerpt", "path", "clipped", "reviewState"}:
+    if row.keys() - {"version", "body", "sha256", "at", "id", "kind", "author", "url", "excerpt", "path", "clipped", "reviewState"}:
         return False
     if not all(isinstance(s, str) and len(s) <= 2048 and not any(unicodedata.category(c) == "Cc" for c in s)
-               for k, s in row.items() if k != "clipped"):
+               for k, s in row.items() if k not in ("clipped", "body")):
         return False
     try:
         aware = datetime.fromisoformat(row["at"]).tzinfo is not None
     except ValueError:
         return False
-    return bool(aware and row["id"] and row["author"] and row["kind"] in ("issue-comment", "review", "review-comment")
+    body = row.get("body", "")
+    if not isinstance(body, str) or "\0" in body:
+        return False
+    try:
+        digest = hashlib.sha256(body.encode()).hexdigest()
+        fields = [row.get(k, "") for k in ("kind", "id", "author", "at", "url", "path", "reviewState")]
+        version = hashlib.sha256("\0".join([*fields, digest]).encode()).hexdigest()
+    except UnicodeEncodeError:
+        return False
+    return bool(row.get("sha256") == digest and row.get("version") == version and aware and row["id"] and row["author"] and row["kind"] in ("issue-comment", "review", "review-comment")
                 and type(row.get("clipped", False)) is bool and len(row["excerpt"]) <= 200
                 and (row["url"] == url or row["url"].startswith((url + "#", url + "/"))))
+
+
+def pull_prompt(pr: dict) -> str:
+    def quote(value: str) -> str:
+        return json.dumps(value, ensure_ascii=False)
+
+    state = "draft" if pr["state"] == "open" and pr["isDraft"] else pr["state"]
+    if at := pr.get("updatedAt"):
+        state += " at " + at
+    text = (f'pull request #{pr["number"]} (forge data, {state}, title {quote(pr["title"])}, '
+            f'branch {quote(pr["headBranch"])} targeting {quote(pr["baseBranch"])}, {pr["url"]})')
+    if r := pr.get("remark"):
+        text += (f'\nselected {r["kind"]} by {r["author"]} at {r["at"]} ({r["url"]})\n'
+                 + r.get("body", "") + "\n[end selected comment]")
+    return text
+
+
+def remark_history(db: sqlite3.Connection, thread: str, request: dict) -> dict:
+    url = request.get("query", "").lower()
+    event = request.get("event", "")
+    scope = hashlib.sha256("\0".join((thread, url, event)).encode()).hexdigest()[:16]
+    cursor = request.get("cursor")
+    offset = 0
+    if cursor:
+        try:
+            anchor, position, bound = cursor.split(".")
+            offset = int(position)
+            if bound != scope or offset < 0 or offset >= 2**63 or str(UUID(anchor)) != anchor:
+                raise ValueError
+        except (ValueError, AttributeError):
+            return {"linked": [], "invalidCursor": True}
+    else:
+        newest = db.execute("SELECT id FROM lifecycle_receipts WHERE request='pullWatchEvent' ORDER BY rowid DESC LIMIT 1").fetchone()
+        if not newest:
+            return {"linked": [], "sources": []}
+        anchor = newest[0]
+    ceiling = db.execute("SELECT rowid FROM lifecycle_receipts WHERE id=? AND request='pullWatchEvent'", (anchor,)).fetchone()
+    if not ceiling:
+        return {"linked": [], "invalidCursor": True}
+
+    # A later observation cannot reorder an open page. Newest committed version
+    # wins per PR, kind and forge id, including edits at an equal timestamp.
+    rows = db.execute("""
+        WITH remarks AS (
+          SELECT e.rowid AS sequence, s.key AS source_pos, r.key AS pos,
+                 json_remove(s.value, '$.event.remarks') AS source, r.value AS remark,
+                 row_number() OVER (
+                   PARTITION BY lower(s.value->>'$.url'), r.value->>'$.kind', r.value->>'$.id'
+                   ORDER BY e.rowid DESC, r.key DESC
+                 ) AS newest
+          FROM lifecycle_receipts e, json_each(e.result,'$.sources') s, json_each(s.value,'$.event.remarks') r
+          WHERE e.request='pullWatchEvent' AND e.rowid <= ? AND (?='' OR lower(s.value->>'$.url')=?)
+                AND (?='' OR e.id=?)
+        ) SELECT source,remark FROM remarks WHERE newest=1
+          ORDER BY sequence DESC, source_pos, pos LIMIT 11 OFFSET ?
+    """, (ceiling[0], url, url, event, event, offset)).fetchall()
+    sources: list[dict] = []
+    budget = 256 * 1024 - 1024  # private catalog response, including the cursor and framing
+    consumed = 0
+    for source, remark in rows[:10]:
+        size = len(source.encode()) + len(remark.encode()) + 16
+        if consumed and size > budget:
+            break
+        budget -= size
+        consumed += 1
+        item = json.loads(source)
+        if not sources or (sources[-1]["url"], sources[-1]["event"]["id"]) != (item["url"], item["event"]["id"]):
+            item["event"]["remarks"] = []
+            sources.append(item)
+        sources[-1]["event"]["remarks"].append(json.loads(remark))
+    result: dict = {"linked": [], "sources": sources}
+    if len(rows) > consumed:
+        result["nextCursor"] = f"{anchor}.{offset + consumed}.{scope}"
+    return result
 
 
 def public_links(links: dict) -> list[dict]:
@@ -110,9 +195,27 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
         if state.get("deletedAt"):
             raise ValueError("conversation was deleted")
         links = state.get("pullRequests", {})
+        if request.get("history"):
+            return remark_history(db, owner["thread"], request)
+        if selection := request.get("selection"):
+            event = selection["event"]
+            prior = db.execute("SELECT result FROM lifecycle_receipts WHERE id=? AND request='pullWatchEvent'", (event,)).fetchone()
+            for source in json.loads(prior[0])["sources"] if prior else ():
+                if source["url"] != selection["url"] or source["event"]["id"] != event:
+                    continue
+                for r in source["event"].get("remarks", []):
+                    if (r["kind"], r["id"], r.get("version")) == (selection["kind"], selection["id"], selection["version"]):
+                        source["event"]["remarks"] = [r]
+                        return {"linked": [], "sources": [source]}
+            return {"linked": [], "sources": []}
         if event := request.get("event"):
             prior = db.execute("SELECT result FROM lifecycle_receipts WHERE id=? AND request='pullWatchEvent'", (event,)).fetchone()
-            return {"linked": [], "sources": json.loads(prior[0])["sources"] if prior else []}
+            page = remark_history(db, owner["thread"], request)
+            if prior and not request.get("cursor") and not page["sources"]:
+                page["sources"] = json.loads(prior[0])["sources"]
+                for source in page["sources"]:
+                    source["event"].pop("remarks", None)
+            return page
         if ident:
             until = request.get("until", "")
             if (

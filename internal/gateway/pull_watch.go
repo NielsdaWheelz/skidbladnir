@@ -122,15 +122,22 @@ func (g *Gateway) observePullWatches(ctx context.Context, owner sessions.PullWat
 			}
 		}
 		if len(update.Kinds) > 0 {
+			if cmd.ID == "" {
+				cmd.ID = api.NewUUID()
+			}
 			labels := make([]string, 0, len(update.Kinds))
 			for _, kind := range update.Kinds {
 				label, ok := pullWatchLabels[kind]
 				if !ok {
 					return nil, errors.New("unknown pull request observation")
 				}
-				labels = append(labels, label)
+				if kind != "remarks" {
+					labels = append(labels, label)
+				}
 			}
-			messages = append(messages, link.URL+" · "+strings.Join(labels, ", "))
+			if len(labels) != 0 {
+				messages = append(messages, link.URL+" · "+strings.Join(labels, ", "))
+			}
 		}
 		if len(update.Next) == 0 || !json.Valid(update.Next) {
 			return nil, review.ErrStale
@@ -143,7 +150,6 @@ func (g *Gateway) observePullWatches(ctx context.Context, owner sessions.PullWat
 	if len(messages) > 0 {
 		// The event id is born with the cursor transaction. Identical CI failures
 		// separated by a successful rerun are two genuine observations.
-		cmd.ID = api.NewUUID()
 		cmd.Text = "Pull request watch update.\n" + strings.Join(messages, "\n") + "\nWatch record " + cmd.ID
 	}
 	page, err := g.sessions.PullWatch(ctx, cmd)

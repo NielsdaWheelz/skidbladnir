@@ -22,7 +22,9 @@ const (
 // Request is shared by command parsing and the session browser. It is never a wire DTO.
 type Request struct {
 	PullRequestUntil     string
-	PullRequestRemark    string
+	PullRequestSelection *api.PullWatchSelection
+	PullRequestHistory   bool
+	PullRequestCursor    string
 	PullRequestEvent     string
 	PullRequestOperation string
 	PullRequestReference string

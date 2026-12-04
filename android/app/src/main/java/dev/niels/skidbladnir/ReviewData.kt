@@ -198,7 +198,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val startByte: Int = 0, val codeIndex: Int = 0, val codeFiles: List<ReviewCodeFile> = emptyList(),
     val sealed: Boolean = false, val workId: String? = null, val moreInItem: Boolean = false,
     val figures: List<ReviewFigure> = emptyList(), val figure: ReviewFigurePage? = null,
-    val shellCommands: List<ReviewShellCommand> = emptyList(),
+    val shellCommands: List<ReviewShellCommand> = emptyList(), val linkedFiles: List<LinkedFileLink> = emptyList(),
     val messageQuestion: ReviewInteraction? = null,
     val templates: List<ReviewTemplate> = emptyList(), val mcpApp: ReviewMCPApp? = null,
     val editFromHere: ReviewPromptEdit? = null, val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList(), val planExport: ReviewPlanExportPage? = null)
@@ -365,6 +365,7 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         val responseLimit = when {
             delivery -> DELIVERY_RESPONSE_BYTES
             path == listOf("review-pages") && body?.word("kind") == "attachment-preview" -> 2 * CONTEXT_PAGE_BYTES
+            path == listOf("review-pull-requests") && body?.containsKey("selection") == true -> PROMPT_RESPONSE_BYTES
             editor || path == listOf("review-pages") || path == listOf("review-input-history") -> PROMPT_RESPONSE_BYTES
             else -> REVIEW_RESPONSE_BYTES
         }

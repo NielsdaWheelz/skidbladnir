@@ -28,14 +28,16 @@ export const ThreadPullRequestWatch = Schema.Struct({
   awaitingApproval: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** The agent was told checks await approval on this head, so later ones stay quiet. */
   approvalAnnounced: Schema.optional(Schema.Boolean),
+  /** A close or merge already announced while the final comment page was unavailable. */
+  terminalNotice: Schema.optional(Schema.Literals(["closed", "merged"])),
   remarksThrough: IsoDateTime,
-  /** Reported remarks at remarksThrough, so late arrivals at that timestamp still count. */
+  /** Latest id and version at remarksThrough, so equal-time arrivals and edits are observable. */
   remarkIds: Schema.Array(TrimmedNonEmptyString),
   conflicting: Schema.Boolean,
   rebaseRequired: Schema.optional(Schema.Boolean),
   /** Last removal seen; null after an empty read, absent before the first read. */
   mergeQueueRemovalId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  /** Consecutive comment-only wakes; limited to prevent bot loops. */
+  /** Older watches counted comment-only wakes. New observations keep this zero. */
   wakes: NonNegativeInt,
   /**
    * What is already on the pull request is recorded, not reported: conflicts on the first read, and

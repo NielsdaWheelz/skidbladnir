@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
 func (p *passageView) canPickPull() bool {
@@ -85,6 +87,9 @@ func (p *passageView) pullRange(picker *passageThreadPicker) (int, int, bool) {
 
 func (p *passageView) editPullQuery(text string, back bool) tea.Cmd {
 	picker := p.threadPicker
+	if picker.history != nil || picker.watchPull != "" {
+		return nil
+	}
 	start, end, ok := p.pullRange(picker)
 	if !ok {
 		p.threadPicker = nil
@@ -146,34 +151,8 @@ func pullChoices(page *api.ThreadPullRequests, query string) []api.ThreadPullReq
 
 func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.threadPicker
-	if selected := picker.remarkPull; selected != nil {
-		if !p.threadPickerCurrent() || selected.LastEvent == nil {
-			p.threadPicker = nil
-			return nil
-		}
-		remarks := selected.LastEvent.Remarks
-		switch key.String() {
-		case "esc":
-			picker.remarkPull = nil
-		case "up":
-			picker.remarkIndex = max(0, picker.remarkIndex-1)
-		case "down":
-			picker.remarkIndex = min(len(remarks)-1, picker.remarkIndex+1)
-		case "enter":
-			start, end, ok := p.pullRange(picker)
-			if !ok || selected.Snapshot == nil || picker.remarkIndex < 0 || picker.remarkIndex >= len(remarks) {
-				return nil
-			}
-			pr := *selected.Snapshot
-			pr.Remark = &remarks[picker.remarkIndex]
-			if !pr.Valid() {
-				p.notice = "this review excerpt has no verified source"
-				return nil
-			}
-			p.threadPicker = nil
-			return p.changeEditor(start, end, []api.ReviewSegment{{PullRequest: &pr}, {Text: new(" ")}})
-		}
-		return nil
+	if picker.history != nil {
+		return p.pullHistoryKey(key)
 	}
 	if address := picker.watchPull; address != "" {
 		if !p.threadPickerCurrent() {
@@ -209,7 +188,14 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "backspace":
 		return p.editPullQuery("", true)
-	case "enter", "ctrl+l", "ctrl+w", "ctrl+r":
+	case "ctrl+r":
+		if !p.threadPickerCurrent() {
+			return nil
+		}
+		draft, caret := p.editorText()
+		picker.history = &pullCommentHistory{draft: slices.Clone(*draft), caret: *caret}
+		return p.readPullHistory(nil)
+	case "enter", "ctrl+l", "ctrl+w":
 		start, end, ok := p.pullRange(picker)
 		if !ok {
 			p.threadPicker = nil
@@ -226,14 +212,6 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		choice := rows[picker.row]
 		switch key.String() {
-		case "ctrl+r":
-			if choice.LastEvent != nil && len(choice.LastEvent.Remarks) > 0 {
-				picker.remarkPull = &choice
-				picker.remarkIndex = 0
-			} else {
-				p.notice = "no review excerpts for this pull request"
-			}
-			return nil
 		case "ctrl+w":
 			picker.watchPull = choice.URL
 			return nil
@@ -259,16 +237,8 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (p *passageView) paintPullPicker(stage func(int, string)) {
 	picker := p.threadPicker
-	if selected := picker.remarkPull; selected != nil && selected.LastEvent != nil {
-		stage(2, "review activity")
-		stage(3, displaytext.SingleLine(selected.URL))
-		if i := picker.remarkIndex; i >= 0 && i < len(selected.LastEvent.Remarks) {
-			r := selected.LastEvent.Remarks[i]
-			stage(5, fmt.Sprintf("%d/%d · %s · %s", i+1, len(selected.LastEvent.Remarks), displaytext.SingleLine(r.Author), r.At))
-			stage(6, displaytext.SingleLine(r.Excerpt))
-			stage(7, displaytext.SingleLine(r.URL))
-		}
-		stage(p.height-2, "up/down choose · enter attaches excerpt · esc returns")
+	if picker.history != nil {
+		p.paintPullHistory(stage)
 		return
 	}
 	if picker.watchPull != "" {
@@ -287,7 +257,8 @@ func (p *passageView) paintPullPicker(stage func(int, string)) {
 	stage(2, heading)
 	stage(3, "search  "+displaytext.SingleLine(picker.query))
 	rows := pullChoices(picker.pulls, picker.query)
-	count := max(1, p.height-7)
+	hints := keyHintRows(p.textW, "ctrl+r comments", "enter attach", "ctrl+w watch", "ctrl+l link", "esc back")
+	count := max(1, p.height-5-len(hints))
 	start := min(max(0, picker.row-count+1), len(rows))
 	for i, choice := range rows[start:min(start+count, len(rows))] {
 		focus := " "
@@ -311,14 +282,257 @@ func (p *passageView) paintPullPicker(stage func(int, string)) {
 		}
 		stage(4+i, fmt.Sprintf("%s #%d · %s · %s", focus, choice.Number, displaytext.SingleLine(title), state))
 	}
-	controls := "enter attaches · ctrl+l link · ctrl+w watch · esc closes"
-	if picker.row < len(rows) && rows[picker.row].LastEvent != nil && len(rows[picker.row].LastEvent.Remarks) > 0 {
-		controls = "enter attaches · ctrl+r review activity · ctrl+w watch · ctrl+l link"
+	for i, line := range hints {
+		stage(p.height-1-len(hints)+i, line)
 	}
-	stage(p.height-2, controls)
 	if picker.loading {
 		stage(p.height-1, "reading pull requests…")
 	} else {
 		stage(p.height-1, p.notice)
+	}
+}
+
+type pullCommentRow struct {
+	key    api.PullWatchSelection
+	remark api.PullWatchRemark
+}
+
+type pullCommentHistory struct {
+	rows           []pullCommentRow
+	next           string
+	ready, loading bool
+	index, scroll  int
+	detail         *api.PullRequestContext
+	chosen         []api.PullRequestContext
+	draft          []api.ReviewSegment
+	caret          int
+	notice         string
+}
+
+func (p *passageView) readPullHistory(key *api.PullWatchSelection) tea.Cmd {
+	picker := p.threadPicker
+	h := picker.history
+	req := api.ReviewPullRequestQuery{Target: picker.target, Epoch: picker.epoch, Selection: key}
+	if key == nil {
+		req.History, req.Cursor = true, h.next
+	}
+	h.loading, h.notice = true, ""
+	query := picker.query
+	return func() tea.Msg {
+		page, err := p.client.ReviewPullRequests(p.ctx, req)
+		return passageThreadResponse{view: p, picker: picker, query: query, history: h, selection: key, pulls: &page, err: err}
+	}
+}
+
+func (p *passageView) receivePullHistory(event passageThreadResponse) {
+	h := event.history
+	h.loading = false
+	if err := event.err; err != nil {
+		var f *fleetclient.Failure
+		h.notice = reviewError(err)
+		if errors.As(err, &f) {
+			switch f.Code {
+			case "ReviewStale":
+				h.notice = "history changed · reopen comments"
+			case "PullRemarkChanged":
+				h.notice = "comment changed · reopen history"
+			case "PullRemarkUnavailable":
+				h.notice = "comment unavailable · choose another"
+			case "RequestTooLarge", "output_limit":
+				h.notice = "full comment is too large to read"
+			}
+		}
+		return
+	}
+	page := event.pulls
+	if event.selection != nil {
+		h.detail, h.scroll = page.Selected, 0
+		return
+	}
+	first := len(h.rows)
+	for _, src := range page.Sources {
+		for _, r := range src.Event.Remarks {
+			h.rows = append(h.rows, pullCommentRow{
+				key: api.PullWatchSelection{Event: src.Event.ID, URL: src.URL, Kind: r.Kind, ID: r.ID, Version: r.Version}, remark: r,
+			})
+		}
+	}
+	if first < len(h.rows) {
+		h.index = first
+	}
+	h.next, h.ready = page.NextCursor, true
+}
+
+func (h *pullCommentHistory) chosenIndex(key api.PullWatchSelection) int {
+	return slices.IndexFunc(h.chosen, func(pr api.PullRequestContext) bool {
+		r := pr.Remark
+		return pr.URL == key.URL && r.Kind == key.Kind && r.ID == key.ID && r.Version == key.Version
+	})
+}
+
+func (p *passageView) pullHistoryKey(key tea.KeyPressMsg) tea.Cmd {
+	picker := p.threadPicker
+	h := picker.history
+	if !p.threadPickerCurrent() {
+		p.threadPicker = nil
+		p.notice = "conversation changed · reopen comments"
+		return nil
+	}
+	if key.String() == "esc" {
+		if h.detail != nil {
+			h.detail = nil
+			h.notice = ""
+		} else {
+			picker.history = nil
+		}
+		return nil
+	}
+	if h.loading {
+		return nil
+	}
+	if pr := h.detail; pr != nil {
+		switch key.String() {
+		case "up":
+			h.scroll = max(0, h.scroll-1)
+		case "down":
+			h.scroll++
+		case "pgup":
+			h.scroll = max(0, h.scroll-max(1, p.height-7))
+		case "pgdown":
+			h.scroll += max(1, p.height-7)
+		case "y":
+			return tea.SetClipboard(pr.Remark.Body)
+		case "enter":
+			if i := h.chosenIndex(h.rows[h.index].key); i >= 0 {
+				h.chosen = slices.Delete(h.chosen, i, i+1)
+			} else {
+				h.chosen = append(h.chosen, *pr)
+			}
+			h.detail = nil
+		}
+		return nil
+	}
+	switch key.String() {
+	case "up":
+		h.index = max(0, h.index-1)
+	case "down":
+		h.index = min(max(0, len(h.rows)-1), h.index+1)
+	case "n":
+		if h.next != "" || !h.ready {
+			return p.readPullHistory(nil)
+		}
+	case "enter":
+		if len(h.rows) == 0 {
+			return nil
+		}
+		row := h.rows[h.index]
+		if i := h.chosenIndex(row.key); i >= 0 {
+			h.detail = &h.chosen[i]
+			h.scroll = 0
+			h.notice = ""
+			return nil
+		}
+		if row.key.Version == "" {
+			h.notice = "version unavailable · wait for a new observation"
+			return nil
+		}
+		return p.readPullHistory(&row.key)
+	case "a":
+		if len(h.chosen) == 0 {
+			return nil
+		}
+		start, end, ok := p.pullRange(picker)
+		draft, caret := p.editorText()
+		if !ok || *caret != h.caret || !slices.EqualFunc(h.draft, *draft, passageSameSegment) {
+			h.notice = "draft changed · reopen comments"
+			return nil
+		}
+		var parts []api.ReviewSegment
+		for _, pr := range h.chosen {
+			parts = append(parts, api.ReviewSegment{PullRequest: &pr}, api.ReviewSegment{Text: new(" ")})
+		}
+		cmd, ok := p.replaceEditor(start, end, parts)
+		if !ok {
+			h.notice = p.notice
+			return cmd
+		}
+		p.threadPicker = nil
+		p.notice = fmt.Sprintf("%d added to draft", len(h.chosen))
+		return cmd
+	}
+	return nil
+}
+
+func (p *passageView) paintPullHistory(stage func(int, string)) {
+	h := p.threadPicker.history
+	hints := []string{"↑↓ choose", "enter read"}
+	if h.next != "" {
+		hints = append(hints, "n more")
+	} else if !h.ready && !h.loading {
+		hints = append(hints, "n retry")
+	}
+	if len(h.chosen) > 0 {
+		hints = append(hints, fmt.Sprintf("a add %d to draft", len(h.chosen)))
+	}
+	if h.detail != nil {
+		action := "enter select"
+		if h.chosenIndex(h.rows[h.index].key) >= 0 {
+			action = "enter deselect"
+		}
+		hints = []string{"↑↓ scroll", "y copy body", action}
+	}
+	hints = append(hints, "esc back")
+	footer := keyHintRows(p.textW, hints...)
+	if h.notice != "" {
+		footer = append(footer, wrapped(h.notice, p.textW)...)
+	}
+	if h.loading {
+		footer = append(footer, "reading…")
+	}
+	bottom := p.height - len(footer)
+	defer func() {
+		for i, line := range footer {
+			stage(bottom+i, line)
+		}
+	}()
+	if pr := h.detail; pr != nil {
+		r := pr.Remark
+		stage(2, "comment · "+displaytext.SingleLine(r.Author))
+		lines := wrapped(r.At+"\n"+r.URL+"\nversion "+r.Version+"\n\n"+r.Body, p.textW)
+		h.scroll = min(h.scroll, max(0, len(lines)-max(1, bottom-3)))
+		for i, line := range lines[h.scroll:min(len(lines), h.scroll+max(0, bottom-3))] {
+			stage(3+i, line)
+		}
+		return
+	}
+	stage(2, fmt.Sprintf("review comments · %d selected", len(h.chosen)))
+	if len(h.rows) == 0 {
+		if h.ready {
+			stage(4, "no recorded comments")
+		}
+		return
+	}
+	// Keep each preview and its source together, even at phone widths.
+	count := max(1, (bottom-3)/3)
+	start := max(0, h.index-count+1)
+	for i, row := range h.rows[start:min(start+count, len(h.rows))] {
+		marker := "  "
+		if start+i == h.index {
+			marker = "> "
+		}
+		repo, number := api.GitHubPullRequest(row.key.URL)
+		r := row.remark
+		mark := ""
+		if j := h.chosenIndex(row.key); j >= 0 {
+			mark = fmt.Sprintf("[%d] ", j+1)
+		}
+		y := 3 + i*3
+		stage(y, fmt.Sprintf("%s%s%s · %s#%d", marker, mark, displaytext.SingleLine(r.Author), repo, number))
+		stage(y+1, displaytext.SingleLine(r.At))
+		excerpt := r.Excerpt
+		if r.Clipped {
+			excerpt += "…"
+		}
+		stage(y+2, displaytext.SingleLine(excerpt))
 	}
 }

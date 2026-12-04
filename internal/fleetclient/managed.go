@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -572,7 +573,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			} else if prior.Input.Payload != request.Text && prior.Input.Payload != originalText || prior.Input.Mode != request.Mode ||
 				prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
 				prior.Input.CompactBeforeSend != request.CompactBeforeSend || prior.Input.CompactCommand != compactCommand || prior.Input.GoalCommand != goalCommand ||
-				!slices.Equal(prior.Input.PullRequests, pullPositions) || !slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
+				!slices.EqualFunc(prior.Input.PullRequests, pullPositions, func(a, b api.PositionedPullRequest) bool { return reflect.DeepEqual(a, b) }) || !slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
 				prior.Input.Scope != "note" || len(prior.Citations) != 0 {
 				return Failed("ReviewStale", "not_sent")
 			}

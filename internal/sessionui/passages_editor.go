@@ -756,7 +756,7 @@ func passageSameSegment(a, b api.ReviewSegment) bool {
 		return *a.Text == *b.Text
 	}
 	if a.PullRequest != nil && b.PullRequest != nil {
-		return *a.PullRequest == *b.PullRequest
+		return reflect.DeepEqual(a.PullRequest, b.PullRequest)
 	}
 	if a.ReviewComment != nil && b.ReviewComment != nil {
 		return reflect.DeepEqual(a.ReviewComment, b.ReviewComment) // a chip holds its read by pointer

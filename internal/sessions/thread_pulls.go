@@ -1,13 +1,22 @@
 package sessions
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 )
 
 type ThreadPullRequestQuery struct {
+	History   bool                     `json:"history,omitempty"`
+	Cursor    string                   `json:"cursor,omitempty"`
+	Query     string                   `json:"query,omitempty"`
+	Selection *api.PullWatchSelection  `json:"selection,omitempty"`
 	Event     string                   `json:"event,omitempty"`
 	Thread    string                   `json:"thread"`
 	ID        string                   `json:"id,omitempty"`
@@ -20,10 +29,12 @@ type ThreadPullRequestQuery struct {
 }
 
 type ThreadPullRequestLinks struct {
-	Sources  []api.PullWatchSource       `json:"sources,omitempty"`
-	Linked   []api.ThreadPullRequestLink `json:"linked"`
-	Recorded bool                        `json:"recorded,omitempty"`
-	Conflict bool                        `json:"conflict,omitempty"`
+	NextCursor    string                      `json:"nextCursor,omitempty"`
+	InvalidCursor bool                        `json:"invalidCursor,omitempty"`
+	Sources       []api.PullWatchSource       `json:"sources,omitempty"`
+	Linked        []api.ThreadPullRequestLink `json:"linked"`
+	Recorded      bool                        `json:"recorded,omitempty"`
+	Conflict      bool                        `json:"conflict,omitempty"`
 }
 
 func (m *Manager) ThreadPullRequests(ctx context.Context, query ThreadPullRequestQuery) (out ThreadPullRequestLinks, err error) {
@@ -96,6 +107,35 @@ func (m *Manager) PullWatch(ctx context.Context, query PullWatchCommand) (out Pu
 	if err != nil {
 		return out, err
 	}
-	err = m.readConversationCatalog(ctx, data, &out)
-	return
+	// The complete observation must reach one SQLite transaction, even when
+	// previews or equal-timestamp ids span several private catalog pages.
+	// Compact JSON has no literal newline, so keep the pages as raw UTF-8
+	// bytes (a page boundary may fall inside a code point).
+	var pages bytes.Buffer
+	for len(data) != 0 {
+		n := min(len(data), api.RequestBodyLimit-1)
+		pages.Write(data[:n])
+		pages.WriteByte('\n')
+		data = data[n:]
+	}
+	command := exec.CommandContext(ctx, m.workerExecutable, "--pull-watch-catalog", managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), m.recovery.machine.String())
+	command.Stdin = &pages
+	command.WaitDelay = time.Second
+	reply, err := command.Output()
+	if err != nil {
+		return out, ErrRetainedUnavailable
+	}
+	var document bytes.Buffer
+	for len(reply) != 0 {
+		page, rest, ok := bytes.Cut(reply, []byte{'\n'})
+		if !ok || len(page) == 0 || len(page) >= 256<<10 {
+			return out, ErrRetainedUnavailable
+		}
+		document.Write(page)
+		reply = rest
+	}
+	if json.Unmarshal(document.Bytes(), &out) != nil {
+		return out, ErrRetainedUnavailable
+	}
+	return out, nil
 }

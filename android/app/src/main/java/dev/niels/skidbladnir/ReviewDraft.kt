@@ -1217,19 +1217,22 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     fun pullRequestPick(note: Boolean): PullRequestPick? {
         val current = composerPage ?: return null
-        if ("review-pull-requests/1" !in current.capabilities || (if (note) notePending else mainPending) ||
+        if ("review-pull-requests/2" !in current.capabilities || (if (note) notePending else mainPending) ||
             !note && journal.base == null) return null
         val target = current.target ?: return null
         val epoch = current.epoch ?: return null
         return PullRequestPick(target, epoch, note, (if (note) this.note else main).saved())
     }
 
-    suspend fun pullRequests(pick: PullRequestPick, query: String, operation: String = "", reference: String? = null, id: String? = null, until: String? = null): PullRequestPage {
+    suspend fun pullRequests(pick: PullRequestPick, query: String, operation: String = "", reference: String? = null, id: String? = null, until: String? = null, history: Boolean = false, cursor: String? = null, selection: PullWatchSelection? = null): PullRequestPage {
         if (pullRequestPick(pick.note)?.target != pick.target || composerPage?.epoch != pick.epoch) {
             throw ReviewCallFailure(null, "Conversation changed · reopen pull requests", notSent = true)
         }
         return api.read(pane.lifetime.machine, "POST", listOf("review-pull-requests"), buildJsonObject {
             put("target", pick.target); put("epoch", pick.epoch); put("query", query)
+            if (history) put("history", true)
+            if (cursor != null) put("cursor", cursor)
+            if (selection != null) put("selection", productJson.encodeToJsonElement(selection))
             if (reference != null) {
                 put("operation", operation); put("reference", reference); put("id", requireNotNull(id))
                 if (until != null) put("until", until)
@@ -1237,12 +1240,16 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         })
     }
 
-    fun attachPullRequest(pick: PullRequestPick, row: PullRequestContext, range: TextRange) {
-        if (pick != pullRequestPick(pick.note)) throw ReviewCallFailure(null, "Draft changed · choose the pull request again", notSent = true)
+    fun attachPullRequests(pick: PullRequestPick, rows: List<PullRequestContext>, range: TextRange) {
+        if (pick != pullRequestPick(pick.note)) throw ReviewCallFailure(null, "Draft changed · reopen comments", notSent = true)
+        if (rows.isEmpty() || rows.any { !it.valid() }) throw ReviewCallFailure(null, "Comment version unavailable", notSent = true)
         val field = if (pick.note) note else main
+        val parts = rows.flatMap { listOf(ReviewSegment(pullRequest = it), ReviewSegment(text = " ")) }
+        field.segments.replaced(range.min, range.max, parts).checkPrompt()
+        val composition = field.composition
         field.selection = range
-        field.insert(listOf(ReviewSegment(pullRequest = row), ReviewSegment(text = " ")))
-        persist()
+        field.insert(parts)
+        try { persist() } catch (failure: IOException) { field.restore(pick.draft, composition); throw failure }
     }
 
     fun codeQuotePick(note: Boolean): CodeQuotePick? {
