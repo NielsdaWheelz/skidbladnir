@@ -2954,6 +2954,10 @@ class Worker:
             receipt["resumeNative"] = not self.conversation.history.empty_visit(
                 self.results, self.conversation.row
             )
+        else:
+            # The provider may discard this empty native thread on exit. Save
+            # its verified settings while this exact visit still owns them.
+            self.conversation.history.mark_empty(self.reopen_settings)
         replace_file(self.results / f"handoff-stop-{ident}.json", json.dumps(receipt).encode())
         self.retiring = ident
         return receipt
@@ -4245,7 +4249,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     selection: dict[str, str] = {}
     if (
         resume and binding.row and not options.fork_from
-        and not binding.switch and not restore_native
+        and binding.worktree_source is None and not restore_native
     ):
         from ._retained_conversations import native_absent
 
