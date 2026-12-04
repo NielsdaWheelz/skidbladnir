@@ -10,14 +10,16 @@ import (
 )
 
 type watchComment struct {
-	Body                                                       *string
-	ID, CreatedAt, LastEditedAt, URL, State, SubmittedAt, Path string
-	IsMinimized                                                bool
-	Author                                                     struct{ Login string }
+	Body                                                                    *string
+	ID, CreatedAt, PublishedAt, LastEditedAt, URL, State, SubmittedAt, Path string
+	CommentState                                                            string
+	PullRequestReview                                                       struct{ SubmittedAt string }
+	IsMinimized                                                             bool
+	Author                                                                  struct{ Login string }
 }
 
 func (c watchComment) remark(kind string) (WatchRemark, error) {
-	if c.IsMinimized || kind == "review" && c.State == "PENDING" {
+	if c.IsMinimized || c.CommentState == "PENDING" || kind == "review" && c.State == "PENDING" {
 		return WatchRemark{}, nil
 	}
 	if c.Body == nil || c.ID == "" || c.URL == "" {
@@ -26,16 +28,35 @@ func (c watchComment) remark(kind string) (WatchRemark, error) {
 	at := c.CreatedAt
 	if kind == "review" {
 		at = c.SubmittedAt
-		if strings.TrimSpace(*c.Body) == "" && c.State != "APPROVED" && c.State != "CHANGES_REQUESTED" {
+		if strings.TrimSpace(*c.Body) == "" && c.State != "APPROVED" && c.State != "CHANGES_REQUESTED" && c.State != "DISMISSED" {
 			return WatchRemark{}, nil
 		}
 	}
-	if _, e := time.Parse(time.RFC3339Nano, at); e != nil {
+	if kind == "review-comment" && c.PublishedAt != "" {
+		at = c.PublishedAt
+	}
+	published, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
 		return WatchRemark{}, errWatchChanged
 	}
-	if c.LastEditedAt != "" {
-		if _, e := time.Parse(time.RFC3339Nano, c.LastEditedAt); e != nil {
+	// Some submitted comments have no publication timestamp. Their parent
+	// review's submission also bounds when a drafted comment became visible.
+	if kind == "review-comment" && c.PublishedAt == "" && c.PullRequestReview.SubmittedAt != "" {
+		submitted, err := time.Parse(time.RFC3339Nano, c.PullRequestReview.SubmittedAt)
+		if err != nil {
 			return WatchRemark{}, errWatchChanged
+		}
+		if submitted.After(published) {
+			at, published = c.PullRequestReview.SubmittedAt, submitted
+		}
+	}
+	if c.LastEditedAt != "" {
+		edited, err := time.Parse(time.RFC3339Nano, c.LastEditedAt)
+		if err != nil {
+			return WatchRemark{}, errWatchChanged
+		}
+		if !edited.After(published) {
+			c.LastEditedAt = ""
 		}
 	}
 	author := c.Author.Login
@@ -52,6 +73,7 @@ func (c watchComment) remark(kind string) (WatchRemark, error) {
 }
 
 const watchRemarkFields = "id body url lastEditedAt isMinimized author{login}"
+const inlineRemarkFields = "createdAt publishedAt commentState:state pullRequestReview{submittedAt} path"
 const watchPageInfo = "pageInfo{hasNextPage endCursor}"
 
 func (s *Service) remarkPage(ctx context.Context, folder, query string, variables []string, dest any) error {
@@ -122,7 +144,7 @@ func (s *Service) watchRemarks(ctx context.Context, r watchRef, viewer string) [
 			after = next
 		}
 	}
-	const inlineFields = watchRemarkFields + " createdAt path"
+	const inlineFields = watchRemarkFields + " " + inlineRemarkFields
 	const threadFields = "rows:reviewThreads(first:100,after:$after){" + watchPageInfo + " nodes{id comments(first:10){" + watchPageInfo + " nodes{" + inlineFields + "}}}}"
 	for after := ""; ; {
 		var out struct {
@@ -195,7 +217,7 @@ func (s *Service) ReadPullRemark(ctx context.Context, folder string, pr api.Pull
 	case "review":
 		fields = "submittedAt state"
 	case "review-comment":
-		fields = "createdAt path"
+		fields = inlineRemarkFields
 	}
 	query := "query($id:ID!){viewer{login} node(id:$id){__typename ... on " + typ + " {" + watchRemarkFields + " " + fields + "}}}"
 	var reply struct {

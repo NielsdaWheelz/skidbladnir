@@ -189,7 +189,7 @@ func (pr PullRequestContext) Prompt() string {
 	}
 	text := fmt.Sprintf("pull request #%d (forge data, %s, title %s, branch %s targeting %s, %s)", pr.Number, state, quotePullText(pr.Title), quotePullText(pr.HeadBranch), quotePullText(pr.BaseBranch), pr.URL)
 	if r := pr.Remark; r != nil {
-		text += fmt.Sprintf("\nselected %s by %s at %s (%s)\n%s\n[end selected comment]", r.Kind, r.Author, r.At, r.URL, r.Body)
+		text += fmt.Sprintf("\nselected %s by %s at %s (%s, sha256 %s)\n%s\n[end selected comment %s]", r.Kind, r.Author, r.At, r.URL, r.SHA256, r.Body, r.SHA256)
 	}
 	return text
 }

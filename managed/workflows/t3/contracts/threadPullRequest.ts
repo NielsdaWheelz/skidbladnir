@@ -33,6 +33,8 @@ export const ThreadPullRequestWatch = Schema.Struct({
   remarksThrough: IsoDateTime,
   /** Latest id and version at remarksThrough, so equal-time arrivals and edits are observable. */
   remarkIds: Schema.Array(TrimmedNonEmptyString),
+  /** Versions observed during this watch, including remarks already present when it started. */
+  remarkVersions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   conflicting: Schema.Boolean,
   rebaseRequired: Schema.optional(Schema.Boolean),
   /** Last removal seen; null after an empty read, absent before the first read. */

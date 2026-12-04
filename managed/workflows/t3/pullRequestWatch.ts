@@ -59,6 +59,7 @@ export function evaluatePullRequestWatch(
   >,
   remarks: ReadonlyArray<ObservedRemark> | null,
   now: number,
+  versions: Readonly<Record<string, string>>,
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
   // A read without a head says nothing about pushes, so it keeps the last known one.
@@ -222,12 +223,16 @@ export function evaluatePullRequestWatch(
     const split = entry.lastIndexOf(" ");
     return split < 0 ? [entry, ""] : [entry.slice(0, split), entry.slice(split + 1)];
   }));
+  const previousVersions = watch.remarkVersions ?? versions;
+  const nextVersions = { ...previousVersions };
   const fresh = (remarks ?? []).filter((remark) => {
+    if (remark.author?.login.toLowerCase() === own) return false;
+    const key = remark.kind + ":" + remark.id;
+    const version = previousVersions[key];
+    nextVersions[key] = remark.version;
+    if (version !== undefined) return version !== remark.version;
     const at = Date.parse(activeAt(remark));
-    return (
-      (at > through || (at === through && reported.get(remark.id) !== remark.version)) &&
-      remark.author?.login.toLowerCase() !== own
-    );
+    return at > through || (at === through && reported.get(remark.id) !== remark.version);
   });
   const actionable = fresh.filter((remark) => !isReviewAcknowledgement(remark));
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
@@ -282,6 +287,7 @@ export function evaluatePullRequestWatch(
       approvalAnnounced,
       remarksThrough,
       remarkIds,
+      ...(remarks !== null || watch.remarkVersions !== undefined ? { remarkVersions: nextVersions } : {}),
       conflicting,
       rebaseRequired,
       mergeQueueRemovalId,

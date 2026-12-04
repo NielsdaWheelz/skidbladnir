@@ -50,8 +50,8 @@ def pull_prompt(pr: dict) -> str:
     text = (f'pull request #{pr["number"]} (forge data, {state}, title {quote(pr["title"])}, '
             f'branch {quote(pr["headBranch"])} targeting {quote(pr["baseBranch"])}, {pr["url"]})')
     if r := pr.get("remark"):
-        text += (f'\nselected {r["kind"]} by {r["author"]} at {r["at"]} ({r["url"]})\n'
-                 + r.get("body", "") + "\n[end selected comment]")
+        text += (f'\nselected {r["kind"]} by {r["author"]} at {r["at"]} ({r["url"]}, sha256 {r["sha256"]})\n'
+                 f'{r.get("body", "")}\n[end selected comment {r["sha256"]}]')
     return text
 
 
@@ -104,6 +104,11 @@ def remark_history(db: sqlite3.Connection, thread: str, request: dict) -> dict:
         budget -= size
         consumed += 1
         item = json.loads(source)
+        # The bookmark can use a different owner/repository case. Give the
+        # selector the verified PR spelling that the full read will return.
+        if snapshot := item.get("snapshot"):
+            if item["url"].lower() == snapshot["url"].lower():
+                item["url"] = snapshot["url"]
         if not sources or (sources[-1]["url"], sources[-1]["event"]["id"]) != (item["url"], item["event"]["id"]):
             item["event"]["remarks"] = []
             sources.append(item)
@@ -163,6 +168,7 @@ def change_watch(link: dict, operation: str, until: str, ident: str) -> None:
             "startedAt": stamp,
             "remarksThrough": stamp,
             "remarkIds": [],
+            "remarkVersions": {},
             "wakes": 0,
         }
         watch.pop("until", None)
@@ -201,7 +207,7 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
             event = selection["event"]
             prior = db.execute("SELECT result FROM lifecycle_receipts WHERE id=? AND request='pullWatchEvent'", (event,)).fetchone()
             for source in json.loads(prior[0])["sources"] if prior else ():
-                if source["url"] != selection["url"] or source["event"]["id"] != event:
+                if source["url"].lower() != selection["url"].lower() or source["event"]["id"] != event:
                     continue
                 for r in source["event"].get("remarks", []):
                     if (r["kind"], r["id"], r.get("version")) == (selection["kind"], selection["id"], selection["version"]):
