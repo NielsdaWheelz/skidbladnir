@@ -19,6 +19,7 @@ import (
 // read: it changes no draft and reaches no provider.
 type codeQuote struct {
 	composer codeComposer         // the host composer these lines were picked for
+	draft    []api.ReviewSegment  // its contents when the selection began
 	anchor   bookPos              // first byte of the line picked first; block -1 while none can be picked
 	caret    bookPos              // first byte of the moving line
 	drag     bool                 // the pointer is extending the lines
@@ -30,9 +31,13 @@ type codeQuote struct {
 // codeComposer names one composer of one live session: its draft or its
 // separate note. A chip enters only the composer its lines were picked for.
 type codeComposer struct {
-	target api.ReviewTarget
-	epoch  string
-	note   bool
+	target   api.ReviewTarget
+	epoch    string
+	editor   string
+	revision int64
+	caret    int
+	note     bool
+	followUp bool
 }
 
 func (c codeComposer) name() string {

@@ -29,7 +29,12 @@ func (p *passageView) codeQuoteProblem() string {
 // codeComposer names the composer that typing would reach now. It is called
 // only where codeQuoteProblem found one.
 func (p *passageView) codeComposer() codeComposer {
-	return codeComposer{target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note}
+	draft, caret := p.editorText()
+	c := codeComposer{target: *p.latest.Target, epoch: p.latest.Epoch, caret: *caret, note: p.note, followUp: draft == &p.local.FollowUp}
+	if !p.note {
+		c.editor, c.revision = p.latest.Editor.ID, p.latest.Editor.Revision
+	}
+	return c
 }
 
 // paintCodeQuotes tells the reader what the host can do with its lines and
@@ -63,6 +68,8 @@ func (p *passageView) startCodeQuote() {
 	}
 	m.startQuote(p.codeComposer(), p.keptCodeNote)
 	if m.quote != nil {
+		draft, _ := p.editorText()
+		m.quote.draft = slices.Clone(*draft)
 		p.keptCodeNote = ""
 	}
 }
@@ -106,13 +113,13 @@ func (p *passageView) acceptCodeQuote(r codeQuoteResult) tea.Cmd {
 		m.notice = problem + kept
 		return nil
 	}
-	if p.codeComposer() != q.composer {
+	draft, caret := p.editorText()
+	if p.codeComposer() != q.composer || !slices.EqualFunc(*draft, q.draft, passageSameSegment) {
 		// Another draft is open now. Only a new, explicit start may choose it.
 		p.keptCodeNote, m.quote = q.text, nil
 		m.notice = "the message draft changed · a adds lines to the open " + p.codeComposer().name() + kept
 		return nil
 	}
-	_, caret := p.editorText()
 	edit, inserted := p.replaceEditor(*caret, *caret, []api.ReviewSegment{{ReviewComment: chip}})
 	if !inserted {
 		m.notice = cmp.Or(p.notice, "the draft refused these lines") + kept
