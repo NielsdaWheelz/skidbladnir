@@ -508,9 +508,9 @@ func (p *passageView) paint() string {
 			stage(p.startY, "unavailable text before this window")
 			p.startY++
 		}
-		gaps := p.latest.Gaps
-		if len(p.window.Gaps) != 0 {
-			gaps = p.window.Gaps
+		gaps := p.window.Gaps
+		if p.follow && len(gaps) == 0 {
+			gaps = p.latest.Gaps
 		}
 		if len(gaps) != 0 {
 			stage(p.startY, displaytext.SingleLine("conversation incomplete · "+strings.ReplaceAll(strings.Join(gaps, ", "), "_", " ")))
