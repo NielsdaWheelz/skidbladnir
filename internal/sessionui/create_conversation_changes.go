@@ -64,15 +64,19 @@ func (m *model) changeSavedConversation(row api.AgentConversationRow, operation 
 func savedChangeOutcome(msg savedConversationActionMsg) (status string, terminal bool) {
 	if msg.err != nil {
 		var f *fleetclient.Failure
-		if msg.menu != nil && errors.As(msg.err, &f) {
-			switch f.Code {
-			case "ConversationActionNotFound":
+		if errors.As(msg.err, &f) {
+			switch {
+			case f.Code == "unavailable" && f.HTTPStatus == 0 || f.Code == "machine_unknown":
+				return "change unconfirmed · host unavailable", false
+			case msg.menu != nil && f.Code == "ConversationActionNotFound":
 				return "no record on host", false
-			case "ConversationObservationUnsupported":
+			case msg.menu != nil && f.Code == "ConversationObservationUnsupported":
 				return "host does not support checking changes", false
+			case f.HTTPStatus != 0:
+				return "host replied · change unconfirmed", false
 			}
 		}
-		return "change unconfirmed · host unavailable", false
+		return "change unconfirmed · no valid receipt", false
 	}
 	r, change := msg.receipt, msg.change
 	if r.ActionID != change.ID {
@@ -126,14 +130,15 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 	change := msg.change
 	input := change.Request
 	applied := terminal && (msg.receipt.State == "applied" || msg.receipt.State == "observed")
-	if selected := m.form.retained; applied && input.Confirm && selected != nil && selected.scope.machine == change.Machine && selected.row.Conversation == input.Conversation {
-		m.form.retained = nil
+	var refresh tea.Cmd
+	if applied && input.Confirm {
+		refresh = m.forgetDeletedConversation(change)
 	}
 	if p != m.fold.conversations || p.changes != msg.menu {
-		return nil
+		return refresh
 	}
 	if v := msg.menu; v != nil && (v.cursor >= len(v.rows) || v.rows[v.cursor].ID != msg.change.ID) {
-		return nil
+		return refresh
 	}
 	if msg.menu == nil && !terminal {
 		status += " · ctrl-g to check"
@@ -147,11 +152,38 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 		m.triage.remember(triageAction{change.Machine, input.Conversation.Thread, change.ID, api.AppLifecycleChange{Operation: op, Selection: &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}}, nil})
 	}
 	retire := func() tea.Msg { return savedConversationActionMsg{picker: p, retire: result} }
-	if msg.menu != nil {
-		return retire
+	if msg.menu == nil && refresh == nil {
+		p.keepThread = input.Conversation.Thread
+		refresh = m.searchConversations(p.query)
 	}
-	p.keepThread = input.Conversation.Thread
-	return tea.Batch(retire, m.searchConversations(p.query))
+	return tea.Batch(retire, refresh)
+}
+
+// A confirmed deletion also invalidates an open picker or restore selection
+// created while its original sender was waiting for the receipt.
+func (m *model) forgetDeletedConversation(change fleetclient.SavedConversationChange) tea.Cmd {
+	target := change.Request.Conversation
+	if selected := m.form.retained; selected != nil && selected.scope.machine == change.Machine && selected.row.Conversation == target {
+		m.form.retained = nil
+	}
+	p := m.fold.conversations
+	if p == nil || p.worktrees != nil || p.scope.machine != change.Machine || !target.MatchesAccount(p.scope.provider, p.scope.account) {
+		return nil
+	}
+	matches := func(row api.AgentConversationRow) bool { return row.Conversation == target }
+	for key, page := range p.cached {
+		page.Conversations = slices.DeleteFunc(page.Conversations, matches)
+		p.cached[key] = page
+	}
+	p.page.Conversations = slices.DeleteFunc(p.page.Conversations, matches)
+	p.cursor = min(p.cursor, max(0, len(p.page.Conversations)-1))
+	if p.confirmDelete != nil && matches(*p.confirmDelete) {
+		p.confirmDelete = nil
+	}
+	if p.search != nil {
+		return m.searchConversations(p.query)
+	}
+	return nil
 }
 
 func (m *model) savedChangeKeys(p *conversationPicker) []key {
@@ -190,10 +222,6 @@ func (m *model) savedChangeKeys(p *conversationPicker) []key {
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "check change", rank: 1, act: func(m *model) tea.Cmd {
 			p.changeResult = nil
 			v.problem = ""
-			if p.oldChangeHost && change.Machine == p.scope.machine {
-				v.problem = "host does not support checking changes"
-				return nil
-			}
 			v.checking = change.ID
 			return func() tea.Msg {
 				r, err := m.client.ObserveConversationChange(m.ctx, change.Machine, change.ID)
@@ -231,6 +259,13 @@ func (m *model) savedChangeLines(p *conversationPicker, capacity int) []line {
 			lines = append(lines, line{{text: "no local reminders"}})
 		}
 		return lines
+	}
+	if p.oldChangeHost && v.checking == "" && p.changeResult == nil && v.problem == "" {
+		change := v.rows[v.cursor]
+		scope, refusal := m.retainedScope()
+		if refusal == "" && scope == p.scope && change.Machine == scope.machine && change.Request.Profile == scope.profile && change.Request.Conversation.MatchesAccount(scope.provider, scope.account) {
+			lines = append(lines, line{{text: "last search · host did not advertise change checks", role: quietRole}})
+		}
 	}
 	room := max(1, capacity-len(lines))
 	start := max(0, v.cursor-room+1)

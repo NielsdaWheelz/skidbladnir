@@ -135,6 +135,7 @@ func (m *model) searchConversations(query string) tea.Cmd {
 		return nil
 	}
 	p.stop()
+	p.oldChangeHost = false
 	p.confirmDelete, p.confirmRemoval = nil, nil
 	p.query, p.page, p.cursor, p.problem = query, api.AgentConversationPage{}, 0, ""
 	if m.conversationScopeProblem() != "" {
@@ -187,7 +188,6 @@ func (m *model) onConversationSearch(message conversationSearchMsg) {
 		return
 	}
 	p.offline = false
-	p.oldChangeHost = false
 	if !message.result.OK && p.worktrees == nil && message.result.Error != nil && message.result.Error.Code == "unavailable" && len(p.cached) > 0 {
 		p.offline = true
 		p.project(message.pending)
