@@ -15,7 +15,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type shellChoice struct {
@@ -511,7 +510,12 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 						b = hi.offset
 					}
 					raw := rows[i]
-					place(x, 3+i-top, width, displaytext.SingleLine(raw[:a])+ansi.Style{}.Reverse(true).Styled(displaytext.SingleLine(raw[a:b]))+displaytext.SingleLine(raw[b:]))
+					selection := []span{
+						{text: displaytext.SingleLine(raw[:a])},
+						{text: displaytext.SingleLine(raw[a:b]), inverse: true},
+						{text: displaytext.SingleLine(raw[b:])},
+					}
+					place(x, 3+i-top, width, p.ground.renderLine(selection))
 					continue
 				}
 			}
