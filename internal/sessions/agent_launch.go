@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,18 +39,19 @@ type agentBirth struct {
 
 // Settings belong to the birth, independent of the mutable writer lease.
 type agentLaunchSettings struct {
-	PendingCheckout bool    `json:"pendingCheckout,omitempty"`
-	Profile         string  `json:"profile"`
-	CWD             string  `json:"cwd"`
-	Model           *string `json:"model,omitempty"`
-	Effort          *string `json:"effort,omitempty"`
-	CommandDigest   string  `json:"commandDigest"`
+	AutoCompactWindow int     `json:"autoCompactWindow,omitempty"` // zero leaves Claude in charge of its window
+	PendingCheckout   bool    `json:"pendingCheckout,omitempty"`
+	Profile           string  `json:"profile"`
+	CWD               string  `json:"cwd"`
+	Model             *string `json:"model,omitempty"`
+	Effort            *string `json:"effort,omitempty"`
+	CommandDigest     string  `json:"commandDigest"`
 
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 }
 
 func (settings agentLaunchSettings) matches(other agentLaunchSettings) bool {
-	return settings.Profile == other.Profile && settings.CWD == other.CWD && settings.CommandDigest == other.CommandDigest
+	return settings.Profile == other.Profile && settings.CWD == other.CWD && settings.CommandDigest == other.CommandDigest && settings.AutoCompactWindow == other.AutoCompactWindow
 }
 
 func (manager *Manager) exactLaunchSettings(id string, conversation api.AgentConversation) (*agentLaunchSettings, error) {
@@ -60,6 +62,42 @@ func (manager *Manager) exactLaunchSettings(id string, conversation api.AgentCon
 		return nil, errors.New("original_launch_settings_unverified")
 	}
 	return birth.Settings, nil
+}
+
+// An explicit recovery carries its original Skid choice, including inherit. A
+// saved native thread without a verified Skid birth keeps native defaults.
+func (manager *Manager) launchCompactionWindow(profile, account string, conversation *api.AgentConversation, original *agentLaunchSettings) (int, error) {
+	if err := manager.claudeCompactionAccount(profile, account); err != nil {
+		return 0, err
+	}
+	if original != nil {
+		return original.AutoCompactWindow, nil
+	}
+	if conversation != nil {
+		held, err := manager.readWriter(*conversation)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return 0, err
+		}
+		if err == nil {
+			if prior, err := manager.exactLaunchSettings(held.birthID(), *conversation); err == nil && prior.Profile == profile {
+				return prior.AutoCompactWindow, nil
+			}
+		}
+		return 0, nil
+	}
+	choice, err := manager.newThreadStore().CompactionWindow(profile, account)
+	if err != nil || choice.AutoCompactWindow == nil {
+		return 0, err
+	}
+	return *choice.AutoCompactWindow, nil
+}
+
+func compactionCommand(window int, command string) string {
+	value := ""
+	if window != 0 {
+		value = strconv.Itoa(window)
+	}
+	return "SKID_MANAGED_AUTO_COMPACT_WINDOW=" + quoteLaunchArgument(value) + " " + command
 }
 
 func (manager *Manager) birthPath(id string) string {
@@ -125,7 +163,8 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 		return birth, errors.New("invalid agent launch record")
 	}
 	if settings := birth.Settings; settings != nil &&
-		(settings.Profile == "" || !validWorkspacePath(settings.CWD) || !api.ValidSHA256(settings.CommandDigest)) {
+		(settings.Profile == "" || !validWorkspacePath(settings.CWD) || !api.ValidSHA256(settings.CommandDigest) ||
+			settings.AutoCompactWindow != 0 && (birth.Provider != agentruntime.ProviderClaude.String() || !api.ValidClaudeCompactionWindow(settings.AutoCompactWindow))) {
 		return birth, errors.New("invalid saved agent launch settings")
 	}
 	target := birth.Receipt.Target
@@ -651,7 +690,12 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 		launch.AdditionalDirectories = roots
 		var homeTrustLaunch string
+		var window int
 		if profile.Provider == agentruntime.ProviderClaude {
+			window, err = manager.launchCompactionWindow(request.Profile, birth.Account, launch.Conversation, original)
+			if err != nil {
+				return err
+			}
 			grant, readErr := manager.readTrust(id)
 			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 				return readErr
@@ -674,7 +718,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if err != nil {
 			return err
 		}
-		input.Worker.ProfileCommand = command
+		input.Worker.ProfileCommand = compactionCommand(window, command)
 		if request.TrustAdditionalDirs {
 			input.Worker.ProfileCommand += " " + quoteLaunchArgument("--trust-additional-dirs")
 		}
@@ -687,6 +731,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			}
 			birth.Settings = &agentLaunchSettings{
 				Profile: request.Profile, CWD: savedCWD, Model: request.Model, Effort: request.Effort,
+				AutoCompactWindow:     window,
 				PendingCheckout:       request.NewWorktree,
 				CommandDigest:         fmt.Sprintf("%x", sha256.Sum256([]byte(reopen))),
 				AdditionalDirectories: roots,

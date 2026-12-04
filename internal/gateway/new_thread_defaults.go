@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/newthread"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 func (g *Gateway) getNewThreadDefaults(w http.ResponseWriter, r *http.Request) {
@@ -45,4 +48,43 @@ func (g *Gateway) putNewThreadDefaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, struct{}{}, nil)
+}
+
+func (g *Gateway) claudeCompactionWindow(w http.ResponseWriter, r *http.Request) {
+	var saved api.ClaudeCompactionWindow
+	var err error
+	if r.Method == http.MethodGet {
+		q, parseErr := url.ParseQuery(r.URL.RawQuery)
+		if parseErr != nil || len(q) != 2 || len(q["profile"]) != 1 || q.Get("profile") == "" || len(q["account"]) != 1 || !api.ValidSHA256(q.Get("account")) {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+		saved, err = g.sessions.ClaudeCompactionWindow(q.Get("profile"), q.Get("account"))
+	} else {
+		edit, ok := decodeJSON[api.ClaudeCompactionEdit](w, r)
+		if !ok {
+			return
+		}
+		if edit.Profile == "" || !api.ValidSHA256(edit.Account) || edit.ExpectedRevision < 0 {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+		saved, err = g.sessions.SetClaudeCompactionWindow(r.Context(), edit)
+	}
+	switch {
+	case errors.Is(err, newthread.ErrCompactionWindowInvalid):
+		writeError(w, apiError{api.Error{Code: "ClaudeCompactionWindowInvalid", Message: err.Error()}, http.StatusBadRequest})
+	case errors.Is(err, newthread.ErrCompactionWindowStale):
+		writeError(w, apiError{api.Error{Code: "ClaudeCompactionWindowStale", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, sessions.ErrClaudeCompactionAccount):
+		writeError(w, apiError{api.Error{Code: "ClaudeCompactionAccountChanged", Message: err.Error()}, http.StatusConflict})
+	case err != nil:
+		failure := errorInternal
+		if r.Method == http.MethodPut {
+			failure.Dispatch = "unknown"
+		}
+		writeError(w, failure)
+	default:
+		writeJSON(w, http.StatusOK, saved, nil)
+	}
 }

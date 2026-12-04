@@ -1344,6 +1344,7 @@ def _inspection(worker: ClaudeWorker, subtype: str, reply: dict[str, Any]) -> ob
         sources = _rows(reply, "sources")
         speed = worker.claude_controls.fast_mode or _fast_state(_info(worker))
         return {
+            **_fields(_object(reply, "effective"), "autoCompactWindow"),
             "applied": _fields(
                 _object(reply, "applied"),
                 "model",

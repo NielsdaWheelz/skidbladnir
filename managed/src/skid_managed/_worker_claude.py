@@ -130,7 +130,8 @@ class ClaudeWorker:
         _claude_controls.validate_input(prompt)
 
     def __init__(
-        self, sdk: ModuleType, client: Any, terminal: WorkerTerminal, thread: str, cwd: Path
+        self, sdk: ModuleType, client: Any, terminal: WorkerTerminal, thread: str, cwd: Path,
+        flag_environment: dict[str, str],
     ) -> None:
         self.history = ClaudeSdkAdapter.session_history(thread, cwd)
         self.thread_id = thread
@@ -170,7 +171,7 @@ class ClaudeWorker:
         self.native_skills: set[str] = set()
         self.workflows_enabled = False
         self.enrolled_inference_route = False
-        self._flag_environment = _STARTUP_ENV.copy()
+        self._flag_environment = flag_environment
         self.goal: dict[str, Any] | None = None
         self.deferred_goal: tuple[str, set[str]] | None = None
         self.failed_goal_turn: str | None = None
@@ -480,6 +481,17 @@ class ClaudeWorker:
             # Read this account and project's native settings before selecting
             # a mode. No ordinary input is admitted during the handshake.
             launch_permission = "default"
+        flag_environment = _STARTUP_ENV.copy()
+        settings: dict[str, Any] = {"env": flag_environment}
+        # The SDK overlays its child's process environment. Leave Claude's own
+        # environment and profile settings alone when the birth has no override.
+        environment = {**dict.fromkeys(LAUNCH_ENVIRONMENT, ""), _SDK_CHECKPOINTS: "false"}
+        if window := os.environ.get("SKID_MANAGED_AUTO_COMPACT_WINDOW"):
+            if not re.fullmatch(r"[0-9]{6,7}", window) or not 100_000 <= int(window) <= 1_000_000:
+                raise LaunchRefused("invalid_auto_compact_window")
+            settings["autoCompactWindow"] = int(window)
+            flag_environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = window
+            environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = window
         options = sdk.ClaudeAgentOptions(
             session_id=None if resume else thread,
             resume=resume or None,
@@ -498,9 +510,8 @@ class ClaudeWorker:
                 )} if output else {}),
             },
             setting_sources=["user", "project", "local"],
-            settings=json.dumps({"env": _STARTUP_ENV}),
-            # The SDK overlays (rather than replaces) its child environment.
-            env={**dict.fromkeys(LAUNCH_ENVIRONMENT, ""), _SDK_CHECKPOINTS: "false"},
+            settings=json.dumps(settings),
+            env=environment,
             can_use_tool=_permission,
             mcp_servers={WORKFLOW_SERVER: output.server()} if output else {},
             allowed_tools=[*CLAUDE_TOOLS, CLAUDE_SENT_MESSAGE] if output else [],
@@ -525,7 +536,7 @@ class ClaudeWorker:
             options, cwd if session_home else None, permissions=permissions, guidance=guidance,
             resume_dialogs=resume_dialogs, prompt_suggestions=prompt_suggestions,
         )
-        worker = cls(sdk, client, terminal, thread, cwd)
+        worker = cls(sdk, client, terminal, thread, cwd, flag_environment)
         worker.claude_controls.full_at_launch = allow_full
         worker.fresh_conversation = not (resume or fork_from)
         worker.session_home = session_home

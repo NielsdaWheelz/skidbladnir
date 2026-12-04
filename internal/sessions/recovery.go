@@ -660,16 +660,21 @@ func observeWorkerResume(ctx context.Context, observation recoveryAgentObservati
 
 func (manager *Manager) checkpointClaudeOptions(observation recoveryAgentObservation, held agentWriter, resume workerResume) *checkpointClaudeOptions {
 	options := checkpointClaudeOptions{Model: resume.model, Effort: resume.effort}
-	if resume.workspace != observation.pane.CWD || !options.valid() ||
-		!manager.matchesCheckpointBirth(held, observation.profile, resume.additionalDirectories) {
+	if resume.workspace != observation.pane.CWD || !options.valid() {
+		return nil
+	}
+	if _, err := manager.checkpointBirth(held, observation.profile, resume.additionalDirectories); err != nil {
 		return nil
 	}
 	return &options
 }
 
-func (manager *Manager) matchesCheckpointBirth(held agentWriter, profile agentruntime.ProfileKey, directories []string) bool {
+func (manager *Manager) checkpointBirth(held agentWriter, profile agentruntime.ProfileKey, directories []string) (*agentLaunchSettings, error) {
 	settings, err := manager.exactLaunchSettings(held.birthID(), held.Conversation)
-	return err == nil && settings.Profile == string(profile) && slices.Equal(settings.AdditionalDirectories, directories)
+	if err != nil || settings.Profile != string(profile) || !slices.Equal(settings.AdditionalDirectories, directories) {
+		return nil, errors.New("the original launch is unverified")
+	}
+	return settings, nil
 }
 
 // prepareCheckpoint admits the epoch and repairs required character metadata once.
@@ -875,12 +880,12 @@ func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkp
 		}
 		var command string
 		if reason == "" {
-			var err error
 			conversation := api.AgentConversation{Provider: profile.Provider.String(), Account: target.AccountScope, Thread: target.ID}
 			request := api.AgentLaunchRequest{Conversation: &conversation, AdditionalDirectories: target.AdditionalDirectories}
-			err = manager.applyCheckpointWriter(target, &request)
+			birth, err := manager.applyCheckpointWriter(target, &request)
 			if err == nil {
 				command, err = manager.launchCommand(ctx, profile, directories[key], request, "")
+				command = compactionCommand(birth.AutoCompactWindow, command)
 			}
 			if err != nil {
 				reason = err.Error()
@@ -903,25 +908,29 @@ func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkp
 	return startup, dispatched, commands, counts
 }
 
-func (manager *Manager) applyCheckpointWriter(target *checkpointResume, request *api.AgentLaunchRequest) error {
+func (manager *Manager) applyCheckpointWriter(target *checkpointResume, request *api.AgentLaunchRequest) (*agentLaunchSettings, error) {
 	if target.LaunchID == "" {
-		return errors.New("no verified writer generation saved")
+		return nil, errors.New("no verified writer generation saved")
 	}
 	held, err := manager.readWriter(*request.Conversation)
 	if err != nil || held.LaunchID != target.LaunchID {
-		return errors.New("the checkpoint writer generation changed")
+		return nil, errors.New("the checkpoint writer generation changed")
 	}
-	if !manager.matchesCheckpointBirth(held, target.Profile, target.AdditionalDirectories) {
-		return errors.New("the original launch is unverified")
+	settings, err := manager.checkpointBirth(held, target.Profile, target.AdditionalDirectories)
+	if err != nil {
+		return nil, err
 	}
 	if request.Conversation.Provider == agentruntime.ProviderClaude.String() {
+		if err := manager.claudeCompactionAccount(settings.Profile, target.AccountScope); err != nil {
+			return nil, err
+		}
 		options := target.ClaudeOptions
 		if options == nil {
-			return errors.New("no verified Claude model and effort saved")
+			return nil, errors.New("no verified Claude model and effort saved")
 		}
 		request.Model, request.Effort = &options.Model, &options.Effort
 	}
-	return nil
+	return settings, nil
 }
 
 func skippedRecoveryCommand(reason string, agent checkpointAgent, duplicate bool) string {

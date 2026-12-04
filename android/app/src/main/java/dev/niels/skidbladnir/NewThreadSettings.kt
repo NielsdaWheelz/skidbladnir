@@ -1,7 +1,10 @@
 package dev.niels.skidbladnir
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedButton
@@ -18,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -35,7 +39,7 @@ import kotlinx.serialization.json.put
 @Serializable internal data class NewThreadDefaults(
     val effective: ThreadPreference, val environment: ThreadPreference, val project: ThreadPreference,
     val defaultsRevision: String = "", val source: String = "", val modelEfforts: Map<String, String> = emptyMap(),
-    val unavailable: String = "",
+    val unavailable: String = "", val supportsClaudeCompactionWindow: Boolean = false,
 )
 
 internal data class ScopedThreadDefaults(
@@ -106,7 +110,7 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
         else -> effective.copy(selection = active?.copy(model = form.options?.model ?: active.model, effort = form.options?.effort ?: active.effort))
     }
     key(scope, preference, handle, cwd) {
-        PreferenceEditor(scope, preference, profiles, handle, controller, enabled, active, report.modelEfforts) { selection, permission ->
+        PreferenceEditor(scope, preference, profiles, handle, controller, enabled, active, report.modelEfforts, report.supportsClaudeCompactionWindow) { selection, permission ->
             if (scope == "This launch") {
                 controller.setNewThreadSelection(selection)
             } else {
@@ -127,7 +131,7 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
 @Composable
 private fun PreferenceEditor(
     scope: String, saved: ThreadPreference, profiles: List<ProfileChoice>, handle: MachineHandle,
-    controller: SkidbladnirController, enabled: Boolean, active: ThreadSelection?, modelEfforts: Map<String, String>,
+    controller: SkidbladnirController, enabled: Boolean, active: ThreadSelection?, modelEfforts: Map<String, String>, supportsWindow: Boolean,
     save: suspend (ThreadSelection?, String) -> Unit,
 ) {
     var selection by remember { mutableStateOf(saved.selection) }
@@ -147,6 +151,11 @@ private fun PreferenceEditor(
     }
     if (choice != null && profile == null) Text("Saved profile or account is unavailable.", color = Muted)
     if (choice != null && profile != null) {
+        if (profile.provider == AgentProvider.Claude) {
+            if (supportsWindow) key(handle, choice.profile, choice.account) {
+                ClaudeCompactionSetting(handle, profile, controller.reviewGateway, editable)
+            } else Text("Summary window · update host to edit", color = Muted)
+        }
         var models by remember(choice.profile, choice.account) { mutableStateOf<List<String>>(emptyList()) }
         var catalogueProblem by remember(choice.profile, choice.account) { mutableStateOf<String?>(null) }
         LaunchedEffect(handle, choice.profile, choice.account) {
@@ -206,4 +215,97 @@ private fun PreferenceEditor(
             }
         }
     }) { Text(if (scope == "This launch") "Apply to launch" else "Save defaults") }
+}
+
+@Serializable private data class CompactionWindow(
+    val profile: String, val account: String, val revision: Int, val autoCompactWindow: Int?,
+)
+
+@Composable
+private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoice, gateway: ReviewGateway, enabled: Boolean) {
+    val profileKey = profile.key.encoded
+    val account = requireNotNull(profile.accountScope)
+    var open by remember { mutableStateOf(false) }
+    var check by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf<CompactionWindow?>(null) }
+    var text by remember { mutableStateOf("") }
+    var waiting by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val coroutine = rememberCoroutineScope()
+    fun exchange(save: Boolean) {
+        val raw = text.trim()
+        val value = raw.toIntOrNull()
+        if (save && raw.isNotEmpty() && (raw.any { it !in '0'..'9' } || value == null || value !in 100_000..1_000_000)) {
+            problem = "Enter 100,000–1,000,000 tokens using digits, or leave blank."
+            return
+        }
+        val body = if (save) buildJsonObject {
+            put("profile", profileKey)
+            put("account", account)
+            put("expectedRevision", requireNotNull(saved).revision)
+            put("autoCompactWindow", value)
+        } else null
+        open = true
+        waiting = true
+        problem = null
+        notice = null
+        coroutine.launch {
+            try {
+                val result = gateway.read<CompactionWindow>(handle, if (save) "PUT" else "GET", listOf("claude-compaction-window"),
+                    body = body, query = if (save) emptyMap() else mapOf("profile" to profileKey, "account" to account))
+                require(result.profile == profileKey && result.account == account && result.revision >= 0)
+                saved = result
+                val current = result.autoCompactWindow?.toString().orEmpty()
+                if (check && current != text) {
+                    problem = "Saved window · " + current.ifEmpty { "profile default" } + ". Review your edit before saving."
+                } else text = current
+                check = false
+                if (save) {
+                    open = false
+                    notice = "Saved · new conversations use " + (result.autoCompactWindow?.let { "$it tokens" } ?: "profile default")
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                saved = null
+                check = check || save
+                problem = when ((failure as? ReviewCallFailure)?.wireCode) {
+                    "ClaudeCompactionWindowStale" -> "Setting changed. Reload to check."
+                    "ClaudeCompactionAccountChanged" -> "Account changed. Select the profile again."
+                    else -> if (save) "Save unconfirmed. Reload to check." else "Could not read the setting. Reload to check."
+                }
+            } finally {
+                waiting = false
+            }
+        }
+    }
+    if (!open) {
+        OutlinedButton(onClick = { exchange(false) }, enabled = enabled) { Text("Summary window · new conversations") }
+        notice?.let { Text(it, color = Muted) }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = { if (!waiting) { open = false; check = false } },
+        title = { Text("Summary window") },
+        text = {
+            Column {
+                Text(profile.label + (if (profile.label == profileKey) "" else " ($profileKey)") + " · new conversations only")
+                OutlinedTextField(value = text, onValueChange = { text = it; problem = null },
+                    label = { Text("Window in tokens") }, placeholder = { Text("Use profile default") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
+                    enabled = enabled && !waiting && saved != null, modifier = Modifier.fillMaxWidth())
+                if (saved != null && text.isNotEmpty()) TextButton(onClick = { text = ""; problem = null }, enabled = enabled && !waiting) { Text("Clear") }
+                Text("100,000–1,000,000 tokens. Leave blank to use the profile default.", color = Muted)
+                Text("Claude sets the actual threshold. It may be lower.", color = Muted)
+                problem?.let { Text(it, color = Muted) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = enabled && !waiting, onClick = { exchange(saved != null) }) {
+                Text(if (waiting) "Waiting…" else if (saved == null) "Reload" else "Save window")
+            }
+        },
+        dismissButton = { TextButton(enabled = !waiting, onClick = { open = false; check = false }) { Text("Cancel") } },
+    )
 }

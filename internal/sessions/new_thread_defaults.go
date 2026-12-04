@@ -42,6 +42,7 @@ func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults,
 	} else if err != nil {
 		return page, err
 	}
+	page.SupportsClaudeCompactionWindow = true
 	ceiling := api.PermissionLabel(runtime.newThreadMaxPermission)
 	if runtime.newThreadMaxPermission == "supervised" {
 		ceiling = "Supervised"
@@ -140,4 +141,39 @@ func (m *Manager) resolveNewThread(request *api.AgentLaunchRequest) (permission 
 		request.Effort = nil
 	}
 	return page.Effective.Permission, remember, nil
+}
+
+var ErrClaudeCompactionAccount = errors.New("the claude profile or account changed. select its current account")
+
+func (m *Manager) claudeCompactionAccount(profile, account string) error {
+	p, ok := m.Profile(agentruntime.ProfileKey(profile))
+	if ok && p.Provider == agentruntime.ProviderClaude && agentruntime.ConfiguredAccountScope(p) == account {
+		if p.AuthHome != "" {
+			p.Home = p.AuthHome
+		}
+		bound, err := agentruntime.AccountScope(p)
+		if err == nil && bound == account {
+			return nil
+		}
+	}
+	return ErrClaudeCompactionAccount
+}
+
+func (m *Manager) ClaudeCompactionWindow(profile, account string) (api.ClaudeCompactionWindow, error) {
+	if err := m.claudeCompactionAccount(profile, account); err != nil {
+		return api.ClaudeCompactionWindow{}, err
+	}
+	return m.newThreadStore().CompactionWindow(profile, account)
+}
+
+func (m *Manager) SetClaudeCompactionWindow(ctx context.Context, edit api.ClaudeCompactionEdit) (api.ClaudeCompactionWindow, error) {
+	// Profile reassignment and a preference write share the host mutation lock.
+	if err := m.acquire(ctx); err != nil {
+		return api.ClaudeCompactionWindow{}, err
+	}
+	defer m.release()
+	if err := m.claudeCompactionAccount(edit.Profile, edit.Account); err != nil {
+		return api.ClaudeCompactionWindow{}, err
+	}
+	return m.newThreadStore().SetCompactionWindow(edit)
 }

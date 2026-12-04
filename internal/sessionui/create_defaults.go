@@ -3,9 +3,11 @@ package sessionui
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +30,13 @@ type newThreadEditor struct {
 	suggestedPrompts                            bool
 	waiting                                     bool
 	models                                      []string
+	window                                      *compactionEditor
+}
+
+type compactionEditor struct {
+	check bool
+	text  string
+	saved *api.ClaudeCompactionWindow
 }
 
 type defaultsRead struct {
@@ -38,6 +47,7 @@ type defaultsRead struct {
 	editor     *newThreadEditor
 	models     []string
 	forProfile string
+	window     *api.ClaudeCompactionWindow
 }
 
 func (m *model) newThreadCWD() string {
@@ -141,6 +151,10 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 			return nil
 		}
 		r.editor.waiting = false
+		if r.window != nil {
+			v.settleCompaction(r)
+			return nil
+		}
 		if r.err != nil {
 			v.problem = r.err.Error()
 			return nil
@@ -207,6 +221,13 @@ func (v *draftDefaults) chooseModel(model string) {
 func (m *model) editDefaultsText(change func(string) string) {
 	e := m.form.defaults.editor
 	if e.waiting {
+		return
+	}
+	if w := e.window; w != nil {
+		if w.saved != nil {
+			w.text = change(w.text)
+			m.form.defaults.problem = ""
+		}
 		return
 	}
 	switch e.field {
@@ -312,26 +333,147 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 	}
 }
 
+func (v *draftDefaults) settleCompaction(r defaultsRead) {
+	w := r.editor.window
+	if w == nil {
+		return
+	}
+	if r.err != nil {
+		w.saved = nil
+		v.problem = "could not read the setting. reload to check."
+		if r.saved {
+			w.check = true
+			v.problem = "save unconfirmed. reload to check."
+		}
+		var failure *fleetclient.Failure
+		if errors.As(r.err, &failure) {
+			switch failure.Code {
+			case "ClaudeCompactionWindowStale":
+				v.problem = "setting changed. reload to check."
+			case "ClaudeCompactionAccountChanged":
+				v.problem = "account changed. select the profile again."
+			}
+		}
+		return
+	}
+	if r.window.Profile != r.editor.profile || r.window.Account != r.editor.account || r.window.Revision < 0 {
+		w.saved = nil
+		v.problem = "machine returned a different setting. reload to check."
+		return
+	}
+	previous := w.text
+	w.saved, w.text = r.window, ""
+	if n := r.window.AutoCompactWindow; n != nil {
+		w.text = strconv.Itoa(*n)
+	}
+	value := "profile default"
+	if w.text != "" {
+		value = w.text + " tokens"
+	}
+	v.problem = ""
+	if w.check {
+		v.problem = "saved window · " + value
+		if previous != w.text {
+			w.text = previous
+			v.problem += ". review your edit before saving."
+		}
+		w.check = false
+	}
+	if r.saved {
+		r.editor.window = nil
+		v.problem = "saved · new conversations use " + value
+	}
+}
+
+func (m *model) editorClaudeProfile() bool {
+	e := m.form.defaults.editor
+	peer := m.draftPeer()
+	return peer != nil && peer.OK && slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool {
+		return p.Managed && p.Provider == "Claude" && p.Key == e.profile && p.AccountScope == e.account && api.ValidSHA256(e.account)
+	})
+}
+
+func (m *model) compactionWindow(save bool) tea.Cmd {
+	v := m.form.defaults
+	e := v.editor
+	if !m.editorClaudeProfile() {
+		v.problem = "account changed. go back and select the profile again."
+		return nil
+	}
+	if e.window == nil {
+		e.window = &compactionEditor{}
+	}
+	w := e.window
+	method := http.MethodGet
+	profile, account := e.profile, e.account
+	path := "/v1/claude-compaction-window"
+	var body any
+	if save {
+		if w.saved == nil {
+			return nil
+		}
+		var value *int
+		if raw := strings.TrimSpace(w.text); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || strings.Trim(raw, "0123456789") != "" || !api.ValidClaudeCompactionWindow(n) {
+				v.problem = "enter 100,000–1,000,000 tokens using digits, or leave blank."
+				return nil
+			}
+			value = &n
+		}
+		body = api.ClaudeCompactionEdit{Profile: profile, Account: account, ExpectedRevision: w.saved.Revision, AutoCompactWindow: value}
+		method = http.MethodPut
+	} else {
+		path += "?" + url.Values{"profile": {profile}, "account": {account}}.Encode()
+	}
+	e.waiting, v.problem = true, ""
+	ctx, client := m.ctx, m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		result := &api.ClaudeCompactionWindow{Revision: -1}
+		err := client.Review(ctx, v.host, method, path, body, result)
+		return defaultsRead{owner: v, editor: e, window: result, saved: save, err: err}
+	}
+}
+
 func (m *model) newThreadEditorKeys() []key {
 	v := m.form.defaults
 	e := v.editor
 	if e.waiting {
 		return nil
 	}
+	if w := e.window; w != nil {
+		keys := []key{
+			{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { e.window = nil; v.problem = ""; return nil }},
+			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "reload", rank: 2, act: func(*model) tea.Cmd { return m.compactionWindow(false) }},
+		}
+		if w.saved != nil {
+			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "save", keep: true, act: func(*model) tea.Cmd { return m.compactionWindow(true) }},
+				key{keys: []string{"backspace"}, act: (*model).backspace},
+				key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 1, act: func(*model) tea.Cmd { m.editDefaultsText(func(string) string { return "" }); return nil }})
+		}
+		return keys
+	}
 	step := func(delta int) tea.Cmd {
 		for {
-			e.field = (e.field + 7 + delta) % 7
-			if (e.field != 4 || e.scope != 0) && (e.field != 5 || e.scope == 2) {
+			e.field = (e.field + 8 + delta) % 8
+			if (e.field != 4 || e.scope != 0) && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow) {
 				break
 			}
 		}
 		return nil
 	}
+	apply := key{keys: []string{"enter"}, show: "enter", label: "apply", keep: true, act: (*model).saveDefaultEditor}
+	if e.field == 6 {
+		apply.label = "edit window"
+		apply.act = func(*model) tea.Cmd { return m.compactionWindow(false) }
+	}
 	keys := []key{
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.editor = nil; return nil }},
 		{keys: []string{"tab", "down"}, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
 		{keys: []string{"shift+tab", "up"}, act: func(*model) tea.Cmd { return step(-1) }},
-		{keys: []string{"enter"}, show: "enter", label: "apply", keep: true, act: (*model).saveDefaultEditor},
+		apply,
 		{keys: []string{"backspace"}, act: (*model).backspace},
 	}
 	if e.field == 0 || e.field == 1 || e.field == 4 || e.field == 5 || (e.field == 2 && len(e.models) > 0) {
@@ -370,14 +512,40 @@ func (m *model) newThreadEditorKeys() []key {
 func (m *model) newThreadEditorLines(width int) []line {
 	v := m.form.defaults
 	e := v.editor
-	labels := []string{"apply to", "profile", "model", "effort", "access", "suggest next prompt", "apply"}
+	if w := e.window; w != nil {
+		value := cmp.Or(w.text, "use profile default")
+		if w.saved == nil {
+			value = "—"
+		}
+		rows := []line{{{text: "summary window · " + m.newThreadProfileLabel(e.profile), bold: true}}, {{text: "new conversations only", role: quietRole}},
+			sessionFormField("tokens", value, width, true, false, true)}
+		info := "100,000–1,000,000 tokens. blank uses the profile default. claude sets the actual threshold. it may be lower."
+		if v.problem != "" {
+			info = v.problem
+		} else if e.waiting {
+			info = "waiting for machine…"
+		}
+		for _, text := range wrapped(info, width) {
+			rows = append(rows, line{{text: text, role: quietRole}})
+		}
+		return rows
+	}
+	labels := []string{"apply to", "profile", "model", "effort", "access", "suggest next prompt", "summary window", "apply"}
 	suggestion := "off"
 	if e.suggestedPrompts {
 		suggestion = "on"
 	}
-	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, ""}
+	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, "new conversations", ""}
 	rows := []line{{{text: "new-thread settings", bold: true}}}
 	for i, label := range labels {
+		if i == 6 {
+			if !m.editorClaudeProfile() {
+				continue
+			}
+			if !v.page.SupportsClaudeCompactionWindow {
+				values[i] = "update host to edit"
+			}
+		}
 		if i == 4 && e.scope == 0 || i == 5 && e.scope != 2 {
 			continue
 		}

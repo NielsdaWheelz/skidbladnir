@@ -34,10 +34,11 @@ type document struct {
 }
 
 type preferences struct {
-	Environment api.NewThreadPreferences            `json:"environment"`
-	Projects    map[string]api.NewThreadPreferences `json:"projects,omitempty"`
-	Active      string                              `json:"active,omitempty"`
-	Remembered  map[string]rememberedProfile        `json:"remembered,omitempty"`
+	ClaudeWindows map[string]api.ClaudeCompactionWindow `json:"claudeCompactionWindows,omitempty"`
+	Environment   api.NewThreadPreferences              `json:"environment"`
+	Projects      map[string]api.NewThreadPreferences   `json:"projects,omitempty"`
+	Active        string                                `json:"active,omitempty"`
+	Remembered    map[string]rememberedProfile          `json:"remembered,omitempty"`
 }
 
 type rememberedProfile struct {
@@ -209,6 +210,45 @@ func (s *Store) View(cwd, explicitProfile string, profiles []agentruntime.Profil
 	}
 	v.Effective.Selection, v.Source = first, "provider"
 	return v, nil
+}
+
+var (
+	ErrCompactionWindowStale   = errors.New("this setting changed. reload it before saving again")
+	ErrCompactionWindowInvalid = errors.New("enter 100,000–1,000,000 tokens, or clear the field to use the profile default")
+)
+
+func (p *preferences) compactionWindow(profile, account string) api.ClaudeCompactionWindow {
+	if saved, ok := p.ClaudeWindows[profile+"/"+account]; ok {
+		return saved
+	}
+	return api.ClaudeCompactionWindow{Profile: profile, Account: account}
+}
+
+func (s *Store) CompactionWindow(profile, account string) (api.ClaudeCompactionWindow, error) {
+	d, err := s.read()
+	return d.NewThreads.compactionWindow(profile, account), err
+}
+
+func (s *Store) SetCompactionWindow(edit api.ClaudeCompactionEdit) (api.ClaudeCompactionWindow, error) {
+	var saved api.ClaudeCompactionWindow
+	if edit.AutoCompactWindow != nil && !api.ValidClaudeCompactionWindow(*edit.AutoCompactWindow) {
+		return saved, ErrCompactionWindowInvalid
+	}
+	err := s.change(func(d *document) error {
+		p := &d.NewThreads
+		saved = p.compactionWindow(edit.Profile, edit.Account)
+		if saved.Revision != edit.ExpectedRevision {
+			return ErrCompactionWindowStale
+		}
+		saved.Revision++
+		saved.AutoCompactWindow = edit.AutoCompactWindow
+		if p.ClaudeWindows == nil {
+			p.ClaudeWindows = make(map[string]api.ClaudeCompactionWindow)
+		}
+		p.ClaudeWindows[edit.Profile+"/"+edit.Account] = saved
+		return nil
+	})
+	return saved, err
 }
 
 func (s *Store) Workflow() (WorkflowSettings, error) {
