@@ -14,10 +14,11 @@ import (
 
 // A reminder belongs to this client. Only its originating machine owns the outcome.
 type SavedConversationChange struct {
-	Machine string                      `json:"machine"`
-	ID      string                      `json:"id"`
-	Request api.AgentConversationAction `json:"request"`
-	Label   string                      `json:"label"`
+	Machine   string                      `json:"machine"`
+	ID        string                      `json:"id"`
+	Request   api.AgentConversationAction `json:"request"`
+	Label     string                      `json:"label"`
+	CheckOnly bool                        `json:"checkOnly,omitempty"`
 }
 
 type savedChangesFile struct {
@@ -74,12 +75,22 @@ func (c *Client) RememberConversationChange(ctx context.Context, machine string,
 	}
 	defer f.lock.Close()
 	for _, row := range f.rows {
-		if row.Machine == machine && row.Request == request {
+		if !row.CheckOnly && row.Machine == machine && row.Request == request {
 			// An earlier WriteFile might have renamed successfully but failed to sync.
 			return row, privatefile.Sync(f.path)
 		}
 	}
-	row := SavedConversationChange{machine, api.NewUUID(), request, label}
+	// A later opposite pin is a new intention. Keep the earlier id for
+	// observation, even after the opposite reminder itself is retired.
+	opposite := map[string]string{"app.pin": "app.unpin", "app.unpin": "app.pin", "thread.pin": "thread.unpin", "thread.unpin": "thread.pin"}[request.Operation]
+	if opposite != "" {
+		for i, row := range f.rows {
+			if row.Machine == machine && row.Request.Conversation == request.Conversation && row.Request.Operation == opposite {
+				f.rows[i].CheckOnly = true
+			}
+		}
+	}
+	row := SavedConversationChange{Machine: machine, ID: api.NewUUID(), Request: request, Label: label}
 	f.rows = append(f.rows, row)
 	return row, f.save()
 }

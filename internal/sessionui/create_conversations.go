@@ -399,7 +399,7 @@ func (m *model) conversationKeys() []key {
 func (m *model) conversationLines(capacity, width int) []line {
 	p := m.fold.conversations
 	if p.changes != nil {
-		return m.savedChangeLines(p, capacity, width)
+		return m.savedChangeLines(p, capacity)
 	}
 	if menu := p.lifecycle; menu != nil {
 		var lines []line
@@ -430,7 +430,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 		lines[1] = append(lines[1], span{text: "  ·  more matches", role: quietRole})
 	}
 	if p.changeResult != nil && p.changeResult.menu == nil {
-		lines = append([]line{m.savedChangeResultLine(p.changeResult, capacity, width)}, lines...)
+		lines = append([]line{p.changeResult.line()}, lines...)
 	}
 	if p.offline {
 		lines = append(lines, line{{text: "offline · last observed conversations"}})

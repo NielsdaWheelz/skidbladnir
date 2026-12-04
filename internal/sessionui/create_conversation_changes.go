@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -21,7 +22,6 @@ type savedChangeResult struct {
 	change fleetclient.SavedConversationChange
 	menu   *savedChangeMenu
 	status string
-	shown  bool
 }
 
 type savedConversationActionMsg struct {
@@ -101,19 +101,33 @@ func savedChangeOutcome(msg savedConversationActionMsg) (status string, terminal
 func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) tea.Cmd {
 	p := msg.picker
 	if r := msg.retire; r != nil {
-		// Bubble Tea renders a view between updates. A closed, covered or
-		// undersized picker cannot acknowledge a result it never showed.
-		if r.shown {
-			if err := m.client.DismissConversationChange(m.ctx, r.change.Machine, r.change.ID); err != nil && m.fold.conversations == p {
-				m.fail("could not clear local reminder")
+		if m.fold.conversations != p || p.changeResult != r || p.changes != r.menu {
+			return nil
+		}
+		// This update follows the result's View. Check the composed, clipped
+		// fold on the active screen. Layout probes must never acknowledge it.
+		if !m.blurred && !m.terminalLent && m.managed == nil && m.readerTTY == nil && !m.rail.state.StageKeys {
+			rows := m.frame().fold
+			if len(rows) > 0 && slices.ContainsFunc(rows[0], func(s span) bool { return s.text == r.status }) {
+				if err := m.client.DismissConversationChange(m.ctx, r.change.Machine, r.change.ID); err != nil {
+					m.fail("could not clear local reminder")
+				}
+				return nil
 			}
 		}
-		return nil
+		return tea.Tick(time.Second, func(time.Time) tea.Msg { return msg })
 	}
 	if msg.menu == nil {
 		p.sendingChange = false
 	} else {
 		msg.menu.checking = ""
+	}
+	status, terminal := savedChangeOutcome(msg)
+	change := msg.change
+	input := change.Request
+	applied := terminal && (msg.receipt.State == "applied" || msg.receipt.State == "observed")
+	if selected := m.form.retained; applied && input.Confirm && selected != nil && selected.scope.machine == change.Machine && selected.row.Conversation == input.Conversation {
+		m.form.retained = nil
 	}
 	if p != m.fold.conversations || p.changes != msg.menu {
 		return nil
@@ -121,9 +135,6 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 	if v := msg.menu; v != nil && (v.cursor >= len(v.rows) || v.rows[v.cursor].ID != msg.change.ID) {
 		return nil
 	}
-	status, terminal := savedChangeOutcome(msg)
-	change := msg.change
-	input := change.Request
 	if msg.menu == nil && !terminal {
 		status += " · ctrl-g to check"
 	}
@@ -132,13 +143,8 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 	if !terminal {
 		return nil
 	}
-	if msg.receipt.State == "applied" || msg.receipt.State == "observed" {
-		if op, ok := strings.CutPrefix(input.Operation, "app."); ok && msg.menu == nil {
-			m.triage.remember(triageAction{change.Machine, input.Conversation.Thread, change.ID, api.AppLifecycleChange{Operation: op, Selection: &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}}, nil})
-		}
-		if selected := m.form.retained; input.Confirm && selected != nil && selected.scope.machine == change.Machine && selected.row.Conversation == input.Conversation {
-			m.form.retained = nil
-		}
+	if op, ok := strings.CutPrefix(input.Operation, "app."); ok && applied && msg.menu == nil {
+		m.triage.remember(triageAction{change.Machine, input.Conversation.Thread, change.ID, api.AppLifecycleChange{Operation: op, Selection: &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}}, nil})
 	}
 	retire := func() tea.Msg { return savedConversationActionMsg{picker: p, retire: result} }
 	if msg.menu != nil {
@@ -206,18 +212,15 @@ func savedChangeLabel(change fleetclient.SavedConversationChange) string {
 	return op + " · " + change.Label
 }
 
-func (m *model) savedChangeResultLine(r *savedChangeResult, capacity, width int) line {
-	if !m.blurred && capacity > 0 && width >= len(r.status) {
-		r.shown = true
-	}
-	return line{{text: r.status + " · " + savedChangeLabel(r.change), bold: true}}
+func (r *savedChangeResult) line() line {
+	return line{{text: r.status, bold: true}, {text: " · " + savedChangeLabel(r.change)}}
 }
 
-func (m *model) savedChangeLines(p *conversationPicker, capacity, width int) []line {
+func (m *model) savedChangeLines(p *conversationPicker, capacity int) []line {
 	v := p.changes
 	lines := []line{}
 	if r := p.changeResult; r != nil && r.menu == v {
-		lines = append(lines, m.savedChangeResultLine(r, capacity, width))
+		lines = append(lines, r.line())
 	}
 	if v.problem != "" {
 		lines = append(lines, line{{text: v.problem}})
@@ -238,6 +241,9 @@ func (m *model) savedChangeLines(p *conversationPicker, capacity, width int) []l
 			host = m.peers[idx].Label
 		}
 		label := savedChangeLabel(change) + " · " + change.Request.Profile + " on " + host
+		if change.CheckOnly {
+			label = "earlier " + label
+		}
 		if i == v.cursor {
 			if v.checking == change.ID {
 				label = "checking… · " + label
