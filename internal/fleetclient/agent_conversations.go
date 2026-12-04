@@ -2,6 +2,7 @@ package fleetclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -37,10 +38,25 @@ func (client *Client) threadReferences(ctx context.Context, ref Reference, query
 }
 
 func (client *Client) ChangeConversation(ctx context.Context, machine, id string, in api.AgentConversationAction) (api.AgentConversationActionReceipt, error) {
+	return client.savedConversationReceipt(ctx, machine, id, http.MethodPut, in)
+}
+
+func (client *Client) ObserveConversationChange(ctx context.Context, machine, id string) (api.AgentConversationActionReceipt, error) {
+	return client.savedConversationReceipt(ctx, machine, id, http.MethodGet, nil)
+}
+
+func (client *Client) savedConversationReceipt(ctx context.Context, machine, id, method string, in any) (api.AgentConversationActionReceipt, error) {
 	var receipt api.AgentConversationActionReceipt
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	err := client.Review(ctx, machine, http.MethodPut, api.AgentConversationActionsPath+id, in, &receipt)
+	if !api.ValidUUID(id) {
+		return receipt, Failed("invalid_input", "not_sent").Error
+	}
+	err := client.Review(ctx, machine, method, api.AgentConversationActionsPath+id, in, &receipt)
+	var failure *Failure
+	if method == http.MethodGet && errors.As(err, &failure) && failure.Code == "InvalidRequest" {
+		return receipt, Failed("ConversationObservationUnsupported", "not_sent").Error
+	}
 	if err == nil && (receipt.ActionID != id || (receipt.State != "applied" && receipt.State != "observed" && receipt.State != "unknown" && receipt.State != "refused" && receipt.State != "conflict")) {
 		return api.AgentConversationActionReceipt{}, Failed("invalid_response", "unknown").Error
 	}

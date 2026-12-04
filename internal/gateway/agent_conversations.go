@@ -42,6 +42,7 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, errorInternal)
 	default:
+		page.CanObserveChanges = true
 		writeJSON(w, http.StatusOK, page, nil)
 	}
 }
@@ -85,11 +86,15 @@ func (g *Gateway) agentWorktrees(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) agentConversationAction(w http.ResponseWriter, r *http.Request) {
-	action, ok := decodeJSON[api.AgentConversationAction](w, r)
-	if !ok {
-		return
+	var action *api.AgentConversationAction
+	if r.Method == http.MethodPut {
+		input, ok := decodeJSON[api.AgentConversationAction](w, r)
+		if !ok {
+			return
+		}
+		action = &input
 	}
-	active, release, err := g.archiveTasks(action.Operation == "app.archive")
+	active, release, err := g.archiveTasks(action != nil && action.Operation == "app.archive")
 	if err != nil {
 		release()
 		writeError(w, errorInternal)
@@ -98,6 +103,8 @@ func (g *Gateway) agentConversationAction(w http.ResponseWriter, r *http.Request
 	receipt, err := g.sessions.ConversationAction(r.Context(), r.PathValue("id"), action, active)
 	release()
 	switch {
+	case errors.Is(err, sessions.ErrConversationActionNotFound):
+		writeError(w, apiError{api.Error{Code: "ConversationActionNotFound", Message: err.Error()}, http.StatusNotFound})
 	case errors.Is(err, sessions.ErrConversationActionInvalid):
 		writeError(w, errorInvalidRequest)
 	case errors.Is(err, sessions.ErrConversationActionConflict):

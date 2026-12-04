@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	ErrConversationActionNotFound  = errors.New("no saved conversation change with this id is recorded here")
 	ErrConversationActionInvalid   = errors.New("invalid saved conversation action")
 	ErrConversationActionConflict  = errors.New("this action id already belongs to a different saved conversation action")
 	errAccountOperationUnqualified = errors.New("the saved conversation operation is unqualified")
@@ -29,19 +30,9 @@ type conversationActionRecord struct {
 
 // A lost reply can read the native state again. Only the first durable claim
 // can send a change, including after a process restart or a later manual edit.
-func (manager *Manager) ConversationAction(ctx context.Context, id string, input api.AgentConversationAction, delegating map[string]bool) (api.AgentConversationActionReceipt, error) {
+func (manager *Manager) ConversationAction(ctx context.Context, id string, request *api.AgentConversationAction, delegating map[string]bool) (api.AgentConversationActionReceipt, error) {
 	result := api.AgentConversationActionReceipt{ActionID: id, State: "refused"}
-	appOp, appAction := strings.CutPrefix(input.Operation, "app.")
-	read := input.Operation == "thread.read"
-	deleteArchived := input.Operation == "thread.delete_archived"
-	if !api.ValidUUID(id) || !api.ValidUUID(input.Conversation.Thread) || !api.ValidSHA256(input.Conversation.Account) ||
-		input.Profile == "" ||
-		(appAction && (appOp != "pin" && appOp != "unpin" && appOp != "archive")) ||
-		(!appAction && input.Conversation.Provider != "Codex") ||
-		(!appAction && !read && !deleteArchived && input.Operation != "thread.pin" && input.Operation != "thread.unpin") ||
-		input.Confirm != deleteArchived ||
-		read != (input.Revision != "") || len(input.Revision) > 256 || strings.ContainsFunc(input.Revision, displaytext.IsControl) ||
-		!filepath.IsAbs(input.CWD) || filepath.Clean(input.CWD) != input.CWD || len(input.CWD) > 4096 || strings.ContainsFunc(input.CWD, displaytext.IsControl) {
+	if !api.ValidUUID(id) {
 		return result, ErrConversationActionInvalid
 	}
 	if err := manager.acquire(ctx); err != nil {
@@ -51,20 +42,38 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 	path := filepath.Join(filepath.Dir(manager.recovery.path), "agent-conversation-actions", id+".json")
 	existing, err := privatefile.Read(path, 1<<16)
 	first := errors.Is(err, os.ErrNotExist)
-	record := conversationActionRecord{Request: input, Receipt: result}
-	if !first {
-		if err != nil {
-			return result, err
-		}
+	var record conversationActionRecord
+	switch {
+	case first && request == nil:
+		return result, ErrConversationActionNotFound
+	case first:
+		record = conversationActionRecord{Request: *request, Receipt: result}
+	case err != nil:
+		return result, err
+	default:
 		if err := strictjson.Decode(existing, &record); err != nil {
 			return result, err
 		}
-		if record.Request != input || record.Receipt.ActionID != id {
+		if record.Receipt.ActionID != id || request != nil && record.Request != *request {
 			return result, ErrConversationActionConflict
 		}
 		if record.Receipt.State != "unknown" {
 			return record.Receipt, nil
 		}
+	}
+	input := record.Request
+	appOp, appAction := strings.CutPrefix(input.Operation, "app.")
+	read := input.Operation == "thread.read"
+	deleteArchived := input.Operation == "thread.delete_archived"
+	if !api.ValidUUID(input.Conversation.Thread) || !api.ValidSHA256(input.Conversation.Account) ||
+		input.Profile == "" ||
+		(appAction && (appOp != "pin" && appOp != "unpin" && appOp != "archive")) ||
+		(!appAction && input.Conversation.Provider != "Codex") ||
+		(!appAction && !read && !deleteArchived && input.Operation != "thread.pin" && input.Operation != "thread.unpin") ||
+		input.Confirm != deleteArchived ||
+		read != (input.Revision != "") || len(input.Revision) > 256 || strings.ContainsFunc(input.Revision, displaytext.IsControl) ||
+		!filepath.IsAbs(input.CWD) || filepath.Clean(input.CWD) != input.CWD || len(input.CWD) > 4096 || strings.ContainsFunc(input.CWD, displaytext.IsControl) {
+		return result, ErrConversationActionInvalid
 	}
 	store := func() error {
 		data, err := api.EncodeJSON(record)
@@ -75,17 +84,23 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 	}
 	profile, found := manager.Profile(agentruntime.ProfileKey(input.Profile))
 	if appAction {
-		if !found || profile.Provider.String() != input.Conversation.Provider {
-			return result, ErrConversationActionInvalid
-		}
+		var change *api.AppLifecycleChange
 		if first {
+			if !found || profile.Provider.String() != input.Conversation.Provider {
+				return result, store()
+			}
 			record.Receipt.State = "unknown"
 			if err := store(); err != nil {
 				return result, err
 			}
+			change = &api.AppLifecycleChange{Operation: appOp, Selection: &api.SavedConversationScope{
+				Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD,
+			}}
 		}
-		scope := &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}
-		receipt, err := manager.appLifecycleAction(ctx, input.Conversation.Thread, id, &api.AppLifecycleChange{Operation: appOp, Selection: scope}, delegating, nil)
+		receipt, err := manager.appLifecycleAction(ctx, input.Conversation.Thread, id, change, delegating, nil)
+		if !first && errors.Is(err, os.ErrNotExist) {
+			return record.Receipt, nil
+		}
 		if err != nil {
 			return record.Receipt, err
 		}
@@ -94,7 +109,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 		return record.Receipt, store()
 	}
 	if !found || profile.Provider != agentruntime.ProviderCodex {
-		if first && deleteArchived {
+		if first {
 			return result, store()
 		}
 		return record.Receipt, nil
@@ -105,33 +120,40 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 	}
 	scope, err := agentruntime.AccountScope(account)
 	if err != nil || scope != input.Conversation.Account {
-		if first && deleteArchived {
+		if first {
 			return result, store()
 		}
 		return record.Receipt, nil
 	}
-	app, native, err := manager.conversationIDs(ctx, input.Conversation.Provider, scope, input.CWD, input.Conversation.Thread, false)
-	if err != nil || !first && record.NativeThread != native {
-		return record.Receipt, nil
-	}
-	record.NativeThread = native
 	selected := input.Conversation
-	selected.Thread = app
+	native := record.NativeThread
 	if first {
+		app, resolved, err := manager.conversationIDs(ctx, input.Conversation.Provider, scope, input.CWD, selected.Thread, false)
+		if err != nil {
+			return result, store()
+		}
+		selected.Thread, native = app, resolved
+		record.NativeThread = native
 		if deleteArchived {
 			// Reserve only a currently offered exact archive. A retry may
 			// subsequently observe its absence without issuing a second delete.
-			page, err := manager.readAgentConversations(ctx, profile, input.CWD, "", app)
+			page, err := manager.readAgentConversations(ctx, profile, input.CWD, "", selected.Thread)
 			if err != nil || page.Truncated || len(page.Conversations) != 1 ||
 				page.Conversations[0].Conversation != selected || !page.Conversations[0].DeleteArchived ||
 				!manager.dormantConversation(ctx, selected) {
 				return result, store()
 			}
 		}
+		record.Receipt.Conversation = &selected
 		record.Receipt.State = "unknown"
 		if err := store(); err != nil {
 			return result, err
 		}
+	} else if record.Receipt.Conversation != nil {
+		selected = *record.Receipt.Conversation
+	}
+	if !api.ValidUUID(native) {
+		return record.Receipt, nil
 	}
 	args := []string{"--cwd", input.CWD, "--thread", native, "--operation", input.Operation, "--revision", input.Revision}
 	if deleteArchived {

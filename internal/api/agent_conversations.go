@@ -60,7 +60,8 @@ type AgentConversationActionReceipt struct {
 }
 
 type AgentConversationPage struct {
-	OrderPlan     []ConversationOrderAssignment `json:"orderPlan,omitempty"`
-	Conversations []AgentConversationRow        `json:"conversations"`
-	Truncated     bool                          `json:"truncated,omitempty"`
+	CanObserveChanges bool                          `json:"canObserveChanges,omitempty"`
+	OrderPlan         []ConversationOrderAssignment `json:"orderPlan,omitempty"`
+	Conversations     []AgentConversationRow        `json:"conversations"`
+	Truncated         bool                          `json:"truncated,omitempty"`
 }
