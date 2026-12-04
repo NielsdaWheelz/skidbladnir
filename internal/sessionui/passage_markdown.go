@@ -300,18 +300,7 @@ func (d *markdownReader) block(n ast.Node, prefix string, marker *setRun) {
 			}
 		}
 	case *ext.Table:
-		// Goldmark has split cells and removed the delimiter line. Paint
-		// the complete source rows, including that delimiter.
-		first := n.FirstChild()
-		if first == nil {
-			return
-		}
-		last := n.LastChild()
-		end := d.lineEnd(last.Pos())
-		if last == first {
-			end = d.lineEnd(end)
-		}
-		d.gap(end)
+		d.table(n, l, style)
 	case *ast.HTMLBlock:
 		end := d.lineEnd(start)
 		if segments.Len() > 0 {

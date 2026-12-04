@@ -23,6 +23,9 @@ type setLine struct {
 	hang   int    // additional indentation on continuations
 	prose  bool
 	pairs  []delimiterPair
+	header bool
+	table  *replyTable
+	cells  []tableCell
 }
 
 type setRow struct{ runs []setRun }
@@ -68,6 +71,19 @@ func lines(block api.ReviewBlock) []setLine {
 // Selecting just the contents deliberately copies the bare contents.
 func expandSelection(lines []setLine, start, end int) (int, int) {
 	for _, l := range lines {
+		for _, c := range l.cells {
+			// A complete painted cell includes its authored outer markup.
+			if c.first == c.limit || end < c.start || start > c.end {
+				continue
+			}
+			left, right := (setRow{l.runs[c.first:c.limit]}).bounds()
+			if start == left && end >= right {
+				start = c.start
+			}
+			if end == right && start <= left {
+				end = c.end
+			}
+		}
 		for _, p := range l.pairs {
 			if start <= p.open && p.inside <= end && end == p.outside {
 				end = p.close
@@ -104,6 +120,10 @@ func (p runCursor) next(runs []setRun, size int) runCursor {
 func rows(lines []setLine, width int) []setRow {
 	var result []setRow
 	for _, l := range lines {
+		if l.table != nil {
+			result = append(result, l.tableRows(width)...)
+			continue
+		}
 		limit := max(1, width)
 		if l.prose {
 			limit = min(100, limit)
