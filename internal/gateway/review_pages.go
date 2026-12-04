@@ -272,6 +272,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		}
 	}
 	out := api.ReviewPage{
+		Turns: view.Turns, Clock: view.Clock,
 		Session: actor.Session, WorkID: view.WorkID, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
 		Capabilities: []string{"copy", "quote", "jump"}, WorkInspection: view.WorkInspection, QueuedMessage: view.QueuedMessage,
 		Conversation: &api.ReviewConversation{Provider: actor.Foreground.Provider, Account: actor.Account, Thread: view.Thread},

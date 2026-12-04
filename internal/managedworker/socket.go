@@ -236,8 +236,10 @@ var ErrReviewWindowExpired = errors.New("reading position expired · reopen the 
 var ErrReviewSeekBusy = errors.New("source busy · try again")
 
 type View struct {
-	ExecutionBackend string `json:"execution_backend"`
-	EnvironmentID    string `json:"environment_id"`
+	Turns            []api.ReviewTurn `json:"turns"`
+	Clock            string           `json:"clock"`
+	ExecutionBackend string           `json:"execution_backend"`
+	EnvironmentID    string           `json:"environment_id"`
 	WorkView
 	QueueUpload    string                    `json:"queue_upload"`
 	QueuedMessage  *api.ReviewQueuedMessage  `json:"queued_message"`

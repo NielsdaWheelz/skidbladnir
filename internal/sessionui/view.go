@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -26,6 +27,7 @@ const (
 	mossRole
 	frostRole
 	bronzeRole
+	faintRole
 )
 
 type pointerKind uint8
@@ -73,6 +75,7 @@ type pointerControl struct {
 // Layout uses plain sanitized text; finished fragments receive design-language
 // accents. Labels remain complete without color.
 type span struct {
+	link                          string
 	background                    color.Color
 	pointer                       *pointerControl
 	preview                       *branchDialog
@@ -111,7 +114,7 @@ func (g *ground) renderLine(l line) string {
 		}
 		if g.raise == nil {
 			switch part.role {
-			case quietRole:
+			case quietRole, faintRole:
 				style = style.Faint()
 			case bronzeRole:
 				style = style.Reverse(true)
@@ -138,7 +141,14 @@ func (g *ground) renderLine(l line) string {
 				style = style.UnderlineColor(pigment)
 			}
 		}
+		linked := !g.noColor && (strings.HasPrefix(part.link, "https://") || strings.HasPrefix(part.link, "http://")) && !strings.ContainsFunc(part.link, unicode.IsControl)
+		if linked {
+			rendered.WriteString(ansi.SetHyperlink(part.link))
+		}
 		rendered.WriteString(style.Styled(part.text))
+		if linked {
+			rendered.WriteString(ansi.ResetHyperlink())
+		}
 	}
 	return rendered.String()
 }
