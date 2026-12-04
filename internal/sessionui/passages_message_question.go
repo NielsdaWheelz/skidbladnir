@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/charmbracelet/x/ansi"
 )
 
 func (p *passageView) currentMessageQuestion() bool {
@@ -164,7 +163,7 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) paintMessageQuestion(stage func(int, string)) {
+func (p *passageView) messageQuestionPanel() *passagePanel {
 	q := p.answer
 	writable := p.messageQuestionWritable()
 	if !writable && p.latest.Target != nil && sameAnswerConversation(*p.latest.Target, p.answerTarget) {
@@ -176,7 +175,7 @@ func (p *passageView) paintMessageQuestion(stage func(int, string)) {
 		}
 	}
 	status := p.answerFeedback
-	hints := []string{"esc collapse"}
+	hints := []string{"option+i draft"}
 	if len(p.answerPanels()) > 1 {
 		hints = append(hints, "ctrl+n next request")
 	}
@@ -212,7 +211,7 @@ func (p *passageView) paintMessageQuestion(stage func(int, string)) {
 			if len(v.Files) > 0 {
 				rows = append(rows, wrapped("files · "+questionFileNames(v.Files), p.textW)...)
 			}
-			hints = []string{"enter send answers", "tab queue", "alt+d dismiss without answering", "esc collapse"}
+			hints = []string{"enter send answers", "tab queue", "alt+d dismiss without answering", "option+i draft"}
 			if len(f.Choices) != 0 {
 				hints = append(hints, "↑↓ choice")
 			}
@@ -267,18 +266,13 @@ func (p *passageView) paintMessageQuestion(stage func(int, string)) {
 	if status == "check status" && slices.Contains(hints, "r check status") {
 		status = ""
 	}
-	footer := keyHintRows(p.textW, hints...)
-	room := max(1, p.height-3-len(footer))
-	if p.answerTop < 0 {
-		p.answerTop = max(0, selected-room+1)
+	panel := &passagePanel{title: "? " + displaytext.SingleLine(q.Message), cursor: selected, fill: p.ground.ask, hint: strings.Join(hints, " · ")}
+	for _, text := range rows {
+		panel.rows = append(panel.rows, line{{text: "  " + text}})
 	}
-	p.answerTop = min(p.answerTop, max(0, len(rows)-room))
-	top := p.answerTop
-	for i, row := range rows[top:min(len(rows), top+room)] {
-		stage(2+i, row)
+	if status != "" {
+		panel.cursor = len(panel.rows)
+		panel.rows = append(panel.rows, line{{text: "  " + displaytext.SingleLine(status), role: emberRole}})
 	}
-	for i, row := range footer {
-		stage(p.height-1-len(footer)+i, ansi.Style{}.Faint().Styled(row))
-	}
-	stage(p.height-1, displaytext.SingleLine(status))
+	return panel
 }

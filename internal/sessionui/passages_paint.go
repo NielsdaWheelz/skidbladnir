@@ -36,6 +36,7 @@ func (p *passageView) View() tea.View {
 	view.MouseMode = tea.MouseModeCellMotion
 	// The terminal may still show this frame while a later layout is pending.
 	panelHits, panelX, panelWidth := p.panelHits, p.startX, p.textW
+	frameWidth, frameHeight := p.width, p.height
 	button := p.figureButton
 	hits := p.familyShelf.hits
 	prompt := p.promptHit
@@ -56,7 +57,7 @@ func (p *passageView) View() tea.View {
 		p.clickedFigure = nil
 		click, ok := msg.(tea.MouseClickMsg)
 		p.clickedAnswer = answerHit{}
-		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth {
+		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && frameWidth == p.width && frameHeight == p.height && panelX == p.startX && panelWidth == p.textW && panelHits[click.Y] == p.panelHits[click.Y] {
 			p.clickedAnswer = panelHits[click.Y]
 		}
 		p.promptClick = promptHint{}
@@ -698,6 +699,8 @@ func (p *passageView) messageLine() line {
 	case p.notice != "":
 		msg.text = p.notice
 		msg.italic = true
+	case p.stopReceipt.text != "":
+		msg.text = p.stopReceipt.text
 	case p.hasBlockingInteraction() && p.answer == nil:
 		for _, q := range p.pageInteractions() {
 			if q.ResponseMode != "message" {

@@ -2,150 +2,218 @@ package sessionui
 
 import (
 	"fmt"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/charmbracelet/x/ansi"
+	"image/color"
+	"slices"
 	"strings"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
-func (p *passageView) paintAnswer(stage func(int, string)) {
-	bold := ansi.Style{}.Bold()
-	dim := ansi.Style{}.Faint()
-	if p.answer.ResponseMode == "message" {
-		p.paintMessageQuestion(stage)
-		return
+// The pointer refers to the offer whose bytes were actually painted. Reusing
+// its screen row for another request cannot transfer the user's click.
+type answerHit struct {
+	offer  *api.ReviewInteraction
+	choice int
+}
+
+type passagePanel struct {
+	title, hint string
+	rows        []line
+	cursor      int
+	fill        color.Color
+	choices     map[int]answerHit
+}
+
+func (p *passageView) bottomPanel() *passagePanel {
+	if p.shortcutsOpen {
+		panel := &passagePanel{title: "actions", hint: "↑↓ choose · enter run · esc back", fill: p.ground.raise}
+		actions := p.shortcuts()
+		selected := slices.IndexFunc(actions, func(a passageShortcut) bool { return a.id() == p.panelChoice })
+		if selected < 0 && len(actions) > 0 {
+			selected = 0
+			p.panelChoice = actions[0].id()
+		}
+		for i, a := range actions {
+			lead := "  "
+			if i == selected {
+				lead = "› "
+			}
+			letter := "  "
+			if a.key != 0 {
+				letter = string(a.key) + " "
+			}
+			panel.rows = append(panel.rows, frameLine(line{{text: lead + letter, role: quietRole}, {text: a.label, bold: i == selected}}, a.chord, p.textW))
+		}
+		panel.cursor = selected
+		return panel
 	}
-	heading, details, _ := strings.Cut(p.answer.Message, "\n")
-	titleLines := wrapped(heading, p.textW)
-	stage(3, bold.Styled(titleLines[0]))
-	content := strings.TrimSpace(details + "\n" + p.answer.Instructions)
-	answerRow := p.height - 3
-	if p.editingChoiceNote() {
-		answerRow--
+	q := p.answer
+	if q == nil {
+		return nil
 	}
-	files := p.questionDraft().Files
-	if len(files) != 0 {
-		answerRow--
+	if q.ResponseMode == "message" {
+		return p.messageQuestionPanel()
 	}
-	choices := p.answer.Choices
-	room := max(0, answerRow-4)
-	// Keep the selectable options in view even when a request has lengthy instructions.
-	row := 4
-	detailLines := titleLines[1:]
-	if content != "" {
-		detailLines = append(detailLines, wrapped(content, p.textW)...)
+	title, details, _ := strings.Cut(q.Message, "\n")
+	heading := wrapped(displaytext.SingleLine(title), max(1, p.textW-3))
+	panel := &passagePanel{title: "? " + heading[0], hint: "option+i draft", fill: p.ground.ask, choices: make(map[int]answerHit)}
+	for _, row := range heading[1:] {
+		panel.rows = append(panel.rows, line{{text: "  " + row, bold: true}})
 	}
-	detailRoom := room - min(len(choices), (room+1)/2)
-	p.answerTop = min(p.answerTop, max(0, len(detailLines)-detailRoom))
-	summary := ""
-	if len(detailLines) > detailRoom {
-		if detailRoom > 0 {
-			summary = fmt.Sprintf("details %d–%d of %d", p.answerTop+1, p.answerTop+detailRoom, len(detailLines))
-		} else {
-			summary = "enlarge terminal for details"
+	for _, part := range []string{details, q.Instructions} {
+		for _, para := range strings.Split(part, "\n") {
+			if para != "" {
+				for _, row := range wrapped(displaytext.SingleLine(para), max(1, p.textW-2)) {
+					panel.rows = append(panel.rows, line{{text: "  " + row, role: quietRole}})
+				}
+			}
 		}
 	}
-	if p.answer.WorkID != "" {
-		if summary != "" {
-			summary += " · "
+	if q.WorkID != "" {
+		panel.rows = append(panel.rows, line{{text: "  work " + displaytext.SingleLine(q.WorkID), role: quietRole}})
+	}
+	attempt := p.answerAttempt()
+	writable := p.answerManaged && q.AnswerUnavailableReason == "" && p.answerBusy == "" && attempt == nil && p.answerFeedback == ""
+	for i, choice := range q.Choices {
+		sel := i == p.answerChoice && !p.noteField
+		lead := "  "
+		if sel {
+			lead = "› "
+			panel.cursor = len(panel.rows)
 		}
-		summary += "work " + displaytext.SingleLine(p.answer.WorkID)
-	}
-	stage(2, dim.Styled(ansi.Truncate(summary, p.textW, "…")))
-	for _, line := range detailLines[p.answerTop:min(len(detailLines), p.answerTop+detailRoom)] {
-		stage(row, line)
-		row++
-	}
-	visible := min(len(choices), max(0, answerRow-row))
-	first := min(max(0, p.answerChoice-visible+1), len(choices)-visible)
-	for i, choice := range choices[first : first+visible] {
-		label := ansi.Truncate(displaytext.SingleLine(choice), max(1, p.textW-2), "…")
-		if first+i == p.answerChoice {
-			stage(row, bold.Styled("› "+label))
-		} else {
-			stage(row, "  "+label)
+		prefix := fmt.Sprintf("%s%d ", lead, i+1)
+		for _, row := range wrapped(displaytext.SingleLine(choice), max(1, p.textW-ansi.StringWidth(prefix))) {
+			if writable {
+				panel.choices[len(panel.rows)] = answerHit{q, i}
+			}
+			panel.rows = append(panel.rows, line{{text: prefix, role: quietRole}, {text: row, bold: sel}})
+			prefix = strings.Repeat(" ", ansi.StringWidth(prefix))
 		}
-		row++
 	}
-	hints := "esc returns"
-	if len(detailLines) > detailRoom {
-		hints = "pgup/pgdn details · " + hints
+	if q.AllowsNote || q.AllowsText {
+		label := "note"
+		if !q.AllowsNote || p.answerChoice == len(q.Choices) {
+			label = "answer"
+		}
+		lead := "  "
+		if p.noteField || len(q.Choices) == 0 {
+			lead = "› "
+			panel.cursor = len(panel.rows)
+		}
+		panel.rows = append(panel.rows, line{{text: lead + label + "  ", role: quietRole}, {text: displaytext.SingleLine(p.answerText)}})
+	}
+	if files := p.questionDraft().Files; len(files) > 0 {
+		panel.rows = append(panel.rows, line{{text: "  files · " + displaytext.SingleLine(questionFileNames(files))}})
+	}
+	status := p.answerFeedback
+	switch {
+	case status != "":
+	case attempt != nil:
+		switch {
+		case p.answerBusy == attempt.Answer.ActionID:
+			status = "checking answer…"
+		case attempt.Recorded:
+			status = "answer recorded · full response unconfirmed"
+			if p.workCurrent && p.candidatePage() && p.latest.Epoch != "" && p.latest.Epoch != attempt.Answer.Epoch && p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) {
+				status += " after worker replacement"
+			}
+		default:
+			status = "answer outcome unknown"
+		}
+	case q.AnswerUnavailableReason != "":
+		status = q.AnswerUnavailableReason
+	case !p.answerManaged:
+		status = "reconnect to the live conversation to answer"
+	}
+	var hints []string
+	if writable {
+		if len(q.Choices) > 0 && !p.noteField {
+			hints = append(hints, "digit answers", "↑↓ choice")
+		}
+		if len(q.Choices) > 0 && (q.AllowsNote || q.AllowsText) {
+			hints = append(hints, "tab field")
+		}
+		hints = append(hints, "enter confirms")
+		if p.questionAllowsFiles() {
+			hints = append(hints, "option+f files")
+		}
+		if q.AllowsSkip {
+			hints = append(hints, "option+s skip")
+		}
+	}
+	if status != "" {
+		panel.cursor = len(panel.rows)
+		panel.rows = append(panel.rows, line{{text: "  " + displaytext.SingleLine(status), role: emberRole}})
+	}
+	if attempt != nil && p.workCurrent && p.candidatePage() && p.answerBusy == "" && p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) {
+		hints = append(hints, "r check receipt")
 	}
 	if len(p.answerPanels()) > 1 {
-		hints += " · ctrl+n next request"
+		hints = append(hints, "ctrl+n next request")
 	}
-	if attempt := p.answerAttempt(); attempt != nil || p.answerFeedback != "" {
-		label := p.answerFeedback
-		if label == "" {
-			switch {
-			case p.answerBusy == attempt.Answer.ActionID:
-				label = "checking answer…"
-			case attempt.Recorded:
-				label = "answer recorded · full response unconfirmed"
-				if p.workCurrent && p.candidatePage() && p.latest.Epoch != "" && p.latest.Epoch != attempt.Answer.Epoch &&
-					p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) {
-					label = "answer recorded · full response unconfirmed after worker replacement"
-				}
-			default:
-				label = "answer outcome unknown"
-			}
+	hints = append(hints, panel.hint)
+	panel.hint = strings.Join(hints, " · ")
+	return panel
+}
+
+func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int, string)) (int, string) {
+	room := max(0, min(bottom-2, p.height/2-1))
+	n := min(room, len(panel.rows))
+	start := min(max(0, panel.cursor-n+1), len(panel.rows)-n)
+	if !p.shortcutsOpen && p.answer != nil && p.answerTop >= 0 {
+		start = min(p.answerTop, len(panel.rows)-n)
+	}
+	top := bottom - n - 1
+	color := quietRole
+	if !p.shortcutsOpen && p.answer != nil {
+		color = emberRole
+	}
+	title := line{{text: " " + panel.title, role: color, bold: true}}
+	stage(top, p.ground.renderLine(title.filled(panel.fill, p.textW)))
+	p.panelHits = make(map[int]answerHit)
+	for i, row := range panel.rows[start : start+n] {
+		y := top + i + 1
+		stage(y, p.ground.renderLine(row.filled(panel.fill, p.textW)))
+		if hit, ok := panel.choices[start+i]; ok {
+			p.panelHits[y] = hit
 		}
-		if attempt != nil && p.workCurrent && p.candidatePage() && p.answerBusy == "" &&
-			p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) {
-			hints = "r checks original receipt · " + hints
-		}
-		stage(p.height-3, displaytext.SingleLine(label))
-		stage(p.height-2, hints)
+	}
+	return top, panel.hint
+}
+
+func (p *passageView) observeRequest() {
+	if !p.visible() || !p.workCurrent || p.latest.Target == nil || p.latest.Epoch == "" {
 		return
 	}
-	if p.answer.AnswerUnavailableReason != "" {
-		stage(p.height-3, displaytext.SingleLine(p.answer.AnswerUnavailableReason))
-		stage(p.height-2, hints)
+	offers := p.pageInteractions()
+	first := slices.IndexFunc(offers, func(q api.ReviewInteraction) bool { return q.ResponseMode != "message" })
+	if p.answer != nil && p.answer.ResponseMode != "message" && !slices.ContainsFunc(offers, func(q api.ReviewInteraction) bool { return q.ID == p.answer.ID }) && (p.answerAttempt() == nil || first >= 0) {
+		p.answer = nil
+	}
+	if first < 0 {
 		return
 	}
-	if !p.answerManaged {
-		stage(p.height-3, "reconnect to the live conversation to answer")
-		stage(p.height-2, hints)
+	q := offers[first]
+	if p.requestSeen == nil {
+		p.requestSeen = make(map[string]bool)
+	}
+	id := p.latest.Epoch + "/" + q.ID
+	if p.requestSeen[id] {
 		return
 	}
-	label, answer := "answer", "no answer options available"
-	if p.editingAnswerText() {
-		answer = p.answerText
+	p.requestSeen[id] = true
+	switch {
+	case p.answer != nil, p.focus != passageEditor, p.child != nil, p.note, p.localUnavailable:
+		return
+	case p.diff != nil, p.terminalDrawer != nil, p.attachmentPreview != nil, p.attachmentPicker != nil, p.stashPicker != nil, p.threadPicker != nil, p.workspacePicker != nil, p.inputHistory != nil, p.work != nil, p.outputActions != nil, p.detail != nil, p.promptEdit != nil, p.shortcutsOpen, p.lifecycle != nil:
+		return
+	case p.speechConfirm, p.speech != nil, p.speechText != "", p.familyShelf.tree != nil, len(p.switchChoices) > 0, p.local.Switch != nil, p.transcript != nil && p.transcript.mode != "", p.window.WorkID != "", p.reveal != nil, p.searching, p.jumpBack:
+		return
 	}
-	if len(p.answer.Choices) != 0 {
-		switch {
-		case p.editingAnswerText() && !p.editingChoiceNote():
-			label = "custom answer"
-		case p.answerChoice >= 0:
-			answer = p.answer.Choices[p.answerChoice]
-		default:
-			answer = "choose an answer"
-			if p.answer.AllowsText {
-				answer += " or write a custom answer"
-			}
-		}
-		hints = "↑↓ choice · " + hints
+	draft, _ := p.editorText()
+	if passageDraftSize(*draft) == 0 && len(*p.composerAttachments(false)) == 0 && len(*p.threadReferences(false)) == 0 {
+		p.selectAnswer(q)
 	}
-	if p.editingAnswerText() && (strings.TrimSpace(p.answerText) != "" || len(files) > 0) || p.answerChoice >= 0 && p.answerChoice < len(p.answer.Choices) {
-		hints = "enter confirms · " + hints
-	}
-	if p.questionAllowsFiles() {
-		hints = "alt+f question files · " + hints
-	}
-	if p.answer.AllowsSkip && len(files) == 0 {
-		hints = "alt+s skips · " + hints
-	}
-	if len(files) != 0 {
-		stage(answerRow+1, ansi.Truncate("files · "+displaytext.SingleLine(questionFileNames(files)), p.textW, "…"))
-	}
-	if p.notice != "" {
-		stage(p.height-1, displaytext.SingleLine(p.notice))
-	} else if p.answerBusy != "" {
-		stage(p.height-1, "uploading question files…")
-	}
-	stage(answerRow, label+"  "+displaytext.SingleLine(answer))
-	if p.editingChoiceNote() {
-		stage(p.height-3, "optional note  "+displaytext.SingleLine(p.answerText))
-	}
-	stage(p.height-2, hints)
-	return
 }

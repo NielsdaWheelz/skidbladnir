@@ -74,17 +74,17 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
-	now             func() time.Time
-	heardAt         time.Time
-	clockTicking    bool
-	stoppedRoot     string
-	stopID          string
-	stopNoticeUntil time.Time
-	requestSeen     map[string]bool
-	noteField       bool
-	panelChoice     int
-	panelHits       map[int]answerHit
-	clickedAnswer   answerHit
+	now           func() time.Time
+	heardAt       time.Time
+	clockTicking  bool
+	stoppedRoot   string
+	stopID        string
+	stopReceipt   actionCaption
+	requestSeen   map[string]bool
+	noteField     bool
+	panelChoice   string
+	panelHits     map[int]answerHit
+	clickedAnswer answerHit
 
 	keptCodeNote      string // note of a quote whose reader closed under it
 	clickedFigure     *passageFigureButton
@@ -348,6 +348,11 @@ func (p *passageView) copyText() tea.Cmd {
 }
 
 func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg:
+		p.stopReceipt = actionCaption{}
+	}
+
 	if edit := p.local.Edit; edit != nil && edit.Request.RequireIdle {
 		switch input := msg.(type) {
 		case tea.KeyPressMsg:
@@ -534,10 +539,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, p.clockTick()
 		}
 	case passageTick:
-		if !p.stopNoticeUntil.IsZero() && !p.now().Before(p.stopNoticeUntil) {
-			p.stopNoticeUntil = time.Time{}
-			p.notice = ""
-		}
+
 		if event.view == p {
 			var checkout tea.Cmd
 			if p.gitLane.flight == 0 && time.Since(p.gitReadAt) >= time.Minute {
@@ -833,10 +835,7 @@ func (p *passageView) takePlainPaste() bool {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
-	if !p.stopNoticeUntil.IsZero() {
-		p.stopNoticeUntil = time.Time{}
-		p.notice = ""
-	}
+
 	if key.String() == "ctrl+]" && p.terminalDrawer == nil {
 		p.sendAfterEdit = nil
 		if p.previous != nil {
@@ -988,7 +987,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.attachmentPicker != nil && key.String() != "ctrl+]" {
 		return p.attachmentKey(key)
 	}
-	if p.answer != nil && key.String() != "esc" {
+	if p.answer != nil && key.String() != "esc" && key.String() != "ctrl+g" && key.String() != "ctrl+c" {
 		return p.answerKey(key)
 	}
 	if p.work != nil && p.answer == nil && key.String() != "ctrl+]" {
@@ -999,13 +998,13 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	// Named chords share the action list's availability and dispatch.
 	// Unmodified editor text is the common path and needs no action lookup.
-	if key.Mod != 0 && key.String() != "esc" {
+	if key.Mod != 0 || key.Text == "" || p.focus != passageEditor {
 		for _, a := range p.shortcuts() {
 			if a.chord == key.String() {
 				return a.run()
 			}
 		}
-		if key.Text == "" {
+		if key.Mod != 0 && p.child == nil {
 			return nil
 		}
 	}
@@ -1013,113 +1012,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (p *passageView) conversationKey(key tea.KeyPressMsg) tea.Cmd {
-	switch key.String() {
-	case "ctrl+s":
-		return p.promptStash(false)
-	case "ctrl+]":
-		return p.key(key)
-	case "ctrl+z":
-		return p.triage.reverse(p.ctx, p.client)
-	case "ctrl+g":
-		p.panelChoice = 0
-		p.shortcutsOpen = true
-		return nil
-	case "ctrl+c":
-		p.openWork()
-		return nil
-	case "alt+m":
-		p.speechConfirm = p.speechHelper != "" && p.focus == passageEditor && p.child == nil
-		return nil
-	case "alt+l":
-		if p.latest.Conversation == nil || p.latest.Lifecycle == nil || p.child != nil {
-			return nil
-		}
-		p.lifecycle = &lifecycleMenu{undo: p.triage, ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
-		return p.lifecycle.send(nil, true)
-	case "alt+v":
-		return p.openSwitch()
-	case "alt+w":
-		if p.answer == nil {
-			p.openWork()
-		}
-		return nil
-	case "alt+t":
-		p.showTranscript()
-		return nil
-	case "alt+d":
-		return p.openPassageDiff("workspace-diff", api.ReviewWork{})
-	case "alt+e":
-		return p.openPassageDiff("edits", api.ReviewWork{})
-	case "alt+,", "alt+.":
-		if state := p.transcript; state != nil {
-			step := 1
-			if key.String() == "alt+," {
-				step = -1
-			}
-			return p.openTranscriptMatch(state.index + step)
-		}
-		return nil
-	case "alt+i":
-		p.showInteraction("")
-		return nil
-	case "alt+x":
-		return p.cancelPending()
-	case "alt+enter":
-		if p.local.SideChat != nil {
-			return p.checkSideChat(false)
-		}
-		return p.retryPending()
-	case "alt+u":
-		return p.freshDraft()
-	case "alt+c":
-		if _, offer := p.returnCompaction(); offer != nil {
-			p.toggleKeepHistory()
-			return nil
-		}
-		if arm := p.freshArm(); arm.id != "" && !p.sending && p.local.Delivery == nil {
-			p.disarmFresh(arm)
-			p.sendAfterEdit = nil
-			p.notice = "fresh context canceled"
-		}
-		return nil
-	case "alt+n":
-		if p.canReferenceThreads() || len(p.local.Note) != 0 || len(p.local.NoteAttachments) != 0 || len(p.attachmentRecoveries(true)) != 0 {
-			p.note, p.child, p.focus = true, nil, passageEditor
-		}
-		return nil
-	case "alt+a":
-		if p.local.Child != nil || p.local.LastChild != nil {
-			return p.ask(api.ReviewCitation{})
-		}
-		return nil
-	case "alt+f":
-		if p.focus == passageEditor && p.child == nil {
-			p.openAttachmentPicker()
-		}
-		return nil
-	case "alt+#":
-		if p.focus == passageEditor && p.canPickPull() {
-			return p.openPullPicker(false)
-		}
-		return nil
-	case "alt+k":
-		if p.focus == passageEditor && p.child == nil {
-			return p.openThreadPicker()
-		}
-		return nil
-	case "alt+q":
-		if chip := p.quoteNearCaret(); chip != nil && p.focus == passageEditor {
-			p.openCodeQuote(*chip)
-		}
-		return nil
-	case "alt+o":
-		return p.launchHostEditor(api.ReviewSource{NewPath: "."})
-	case "alt+p":
-		if p.focus == passageEditor && p.child == nil {
-			return p.openWorkspacePicker()
-		}
-		return nil
-	}
 	if p.child != nil && p.focus == passageEditor {
 		if handled, command := p.childKey(key); handled {
 			return command
@@ -1250,7 +1142,7 @@ type passageClock struct{ view *passageView }
 
 func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
 	p.heardAt = p.now()
-	if previous.Epoch != p.latest.Epoch || previous.CurrentRoot != p.latest.CurrentRoot {
+	if previous.CurrentRoot != p.latest.CurrentRoot {
 		p.stoppedRoot = ""
 	}
 	p.observeRequest()
