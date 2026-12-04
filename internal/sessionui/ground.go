@@ -2,14 +2,14 @@ package sessionui
 
 import (
 	"context"
+	"image/color"
+	"math"
 	"os"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
-	"image/color"
-	"math"
-	"strings"
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
@@ -159,8 +159,8 @@ func (g *ground) settle(answered bool) {
 			break
 		}
 	}
-	g.add = surface(pigments[2], 17, mossRole, faintRole, quietRole)
-	g.del = surface(pigments[1], 17, emberRole, faintRole, quietRole)
+	g.add = surface(pigments[2], 17, mossRole, quietRole)
+	g.del = surface(pigments[1], 17, emberRole, quietRole)
 	g.note = "colours: full; derived from the terminal's own colours."
 }
 

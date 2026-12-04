@@ -384,6 +384,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.diff != nil {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
+			if value.String() == "ctrl+]" {
+				p.diff = nil
+				return p, p.key(value)
+			}
 			if p.diff.basePicker != nil {
 				return p, p.diff.basePicker.key(p.diff, value)
 			}
@@ -856,7 +860,6 @@ func (p *passageView) takePlainPaste() bool {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
-
 	if key.String() == "ctrl+]" && p.terminalDrawer == nil {
 		p.sendAfterEdit = nil
 		if p.previous != nil {
@@ -1008,7 +1011,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.attachmentPicker != nil && key.String() != "ctrl+]" {
 		return p.attachmentKey(key)
 	}
-	if p.answer != nil && key.String() != "esc" && key.String() != "ctrl+g" && key.String() != "ctrl+c" {
+	if p.answer != nil && (key.String() != "esc" || p.answerForm != nil) && key.String() != "ctrl+g" && key.String() != "ctrl+c" {
 		return p.answerKey(key)
 	}
 	if p.work != nil && p.answer == nil && key.String() != "ctrl+]" {
@@ -1181,7 +1184,7 @@ func (p *passageView) clockTick() tea.Cmd {
 func (p *passageView) clockLabel() string {
 	var start string
 	for _, turn := range p.latest.Turns {
-		if turn.State == "running" {
+		if turn.ID == p.latest.CurrentRoot && turn.State == "running" {
 			start = turn.StartedAt
 			break
 		}
@@ -1207,15 +1210,13 @@ func (p *passageView) stopOffer() (api.ReviewAvailableAction, bool) {
 	}
 	var root api.ReviewAvailableAction
 	for _, offer := range p.latest.AvailableActions {
-		if offer.Reason != "" {
+		if offer.Reason != "" || !rootStop(p.latest, offer) {
 			continue
 		}
-		if offer.Operation == "session.interrupt" && offer.Target != "" && offer.Target == p.latest.Target.Thread {
+		if offer.Operation == "session.interrupt" {
 			return offer, true
 		}
-		if offer.Operation == "work.stop" && offer.Target == p.latest.CurrentRoot {
-			root = offer
-		}
+		root = offer
 	}
 	return root, root.Operation != ""
 }
@@ -1231,11 +1232,20 @@ func (p *passageView) stopLabel(s string) string {
 	return displaytext.SingleLine(p.name + " on " + host + " · " + s)
 }
 
+// These journal entries still own an unanswered write. A stored stash
+// receipt and an accepted queued delivery already have known outcomes.
+func (p *passageView) unsettledAction() bool {
+	local := &p.local
+	return p.workBusy || local.WorkReceipt != nil || p.answerBusy != "" || len(local.AnswerAttempts) > 0 ||
+		p.sending || local.Delivery != nil || local.WaitUnknown || local.Edit != nil ||
+		local.Switch != nil || local.SideChat != nil || local.Child != nil && local.Child.Confirmed
+}
+
 func (p *passageView) stopTurn() tea.Cmd {
 	if p.latest.CurrentRoot == "" || p.stoppedRoot == p.latest.CurrentRoot {
 		return nil
 	}
-	if p.workBusy || p.local.WorkReceipt != nil {
+	if p.unsettledAction() {
 		p.notice = "another action is unsettled · ctrl+c opens work"
 		return nil
 	}

@@ -152,14 +152,17 @@ func workInspectionLines(inspection *api.ReviewWorkInspection, width int) []stri
 	return lines
 }
 
+func rootStop(page api.ReviewPage, offer api.ReviewAvailableAction) bool {
+	return page.Target != nil && offer.Target != "" && (offer.Operation == "session.interrupt" && offer.Target == page.Target.Thread || offer.Operation == "work.stop" && offer.Target == page.CurrentRoot)
+}
+
 func passageWorkOffers(page api.ReviewPage, id string) []api.ReviewAvailableAction {
 	var offers []api.ReviewAvailableAction
 	for _, offer := range page.AvailableActions {
 		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" || offer.Operation == "plan.save" {
 			continue
 		}
-		rootStop := page.Target != nil && (offer.Operation == "session.interrupt" && offer.Target == page.Target.Thread || offer.Operation == "work.stop" && offer.Target != "" && offer.Target == page.CurrentRoot)
-		if offer.Reason == "" && !rootStop && !actionFormSupported(offer) {
+		if offer.Reason == "" && !rootStop(page, offer) && !actionFormSupported(offer) {
 			offer.Reason = "control details unavailable in this client"
 		}
 		offers = append(offers, offer)
@@ -374,7 +377,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		offer := offers[panel.action]
 		if offer.Reason == "" {
-			if offer.Operation == "session.interrupt" && offer.Target == p.latest.Target.Thread || offer.Operation == "work.stop" && offer.Target != "" && offer.Target == p.latest.CurrentRoot {
+			if rootStop(p.latest, offer) {
 				return p.stopTurn()
 			}
 			panel.confirm = &passageWorkConfirmation{offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch}

@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"fmt"
-
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -247,7 +246,7 @@ func (p *passageView) paint() string {
 		p.paintStash(stage)
 		return strings.Join(lines, "\n")
 	}
-	if p.child != nil && p.focus == passageEditor {
+	if p.child != nil && p.focus == passageEditor && !p.shortcutsOpen {
 		stage(2, bold("new session"))
 		child := p.childLines()
 		if p.child.preview || p.child.Trust != nil {
@@ -292,15 +291,15 @@ func (p *passageView) paint() string {
 	}
 	if p.latest.CurrentRoot != "" && bottom > 1 {
 		bottom--
-		label := p.liveStep()
+		live := line{{text: "  ▸ ", role: frostRole}, {text: p.liveStep()}}
 		if t := p.clockLabel(); t != "" {
-			label += " · " + t
+			live = append(live, span{text: " · " + t, role: quietRole})
 		}
 		stop := ""
-		if _, ok := p.stopOffer(); ok {
+		if _, ok := p.stopOffer(); ok && p.stoppedRoot != p.latest.CurrentRoot && !p.unsettledAction() {
 			stop = "esc stop"
 		}
-		stage(bottom, p.ground.renderLine(frameLine(line{{text: "  ▸ ", role: frostRole}, {text: label}}, stop, p.textW)))
+		stage(bottom, p.ground.renderLine(frameLine(live, stop, p.textW)))
 	}
 	if p.child == nil || p.focus != passageEditor {
 		if p.window.OmittedBefore {
@@ -377,6 +376,10 @@ func (p *passageView) footerHint() string {
 		return hint
 	} else if p.focus == passageShelf && p.familyShelf.tree == nil && p.familyShelf.selected.kind == 0 && len(p.shelf) > 0 {
 		return "q quote  n note  a ask  j jump  x remove"
+	} else if p.focus == passageConversation && p.book.caret != p.book.anchor {
+		return "enter save · shift+arrows select · esc composer"
+	} else if p.focus == passageConversation && p.book.caret.block >= 0 && p.book.caret.block < len(p.book.page.Blocks) && (p.book.caret.place != bytesPlace || p.book.page.Blocks[p.book.caret.block].Source.Kind == "pane-output") {
+		return "enter expand/collapse · ↑↓ read · esc composer"
 	} else if p.focus == passageConversation && p.window.WorkInspection != nil {
 		return "↑↓/pgup/pgdn read · r refresh inspection · esc back"
 	} else if app := p.selectedApp(); p.focus == passageConversation && app != nil {
@@ -418,6 +421,12 @@ func (p *passageView) footerHint() string {
 			}
 		}
 		return displaytext.SingleLine(hint)
+	}
+	if p.focus == passageConversation {
+		return "↑↓ read · shift+arrows select · esc composer"
+	}
+	if p.focus == passageShelf {
+		return "↑↓ choose · enter open · esc composer"
 	}
 	return ""
 }
