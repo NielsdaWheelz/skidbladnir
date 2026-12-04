@@ -166,7 +166,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 			if len(page.Conversations) != 1 || page.Conversations[0].Conversation != selected || !page.Conversations[0].DeleteArchived {
 				return result, store()
 			}
-			dormant, err := manager.dormantConversation(ctx, selected)
+			dormant, err := manager.conversationDormancy(ctx, selected)
 			if err != nil {
 				return result, ErrRetainedUnavailable
 			}
@@ -229,7 +229,12 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 
 // Held under the same host gate as launch and recovery. Do not create a writer
 // claim for an operation that must never open or restore the conversation.
-func (manager *Manager) dormantConversation(ctx context.Context, c api.AgentConversation) (bool, error) {
+func (manager *Manager) dormantConversation(ctx context.Context, c api.AgentConversation) bool {
+	dormant, _ := manager.conversationDormancy(ctx, c)
+	return dormant
+}
+
+func (manager *Manager) conversationDormancy(ctx context.Context, c api.AgentConversation) (bool, error) {
 	held, err := manager.readWriter(c)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
