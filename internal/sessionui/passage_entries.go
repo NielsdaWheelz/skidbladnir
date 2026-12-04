@@ -32,6 +32,20 @@ func reply(b api.ReviewBlock) bool {
 	return mainBlock(b) && b.Step == nil && (b.Source.IsReply() || b.Source.ItemKind == "plan" || b.Source.ItemKind == "proposed_plan")
 }
 
+// Only the native producer can identify bookkeeping; ordinary pane text is opaque.
+func progressRoot(b api.ReviewBlock) string {
+	if b.Warning || b.Source.NativeThread != "" {
+		return ""
+	}
+	switch {
+	case b.Source.Kind == "pane-output" && b.Source.Provider == "codex" && (b.ProgressKind == "usage" || b.ProgressKind == "diff"):
+		return b.WorkID
+	case b.Source.Kind == "item" && b.Source.Provider == "claude" && b.Source.ItemKind == "usage" && mainBlock(b):
+		return b.Source.Turn
+	}
+	return ""
+}
+
 type stepFacts struct {
 	api.ReviewStep
 	first     int
@@ -160,6 +174,9 @@ func entries(page api.ReviewPage) []entry {
 		for i := first; i < end; i++ {
 			b, e := blocks[i], &out[i]
 			e.stretch, e.over = first, over
+			if progressRoot(b) != "" {
+				continue
+			}
 			f := e.step
 			failure := f != nil && (f.State == "failed" || f.State == "declined")
 			warning := b.Warning || b.Source.ItemKind == "warning" || b.Source.ItemKind == "error"
@@ -237,21 +254,14 @@ func entries(page api.ReviewPage) []entry {
 				}
 			}
 		}
-		if b := blocks[first]; over && isStrip(b) && b.Source.Kind == "item" && b.Source.Turn != "" && (!found || turn.State != "running") {
+		if b := blocks[first]; over && isStrip(b) && b.Source.Kind == "item" && b.Source.Turn != "" && b.Source.Turn != page.CurrentRoot && (!found || turn.State != "running") {
 			completed[root{b.Source.Provider, b.Source.Thread, b.Source.Turn}] = fold{first, foldAt >= 0}
 		}
 		first = end
 	}
 	for i, b := range blocks {
-		turn := b.Source.Turn
-		switch {
-		case b.Source.Kind == "pane-output" && b.Source.Provider == "codex" && (b.ProgressKind == "usage" || b.ProgressKind == "diff"):
-			turn = b.WorkID
-		case b.Source.Kind == "item" && b.Source.Provider == "claude" && b.Source.ItemKind == "usage" && mainBlock(b):
-		default:
-			continue
-		}
-		if b.Warning || b.Source.NativeThread != "" || turn == "" {
+		turn := progressRoot(b)
+		if turn == "" {
 			continue
 		}
 		key := root{b.Source.Provider, b.Source.Thread, turn}

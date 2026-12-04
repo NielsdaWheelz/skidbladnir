@@ -409,6 +409,10 @@ func (s *transcriptSearch) add(block api.ReviewBlock) {
 		s.partial = s.partial || block.MoreInItem
 	}
 	if formattedReply(block.Source) {
+		if s.truncated {
+			s.later = api.ReviewBlock{Source: block.Source, StartByte: block.StartByte, WorkID: block.WorkID}
+			return
+		}
 		s.fragments = append(s.fragments, block.VisibleText)
 		block.VisibleText = ""
 		s.later = block
