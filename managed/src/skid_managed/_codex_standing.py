@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import shlex
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
+
+from .codex_app_server import STOCK_FRAME_BYTES
 
 
 def policy(settings: dict) -> tuple:
@@ -57,12 +60,43 @@ def _folders(changes: object) -> frozenset[str]:
     return frozenset(folders)
 
 
+def _reverse_rollout_lines(stream: BinaryIO) -> Iterator[bytes]:
+    """Read complete records from a fixed end offset, newest first."""
+    end = stream.seek(0, 2)
+    if not end:
+        return
+    end -= 1
+    stream.seek(end)
+    if stream.read(1) != b"\n":
+        raise ValueError("incomplete rollout append")
+    parts: list[bytes] = []
+    size = 0
+    while end:
+        start = max(0, end - 64 * 1024)
+        stream.seek(start)
+        block = stream.read(end - start)
+        if len(block) != end - start:
+            raise ValueError("rollout truncated while reading")
+        end = start
+        for index, part in enumerate(reversed(block.split(b"\n"))):
+            if index:
+                yield b"".join(reversed(parts))
+                parts.clear()
+                size = 0
+            size += len(part)
+            if size > STOCK_FRAME_BYTES:
+                raise ValueError("rollout record exceeds the native frame limit")
+            parts.append(part)
+    if parts:
+        yield b"".join(reversed(parts))
+
+
 def command_access(settings: dict, params: dict) -> tuple[str, str]:
     """Read the signed provider's recorded call at this live request's turn and item.
 
     Codex omits sandbox_permissions from approval callbacks. Its canonical local
-    history records the original arguments. A bounded tail must contain the full
-    turn boundary and one open call. Never infer execution authority from prose.
+    history records the original arguments. The active turn must contain one
+    open call and its matching task boundary. Never infer execution authority from prose.
     """
     path = settings["thread"].get("path")
     if not isinstance(path, str) or not Path(path).is_absolute():
@@ -72,53 +106,47 @@ def command_access(settings: dict, params: dict) -> tuple[str, str]:
     calls = 0
     try:
         with Path(path).open("rb") as stream:
-            end = stream.seek(0, 2)
-            start = max(0, end - 256 * 1024)
-            stream.seek(start)
-            rows = stream.read(end - start).split(b"\n")
-        if rows.pop():
-            return "", ""  # incomplete native append
-        for line in reversed(rows[1:] if start else rows):
-            event = json.loads(line)
-            body = event["payload"]
-            if event["type"] == "turn_context":
-                profile = body.get("permission_profile")
+            for line in _reverse_rollout_lines(stream):
+                event = json.loads(line)
+                body = event["payload"]
+                if event["type"] == "turn_context":
+                    profile = body.get("permission_profile")
+                    if (
+                        permission
+                        or calls != 1
+                        or body.get("turn_id") != params["turnId"]
+                        or body.get("approval_policy") != "on-request"
+                        or body.get("approvals_reviewer") not in (None, "user")
+                        or body.get("cwd") != params["cwd"]
+                        or not isinstance(profile, dict)
+                        or profile.get("type") != "managed"
+                        or not isinstance(profile.get("file_system"), dict)
+                        or profile["file_system"].get("type") != "restricted"
+                    ):
+                        return "", ""
+                    permission = json.dumps(profile, sort_keys=True, separators=(",", ":"))
+                if event["type"] == "event_msg" and body.get("type") == "task_started":
+                    if permission and calls == 1 and body.get("turn_id") == params["turnId"]:
+                        return access, permission
+                    return "", ""
+                if event["type"] != "response_item" or body.get("call_id") != params["itemId"]:
+                    continue
+                calls += 1
                 if (
-                    permission
-                    or calls != 1
-                    or body.get("turn_id") != params["turnId"]
-                    or body.get("approval_policy") != "on-request"
-                    or body.get("approvals_reviewer") not in (None, "user")
-                    or body.get("cwd") != params["cwd"]
-                    or not isinstance(profile, dict)
-                    or profile.get("type") != "managed"
-                    or not isinstance(profile.get("file_system"), dict)
-                    or profile["file_system"].get("type") != "restricted"
+                    body.get("type") != "function_call"
+                    or body.get("name") != "exec_command"
+                    or body.get("namespace")
                 ):
                     return "", ""
-                permission = json.dumps(profile, sort_keys=True, separators=(",", ":"))
-            if event["type"] == "event_msg" and body.get("type") == "task_started":
-                if permission and calls == 1 and body.get("turn_id") == params["turnId"]:
-                    return access, permission
-                return "", ""
-            if event["type"] != "response_item" or body.get("call_id") != params["itemId"]:
-                continue
-            calls += 1
-            if (
-                body.get("type") != "function_call"
-                or body.get("name") != "exec_command"
-                or body.get("namespace")
-            ):
-                return "", ""
-            args = json.loads(body["arguments"])
-            argv = shlex.split(params["command"])
-            if len(argv) != 3 or argv[1] not in ("-c", "-lc") or argv[2] != args.get("cmd"):
-                return "", ""
-            access = args.get("sandbox_permissions", "use_default")
-            if access not in ("use_default", "require_escalated"):
-                return "", ""
-            if args.get("additional_permissions") is not None:
-                return "", ""
+                args = json.loads(body["arguments"])
+                argv = shlex.split(params["command"])
+                if len(argv) != 3 or argv[1] not in ("-c", "-lc") or argv[2] != args.get("cmd"):
+                    return "", ""
+                access = args.get("sandbox_permissions", "use_default")
+                if access not in ("use_default", "require_escalated"):
+                    return "", ""
+                if args.get("additional_permissions") is not None:
+                    return "", ""
     except (AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError):
         pass
     return "", ""

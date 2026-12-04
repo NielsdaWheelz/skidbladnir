@@ -2464,6 +2464,8 @@ class CodexWorker:
                     access, _ = _codex_standing.command_access(self.effective, params)
                     if access == "require_escalated":
                         title += "\nthis command requests execution outside the sandbox."
+                    elif access == "use_default":
+                        title += "\nthis command requests the default sandbox."
                     else:
                         title += "\nsandbox confinement is unverified for this command."
             labels = [
