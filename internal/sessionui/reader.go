@@ -61,6 +61,9 @@ func (m *model) closeReaders() {
 }
 
 func (m *model) resumeReader(p *passageView) tea.Cmd {
+	if m.managed != p {
+		p.requestSeen = nil
+	}
 	if old := m.managed; old != nil && old != p {
 		old.sendAfterEdit = nil
 		old.drag = false

@@ -486,8 +486,10 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 			}
 			p.stopID = ""
 			if result.receipt.State == "applied" {
-				p.notice = p.stopLabel("stopped")
-				p.stopNoticeUntil = p.now().Add(2 * time.Second)
+				if p.notice == p.stopLabel("stopping") || p.notice == p.stopLabel("stop unconfirmed · ctrl+c opens work to check") {
+					p.notice = ""
+				}
+				p.stopReceipt = actionCaption{text: p.stopLabel("stopped"), expires: p.now().Add(2 * time.Second)}
 			} else {
 				p.notice = p.stopLabel(p.workNotice)
 			}
