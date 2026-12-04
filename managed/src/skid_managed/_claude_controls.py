@@ -410,12 +410,15 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
         return []
     target = worker.thread_id
     sign_ins = state.sign_ins.offers(target)
-    if info.get("claude_code_version") != _VERSION:
+    if not info:
         return sign_ins
-    models, effort = _choices(worker)
-    actions: list[dict[str, Any]] = [*sign_ins, {"operation": "side_question", "target": target}]
+    version_matched = info.get("claude_code_version") == _VERSION
+    actions = list(sign_ins)
+    if version_matched:
+        actions.append({"operation": "side_question", "target": target})
     actions.append({"operation": "fork_conversation", "target": target})
-    if _idle(worker):
+    idle = _idle(worker)
+    if idle and version_matched:
         actions.extend(_claude_memory.available(worker))
         if speed := state.fast_mode or _fast_state(info):
             actions.append(
@@ -863,6 +866,9 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
                         "forms": [form(*fields)],
                     }
                 )
+    if idle:
+        # These controls use the running session's catalog and native effect receipts.
+        models, effort = _choices(worker)
         if models:
             choices = [alias for alias, (resolved, _) in models.items() if resolved != worker.model]
             actions.append(
@@ -971,7 +977,7 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
                     **({"current": state.effort} if state.effort is not None else {}),
                 }
             )
-        if worker.orchestration is not None:
+        if version_matched and worker.orchestration is not None:
             actions.append(
                 {
                     "operation": "workflow.orchestration",
@@ -983,7 +989,7 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
             actions.append({"operation": "compact", "target": target})
         if state.rewind_enabled:
             actions.append({"operation": "rewind_conversation", "target": target})
-        if state.file_checkpointing:
+        if version_matched and state.file_checkpointing:
             actions.append({"operation": "rewind_files", "target": target})
             if state.rewind_enabled:
                 actions.append({"operation": "rewind_both", "target": target})
