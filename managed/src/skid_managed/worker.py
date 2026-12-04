@@ -2849,7 +2849,12 @@ class Worker:
         if not work_id:
             history = self.conversation.history
             if history is not None and history.uses_app_timeline():
-                return history.timeline(cursor, direction)
+                from ._worker_codex import CodexWorker
+
+                page = history.timeline(cursor, direction)
+                if isinstance(self.provider, CodexWorker):
+                    await history.confirm_codex_reply(page, direction, self.provider.app_reply)
+                return page
             page = await self.provider.page(cursor, direction)
             if history is not None:
                 page = {**page, "blocks": [history.display(row) for row in page["blocks"]]}

@@ -549,6 +549,29 @@ class CodexWorker:
                 raise
             return {"blocks": [], "next_cursor": ""}
 
+    async def app_reply(self, native: str, turn: str, item: str) -> dict[str, Any] | None:
+        if native != self.thread_id or self._history_mode(native) != "paginated" or _positional_id(item):
+            return None
+        try:
+            result = await self.client.request(
+                "thread/items/read", {"threadId": native, "turnId": turn, "itemIds": [item]},
+                timeout_seconds=2,
+            )
+        except (CodexAppServerResponseError, CodexConnectionUnavailable, ProtocolDefect):
+            return None
+        entries = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(entries, list) or len(entries) != 1:
+            return None
+        entry = entries[0]
+        if (not isinstance(entry, dict) or entry.get("turnId") != turn
+                or entry.get("threadId", native) != native):
+            return None
+        value = entry.get("item")
+        if (not isinstance(value, dict) or value.get("id") != item or not isinstance(value.get("text"), str)
+                or value.get("type") != "plan" and _message(value) != "final"):
+            return None
+        return _row(native, native, turn, value, turn)
+
     async def shell_source(self, native: str, turn: str, item: str) -> dict[str, Any] | None:
         try:
             record = await self._turn_info(native, turn, full=True)

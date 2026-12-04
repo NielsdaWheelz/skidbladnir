@@ -780,6 +780,45 @@ class AppHistory:
                 (_json(record), self.session, record["id"], _json(record)),
             )
 
+    async def confirm_codex_reply(
+        self, page: dict, direction: str,
+        read: Callable[[str, str, str], Awaitable[dict[str, Any] | None]],
+    ) -> None:
+        """A switched app keeps its own order. Seal its last reply only on matching native evidence."""
+        rows = page["blocks"] if direction == "desc" else reversed(page["blocks"])
+        row = next((r for r in rows if r["source"].get("itemKind") in ("agentMessage", "plan")), None)
+        if row is None or row["sealed"] or row.get("startByte") or row.get("moreInItem"):
+            return
+        source = row["source"]
+        if (not self._root(row) or source["provider"] != self.provider or source.get("originThread")
+                or source.get("account", self.account) != self.account):
+            return
+        turn = source["turn"]
+        # This fact belongs to the original prompt, which can lie on an earlier page.
+        if not self.db.execute(
+            """SELECT 1 FROM messages WHERE session=? AND turn=? AND role='user'
+               AND json_extract(source,'$.reviewTurn.id')=? AND json_extract(source,'$.reviewTurn.state')='done' LIMIT 1""",
+            (self.session, turn, turn),
+        ).fetchone():
+            return
+        session, native = self.session, self.native
+        verified = await read(native, turn, row["id"])
+        if ((self.session, self.native) != (session, native)
+                or not verified or item_position(verified) != item_position(row)
+                or verified.get("workId") != turn or verified["source"].get("cutoff") != turn
+                or verified["visibleText"] != row["visibleText"]):
+            return
+        with self.db:
+            updated = self.db.execute(
+                """UPDATE messages SET source=json_set(source,'$.cutoff',?)
+                   WHERE session=? AND turn=? AND item=? AND kind=? AND body=?
+                     AND json_extract(source,'$.cutoff') IS NULL""",
+                (turn, self.session, turn, row["id"], source["itemKind"], row["visibleText"]),
+            )
+        if updated.rowcount:
+            source["cutoff"] = turn
+            row["sealed"] = True
+
     def timeline(self, cursor: str, direction: str) -> dict[str, Any]:
         """Read the app chronology across original native visits."""
         if direction not in ("asc", "desc"):
