@@ -45,10 +45,12 @@ const (
 	pointerFamilyChild
 	pointerFamilyReveal
 	pointerPassageBack
+	pointerTab
 )
 
 type pointerTarget struct {
 	kind                   pointerKind
+	tab                    int // 1–9 for pointerTab
 	ref, source            fleetclient.Reference
 	parent                 api.SessionRef
 	view                   selectedView
@@ -81,6 +83,7 @@ type span struct {
 	under                         ansi.Underline
 	underRole                     role
 	bold, italic, strike, inverse bool
+	bare                          bool // the pointer's underline passes over it
 }
 
 type line []span
@@ -167,6 +170,16 @@ func signSpan(sign api.StatusSign) span {
 	panic("invalid status sign")
 }
 
+// rowSign is row's status sign as the list draws it.
+func (m *model) rowSign(row fleetclient.Row) span {
+	status := m.statusView(row)
+	sign := signSpan(status.Sign)
+	if status.WorkContinues {
+		sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
+	}
+	return sign
+}
+
 type paintedBrowser struct {
 	lines           []line
 	width, rowWidth int
@@ -194,6 +207,14 @@ func (m *model) currentPointer(x, y int) pointerHit {
 }
 
 func (m *model) paint() paintedBrowser {
+	// Over a reader the browser draws only the tab bar, the window's first line.
+	if m.managed != nil {
+		painted := paintedBrowser{width: m.rail.state.Columns}
+		if m.readerBar() {
+			painted.lines = []line{m.tabBar(m.rail.state.Columns, true)}
+		}
+		return painted
+	}
 	f := m.frame()
 	margin := func(l line) line {
 		if m.width >= 4 {
@@ -204,6 +225,10 @@ func (m *model) paint() paintedBrowser {
 	lines := make([]line, 0, m.height)
 	if f.strip {
 		lines = append(lines, margin(m.header(f.width)))
+	}
+	if f.bar {
+		// The bar's own margin stands in the table's.
+		lines = append(lines, m.tabBar(f.rowWidth, false))
 	}
 	if f.blank {
 		lines = append(lines, nil)
@@ -226,32 +251,53 @@ func (m *model) paint() paintedBrowser {
 	if f.hintLine {
 		lines = append(lines, margin(f.hints))
 	}
-	return paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth}
+	painted := paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth}
+	if m.rail.visit != nil {
+		return m.window(painted)
+	}
+	return painted
 }
 
 func (m *model) View() tea.View {
-	if m.managed != nil {
-		return m.managed.View()
-	}
 	painted := m.paint()
-	// A listing that moved under a still pointer underlines nothing. The ink role
-	// has no pigment, so no underline colour is written: Mosh misreads one.
-	if hit := painted.at(m.touch.x, m.touch.y); hit.target.kind != 0 && hit.target == m.touch.hovered {
+	if p := m.managed; p != nil {
+		view := p.View()
+		if len(painted.lines) == 0 {
+			return view
+		}
+		// The bar over the reader underlines no tab: the reader asks for the
+		// pointer only while a button is held.
+		view.Content = m.render(painted.lines) + "\n" + view.Content
+		reader := view.OnMouse
+		view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+			switch {
+			case m.barGesture(msg):
+				m.paintedPointer = painted.at(msg.Mouse().X, msg.Mouse().Y)
+			case reader != nil:
+				return reader(readerRow(msg))
+			}
+			return nil
+		}
+		return view
+	}
+	// A listing that moved under a still pointer underlines and fills nothing.
+	// A cell with an underline of its own keeps it. The others take the ink
+	// role's, which has no pigment, so no underline colour is written: Mosh
+	// misreads one. A press on the sidebar fills its control until release.
+	hit := painted.at(m.touch.x, m.touch.y)
+	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x)
+	if hit.target.kind != 0 && (fill || hit.target == m.touch.hovered) {
 		l := painted.lines[m.touch.y]
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
-			l[index].under = ansi.UnderlineSingle
+			if fill {
+				l[index].background, l[index].inverse = m.ground.raise, m.ground.raise == nil
+			} else if l[index].under == ansi.UnderlineNone && !l[index].bare {
+				l[index].under = ansi.UnderlineSingle
+			}
 			cells -= ansi.StringWidth(l[index].text)
 		}
 	}
-	lines := make([]string, len(painted.lines))
-	for y, l := range painted.lines {
-		lines[y] = m.renderLine(l)
-	}
-	content := strings.Join(lines, "\n")
-	if m.ground.noColor {
-		content = ansi.Strip(content)
-	}
-	view := tea.NewView(content)
+	view := tea.NewView(m.render(painted.lines))
 	view.AltScreen = true
 	view.ReportFocus = true
 	view.MouseMode = tea.MouseModeAllMotion
@@ -262,6 +308,80 @@ func (m *model) View() tea.View {
 		return nil
 	}
 	return view
+}
+
+// render is the painted lines as the terminal gets them.
+func (m *model) render(lines []line) string {
+	rendered := make([]string, len(lines))
+	for y, l := range lines {
+		rendered[y] = m.renderLine(l)
+	}
+	content := strings.Join(rendered, "\n")
+	if m.ground.noColor {
+		content = ansi.Strip(content)
+	}
+	return content
+}
+
+// window lays the list's lines into the whole window beside a visit: each one
+// padded to the list's columns, a divider, the session's columns left blank
+// for its pane to cover, then where the window leaves room a divider and the
+// sidebar's line. Under SplitColumns the session covers the window. The tab
+// bar, when drawn, is the first line of the session's columns.
+func (m *model) window(list paintedBrowser) paintedBrowser {
+	s := m.rail.state
+	left, top, width, _ := m.stage()
+	lines := make([]line, s.Rows)
+	framed := paintedBrowser{lines: lines, width: s.Columns, rowWidth: list.rowWidth}
+	var bar line
+	if top > 0 {
+		bar = m.tabBar(width, s.StageKeys)
+	}
+	if left == 0 {
+		lines[0] = bar
+		return framed
+	}
+	// Once the colours are read the dividers say the session has the keys.
+	divider := span{text: "│"}
+	switch {
+	case m.ground.note == "":
+	case s.StageKeys:
+		divider.role = goldRole
+	case m.ground.raise != nil:
+		divider.role = quietRole
+	}
+	drawn := m.sideDrawn()
+	var side []line
+	if drawn {
+		side = m.sideLines()
+	}
+	// Where the terminal's colours are known, the session's keys quiet the
+	// list's default ink as tmux quiets the session's.
+	quiet := s.StageKeys && m.ground.raise != nil
+	for y := range lines {
+		var l line
+		if y < len(list.lines) {
+			for _, part := range list.lines[y] {
+				if quiet && part.role == inkRole {
+					part.role = quietRole
+				}
+				l = append(l, part)
+			}
+		}
+		l = append(l, span{text: strings.Repeat(" ", max(0, left-1-l.width()))}, divider)
+		if y == 0 {
+			l = append(l, bar...)
+		}
+		l = append(l, span{text: strings.Repeat(" ", max(0, left+width-l.width()))})
+		if drawn {
+			l = append(l, divider)
+			if y < len(side) {
+				l = append(l, side[y]...)
+			}
+		}
+		lines[y] = l
+	}
+	return framed
 }
 
 // header draws the strip, or the search box in its place: its / over the signs
@@ -290,22 +410,22 @@ func (m *model) header(room int) line {
 		words.text = trimField(words.text, room, true)
 		return append(box, words)
 	}
-	tabs, current := []tab{}, 0
+	options, current := []stripView{}, 0
 	for index, view := range m.viewOptions() {
-		t := tab{view: view}
+		option := stripView{view: view}
 		switch view.kind {
 		case viewNeedsInput:
-			t.fixed, t.sign = "needs input ", span{text: " "}
+			option.fixed, option.sign = "needs input ", span{text: " "}
 			if m.firstQueued != "" {
-				t.sign = signSpan(m.firstQueued)
+				option.sign = signSpan(m.firstQueued)
 			}
 		case viewAll:
-			t.fixed = "all"
+			option.fixed = "all"
 		case viewGroup:
 			if view.label.IsUnassigned() {
-				t.fixed = "unassigned"
+				option.fixed = "unassigned"
 			} else {
-				t.label = displaytext.SingleLine(view.label.String())
+				option.label = displaytext.SingleLine(view.label.String())
 			}
 		default:
 			panic("invalid selected view")
@@ -313,17 +433,17 @@ func (m *model) header(room int) line {
 		if view == m.view {
 			current = index
 		}
-		tabs = append(tabs, t)
+		options = append(options, option)
 	}
 	mark := line{{text: "▜", role: bronzeRole}, {text: "skid"}, {text: "▛", role: bronzeRole}, {text: " "}}
-	if views := strip(tabs, current, room-mark.width(), m.ground.raise); views != nil {
+	if views := strip(options, current, room-mark.width(), m.ground.raise); views != nil {
 		return append(mark, views...)
 	}
-	if views := strip(tabs, current, room, m.ground.raise); views != nil {
+	if views := strip(options, current, room, m.ground.raise); views != nil {
 		return views
 	}
-	tabs[0].fixed = ""
-	if views := strip(tabs, current, room, m.ground.raise); views != nil {
+	options[0].fixed = ""
+	if views := strip(options, current, room, m.ground.raise); views != nil {
 		return views
 	}
 
@@ -331,13 +451,13 @@ func (m *model) header(room int) line {
 	if current == 0 {
 		left = span{text: "‹", role: goldRole, background: m.ground.raise}
 		right = span{text: "›", role: goldRole, background: m.ground.raise}
-		tabs[0].sign.background = m.ground.raise
+		options[0].sign.background = m.ground.raise
 	}
-	views := line{left, tabs[0].sign, right}
-	if current != 0 && tabs[0].sign.text != " " {
-		views[1:2].mark(pointerTarget{kind: pointerChoose, view: tabs[0].view})
+	views := line{left, options[0].sign, right}
+	if current != 0 && options[0].sign.text != " " {
+		views[1:2].mark(pointerTarget{kind: pointerChoose, view: options[0].view})
 	}
-	label := tabs[current].fixed + tabs[current].label
+	label := options[current].fixed + options[current].label
 	if keep := room - views.width() - 2; current != 0 && keep >= 3 {
 		views = append(views, line{
 			{text: "‹", role: goldRole, background: m.ground.raise},
@@ -348,33 +468,33 @@ func (m *model) header(room int) line {
 	return views
 }
 
-// tab is one view in the strip: fixed is skid's own words and never truncates;
-// label is an operator's group label and may.
-type tab struct {
+// stripView is one view in the strip: fixed is skid's own words and never
+// truncates; label is an operator's group label and may.
+type stripView struct {
 	view         selectedView
 	fixed, label string
 	sign         span
 }
 
-// strip tries both fixed tabs and the current group, with other groups cut
+// strip tries both fixed views and the current group, with other groups cut
 // together or hidden behind counted markers. Nil means even these do not fit.
-func strip(tabs []tab, current, room int, raise color.Color) line {
+func strip(options []stripView, current, room int, raise color.Color) line {
 	const currentLimit = 24
-	widths := make([]int, len(tabs))
-	for i, t := range tabs {
-		if t.label != "" {
-			widths[i] = min(currentLimit, ansi.StringWidth(t.label))
+	widths := make([]int, len(options))
+	for i, option := range options {
+		if option.label != "" {
+			widths[i] = min(currentLimit, ansi.StringWidth(option.label))
 		} else {
-			widths[i] = ansi.StringWidth(t.fixed) + ansi.StringWidth(t.sign.text)
+			widths[i] = ansi.StringWidth(option.fixed) + ansi.StringWidth(option.sign.text)
 		}
 	}
 	cells := func(i, limit int) int {
-		if tabs[i].label != "" {
+		if options[i].label != "" {
 			return min(widths[i], limit)
 		}
 		return widths[i]
 	}
-	limit, first, last := currentLimit, 2, len(tabs)-1
+	limit, first, last := currentLimit, 2, len(options)-1
 	var used, reserve int
 	for ; ; limit-- {
 		used, reserve = widths[0]+widths[1]+4, 0
@@ -395,9 +515,9 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 		}
 		return len(strconv.Itoa(hidden)) + 3
 	}
-	occupied := func() int { return used + marker(first-2) + marker(len(tabs)-1-last) }
+	occupied := func() int { return used + marker(first-2) + marker(len(options)-1-last) }
 	for occupied()+reserve > room && (first < last || current < 2 && first <= last) {
-		// Hide the farthest group. Ties go left; a fixed tab hides from the right.
+		// Hide the farthest group. Ties go left; a fixed view hides from the right.
 		if current-first >= last-current && first != current {
 			used -= cells(first, limit) + 2
 			first++
@@ -410,7 +530,7 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 		return nil
 	}
 	var result line
-	for index, t := range tabs {
+	for index, option := range options {
 		if index >= 2 && (index < first || index > last) {
 			continue
 		}
@@ -421,9 +541,9 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 		if index == current {
 			size = currentLimit
 		}
-		text := t.fixed
-		if t.label != "" {
-			text = ansi.Truncate(t.label, size, "…")
+		text := option.fixed
+		if option.label != "" {
+			text = ansi.Truncate(option.label, size, "…")
 		}
 		left, right := span{text: " "}, span{text: " "}
 		name := span{text: text}
@@ -431,23 +551,113 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 			left = span{text: "‹", role: goldRole, background: raise}
 			right = span{text: "›", role: goldRole, background: raise}
 			name.bold, name.background = true, raise
-			t.sign.background = raise
+			option.sign.background = raise
 		}
 		start := len(result)
 		result = append(result, left, name)
-		if t.sign.text != "" {
-			result = append(result, t.sign)
+		if option.sign.text != "" {
+			result = append(result, option.sign)
 		}
 		result = append(result, right)
-		// A click on the current view's tab would change nothing: it is no control.
-		if index != current && (text != "" || strings.TrimSpace(t.sign.text) != "") {
-			result[start+1 : len(result)-1].mark(pointerTarget{kind: pointerChoose, view: t.view})
+		// A click on the current view would change nothing: it is no control.
+		if index != current && (text != "" || strings.TrimSpace(option.sign.text) != "") {
+			result[start+1 : len(result)-1].mark(pointerTarget{kind: pointerChoose, view: option.view})
 		}
 	}
-	if last < len(tabs)-1 {
-		result = append(result, span{text: " " + strconv.Itoa(len(tabs)-1-last) + "→ ", role: quietRole})
+	if last < len(options)-1 {
+		result = append(result, span{text: " " + strconv.Itoa(len(options)-1-last) + "→ ", role: quietRole})
 	}
 	return result
+}
+
+// tabBar keeps the active slot visible, including when the list has focus
+// or another slot holds the very same session.
+func (m *model) tabBar(width int, keys bool) line {
+	var tabs []int // the indexes of the numbers in use
+	here := -1
+	for index, ref := range m.rail.tabs {
+		if ref == (api.SessionRef{}) {
+			continue
+		}
+		if index+1 == m.rail.activeTab {
+			here = len(tabs)
+		}
+		tabs = append(tabs, index)
+	}
+	active := span{text: "▐", role: quietRole, bare: true}
+	if keys {
+		active.role = goldRole
+	}
+	room, nameless := 20, make([]bool, len(tabs))
+	draw := func() line {
+		bar := line{{text: " "}}
+		for i, index := range tabs {
+			if i > 0 {
+				bar = append(bar, span{text: "  "})
+			}
+			node := m.tree[m.rail.tabs[index]]
+			tab := line{{text: strconv.Itoa(index + 1), role: quietRole}, {text: " "}, m.rowSign(node.row)}
+			if !nameless[i] {
+				cells := room
+				if i == here {
+					cells = 20
+				}
+				session := node.row.Session
+				name := span{text: cutName(displaytext.SingleLine(session.Name), session.NameMode, cells), bold: node.queueRank >= 0}
+				if !m.rowAttachable(node.row) {
+					name.role = quietRole
+				}
+				for j := range tab {
+					tab[j].bare = true
+				}
+				tab = append(tab, span{text: " ", bare: true}, name)
+			}
+			if i == here {
+				tab = append(tab, active)
+			} else if !nameless[i] {
+				tab = append(tab, span{text: " ", bare: true})
+			}
+			tab.mark(pointerTarget{kind: pointerTab, tab: index + 1, ref: node.row.Session.Ref.Reference})
+			bar = append(bar, tab...)
+		}
+		return bar
+	}
+	fits := func() bool { return draw().width() <= width }
+	for room > 7 && !fits() {
+		room--
+	}
+	anchor := max(here, 0)
+	for distance := len(tabs) - 1; distance >= 0; distance-- {
+		for _, i := range [...]int{anchor + distance, anchor - distance} {
+			if i >= 0 && i < len(tabs) && !fits() {
+				nameless[i] = true
+			}
+		}
+	}
+	bar := draw()
+	if bar.width() <= width {
+		return bar
+	}
+
+	// In a narrow window the shortcut and its active mark take priority over
+	// the status sign. Nine numbers, their spaces and a mark fit in 18 cells.
+	bar = nil
+	for i, index := range tabs {
+		if i > 0 {
+			bar = append(bar, span{text: " "})
+		}
+		ref := m.tree[m.rail.tabs[index]].row.Session.Ref.Reference
+		number := line{{text: strconv.Itoa(index + 1), role: quietRole}}
+		if i == here {
+			number = append(number, active)
+		}
+		number.mark(pointerTarget{kind: pointerTab, tab: index + 1, ref: ref})
+		if 2*len(tabs) > width && i == here {
+			return number
+		}
+		bar = append(bar, number...)
+	}
+	return bar
 }
 
 func (m *model) noticeLines(width int) []line {

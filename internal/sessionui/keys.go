@@ -59,7 +59,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.quotaDetails.pending != nil {
 		return nil
 	}
-	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || !m.sessionSearch.typing && pressed == "y") {
+	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter" || !m.sessionSearch.typing && pressed == "y") {
 		return nil
 	}
 	if !m.busy && pressed == "ctrl+c" {
@@ -67,22 +67,9 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	}
 
 	for _, entry := range m.keys() {
-		if !slices.Contains(entry.keys, pressed) {
-			continue
+		if slices.Contains(entry.keys, pressed) {
+			return m.press(entry)
 		}
-		if refusal := entry.refusal(m); refusal != "" {
-			if entry.onRefusal != nil {
-				entry.onRefusal(m)
-			}
-			m.fail(refusal)
-			m.fold.ownsNotice = m.fold.metadata() || m.fold.kind == foldParent
-			return nil
-		}
-		if m.notice != "" && len(m.chrome().notices) == 0 {
-			m.inform("")
-		}
-		m.feedback = actionCaption{}
-		return entry.act(m)
 	}
 	if m.busy && m.fold.lost == nil {
 		return nil
@@ -100,6 +87,27 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	return m.editText(message.Text, false)
+}
+
+// press is an admitted key's entry pressed, by its key or by a click on a
+// tab: its refusal said, or its action.
+func (m *model) press(entry key) tea.Cmd {
+	if refusal := entry.refusal(m); refusal != "" {
+		if entry.onRefusal != nil {
+			entry.onRefusal(m)
+		}
+		m.refuse(refusal)
+		return nil
+	}
+	// A key typed at the list answers its notice and caption. An option key
+	// from inside a session or a reader leaves them to what it opens.
+	if !m.rail.state.StageKeys && m.managed == nil {
+		if m.notice != "" && len(m.chrome().notices) == 0 {
+			m.inform("")
+		}
+		m.feedback = actionCaption{}
+	}
+	return entry.act(m)
 }
 
 // closeFold presses each open fold's escape until none is open, so every fold
@@ -147,6 +155,12 @@ func (m *model) keys() []key {
 	}
 	var entries []key
 	switch {
+	case m.managed != nil:
+		// A reader covers the table and hands it only the table's option keys,
+		// which a fold or a search left open beneath must not take. closeFold
+		// never meets this case: a visit is live under a reader only once enter
+		// has closed the fold.
+		entries = m.tableKeys()
 	case m.fold.lost != nil:
 		entries = m.lostKeys()
 	case m.fold.kind == foldDetails:
@@ -196,8 +210,9 @@ func (m *model) keys() []key {
 	case m.sessionSearch.typing:
 		// Leaving the box keeps a search; an empty box has none to keep.
 		entries = []key{
-			{keys: []string{"enter"}, show: "enter", label: "attach", rank: 1,
+			{keys: []string{"enter"}, show: "enter", label: "open", rank: 1,
 				can: rowGuard("attach", true), act: (*model).attach},
+			m.newTabKey(),
 			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
 				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
 			{keys: []string{"up"}, show: "↑↓", label: "move", rank: 3,
@@ -218,9 +233,43 @@ func (m *model) keys() []key {
 func (m *model) tableKeys() []key {
 	defaultMachine := m.client.DefaultMachine()
 	draft := createDraft{machine: defaultMachine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: m.view.label.String()}
+	closeLabel := "close tab"
+	if m.rail.activeTab != 0 {
+		closeLabel += " " + strconv.Itoa(m.rail.activeTab)
+	}
 	entries := []key{
-		{keys: []string{"enter"}, show: "enter", label: "attach", group: "session", rank: 1,
+		{keys: []string{"enter"}, show: "enter", label: "open", group: "session", rank: 1,
 			can: rowGuard("attach", true), act: (*model).attach},
+		m.newTabKey(),
+		{keys: []string{"t"}, show: "t", label: closeLabel, group: "session", rank: 3,
+			can: func(m *model) string {
+				if m.rail.activeTab == 0 {
+					return "no open tab to close."
+				}
+				return ""
+			}, act: (*model).closeTab},
+	}
+	// A single key-map entry represents the nine numbered shortcuts.
+	shown := false
+	for index := range m.rail.tabs {
+		number := strconv.Itoa(index + 1)
+		entry := key{keys: []string{"alt+" + number}, label: "go to tab", group: "session",
+			can: func(m *model) string {
+				node := m.tree[m.rail.tabs[index]]
+				if node == nil {
+					return "tab " + number + " is empty; nothing was opened."
+				}
+				return m.attachGuard(node.row)
+			},
+			act: func(m *model) tea.Cmd {
+				return m.openTab(m.tree[m.rail.tabs[index]].row.Session.Ref.Reference, index+1)
+			}}
+		if !shown && (entry.refusal(m) == "" || index == len(m.rail.tabs)-1) {
+			entry.show, shown = "option+1–9", true
+		}
+		entries = append(entries, entry)
+	}
+	entries = append(entries, []key{
 		{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 2,
 			can: func(m *model) string {
 				if !m.chrome().strip {
@@ -308,7 +357,7 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.rail.visit == nil,
 			act: func(*model) tea.Cmd { return tea.Quit }},
 		m.detailsKey(),
-	}
+	}...)
 	if row := m.selectedRow(); row != nil && m.view.kind != viewNeedsInput && m.view.kind != viewSearch && m.tree[row.Session.Ref.SessionRef()].visibleChildren > 0 {
 		label := "expand"
 		if m.expanded[row.Session.Ref.SessionRef()] {
@@ -397,10 +446,11 @@ func rowGuard(action string, attach bool) func(*model) string {
 	}
 }
 
-// attachGuard is why row cannot be attached to, or "". The session shown takes
-// its keys back whatever its row reads.
+// attachGuard is why row cannot be attached to, or "". The session shown, in a
+// visit or a reader, takes its keys back or keeps them whatever its row reads.
 func (m *model) attachGuard(row fleetclient.Row) string {
-	if m.rail.visit != nil && row.Session.Ref.SessionEqual(m.rail.visit.ref) {
+	if m.rail.visit != nil && row.Session.Ref.SessionEqual(m.rail.visit.ref) ||
+		m.managed != nil && row.Session.Ref.SessionEqual(m.managed.ref) {
 		return ""
 	}
 	if m.rowAttachable(row) {
@@ -409,14 +459,36 @@ func (m *model) attachGuard(row fleetclient.Row) string {
 	return m.rowRefusal(row, "attach")
 }
 
-// attach acts for enter and a click on a name, once rowGuard("attach", true)
-// admits the selected row.
+// attach acts on the selected row once attachGuard admits it.
 func (m *model) attach() tea.Cmd {
-	row := m.selectedRow()
-	if current := m.rail.visit; current != nil && row.Session.Ref.SessionEqual(current.ref) {
-		return m.returnStageKeys(current.id)
+	return m.enter(m.selectedRow().Session.Ref.Reference)
+}
+
+func (m *model) newTabKey() key {
+	return key{keys: []string{"shift+enter"}, show: "shift+enter", label: "new tab", group: "session", rank: 2,
+		can: func(m *model) string {
+			if m.freeTab() == 0 {
+				return "all nine tabs are in use; nothing was opened."
+			}
+			return rowGuard("attach", true)(m)
+		},
+		act: func(m *model) tea.Cmd {
+			return m.openTab(m.selectedRow().Session.Ref.Reference, m.freeTab())
+		}}
+}
+
+// A bar click uses the numbered shortcut's action and admission rules.
+func (m *model) tabKey(target pointerTarget) (key, bool) {
+	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.ref.SessionRef() || m.quotaDetails.pending != nil {
+		return key{}, false
 	}
-	return m.enter(row.Session.Ref.Reference)
+	shortcut := "alt+" + strconv.Itoa(target.tab)
+	for _, entry := range m.keys() {
+		if slices.Contains(entry.keys, shortcut) {
+			return entry, true
+		}
+	}
+	return key{}, false
 }
 
 func localRowGuard(action string) func(*model) string {
@@ -561,46 +633,58 @@ func (m *model) keyMap(width, capacity int) []line {
 		note = "colours: reading the terminal's own."
 	}
 	lines := []line{{{text: "keys", bold: true}}}
+	// counts[i] is how many keys keyLines[i] lists.
+	var keyLines []line
+	var counts []int
 	if width < 72 {
-		var keyLines []line
 		for _, entry := range entries {
-			keyLines = append(keyLines, line{entrySpan(entry)})
+			keyLines, counts = append(keyLines, line{entrySpan(entry)}), append(counts, 1)
 		}
-		// The legend and note give way first; the cut line counts only keys.
-		if len(keyLines) >= capacity {
-			shown := max(0, capacity-2)
-			return append(append(lines, keyLines[:shown]...), line{{text: "… " + strconv.Itoa(len(keyLines)-shown) + " more keys", role: quietRole}})
+	} else {
+		groups := []string{"session", "create", "browser"}
+		columns := make([][]span, len(groups))
+		columnWidth := width / len(groups)
+		for index, group := range groups {
+			columns[index] = append(columns[index], span{text: group, bold: true})
 		}
-		return slices.Concat(lines, keyLines, legend, []line{{{text: note, role: quietRole}}})
-	}
-	groups := []string{"session", "create", "browser"}
-	columns := make([][]span, len(groups))
-	columnWidth := width / len(groups)
-	for index, group := range groups {
-		columns[index] = append(columns[index], span{text: group, bold: true})
-	}
-	rows := 0
-	for _, entry := range entries {
-		col := slices.Index(groups, entry.group)
-		columns[col] = append(columns[col], entrySpan(entry))
-		rows = max(rows, len(columns[col]))
-	}
-	for row := 0; row < rows; row++ {
-		var keyRow line
-		for _, col := range columns {
-			if row >= len(col) {
-				keyRow = append(keyRow, span{text: strings.Repeat(" ", columnWidth)})
-				continue
+		rows := 0
+		for _, entry := range entries {
+			col := slices.Index(groups, entry.group)
+			columns[col] = append(columns[col], entrySpan(entry))
+			rows = max(rows, len(columns[col]))
+		}
+		for row := 0; row < rows; row++ {
+			var keyRow line
+			count := 0
+			for _, col := range columns {
+				if row >= len(col) {
+					keyRow = append(keyRow, span{text: strings.Repeat(" ", columnWidth)})
+					continue
+				}
+				part := col[row]
+				part.text = cell(part.text, columnWidth)
+				keyRow = append(keyRow, part)
+				if row > 0 {
+					count++
+				}
 			}
-			part := col[row]
-			part.text = cell(part.text, columnWidth)
-			keyRow = append(keyRow, part)
+			keyLines, counts = append(keyLines, keyRow), append(counts, count)
 		}
-		lines = append(lines, keyRow)
 	}
-	// The legend gives way before the open-row keys; the note goes first.
-	legend = legend[:min(len(legend), max(0, capacity-len(lines)-1))]
-	return slices.Concat(lines, legend, []line{{{text: note, role: quietRole}}})
+	// The legend and note give way first; the cut line counts only keys.
+	if len(keyLines) >= capacity {
+		shown := max(0, capacity-2)
+		hidden := 0
+		for _, count := range counts[shown:] {
+			hidden += count
+		}
+		return append(append(lines, keyLines[:shown]...), line{{text: "… " + strconv.Itoa(hidden) + " more keys", role: quietRole}})
+	}
+	if width >= 72 {
+		// In three columns the legend leaves one line for the note.
+		legend = legend[:min(len(legend), max(0, capacity-len(lines)-len(keyLines)-1))]
+	}
+	return slices.Concat(lines, keyLines, legend, []line{{{text: note, role: quietRole}}})
 }
 
 func (m *model) rowAttachable(row fleetclient.Row) bool {

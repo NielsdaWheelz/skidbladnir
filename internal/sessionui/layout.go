@@ -2,6 +2,8 @@ package sessionui
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
@@ -33,15 +35,15 @@ type tablePlacement struct {
 }
 
 type frame struct {
-	width, rowWidth, body, top      int
-	strip, blank, caption, hintLine bool
-	columns                         tableColumns
-	rows                            []tablePlacement
-	foldAt                          int
-	fold                            []line
-	notices, band                   []line
-	bankedReads                     []quotaDemand
-	rule, hints                     line
+	width, rowWidth, body, top           int
+	strip, bar, blank, caption, hintLine bool
+	columns                              tableColumns
+	rows                                 []tablePlacement
+	foldAt                               int
+	fold                                 []line
+	notices, band                        []line
+	bankedReads                          []quotaDemand
+	rule, hints                          line
 }
 
 func (f frame) bandLimit() int { return (f.body - len(f.fold)) / 2 }
@@ -55,9 +57,11 @@ func (m *model) chrome() frame {
 	}
 	f.strip = m.height >= 3 && m.width >= 6
 	f.blank = m.height >= 12 && f.strip
+	// The table draws the tab bar under the strip; beside a visit it is the session's.
+	f.bar = m.height >= 5 && f.strip && m.rail.visit == nil && m.tabbed()
 	f.caption = m.height >= 2
 	f.hintLine = m.height >= 8
-	for _, drawn := range [...]bool{f.strip, f.blank, f.caption, f.hintLine} {
+	for _, drawn := range [...]bool{f.strip, f.bar, f.blank, f.caption, f.hintLine} {
 		if drawn {
 			f.body--
 		}
@@ -112,7 +116,17 @@ func (m *model) frame() frame {
 	if len(f.fold) != 0 {
 		f.foldAt = f.body - len(f.fold)
 	} else if m.fold.kind != foldNone && (m.fold.foot() || m.cursor >= 0) {
-		lines := m.foldLines(m.fold.capacity(f.body), f.rowWidth)
+		capacity := m.fold.capacity(f.body)
+		if m.fold.kind == foldKeys {
+			// The map cannot scroll, so it also takes the lines below the list's
+			// last row; an empty list keeps the line that says so.
+			drawn := 1
+			if len(f.rows) > 0 {
+				drawn = f.rows[len(f.rows)-1].line + 1
+			}
+			capacity = max(capacity, f.body-drawn)
+		}
+		lines := m.foldLines(capacity, f.rowWidth)
 		if m.fold.foot() {
 			f.composeFoot(lines)
 		} else {
@@ -223,6 +237,13 @@ func (m *model) fitColumns(room int) tableColumns {
 		groupColumn: min(m.extent.group, 16), profileColumn: min(max(len("unknown"), m.extent.profile), 16),
 		modelColumn: 20, placeColumn: 24,
 	}}
+	// While a tab exists, its column, a blank and a digit, follows the names.
+	// Its cells come out of their room before a lane is admitted.
+	digits := 0
+	if m.tabbed() {
+		digits = 2
+		room = max(0, room-digits)
+	}
 
 	first := profileColumn
 	if m.view.kind == viewNeedsInput {
@@ -243,14 +264,17 @@ func (m *model) fitColumns(room int) tableColumns {
 	columns.name = max(0, room)
 	if used > 0 {
 		columns.name = min(target, room-used)
+	} else if digits > 0 {
+		// With no lane the digits follow the longest name, not the line's end.
+		columns.name = min(m.extent.name, room)
 	}
 	for column, start := range columns.start {
 		if start != 0 {
-			columns.start[column] = rowNameStart + columns.name + start
+			columns.start[column] = rowNameStart + columns.name + digits + start
 		}
 	}
 	if start := columns.start[placeColumn]; start != 0 {
-		columns.width[placeColumn] = rowNameStart + room - start
+		columns.width[placeColumn] = rowNameStart + digits + room - start
 	}
 	return columns
 }
@@ -372,11 +396,7 @@ func (m *model) tableLines(f frame) []line {
 			lines[placement.heading] = title
 		}
 		selected := index == m.cursor
-		status := m.statusView(row)
-		sign := signSpan(status.Sign)
-		if status.WorkContinues {
-			sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
-		}
+		sign := m.rowSign(row)
 		if m.width == 1 {
 			lines[placement.line] = line{sign}
 			continue
@@ -416,6 +436,16 @@ func (m *model) tableLines(f frame) []line {
 			finished = append(finished, name)
 			finished[len(finished)-1:].mark(pointerTarget{kind: pointerAttach, ref: row.Session.Ref.Reference})
 			used := rowNameStart + indent + ansi.StringWidth(name.text)
+			index := slices.Index(m.rail.tabs[:], ref)
+			// A row has one digit cell. Prefer the active copy when several tabs show it.
+			if active := m.rail.activeTab; active > 0 && m.rail.tabs[active-1] == ref {
+				index = active - 1
+			}
+			if index >= 0 {
+				digit := rowNameStart + f.columns.name + 1
+				finished = append(finished, span{text: strings.Repeat(" ", max(0, digit-used))}, span{text: strconv.Itoa(index + 1), role: quietRole})
+				used = digit + 1
+			}
 			cells := m.rowCells(row)
 			for column, start := range f.columns.start {
 				if start == 0 {

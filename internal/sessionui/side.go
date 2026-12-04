@@ -16,24 +16,21 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // side is the right sidebar: what the folder of the session shown holds. The
-// compositor shows its pane beside a visit in a wide window; the browser reads
-// the session's checkout, paints the frame and acts on the clicks tmux records.
+// browser draws it right of a visit in a wide window and reads the session's
+// checkout for it.
 type side struct {
-	lane    lane             // the checkout read; trailing owes the session shown one
-	visit   *visit           // whose report and reason these are
-	report  *sideReport      // nil: not read
-	reason  string           // why not, once a read has failed
-	readAt  time.Time        // the last reply kept
-	state   compositor.State // as paintSide last saw it
-	paint   int              // the revision of the last sent controls
-	sent    string           // its text
-	lines   []line           // and its controls
-	editing bool             // the editor command is running
-	popup   bool             // a reader is open or capturing
+	lane      lane        // the checkout read; trailing owes the session shown one
+	visit     *visit      // whose report and reason these are
+	report    *sideReport // nil: not read
+	reason    string      // why not, once a read has failed
+	readAt    time.Time   // the last reply kept
+	drawn     bool        // as followSide last saw it
+	pressedAt time.Time   // the last press on it
+	editing   bool        // the editor command is running
+	popup     bool        // a reader is open or capturing
 
 	unknownReview *sideAction   // a lost create reply with no scoped host result
 	copyReview    pointerTarget // the exact link whose browser handoff failed
@@ -121,25 +118,38 @@ func (m *model) sideUnasked(row *fleetclient.Row) string {
 	return ""
 }
 
-// paintSide follows the shown visit. Passive reads run while the panel is
-// visible. A shortcut can request a read for the same visit at smaller widths.
-func (m *model) paintSide() tea.Cmd {
+// sideDrawn is whether the frame draws the sidebar: right of a visit's session
+// where the window leaves it room.
+func (m *model) sideDrawn() bool {
+	left, _, width, _ := m.stage()
+	return m.rail.visit != nil && left+width < m.rail.state.Columns
+}
+
+// onSide is whether column x is the drawn sidebar's, right of its divider.
+func (m *model) onSide(x int) bool {
+	left, _, width, _ := m.stage()
+	return m.rail.visit != nil && x > left+width
+}
+
+// followSide follows the shown visit. Passive reads run while the panel is
+// drawn. A shortcut can request a read for the same visit at smaller widths.
+func (m *model) followSide() tea.Cmd {
 	if m.rail.err != nil {
 		return nil
 	}
-	s, state := &m.side, m.rail.state
-	seen := s.state
-	s.state = state
+	s, drawn := &m.side, m.sideDrawn()
+	seen := s.drawn
+	s.drawn = drawn
 	if s.visit != m.rail.visit {
 		s.lane.fence()
 		s.visit, s.report, s.reason, s.lane.trailing = m.rail.visit, nil, "", true
 		s.unknownReview, s.copyReview = nil, pointerTarget{}
 		s.key, s.action, s.answer, s.polling, s.resultUntil = 0, nil, actionCaption{}, false, time.Time{}
 	}
-	if state.Side && !seen.Side {
+	if drawn && !seen {
 		s.lane.trailing = true
 	}
-	if s.visit == nil || !state.Side && s.key == 0 {
+	if s.visit == nil || !drawn && s.key == 0 {
 		return nil
 	}
 
@@ -163,64 +173,7 @@ func (m *model) paintSide() tea.Cmd {
 			return checkoutMsg{generation: generation, ref: ref, result: client.Checkout(ctx, ref)}
 		})
 	}
-	if !state.Side {
-		return read
-	}
-
-	lines := m.sideLines()
-	var act tea.Cmd
-	if state.SideClicks != seen.SideClicks {
-		act = m.sideClick(state.SideClick, lines)
-		lines = m.sideLines()
-	}
-	next := paintedBrowser{lines: lines, width: compositor.SideColumns}
-	prior := paintedBrowser{lines: s.lines, width: compositor.SideColumns}
-	controlsChanged := !sameSideControls(prior, next)
-	down := state.SideDown
-	var frame strings.Builder
-	frame.WriteString("\x1b[H\x1b[2J\x1b[?25l")
-	for y, l := range lines {
-		if down[2] == s.paint && y == down[1] && !controlsChanged {
-			hit := next.at(down[0], y)
-			if hit.target.kind != 0 {
-				l = slices.Clone(l)
-				cells := l[hit.first].pointer.cells
-				for i := hit.first; cells > 0; i++ {
-					l[i].background = m.ground.raise
-					l[i].inverse = m.ground.raise == nil
-					cells -= ansi.StringWidth(l[i].text)
-				}
-			}
-		}
-		text := m.renderLine(l)
-		if m.ground.noColor {
-			text = ansi.Strip(text)
-		}
-		fmt.Fprintf(&frame, "\x1b[%d;1H%s", y+1, text)
-	}
-	if controlsChanged {
-		s.paint++
-	}
-	if controlsChanged || state.Side != seen.Side || state.Rows != seen.Rows || frame.String() != s.sent {
-		s.sent, s.lines = frame.String(), lines
-		if err := m.rail.client.Side(s.sent, s.paint); err != nil {
-			m.rail.err = err
-			return tea.Quit
-		}
-	}
-	return tea.Batch(read, act, m.sidePoll())
-}
-
-// Only the cells and operands of the controls name a frame revision.
-func sameSideControls(first, second paintedBrowser) bool {
-	for y := range max(len(first.lines), len(second.lines)) {
-		for x := 1; x < compositor.SideColumns-1; x++ {
-			if first.at(x, y).target != second.at(x, y).target {
-				return false
-			}
-		}
-	}
-	return true
+	return tea.Batch(read, m.sidePoll())
 }
 
 // The lane fences replies across visits and active-pane changes.
@@ -236,7 +189,7 @@ func (m *model) acceptCheckout(message checkoutMsg) tea.Cmd {
 		report := &sideReport{Report: message.result.Value.(checkout.Report), ref: message.ref}
 		m.reconcileSideAction(report)
 		s.report, s.reason = report, ""
-		if request != 0 && m.admitsClick() {
+		if request != 0 && m.admitsClick(pointerTarget{}) {
 			return m.runSideKey(request, report)
 		}
 		return nil
@@ -253,36 +206,11 @@ func (m *model) acceptCheckout(message checkoutMsg) tea.Cmd {
 	return nil
 }
 
-// sideClick acts when the press and the release lie on one control of the
-// frame that was on screen, and a fresh frame still has it there. A frame sent
-// in between asks for a click on a control again; a release off the control
-// does nothing, and neither does a press on no control.
-func (m *model) sideClick(click [5]int, fresh []line) tea.Cmd {
-	s := &m.side
-	if m.rail.moving || !m.admitsClick() {
-		return nil
-	}
-	sent := paintedBrowser{lines: s.lines, width: compositor.SideColumns}
-	target := sent.at(click[0], click[1]).target
-	current := (paintedBrowser{lines: fresh, width: compositor.SideColumns}).at(click[0], click[1]).target
-	if click[2] != s.paint {
-		// The frame pressed is gone: the last one sent and the fresh one stand in for it.
-		if target.kind != 0 || current.kind != 0 {
-			m.answerSide(listingChanged)
-		}
-		return nil
-	}
-	if target.kind == 0 || sent.at(click[3], click[4]).target != target {
-		return nil
-	}
-	if current != target ||
-		(paintedBrowser{lines: fresh, width: compositor.SideColumns}).at(click[3], click[4]).target != target {
-		m.answerSide(listingChanged)
-		return nil
-	}
-	// The rail may not draw the session named. Unfold to it, or show it as a
-	// guest where the view leaves it out; needs input has no place for a child.
-	// One that cannot be attached to is refused with the rail as it was.
+// sideClick acts on a sidebar control a release admitted. The rail may not
+// draw the session a link names. Unfold to it, or show it as a guest where the
+// view leaves it out; needs input has no place for a child. One that cannot be
+// attached to is refused with the rail as it was.
+func (m *model) sideClick(target pointerTarget) tea.Cmd {
 	switch target.kind {
 	case pointerFamilyReveal:
 		if m.busy || m.fold.lost != nil {
