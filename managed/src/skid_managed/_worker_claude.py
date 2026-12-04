@@ -2131,11 +2131,23 @@ class ClaudeWorker:
                 if row["id"] not in app.pending_reply_positions:
                     retained[row["id"]] = row
         projected = None
-        if len(echoes) == 1 and isinstance(begun, list) and begun and isinstance(begun[-1], str):
+        projected_root = echoes[0] if len(echoes) == 1 else None
+        if len(echoes) > 1 and all(isinstance(item, str) for item in echoes):
+            # Multiple echoes can suppress only the pane copy of a canonical reply.
+            # Every additional input must already have been admitted to the same root.
+            inputs = set(echoes)
+            canonical_roots = {row["source"]["turn"] for row in canonical}
+            confirmed = [
+                turn for turn in inputs & canonical_roots
+                if (root := self.pending.get(turn)) is not None and root.bound and inputs - {turn} <= root.steered
+            ]
+            if len(confirmed) == 1:
+                projected_root = confirmed[0]
+        if projected_root and isinstance(begun, list) and begun and isinstance(begun[-1], str):
             finals = [rows for model_id, rows in deferred.values() if model_id == begun[-1]]
             if len(finals) == 1:
                 parts = [retained.get(row["id"]) for row in finals[0]]
-                if all(part and part["source"]["turn"] == echoes[0] for part in parts):
+                if all(part and part["source"]["turn"] == projected_root for part in parts):
                     projected = "\n".join(part["visibleText"] for part in parts if part)
         # A native rewind definitively retires its observed slots.
         for slot in tuple(app.pending_reply_positions):
