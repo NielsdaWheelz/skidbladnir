@@ -241,7 +241,7 @@ func (manager *Manager) decodeBranchStore(data []byte) (branchStore, error) {
 		if node.Relationship != nil && !ValidBranchRelationship(*node.Relationship) {
 			return branchStore{}, branchUnresolved()
 		}
-		if fence := node.Fence; fence != nil && (!ValidBranchID(fence.ID) || fence.Mode != "terminal" && fence.Mode != "interrupt") {
+		if fence := node.Fence; fence != nil && (!ValidBranchID(fence.ID) || fence.Mode != "terminal" && fence.Mode != "interrupt" && fence.Mode != "managed") {
 			return branchStore{}, branchUnresolved()
 		}
 	}

@@ -187,9 +187,11 @@ func (gateway *Gateway) killSession(writer http.ResponseWriter, request *http.Re
 	defer cancel()
 	tmuxID := request.PathValue("tmuxId")
 	input, ok := decodeJSON[struct {
-		IdentityToken string `json:"identityToken"`
-		CloseID       string `json:"closeId,omitempty"`
-		Protocol      int    `json:"protocol"`
+		IdentityToken string              `json:"identityToken"`
+		Managed       *api.PeerForeground `json:"managed,omitempty"`
+		PaneID        string              `json:"paneId,omitempty"`
+		CloseID       string              `json:"closeId,omitempty"`
+		Protocol      int                 `json:"protocol"`
 	}](writer, request)
 	if !ok {
 		return
@@ -202,12 +204,23 @@ func (gateway *Gateway) killSession(writer http.ResponseWriter, request *http.Re
 		writeError(writer, errorInvalidRequest)
 		return
 	}
-	closeID, err := gateway.sessions.BeginClose(ctx, tmuxID, input.IdentityToken, "", "terminal", input.CloseID)
+	mode := "terminal"
+	if input.Managed != nil {
+		if !api.ValidPeerForeground(*input.Managed) || input.PaneID == "" || input.CloseID == "" {
+			writeError(writer, errorInvalidRequest)
+			return
+		}
+		mode = "managed"
+	} else if input.PaneID != "" {
+		writeError(writer, errorInvalidRequest)
+		return
+	}
+	closeID, err := gateway.sessions.BeginClose(ctx, tmuxID, input.IdentityToken, input.PaneID, mode, input.CloseID)
 	if err != nil {
 		writeError(writer, terminalFailure(err))
 		return
 	}
-	err = gateway.closeSession(ctx, tmuxID, input.IdentityToken, closeID)
+	err = gateway.closeSession(ctx, sessions.KillInput{TmuxID: tmuxID, IdentityToken: input.IdentityToken, CloseID: closeID, Managed: input.Managed})
 	if err != nil {
 		writeError(writer, terminalFailure(err))
 		return

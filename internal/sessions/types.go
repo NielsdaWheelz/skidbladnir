@@ -63,6 +63,7 @@ type SetGroupInput struct {
 }
 
 type KillInput struct {
+	Managed       *api.PeerForeground
 	CloseID       string
 	TmuxID        string
 	IdentityToken string

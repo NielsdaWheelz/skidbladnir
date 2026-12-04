@@ -102,10 +102,10 @@ func validBranchRequest(self api.SessionRef, req api.BranchRequest) bool {
 		}
 		fields.ID, fields.Receipt, fields.Registration = req.ID, req.Receipt, req.Registration
 	case "prepare":
-		if req.CloseID == "" || req.Mode != "interrupt" && req.Mode != "terminal" || req.Expected == nil {
+		if req.CloseID == "" || req.Mode != "interrupt" && req.Mode != "terminal" && req.Mode != "managed" || req.Expected == nil {
 			return false
 		}
-		if req.Mode == "interrupt" && !tmux.ValidID(req.Expected.Target.PaneID, '%') {
+		if req.Mode != "terminal" && !tmux.ValidID(req.Expected.Target.PaneID, '%') {
 			return false
 		}
 		if !sessions.ValidBranchRelationship(req.Expected.Relationship) {

@@ -594,19 +594,22 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 
 // A cold legacy agent row cannot authorize a raw fallback. The current
 // gateway separately checks the actual foreground at terminal admission.
-func (client *Client) managedTerminal(ctx context.Context, target resolved) (bool, *Failure) {
+func (client *Client) managedTerminal(ctx context.Context, target resolved) (api.PeerForeground, *Failure) {
 	if target.observed.Machine == "" {
 		observed, failure := client.resolve(ctx, Request{Operation: "info", Ref: target.ref})
 		if failure != nil {
-			return false, failure
+			return api.PeerForeground{}, failure
 		}
 		target = observed
 	}
 	row := target.observed.Session
 	if row.unqualifiedAgent {
-		return false, Failed("ManagedSessionProtocolMismatch", "not_sent").Error
+		return api.PeerForeground{}, Failed("ManagedSessionProtocolMismatch", "not_sent").Error
 	}
-	return row.Agent != nil, nil
+	if a := row.Agent; a != nil {
+		return api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}, nil
+	}
+	return api.PeerForeground{}, nil
 }
 
 func (client *Client) requireRawTerminal(ctx context.Context, target resolved) *Failure {
@@ -614,7 +617,7 @@ func (client *Client) requireRawTerminal(ctx context.Context, target resolved) *
 	if failure != nil {
 		return failure
 	}
-	if managed {
+	if managed.PID != 0 {
 		return Failed("ManagedSessionProtocolMismatch", "not_sent").Error
 	}
 	return nil

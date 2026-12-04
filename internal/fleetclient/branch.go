@@ -21,14 +21,14 @@ type ClosePlan struct {
 }
 
 type CloseTarget struct {
-	Ref     Reference `json:"ref"`
-	Name    string    `json:"name"`
-	Label   string    `json:"machine"`
-	Managed bool      `json:"-"` // Per-target preview and dispatch choice.
+	Ref     Reference          `json:"ref"`
+	Name    string             `json:"name"`
+	Label   string             `json:"machine"`
+	Managed api.PeerForeground `json:"-"` // Per-target preview and dispatch choice.
 }
 
 func (target CloseTarget) WillInterrupt(terminalOnly bool) bool {
-	return !terminalOnly && !target.Managed
+	return !terminalOnly && target.Managed.PID == 0
 }
 
 type CloseOutcome struct {
@@ -281,7 +281,9 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 	for index := len(plan.Targets) - 1; index >= 0; index-- {
 		target, observed := plan.Targets[index], plan.observations[index]
 		mode := "terminal"
-		if target.WillInterrupt(plan.TerminalOnly) {
+		if target.Managed.PID != 0 {
+			mode = "managed"
+		} else if target.WillInterrupt(plan.TerminalOnly) {
 			mode = "interrupt"
 		}
 		result := client.branch(ctx, target.Ref.SessionRef(), api.BranchRequest{Action: "prepare", CloseID: id, Mode: mode, Expected: &observed.node})
@@ -336,7 +338,10 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		body := map[string]any{"identityToken": ref.IdentityToken, "closeId": id, "protocol": api.BranchProtocol}
 		operation := "terminal_close"
 		interrupt := target.WillInterrupt(plan.TerminalOnly)
-		if interrupt {
+		if target.Managed.PID != 0 {
+			body["managed"] = target.Managed
+			body["paneId"] = ref.PaneID
+		} else if interrupt {
 			operation = "close"
 			body["paneId"] = ref.PaneID
 		}

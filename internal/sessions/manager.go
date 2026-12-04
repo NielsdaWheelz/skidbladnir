@@ -213,6 +213,16 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 	if c.Unresolved || c.Fence == nil || !c.Fence.Dispatching || c.Fence.PreCut || c.Fence.ID != input.CloseID || len(c.Children) != 0 || c.pending() {
 		return branchChanged()
 	}
+	var held agentWriter
+	if (input.Managed != nil) != (c.Fence.Mode == "managed") {
+		return branchChanged()
+	}
+	if input.Managed != nil {
+		held, err = manager.stopClosingWriter(ctx, input, c.Fence.PaneID)
+		if err != nil {
+			return err
+		}
+	}
 	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID)
 	if errors.Is(err, tmuxclient.ErrDispatchUnknown) {
 		return ErrSessionDeleteUnknown
@@ -224,6 +234,9 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		return manager.refused(ctx, input.TmuxID)
 	}
 	confirmed = server
+	if held.Socket != "" && !manager.waitForWriterExit(ctx, held) {
+		return ErrSessionDeleteUnknown
+	}
 	if err := manager.recordClosedWriters(input); err != nil {
 		manager.failRecovery(osFailure(api.RecoveryPhaseCapture, "closed_conversation", err, api.RecoveryCauseIO), api.RecoveryDelayed)
 	}

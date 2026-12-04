@@ -164,7 +164,7 @@ func ClosePreview(targets []fleetclient.CloseTarget, terminalOnly bool) (questio
 	agents := 0
 	machines := map[string]bool{}
 	for _, target := range targets {
-		if target.Managed {
+		if target.Managed.PID != 0 {
 			agents++
 		}
 		machines[target.Ref.Machine] = true
@@ -178,15 +178,15 @@ func ClosePreview(targets []fleetclient.CloseTarget, terminalOnly bool) (questio
 		effect = "the listed sessions close leaves first. shared or remote work may continue."
 	case mixed:
 		action = "close"
-		effect = "agent sessions close with saved history. ordinary terminals receive an interrupt first. already-started external work may continue."
+		effect = "local agents stop with saved history. ordinary terminals receive an interrupt first. already-started external work may continue."
 	case agents > 0:
 		action = "close agent session"
-		effect = "saved history is kept. already-started external work may continue."
+		effect = "the local agent stops and saved history is kept. already-started external work may continue."
 	}
 	for _, target := range targets {
 		label := displaytext.SingleLine(target.Name) + " on " + displaytext.SingleLine(target.Label)
 		if mixed {
-			if target.Managed {
+			if target.Managed.PID != 0 {
 				label += " · close agent session"
 			} else {
 				label += " · interrupt and close terminal"

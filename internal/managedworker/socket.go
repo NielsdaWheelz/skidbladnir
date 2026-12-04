@@ -134,6 +134,7 @@ type Response struct {
 }
 
 type WorkView struct {
+	CloseAfterStop   bool                        `json:"close_after_stop"`
 	ResumeCompaction *api.ReviewResumeCompaction `json:"resume_compaction"`
 	PromptSuggestion *api.ReviewPromptSuggestion `json:"prompt_suggestion"`
 

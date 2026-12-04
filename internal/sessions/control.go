@@ -16,6 +16,7 @@ var (
 	ErrTerminalUnavailable   = tmuxclient.ErrUnavailable
 	ErrTerminalWriteUnknown  = tmuxclient.ErrWriteUnknown
 	ErrSessionDeleteUnknown  = errors.New("session deletion is unknown")
+	ErrManagedCloseBlocked   = errors.New("the agent could not confirm it stopped. inspect current work, then close the session.")
 )
 
 type TerminalTarget struct {
