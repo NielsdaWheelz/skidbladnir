@@ -159,9 +159,8 @@ private fun ForgeFormContent(
     }
     val inventory = selected?.inventory?.lastSnapshot()
     val trust = forge.workspaceTrust
-    val agent = forge.form.resolvedLaunch as? LaunchChoice.Agent
-    val profile = inventory?.profiles?.singleOrNull { it.key == agent?.profile }
-    val trustAction = if (forge.launchId == null && (profile?.provider == AgentProvider.Claude || trust != null)) {
+    val profile = inventory?.profiles?.singleOrNull { it.key == forge.form.profileKey }
+    val trustAction = if (forge.launchId == null && (profile?.managed == true && profile.provider == AgentProvider.Claude || trust != null)) {
         workspaceTrustAction(trust)
     } else null
     val editable = !forge.pending && forge.launchId == null && trust?.phase != WorkspaceTrustPhase.AwaitingReceipt
@@ -186,7 +185,8 @@ private fun ForgeFormContent(
         profile?.managed == true && profile.provider != null && !profile.accountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
-    val canSubmitProfile = forge.launchId != null || agent == null || profile != null &&
+    val canSubmitProfile = forge.launchId != null || forge.form.resolvedLaunch == LaunchChoice.Terminal() ||
+        profile != null && profile.launchable && profile.launch == forge.form.resolvedLaunch &&
         (retained != null || !profile.managed || forge.form.defaults?.effective?.selection?.matches(profile) == true)
 
     SheetForm(actions = {
@@ -266,6 +266,7 @@ private fun ForgeFormContent(
         }
         val quota = forge.quota
         if (forge.launchId == null && quota != null && quota.declared != false &&
+            (forge.form.resolvedLaunch !is LaunchChoice.Terminal || profile?.launch == forge.form.resolvedLaunch) &&
             (quota.view != null || profile?.provider != null)) {
             ForgeQuotaDisclosure(quota, controller::openForgeQuota)
         }
@@ -280,16 +281,16 @@ private fun ForgeFormContent(
                 buildList<SessionFormChoice<LaunchChoice?>> {
                     add(SessionFormChoice(null, "Use new-thread defaults", fieldsEnabled))
                     for (choice in inventory?.profiles.orEmpty()) {
-                        if (shareId == null || choice.managed) add(SessionFormChoice(LaunchChoice.Agent(choice.key), choice.label, fieldsEnabled))
+                        if (shareId == null || choice.managed) add(SessionFormChoice(choice.launch, choice.label, fieldsEnabled && choice.launchable))
                     }
-                    if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled))
+                    if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal(), "Terminal", fieldsEnabled))
                 },
                 forge.form.launch, wrap = true,
             ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
-            if (retained == null && forge.form.launch != LaunchChoice.Terminal && editable) {
+            if (retained == null && forge.form.launch !is LaunchChoice.Terminal && editable) {
                 NewThreadSettings(forge.form, selected, fieldsEnabled, controller)
             }
-            if (profile?.provider != null && (retained == null || !retained.archived)) {
+            if (profile?.managed == true && profile.provider != null && (retained == null || !retained.archived)) {
                 SessionChoiceField(
                     "Checkout",
                     buildList {
@@ -300,7 +301,7 @@ private fun ForgeFormContent(
                     if (forge.form.scratch) "scratch" else if (forge.form.newWorktree) "worktree" else "folder",
                 ) { checkout -> controller.updateForgeDraft { it.copy(newWorktree = checkout == "worktree", scratch = checkout == "scratch") } }
             }
-            if (profile?.provider != null && forge.launchId == null) {
+            if (profile?.managed == true && profile.provider != null && forge.launchId == null) {
                 OutlinedTextField(
                     value = forge.form.additionalDirectoryText,
                     onValueChange = { value ->

@@ -678,7 +678,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val attempt = existing ?: run {
             val current = page ?: throw ReviewCallFailure(null, "Conversation unavailable")
             val target = current.target ?: throw ReviewCallFailure(null, "Conversation changed")
-            if (profile?.accountScope == null || current.epoch.isNullOrBlank() ||
+            if (profile?.managed != true || profile.accountScope.isNullOrBlank() || profile.provider == null || current.epoch.isNullOrBlank() ||
                 mainPending || notePending || sideChatPending || readingAttachment || outbox.isNotEmpty() || flushing ||
                 main.composition != null || journal.edit != null || journal.target != target) {
                 throw ReviewCallFailure(null, "Finish the pending edit or delivery before switching")
@@ -686,7 +686,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             flush()
             if (journal.edit != null || journal.base?.segments != main.segments || page?.target != target ||
                 page?.epoch != current.epoch) throw ReviewCallFailure(null, "Draft changed · check before switching")
-            ProviderSwitch(reviewId(), target, current.epoch, profile).also { persist { copy(providerSwitch = it) } }
+            ProviderSwitch(reviewId(), target, current.epoch, SwitchProfile(profile.key, profile.provider, profile.accountScope)).also { persist { copy(providerSwitch = it) } }
         }
         val path = listOf("agent-sessions", attempt.id, "switch")
         val body = buildJsonObject {

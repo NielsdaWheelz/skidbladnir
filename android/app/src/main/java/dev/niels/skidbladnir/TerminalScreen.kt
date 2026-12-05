@@ -90,7 +90,7 @@ internal fun TerminalScreen(
     val target = state.target
     val pane = state.attempt.rawPane
     val paneAvailable = state.attempt.rawPaneAvailable
-    val unqualifiedAgent = pane == null && target.session.agent != null && !target.session.managed
+    val openNotice = target.session.openNotice
     val inputAdmissible = state.attempt.rawInputAllowed && terminalInputAdmissible(state.attempt.status, state.attempt.viewport)
     val managed = pane == null && target.session.managed
     val conversation = managed && controller.conversationShown
@@ -107,7 +107,8 @@ internal fun TerminalScreen(
         is ExecutionContext.Remote -> "${execution.machine.label.text} via $owner"
         ExecutionContext.RemoteUnknown -> "remote via $owner"
     }
-    val presence = terminalPresence(state.attempt.status)
+    val choosing = pane == null && target.session.open.kind == "choosePane"
+    val presence = if (choosing) "choose a pane" else terminalPresence(state.attempt.status)
 
     // The screen is the sole inset owner: the rail pads the status bar and a
     // band under the deck fills the navigation bar or keyboard inset, so both
@@ -172,14 +173,14 @@ internal fun TerminalScreen(
                         }
                     }
 
-                    if (!conversation && !unqualifiedAgent && !paneAvailable) {
+                    if (!conversation && openNotice == null && !paneAvailable) {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
                             if (pane != null) Text("Selected pane is no longer available.", color = Muted)
                             if (managed && state.excerptDestination != null) {
                                 val shells = state.machine.inventory.lastSnapshot()?.sessions.orEmpty()
                                 Text("Host terminal", color = Muted)
                                 for (session in shells) {
-                                    for (shell in session.rawPanes) ActionRow(
+                                    for (shell in session.rawPanes.filter(session::permitsPane)) ActionRow(
                                         session.tmuxName + " · " + shell.label, {}, state.machine.canMutate && !state.shellPending,
                                     ) { controller.selectRawPane(shell, session) }
                                 }
@@ -206,7 +207,7 @@ internal fun TerminalScreen(
                     }
                 }
 
-                TerminalKeyDeck(
+                if (!choosing) TerminalKeyDeck(
                     modifiers = modifiers,
                     enabled = inputAdmissible,
                     onAccessory = state.attempt::sendAccessory,
@@ -216,7 +217,7 @@ internal fun TerminalScreen(
             if (recovering && !conversation) {
                 TerminalTooSmall(onTextSize = controller::openTextSize)
             }
-            if (unqualifiedAgent) TerminalWaiting("Update Skid on the execution host to reopen this conversation.")
+            openNotice?.let { TerminalWaiting(it) }
             if (conversation) key(target.pane) {
                 ConversationScreen(target, controller, onAttachmentPick, onTranscriptPick,
                     covered = sessionSheet || state.close != null || state.rename != null || textSizeSheet != null ||
@@ -363,7 +364,7 @@ private fun RawPaneRows(
     controller: SkidbladnirController,
     onDismiss: () -> Unit = {},
 ) {
-    val panes = state.target.session.rawPanes
+    val panes = state.target.session.rawPanes.filter(state.target.session::permitsPane)
     if (panes.isEmpty()) {
         Text("No Skid-owned shell panes. Use SSH or Mosh for unmanaged shells.", color = Muted)
     } else {
@@ -397,7 +398,7 @@ private fun TerminalSessionSheet(
     val foregroundShown = state.attempt.rawPane?.paneId?.let { it == session.activePaneId } ?: true
     val actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.attempt.status)
     // A checking rename keeps `rename` set after its sheet hides; rows the controller would then refuse are disabled.
-    val sheetFree = state.close == null && state.rename == null
+    val sheetFree = state.close == null && state.rename == null && session.openNotice == null
     val renameEnabled = sheetFree && actionAdmissible
     val actionsEnabled = foregroundShown && state.stop == null && sheetFree && actionAdmissible
     val shellEnabled = foregroundShown && !state.shellPending && sheetFree && actionAdmissible
@@ -452,6 +453,9 @@ private fun TerminalSessionSheet(
                     fontFamily = NidavellirType.Data,
                     modifier = Modifier.alignByBaseline(),
                 )
+            }
+            if (foregroundShown) session.nativeStatus?.details()?.forEach { line ->
+                Text(line, color = Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp))
             }
             listOfNotNull(
                 context.takeIf { foregroundShown },

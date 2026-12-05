@@ -258,7 +258,7 @@ internal class SkidbladnirController(
         val lifetime = SessionLifetime(parent.machineHandle, tmux, identity)
         val next = PaneRef(lifetime, id)
         val session = awaitSession(lifetime) { it.activePaneId == id && it.managed && it.agent?.profile == attempt.profile.key }
-        val expected = ReviewConversation(requireNotNull(attempt.profile.provider).name, requireNotNull(attempt.profile.accountScope), receipt.thread)
+        val expected = ReviewConversation(attempt.profile.provider.name, attempt.profile.accountScope, receipt.thread)
         val reader = reader(next)
         reader.poll(expected, fullPage = true)
         val newPage = reader.latest
@@ -427,15 +427,14 @@ internal class SkidbladnirController(
 
     private val textSize = TerminalTextSize(applicationContext, app, ::publish)
     private val attachment get() = (state as? SkidbladnirUiState.Terminal)?.attempt
-    private val rawSelections = mutableMapOf<SessionLifetime, RawPane>()
     private var directorySearch: Job? = null
     private var conversationRead: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
-    private class SessionOpen(val key: NotificationKey, val managed: Boolean?, val decision: NotificationDecision?) {
+    private class PendingOpen(val key: NotificationKey, val managed: Boolean?, val decision: NotificationDecision?) {
         var read: Job? = null
     }
-    private var sessionOpen: SessionOpen? = null
+    private var sessionOpen: PendingOpen? = null
     private var pendingDashboardNotice: String? = null
     private var retainedForgeCarry: ForgeCarry? = null
 
@@ -746,7 +745,7 @@ internal class SkidbladnirController(
         if (active?.pending == true || active?.quota?.spending != null ||
             active?.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt ||
             active?.launchId != null && active.form.shareId != share.id) return
-        if (active?.form?.retained != null || active?.form?.launch == LaunchChoice.Terminal ||
+        if (active?.form?.retained != null || active?.form?.launch is LaunchChoice.Terminal ||
             active != null && share.forge != null && active.form.shareId != share.id) {
             composerEntry.notice = "Finish the open form first · the share is saved"
             return
@@ -758,7 +757,7 @@ internal class SkidbladnirController(
         if (pinned == null) {
             if (dashboard.forge == null) openForge()
             updateForgeDraft { form -> form.copy(shareId = share.id, retained = null,
-                launch = form.launch.takeUnless { it == LaunchChoice.Terminal }) }
+                launch = form.launch.takeUnless { it is LaunchChoice.Terminal }) }
         } else {
             claimNavigation()
             cancelDirectorySearch()
@@ -1514,8 +1513,9 @@ internal class SkidbladnirController(
         }
         if (!machines.canMutate(handle)) return
         if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
-        val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == agent?.profile }
-        if (forge.launchId == null && agent != null && profile == null) return
+        val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == forge.form.profileKey }
+        if (forge.launchId == null && draft.launch != LaunchChoice.Terminal() &&
+            (profile?.launch != draft.launch || !profile.launchable)) return
         if (share != null && forge.launchId == null &&
             (profile?.managed != true || profile.provider == null || profile.accountScope.isNullOrBlank())) return
         if (forge.launchId == null && draft.retained == null && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
@@ -1527,7 +1527,7 @@ internal class SkidbladnirController(
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account is unavailable.")) }
             return
         }
-        if (forge.launchId == null && (profile?.provider == AgentProvider.Claude || shownTrust != null)) {
+        if (forge.launchId == null && (profile?.managed == true && profile.provider == AgentProvider.Claude || shownTrust != null)) {
             val account = profile?.accountScope
             if (profile?.provider != AgentProvider.Claude || account.isNullOrBlank()) {
                 updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected Claude profile account is unavailable.")) }
@@ -1739,7 +1739,7 @@ internal class SkidbladnirController(
             attachment?.detach()
             publishDashboard(carry = ForgeCarry(
                 ForgeState(
-                    ForgeForm(handle, "", LaunchChoice.Terminal, "", "",
+                    ForgeForm(handle, "", LaunchChoice.Terminal(), "", "",
                         GroupDraft.Chosen(source.target.session.group?.text.orEmpty())),
                     pending = false,
                     failure = ForgeFailure.None,
@@ -1803,6 +1803,7 @@ internal class SkidbladnirController(
         val machine = machines[target.machineHandle] ?: return
         if (!machine.canMutate) return
         val observed = machine.inventory.observedSession(target.session) ?: return
+        if (observed.openNotice != null) return
         claimNavigation()
         state = dashboard.copy(groupEditor = beginGroupEdit(target.copy(session = observed)))
     }
@@ -1856,6 +1857,15 @@ internal class SkidbladnirController(
         )
     }
 
+    fun openNativePrompt(target: SessionTarget) {
+        val current = machines[target.machineHandle]?.inventory?.observedSession(target.session) ?: return
+        val originalPane = target.session.terminalPane ?: return
+        if (current.nativeStatus?.toolConfirmationPending != true || current.terminalPane?.sameBinding(originalPane) != true ||
+            current.agent?.startIdentity != target.session.agent?.startIdentity || current.agent?.pid != target.session.agent?.pid ||
+            current.nativeStatus?.conversationId != target.session.nativeStatus?.conversationId) return
+        openTerminal(target.copy(session = current))
+    }
+
     fun openTerminal(target: SessionTarget) {
         if ((state as? SkidbladnirUiState.Dashboard)?.groupEditor != null) return
         val machine = machines[target.machineHandle] ?: return
@@ -1884,7 +1894,7 @@ internal class SkidbladnirController(
     }
 
     private fun openSessionReference(key: NotificationKey, managed: Boolean?, decision: NotificationDecision? = null) {
-        sessionOpen = SessionOpen(key, managed, decision)
+        sessionOpen = PendingOpen(key, managed, decision)
         if (foreground != null && state != SkidbladnirUiState.Booting) resolveSessionOpen()
     }
 
@@ -1918,16 +1928,9 @@ internal class SkidbladnirController(
                                 reader.notificationPrompt = prompt
                             }
                             inspectingClose = null
-                            when {
-                                open.managed == true || open.managed == null && session.managed ->
-                                    enterTerminal(handle, session, rawPane = null)
-                                open.managed == null -> {
-                                    val raw = session.rawPanes.singleOrNull { it.paneId == open.key.paneId }
-                                    if (raw == null) notificationFailure("That pane is no longer available.")
-                                    else enterTerminal(handle, session, rawPane = raw)
-                                }
-                                else -> enterTerminal(handle, session)
-                            }
+                            // A reference names one pane; among several owned shells it opens that pane, not the chooser.
+                            val referenced = session.rawPanes.singleOrNull { it.paneId == open.key.paneId }
+                            enterTerminal(handle, session, rawPane = referenced.takeIf { session.open.kind == "choosePane" } ?: session.terminalPane)
                         }
                     }
                 } catch (e: ReviewCallFailure) {
@@ -1965,20 +1968,22 @@ internal class SkidbladnirController(
     private fun enterTerminal(
         handle: MachineHandle,
         session: TmuxSession,
-        rawPane: RawPane? = rawSelections[SessionLifetime(handle, session.tmuxId, session.identityToken)]
-            ?: session.rawPanes.singleOrNull().takeUnless { session.agent != null },
+        rawPane: RawPane? = session.terminalPane,
         excerptDestination: TerminalDraftTarget? = null,
     ) {
         val machine = machines[handle] ?: return
-        if (rawPane == null && session.agent != null && !session.managed) {
-            notificationFailure("Update Skid on the execution host to open this conversation.")
+        session.openNotice?.let {
+            notificationFailure(it)
+            return
+        }
+        if (rawPane != null && !session.permitsPane(rawPane) || rawPane == null && session.open.kind == "terminal") {
+            notificationFailure("Selected pane is no longer available.")
             return
         }
         attachment?.detach()
         textSize.sheet(open = false)
         conversationShown = true
         val target = SessionTarget(handle, session)
-        if (rawPane != null) rawSelections[target.lifetime] = rawPane
         state = SkidbladnirUiState.Terminal(
             machine = machine,
             machines = machines.all,
@@ -2137,7 +2142,7 @@ internal class SkidbladnirController(
         val machine = machines[handle] ?: return
         if (!machines.canMutate(handle)) return
         val session = machine.inventory.observedSession(target.session) ?: return
-        if (session.agent != null || session.activePaneId != target.session.activePaneId) return
+        if (session.openNotice != null || session.agent != null || session.activePaneId != target.session.activePaneId) return
         val stop = TerminalStop(handle)
         val current = state
         state = when (current) {
@@ -2173,7 +2178,8 @@ internal class SkidbladnirController(
 
     fun clearParent(target: SessionTarget) {
         val handle = target.machineHandle
-        if (target.session.parent == null || !machines.canMutate(handle)) return
+        val observed = machines[handle]?.inventory?.observedSession(target.session) ?: return
+        if (observed.openNotice != null || target.session.parent == null || !machines.canMutate(handle)) return
         machines.mutate(handle, Reservation.Inventory, { branches.clearParent(target) }) { _, result ->
             val warning = when (result) {
                 is GatewayResult.Success -> result.value
@@ -2192,7 +2198,7 @@ internal class SkidbladnirController(
     private fun prepareClose(target: SessionTarget, terminalOnly: Boolean) {
         val machine = machines[target.machineHandle] ?: return
         val observed = machine.inventory.observedSession(target.session) ?: return
-        if (closeActions.pending) return
+        if (closeActions.pending || observed.openNotice != null) return
         if (!terminalOnly && (target.session.agent != null || observed.agent != null ||
                 observed.activePaneId != target.session.activePaneId)) return
         val close = CloseState(machine.machine, target, false, terminalOnly)

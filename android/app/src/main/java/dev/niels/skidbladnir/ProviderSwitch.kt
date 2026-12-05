@@ -11,8 +11,11 @@ import androidx.compose.ui.Modifier
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
+// A saved switch pins its original destination across inventory schema changes.
+@Serializable internal data class SwitchProfile(val key: ProfileKey, val provider: AgentProvider, val accountScope: String)
+
 @Serializable internal data class ProviderSwitch(
-    val id: String, val source: JsonObject, val epoch: String, val profile: ProfileChoice,
+    val id: String, val source: JsonObject, val epoch: String, val profile: SwitchProfile,
 )
 
 @Serializable internal data class ProviderSwitchReceipt(

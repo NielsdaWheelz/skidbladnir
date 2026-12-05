@@ -109,6 +109,8 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
 
 @Serializable private data class CreateTerminalRequest(
     @kotlinx.serialization.Required val kind: String = "terminal",
+    val profile: String? = null,
+    val expectedAccount: String? = null,
     val cwd: String,
     val optionalTmuxName: String? = null,
     val group: String? = null,
@@ -332,6 +334,7 @@ internal object GatewayClient {
     suspend fun createTerminal(credential: MachineCredential, draft: ForgeDraft, admission: String? = null): GatewayResult<TmuxSession> = call(
         credential, "POST", listOf("v1", "sessions"),
         productJson.encodeToString(CreateTerminalRequest(
+            profile = (draft.launch as LaunchChoice.Terminal).profile?.encoded, expectedAccount = draft.expectedAccount,
             cwd = draft.cwd, optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, group = draft.group?.text,
             parent = draft.parent?.lifetime, admission = admission, protocol = BRANCH_PROTOCOL.takeIf { draft.parent != null },
         )),

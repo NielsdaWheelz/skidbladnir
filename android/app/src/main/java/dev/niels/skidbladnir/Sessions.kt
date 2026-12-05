@@ -13,14 +13,46 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
-@Serializable internal enum class AgentProvider { Codex, Claude }
+@Serializable(with = AgentProviderSerializer::class)
+internal enum class AgentProvider { Codex, Claude, Antigravity, Unsupported }
+
+internal object AgentProviderSerializer : KSerializer<AgentProvider> {
+    override val descriptor = PrimitiveSerialDescriptor("AgentProvider", PrimitiveKind.STRING)
+    override fun deserialize(decoder: Decoder): AgentProvider {
+        val name = decoder.decodeString()
+        return AgentProvider.entries.firstOrNull { it.name == name } ?: AgentProvider.Unsupported
+    }
+    override fun serialize(encoder: Encoder, value: AgentProvider) = encoder.encodeString(value.name)
+}
+
+/** A surface this phone does not know decodes as [Unsupported] so one new profile cannot hide the host's inventory. */
+@Serializable(with = ProfileSurfaceSerializer::class)
+internal enum class ProfileSurface(val wire: String) { Terminal("terminal"), Managed("managed"), Unsupported("") }
+
+internal object ProfileSurfaceSerializer : KSerializer<ProfileSurface> {
+    override val descriptor = PrimitiveSerialDescriptor("ProfileSurface", PrimitiveKind.STRING)
+    override fun deserialize(decoder: Decoder): ProfileSurface {
+        val wire = decoder.decodeString()
+        return ProfileSurface.entries.firstOrNull { it.wire == wire && it != ProfileSurface.Unsupported } ?: ProfileSurface.Unsupported
+    }
+    override fun serialize(encoder: Encoder, value: ProfileSurface) = encoder.encodeString(value.wire)
+}
+
 @Serializable internal data class ProfileChoice(
     val key: ProfileKey,
     val label: String,
     val provider: AgentProvider? = null,
-    val managed: Boolean = false,
+    val surface: ProfileSurface,
     val accountScope: String? = null,
-)
+) {
+    /** An unknown provider or surface is listed but cannot be launched from this phone. */
+    val launchable get() = provider != AgentProvider.Unsupported && surface != ProfileSurface.Unsupported
+    val managed get() = surface == ProfileSurface.Managed && launchable
+    val launch get() = when (surface) {
+        ProfileSurface.Managed -> LaunchChoice.Agent(key)
+        ProfileSurface.Terminal, ProfileSurface.Unsupported -> LaunchChoice.Terminal(key, accountScope?.takeIf(String::isNotBlank))
+    }
+}
 @Serializable internal data class CharacterSummary(val key: String, val displayName: String)
 @Serializable internal data class MachineSummary(val handle: MachineHandle, val branchProtocol: Int = 0)
 
@@ -75,6 +107,32 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     fun sameBinding(other: RawPane): Boolean = paneId == other.paneId && generation == other.generation
 }
 
+@Serializable internal data class TerminalStatus(val source: String, val reason: String, val native: NativeStatus? = null)
+
+@Serializable internal data class NativeStatus(
+    val state: String,
+    @Serializable(with = InstantSerializer::class) val observedAt: Instant,
+    val conversationId: String? = null,
+    val model: String? = null,
+    val effort: String? = null,
+    val contextUsedPercent: Double? = null,
+    val toolConfirmationPending: Boolean? = null,
+) {
+    fun details() = listOfNotNull(
+        "activity · ${state.replace('_', ' ')}",
+        model?.let { "model · $it" }, effort?.let { "effort · $it" },
+        contextUsedPercent?.let { "context · ${it.toBigDecimal().stripTrailingZeros().toPlainString()}% used" },
+        conversationId?.let { "conversation · $it" },
+    )
+}
+
+@Serializable internal data class SessionOpen(
+    val kind: String,
+    val target: BranchTarget? = null,
+    val paneId: String? = null,
+    val generation: String? = null,
+)
+
 /** An [agent] is always the local foreground: the host never reports one beside a [connection]. */
 @Serializable internal data class TmuxSession(
     val tmuxId: String,
@@ -93,13 +151,38 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val activeCommand: String? = null,
     val agent: AgentRuntime? = null,
     val status: StatusPresentation,
+    val terminalStatus: TerminalStatus? = null,
     val connection: RemoteConnection? = null,
+    val open: SessionOpen,
     val rawPanes: List<RawPane> = emptyList(),
 ) {
+    val nativeStatus: NativeStatus? get() = terminalStatus?.native?.takeIf {
+        terminalStatus.source == "native" && terminalStatus.reason == "recognized" && agent?.provider == AgentProvider.Antigravity
+    }
     val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
     /** A managed agent renders its conversation; other panes stay terminals. */
     val managed: Boolean get() =
-        agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL && agent.paneId == activePaneId
+        open.kind == "managed" && open.target == BranchTarget(tmuxId, identityToken, activePaneId) &&
+            agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL && agent.paneId == activePaneId &&
+            agent.provider != AgentProvider.Unsupported
+    val terminalPane: RawPane? get() = if (open.kind == "terminal") rawPanes.singleOrNull {
+        it.paneId == open.paneId && it.generation == open.generation && it.generation.isNotBlank()
+    } else null
+    /** Why the phone may only observe this row; null when its [open] descriptor is usable here. */
+    val openNotice: String? get() = when {
+        agent?.provider == AgentProvider.Unsupported -> "unsupported session"
+        open.kind == "managed" -> if (managed) null else "Update Skid on the execution host to open this conversation."
+        open.kind == "terminal" -> if (terminalPane == null) "selected pane unavailable" else null
+        open.kind == "choosePane" -> null
+        // A plain tmux session without owned panes stays an ordinary row; an agent in an unowned pane is observation only.
+        open.kind == "external" -> if (agent == null) null else "observing only"
+        else -> "unsupported session"
+    }
+    fun permitsPane(pane: RawPane): Boolean = openNotice == null && when (open.kind) {
+        "terminal" -> terminalPane?.sameBinding(pane) == true
+        else -> rawPanes.any(pane::sameBinding)
+    }
+
     val isTopLevel: Boolean get() = !parentUnresolved && parent == null
 
     /** tmux reuses session ids, so one lifetime is the id plus the gateway's identity token. */

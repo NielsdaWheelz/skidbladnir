@@ -49,7 +49,7 @@ internal class TerminalAttachment(
     private var unpresentedVisit: Deferred<NotificationRow?>? = null
     val presented: Boolean get() = connection != null && unpresentedVisit == null
     val rawPaneAvailable: Boolean get() = rawPane?.let { pane ->
-        target.session.rawPanes.any(pane::sameBinding)
+        target.session.permitsPane(pane)
     } == true
     val rawInputAllowed: Boolean get() = !detached && rawPaneAvailable
 
