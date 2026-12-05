@@ -72,6 +72,9 @@ type AssignmentProgress struct {
 
 const AssignmentNoticePage = 32
 
+// AssignmentInputLimit bounds the entire public stdin document before host metadata is added.
+const AssignmentInputLimit = 65_536
+
 // AssignmentLaunchID is the birth id that owns assignment input.
 func AssignmentLaunchID(input string) string { return WorkflowID("native assignment", input) }
 
@@ -91,6 +94,44 @@ func NativeBriefRefusal(brief string) string {
 	return ""
 }
 
+// FitsInput measures the public stdin fields. A parent supplies its grant after
+// admission, so it is not charged against the delegated caller's input.
+func (a DelegatedAssignment) FitsInput(brief string, grant *DelegationModes) bool {
+	body, err := EncodeJSON(struct {
+		Brief string           `json:"brief"`
+		Grant *DelegationModes `json:"grant,omitempty"`
+		DelegatedAssignment
+	}{brief, grant, a})
+	if err != nil {
+		return false
+	}
+	size := len(body)
+	if size <= AssignmentInputLimit {
+		return true
+	}
+	// encoding/json escapes these two valid three-byte UTF-8 literals as six
+	// bytes. Their literal spelling fits on stdin; preserve that admission.
+	escapeOverhead := func(s string) int {
+		return 3 * (strings.Count(s, "\u2028") + strings.Count(s, "\u2029"))
+	}
+	size -= escapeOverhead(brief)
+	for _, file := range a.Files {
+		size -= escapeOverhead(file.Name)
+	}
+	return size <= AssignmentInputLimit
+}
+
+func (a *NativeAssignment) FitsInput() bool {
+	grant := &a.Grant
+	if a.Parent != nil {
+		grant = nil
+	}
+	corpus := DelegatedAssignment{
+		OwnConversationTaskControl: a.OwnConversationTaskControl, Files: a.Files, Billing: a.Billing,
+	}
+	return corpus.FitsInput(a.Brief, grant)
+}
+
 func validCorpusName(name string) bool {
 	return name != "" && len(name) <= 255 && name != "." && name != ".." && !strings.ContainsAny(name, "/\\") && !strings.HasPrefix(name, ".") &&
 		!strings.ContainsFunc(name, unicode.IsControl)
@@ -102,7 +143,7 @@ func (request AgentLaunchRequest) ValidAssignment(id string) bool {
 	a := request.Assignment
 	if a == nil || !ValidUUID(a.InputID) || id != AssignmentLaunchID(a.InputID) || TrimPromptText(a.Brief) == "" || !ValidPromptText(a.Brief) ||
 		!a.Grant.Valid() || !a.OwnConversationTaskControl || a.Billing != "included" || a.Files == nil ||
-		a.Parent != nil && !ValidUUID(a.Parent.Task) || request.Profile == "" || !ValidSHA256(request.ExpectedAccount) {
+		a.Parent != nil && !ValidUUID(a.Parent.Task) || request.Profile == "" || !ValidSHA256(request.ExpectedAccount) || !a.FitsInput() {
 		return false
 	}
 	names := make(map[string]bool, len(a.Files))

@@ -274,6 +274,10 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	switch route {
+	case "/v1/agent-sessions/{launchId}":
+		if request.Method == http.MethodPut {
+			tracked.requestLimit = api.PromptWireLimit
+		}
 	case questionAnswerRoute:
 		tracked.requestLimit = api.QuestionAnswerWireLimit
 	case "/v1/review-input/{a}", api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":

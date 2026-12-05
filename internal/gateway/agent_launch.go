@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 func (g *Gateway) getAgentLaunch(w http.ResponseWriter, r *http.Request) {
@@ -36,8 +37,28 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	input, ok := decodeJSON[api.AgentLaunchRequest](w, r)
+	raw, ok := readJSONBody(w, r)
 	if !ok {
+		return
+	}
+	var input api.AgentLaunchRequest
+	err := strictjson.Decode(raw, &input)
+	if len(raw) > api.RequestBodyLimit {
+		if input.Assignment == nil || !input.Assignment.FitsInput() {
+			writeError(w, errorRequestTooLarge)
+			return
+		}
+		options := input
+		metadata := *input.Assignment
+		metadata.Brief, metadata.Files = "", nil
+		options.Assignment = &metadata
+		if data, err := api.EncodeJSON(options); err != nil || len(data) > api.RequestBodyLimit {
+			writeError(w, errorRequestTooLarge)
+			return
+		}
+	}
+	if err != nil {
+		writeError(w, errorInvalidRequest)
 		return
 	}
 	if input.Assignment != nil {

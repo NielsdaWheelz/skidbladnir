@@ -33,7 +33,11 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 			return Failed("invalid_input", "not_sent").Error
 		}
 		limit := MaximumInputBytes
-		switch in.(type) {
+		switch input := in.(type) {
+		case api.AgentLaunchRequest:
+			if input.Assignment != nil {
+				limit = api.PromptWireLimit
+			}
 		case api.ReviewInteractionAnswer:
 			limit = api.QuestionAnswerWireLimit
 		case api.ReviewDeliveryRequest, api.ReviewEditorEdit:

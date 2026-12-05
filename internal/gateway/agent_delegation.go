@@ -147,6 +147,8 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 		in.Prompt = api.TrimPromptText(in.Prompt)
 	} else if in.Scratch || in.NewWorktree || len(in.AdditionalDirectories) != 0 || in.TrustAdditionalDirs {
 		return api.AgentDelegation{}, review.ErrInvalid
+	} else if !in.Assignment.FitsInput(in.Prompt, nil) {
+		return api.AgentDelegation{}, review.ErrOversize
 	}
 	if len(in.AdditionalDirectories) == 0 {
 		in.AdditionalDirectories = nil // the saved optional field omits an empty list
@@ -172,6 +174,7 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	// on launch options before making a durable task record.
 	options := in
 	options.Prompt = ""
+	options.Assignment = nil // the corpus is charged with the brief above
 	if data, err := api.EncodeJSON(options); err != nil || len(data) > api.RequestBodyLimit {
 		return task, review.ErrOversize
 	}

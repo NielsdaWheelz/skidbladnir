@@ -278,6 +278,8 @@ skid start --machine-id HANDLE --assignment-id UUID --observe
   as {"permission":"Supervised","interaction":"default"}, billing "included",
   ownConversationTaskControl true, and files. each file supplies one name,
   sha256 and contentsBase64. use [] for a brief with no files.
+  the complete assignment on stdin is limited to 65,536 bytes, including
+  json syntax, encoded file contents and any trailing newline.
   the host copies the corpus and records the caller's cwd as provenance.
   skid opens an empty native terminal and checks its signed-in subscriber before
   submitting the brief. select the stock default model and effort. leading slash
@@ -1434,6 +1436,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = fleetclient.MaximumInputBytes
 		case "input-history":
 			limit = api.ReviewInputHistoryQueryLimit
+		}
+		if parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil {
+			limit = api.AssignmentInputLimit
 		}
 		text, err := io.ReadAll(io.LimitReader(stdin, int64(limit)+1))
 		if err != nil {
