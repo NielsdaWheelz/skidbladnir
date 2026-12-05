@@ -631,15 +631,6 @@ func (m *model) draftKeys() []key {
 			},
 			act: func(m *model) tea.Cmd { return m.openConversationPicker(true) }})
 	}
-	if m.form.launch.kind == fleetclient.LaunchAgent {
-		keys = append(keys, key{keys: []string{"ctrl+f"}, show: "ctrl-f", label: "saved conversations", rank: 2,
-			can: func(m *model) string {
-				if _, refusal := m.retainedScope(); refusal != "" {
-					return refusal
-				}
-				return m.foldRoom(fold{kind: foldConversations})
-			}, act: (*model).openConversations})
-	}
 	if m.form.retained != nil {
 		keys = append(keys, key{keys: []string{"ctrl+n"}, show: "ctrl-n", label: "new conversation", rank: 3,
 			act: func(m *model) tea.Cmd {
