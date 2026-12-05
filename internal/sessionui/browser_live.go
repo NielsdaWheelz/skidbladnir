@@ -1,12 +1,15 @@
 package sessionui
 
 import (
-	"fmt"
+	"errors"
 	"net/http"
+	"path"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 )
@@ -20,12 +23,14 @@ type browserWorkPage struct {
 	target    api.ReviewTarget
 	tasks     []*browserTaskNode
 	decisions []api.ReviewInteraction
+	requests  map[string]bool // includes requests under folded native tasks
 }
 type browserTaskNode struct {
-	item     api.ReviewWork
-	children []*browserTaskNode
-	requests []api.ReviewInteraction
-	request  string // first blocking request in this subtree
+	item          api.ReviewWork
+	children      []*browserTaskNode
+	requests      []api.ReviewInteraction
+	request       string // first blocking request in this subtree
+	label, suffix string
 }
 type browserWorkRead struct {
 	key      browserRowKey
@@ -70,11 +75,11 @@ func (m *model) acceptBrowserWork(r browserWorkRead) tea.Cmd {
 	*c = browserWorkPage{err: r.err}
 	t := r.page.Target
 	if c.err == nil && (!boundSavedWriter(owner.Session, t) || !api.ValidUUID(r.page.Epoch)) {
-		c.err = fmt.Errorf("the selected writer changed")
+		c.err = errors.New("the selected writer changed")
 	}
 	if c.err == nil {
 		c.target, c.epoch = *t, r.page.Epoch
-		c.tasks, c.decisions = browserTasks(r.page)
+		c.tasks, c.decisions, c.requests = browserTasks(r.page)
 	}
 	if selected := m.selectedEntry(); selected != nil && selected.key.kind == browserDecision && selected.key.ref == r.key.ref {
 		m.revealTaskRequest(r.key, selected.key.epoch, selected.key.id)
@@ -86,11 +91,15 @@ func (m *model) acceptBrowserWork(r browserWorkRead) tea.Cmd {
 	}
 	m.wantedDecision = nil
 	current := m.selectedEntry()
-	if current == nil || current.key != *wanted || m.managed != nil || m.fold.kind != foldNone || m.rail.state.StageKeys {
+	if current == nil || current.key != *wanted || m.managed != nil || m.fold.kind != foldNone || m.busy || m.blurred || m.activationDisarmed || m.rail.moving || m.rail.state.StageKeys {
 		return nil
 	}
 	if current.target.Thread == "" {
 		m.fail("request could not be verified. select it again to check.")
+		return nil
+	}
+	if reason := m.browserAttachGuard(); reason != "" {
+		m.fail(reason)
 		return nil
 	}
 	return m.openBrowserEntry(*current)
@@ -98,7 +107,7 @@ func (m *model) acceptBrowserWork(r browserWorkRead) tea.Cmd {
 
 // project the same provider hierarchy as the reader. A turn can contain a
 // workflow, but is already represented by the conversation's own row.
-func browserTasks(page api.ReviewPage) (roots []*browserTaskNode, unscoped []api.ReviewInteraction) {
+func browserTasks(page api.ReviewPage) (roots []*browserTaskNode, unscoped []api.ReviewInteraction, ids map[string]bool) {
 	byID := make(map[string]*browserTaskNode)
 	var lineage []*browserTaskNode
 	for _, row := range passageWorkRows(page.Work) {
@@ -111,7 +120,7 @@ func browserTasks(page api.ReviewPage) (roots []*browserTaskNode, unscoped []api
 			lineage = append(lineage, parent)
 			continue
 		}
-		n := &browserTaskNode{item: row.work}
+		n := &browserTaskNode{item: row.work, label: displaytext.SingleLine(defaultLabel(row.work.Label, row.work.Kind))}
 		if parent == nil {
 			roots = append(roots, n)
 		} else {
@@ -124,34 +133,52 @@ func browserTasks(page api.ReviewPage) (roots []*browserTaskNode, unscoped []api
 	if len(requests) == 0 && page.Interaction != nil {
 		requests = []api.ReviewInteraction{*page.Interaction}
 	}
+	if len(requests) != 0 {
+		ids = make(map[string]bool, len(requests))
+	}
 	for _, q := range requests {
 		if !api.ValidReviewWorkID(q.ID) {
 			continue
 		}
+		ids[q.ID] = true
 		if n := byID[q.WorkID]; n != nil {
 			n.requests = append(n.requests, q)
 		} else {
 			unscoped = append(unscoped, q)
 		}
 	}
-	var mark func(*browserTaskNode)
-	mark = func(n *browserTaskNode) {
-		for _, q := range n.requests {
-			if q.ResponseMode != "message" {
-				n.request = q.ID
-				break
+	var mark func([]*browserTaskNode)
+	mark = func(siblings []*browserTaskNode) {
+		for _, n := range siblings {
+			clashes := func(suffix string) bool {
+				return slices.ContainsFunc(siblings, func(s *browserTaskNode) bool {
+					return s != n && s.label == n.label && strings.HasSuffix(s.item.ID, suffix)
+				})
 			}
-		}
-		for _, child := range n.children {
-			mark(child)
-			if n.request == "" {
-				n.request = child.request
+			if clashes("") {
+				runes := []rune(n.item.ID)
+				size := min(6, len([]rune(path.Base(n.item.ID))), len(runes))
+				for size < len(runes) && clashes(string(runes[len(runes)-size:])) {
+					size++
+				}
+				n.suffix = "#" + string(runes[len(runes)-size:])
+			}
+			for _, q := range n.requests {
+				if q.ResponseMode != "message" {
+					n.request = q.ID
+					break
+				}
+			}
+			mark(n.children)
+			for _, child := range n.children {
+				if n.request == "" && child.request != "" {
+					n.request = child.request
+					break
+				}
 			}
 		}
 	}
-	for _, root := range roots {
-		mark(root)
-	}
+	mark(roots)
 	return
 }
 
@@ -210,6 +237,10 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 	s := node.row.Session
 	hasShellChildren := len(s.RawPanes) > 1 || len(s.RawPanes) > 0 && (s.Agent != nil || s.RawPanes[0].PaneID != s.Ref.PaneID)
 	page := m.workCatalog[row.key]
+	decision := s.TerminalStatus.Decision
+	if page != nil && decision.Valid() && page.epoch != decision.Epoch {
+		page = nil
+	}
 	canRead := node.row.Available && s.Agent != nil && s.Connection == nil
 	disclosed := m.rowDisclosed(row)
 	row.hasChildren = node.visibleChildren > 0 || hasShellChildren || canRead && (page == nil || page.err != nil || page.reading || len(page.tasks)+len(page.decisions) > 0 || s.TerminalStatus.Decision.Valid())
@@ -234,7 +265,11 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 		for i := range s.RawPanes {
 			pane := &s.RawPanes[i]
 			raw := s.RawTerminal(*pane)
-			m.rows = append(m.rows, browserRow{key: browserRowKey{kind: browserRaw, ref: raw.Reference, id: raw.Generation}, owner: &node.row, raw: pane, section: row.section, depth: depth + 1, title: fmt.Sprintf("terminal %s · %s", pane.PaneID, pane.Command), detail: pane.CWD})
+			title := "terminal"
+			if pane.CWD != "" {
+				title += " " + path.Base(pane.CWD)
+			}
+			m.rows = append(m.rows, browserRow{key: browserRowKey{kind: browserRaw, ref: raw.Reference, id: raw.Generation}, owner: &node.row, raw: pane, section: row.section, depth: depth + 1, title: title + " · " + pane.PaneID, detail: pane.Command + " · " + pane.CWD})
 		}
 	}
 	if !canRead {
@@ -243,12 +278,9 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 	appendDecision := func(q api.ReviewInteraction, at int, epoch string, target api.ReviewTarget) {
 		key := row.key
 		key.kind, key.id, key.epoch = browserDecision, q.ID, epoch
-		title := q.Message
-		if title == "" {
-			title = "pending request"
-			if s.TerminalStatus.Interaction.Request() {
-				title = s.TerminalStatus.Interaction.RequestText()
-			}
+		title := requestTitle(&q)
+		if q.Message == "" && len(q.Fields) == 0 && decision.ID == q.ID && s.TerminalStatus.Interaction.Request() {
+			title = s.TerminalStatus.Interaction.RequestText()
 		}
 		r := browserRow{key: key, owner: &node.row, target: target, workID: q.WorkID, title: title, section: row.section, detail: "needs input", depth: at}
 		if q.ResponseMode == "message" {
@@ -258,10 +290,10 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 		}
 		m.rows = append(m.rows, r)
 	}
+	if decision.Valid() && (page == nil || !page.requests[decision.ID]) {
+		appendDecision(api.ReviewInteraction{ID: decision.ID}, depth+1, decision.Epoch, api.ReviewTarget{})
+	}
 	if page == nil || page.epoch == "" {
-		if d := s.TerminalStatus.Decision; d.Valid() {
-			appendDecision(api.ReviewInteraction{ID: d.ID}, depth+1, d.Epoch, api.ReviewTarget{})
-		}
 		return
 	}
 	for _, q := range page.decisions {
@@ -272,11 +304,7 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 		w := n.item
 		key := row.key
 		key.kind, key.id, key.epoch = browserTask, w.ID, page.epoch
-		title := w.Label
-		if title == "" {
-			title = w.Kind
-		}
-		r := browserRow{key: key, owner: &node.row, target: page.target, section: row.section, workID: w.ID, title: title, detail: w.Kind + " · " + w.State, depth: at, hasChildren: len(n.children)+len(n.requests) > 0}
+		r := browserRow{key: key, owner: &node.row, target: page.target, section: row.section, workID: w.ID, title: n.label, suffix: n.suffix, detail: w.Kind + " · " + w.State, depth: at, hasChildren: len(n.children)+len(n.requests) > 0}
 		if n.request != "" {
 			r.attention = key
 			r.attention.kind, r.attention.id = browserDecision, n.request
@@ -358,7 +386,7 @@ func (m *model) refreshBrowserWork(machine string) tea.Cmd {
 			}
 			continue
 		}
-		if m.managed == nil && m.expanded[key.ref.SessionRef()] {
+		if m.managed == nil && m.rowDisclosed(sessionBrowserRow(row)) {
 			cmds = append(cmds, m.readBrowserWork(row))
 		}
 	}

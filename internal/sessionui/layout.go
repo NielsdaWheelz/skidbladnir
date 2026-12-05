@@ -408,8 +408,14 @@ func (m *model) tableLines(f frame) []line {
 			}
 		}
 		if showNames {
+			room := f.columns.name - indent
+			title := cutName(displaytext.SingleLine(node.name()), row.Session.NameMode, room)
+			const pending = " · child needs input"
+			if entry.attention.id != "" && room >= ansi.StringWidth(pending)+3 {
+				title = cutName(displaytext.SingleLine(row.Session.Name), row.Session.NameMode, room-ansi.StringWidth(pending)) + pending
+			}
 			name := span{
-				text: cutName(displaytext.SingleLine(node.name()), row.Session.NameMode, f.columns.name-indent),
+				text: title,
 				role: inkRole,
 				bold: selected || node.queueRank >= 0,
 			}

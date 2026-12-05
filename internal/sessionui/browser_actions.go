@@ -48,6 +48,14 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 		action = ""
 	}
 	title := ansi.Truncate(displaytext.SingleLine(row.title), available, "…")
+	if row.suffix != "" {
+		suffix := tail(displaytext.SingleLine(row.suffix), available)
+		room := available - ansi.StringWidth(suffix) - 1
+		title = suffix
+		if room > 0 {
+			title = ansi.Truncate(displaytext.SingleLine(row.title), room, "…") + " " + suffix
+		}
+	}
 	label := line{{text: title, bold: selected}}
 	label.mark(pointerTarget{kind: pointerAttach, browser: row.key})
 	lineOut = append(lineOut, label...)

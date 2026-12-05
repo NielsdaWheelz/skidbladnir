@@ -139,6 +139,14 @@ def visible_text(text: str) -> str:
     )
 
 
+def command_approval_heading(command: object, heading: str) -> str:
+    if not isinstance(command, str) or not command.strip():
+        return heading
+    first, newline, _ = command.strip().partition("\n")
+    short = first[:160] + ("…" if newline or len(first) > 160 else "")
+    return f"command approval · {short}\n{heading}"
+
+
 def display_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 

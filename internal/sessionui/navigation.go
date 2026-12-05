@@ -74,6 +74,12 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	m.buildTree(retained, created)
 	m.guest = false
 	m.cursor = min(0, len(m.rows)-1)
+	if !m.browserNavigated && m.view.kind == viewAll && (selected == nil || selected.key.kind == browserSource || selected.key.kind == browserSaved) {
+		if index := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserSession }); index >= 0 {
+			m.cursor = index
+			return
+		}
+	}
 	if selected == nil {
 		return
 	}
@@ -83,9 +89,7 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	}
 	// A replacement can occupy the same screen position. An enter already in
 	// flight for the vanished row must never open its replacement.
-	if selected.key.kind != browserSource {
-		m.activationDisarmed = true
-	}
+	m.activationDisarmed = true
 	if selected.key.kind == browserSession && retained != nil && sessionBrowserRow(retained).key == selected.key && m.selectGuest(previous, retained) {
 		return
 	}
@@ -209,6 +213,7 @@ func (m *model) chooseView(view selectedView) {
 }
 
 func (m *model) move(delta int) {
+	m.browserNavigated = true
 	m.activationDisarmed = false
 	next := m.cursor + delta
 	if next >= 0 && next < len(m.rows) {
@@ -289,6 +294,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	}
 	if m.view.kind == viewResume {
 		m.rows = m.savedBrowserRows()
+		m.rows = append(m.browserReportRows(api.SessionRef{}), m.rows...)
 		m.extent = m.measureExtent()
 		return
 	}

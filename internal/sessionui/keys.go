@@ -91,6 +91,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
+	m.browserNavigated = true
 	if m.view.kind == viewResume && m.fold.kind == foldNone {
 		if cmd, handled := m.savedBrowserInput(message); handled {
 			return cmd
@@ -248,7 +249,7 @@ func (m *model) keys() []key {
 	case m.sessionSearch.typing:
 		// Leaving the box keeps a search; an empty box has none to keep.
 		entries = []key{
-			{keys: []string{"enter"}, show: "enter", label: "attach", rank: 1,
+			{keys: []string{"enter"}, show: "enter", label: m.browserOpenLabel(), rank: 1,
 				can: (*model).browserAttachGuard, act: (*model).attach},
 			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
 				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
@@ -271,7 +272,7 @@ func (m *model) tableKeys() []key {
 	defaultMachine := m.client.DefaultMachine()
 	draft := createDraft{machine: defaultMachine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: m.view.label.String()}
 	entries := []key{
-		{keys: []string{"enter"}, show: "enter", label: "attach", group: "session", rank: 1,
+		{keys: []string{"enter"}, show: "enter", label: m.browserOpenLabel(), group: "session", rank: 1,
 			can: (*model).browserAttachGuard, act: (*model).attach},
 		{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 2,
 			can: func(m *model) string {
@@ -563,6 +564,9 @@ func (m *model) nextQueued(direction int) *treeNode {
 
 func queuedGuard(direction int) func(*model) string {
 	return func(m *model) string {
+		if r := m.selectedEntry(); direction > 0 && r != nil && r.key.kind != browserDecision && r.attention.id != "" {
+			return ""
+		}
 		if m.nextQueued(direction) == nil {
 			return "no session in this view needs input"
 		}

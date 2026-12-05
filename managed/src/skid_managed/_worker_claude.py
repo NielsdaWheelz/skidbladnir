@@ -60,6 +60,7 @@ from ._input_attachments import (
 from ._input_history import InputBindings, TimedInput
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._review_items import block as review_block
+from ._review_items import command_approval_heading
 from ._worker_qualification import (
     CLAUDE_ENDPOINT_KEY,
     CLAUDE_ENROLLED_ENDPOINT,
@@ -355,6 +356,8 @@ class ClaudeWorker:
                     json.dumps(inputs, ensure_ascii=False, indent=2) + "\n\n" if inputs else ""
                 ) + script
             heading = context.title or f"claude requested {name}"
+            if name == "Bash":
+                heading = command_approval_heading(command.get("command"), heading)
             operation = ""
             if name and request_id and context.tool_use_id:
                 family = "bash" if name == "Bash" else "tool"

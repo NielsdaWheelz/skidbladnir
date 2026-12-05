@@ -54,6 +54,7 @@ from ._review_items import (
     block,
     codex_code_files,
     codex_file_change,
+    command_approval_heading,
     display_json,
     review_timestamp,
     tool_content,
@@ -2712,7 +2713,9 @@ class CodexWorker:
                 response = {"decision": decision}
             case "item/commandExecution/requestApproval":
                 decision = await choice(
-                    f"codex requested command access\n{_show_operation(params)}",
+                    command_approval_heading(
+                        params.get("command"), f"codex requested command access\n{_show_operation(params)}"
+                    ),
                     {
                         label: decision for label, decision in command_choices(params).items()
                         if family != "command" or decision != "acceptForSession"

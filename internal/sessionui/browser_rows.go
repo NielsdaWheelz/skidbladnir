@@ -29,16 +29,16 @@ type browserRowKey struct {
 }
 
 type browserRow struct {
-	key                    browserRowKey
-	owner                  *fleetclient.Row
-	raw                    *api.RawPane
-	saved                  *retainedSelection
-	target                 api.ReviewTarget
-	workID                 string
-	title, detail, section string
-	depth                  int
-	hasChildren            bool
-	attention              browserRowKey
+	key                            browserRowKey
+	owner                          *fleetclient.Row
+	raw                            *api.RawPane
+	saved                          *retainedSelection
+	target                         api.ReviewTarget
+	workID                         string
+	title, suffix, detail, section string
+	depth                          int
+	hasChildren                    bool
+	attention                      browserRowKey
 }
 
 func sessionBrowserRow(row *fleetclient.Row) browserRow {
@@ -47,4 +47,22 @@ func sessionBrowserRow(row *fleetclient.Row) browserRow {
 		key.actor = api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}
 	}
 	return browserRow{key: key, owner: row}
+}
+
+func (m *model) browserOpenLabel() string {
+	if r := m.selectedEntry(); r != nil {
+		switch r.key.kind {
+		case browserDecision:
+			return "review request"
+		case browserTask:
+			return "inspect"
+		case browserReport:
+			return r.title
+		case browserSession:
+			if r.key.actor.PID != 0 {
+				return "open chat"
+			}
+		}
+	}
+	return "attach"
 }

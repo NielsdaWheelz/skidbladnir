@@ -63,7 +63,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		}
 		return nil
 	}
-	if !m.admitsClick() && !(painted.target.kind == pointerUsageTab && (m.fold.kind == foldQuota || m.fold.kind == foldUsageHistory)) && !(painted.target.kind == pointerLiveAction && (m.fold.kind == foldLiveActions)) && !(painted.target.kind == pointerAttach && painted.target.browser.kind == browserReport && m.parkedWrite != nil && m.fold.kind == foldNone) {
+	if !m.admitsClick() && !m.foldClick(painted.target) {
 		return nil
 	}
 	if _, motion := message.(tea.MouseMotionMsg); motion {
@@ -98,6 +98,21 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	return m.click(target)
 }
 
+// An open browser menu accepts only its own drawn controls.
+func (m *model) foldClick(t pointerTarget) bool {
+	switch m.fold.kind {
+	case foldQuota, foldUsageHistory:
+		return t.kind == pointerUsageTab
+	case foldLiveActions:
+		return t.kind == pointerLiveAction
+	case foldConversations:
+		return t.kind == pointerLiveAction && t.section == "saved"
+	case foldNone:
+		return t.kind == pointerAttach && t.browser.kind == browserReport && m.parkedWrite != nil
+	}
+	return false
+}
+
 // A row click may park a lost draft and act on the clicked row.
 func (m *model) admitsClick() bool {
 	return !m.busy && m.fold.kind == foldNone || m.fold.lost != nil
@@ -106,6 +121,7 @@ func (m *model) admitsClick() bool {
 // click acts on a control its frame admitted: the browser's, or the right
 // sidebar's.
 func (m *model) click(target pointerTarget) tea.Cmd {
+	m.browserNavigated = true
 	if m.fold.lost != nil {
 		if target.kind != pointerAttach && target.kind != pointerDisclose {
 			return nil
@@ -147,6 +163,9 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	case pointerUsageTab:
 		return m.openUsageTab(target.value)
 	case pointerLiveAction:
+		if target.section == "saved" {
+			return m.clickSavedOption(target)
+		}
 		return m.runBrowserAction(target.browser, target.value)
 	case pointerNeedsInput:
 		return m.followBrowserDecision(target.browser)

@@ -66,6 +66,7 @@ type model struct {
 	searchCollapsed       map[api.SessionRef]bool
 	wantedDecision        *browserRowKey
 	cursor                int
+	browserNavigated      bool // preserve deliberate selection as the initial inventories arrive
 	guest                 bool
 	busy                  bool
 	closing               *branchDialog // submitted proposal, independent of the fold on screen
