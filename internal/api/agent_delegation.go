@@ -1,6 +1,9 @@
 package api
 
-import "slices"
+import (
+	"encoding/json"
+	"slices"
+)
 
 const AgentDelegationsPath = "/v1/agent-delegations/"
 
@@ -101,4 +104,7 @@ type AgentDelegation struct {
 	StoppedAt      string                 `json:"stoppedAt,omitempty"`
 	StopID         string                 `json:"stopId,omitempty"`
 	Wake           *ReviewDeliveryRequest `json:"wake,omitempty"`
+	// Seal is the verified assignment result whose complete answer the wake
+	// carries. It is retired at the child once the wake is delivered.
+	Seal json.RawMessage `json:"seal,omitempty"`
 }

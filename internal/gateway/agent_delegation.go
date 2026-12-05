@@ -281,7 +281,7 @@ func (g *Gateway) runDelegations(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			if task.State == "delivered" || task.State == "failed" || task.State == "stopped" || task.State == "disposed" {
+			if task.State == "delivered" && task.Seal == nil || task.State == "failed" || task.State == "stopped" || task.State == "disposed" {
 				claims, err := g.pendingTaskStops(task)
 				if err != nil || len(claims) == 0 {
 					continue
@@ -381,7 +381,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	if uncertain {
 		return errors.New("parent stop unconfirmed")
 	}
-	if t.State == "delivered" || t.State == "failed" || t.State == "stopped" || t.State == "disposed" {
+	if t.State == "delivered" && t.Seal == nil || t.State == "failed" || t.State == "stopped" || t.State == "disposed" {
 		return nil
 	}
 	m, err := machine.Parse(t.Machine)
@@ -475,7 +475,12 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		answer := result.Value.(fleetclient.ManagedResult)
 		message := fmt.Sprintf("Delegated task %s %s.\n%s", t.ID, answer.State, answer.Answer)
 		if len(message) > api.ReviewTextLimit {
-			message = fmt.Sprintf("Delegated task %s %s. Read the complete result with skid result %s --machine %s.", t.ID, answer.State, t.InputID, t.Machine)
+			// Only the parent can take custody of a longer answer. Its seal stays.
+			message = fmt.Sprintf("Delegated task %s %s. Read the complete result with skid result %s --machine %s, then retire it with skid ack %s --machine %s.", t.ID, answer.State, t.InputID, t.Machine, t.InputID, t.Machine)
+		} else if t.Assignment != nil {
+			if t.Seal, err = json.Marshal(answer); err != nil {
+				return err
+			}
 		}
 		t.State, t.Notice = "returning", message
 	}
@@ -533,6 +538,19 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 			return errors.New("parent completion delivery unconfirmed")
 		}
 		t.State, t.Reason = "delivered", ""
+		if err := g.saveDelegation(*t); err != nil {
+			return err
+		}
+	}
+	if t.State == "delivered" && t.Seal != nil {
+		// The parent's delivered wake holds the exact answer. Retire the child's
+		// seal with the same bytes; a repeat after a lost answer observes it.
+		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "ack", ID: t.InputID, MachineID: m, Text: string(t.Seal)})
+		if !result.OK {
+			return result.Error
+		}
+		t.Seal, t.Reason = nil, ""
+		return g.saveDelegation(*t)
 	}
 	return nil
 }

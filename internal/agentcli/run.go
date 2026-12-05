@@ -286,9 +286,15 @@ skid start --machine-id HANDLE --assignment-id UUID --observe
   or bang, surrounding whitespace and terminal controls are refused. embedded
   line feeds and quotes are preserved.
   the same id and request observes the existing assignment.
-skid start --delegate --native-assignment --machine LABEL --profile PROFILE --stdin
+skid start --delegate --native-assignment --machine LABEL --profile PROFILE [--id UUID] --stdin
+skid start --delegate --machine LABEL --id UUID --observe
   run from the managed parent. stdin supplies the same brief, files, billing
   and ownConversationTaskControl. the parent supplies the permission grant.
+  choose and keep the task --id before sending. after a lost answer, the same
+  id and request observe the original task; a different request is refused.
+  --observe reads that task without starting work. completion returns to the
+  parent once. a complete answer retires the child's result; a longer one
+  names the skid result and skid ack commands that read and retire it.
 `},
 	{"workspace-trust", `skid workspace-trust inspect (--machine LABEL | --machine-id HANDLE) --profile PROFILE (--cwd DIRECTORY [--launch-id UUID] | --scratch --launch-id UUID)
 skid workspace-trust grant (--machine LABEL | --machine-id HANDLE) --id UUID --stdin
@@ -755,7 +761,7 @@ func parse(args []string) (command, error) {
 		}
 		for key := range values {
 			switch key {
-			case "--config", "--json", "--machine", "--machine-id", "--profile", "--delegate", "--native-assignment", "--stdin", "--cwd", "--model", "--effort", "--expected-account":
+			case "--config", "--json", "--machine", "--machine-id", "--profile", "--delegate", "--native-assignment", "--stdin", "--cwd", "--model", "--effort", "--expected-account", "--id":
 			default:
 				return result, errors.New("option not supported by a native research assignment")
 			}
@@ -1327,12 +1333,12 @@ func parse(args []string) (command, error) {
 		} else if request.Observe {
 			if request.Kind != fleetclient.LaunchAgent || request.Profile != "" || request.CWD != "" ||
 				request.Model != nil || request.Effort != nil || request.Name != "" ||
-				!request.Group.IsUnassigned() || request.ParentHandle != "" || result.delegate {
+				!request.Group.IsUnassigned() || request.ParentHandle != "" {
 				return result, invalid
 			}
 		} else if request.Kind == fleetclient.LaunchTerminal && request.Profile != "" ||
 			request.Profile == "" && (result.delegate || request.Conversation != nil || request.ForkFrom != nil) ||
-			request.ID != "" && (request.Kind != fleetclient.LaunchAgent || result.stdin) {
+			request.ID != "" && (request.Kind != fleetclient.LaunchAgent || result.stdin && request.DelegatedAssignment == nil) {
 			return result, invalid
 		}
 	case "send", "text":
@@ -1662,7 +1668,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return report(fleetclient.Failed("ParentUnavailable", "not_sent"))
 		}
 		parsed.request.Parent = &ref
-		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && parsed.request.Text != ""
+		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && (parsed.request.Text != "" || parsed.request.Observe)
 	}
 	if parsed.request.Operation == "close" && !parsed.json {
 		input, output := terminalFile(stdin), terminalFile(stdout)

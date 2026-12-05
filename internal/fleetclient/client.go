@@ -171,7 +171,7 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			return client.stopAssignment(ctx, request)
 		}
 	case "start":
-		if request.ID != "" {
+		if request.ID != "" && !request.Delegate {
 			return client.managedStart(ctx, request)
 		}
 		if request.Kind == LaunchAgent {
