@@ -975,7 +975,13 @@ func (result Result) ExitCode(operation string) int {
 	switch operation {
 	case "start":
 		value := result.Value.(StartResult)
-		if value.Creation != "created" || value.Prompt != "not_requested" && value.Prompt != "accepted" && value.Prompt != "steered" || value.Failure != nil || value.AdmissionFailure != nil {
+		if value.Creation != "created" || value.Failure != nil || value.AdmissionFailure != nil {
+			return 1
+		}
+		if value.NativeTaskAdmitted && value.Prompt == "unknown" {
+			return 0
+		}
+		if value.Prompt != "not_requested" && value.Prompt != "accepted" && value.Prompt != "steered" {
 			return 1
 		}
 	case "list":

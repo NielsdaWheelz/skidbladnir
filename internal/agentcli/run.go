@@ -295,7 +295,9 @@ skid start --delegate --machine LABEL --id UUID --observe
   it with --observe, which starts nothing and reports the task state; if it
   is not found, send the same request with the same id. an id already used
   for a different request, including one from an earlier turn, is refused
-  with DelegationIdConflict. completion returns to the parent once. a
+  with DelegationIdConflict. nativeTaskAdmitted confirms the parent task
+  and child birth. exit zero at admission leaves prompt acceptance unknown.
+  completion returns to the parent once. a
   complete answer retires the child's result; a longer one names the skid
   result and skid ack commands for the parent.
 `},
@@ -1764,6 +1766,10 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 	output := stdout
 	stdout = &human
 	_, managedReceipt := result.Value.(api.ReviewReceipt)
+	if value, ok := result.Value.(fleetclient.StartResult); ok && value.NativeTaskAdmitted {
+		fmt.Fprintf(output, "native task admitted: %s (%s)\ninput id: %s\nprompt: %s\n", value.LaunchID, value.Task, value.InputID, value.Prompt)
+		return result.ExitCode(operation)
+	}
 	if command.request.ID != "" || managedReceipt {
 		switch value := result.Value.(type) {
 		case fleetclient.ManagedSideChat:

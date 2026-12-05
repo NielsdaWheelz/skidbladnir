@@ -215,10 +215,7 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 		if err := client.Review(ctx, req.Parent.Machine, "GET", api.AgentDelegationsPath+req.ID, nil, &task); err != nil {
 			return reviewFailure(err)
 		}
-		if task.ID != req.ID || task.Machine != host.Machine || task.Parent.Session != *req.Parent {
-			return Failed("DelegationMismatch", "not_sent")
-		}
-		return delegationResult(host, task)
+		return delegationResult(req, host, task)
 	}
 	// Normalize the task before transport. JSON can double the byte length
 	// of surrounding tabs even when the provider turn fits its text limit.
@@ -263,14 +260,28 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 	if err != nil {
 		return reviewFailure(err)
 	}
-	return delegationResult(host, task)
+	return delegationResult(req, host, task)
 }
 
-func delegationResult(host peer, task api.AgentDelegation) Result {
+func delegationResult(req Request, host peer, task api.AgentDelegation) Result {
+	if task.ID != req.ID || task.Machine != host.Machine || task.Parent.Session != *req.Parent ||
+		!req.Observe && (req.DelegatedAssignment != nil) != (task.Assignment != nil) ||
+		task.Assignment != nil && task.InputID != api.WorkflowID("delegated input", req.ID) {
+		if req.Observe {
+			return Failed("DelegationMismatch", "not_sent")
+		}
+		return Failed("DelegationMismatch", "unknown")
+	}
 	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: task.ID, InputID: task.InputID, Creation: "unknown", Prompt: "unknown", Input: task.Input, Task: task.State}
 	if task.Child != nil {
 		value.Target = Ref{Reference{Machine: host.Machine, TmuxID: task.Child.TmuxID, IdentityToken: task.Child.IdentityToken, PaneID: task.Child.PaneID}}
 		value.Handle, value.Creation = value.Target.Handle(), "created"
+		// A native birth has no managed prompt receipt. The parent does record
+		// the task and exact child before it advances to running.
+		switch task.State {
+		case "running", "returning", "waking", "delivered":
+			value.NativeTaskAdmitted = task.Assignment != nil && task.InputAttempted && value.Target.valid()
+		}
 	}
 	if task.Input != nil {
 		value.Prompt = task.Input.State

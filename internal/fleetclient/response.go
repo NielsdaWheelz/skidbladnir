@@ -104,7 +104,8 @@ type StartResult struct {
 	Machine              string             `json:"machine"`
 	Creation             string             `json:"creation"`
 	Prompt               string             `json:"prompt"`
-	Task                 string             `json:"task,omitempty"` // a delegated task's state at the parent gateway
+	Task                 string             `json:"task,omitempty"`               // a delegated task's state at the parent gateway
+	NativeTaskAdmitted   bool               `json:"nativeTaskAdmitted,omitempty"` // durable native task and confirmed child birth
 	ReplyAddressIncluded *bool              `json:"replyAddressIncluded,omitempty"`
 	Target               Ref                `json:"target,omitzero"`
 	Handle               string             `json:"handle,omitempty"`
