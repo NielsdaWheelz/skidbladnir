@@ -249,7 +249,8 @@ func (p *passageView) paint() string {
 	}
 	bottom := p.height - 1
 	var footer string
-	if panel := p.bottomPanel(); panel != nil {
+	panel := p.bottomPanel()
+	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
 	} else {
 		bottom = p.paintActivity(p.paintComposer(bottom, stage), stage)
@@ -268,6 +269,26 @@ func (p *passageView) paint() string {
 	}
 	if p.modelOpen() {
 		right = ""
+	}
+	// Drop secondary shortcuts whole when the model takes up the remaining cells.
+	if p.focus == passageEditor && panel == nil && p.child == nil {
+		room := p.textW - 2
+		if right != "" {
+			modelWidth := ansi.StringWidth(ansi.Truncate(right, p.textW/2, "…"))
+			first, _, _ := strings.Cut(footer, " · ")
+			if ansi.StringWidth(first)+1+modelWidth > room {
+				right = ""
+			} else {
+				room -= 1 + modelWidth
+			}
+		}
+		for ansi.StringWidth(footer) > room {
+			cut := strings.LastIndex(footer, " · ")
+			if cut < 0 {
+				break
+			}
+			footer = footer[:cut]
+		}
 	}
 	footerLine := frameLine(keyWords(footer), right, p.textW)
 	if right != "" && p.answer == nil && p.commandsMenu == nil && p.child == nil && p.terminalDrawer == nil && !p.onShelf(p.startX+p.textW-1) {
@@ -751,7 +772,25 @@ func (p *passageView) messageLine() line {
 			msg.text = "sending…"
 		}
 	default:
-		return nil
+		var recoveries []string
+		if !p.note && len(p.attachmentRecoveries(false)) != 0 {
+			recoveries = append(recoveries, "queued input kept · option+f to restore")
+		}
+		if notes := p.attachmentRecoveries(true); len(notes) != 0 {
+			state := "recalled"
+			if slices.ContainsFunc(notes, func(e passageQueuedAttachments) bool { return e.Refused }) {
+				state = "refused"
+			}
+			where := "/quick then option+f to restore"
+			if p.note {
+				where = "option+f to restore"
+			}
+			recoveries = append(recoveries, state+" note · "+where)
+		}
+		if len(recoveries) == 0 {
+			return nil
+		}
+		msg.text = strings.Join(recoveries, " · ")
 	}
 	msg.text = "  " + displaytext.SingleLine(msg.text)
 	return line{msg}

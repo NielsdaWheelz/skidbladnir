@@ -24,7 +24,15 @@ type passageInputHistory struct {
 	saving  bool
 }
 
+// The footer only needs to know whether ↑ can recall text. Keep no prompt contents.
+type passageHistoryHint struct {
+	target    api.ReviewTarget
+	epoch     string
+	available bool
+}
+
 type passageHistoryRead struct {
+	hint   *passageHistoryHint
 	view   *passageView
 	picker *passageInputHistory
 	cycle  *passageHistoryCycle
@@ -69,12 +77,39 @@ func (p *passageView) readInputHistory() tea.Cmd {
 }
 
 func (p *passageView) queryInputHistory(in api.ReviewInputHistoryQuery, result passageHistoryRead) tea.Cmd {
+	if in.Query == "" && in.Scope == "" && p.latest.Target != nil && *p.latest.Target == in.Target && p.latest.Epoch == in.Epoch {
+		h := &passageHistoryHint{target: in.Target, epoch: in.Epoch}
+		if previous := p.historyHint; previous != nil && previous.target == in.Target && previous.epoch == in.Epoch {
+			h.available = previous.available
+		}
+		p.historyHint, result.hint = h, h
+	}
 	return func() tea.Msg { result.list, result.err = p.client.ReviewInputHistory(p.ctx, in); return result }
+}
+
+// Check once on arrival, then after a turn finishes if history was empty.
+func (p *passageView) refreshHistoryHint(finished bool) tea.Cmd {
+	target := p.latest.Target
+	h := p.historyHint
+	if h != nil && (target == nil || h.target != *target || h.epoch != p.latest.Epoch || finished && !h.available) {
+		p.historyHint = nil
+	}
+	if p.historyHint != nil || !p.canCycleHistory() || !p.composerEmpty() || p.latest.CurrentRoot != "" || p.local.Revision != p.latest.Editor.Revision {
+		return nil
+	}
+	return p.queryInputHistory(api.ReviewInputHistoryQuery{Target: *target, Epoch: p.latest.Epoch}, passageHistoryRead{view: p})
 }
 
 func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 	if event.view != p {
 		return
+	}
+	if h := event.hint; h != nil {
+		if h == p.historyHint && event.err == nil {
+			h.available = slices.ContainsFunc(event.list.Entries, func(e api.ReviewInputHistoryEntry) bool {
+				return e.Text != "" && e.Unavailable == ""
+			})
+		}
 	}
 	if cycle := event.cycle; cycle != nil {
 		if p.historyCycle != cycle {

@@ -821,74 +821,76 @@ func (p *passageView) deliveryHints() string {
 	if !p.workCurrent {
 		return ""
 	}
-	var hints []string
-	fresh := p.freshArm().id != ""
-	if fresh {
-		hints = append(hints, "next message starts fresh · option+c cancels")
-	}
-	if !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability) {
-		hints = append(hints, "ctrl+r history")
-	}
+	words, _ := p.editorText()
 	files := *p.composerAttachments(p.note)
-	if p.latest.Target != nil {
+	commands := "ctrl+g commands"
+	if !p.note && len(*words) == 0 && len(p.local.MainThreads) == 0 {
+		commands = "/ commands"
+	}
+	fresh := p.freshArm().id != ""
+	if len(*words) == 0 && len(files) == 0 {
+		if fresh {
+			return "next message starts fresh · option+c cancels · " + commands
+		}
+		if p.canCycleHistory() && p.historyHint != nil && p.historyHint.available && p.latest.Editor.Revision == p.local.Revision {
+			return commands + " · ↑ history"
+		}
+		return commands
+	}
+	if p.sending || p.local.Delivery != nil || !p.note && (p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
+		return commands
+	}
+	if !p.candidatePage() || p.latest.Target == nil {
+		return "sending unavailable · " + commands
+	}
+	direct, queue := p.supportsDelivery("direct"), p.supportsDelivery("queue")
+	if !direct && !queue {
+		reason := cmp.Or(p.latest.UnavailableModes["direct"], p.latest.UnavailableModes["queue"])
+		return cmp.Or(modeUnavailableLabel(reason), "sending unavailable") + " · " + commands
+	}
+	if len(files) != 0 {
+		for _, file := range files {
+			if err := file.stashUsable(p.latest.EnvironmentID, p.now()); err != nil {
+				return "option+f reattach file"
+			}
+		}
 		if problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files)); problem != "" {
-			return problem + "  ·  option+f attachments"
+			return problem + " · option+f attachments"
+		}
+		direct = direct && p.attachmentsFit("direct", files)
+		queue = queue && p.attachmentsFit("queue", files)
+		if !direct && !queue {
+			return "attachments cannot be sent here · option+f attachments"
 		}
 	}
-	if p.supportsDelivery("direct") && p.attachmentsFit("direct", files) {
-		label := "enter send"
+	busy := p.latest.CurrentRoot != ""
+	var hints []string
+	if direct {
 		thread, offer := p.returnCompaction()
-		if offer != nil {
-			if p.browser.keepFullHistory[thread] {
-				label = "enter send · option+c compact first"
-			} else {
-				label = "enter compact and send · option+c keep full history"
-			}
-		} else if fresh && p.latest.CurrentRoot != "" {
-			label = "enter queue fresh turn"
-		} else if p.latest.CurrentRoot != "" {
-			label = "enter steer"
-			if p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "Claude") {
-				label = "enter steer if possible"
-			}
+		switch {
+		case offer != nil && !p.browser.keepFullHistory[thread]:
+			return "enter compact and send · option+c keep full history · " + commands
+		case offer != nil:
+			return "enter send · option+c compact first · " + commands
+		case busy && fresh:
+			hints = append(hints, "enter queue fresh turn")
+		case busy && p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "claude"):
+			hints = append(hints, "enter steer if possible")
+		case busy:
+			hints = append(hints, "enter steer")
+		default:
+			hints = append(hints, "enter send")
 		}
-		if offer != nil {
-			hints = append([]string{label}, hints...)
-		} else {
-			hints = append(hints, label)
-		}
-	} else if reason := p.latest.UnavailableModes["direct"]; reason != "" {
-		hints = append(hints, modeUnavailableLabel(reason))
 	}
-	if slices.Contains(p.latest.Modes, "queue") && p.attachmentsFit("queue", files) {
+	if queue && (busy || !direct) {
 		hints = append(hints, "tab queue")
-	} else if reason := p.latest.UnavailableModes["queue"]; reason != "" && reason != p.latest.UnavailableModes["direct"] {
-		hints = append(hints, modeUnavailableLabel(reason))
 	}
-	if len(files) != 0 || len(p.composerAttachmentTypes()) != 0 || len(p.attachmentRecoveries(p.note)) != 0 {
-		hints = append(hints, "option+f attachments")
+	if fresh {
+		hints = append(hints, "option+c cancel fresh context")
+	} else if !busy {
+		hints = append(hints, "shift+enter newline", commands)
 	}
-	notes := p.attachmentRecoveries(true)
-	if p.note {
-		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Refused }) {
-			hints = append(hints, "refused note ready to restore")
-		}
-		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Recalled }) {
-			hints = append(hints, "recalled note ready to restore")
-		}
-	} else {
-		if len(p.attachmentRecoveries(false)) != 0 {
-			hints = append(hints, "queued input ready to restore")
-		}
-		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Refused }) {
-			hints = append(hints, "quick message → attachments restores refused note")
-		}
-		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Recalled }) {
-			hints = append(hints, "quick message → recalled note")
-		}
-	}
-	hints = append([]string{"/ commands"}, hints...)
-	return strings.Join(hints, "  ·  ")
+	return strings.Join(hints, " · ")
 }
 
 func (p *passageView) submit(mode string) tea.Cmd {
