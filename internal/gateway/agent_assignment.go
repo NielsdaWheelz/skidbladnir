@@ -121,6 +121,10 @@ func (g *Gateway) assignment(ctx context.Context, w http.ResponseWriter, input s
 		reviewError(w, err)
 		return a, false
 	}
+	if a.InputStage == "refused" {
+		writeError(w, apiError{api.Error{Code: "AssignmentRefused", Message: a.Unresolved, Reason: a.Unresolved, ActionID: input, Dispatch: "not_sent"}, http.StatusConflict})
+		return a, false
+	}
 	return a, true
 }
 

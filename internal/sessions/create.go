@@ -159,7 +159,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 		if generation == "" {
 			generation = api.NewUUID()
 		}
-		terminal, err = client.RawTerminalCommand(cwd, generation, native)
+		terminal, err = client.RawTerminalCommand(cwd, generation, native, input.assignmentGeneration != "")
 	} else {
 		terminal, err = manager.agentTerminalCommand(client, cwd, profile.Key, input.Worker)
 	}

@@ -25,6 +25,8 @@ const (
 )
 
 type PaneTarget struct {
+	InputHeld  bool   // assignment birth reserved the first input for the verified subscriber
+	ProcessID  int    // exact root process for a native assignment input
 	Directory  string // when set, the command must still enter this checkout
 	Generation string // set for a single-shell raw session
 	SessionID  string
@@ -40,6 +42,12 @@ type Capture struct {
 
 func (target PaneTarget) condition() string {
 	conditions := append(sessionLifetimeConditions(target.SessionID, target.Server), "#{==:#{pane_id},"+formatLiteral(target.PaneID)+"}")
+	if target.InputHeld {
+		conditions = append(conditions, "#{pane_input_off}")
+	}
+	if target.ProcessID > 0 {
+		conditions = append(conditions, "#{==:#{pane_pid},"+strconv.Itoa(target.ProcessID)+"}")
+	}
 	if target.Directory != "" {
 		conditions = append(conditions, "#{==:#{pane_current_path},"+formatLiteral(target.Directory)+"}")
 	}

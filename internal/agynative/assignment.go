@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -43,6 +44,69 @@ func assignmentLog(input string) (string, error) {
 	return filepath.Join(state, "agy", "assignments", input+".jsonl"), nil
 }
 
+// InvocationPermit binds every native model invocation to the process and
+// account that were observed before Skid staged the first brief for delivery.
+type InvocationPermit struct {
+	InputID, Pane, Home, Account, Conversation, BriefSHA256 string
+	PID                                                     process.PID
+	Start                                                   process.StartIdentity
+}
+
+func AllowInvocation(p InvocationPermit) error {
+	path, err := assignmentLog(p.InputID)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteFile(path+".permit", data)
+}
+
+// CloseInvocation closes the native model gate for this one assignment.
+func CloseInvocation(input string) error {
+	path, err := assignmentLog(input)
+	if err != nil {
+		return err
+	}
+	if err = os.Remove(path + ".permit"); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func checkInvocation(ctx context.Context, input, conversation string, initial *int, last *string) error {
+	if initial == nil || *initial < 0 || last == nil {
+		return errors.New("native invocation identity absent")
+	}
+	path, err := assignmentLog(input)
+	if err != nil {
+		return err
+	}
+	data, err := privatefile.Read(path+".permit", 8192)
+	if err != nil {
+		return err
+	}
+	var p InvocationPermit
+	if json.Unmarshal(data, &p) != nil || p.InputID != input || p.Conversation != conversation || api.BriefSHA256(*last) != p.BriefSHA256 {
+		return errors.New("invocation outside accepted assignment")
+	}
+	f, ok, err := callbackForeground(ctx)
+	if err != nil || !ok || f.pane != p.Pane || f.home != p.Home || f.actor.PID != p.PID || f.actor.StartIdentity != p.Start {
+		return errors.New("native invocation process changed")
+	}
+	term, pane, ok := strings.Cut(f.pane, "/")
+	if !ok {
+		return errors.New("native pane changed")
+	}
+	sample, ok := Read(term, pane, p.PID, p.Start)
+	if !ok || sample.Status.ConversationID != conversation || sample.Login == "" || api.BriefSHA256(strings.ToLower(sample.Login)) != p.Account {
+		return errors.New("native invocation account unproven")
+	}
+	return nil
+}
+
 // RecordAssignment appends one callback in native order and answers stock. A
 // PreToolUse that cannot be recorded is denied: an unrecorded tool request would
 // break the permission identity its dialog depends on.
@@ -50,6 +114,7 @@ func RecordAssignment(ctx context.Context, input string, stdin io.Reader, stdout
 	at := time.Now().UTC()
 	var hook struct {
 		Event         string `json:"hookEventName"`
+		Invocation    *int   `json:"invocationNum"`
 		Conversation  string `json:"conversationId"`
 		FullyIdle     *bool  `json:"fullyIdle"`
 		Termination   string `json:"terminationReason"`
@@ -67,7 +132,11 @@ func RecordAssignment(ctx context.Context, input string, stdin io.Reader, stdout
 		err = errors.New("invalid native callback")
 	}
 	if err == nil {
-		err = appendAssignment(ctx, input, at, hook.Event, hook.Conversation, hook.ToolCall, hook.FullyIdle, hook.Termination, hook.LastUserInput)
+		if hook.Event == "PreInvocation" {
+			err = checkInvocation(ctx, input, hook.Conversation, hook.Invocation, hook.LastUserInput)
+		} else {
+			err = appendAssignment(ctx, input, at, hook.Event, hook.Conversation, hook.ToolCall, hook.FullyIdle, hook.Termination, hook.LastUserInput)
+		}
 	}
 	if hook.Event == "PreToolUse" {
 		if err != nil {
@@ -137,7 +206,9 @@ func saveAssignmentEvent(ctx context.Context, input string, e AssignmentEvent, p
 					open[old.Tool] = true
 				}
 			case "PostToolUse":
-				delete(open, old.Tool)
+				if !old.At.After(e.At) {
+					delete(open, old.Tool)
+				}
 			case "Status":
 				lastAccount = old.Account
 				seen[old.Tool] = true

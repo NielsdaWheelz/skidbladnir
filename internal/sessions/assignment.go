@@ -43,6 +43,8 @@ import (
 //
 // Any changed foreground, home or conversation leaves the assignment unresolved.
 type Assignment struct {
+	InputStage      string                 `json:"inputStage,omitempty"` // empty on existing one-phase assignments, which must never resend
+	OpenedAt        time.Time              `json:"openedAt,omitzero"`
 	InputID         string                 `json:"inputId"`
 	ExpectedLogin   string                 `json:"expectedLogin"`
 	LoginObserved   bool                   `json:"loginObserved,omitempty"`
@@ -59,6 +61,8 @@ type Assignment struct {
 	Notices         []AssignmentNotice     `json:"notices,omitempty"`
 	Result          *api.ReviewAsideResult `json:"result,omitempty"`
 	Unresolved      string                 `json:"unresolved,omitempty"`
+	Retirement      string                 `json:"retirement,omitempty"`
+	FinalStopAt     time.Time              `json:"finalStopAt,omitzero"`
 	Acknowledged    bool                   `json:"acknowledged,omitempty"`
 }
 
@@ -165,6 +169,8 @@ func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request
 		return refuse("account_changed", "the selected agy account changed.")
 	case request.Model != nil || request.Effort != nil:
 		return refuse("selection_unqualified", "explicit model and effort are not qualified for this native research grant.")
+	case api.NativeBriefRefusal(a.Brief) != "":
+		return refuse(api.NativeBriefRefusal(a.Brief), "the native terminal cannot preserve this brief verbatim.")
 	case a.Grant.Interaction != "default":
 		return refuse("plan_unsupported", "stock agy has no qualified plan mode for assignments.")
 	}
@@ -200,7 +206,7 @@ func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request
 	}
 	state := Assignment{
 		InputID: a.InputID, Caller: caller, BriefSHA256: claim.BriefSHA256,
-		Home: home, Runtime: runtime, ExpectedLogin: api.BriefSHA256(strings.ToLower(profile.AccountEmail)),
+		InputStage: "waiting", OpenedAt: time.Now().UTC(), Home: home, Runtime: runtime, ExpectedLogin: api.BriefSHA256(strings.ToLower(profile.AccountEmail)),
 	}
 	if err := writeAssignment(dir, state); err != nil {
 		return birth.Receipt, err
@@ -236,7 +242,7 @@ func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request
 	if err := manager.writeBirth(birth); err != nil {
 		return birth.Receipt, err
 	}
-	launch := strings.Join([]string{quoteLaunchArgument(helper), "launch", quoteLaunchArgument(work), quoteLaunchArgument(pin[0]), quoteLaunchArgument(pin[1]), "<", quoteLaunchArgument(brief)}, " ")
+	launch := strings.Join([]string{"exec", quoteLaunchArgument(helper), "open", quoteLaunchArgument(work), quoteLaunchArgument(pin[0]), quoteLaunchArgument(pin[1])}, " ")
 	terminal := createInput{
 		TerminalInput:    TerminalInput{CWD: work, NativeProfile: request.Profile, ExpectedAccount: request.ExpectedAccount},
 		assignmentLaunch: launch, assignmentGeneration: id,
@@ -328,6 +334,8 @@ func (manager *Manager) observeAssignmentBirth(ctx context.Context, birth agentB
 		birth.Receipt.Assignment = state.Binding
 		disposition.ProcessID, disposition.ProcessStart, disposition.ConversationID = int(state.PID), state.Start, state.Conversation
 		switch {
+		case state.InputStage == "refused":
+			disposition.State = "refused"
 		case state.Binding != nil:
 			disposition.State = "accepted"
 		case state.Unresolved == "":
@@ -391,6 +399,9 @@ func (manager *Manager) ReconcileAssignment(ctx context.Context, input string) (
 	}
 	defer lock.Close()
 	a, err := readAssignment(dir)
+	if err == nil && a.Retirement == "pending" {
+		return a, manager.retireAssignment(ctx, dir, &a)
+	}
 	if err != nil || a.Result != nil || a.Unresolved != "" || a.Terminal == nil {
 		return a, err
 	}
@@ -414,13 +425,27 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 	}
 	pane := a.Terminal.IdentityToken + "/" + a.Terminal.PaneID
 	var stop *agynative.AssignmentEvent
+	// Older one-phase assignments can have an authenticated status before
+	// SessionStart. Bind the process first, then replay every callback in order.
+	if a.PID == 0 && a.InputStage == "" {
+		for _, event := range events {
+			if event.Pane == pane && event.Event == "SessionStart" {
+				if event.Home != a.Home {
+					a.Unresolved = "home_changed"
+					return nil
+				}
+				a.PID, a.Start, a.Conversation = event.PID, string(event.Start), event.Conversation
+				break
+			}
+		}
+	}
 	resolved := map[string]bool{}
 	for _, e := range events {
 		if e.Pane != pane {
 			continue
 		}
 		if a.PID == 0 {
-			if e.Event != "SessionStart" {
+			if e.Event != "SessionStart" && !(a.InputStage == "waiting" && e.Event == "Status") {
 				continue
 			}
 			if e.Home != a.Home {
@@ -439,8 +464,16 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 			return manager.sealUnresolved(dir, a)
 		}
 		switch e.Event {
+		case "SessionStart":
+			if a.InputStage == "waiting" {
+				a.InputStage, a.Unresolved = "refused", "input_already_present"
+				return nil
+			}
 		case "Status":
 			if e.Account != a.ExpectedLogin {
+				if a.InputStage == "waiting" {
+					a.InputStage, a.Retirement = "refused", "pending"
+				}
 				a.Unresolved = "account_changed"
 				return manager.sealUnresolved(dir, a)
 			}
@@ -454,6 +487,10 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 			stop = &e
 		}
 	}
+	if a.InputStage == "waiting" && time.Since(a.OpenedAt) > 2*time.Minute {
+		a.InputStage, a.Unresolved = "refused", "account_unverified"
+		return nil
+	}
 	if a.PID == 0 {
 		target, err := manager.recoverAssignmentTarget(ctx, api.AssignmentLaunchID(a.InputID))
 		if err != nil {
@@ -463,6 +500,12 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 			a.Unresolved = "foreground_unconfirmed"
 		}
 		return nil
+	}
+	if a.InputStage == "waiting" {
+		if !a.LoginObserved {
+			return nil
+		}
+		return manager.submitAssignmentInput(ctx, dir, a)
 	}
 	for i := range a.Notices {
 		a.Notices[i].Pending = a.Notices[i].Pending && !resolved[a.Notices[i].ID]
@@ -509,6 +552,59 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 		}
 	}
 	return nil
+}
+
+// The native child is a direct exec in a fresh raw pane. Neither the corpus nor
+// the brief names an ordinary caller workspace. Only this transition may put
+// the brief on its terminal; a recovery after "attempted" observes the root.
+func (manager *Manager) submitAssignmentInput(ctx context.Context, dir string, a *Assignment) error {
+	start := processinfo.StartIdentity(a.Start)
+	owner, err := manager.rawOwner(ctx, TerminalTarget(*a.Terminal), api.AssignmentLaunchID(a.InputID))
+	if err != nil {
+		return err
+	}
+	verify := func() error {
+		f, err := processinfo.Observe(a.PID)
+		if err != nil || f.StartIdentity != start || f.ExecutableBase() != "agy" || owner.ShellPID != int(a.PID) {
+			return tmuxclient.ErrTargetChanged
+		}
+		sample, ok := agynative.Read(a.Terminal.IdentityToken, a.Terminal.PaneID, a.PID, start)
+		if !ok || sample.Status.ObservedAt.Before(a.OpenedAt) || sample.Status.ConversationID != a.Conversation || sample.Status.State != "idle" ||
+			sample.Login == "" || api.BriefSHA256(strings.ToLower(sample.Login)) != a.ExpectedLogin {
+			return tmuxclient.ErrTargetChanged
+		}
+		return nil
+	}
+	if err := verify(); err != nil {
+		a.InputStage, a.Unresolved = "refused", "account_or_terminal_changed"
+		return nil
+	}
+	brief, err := privatefile.Read(filepath.Join(dir, "brief"), api.PromptWireLimit)
+	if err != nil {
+		return err
+	}
+	if api.BriefSHA256(string(brief)) != a.BriefSHA256 {
+		return errors.New("assignment brief changed")
+	}
+	if reason := api.NativeBriefRefusal(string(brief)); reason != "" {
+		a.InputStage, a.Unresolved = "refused", reason
+		return nil
+	}
+	a.InputStage = "attempted"
+	if err := writeAssignment(dir, *a); err != nil {
+		return err
+	}
+	permit := agynative.InvocationPermit{InputID: a.InputID, Pane: a.Terminal.IdentityToken + "/" + a.Terminal.PaneID, Home: a.Home, Account: a.ExpectedLogin,
+		PID: a.PID, Start: start, Conversation: a.Conversation, BriefSHA256: a.BriefSHA256}
+	if err := agynative.AllowInvocation(permit); err != nil {
+		a.InputStage, a.Unresolved = "refused", "native_guard_unavailable"
+		return nil
+	}
+	err = manager.tmux.PasteAssignment(ctx, *owner, int(a.PID), string(brief), verify)
+	if err != nil && !errors.Is(err, tmuxclient.ErrWriteUnknown) {
+		a.InputStage, a.Unresolved = "refused", "native_input_not_sent"
+	}
+	return err
 }
 
 func assignmentProcessGone(a *Assignment) bool {
@@ -582,7 +678,10 @@ func (manager *Manager) sealAnswer(ctx context.Context, dir string, a *Assignmen
 	if err := privatefile.WriteFile(filepath.Join(dir, "result"), answer); err != nil {
 		return err
 	}
-	a.FinalOccurrence = final.OccurrenceID
+	if err := agynative.CloseInvocation(a.InputID); err != nil {
+		return err
+	}
+	a.FinalStopAt, a.FinalOccurrence = stop.At, final.OccurrenceID
 	a.Result = &api.ReviewAsideResult{ActualRoot: a.Binding.ActualRoot, State: api.ReviewResultAnswered, Length: len(answer), SHA256: final.SHA256}
 	return nil
 }
@@ -695,11 +794,98 @@ func (manager *Manager) AckAssignment(ctx context.Context, input string, ack api
 	}
 	if !a.Acknowledged {
 		a.Acknowledged = true
+		a.Retirement = "pending"
 		if err := writeAssignment(dir, a); err != nil {
 			return err
 		}
 	}
-	return privatefile.WriteFile(filepath.Join(dir, "result"), nil)
+	return manager.retireAssignment(ctx, dir, &a)
+}
+
+// The native store remains the archive. After durable custody, release the
+// original assignment's own terminal and supplied corpus when ownership is
+// proven. Preserve the evidence for unresolved contact or a changed workspace.
+func (manager *Manager) retireAssignment(ctx context.Context, dir string, a *Assignment) error {
+	if a.Retirement != "" && a.Retirement != "pending" {
+		return nil
+	}
+	record := func(reason string) error {
+		a.Retirement = reason
+		return writeAssignment(dir, *a)
+	}
+	beforeInput := a.InputStage == "refused" && a.Unresolved == "account_changed"
+	if !beforeInput {
+		if !a.Acknowledged || a.Result == nil {
+			return errors.New("assignment custody has not transferred")
+		}
+		if err := os.Remove(filepath.Join(dir, "result")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if a.Result.State != api.ReviewResultAnswered {
+			return record("retained_unresolved")
+		}
+	}
+	if err := agynative.CloseInvocation(a.InputID); err != nil {
+		return err
+	}
+	if a.Terminal == nil || a.PID <= 0 {
+		return record("retained_unbound")
+	}
+	generation := api.AssignmentLaunchID(a.InputID)
+	if assignmentProcessGone(a) {
+		original, err := manager.recoverAssignmentTarget(ctx, generation)
+		if err != nil {
+			return err
+		}
+		if original != nil {
+			return record("retained_replaced_process")
+		}
+	} else {
+		owner, err := manager.rawOwner(ctx, TerminalTarget(*a.Terminal), generation)
+		if errors.Is(err, ErrTerminalTargetChanged) {
+			return record("retained_replaced_terminal")
+		}
+		if err != nil {
+			return err
+		}
+		if owner.ShellPID != int(a.PID) {
+			return record("retained_replaced_process")
+		}
+		sample, ok := agynative.Read(a.Terminal.IdentityToken, a.Terminal.PaneID, a.PID, processinfo.StartIdentity(a.Start))
+		if !ok || sample.Status.ConversationID != a.Conversation || !beforeInput && api.BriefSHA256(strings.ToLower(sample.Login)) != a.ExpectedLogin {
+			return record("retained_unverified_owner")
+		}
+		events, err := agynative.AssignmentEvents(ctx, a.InputID)
+		if err != nil {
+			return err
+		}
+		// Another turn or account after this exact close belongs to the user.
+		for _, e := range events {
+			if beforeInput {
+				if e.Event == "Status" && e.PID == a.PID && string(e.Start) == a.Start && e.Conversation == a.Conversation && e.Tool == "" {
+					continue
+				}
+				return record("retained_changed_turn")
+			}
+			if a.FinalStopAt.IsZero() || e.At.After(a.FinalStopAt) && (e.Event != "Status" || e.Tool != "" || e.Conversation != a.Conversation || e.Account != a.ExpectedLogin) {
+				return record("retained_changed_turn")
+			}
+		}
+		// A redraw following the native Stop may arrive after ack.
+		if sample.Status.State != "idle" {
+			return nil
+		}
+		if err := manager.tmux.RetireAssignment(ctx, *owner, int(a.PID), beforeInput); err != nil {
+			return err
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(dir, a.InputID)); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, "brief")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return record("retired")
 }
 
 // AssignmentCaller names the member that claimed an assignment birth.
@@ -714,7 +900,7 @@ func (manager *Manager) AssignmentCaller(id string) (string, error) {
 	return birth.Assignment.Caller, nil
 }
 
-// ActiveAssignments lists created assignments that still await a seal.
+// ActiveAssignments lists assignments that await a seal or their confirmed terminal cleanup.
 func (manager *Manager) ActiveAssignments() ([]string, error) {
 	entries, err := os.ReadDir(filepath.Join(filepath.Dir(manager.recovery.path), "agent-assignments"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -723,7 +909,7 @@ func (manager *Manager) ActiveAssignments() ([]string, error) {
 	var inputs []string
 	for _, entry := range entries {
 		a, e := readAssignment(manager.assignmentDir(entry.Name()))
-		if e == nil && a.Terminal != nil && a.Result == nil && a.Unresolved == "" {
+		if e == nil && a.Terminal != nil && (a.Result == nil && a.Unresolved == "" || a.Retirement == "pending") {
 			inputs = append(inputs, a.InputID)
 		}
 	}

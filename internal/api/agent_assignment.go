@@ -80,6 +80,17 @@ func BriefSHA256(brief string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// NativeBriefRefusal identifies text the stock terminal would reinterpret on submit.
+func NativeBriefRefusal(brief string) string {
+	if strings.HasPrefix(brief, "/") || strings.HasPrefix(brief, "!") {
+		return "terminal_command_unsupported"
+	}
+	if strings.TrimSpace(brief) != brief || strings.ContainsFunc(brief, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }) {
+		return "terminal_text_unsupported"
+	}
+	return ""
+}
+
 func validCorpusName(name string) bool {
 	return name != "" && len(name) <= 255 && name != "." && name != ".." && !strings.ContainsAny(name, "/\\") && !strings.HasPrefix(name, ".") &&
 		!strings.ContainsFunc(name, unicode.IsControl)

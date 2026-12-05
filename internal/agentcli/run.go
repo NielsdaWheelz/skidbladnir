@@ -272,14 +272,17 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   omitted options preserve its configured command; provider acceptance is separate.
   start --stdin waits for the captured worker, then reserves one prompt under
   a separate input id. the receipt reports creation and prompt disposition.
-skid start --machine-id HANDLE --profile PROFILE --expected-account ID [--cwd '~'] [--model MODEL] [--effort EFFORT] --assignment-id UUID --stdin
+skid start --machine-id HANDLE --profile PROFILE --expected-account ID [--cwd '~'] --assignment-id UUID --stdin
 skid start --machine-id HANDLE --assignment-id UUID --observe
   send one whole research assignment. stdin includes a brief, a grant such
   as {"permission":"Supervised","interaction":"default"}, billing "included",
   ownConversationTaskControl true, and files. each file supplies one name,
   sha256 and contentsBase64. use [] for a brief with no files.
   the host copies the corpus and records the caller's cwd as provenance.
-  explicit model or effort requires separate qualification on the selected host.
+  skid opens an empty native terminal and checks its signed-in subscriber before
+  submitting the brief. select the stock default model and effort. leading slash
+  or bang, surrounding whitespace and terminal controls are refused. embedded
+  line feeds and quotes are preserved.
   the same id and request observes the existing assignment.
 skid start --delegate --native-assignment --machine LABEL --profile PROFILE --stdin
   run from the managed parent. stdin supplies the same brief, files, billing
@@ -1409,6 +1412,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.help != "" {
 		return parsed.help.Print(stdout)
 	}
+	if (parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil) && (parsed.request.Model != nil || parsed.request.Effort != nil) {
+		return render(parsed, fleetclient.Failed("selection_unqualified", "not_sent"), stdout, stderr)
+	}
 	if parsed.request.Operation == "" || parsed.request.Operation == "enter" {
 		if terminalFile(stdin) == nil || terminalFile(stdout) == nil {
 			io.WriteString(stderr, "skid browser and enter require stdin and stdout ttys; use skid list\nuse skid --help for commands and examples\n")
@@ -1487,6 +1493,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		if strictjson.Decode([]byte(parsed.request.Text), &in) != nil || api.TrimPromptText(in.Brief) == "" || !api.ValidPromptText(in.Brief) || !in.OwnConversationTaskControl || in.Files == nil || in.Billing != "included" {
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
+		}
+		if reason := api.NativeBriefRefusal(in.Brief); reason != "" {
+			return render(parsed, fleetclient.Failed(reason, "not_sent"), stdout, stderr)
 		}
 		parsed.request.Text = in.Brief
 		parsed.request.DelegatedAssignment = &api.DelegatedAssignment{OwnConversationTaskControl: in.OwnConversationTaskControl, Files: in.Files, Billing: in.Billing}
