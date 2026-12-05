@@ -243,15 +243,26 @@ func (client Client) PasteAssignment(ctx context.Context, owner RawOwner, pid in
 	})
 }
 
-// RetireAssignment removes only the raw generation whose original executable
-// is still the pane root. The outer anchor exits with that inner terminal.
-func (client Client) RetireAssignment(ctx context.Context, owner RawOwner, pid int, inputHeld bool) error {
+// RawGenerationPresent also finds a session whose outer anchor has detached.
+func (client Client) RawGenerationPresent(ctx context.Context, generation string) (bool, error) {
+	filter := "#{==:#{session_name}," + formatLiteral(generation) + "}"
+	_, data, err := client.rawServer().batch(ctx, commandText("list-sessions", "-f", filter, "-F", "#{session_id}"))
+	return len(data) != 0, err
+}
+
+// Terminate the exact process while it still owns the guarded pane. Killing
+// the tmux pane alone can leave stock agy running after its terminal vanishes.
+func (client Client) RetireAssignment(ctx context.Context, owner RawOwner, pid int, inputHeld, force bool) error {
 	if owner.ShellPID != pid {
 		return ErrTargetChanged
 	}
 	target := owner.shellTarget()
 	target.ProcessID, target.InputHeld = pid, inputHeld
-	return client.rawServer().write(ctx, target, commandText("kill-pane", "-t", target.PaneID))
+	signal := "TERM"
+	if force {
+		signal = "KILL"
+	}
+	return client.rawServer().write(ctx, target, commandText("run-shell", "kill -"+signal+" "+strconv.Itoa(pid)))
 }
 
 func (client Client) RawKeys(ctx context.Context, owner RawOwner, keys []string) error {

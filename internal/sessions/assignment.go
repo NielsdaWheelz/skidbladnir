@@ -913,25 +913,27 @@ func (manager *Manager) retireAssignment(ctx context.Context, dir string, a *Ass
 		return record("retained_unbound")
 	}
 	generation := api.AssignmentLaunchID(a.InputID)
-	observed, err := processinfo.Observe(pid)
-	if err != nil && !errors.Is(err, processinfo.ErrProcessAbsent) {
-		return err
-	}
-	if err != nil || string(observed.StartIdentity) != start {
-		if beforeInput {
-			if errors.Is(err, processinfo.ErrProcessAbsent) {
-				return record("retained_unverified_exit")
-			}
-			return record("retained_replaced_process")
-		}
-		original, err := manager.recoverAssignmentTarget(ctx, generation)
-		if err != nil {
+	for _, force := range []bool{false, true} {
+		observed, err := processinfo.Observe(pid)
+		if err != nil && !errors.Is(err, processinfo.ErrProcessAbsent) {
 			return err
 		}
-		if original != nil {
-			return record("retained_replaced_process")
+		if err != nil || string(observed.StartIdentity) != start {
+			if beforeInput && !force {
+				if errors.Is(err, processinfo.ErrProcessAbsent) {
+					return record("retained_unverified_exit")
+				}
+				return record("retained_replaced_process")
+			}
+			present, err := manager.tmux.RawGenerationPresent(ctx, generation)
+			if err != nil {
+				return err
+			}
+			if present {
+				return record("retained_replaced_process")
+			}
+			break
 		}
-	} else {
 		owner, err := manager.rawOwner(ctx, TerminalTarget(*a.Terminal), generation)
 		if errors.Is(err, ErrTerminalTargetChanged) {
 			return record("retained_replaced_terminal")
@@ -970,12 +972,19 @@ func (manager *Manager) retireAssignment(ctx context.Context, dir string, a *Ass
 		if !idle {
 			return nil
 		}
-		if err := manager.tmux.RetireAssignment(ctx, *owner, int(pid), beforeInput); err != nil {
-			if beforeInput && errors.Is(err, tmuxclient.ErrTargetChanged) {
+		if err := manager.tmux.RetireAssignment(ctx, *owner, int(pid), beforeInput, force); err != nil {
+			if errors.Is(err, tmuxclient.ErrTargetChanged) {
 				return record("retained_changed_terminal")
 			}
 			return err
 		}
+		if manager.waitAssignmentExit(ctx, generation, pid, start) {
+			break
+		}
+		if force || ctx.Err() != nil {
+			return record("retained_exit_unconfirmed")
+		}
+		// Recheck the process, native turn and held pane before the final signal.
 	}
 	// The research helper stages only the research subtree. A sibling created
 	// by another owner is outside the grant.
@@ -990,6 +999,28 @@ func (manager *Manager) retireAssignment(ctx context.Context, dir string, a *Ass
 		return err
 	}
 	return record("retired")
+}
+
+// An absent pane alone does not prove the original stock process stopped.
+func (manager *Manager) waitAssignmentExit(ctx context.Context, generation string, pid processinfo.PID, start string) bool {
+	wait, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	tick := time.NewTicker(40 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		proc, err := processinfo.Observe(pid)
+		if errors.Is(err, processinfo.ErrProcessAbsent) || err == nil && string(proc.StartIdentity) != start {
+			present, err := manager.tmux.RawGenerationPresent(wait, generation)
+			if err == nil && !present {
+				return true
+			}
+		}
+		select {
+		case <-wait.Done():
+			return false
+		case <-tick.C:
+		}
+	}
 }
 
 // AssignmentCaller names the member that claimed an assignment birth.

@@ -8,4 +8,4 @@ resolve an exceptional case by verifying the original input id, bound native pro
 
 a paste reservation survives a gateway crash. after two minutes without a bound root or an attributable native input or permission callback, the host closes the invocation permit and records `dispatch_unconfirmed`. replay keeps that unknown outcome. a bound turn or parked native permission can remain active past that deadline.
 
-a silent pre-input refusal can release the held pane using the process lifetime observed at birth. an older claim without that observation or an attributable native callback records `retained_unbound`. a replaced process or a pane whose input was released keeps its staging for inspection.
+a silent pre-input refusal can release the held pane using the process lifetime observed at birth. an older claim without that observation or an attributable native callback records `retained_unbound`. a replaced process or a pane whose input was released keeps its staging for inspection. `retained_exit_unconfirmed` means the host could not confirm both the original process exit and removal of its raw generation after requesting termination.
