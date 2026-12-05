@@ -476,7 +476,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		message := fmt.Sprintf("Delegated task %s %s.\n%s", t.ID, answer.State, answer.Answer)
 		if len(message) > api.ReviewTextLimit {
 			// Only the parent can take custody of a longer answer. Its seal stays.
-			message = fmt.Sprintf("Delegated task %s %s. Read the complete result with skid result %s --machine %s, then retire it with skid ack %s --machine %s.", t.ID, answer.State, t.InputID, t.Machine, t.InputID, t.Machine)
+			message = fmt.Sprintf("Delegated task %s %s. Read the complete result with skid result %s --machine-id %s, then retire it with skid ack %s --machine-id %s.", t.ID, answer.State, t.InputID, t.Machine, t.InputID, t.Machine)
 		} else if t.Assignment != nil {
 			if t.Seal, err = json.Marshal(answer); err != nil {
 				return err
