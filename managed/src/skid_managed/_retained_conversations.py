@@ -580,9 +580,11 @@ async def _reference_page(
     page: dict[str, Any],
     results: Path,
     binding: dict[str, Any] | None,
+    *,
+    preview: bool = False,
 ) -> dict[str, Any]:
     rows = page["conversations"]
-    if len(rows) != 1 or rows[0]["archived"] or rows[0]["conversation"]["thread"] != native:
+    if len(rows) != 1 or (rows[0]["archived"] and not preview) or rows[0]["conversation"]["thread"] != native:
         raise ArchiveError("source_conflict")
     if binding is not None:
         from ._app_history import reference_page
@@ -716,9 +718,30 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         )
 
     selected = (binding(thread) or binding(thread, native=True)) if thread else None
+    preview = options.page_kind == "saved"
+    if preview:
+        if not thread or not options.cwd:
+            raise ArchiveError("source_conflict")
+        if selected:
+            from ._app_history import reference_page
+            from ._conversations import _current_row
+
+            visits = [r for r in records if r["thread"] == thread]
+            current = _current_row(options.results, options.environment, thread, visits, True)
+            if current != selected or states[selected["native"]].get("state") == "deleted":
+                raise ArchiveError("source_conflict")
+            return {
+                **reference_page(
+                    options.results, current, options.after, options.item, with_activity=True,
+                    link_index=options.link_index,
+                ),
+                "thread": {"environmentId": options.environment, "threadId": thread},
+            }
+    if options.item or options.link_index is not None:
+        raise ArchiveError("unsupported")
     if selected:
         if selected.get("closedReason"):
-            if not options.operation and not options.reference_page:
+            if not options.operation and not options.page_kind:
                 return {"conversations": [], "truncated": False}
             raise ArchiveError("unavailable")
         thread = selected["native"]
@@ -774,7 +797,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         # A native provider may discard its empty thread at exit. The app still owns
         # its parked editor and lifecycle. Native archive actions require a native row.
         present = {r["conversation"]["thread"] for r in visible}
-        if included is None and not options.operation and not options.reference_page:
+        if included is None and not options.operation and not options.page_kind:
             candidates = [selected] if thread else records
             for known in sorted(
                 (k for k in candidates if k), key=lambda k: k["updated"], reverse=True
@@ -871,13 +894,19 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         or thread
         or query
         or options.operation
-        or options.reference_page
+        or options.page_kind
     ):
         raise ArchiveError("unsupported")
-    if options.reference_page and (not options.thread or options.operation or query):
+    if options.page_kind and (not options.thread or options.operation or query):
         raise ArchiveError("unsupported")
-    if options.after and not options.reference_page:
+    if options.after and not options.page_kind:
         raise ArchiveError("unsupported")
+    async def read_history(home: ArchiveHome, page: dict[str, Any]) -> dict[str, Any]:
+        result = await _reference_page(home, thread, options.after, page, options.results, selected, preview=preview)
+        if preview:
+            result.update(source="native", thread={"environmentId": options.environment, "threadId": thread})
+        return result
+
     if provider == "Claude":
         if options.operation:
             raise ArchiveError("unsupported")
@@ -897,10 +926,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             collect=collect if options.closed_only else None,
             app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
         )
-        if options.reference_page:
-            return await _reference_page(
-                ArchiveHome("claude", home), thread, options.after, page, options.results, selected
-            )
+        if options.page_kind:
+            return await read_history(ArchiveHome("claude", home), page)
         return project(page)
     environment = {
         key: os.environ[key]
@@ -952,15 +979,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             collect=collect if options.closed_only else None,
             app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
         )
-        if options.reference_page:
-            return await _reference_page(
-                ArchiveHome("codex", home, endpoint),
-                thread,
-                options.after,
-                page,
-                options.results,
-                selected,
-            )
+        if options.page_kind:
+            return await read_history(ArchiveHome("codex", home, endpoint), page)
         return project(page)
 
 
@@ -983,7 +1003,11 @@ def main(arguments: list[str]) -> None:
     )
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--environment", required=True)
-    parser.add_argument("--reference-page", action="store_true")
+    pages = parser.add_mutually_exclusive_group()
+    pages.add_argument("--reference-page", dest="page_kind", action="store_const", const="reference")
+    pages.add_argument("--saved-page", dest="page_kind", action="store_const", const="saved")
+    parser.add_argument("--item", default="")
+    parser.add_argument("--link-index", type=int)
     parser.add_argument("--reference-ids", default="")
     parser.add_argument("--after", default="")
     parser.add_argument(

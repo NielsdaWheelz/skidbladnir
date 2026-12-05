@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,6 +53,28 @@ func (m *Manager) AppHistory(ctx context.Context, q api.AppHistoryRequest) (api.
 	var out api.ThreadReferencePage
 	if !api.ValidUUID(q.Thread) || (q.Item != "" && !api.ValidUUID(q.Item)) || len(q.After) > 4096 {
 		return out, ErrRetainedUnavailable
+	}
+	if scope := q.Selection; scope != nil {
+		profile, ok := m.Profile(agentruntime.ProfileKey(scope.Profile))
+		if !ok || !api.ValidSHA256(scope.Account) || !validWorkspacePath(scope.CWD) {
+			return out, ErrRetainedUnavailable
+		}
+		args := []string{"--saved-page", "--cwd", scope.CWD, "--thread", q.Thread, "--after", q.After}
+		if q.Item != "" {
+			args = append(args, "--item", q.Item)
+		}
+		if link := q.LinkedFile; link != nil {
+			if q.Item == "" || q.After != "" || !link.Valid() {
+				return out, ErrRetainedUnavailable
+			}
+			args = append(args, "--link-index", strconv.Itoa(link.LinkIndex))
+		}
+		if err := m.retainedCommand(ctx, profile, "", scope.Account, args, &out); err != nil ||
+			out.Messages == nil || out.Thread.EnvironmentID != m.recovery.machine.String() || out.Thread.ThreadID != q.Thread ||
+			out.Source != "app" && out.Source != "native" {
+			return api.ThreadReferencePage{}, ErrRetainedUnavailable
+		}
+		return out, nil
 	}
 	if _, err := m.describeConversation(ctx, q.Thread, true); err != nil {
 		return out, err

@@ -66,9 +66,17 @@ type WorktreeHandoffOrigin struct {
 	Epoch    string       `json:"epoch"`
 }
 
+// SavedConversationScope identifies the enrolled source of a browser selection.
+type SavedConversationScope struct {
+	Profile string `json:"profile"`
+	Account string `json:"account"`
+	CWD     string `json:"cwd"`
+}
+
 type AppHistoryRequest struct {
-	LinkedFile *LinkedFileSelection `json:"linkedFile,omitempty"`
-	Thread     string               `json:"thread"`
-	Item       string               `json:"item,omitempty"`
-	After      string               `json:"after,omitempty"`
+	Selection  *SavedConversationScope `json:"selection,omitempty"`
+	LinkedFile *LinkedFileSelection    `json:"linkedFile,omitempty"`
+	Thread     string                  `json:"thread"`
+	Item       string                  `json:"item,omitempty"`
+	After      string                  `json:"after,omitempty"`
 }
