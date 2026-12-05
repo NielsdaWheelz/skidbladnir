@@ -41,7 +41,7 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.refreshSavedBrowser(), true
 	}
 	row := m.selectedEntry()
-	if k == "up" || k == "down" {
+	if k == "up" || k == "down" || k == "j" || k == "k" {
 		b.focusing = false
 		b.landAfter = nil
 	}
@@ -51,7 +51,7 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		m.rebuild()
 		return nil, true
 	}
-	if k == "down" && row != nil && row.key.kind == browserSource && row.key.id == "more" {
+	if (k == "down" || k == "j") && row != nil && row.key.kind == browserSource && row.key.id == "more" {
 		return m.moreSaved(), true
 	}
 	return nil, false
