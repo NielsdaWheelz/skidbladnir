@@ -32,6 +32,7 @@ native_agy() {
     return
   fi
   unset SKID_REPLY_TO SKID_MANAGED_PROVIDER SKID_MANAGED_SOCKET SKID_LAUNCH_ID
+  export SKID_AGY_EXECUTABLE="$native" SKID_AGY_SHA256="$digest"
   export JARVIS_MEMORY_PROFILE=antigravity-personal
   exec "$wrapper" "${options[@]}"
 }

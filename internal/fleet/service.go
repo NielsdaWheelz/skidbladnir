@@ -36,21 +36,26 @@ type Options struct {
 // edits a draft decoded from the committed bytes and swaps it in only after the
 // write succeeds, so no request observes unpersisted state.
 type Service struct {
-	agyObserverChecked bool
-	agyObserverEnabled bool
-	mu                 sync.Mutex
-	options            Options
-	machine            machine.Handle  // process-lifetime constant
-	local              auth.Credential // process-lifetime constant
-	origin             string          // tailscale origin; skid connect replaces it
-	path               string
-	doc                document // committed
-	data               []byte   // committed bytes
-	changed            chan struct{}
-	wake               chan struct{} // a member's local request reached the hub: follow it now
-	stopped            context.Context
-	stop               context.CancelCauseFunc
-	lock               *os.File
+	observerMu      sync.Mutex // serializes local observer installs without holding the fleet lock
+	observerWanted  bool
+	observerAttempt struct {
+		revision uint64
+		enrolled bool
+		reason   string
+	}
+	mu      sync.Mutex
+	options Options
+	machine machine.Handle  // process-lifetime constant
+	local   auth.Credential // process-lifetime constant
+	origin  string          // tailscale origin; skid connect replaces it
+	path    string
+	doc     document // committed
+	data    []byte   // committed bytes
+	changed chan struct{}
+	wake    chan struct{} // a member's local request reached the hub: follow it now
+	stopped context.Context
+	stop    context.CancelCauseFunc
+	lock    *os.File
 }
 
 // Open takes the state directory's single-writer lease for the process lifetime,
@@ -121,6 +126,9 @@ func Open(o Options) (_ *Service, err error) {
 	if err := s.commit(next); err != nil {
 		return nil, err
 	}
+	if err := s.reconcileObserver(true); err != nil {
+		return nil, err
+	}
 	if s.local, err = auth.ParseCredential(s.doc.LocalBearer); err != nil {
 		return nil, err
 	}
@@ -183,30 +191,55 @@ func (s *Service) resolve(d *document) {
 	}
 	settings.DefaultMachine = d.defaultMachineName(settings.DefaultMachine)
 	status := ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: accepted.ConfigRevision, Status: "applied"}
-	enrolled := slices.ContainsFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
-	if !s.agyObserverChecked || s.agyObserverEnabled != enrolled {
-		dir := filepath.Join(s.options.Home, ".local", "share", "dev-server")
-		op := "install"
-		if !enrolled {
-			op = "remove"
-		}
-		_, receiptErr := os.Stat(filepath.Join(dir, "agy-observer.json"))
-		if enrolled || s.agyObserverEnabled || !errors.Is(receiptErr, os.ErrNotExist) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			cmd := exec.CommandContext(ctx, filepath.Join(dir, "agy-observer"), op)
-			cmd.Env = append(os.Environ(), "HOME="+s.options.Home)
-			err = cmd.Run()
-			cancel()
-		}
-		if err != nil {
-			settings.Profiles = slices.DeleteFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
-			status.Status = "invalid_host"
-			status.Reason = "agy observer " + op + " failed; check the local observer setup"
-		} else {
-			s.agyObserverChecked, s.agyObserverEnabled = true, enrolled
+	s.observerWanted = slices.ContainsFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
+	attempt := s.observerAttempt
+	if attempt.enrolled == s.observerWanted {
+		status.Reason = attempt.reason
+	}
+	if s.observerWanted && (attempt.revision == 0 || !attempt.enrolled || attempt.reason != "") {
+		settings.Profiles = slices.DeleteFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
+		if status.Reason == "" {
+			status.Reason = "agy setup pending"
 		}
 	}
 	d.Applied = applied{settings, status}
+}
+
+// Reconcile only after startup, explicit apply, or member adoption. A failed
+// attempt remains visible until another apply, restart, or changed revision.
+func (s *Service) reconcileObserver(explicit bool) error {
+	s.observerMu.Lock()
+	defer s.observerMu.Unlock()
+
+	s.mu.Lock()
+	draft := s.draft()
+	s.resolve(&draft) // An explicit local apply also re-reads the enrollment file.
+	want, revision, prior := s.observerWanted, draft.Fleet.State.ConfigRevision, s.observerAttempt
+	s.mu.Unlock()
+	if !explicit && prior.revision != 0 && prior.enrolled == want && (prior.reason == "" || prior.revision == revision) {
+		return nil
+	}
+
+	dir := filepath.Join(s.options.Home, ".local", "share", "dev-server")
+	mode := "remove"
+	if want {
+		mode = "install"
+	}
+	_, receiptErr := os.Stat(filepath.Join(dir, "agy-observer.json"))
+	reason := ""
+	if want || prior.enrolled || !errors.Is(receiptErr, os.ErrNotExist) {
+		ctx, cancel := context.WithTimeout(s.stopped, 5*time.Second)
+		cmd := exec.CommandContext(ctx, filepath.Join(dir, "agy-observer"), mode)
+		cmd.Env = append(os.Environ(), "HOME="+s.options.Home)
+		if err := cmd.Run(); err != nil {
+			reason = "agy observer " + mode + " failed; check local agy settings and run skid apply"
+		}
+		cancel()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observerAttempt.enrolled, s.observerAttempt.revision, s.observerAttempt.reason = want, revision, reason
+	return s.commit(s.draft()) // Reproject the current accepted state, including concurrent edits.
 }
 
 // commit persists next with one atomic replace. A failed write stops the service:
