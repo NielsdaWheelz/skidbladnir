@@ -17,3 +17,20 @@ for a local `skid start --delegate --worktree --stdin`, the parent records its c
 jarvis persists a launch uuid and an input uuid before submitting work. the caller chooses direct or queue. a direct message can steer an active turn and share its answer. a queued message receives its own turn. a provider queue id confirms custody. jarvis waits for the accepted user item and receiving turn before it reads the answer. after a lost reply it observes the original uuid.
 
 jarvis invokes the configured skid binary by absolute path. it records the verified result and its wake together, then acknowledges that action's sealed bytes. settled historical delegations retain their stored outcome. drain pending assignments on the installed release before switching. [managed session contract](managed-session-parity.md) · [passage-era job design](https://github.com/NielsdaWheelz/skidbladnir/blob/c438f907/docs/agent-delegation.md)
+
+## native research
+
+for a managed parent, choose a task uuid and save it before submitting. run these commands from that parent. use the same execution machine throughout.
+
+```sh
+skid start --delegate --native-assignment --machine macbook --profile antigravity-personal --id "$task_id" --stdin < assignment.json
+skid start --delegate --machine macbook --id "$task_id" --observe
+```
+
+`assignment.json` carries the whole brief, the files the child can read and the included billing selection. for an enclosed dataset it can be this small.
+
+```json
+{"brief":"two transects recorded 8 of 20 and 15 of 30 occupied plots. compare occupancy and explain what can be inferred from these samples.","files":[],"ownConversationTaskControl":true,"billing":"included"}
+```
+
+each file has `name`, `sha256` and `contentsBase64`. skid takes the permission and interaction mode from the managed parent. the complete json input fits in 65,536 utf-8 bytes. after a lost submit reply, observe the saved task id. the receipt names the child input id. a short answer returns directly to the parent. for a long answer, follow the result and acknowledgement commands on the return message. keep the complete verified answer before acknowledging it.
