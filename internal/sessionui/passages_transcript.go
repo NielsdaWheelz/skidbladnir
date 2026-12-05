@@ -305,7 +305,7 @@ func transcriptRead(ctx context.Context, client *fleetclient.Client, scope trans
 
 // An exponentially spaced checkpoint detects cursor cycles in constant space.
 type transcriptCursorCycle struct {
-	checkpoint string
+	checkpoint   string
 	span, stride uint64
 }
 
@@ -314,7 +314,7 @@ func (c *transcriptCursorCycle) repeated(current, next string) bool {
 		return true
 	}
 	if c.span == c.stride {
-		c.checkpoint, c.span, c.stride = next, 0, max(1,c.stride*2)
+		c.checkpoint, c.span, c.stride = next, 0, max(1, c.stride*2)
 	}
 	c.span++
 	return false

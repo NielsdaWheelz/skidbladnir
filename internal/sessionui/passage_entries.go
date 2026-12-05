@@ -53,10 +53,10 @@ type stepFacts struct {
 	lineCount int
 }
 type entry struct {
-	step         *stepFacts
-	stretch      int
+	step                *stepFacts
+	stretch             int
 	over, work, changes bool
-	fold, detail string
+	fold, detail        string
 }
 
 func phrase(n int, verb, noun string) string {
