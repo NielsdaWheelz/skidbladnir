@@ -4,6 +4,8 @@
 
 **owner decisions.** closing the unsent new-session form discards its text and files. retire the first-draft issue as waived. established drafts and admitted launches retain their recovery contracts. external files open individually. reviewer text requires explicit send. claude may grant a whole tool for this session. codex may approve a category for this session within its agreed boundary. wider access requires a fresh decision. both grant choices must name their reach.
 
+**desktop controls.** the session browser shows a short recent list. `shift+r` opens resume, space previews and enter resumes. `ctrl+l` opens the selected conversation’s visibility settings. use the row’s **check again** or the browser’s **pending changes** entry to observe an earlier change by its original id. desktop key bindings and work destinations are specified in `managed-terminal-controls.md`.
+
 **ownership.** each lane below has an engineer and a content designer. the designer writes the labels, refusal and recovery text, defines what users should understand, and checks actual narrow terminal or phone frames. the integrator owns shared route, type and dispatch edits. lane 1 owns message routing and read acknowledgements. lane 2 owns header and note behavior. each lane owns the behavior behind its interface. paths below are relative to the joined skid worktree.
 
 ### 1 · desktop attention and timely output

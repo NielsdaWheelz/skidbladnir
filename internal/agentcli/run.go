@@ -156,8 +156,10 @@ var commandHelp = [...]struct{ name, text string }{
   20–1024 columns and 5–512 rows; from 110 columns it sits beside a
   28-column list. ctrl-] moves the keys between them, and under 110 columns
   detaches. from 162 columns the shown checkout has a right sidebar.
-  from the list, e opens its folder in the editor and d reads its changes.
-  ctrl-d detaches. ? lists the keys.
+  space expands a live row. enter opens the selected chat, task or terminal.
+  shift+r shows closed chats. / searches, space previews and enter resumes.
+  shift+u shows usage and its history. click a changed file to read its diff.
+  e opens the folder in your editor. ctrl-d detaches. ? lists the keys.
 `},
 	{"list", `skid list [--machine HOST] [--group LABEL | --unassigned]
   sessions on every machine, or only on HOST: machine, session, terminal
@@ -231,8 +233,10 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   offsets count graphemes and each citation chip counts as one. does not send.
 `},
 	{"enter", `skid enter HANDLE [--pane %ID]
-  ctrl-] leaves managed chat and keeps its scroll position. in a skid shell,
-  ctrl-] then d detaches. choose a pane when the session has several.
+  in managed chat, / or ctrl+g opens commands. ctrl+c cancels the current
+  interaction. ctrl+b then d leaves the agent running and returns to the caller.
+  ctrl-] also leaves chat. in a skid shell, ctrl-] then d detaches.
+  choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
 	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
