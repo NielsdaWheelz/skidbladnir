@@ -187,6 +187,7 @@ type passageView struct {
 	sendAfterEdit     *passageSendIntent
 	deliveryArm       freshContextArm
 	attachmentPicker  *passageAttachmentPicker
+	pastedFiles       *pastedFileOffer
 	attachmentPreview *attachmentPreview
 	workspacePicker   *passageWorkspacePicker
 	threadPicker      *passageThreadPicker
@@ -648,15 +649,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case attachmentPreviewRead:
 		event.apply()
 	case passageAttachmentPicked:
-		p.acceptAttachment(event)
+		return p, p.acceptAttachment(event)
 	case passageHistoryRead:
-		if h := p.inputHistory; h != nil && h == event.picker && h.search == event.search {
-			h.loading = false
-			h.row, h.list = 0, event.list
-			if event.err != nil {
-				p.notice = reviewError(event.err)
-			}
-		}
+		p.acceptInputHistory(event)
 	case passageHistorySaved:
 		if h := p.inputHistory; h != nil && h == event.picker {
 			h.saving = false

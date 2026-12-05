@@ -673,6 +673,10 @@ func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
 	if len(names) > 0 {
 		attachment = 1
 	}
+	offer := p.currentPastedFiles()
+	if offer != nil {
+		attachment++
+	}
 	rows := p.composer(max(1, p.textW-4-ansi.StringWidth(tag)), max(1, p.height/3-2*lip-attachment))
 	y := bottom - lip - len(rows)
 	p.composerY = y - lip - attachment
@@ -680,7 +684,17 @@ func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
 		stage(p.composerY, p.ground.lip(p.textW, p.ground.forge, true))
 		stage(bottom-1, p.ground.lip(p.textW, p.ground.forge, false))
 	}
-	if attachment != 0 {
+	if offer != nil {
+		label := "attach file"
+		if len(offer.paths) > 1 {
+			label = "attach files"
+		}
+		pos := y - attachment
+		stage(pos, p.ground.renderLine(line{{text: "  "}, {text: label, under: ansi.UnderlineSingle}, {text: " · pasted as text", role: quietRole}}))
+		p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x: p.startX + 2, y: pos, width: len(label),
+			target: pointerTarget{kind: pointerAttachPasted, source: p.ref, paste: offer}})
+	}
+	if len(names) != 0 {
 		stage(y-1, p.ground.renderLine(line{{text: "  " + displaytext.SingleLine(strings.Join(names, ", ")), role: quietRole}}.filled(p.ground.forge, p.textW)))
 	}
 	for i, row := range rows {

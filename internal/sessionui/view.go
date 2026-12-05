@@ -47,6 +47,7 @@ const (
 	pointerFamilyChild
 	pointerFamilyReveal
 	pointerPassageBack
+	pointerAttachPasted
 )
 
 type pointerTarget struct {
@@ -55,6 +56,7 @@ type pointerTarget struct {
 	parent                 api.SessionRef
 	view                   selectedView
 	file                   checkout.File
+	paste                  *pastedFileOffer
 	section, value, branch string
 	reviewTarget           string // exact published branch and base for creating a PR
 	folder                 string

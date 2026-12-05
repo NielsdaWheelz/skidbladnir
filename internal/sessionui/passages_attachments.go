@@ -35,6 +35,7 @@ type passageAttachmentPicker struct {
 	imageReader   string
 	windowPicker  string
 	cancelCapture context.CancelFunc
+	paste         *pastedFileOffer
 	note          bool
 	row           int
 	mime          string
@@ -316,16 +317,28 @@ func (p *passageView) openAttachmentPicker() {
 	p.attachmentPicker = &passageAttachmentPicker{note: p.note}
 	if len(types) > 0 {
 		p.attachmentPicker.choices = []string{"attach"}
+		if p.currentPastedFiles() != nil {
+			p.attachmentPicker.choices = append([]string{"pasted paths"}, p.attachmentPicker.choices...)
+		}
 	}
 	p.offerWindowCapture(p.attachmentPicker)
 }
 
+func (p *passageView) preparePastedFiles() tea.Cmd {
+	picker, offer := p.attachmentPicker, p.currentPastedFiles()
+	if picker == nil || offer == nil {
+		return nil
+	}
+	picker.paste = offer
+	return p.preparePaths(picker, offer.paths)
+}
+
 func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.attachmentPicker
-	if (key.String() == "alt+f" || key.String() == "esc") && picker.cancelCapture != nil {
+	if (key.String() == "alt+f" || key.String() == "esc" || key.String() == "ctrl+c") && picker.cancelCapture != nil {
 		picker.cancelCapture()
 	}
-	if key.String() == "alt+f" {
+	if key.String() == "alt+f" || key.String() == "ctrl+c" {
 		p.attachmentPicker = nil
 		p.notice = ""
 		return nil
@@ -358,6 +371,9 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 			picker.row = max(0, min(firstRecovery+len(recoveries)-1, picker.row+1))
 		case "enter":
 			if picker.row < len(picker.choices) && len(files) < api.ReviewAttachmentCount {
+				if picker.choices[picker.row] == "pasted paths" {
+					return p.preparePastedFiles()
+				}
 				if picker.choices[picker.row] == "window" {
 					return p.pickWindow(picker)
 				}
@@ -408,41 +424,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 		if picker.path == "" {
 			return nil
 		}
-		paths := selectedFilePaths(picker.path)
-		if len(paths) == 0 || len(files)+len(paths) > api.ReviewAttachmentCount {
-			p.notice = "up to 100 attachments per message"
-			return nil
-		}
-		routes := p.pickerAttachmentRoutes(picker)
-		if len(routes) == 0 {
-			p.notice = "attachments unavailable in this conversation"
-			return nil
-		}
-		prior := p.pickerPrevious(picker)
-		picker.loading = true
-		p.notice = "preparing " + filepath.Base(paths[0]) + "…"
-		target, epoch, cache := *p.latest.Target, p.latest.Epoch, p.attachmentCache()
-		return func() tea.Msg {
-			picked := passageAttachmentPicked{view: p, picker: picker, captureTarget: &target, epoch: epoch}
-			for _, path := range paths {
-				file, err := fleetclient.PrepareReviewAttachment(p.ctx, path, routes, prior)
-				if err != nil {
-					picked.err = fmt.Errorf("%s · %w", filepath.Base(path), err)
-					break
-				}
-				part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, SourceName: file.SourceName, FileOnly: file.FileOnly}
-				sealed, err := file.Snapshot(filepath.Join(cache, part.CacheID))
-				file.Close()
-				if err != nil {
-					picked.err = fmt.Errorf("could not preserve %s", filepath.Base(path))
-					break
-				}
-				sealed.Close()
-				picked.files = append(picked.files, part)
-				prior = append(prior, part.Descriptor)
-			}
-			return picked
-		}
+		return p.preparePaths(picker, selectedFilePaths(picker.path))
 	default:
 		if !strings.ContainsAny(key.Text, "\x00\r\n") {
 			picker.path += key.Text
@@ -451,7 +433,49 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
+func (p *passageView) preparePaths(picker *passageAttachmentPicker, paths []string) tea.Cmd {
+	prior := p.pickerPrevious(picker)
+	if len(paths) == 0 || len(prior)+len(paths) > api.ReviewAttachmentCount {
+		p.notice = "up to 100 attachments per message"
+		return nil
+	}
+	routes := p.pickerAttachmentRoutes(picker)
+	if len(routes) == 0 {
+		p.notice = "attachments unavailable in this conversation"
+		return nil
+	}
+	ctx, cancel := context.WithCancel(p.ctx)
+	picker.loading, picker.cancelCapture = true, cancel
+	p.notice = "preparing " + filepath.Base(paths[0]) + "…"
+	target, epoch, cache := *p.latest.Target, p.latest.Epoch, p.attachmentCache()
+	return func() tea.Msg {
+		defer cancel()
+		picked := passageAttachmentPicked{view: p, picker: picker, captureTarget: &target, epoch: epoch}
+		for _, path := range paths {
+			if picked.err = ctx.Err(); picked.err != nil {
+				break
+			}
+			file, err := fleetclient.PrepareReviewAttachment(ctx, path, routes, prior)
+			if err != nil {
+				picked.err = fmt.Errorf("%s · %w", filepath.Base(path), err)
+				break
+			}
+			part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, SourceName: file.SourceName, FileOnly: file.FileOnly}
+			sealed, err := file.Snapshot(filepath.Join(cache, part.CacheID))
+			file.Close()
+			if err != nil {
+				picked.err = fmt.Errorf("could not preserve %s", filepath.Base(path))
+				break
+			}
+			sealed.Close()
+			picked.files = append(picked.files, part)
+			prior = append(prior, part.Descriptor)
+		}
+		return picked
+	}
+}
+
+func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 	discard := func() {
 		for _, file := range event.files {
 			event.view.releaseAttachment(file)
@@ -459,42 +483,44 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 	}
 	if event.view != p || p.attachmentPicker != event.picker {
 		discard()
-		return
+		return nil
 	}
 	picker := event.picker
+	offer := picker.paste
+	picker.paste = nil
 	picker.loading = false
 	picker.cancelCapture = nil
 	if event.captureTarget != nil && (p.latest.Target == nil || *p.latest.Target != *event.captureTarget || p.latest.Epoch != event.epoch) {
 		discard()
 		p.notice = "conversation changed during attachment selection"
-		return
+		return nil
 	}
 	if event.err != nil {
 		discard()
 		p.notice = event.err.Error()
-		return
+		return nil
 	}
 	if picker.question != nil {
 		if p.answer != picker.question || !p.questionAllowsFiles() {
 			discard()
 			p.notice = "question changed · review it again"
-			return
+			return nil
 		}
 		if !p.questionFilesFit(event.files) {
 			discard()
 			p.notice = "question file limit reached"
-			return
+			return nil
 		}
 	} else if picker.queue != nil {
 		if !p.queueFormCurrent(picker.queue) || !p.attachmentsFit("queue", picker.queue.queueFiles(append(slices.Clone(picker.queue.queue.added), event.files...))) {
 			discard()
 			p.notice = "these files do not fit this queued message"
-			return
+			return nil
 		}
 	} else if p.latest.Target == nil || !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType) {
 		discard()
 		p.notice = "attachment type became unavailable"
-		return
+		return nil
 	}
 	files := slices.Clone(p.pickerFiles(picker))
 	for _, file := range event.files {
@@ -514,16 +540,42 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 		if problem != "" {
 			discard()
 			p.notice = problem
-			return
+			return nil
+		}
+	}
+	if offer != nil {
+		if !p.visible() || p.currentPastedFiles() != offer {
+			discard()
+			p.attachmentPicker = nil
+			p.notice = "draft changed · files kept out of draft"
+			return nil
+		}
+		if change := offer.change; change.start != change.end || len(change.segments) > 0 {
+			// Journal the prepared files and removal of their literal paths together.
+			dest := p.composerAttachments(picker.note)
+			previous := *dest
+			*dest = files
+			cmd, saved := p.replaceEditor(change.start, change.end, change.segments)
+			if !saved {
+				*dest = previous
+				discard()
+				return nil
+			}
+			p.pastedFiles, p.attachmentPicker, p.notice = nil, nil, ""
+			return cmd
 		}
 	}
 	if !p.setPickerFiles(picker, files) {
 		discard()
-		return
+		return nil
 	}
 	picker.mime, picker.path = "", ""
 	picker.row = len(picker.choices) + len(p.selectedPickerFiles(picker)) - 1
 	p.notice = ""
+	if offer != nil {
+		p.pastedFiles, p.attachmentPicker = nil, nil
+	}
+	return nil
 }
 
 func (p *passageView) paintAttachments(stage func(int, string)) {
@@ -544,7 +596,9 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 	} else {
 		var rows []string
 		for _, mime := range picker.choices {
-			if mime == "clipboard" {
+			if mime == "pasted paths" {
+				rows = append(rows, "attach pasted files")
+			} else if mime == "clipboard" {
 				rows = append(rows, "paste clipboard image")
 			} else if mime == "window" {
 				rows = append(rows, "capture a window")

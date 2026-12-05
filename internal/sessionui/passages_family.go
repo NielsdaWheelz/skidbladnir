@@ -307,6 +307,11 @@ func (p *passageView) activateFamily(target pointerTarget) tea.Cmd {
 		return nil
 	}
 	switch target.kind {
+	case pointerAttachPasted:
+		if target.paste != nil && target.paste == p.currentPastedFiles() {
+			p.openAttachmentPicker()
+			return p.preparePastedFiles()
+		}
 	case pointerVisitReview, pointerCopyReview:
 		return p.handoffCheckoutReview(target)
 	case pointerPassageBack:
