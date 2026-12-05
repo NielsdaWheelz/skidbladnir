@@ -130,6 +130,8 @@ type passageView struct {
 	switchChoices     []api.Profile
 	switchRow         int
 	workNotice        string
+	editorResult      *passageWorkReceipt
+	editorResultText  string
 	windowGeneration  uint64
 	checkout          *checkout.Report
 	diff              *checkoutDiff
@@ -471,7 +473,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case "o", "O", "enter":
 					return p, p.openDiffSelection(value.String())
 				case "r":
-					if pending := p.local.WorkReceipt; pending != nil && pending.Action.Operation == api.ReviewWorkspaceEditorOperation {
+					if pending := p.local.WorkReceipt; p.showsEditorReceipt(pending) {
 						return p, p.workRequest(pending, false)
 					}
 				}
@@ -649,7 +651,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, nil
 	case passageWorkResult:
-		workspaceEditor := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == api.ReviewWorkspaceEditorOperation
+		pending := p.local.WorkReceipt
 		receipt := p.selectedPlanReceipt()
 		planSave := receipt != nil && receipt.ID == event.id
 		cmd := p.settleWork(event)
@@ -657,12 +659,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if planSave && event.view == p {
 			p.notice = p.workNotice
 		}
-		if workspaceEditor && event.view == p {
-			if p.diff != nil {
-				p.diff.notice = p.workNotice
-			} else {
-				p.notice = p.workNotice
-			}
+		if event.view == p && pending != nil && pending.ID == event.id && pending.Action.Operation == api.ReviewWorkspaceEditorOperation {
+			p.editorResult, p.editorResultText = pending, editorLabel(pending)+" · "+p.workNotice
+			p.notice = p.editorResultText
 		}
 		return p, cmd
 	case passageQuestionStaged:

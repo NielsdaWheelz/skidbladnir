@@ -197,7 +197,7 @@ func (p *passageView) showCurrentLines(r codeQuoteResult) {
 		saved.notice = "the source did not verify the saved lines"
 	default:
 		if request.Epoch != "" {
-			live.workspace, live.editor = p.latest.WorkspaceCWD, slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability)
+			live.workspace = p.latest.WorkspaceCWD
 		}
 		p.diff, saved.notice = live, ""
 		return

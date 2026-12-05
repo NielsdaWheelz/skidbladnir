@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,7 +19,7 @@ func (p *passageView) View() tea.View {
 	p.rootPainted = false
 	if p.diff != nil {
 		p.paintCodeQuotes()
-		view := p.diff.View()
+		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), p.editorStatus())
 		view.ReportFocus = true
 		return view
 	}

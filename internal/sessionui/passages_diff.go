@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
@@ -49,7 +50,7 @@ func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.
 		}
 	}
 	p.diff = &checkoutDiff{ground: p.ground,
-		ctx: p.ctx, client: p.client, ref: p.ref, request: req, width: p.width, height: p.height, workspace: p.latest.WorkspaceCWD, editor: slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability),
+		ctx: p.ctx, client: p.client, ref: p.ref, request: req, width: p.width, height: p.height, workspace: p.latest.WorkspaceCWD,
 		book: capturedPage(api.ReviewPage{TabLabel: p.latest.TabLabel}),
 	}
 	if kind == "workspace-diff" && p.stateDir != "" {
@@ -142,7 +143,7 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 		}
 		return p.openWorkspaceFile(source.NewPath, source.Worktree, m)
 	}
-	if !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
+	if !p.diffHasWriter() || !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
 		return nil
 	}
 	if folder {
@@ -158,8 +159,60 @@ func (p *passageView) openWorkspaceFile(path, tree string, parent *checkoutDiff)
 	request.WorkspaceCWD, request.Worktree = page.WorkspaceCWD, tree
 	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, ref: p.ref, client: p.client, request: request,
 		book: capturedPage(api.ReviewPage{}), width: p.width, height: p.height, parent: parent,
-		workspace: page.WorkspaceCWD, editor: slices.Contains(page.Capabilities, api.ReviewWorkspaceEditorCapability)}
+		workspace: page.WorkspaceCWD}
 	return p.diff.fetch("")
+}
+
+func editorArgument(r *passageWorkReceipt, key string) string {
+	var value string
+	_ = json.Unmarshal(r.Action.Arguments[key], &value)
+	return value
+}
+
+func editorLabel(r *passageWorkReceipt) string {
+	path := editorArgument(r, "path")
+	if path == "." {
+		path = editorArgument(r, "workspace")
+	}
+	return displaytext.SingleLine(path)
+}
+
+func (p *passageView) diffHasWriter() bool {
+	m := p.diff
+	return m != nil && p.latest.Target != nil && p.workScope(*p.latest.Target, p.latest.Epoch) &&
+		m.workspace != "" && m.workspace == p.latest.WorkspaceCWD &&
+		(m.request.Epoch == p.latest.Epoch || m.fileEpoch == p.latest.Epoch)
+}
+
+// Reopened readers use the journaled action. The named receipt lookup also
+// works outside its original file or writer.
+func (p *passageView) showsEditorReceipt(r *passageWorkReceipt) bool {
+	if r == nil || r.Action.Operation != api.ReviewWorkspaceEditorOperation || !p.diffHasWriter() ||
+		r.Target != *p.latest.Target || r.Epoch != p.latest.Epoch || editorArgument(r, "workspace") != p.diff.workspace {
+		return false
+	}
+	path, tree := editorArgument(r, "path"), editorArgument(r, "worktree")
+	if path == "." {
+		return tree == ""
+	}
+	source, ok := p.diff.selectedFile()
+	return ok && source.NewPath == path && source.Worktree == tree
+}
+
+func (p *passageView) editorStatus() string {
+	if r := p.local.WorkReceipt; p.showsEditorReceipt(r) {
+		if p.workBusy {
+			return "checking host editor · " + editorLabel(r)
+		}
+		if p.editorResult != nil && p.editorResult.ID == r.ID {
+			return "r check result · " + p.editorResultText
+		}
+		return "r check host editor result · " + editorLabel(r)
+	}
+	if p.showsEditorReceipt(p.editorResult) {
+		return p.editorResultText
+	}
+	return ""
 }
 
 func (p *passageView) launchHostEditor(source api.ReviewSource) tea.Cmd {
@@ -174,9 +227,9 @@ func (p *passageView) launchHostEditor(source api.ReviewSource) tea.Cmd {
 		args["worktree"], _ = json.Marshal(source.Worktree)
 	}
 	command := p.startWorkControl(*p.latest.Target, p.latest.Epoch, api.ReviewAction{Operation: api.ReviewWorkspaceEditorOperation, Arguments: args})
-	if p.diff != nil {
+	if p.diff != nil && command == nil {
 		p.diff.notice = p.workNotice
-	} else {
+	} else if p.diff == nil {
 		p.notice = p.workNotice
 	}
 	return command

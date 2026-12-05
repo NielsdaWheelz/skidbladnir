@@ -233,9 +233,12 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   offsets count graphemes and each citation chip counts as one. does not send.
 `},
 	{"enter", `skid enter HANDLE [--pane %ID]
-  in managed chat, / or ctrl+g opens commands. ctrl+c cancels the current
-  interaction. ctrl+b then d leaves the agent running and returns to the caller.
-  ctrl-] also leaves chat. in a skid shell, ctrl-] then d detaches.
+  in managed chat, ctrl+g opens commands. / also opens them when the prompt
+  has no text or references, even with files attached. ctrl+c dismisses the
+  foreground interaction or asks to stop the current turn.
+  ctrl+b then d detaches the whole visit and leaves the agent running.
+  ctrl-] goes back from a quote or side chat, or leaves the main chat.
+  in a skid shell, ctrl-] then d detaches.
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},

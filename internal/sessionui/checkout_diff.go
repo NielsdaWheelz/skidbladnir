@@ -98,7 +98,6 @@ type checkoutDiff struct {
 	fileEpoch     string // selected checkout file; the diff request itself is scoped by worktree
 	visualCancel  context.CancelFunc
 	workspace     string
-	editor        bool
 	editPath      int
 	parent        *checkoutDiff
 	ctx           context.Context
@@ -349,7 +348,9 @@ func (m *checkoutDiff) fileHeading(status string) string {
 	return heading
 }
 
-func (m *checkoutDiff) View() tea.View {
+func (m *checkoutDiff) View() tea.View { return m.render(false, "") }
+
+func (m *checkoutDiff) render(editor bool, editorStatus string) tea.View {
 	if m.width < 5 || m.height < 5 {
 		return tea.NewView("")
 	}
@@ -402,6 +403,9 @@ func (m *checkoutDiff) View() tea.View {
 		lines[0] = " saved lines · " + displaytext.SingleLine(chip.Label()) + " · esc back"
 		lines[1] = " " + m.ground.renderLine(line{{text: "saved copy", bold: true}}) + " · revision " +
 			ansi.Truncate(displaytext.SingleLine(chip.Revision), 12, "") + " · the current file may differ"
+	}
+	if editorStatus != "" {
+		lines[1] = strings.TrimRight(" "+editorStatus+"  "+lines[1], " ")
 	}
 	if len(m.book.page.Blocks) == 0 && m.notice == "" {
 		switch m.request.Kind {
@@ -492,7 +496,7 @@ func (m *checkoutDiff) View() tea.View {
 			if m.request.Kind != "workspace-file" && m.inWorkspace(source) {
 				hints = append(hints, "enter view "+displaytext.SingleLine(source.NewPath))
 			}
-			if m.editor {
+			if editor && m.inWorkspace(source) {
 				if m.request.Kind == "edits" {
 					hints = append(hints, "o open working file in host editor")
 				} else {
@@ -500,7 +504,7 @@ func (m *checkoutDiff) View() tea.View {
 				}
 			}
 		}
-		if m.editor {
+		if editor {
 			hints = append(hints, "O open folder")
 		}
 		lines[m.height-1] = " " + strings.Join(hints, "  ·  ")

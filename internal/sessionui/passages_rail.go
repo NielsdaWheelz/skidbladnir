@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -111,8 +110,7 @@ func (p *passageView) checkoutReview(file *api.ReviewFile) tea.Cmd {
 	}
 	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref,
 		request:   checkoutRequest(p.ref, p.checkout.Folder, file, "uncommitted", ""),
-		workspace: p.checkout.Folder, fileEpoch: p.latest.Epoch, width: p.width, height: p.height,
-		editor: slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability)}
+		workspace: p.checkout.Folder, fileEpoch: p.latest.Epoch, width: p.width, height: p.height}
 	return p.diff.fetch("")
 }
 
