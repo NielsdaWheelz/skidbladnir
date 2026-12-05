@@ -3,13 +3,13 @@ package agentcontrol
 import (
 	"context"
 	"fmt"
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
-	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"

@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentcli"
-	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
-	"github.com/NielsdaWheelz/skidbladnir/internal/install"
-	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"io"
 	"os"
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentcli"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
+	"github.com/NielsdaWheelz/skidbladnir/internal/install"
+	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 const (

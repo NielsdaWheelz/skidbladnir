@@ -3,11 +3,11 @@ package agentcontrol
 import (
 	"context"
 	"errors"
-	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"net"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"

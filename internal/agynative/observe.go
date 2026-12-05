@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -138,6 +139,9 @@ func Observe(ctx context.Context, kind string, input io.Reader) error {
 			return nil
 		}
 		if o.ExecutableBase() == "agy" {
+			if agent, ok := agentruntime.Classify(o); !ok || agent.Provider != agentruntime.ProviderAntigravity {
+				return nil
+			}
 			actor = o
 			break
 		}
@@ -255,9 +259,6 @@ func writeUsage(ctx context.Context, home string, next HomeUsage) error {
 				}
 				break
 			}
-		}
-		if prev.Plan == next.Plan && reflect.DeepEqual(prev.Reading.Buckets, next.Reading.Buckets) {
-			return nil
 		}
 	}
 	data, err := json.Marshal(next)
