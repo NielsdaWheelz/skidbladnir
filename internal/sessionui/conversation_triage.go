@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ type triageAction struct {
 	machine, thread, id string
 	change              api.AppLifecycleChange
 	seen                *api.AppLifecycle
+	provider            string
 }
 type triageOutcome struct {
 	action  triageAction
@@ -109,14 +109,13 @@ func (n *triageNotice) run(ctx context.Context, client *fleetclient.Client, acti
 		for _, a := range actions {
 			var r api.AppLifecycleReceipt
 			var e error
-			if a.change.Operation == "regenerate-title" && observing[a.id] {
+			if observing[a.id] {
 				r, e = client.ConversationLifecycle(ctx, a.machine, a.thread, a.id, nil)
-				var f *fleetclient.Failure
-				if errors.As(e, &f) && f.Code == "LifecycleNotFound" {
+			} else {
+				a.id, e = rememberSavedVisibility(ctx, client, a)
+				if e == nil {
 					r, e = client.EditTriage(ctx, a.machine, a.thread, a.id, a.change, a.seen)
 				}
-			} else {
-				r, e = client.EditTriage(ctx, a.machine, a.thread, a.id, a.change, a.seen)
 			}
 			results = append(results, triageOutcome{a, r, e})
 		}
@@ -131,6 +130,10 @@ func (n *triageNotice) run(ctx context.Context, client *fleetclient.Client, acti
 					r.receipt, r.err = client.ConversationLifecycle(ctx, a.machine, a.thread, a.id, nil)
 				}
 			}
+		}
+		for i := range results {
+			r := &results[i]
+			r.err = finishSavedVisibility(ctx, client, r.action, r.receipt, r.err)
 		}
 		return triageBatch{n, results}
 	}
@@ -214,7 +217,8 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 		}})
 	}
 	canSnooze, canSettle, pinned := true, false, false
-	for _, row := range p.selected {
+	for _, selected := range p.selected {
+		row := selected.row
 		canSnooze = canSnooze && row.Lifecycle.CanQueueSnooze
 		canSettle = canSettle || row.Lifecycle.State != "settled"
 		pinned = pinned || row.Lifecycle.PinnedAt != ""
@@ -246,20 +250,31 @@ func (m *model) runSelected(p *conversationPicker, op, until string) tea.Cmd {
 		until = wake.Format(time.RFC3339)
 	}
 	var actions []triageAction
-	for _, row := range p.selected {
+	for _, selected := range p.selected {
+		if reason := m.savedScopeProblem(selected.scope); reason != "" {
+			p.problem = reason
+			return nil
+		}
+		row := selected.row
+		if row.Lifecycle == nil {
+			p.problem = "visibility changed"
+			return nil
+		}
 		if op == "settle" && row.Lifecycle.State == "settled" || op == "unpin" && row.Lifecycle.PinnedAt == "" {
 			continue
 		}
-		q := api.AppLifecycleChange{Operation: op, Until: until, Selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: row.Conversation.Account, CWD: row.CWD}}
+		q := api.AppLifecycleChange{Operation: op, Until: until, Selection: &api.SavedConversationScope{Profile: selected.scope.profile, Account: row.Conversation.Account, CWD: row.CWD}}
 		if op == "mark-unread" {
 			q.CompletedRevision = row.Lifecycle.CompletedRevision
 		}
 		if op == "delete" {
 			q.Confirm = true
 		}
-		actions = append(actions, triageAction{p.scope.machine, row.Conversation.Thread, newUUID(), q, row.Lifecycle})
+		actions = append(actions, triageAction{selected.scope.machine, row.Conversation.Thread, newUUID(), q, row.Lifecycle, selected.scope.provider})
 	}
 	p.bulk, p.bulkConfirm, p.selected = false, false, nil
+	m.savedBrowser.selected = nil
+	p.screen, p.choice = "actions", 0
 	return m.triage.run(m.ctx, m.client, actions)
 }
 
@@ -271,41 +286,5 @@ func syncTriage(ctx context.Context, client *fleetclient.Client) tea.Cmd {
 			return triageSynced(true)
 		}
 		return nil
-	}
-}
-
-// Project pending changes over the last scoped server pages. A thread moved on
-// this device can be found on its destination shelf while the host is offline.
-func (p *conversationPicker) project(pending map[string]api.AppLifecycleReceipt) {
-	p.pending = pending
-	key := [3]string{p.cwd, p.query, p.shelfLabel()}
-	seen := map[string]bool{}
-	source := p.cached[key]
-	p.page = api.AgentConversationPage{Truncated: source.Truncated}
-	add := func(row api.AgentConversationRow, other bool) {
-		id := row.Conversation.Thread
-		if seen[id] {
-			return
-		}
-		if q, ok := pending[id]; ok {
-			if q.Lifecycle.State+" conversations" != key[2] {
-				return
-			}
-			row.Lifecycle = q.Lifecycle
-			row.Pinned = new(bool)
-			*row.Pinned = q.Lifecycle.PinnedAt != ""
-		} else if other {
-			return
-		}
-		seen[id] = true
-		p.page.Conversations = append(p.page.Conversations, row)
-	}
-	for _, row := range source.Conversations {
-		add(row, false)
-	}
-	for _, shelf := range []string{"active conversations", "snoozed conversations", "settled conversations"} {
-		for _, row := range p.cached[[3]string{p.cwd, p.query, shelf}].Conversations {
-			add(row, true)
-		}
 	}
 }

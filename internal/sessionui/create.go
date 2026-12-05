@@ -629,7 +629,7 @@ func (m *model) draftKeys() []key {
 				}
 				return m.foldRoom(fold{kind: foldConversations})
 			},
-			act: func(m *model) tea.Cmd { return m.openConversationPicker(true) }})
+			act: (*model).openWorktrees})
 	}
 	if m.form.retained != nil {
 		keys = append(keys, key{keys: []string{"ctrl+n"}, show: "ctrl-n", label: "new conversation", rank: 3,

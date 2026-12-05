@@ -35,6 +35,8 @@ type savedSource struct {
 }
 
 type savedCatalog struct {
+	roster       []savedEnrollment
+	started      time.Time
 	shelf, query string
 	sources      []*savedSource
 	ctx          context.Context

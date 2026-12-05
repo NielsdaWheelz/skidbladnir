@@ -11,6 +11,7 @@ import (
 
 type savedHistoryView struct {
 	machine, thread, title string
+	selection              *api.SavedConversationScope
 	page                   api.ThreadReferencePage
 	previous               []string
 	after                  string
@@ -30,7 +31,7 @@ func (h *savedHistoryView) read(m *model, after string) tea.Cmd {
 	h.page = api.ThreadReferencePage{}
 	h.row, h.link, h.top = 0, 0, 0
 	return func() tea.Msg {
-		p, err := m.client.ReadAppHistory(m.ctx, h.machine, api.AppHistoryRequest{Thread: h.thread, After: after})
+		p, err := m.client.ReadAppHistory(m.ctx, h.machine, api.AppHistoryRequest{Thread: h.thread, After: after, Selection: h.selection})
 		return savedHistoryRead{h, p, err}
 	}
 }
@@ -83,6 +84,7 @@ func (m *model) savedHistoryKeys(p *conversationPicker) []key {
 			h.file = nil
 		} else {
 			p.history = nil
+			return m.closeSavedDetail(p)
 		}
 		return nil
 	}}
@@ -133,7 +135,7 @@ func (m *model) savedHistoryKeys(p *conversationPicker) []key {
 	if len(msg.LinkedFiles) > 0 {
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "inspect file", rank: 1, act: func(*model) tea.Cmd {
 			var cmd tea.Cmd
-			h.file, cmd = newLinkedFile(m.ctx, m.client, fleetclient.LinkedFileSource{Machine: h.machine, Saved: api.AppHistoryRequest{Thread: h.thread, Item: msg.ID}, Link: msg.LinkedFiles[h.link]})
+			h.file, cmd = newLinkedFile(m.ctx, m.client, fleetclient.LinkedFileSource{Machine: h.machine, Saved: api.AppHistoryRequest{Thread: h.thread, Item: msg.ID, Selection: h.selection}, Link: msg.LinkedFiles[h.link]})
 			return cmd
 		}})
 		if len(msg.LinkedFiles) > 1 {

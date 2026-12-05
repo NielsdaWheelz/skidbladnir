@@ -3,7 +3,7 @@ package sessionui
 import (
 	"context"
 	"errors"
-	"fmt"
+
 	"strings"
 	"time"
 
@@ -16,7 +16,7 @@ type lifecycleMenu struct {
 	undo                                 *triageNotice
 	ctx                                  context.Context
 	client                               *fleetclient.Client
-	machine, thread                      string
+	machine, thread, provider            string
 	current                              *api.AppLifecycle
 	selection                            *api.SavedConversationScope
 	id                                   string
@@ -38,7 +38,14 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 	l.busy, l.missing = true, false
 	if change != nil {
 		change.Selection = l.selection
-		l.change, l.id = change, newUUID()
+		a := triageAction{l.machine, l.thread, newUUID(), *change, l.current, l.provider}
+		id, err := rememberSavedVisibility(l.ctx, l.client, a)
+		if err != nil {
+			l.busy = false
+			l.notice = "could not save local reminder · change not sent"
+			return nil
+		}
+		l.change, l.id = change, id
 	}
 	id, q := l.id, l.change
 	if observe {
@@ -50,6 +57,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 		var err error
 		if q != nil {
 			result, err = l.client.EditTriage(l.ctx, l.machine, l.thread, id, *q, seen)
+			err = finishSavedVisibility(l.ctx, l.client, triageAction{l.machine, l.thread, id, *q, seen, l.provider}, result, err)
 		} else if local, ok := l.client.PendingTriages(l.ctx, l.machine)[l.thread]; id == "" && ok {
 			result = local
 		} else {
@@ -66,14 +74,14 @@ func (l *lifecycleMenu) accept(r lifecycleReply) {
 			l.missing = true
 			l.notice = "the host has no record of this change"
 		} else if l.id != "" {
-			l.notice = "change unconfirmed · press r to check"
+			l.notice = "change unconfirmed · check again"
 		} else {
-			l.notice = "visibility unavailable · press r to check"
+			l.notice = "visibility unavailable · check again"
 		}
 		return
 	}
 	if l.id != "" && l.change != nil && r.result.ID == l.id && (r.result.State == "applied" || r.result.State == "queued") {
-		l.undo.remember(triageAction{l.machine, l.thread, l.id, *l.change, l.current})
+		l.undo.remember(triageAction{l.machine, l.thread, l.id, *l.change, l.current, l.provider})
 	}
 	if r.result.Lifecycle != nil && r.result.State != "queued" {
 		if serverTime, err := time.Parse(time.RFC3339Nano, r.result.Lifecycle.ObservedAt); err == nil {
@@ -107,9 +115,9 @@ func (l *lifecycleMenu) lines() []string {
 		case "archived":
 			lines = append(lines, "restore before reopening or sending.")
 		case "snoozed":
-			lines = append(lines, "work keeps running.", "saved conversations → snoozed", "wake now returns it to active.")
+			lines = append(lines, "work keeps running.", "resume → snoozed", "wake now returns it to active.")
 		case "settled":
-			lines = append(lines, "the session is closed.", "saved conversations → settled", "return to active, then reopen.")
+			lines = append(lines, "closed chats appear in resume → visible.")
 		default:
 			lines = append(lines, "snooze keeps work running.", "settle closes the idle session.", "find both in saved conversations.")
 		}
@@ -127,10 +135,10 @@ func (l *lifecycleMenu) lines() []string {
 		return append(lines, "checking…")
 	}
 	if l.missing {
-		return append(lines, "r   retry the same change", "esc back")
+		return append(lines, "r   check again", "esc back")
 	}
 	if l.id != "" || l.current == nil {
-		return append(lines, "r   check", "esc back")
+		return append(lines, "r   check again", "esc back")
 	}
 	if l.current.State == "deleted" {
 		return append(lines, "esc back")
@@ -215,7 +223,7 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		return l.undo.reverse(l.ctx, l.client), false
 	}
 	if key == "r" {
-		return l.send(nil, !l.missing), false
+		return l.send(nil, true), false
 	}
 	if l.current == nil || l.id != "" {
 		return nil, false
@@ -300,24 +308,4 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	return l.send(&q, false), false
-}
-
-func (p *conversationPicker) nextShelf() {
-	switch p.shelf {
-	case "", "active":
-		p.shelf = "snoozed"
-	case "snoozed":
-		p.shelf = "settled"
-	case "settled":
-		p.shelf = "archived"
-	default:
-		p.shelf = "active"
-	}
-}
-func (p *conversationPicker) shelfLabel() string {
-	s := p.shelf
-	if s == "" {
-		s = "active"
-	}
-	return fmt.Sprintf("%s conversations", s)
 }

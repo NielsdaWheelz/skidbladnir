@@ -1,0 +1,326 @@
+package sessionui
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+)
+
+func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	b := &m.savedBrowser
+	if m.view.kind != viewResume || m.fold.kind != foldNone || m.busy {
+		return nil, false
+	}
+	k := msg.String()
+	if b.typing {
+		switch k {
+		case "esc":
+			return m.leaveSavedBrowser(), true
+		case "enter":
+			b.typing = false
+			m.rebuild()
+			return nil, true
+		case "backspace":
+			_, n := utf8.DecodeLastRuneInString(b.query)
+			b.query = b.query[:len(b.query)-n]
+		default:
+			if msg.Text == "" || len(b.query)+len(msg.Text) > 256 || strings.ContainsFunc(msg.Text, displaytext.IsControl) {
+				return nil, true
+			}
+			b.query += msg.Text
+		}
+		b.limit = savedPageSize
+		return m.refreshSavedBrowser(), true
+	}
+	row := m.selectedEntry()
+	if k == "tab" && row != nil && row.saved != nil {
+		b.focusing = !b.focusing || b.actionFocus != row.key
+		b.actionFocus = row.key
+		m.rebuild()
+		return nil, true
+	}
+	if k == "down" && row != nil && row.key.kind == browserSource && row.key.id == "more" {
+		return m.moreSaved(), true
+	}
+	return nil, false
+}
+
+func (m *model) moreSaved() tea.Cmd {
+	m.savedBrowser.limit += savedPageSize
+	m.rebuild()
+	return m.fetchSavedPages()
+}
+
+func (m *model) savedBrowserKeys() []key {
+	b := &m.savedBrowser
+	var keys []key
+	full := m.view.kind == viewResume
+	if full {
+		keys = append(keys, key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: (*model).leaveSavedBrowser},
+			key{keys: []string{"/"}, show: "/", label: "search", rank: 1, act: func(m *model) tea.Cmd { b.typing, b.focusing = true, false; m.rebuild(); return nil }},
+			key{keys: []string{"f"}, show: "f", label: "filters", rank: 2, act: func(m *model) tea.Cmd { m.openSavedDetail(m.selectedEntry(), "filters"); return nil }})
+	}
+	r := m.selectedEntry()
+	if r == nil {
+		return keys
+	}
+	row := *r
+	switch row.key.kind {
+	case browserSaved:
+		choose := "resume"
+		if row.saved.row.Archived {
+			choose = "offer restore"
+		}
+		if full && b.focusing && b.actionFocus == row.key {
+			choose = "row actions"
+		}
+		keys = append(keys, key{keys: []string{"space", " "}, show: "space", label: "preview", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, true) }},
+			key{keys: []string{"enter"}, show: "enter", label: choose, rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }},
+			key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "visibility", rank: 2, act: func(m *model) tea.Cmd { return m.savedVisibility(&row) }})
+		if full {
+			keys = append(keys, key{keys: []string{"tab"}, show: "tab", label: "row actions", rank: 1, act: func(m *model) tea.Cmd { return m.openSavedActions(row) }})
+		}
+	case browserPending, browserSource:
+		label := row.title
+		if row.key.kind == browserPending {
+			label = "check again"
+		}
+		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: label, rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }})
+	}
+	return keys
+}
+
+func (m *model) openSavedDetail(row *browserRow, screen string) *conversationPicker {
+	p := &conversationPicker{screen: screen}
+	if row != nil {
+		p.anchor, p.target, p.scope = row.key, row.saved, row.key.scope
+	}
+	m.savedBrowser.focusing = false
+	m.fold = fold{kind: foldConversations, conversations: p}
+	m.inform("")
+	return p
+}
+
+func (m *model) closeSavedDetail(p *conversationPicker) tea.Cmd {
+	p.stop()
+	m.fold = fold{}
+	m.rebuild()
+	if i := m.browserKeyIndex(p.anchor); i >= 0 {
+		m.navigateRow(i)
+	}
+	return nil
+}
+
+func (m *model) openSavedActions(row browserRow) tea.Cmd {
+	if row.saved == nil {
+		return nil
+	}
+	m.openSavedDetail(&row, "actions")
+	return nil
+}
+
+func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
+	if row.key.kind == browserPending {
+		for _, change := range m.savedBrowser.pending {
+			if change.ID == row.key.id && change.Machine == row.key.scope.machine {
+				p := m.openSavedDetail(&row, "pending")
+				return m.openSavedReminder(p, change, !preview)
+			}
+		}
+		return m.readSavedReminders()
+	}
+	if row.key.kind == browserSource {
+		switch row.key.id {
+		case "resume":
+			return m.openResumeBrowser()
+		case "more":
+			return m.moreSaved()
+		case "filters":
+			m.openSavedDetail(&row, "filters")
+		case "search":
+			m.savedBrowser.typing = true
+		case "reminders":
+			return m.readSavedReminders()
+		case "unavailable", "empty":
+			return m.invalidateSavedCatalog()
+		}
+		return nil
+	}
+	if row.saved == nil {
+		return nil
+	}
+	r := *row.saved
+	if problem := m.savedScopeProblem(r.scope); problem != "" {
+		m.fail(problem)
+		return nil
+	}
+	if !preview && m.savedBrowser.focusing && m.savedBrowser.actionFocus == row.key {
+		return m.openSavedActions(row)
+	}
+	if preview {
+		p := m.openSavedDetail(&row, "preview")
+		p.history = &savedHistoryView{machine: r.scope.machine, thread: r.row.Conversation.Thread, title: r.row.Name, selection: &api.SavedConversationScope{Profile: r.scope.profile, Account: r.scope.account, CWD: r.row.CWD}}
+		return p.history.read(m, "")
+	}
+	p := m.openSavedDetail(&row, "open")
+	if r.row.Archived {
+		p.screen = "restore"
+		return nil
+	}
+	return m.checkSavedWriter(p)
+}
+
+func (m *model) savedOptions(p *conversationPicker) []key {
+	option := func(k, label string, act func(*model) tea.Cmd) key {
+		return key{keys: []string{k}, show: k, label: label, rank: 2, act: act}
+	}
+	var options []key
+	switch p.screen {
+	case "filters":
+		for i, s := range []string{"recent", "snoozed", "archived"} {
+			options = append(options, option(fmt.Sprint(i+1), savedShelfLabel(s), func(m *model) tea.Cmd {
+				m.savedBrowser.shelf, m.savedBrowser.limit = s, savedPageSize
+				m.closeSavedDetail(p)
+				return m.refreshSavedBrowser()
+			}))
+		}
+	case "restore":
+		options = append(options, option("r", "restore and resume", func(m *model) tea.Cmd { return m.checkSavedWriter(p) }))
+	case "delete":
+		options = append(options, option("d", "delete permanently", func(m *model) tea.Cmd {
+			if p.target == nil || p.confirmDelete == nil {
+				return nil
+			}
+			return m.changeSavedConversation(*p.confirmDelete, "thread.delete_archived", true)
+		}))
+	case "bulk":
+		for _, k := range m.bulkConversationKeys(p) {
+			if !slices.Contains(k.keys, "esc") {
+				options = append(options, k)
+			}
+		}
+	case "order":
+		return m.savedOrderOptions(p)
+	case "actions", "visibility":
+		if p.target == nil {
+			return nil
+		}
+		s := *p.target
+		r := s.row
+		if p.screen == "actions" {
+			options = append(options, option("v", "visibility", func(m *model) tea.Cmd { return m.openSavedVisibility(p) }))
+			if r.PinOperation != "" {
+				options = append(options, option("p", strings.TrimPrefix(strings.TrimPrefix(r.PinOperation, "thread."), "app."), func(m *model) tea.Cmd { return m.changeSavedConversation(r, r.PinOperation, false) }))
+			}
+			if !r.Archived && r.Lifecycle != nil {
+				if r.Lifecycle.State == "active" {
+					options = append(options, option("o", "reorder", func(m *model) tea.Cmd { return m.readSavedOrder(p) }))
+				}
+				label := "select for bulk actions"
+				i := slices.IndexFunc(m.savedBrowser.selected, func(v retainedSelection) bool { return v.identity() == s.identity() })
+				if i >= 0 {
+					label = "remove from selection"
+				}
+				options = append(options, option("s", label, func(m *model) tea.Cmd {
+					b := &m.savedBrowser
+					if i < 0 {
+						b.selected = append(b.selected, s)
+					} else {
+						b.selected = slices.Delete(b.selected, i, i+1)
+					}
+					return m.closeSavedDetail(p)
+				}))
+			}
+			if n := len(m.savedBrowser.selected); n > 0 {
+				options = append(options, option("b", fmt.Sprintf("manage %d selected", n), func(m *model) tea.Cmd {
+					p.selected = slices.Clone(m.savedBrowser.selected)
+					p.bulk, p.screen, p.choice = true, "bulk", 0
+					return nil
+				}))
+			}
+		}
+		if p.screen == "visibility" && r.Lifecycle == nil && !r.Archived {
+			options = append(options, option("a", "archive conversation", func(m *model) tea.Cmd { return m.changeSavedConversation(r, "app.archive", false) }))
+		}
+		if r.Archived && r.DeleteArchived {
+			options = append(options, option("d", "delete native archive…", func(*model) tea.Cmd { p.screen, p.confirmDelete, p.choice = "delete", &r, 0; return nil }))
+		}
+		for _, change := range m.savedBrowser.pending {
+			if q := change.Request.Conversation; change.Machine == s.scope.machine && q.Thread == r.Conversation.Thread && q.MatchesAccount(s.scope.provider, s.scope.account) {
+				options = append(options, option(fmt.Sprint(len(options)+1), "check again · "+savedChangeLabel(change), func(m *model) tea.Cmd { return m.openSavedReminder(p, change, true) }))
+			}
+		}
+		if label := m.triage.caption(); label != "" {
+			options = append(options, option("u", label, func(m *model) tea.Cmd { return m.triage.reverse(m.ctx, m.client) }))
+		}
+	}
+	return options
+}
+
+func (m *model) savedDetailKeys(p *conversationPicker) []key {
+	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
+		if p.screen == "bulk" && (p.bulkCustom || p.bulkConfirm) {
+			p.bulkCustom, p.bulkConfirm, p.choice = false, false, 0
+			return nil
+		}
+		return m.closeSavedDetail(p)
+	}}
+	options := m.savedOptions(p)
+	keys := []key{back}
+	if p.sendingChange || p.planning || p.search != nil || p.lifecycle != nil || len(options) == 0 {
+		return keys
+	}
+	pick := min(p.choice, len(options)-1)
+	keys = append(keys, key{keys: []string{"up"}, show: "↑↓", label: "choose", rank: 2, act: func(*model) tea.Cmd { p.choice = max(0, pick-1); return nil }},
+		key{keys: []string{"down"}, act: func(*model) tea.Cmd { p.choice = min(len(options)-1, pick+1); return nil }},
+		key{keys: []string{"enter"}, show: "enter", label: options[pick].label, rank: 1, can: options[pick].can, act: options[pick].act})
+	return append(keys, options...)
+}
+
+func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
+	title := map[string]string{"filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "checking for an existing writer…", "order": "reorder in this profile", "delete": "permanently delete native history?", "bulk": "selected chats"}[p.screen]
+	var out []line
+	if p.changeResult != nil {
+		out = append(out, p.changeResult.line())
+	}
+	if p.problem != "" {
+		out = append(out, line{{text: p.problem, role: goldRole}})
+	}
+	if p.bulk {
+		if text := m.triage.status(); text != "" {
+			out = append(out, line{{text: text}})
+		}
+		if p.bulkConfirm {
+			title = fmt.Sprintf("permanently delete %d selected app histories?", len(p.selected))
+		}
+		if p.bulkCustom {
+			title = "wake at · local yyyy-mm-dd hh:mm  " + p.bulkWake
+		}
+	}
+	if p.target != nil {
+		title += " · " + cmp.Or(displaytext.SingleLine(p.target.row.Name), "untitled")
+	}
+	out = append(out, line{{text: title, bold: true}})
+	if p.sendingChange || p.planning || p.search != nil {
+		return append(out, line{{text: "checking…"}})
+	}
+	options := m.savedOptions(p)
+	room := max(0, capacity-len(out))
+	pick := min(p.choice, len(options)-1)
+	start := max(0, pick-room+1)
+	for i := start; i < min(start+room, len(options)); i++ {
+		label := options[i].show + "  " + options[i].label
+		if i == pick {
+			out = append(out, line{{text: "› " + label, role: goldRole, bold: true}})
+		} else {
+			out = append(out, line{{text: "  " + label}})
+		}
+	}
+	return out
+}
