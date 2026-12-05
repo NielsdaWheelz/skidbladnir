@@ -3,7 +3,9 @@ package quota
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"log/slog"
 	"os"
@@ -137,7 +139,9 @@ func (observer *Observer) observe(parent context.Context, key agentruntime.Profi
 		if usage.Profile.Provider == agentruntime.ProviderAntigravity && usage.Scope != "" {
 			sample, err := agynative.Usage(usage.Profile.Home)
 			if err == nil && sample.Reading.Valid() {
-				usage.Principal = strings.ToLower(sample.Login)
+				if sample.Login != "" {
+					usage.Principal = fmt.Sprintf("%x", sha256.Sum256([]byte("antigravity-account\x00"+strings.ToLower(sample.Login))))
+				}
 				usage.BindingAt = sample.Reading.SnapshotAt
 				if usage.Principal != "" && strings.EqualFold(sample.Login, usage.Profile.AccountEmail) {
 					usage.Antigravity, usage.BindingState = sample, BindingVerified

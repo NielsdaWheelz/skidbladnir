@@ -44,25 +44,32 @@ func (p Profile) Surface() api.ProfileSurface {
 	}
 }
 
+// ConfiguredProvider maps an admitted configuration spelling to its public identity.
+func ConfiguredProvider(name string) Provider {
+	switch name {
+	case "antigravity":
+		return ProviderAntigravity
+	case "codex":
+		return ProviderCodex
+	case "claude":
+		return ProviderClaude
+	default:
+		return ""
+	}
+}
+
 // ResolveProfiles builds launch identities from settings this host has already admitted.
 // Claude's keychain selector preserves the exact configured directory, even if it is a symlink.
 func ResolveProfiles(settings hostconfig.Settings, home string) []Profile {
 	profiles := make([]Profile, 0, len(settings.Profiles))
 	for _, item := range settings.Profiles {
 		profile := Profile{Key: ProfileKey(item.Name), Label: item.Label, Command: item.Command, AccountEmail: item.AccountEmail}
-		switch item.Provider {
-		case "":
-		case "antigravity":
-			profile.Provider = ProviderAntigravity
-		case "codex":
-			profile.Provider = ProviderCodex
-		case "claude":
-			profile.Provider = ProviderClaude
-			if item.Home != filepath.Join(home, ".claude") {
-				profile.ClaudeConfigDir = item.Home
-			}
-		default:
+		profile.Provider = ConfiguredProvider(item.Provider)
+		if profile.Provider == "" && item.Provider != "" {
 			panic("unadmitted profile provider")
+		}
+		if profile.Provider == ProviderClaude && item.Home != filepath.Join(home, ".claude") {
+			profile.ClaudeConfigDir = item.Home
 		}
 		if profile.Provider != "" {
 			profile.AuthHome = item.Home

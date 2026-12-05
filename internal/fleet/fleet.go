@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
@@ -233,13 +234,8 @@ func (d document) local() Local {
 	l.AppliedRevision = d.Applied.ApplyStatus.AppliedConfigRevision
 	if d.Fleet.State.Settings != nil {
 		for _, profile := range d.Fleet.State.Settings.Profiles {
-			switch profile.Provider {
-			case "codex", "claude":
-				provider := "Codex"
-				if profile.Provider == "claude" {
-					provider = "Claude"
-				}
-				l.QuotaProfiles = append(l.QuotaProfiles, api.QuotaProfile{Key: profile.Name, Label: profile.Label, Provider: provider})
+			if provider := agentruntime.ConfiguredProvider(profile.Provider); provider != "" {
+				l.QuotaProfiles = append(l.QuotaProfiles, api.QuotaProfile{Key: profile.Name, Label: profile.Label, Provider: provider.String()})
 			}
 		}
 		l.Push = d.Fleet.State.Settings.AndroidPush
