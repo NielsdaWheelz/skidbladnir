@@ -46,13 +46,13 @@ func (p *passageView) currentRecipient() (passageRecipient, bool) {
 	}
 	profiles := p.browser.peers[i].Profiles
 	for _, profile := range profiles {
-		if !profile.Managed || profile.Key != t.Profile || !c.MatchesAccount(profile.Provider, profile.AccountScope) {
+		if profile.Surface != api.SurfaceManaged || profile.Key != t.Profile || !c.MatchesAccount(profile.Provider, profile.AccountScope) {
 			continue
 		}
 		label := cmp.Or(displaytext.SingleLine(profile.Label), profile.Key)
 		if slices.ContainsFunc(profiles, func(other api.Profile) bool {
 			name := cmp.Or(displaytext.SingleLine(other.Label), other.Key)
-			return other.Managed && other.Key != profile.Key && strings.EqualFold(other.Provider, profile.Provider) && strings.EqualFold(name, label)
+			return other.Surface == api.SurfaceManaged && other.Key != profile.Key && strings.EqualFold(other.Provider, profile.Provider) && strings.EqualFold(name, label)
 		}) {
 			label += " (" + profile.Key + ")"
 		}

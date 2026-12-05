@@ -266,7 +266,7 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 			return nil
 		}
 		for _, p := range peer.Profiles {
-			if p.Managed && p.Provider != "" && api.ValidSHA256(p.AccountScope) {
+			if p.Surface == api.SurfaceManaged && p.Provider != "" && api.ValidSHA256(p.AccountScope) {
 				options = append(options, p.Key)
 			}
 		}
@@ -302,7 +302,7 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 			return nil
 		}
 		for _, p := range peer.Profiles {
-			if p.Key == e.profile && p.Managed && p.AccountScope == e.account && api.ValidSHA256(e.account) {
+			if p.Key == e.profile && p.Surface == api.SurfaceManaged && p.AccountScope == e.account && api.ValidSHA256(e.account) {
 				s = &api.NewThreadSelection{Profile: p.Key, Provider: p.Provider, Account: p.AccountScope, Model: e.model, Effort: e.effort}
 			}
 		}
@@ -433,7 +433,7 @@ func (m *model) editorClaudeProfile() bool {
 	e := m.form.defaults.editor
 	peer := m.draftPeer()
 	return peer != nil && peer.OK && slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool {
-		return p.Managed && p.Provider == "Claude" && p.Key == e.profile && p.AccountScope == e.account && api.ValidSHA256(e.account)
+		return p.Surface == api.SurfaceManaged && p.Provider == "Claude" && p.Key == e.profile && p.AccountScope == e.account && api.ValidSHA256(e.account)
 	})
 }
 

@@ -358,7 +358,7 @@ func (m *model) tableKeys() []key {
 				if refusal := rowGuard("interrupt", false)(m); refusal != "" {
 					return refusal
 				}
-				if m.selectedRow().Session.Agent != nil {
+				if managedSession(m.selectedRow().Session) {
 					return "open the conversation to see its available controls."
 				}
 				return m.foldRoom(m.interruption())
@@ -481,6 +481,12 @@ func rowGuard(action string, attach bool) func(*model) string {
 		row := m.selectedRow()
 		if row == nil {
 			return "no session selected; nothing was sent."
+		}
+		if row.Available && (row.Session.Open.Kind == "unsupported" || (row.Session.Open.Kind == "external" && row.Session.Agent != nil && (attach || action == "interrupt" || action == "close"))) {
+			if row.Session.Open.Kind == "unsupported" {
+				return "unsupported session"
+			}
+			return "agy · observing · open on " + row.Label
 		}
 		if attach {
 			return m.attachGuard(*row)

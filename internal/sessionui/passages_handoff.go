@@ -41,7 +41,7 @@ func (p *passageView) switchOptions() []api.Profile {
 	}
 	var result []api.Profile
 	for _, profile := range p.browser.peers[peer].Profiles {
-		if profile.Managed && profile.Key != p.latest.Target.Profile && api.ValidSHA256(profile.AccountScope) {
+		if profile.Surface == api.SurfaceManaged && profile.Key != p.latest.Target.Profile && api.ValidSHA256(profile.AccountScope) {
 			result = append(result, profile)
 		}
 	}

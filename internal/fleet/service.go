@@ -9,10 +9,13 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
@@ -33,19 +36,21 @@ type Options struct {
 // edits a draft decoded from the committed bytes and swaps it in only after the
 // write succeeds, so no request observes unpersisted state.
 type Service struct {
-	mu      sync.Mutex
-	options Options
-	machine machine.Handle  // process-lifetime constant
-	local   auth.Credential // process-lifetime constant
-	origin  string          // tailscale origin; skid connect replaces it
-	path    string
-	doc     document // committed
-	data    []byte   // committed bytes
-	changed chan struct{}
-	wake    chan struct{} // a member's local request reached the hub: follow it now
-	stopped context.Context
-	stop    context.CancelCauseFunc
-	lock    *os.File
+	agyObserverChecked bool
+	agyObserverEnabled bool
+	mu                 sync.Mutex
+	options            Options
+	machine            machine.Handle  // process-lifetime constant
+	local              auth.Credential // process-lifetime constant
+	origin             string          // tailscale origin; skid connect replaces it
+	path               string
+	doc                document // committed
+	data               []byte   // committed bytes
+	changed            chan struct{}
+	wake               chan struct{} // a member's local request reached the hub: follow it now
+	stopped            context.Context
+	stop               context.CancelCauseFunc
+	lock               *os.File
 }
 
 // Open takes the state directory's single-writer lease for the process lifetime,
@@ -177,7 +182,31 @@ func (s *Service) resolve(d *document) {
 		return
 	}
 	settings.DefaultMachine = d.defaultMachineName(settings.DefaultMachine)
-	d.Applied = applied{settings, ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: accepted.ConfigRevision, Status: "applied"}}
+	status := ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: accepted.ConfigRevision, Status: "applied"}
+	enrolled := slices.ContainsFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
+	if !s.agyObserverChecked || s.agyObserverEnabled != enrolled {
+		dir := filepath.Join(s.options.Home, ".local", "share", "dev-server")
+		op := "install"
+		if !enrolled {
+			op = "remove"
+		}
+		_, receiptErr := os.Stat(filepath.Join(dir, "agy-observer.json"))
+		if enrolled || s.agyObserverEnabled || !errors.Is(receiptErr, os.ErrNotExist) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cmd := exec.CommandContext(ctx, filepath.Join(dir, "agy-observer"), op)
+			cmd.Env = append(os.Environ(), "HOME="+s.options.Home)
+			err = cmd.Run()
+			cancel()
+		}
+		if err != nil {
+			settings.Profiles = slices.DeleteFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
+			status.Status = "invalid_host"
+			status.Reason = "agy observer " + op + " failed; check the local observer setup"
+		} else {
+			s.agyObserverChecked, s.agyObserverEnabled = true, enrolled
+		}
+	}
+	d.Applied = applied{settings, status}
 }
 
 // commit persists next with one atomic replace. A failed write stops the service:

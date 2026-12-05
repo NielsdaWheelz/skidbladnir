@@ -440,7 +440,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 
 func (client Client) restoredTerminal(pane WorkspacePane, startup WorkspaceStartup) ([]string, error) {
 	if pane.OwnedShell && startup.Launch == "" {
-		return client.RawTerminalCommand(pane.CWD, api.NewUUID())
+		return client.RawTerminalCommand(pane.CWD, api.NewUUID(), "")
 	}
 	return client.TerminalCommand(pane.CWD, startup.Launch)
 }

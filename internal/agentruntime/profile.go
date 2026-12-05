@@ -5,15 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 )
 
 type Provider string
 
 const (
-	ProviderCodex  Provider = "Codex"
-	ProviderClaude Provider = "Claude"
+	ProviderAntigravity Provider = "Antigravity"
+	ProviderCodex       Provider = "Codex"
+	ProviderClaude      Provider = "Claude"
 )
 
 func (provider Provider) String() string { return string(provider) }
@@ -21,6 +24,7 @@ func (provider Provider) String() string { return string(provider) }
 type ProfileKey string
 
 type Profile struct {
+	AccountEmail    string
 	Key             ProfileKey
 	Label           string
 	Command         string
@@ -30,14 +34,26 @@ type Profile struct {
 	ClaudeConfigDir string // exact native keychain selector; empty for the default home
 }
 
+// Surface describes how this installation launches the profile.
+func (p Profile) Surface() api.ProfileSurface {
+	switch p.Provider {
+	case ProviderClaude, ProviderCodex:
+		return api.SurfaceManaged
+	default:
+		return api.SurfaceTerminal
+	}
+}
+
 // ResolveProfiles builds launch identities from settings this host has already admitted.
 // Claude's keychain selector preserves the exact configured directory, even if it is a symlink.
 func ResolveProfiles(settings hostconfig.Settings, home string) []Profile {
 	profiles := make([]Profile, 0, len(settings.Profiles))
 	for _, item := range settings.Profiles {
-		profile := Profile{Key: ProfileKey(item.Name), Label: item.Label, Command: item.Command}
+		profile := Profile{Key: ProfileKey(item.Name), Label: item.Label, Command: item.Command, AccountEmail: item.AccountEmail}
 		switch item.Provider {
 		case "":
+		case "antigravity":
+			profile.Provider = ProviderAntigravity
 		case "codex":
 			profile.Provider = ProviderCodex
 		case "claude":
@@ -78,6 +94,12 @@ func MatchProfile(profiles []Profile, provider Provider, environment map[string]
 }
 
 func environmentHome(provider Provider, environment map[string]string) string {
+	if provider == ProviderAntigravity {
+		if !filepath.IsAbs(environment["HOME"]) {
+			return ""
+		}
+		return canonicalHome(filepath.Join(environment["HOME"], ".gemini"))
+	}
 	name, directory := "CODEX_HOME", ".codex"
 	if provider == ProviderClaude {
 		name, directory = "CLAUDE_CONFIG_DIR", ".claude"
@@ -128,5 +150,9 @@ func AccountScope(profile Profile) (string, error) {
 // ConfiguredAccountScope identifies the canonical home already admitted in
 // profile. It does not establish that the home is still present.
 func ConfiguredAccountScope(profile Profile) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(string(profile.Provider)+"\x00"+profile.Home)))
+	identity := string(profile.Provider) + "\x00" + profile.Home
+	if profile.Provider == ProviderAntigravity {
+		identity += "\x00" + strings.ToLower(profile.AccountEmail)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }

@@ -27,6 +27,8 @@ type Config struct {
 }
 
 type TerminalInput struct {
+	NativeProfile, ExpectedAccount              string
+	Model, Effort                               *string
 	CWD, OptionalTmuxName, Admission, Objective string
 	Parent                                      *api.SessionRef
 	Group                                       group.Label

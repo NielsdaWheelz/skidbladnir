@@ -123,8 +123,11 @@ func (manager *Manager) requireOrdinaryTerminal(ctx context.Context, target Term
 	if err != nil {
 		return err
 	}
-	if session.Agent != nil {
+	if session.Agent != nil && session.Agent.WorkerSocket != "" {
 		return managedworker.ErrSessionProtocol
+	}
+	if session.Agent != nil && session.activeRawOwner == nil {
+		return ErrTerminalUnavailable
 	}
 	if session.ForegroundFailed() {
 		return ErrTerminalUnavailable

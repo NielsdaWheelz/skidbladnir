@@ -92,7 +92,7 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 }
 
 func managedSession(s fleetclient.Session) bool {
-	return s.Agent != nil
+	return s.Open.Kind == "managed" && s.Agent != nil
 }
 
 func (m *model) openManaged(row *fleetclient.Row) tea.Cmd {

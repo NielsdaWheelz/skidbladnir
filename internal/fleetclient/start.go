@@ -59,14 +59,18 @@ func (client *Client) startTerminal(ctx context.Context, request Request) Result
 		admission = NewBranchID()
 	}
 	body, _ := json.Marshal(struct {
-		Kind      LaunchKind      `json:"kind"`
-		CWD       string          `json:"cwd"`
-		Name      string          `json:"optionalTmuxName,omitempty"`
-		Group     string          `json:"group,omitempty"`
-		Parent    *api.SessionRef `json:"parent,omitempty"`
-		Admission string          `json:"admission,omitempty"`
-		Protocol  int             `json:"protocol,omitempty"`
-	}{LaunchTerminal, cwd, request.Name, request.Group.String(), parent, admission, protocol})
+		Profile         string          `json:"profile,omitempty"`
+		ExpectedAccount string          `json:"expectedAccount,omitempty"`
+		Model           *string         `json:"model,omitempty"`
+		Effort          *string         `json:"effort,omitempty"`
+		Kind            LaunchKind      `json:"kind"`
+		CWD             string          `json:"cwd"`
+		Name            string          `json:"optionalTmuxName,omitempty"`
+		Group           string          `json:"group,omitempty"`
+		Parent          *api.SessionRef `json:"parent,omitempty"`
+		Admission       string          `json:"admission,omitempty"`
+		Protocol        int             `json:"protocol,omitempty"`
+	}{request.Profile, request.ExpectedAccount, request.Model, request.Effort, LaunchTerminal, cwd, request.Name, request.Group.String(), parent, admission, protocol})
 	if len(body) > MaximumInputBytes {
 		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
 		return finish()

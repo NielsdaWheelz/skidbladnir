@@ -66,7 +66,7 @@ type launchChoice struct {
 
 func (choice launchChoice) label() string {
 	switch {
-	case choice.kind == fleetclient.LaunchTerminal:
+	case choice.kind == fleetclient.LaunchTerminal && choice.profile == "":
 		return "terminal"
 	case choice.kind == fleetclient.LaunchAgent && choice.profile == "":
 		return "new-thread defaults"
@@ -130,8 +130,13 @@ func (m *model) seededDraft() tea.Cmd {
 	session := row.Session
 	launch := launchChoice{}
 	switch {
-	case declaresLaunch(&m.peers[m.peerIndex(row.Machine)], session.LaunchProfile):
-		launch = launchChoice{kind: fleetclient.LaunchAgent, profile: session.LaunchProfile}
+	case session.LaunchProfile != "":
+		for _, p := range m.peers[m.peerIndex(row.Machine)].Profiles {
+			if p.Key == session.LaunchProfile {
+				launch = profileLaunch(p)
+				break
+			}
+		}
 	case session.LaunchProfile == "" && session.Agent == nil:
 		launch = launchChoice{kind: fleetclient.LaunchTerminal}
 	}
@@ -407,6 +412,13 @@ func cycleChoice[T comparable](choices []T, current T, direction int) T {
 	return choices[(index+len(choices)+direction)%len(choices)]
 }
 
+func profileLaunch(p api.Profile) launchChoice {
+	if p.Surface == api.SurfaceTerminal {
+		return launchChoice{kind: fleetclient.LaunchTerminal, profile: p.Key}
+	}
+	return launchChoice{kind: fleetclient.LaunchAgent, profile: p.Key}
+}
+
 func (m *model) chooseForm(direction int) tea.Cmd {
 	switch m.field {
 	case formDirectory:
@@ -419,7 +431,10 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		if peer := m.draftPeer(); peer != nil && peer.OK {
 			options := []launchChoice{{kind: fleetclient.LaunchAgent}}
 			for _, profile := range peer.Profiles {
-				options = append(options, launchChoice{kind: fleetclient.LaunchAgent, profile: profile.Key})
+				if profile.Surface != "managed" && profile.Surface != "terminal" {
+					continue
+				}
+				options = append(options, profileLaunch(profile))
 			}
 			launch := cycleChoice(append(options, launchChoice{kind: fleetclient.LaunchTerminal}), m.form.launch, direction)
 			if m.form.launch != launch {
@@ -427,6 +442,10 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 				m.form.trustAdditionalDirs = false
 				m.form.newWorktree, m.form.scratch = false, false
 				m.form.retained = nil
+				if m.form.send != nil && launch.kind != fleetclient.LaunchAgent {
+					m.form.send.releaseFiles()
+					m.form.send = nil
+				}
 			}
 			m.form.launch = launch
 			m.form.options = nil

@@ -170,6 +170,29 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			return client.managedStart(ctx, request)
 		}
 		if request.Kind == LaunchAgent {
+			if request.Profile != "" && !request.Delegate {
+				host, ok := client.managedPeer(request)
+				if !ok {
+					return Failed("machine_unknown", "not_sent")
+				}
+				r := client.InventoryMachine(ctx, host.Machine)
+				if !r.OK {
+					return r
+				}
+				for _, p := range r.Value.(Peer).Profiles {
+					if p.Key == request.Profile && p.Surface == "unsupported" {
+						return Failed("unsupported_profile", "not_sent")
+					}
+					if p.Key != request.Profile || p.Surface != api.SurfaceTerminal {
+						continue
+					}
+					if request.Text != "" || request.Scratch || request.NewWorktree || request.ResumeFrom != "" || request.Conversation != nil || request.ForkFrom != nil || len(request.AdditionalDirectories) != 0 {
+						return Failed("native_launch_options_unsupported", "not_sent")
+					}
+					request.Kind = LaunchTerminal
+					return client.startTerminal(ctx, request)
+				}
+			}
 			return client.startManaged(ctx, request)
 		}
 		return client.startTerminal(ctx, request)
@@ -513,7 +536,7 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 		observed.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		observed.Session.TerminalStatus, observed.Diagnostics = value.TerminalStatus, value.Diagnostics
 	}
-	if observed.Session.Agent != nil {
+	if observed.Session.Open.Kind == "managed" {
 		if view, err := client.managedView(ctx, resolved.ref, nil, ""); err == nil {
 			if request.UsageLimits {
 				target := view.Target
@@ -603,10 +626,13 @@ func (client *Client) managedTerminal(ctx context.Context, target resolved) (api
 		target = observed
 	}
 	row := target.observed.Session
+	if row.Open.Kind == "unsupported" || row.Open.Kind == "external" && row.Agent != nil {
+		return api.PeerForeground{}, Failed("TerminalSurfaceUnavailable", "not_sent").Error
+	}
 	if row.unqualifiedAgent {
 		return api.PeerForeground{}, Failed("ManagedSessionProtocolMismatch", "not_sent").Error
 	}
-	if a := row.Agent; a != nil {
+	if a := row.Agent; row.Open.Kind == "managed" && a != nil {
 		return api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}, nil
 	}
 	return api.PeerForeground{}, nil

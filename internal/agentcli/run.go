@@ -1484,15 +1484,27 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
 		}
 		row := sessions[index]
-		if parsed.shellPane == "" && row.Ref.Reference == ref && row.Agent != nil {
+		if parsed.shellPane == "" && row.Ref.Reference == ref && row.Open.Kind == "managed" {
 			if err := sessionui.RunManaged(ctx, client, ref, &row, input, output); err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
 			}
 			return 0
 		}
+		if row.Open.Kind == "unsupported" {
+			fmt.Fprintln(stderr, "unsupported session")
+			return 1
+		}
+		if row.Open.Kind == "external" {
+			fmt.Fprintln(stderr, "external terminal · open on its host")
+			return 1
+		}
 		panes := row.RawPanes
 		paneID := parsed.shellPane
+		if paneID == "" && row.Open.Kind == "terminal" {
+			paneID = row.Open.PaneID
+			panes = slices.DeleteFunc(slices.Clone(panes), func(p api.RawPane) bool { return p.Generation != row.Open.Generation })
+		}
 		if !parsed.request.Ref.IsZero() {
 			paneID = ref.PaneID
 		}
@@ -1783,6 +1795,8 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 						provider = current.Agent.Provider
 						if current.Agent.Profile != "" {
 							provider += "/" + current.Agent.Profile
+						} else if provider == "Antigravity" {
+							provider = "agy · account unverified"
 						} else {
 							provider += "/profile unknown"
 						}
@@ -1913,6 +1927,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 					profile := current.Agent.Profile
 					if profile == "" {
 						profile = "profile unknown"
+						if current.Agent.Provider == "Antigravity" {
+							profile = "account unverified"
+						}
 					}
 					fmt.Fprintf(stdout, "provider: %s\nprofile: %s\n", current.Agent.Provider, profile)
 				}

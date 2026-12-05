@@ -38,13 +38,13 @@ func (client Client) ProjectTerminalHost(server ServerIdentity) map[string]strin
 }
 
 // RawTerminalCommand is used only for a new shell explicitly created through Skid.
-func (client Client) RawTerminalCommand(directory, generation string) ([]string, error) {
+func (client Client) RawTerminalCommand(directory, generation, launch string) ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
 	return []string{"--", exe, "terminal-own", client.path, client.rawServer().socketName, generation,
-		base64.RawURLEncoding.EncodeToString([]byte(directory)), base64.RawURLEncoding.EncodeToString([]byte(client.shellPath))}, nil
+		base64.RawURLEncoding.EncodeToString([]byte(directory)), base64.RawURLEncoding.EncodeToString([]byte(client.shellPath)), base64.RawURLEncoding.EncodeToString([]byte(launch))}, nil
 }
 
 // OwnRawTerminal becomes the permanent tmux client in the outer pane. The shell

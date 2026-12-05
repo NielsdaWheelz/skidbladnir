@@ -90,6 +90,13 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	if input.Worker != nil && input.Worker.ProfileCommand == "" {
 		return ObservedSession{}, errors.New("managed launch setup required: no qualified provider command")
 	}
+	native := ""
+	if input.NativeProfile != "" {
+		native, err = manager.nativeCommand(ctx, profile, input.TerminalInput)
+		if err != nil {
+			return ObservedSession{}, err
+		}
+	}
 	serverObservation, present, err := manager.tmux.InspectServer(ctx)
 	if err != nil {
 		return ObservedSession{}, err
@@ -135,7 +142,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	name := input.OptionalTmuxName
 	if name == "" {
 		prefix := string(profile.Key)
-		if input.Worker == nil {
+		if profile.Key == "" {
 			prefix = "terminal"
 		}
 		name = generatedTmuxName(scan.names, prefix)
@@ -149,7 +156,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	generation := ""
 	if input.Worker == nil {
 		generation = api.NewUUID()
-		terminal, err = client.RawTerminalCommand(cwd, generation)
+		terminal, err = client.RawTerminalCommand(cwd, generation, native)
 	} else {
 		terminal, err = manager.agentTerminalCommand(client, cwd, profile.Key, input.Worker)
 	}
@@ -158,7 +165,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	}
 	commandArgs = append(commandArgs, terminal...)
 	exactName := "=" + name + ":"
-	if input.Worker != nil {
+	if profile.Key != "" {
 		commandArgs = append(commandArgs, ";", "set-option", "-t", exactName, "--", "@skid_profile", string(profile.Key))
 	}
 	if input.OptionalTmuxName == "" {

@@ -95,11 +95,29 @@ func (manager *Manager) validateCreate(input createInput) (string, agentruntime.
 		return "", agentruntime.Profile{}, mapWorkingDirectoryError(err)
 	}
 	var profile agentruntime.Profile
-	if input.Worker != nil {
+	key := input.Profile
+	if input.Worker == nil {
+		key = input.NativeProfile
+	}
+	if key != "" || input.Worker != nil {
 		var found bool
-		profile, found = manager.Profile(agentruntime.ProfileKey(input.Profile))
+		profile, found = manager.Profile(agentruntime.ProfileKey(key))
 		if !found {
 			return "", agentruntime.Profile{}, newSessionError(ErrorProfileUnknown, "Choose an available profile.")
+		}
+	}
+	if input.Worker == nil {
+		if profile.Surface() != api.SurfaceTerminal {
+			return "", profile, newSessionError(ErrorProfileUnknown, "choose a native terminal profile")
+		}
+		if input.ExpectedAccount != "" {
+			scope, err := agentruntime.AccountScope(profile)
+			if err != nil || scope != input.ExpectedAccount {
+				return "", profile, newSessionError(ErrorProfileUnknown, "the selected account changed")
+			}
+		}
+		if (input.TerminalInput.Model != nil || input.TerminalInput.Effort != nil) && profile.Provider != agentruntime.ProviderAntigravity {
+			return "", profile, newSessionError(ErrorLaunchOptionsInvalid, "native options require an antigravity profile")
 		}
 	}
 	if input.OptionalTmuxName != "" {
@@ -112,6 +130,46 @@ func (manager *Manager) validateCreate(input createInput) (string, agentruntime.
 	}
 
 	return cwd, profile, nil
+}
+
+// nativeCommand qualifies a fresh interactive process against the deployment router.
+func (manager *Manager) nativeCommand(ctx context.Context, profile agentruntime.Profile, input TerminalInput) (string, error) {
+	if profile.Provider != agentruntime.ProviderAntigravity {
+		return profile.Command, nil
+	}
+	setup := newSessionError(ErrorProfileUnknown, "native agy launch unavailable: check the subscribed profile and stock executable")
+	if !filepath.IsAbs(manager.launchRouter) {
+		return "", setup
+	}
+	identity := []string{string(profile.Key), "antigravity", profile.Home}
+	var options []string
+	for _, opt := range []struct {
+		name  string
+		value *string
+		limit int
+	}{{"--model", input.Model, 255}, {"--effort", input.Effort, 64}} {
+		if opt.value != nil {
+			if !validLaunchOption(*opt.value, opt.limit) || strings.HasPrefix(*opt.value, "-") {
+				return "", newSessionError(ErrorLaunchOptionsInvalid, "invalid native launch option")
+			}
+			options = append(options, opt.name, *opt.value)
+		}
+	}
+	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	args := append([]string{"check-native"}, identity...)
+	out, err := exec.CommandContext(check, manager.launchRouter, append(args, options...)...).Output()
+	lines := strings.Split(string(out), "\n")
+	if err != nil || len(lines) != 3 || lines[2] != "" || !validWorkspacePath(lines[0]) || !api.ValidSHA256(lines[1]) {
+		return "", setup
+	}
+	launch := append([]string{manager.launchRouter, "launch-native"}, identity...)
+	launch = append(launch, lines[0], lines[1])
+	launch = append(launch, options...)
+	for i, arg := range launch {
+		launch[i] = quoteLaunchArgument(arg)
+	}
+	return strings.Join(launch, " "), nil
 }
 
 // A managed launch can only invoke the deployment router. Its read-only check

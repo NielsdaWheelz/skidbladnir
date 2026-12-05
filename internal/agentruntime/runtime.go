@@ -12,11 +12,12 @@ import (
 // foreground sample, plus the profile sessions attributes from its environment
 // ("" until attributed; Classify never sets it).
 type Agent struct {
-	Provider      Provider
-	PID           processinfo.PID
-	StartIdentity processinfo.StartIdentity
-	Profile       ProfileKey
-	WorkerSocket  string
+	Provider         Provider
+	PID              processinfo.PID
+	StartIdentity    processinfo.StartIdentity
+	CandidateProfile ProfileKey // home match awaiting native account evidence
+	Profile          ProfileKey
+	WorkerSocket     string
 }
 
 // ManagedForeground recognizes the provider worker's own process environment.
@@ -37,6 +38,10 @@ func ManagedForeground(foreground processinfo.Observation, environment map[strin
 func Classify(observation processinfo.Observation) (Agent, bool) {
 	var provider Provider
 	switch observation.ExecutableBase() {
+	case "agy":
+		if home, err := os.UserHomeDir(); err == nil && observation.Executable == canonicalHome(filepath.Join(home, ".local", "bin", "agy")) {
+			provider = ProviderAntigravity
+		}
 	case "codex":
 		provider = ProviderCodex
 	case "claude":

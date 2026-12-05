@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,11 +42,12 @@ profiles: []
 `
 
 type Profile struct {
-	Name     string `yaml:"name" json:"name"`
-	Label    string `yaml:"label,omitempty" json:"label"`
-	Command  string `yaml:"command" json:"command"`
-	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
-	Home     string `yaml:"home,omitempty" json:"home,omitempty"`
+	AccountEmail string `yaml:"account_email,omitempty" json:"accountEmail,omitempty"`
+	Name         string `yaml:"name" json:"name"`
+	Label        string `yaml:"label,omitempty" json:"label"`
+	Command      string `yaml:"command" json:"command"`
+	Provider     string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Home         string `yaml:"home,omitempty" json:"home,omitempty"`
 }
 
 // AndroidPush contains public Firebase client options, never sender credentials.
@@ -214,6 +216,7 @@ func validateProfiles(profiles []Profile) error {
 	}
 	name := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 	names := map[string]bool{}
+	hasAGY := false
 	for i := range profiles {
 		p := &profiles[i]
 		prefix := fmt.Sprintf("profiles[%d]", i)
@@ -234,8 +237,19 @@ func validateProfiles(profiles []Profile) error {
 		if strings.TrimSpace(p.Command) == "" || !utf8.ValidString(p.Command) || strings.ContainsRune(p.Command, 0) {
 			return fmt.Errorf("%s.command: required command without nul bytes", prefix)
 		}
-		if p.Provider != "" && p.Provider != "codex" && p.Provider != "claude" {
-			return fmt.Errorf("%s.provider: expected codex or claude", prefix)
+		switch p.Provider {
+		case "antigravity":
+			email, err := mail.ParseAddress(p.AccountEmail)
+			if err != nil || email.Address != p.AccountEmail || hasAGY {
+				return fmt.Errorf("%s: antigravity requires one enrolled account_email per login", prefix)
+			}
+			hasAGY = true
+		case "", "codex", "claude":
+			if p.AccountEmail != "" {
+				return fmt.Errorf("%s.account_email: only accepted for antigravity", prefix)
+			}
+		default:
+			return fmt.Errorf("%s.provider: expected codex, claude or antigravity", prefix)
 		}
 		if p.Home != "" && p.Provider == "" {
 			return fmt.Errorf("%s.home: requires provider", prefix)
@@ -302,9 +316,12 @@ func Resolve(c Config, name, home, loginShell string) (Settings, error) {
 			continue
 		}
 		if p.Home == "" {
-			if p.Provider == "codex" {
+			switch p.Provider {
+			case "antigravity":
+				p.Home = filepath.Join(home, ".gemini")
+			case "codex":
 				p.Home = filepath.Join(home, ".codex")
-			} else {
+			case "claude":
 				p.Home = filepath.Join(home, ".claude")
 			}
 		} else if strings.HasPrefix(p.Home, "~/") {
@@ -314,5 +331,13 @@ func Resolve(c Config, name, home, loginShell string) (Settings, error) {
 			return Settings{}, fmt.Errorf("profiles[%d].home: destination home unavailable", i)
 		}
 	}
+	// The fleet shares the declaration. Only the opted-in host login can launch it.
+	s.Profiles = slices.DeleteFunc(s.Profiles, func(p Profile) bool {
+		if p.Provider != "antigravity" {
+			return false
+		}
+		email, err := os.ReadFile(filepath.Join(home, ".config", "dev-server", "skidbladnir-agy-account"))
+		return err != nil || !strings.EqualFold(strings.TrimSpace(string(email)), p.AccountEmail)
+	})
 	return s, nil
 }
