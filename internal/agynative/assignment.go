@@ -33,6 +33,9 @@ type AssignmentEvent struct {
 	Tool                string                `json:"tool,omitempty"`
 	FullyIdle           *bool                 `json:"fullyIdle,omitempty"`
 	TerminationReason   string                `json:"terminationReason,omitempty"`
+	Invocation          *int                  `json:"invocationNum,omitempty"`
+	InitialSteps        *int                  `json:"initialNumSteps,omitempty"`
+	InvocationDecision  string                `json:"invocationDecision,omitempty"`
 	LastUserInputSHA256 string                `json:"lastUserInputSha256,omitempty"`
 }
 
@@ -76,35 +79,47 @@ func CloseInvocation(input string) error {
 	return err
 }
 
-func checkInvocation(ctx context.Context, input, conversation string, initial *int, last *string) error {
-	if initial == nil || *initial < 0 || last == nil {
-		return errors.New("native invocation identity absent")
-	}
-	path, err := assignmentLog(input)
-	if err != nil {
-		return err
+// Called under the native journal lock. The first admitted invocation consumes
+// the brief gate; later user input may steer that execution until its own Stop.
+func invocationDecision(path, input string, e AssignmentEvent, events []AssignmentEvent) string {
+	if e.Invocation == nil || *e.Invocation < 0 || e.InitialSteps == nil || *e.InitialSteps < 1 || e.LastUserInputSHA256 == "" {
+		return "missing_evidence"
 	}
 	data, err := privatefile.Read(path+".permit", 8192)
 	if err != nil {
-		return err
+		return "permit_absent"
 	}
 	var p InvocationPermit
-	if json.Unmarshal(data, &p) != nil || p.InputID != input || p.Conversation != conversation || api.BriefSHA256(*last) != p.BriefSHA256 {
-		return errors.New("invocation outside accepted assignment")
+	if json.Unmarshal(data, &p) != nil || p.InputID != input || e.Conversation != p.Conversation || e.Pane != p.Pane || e.Home != p.Home || e.PID != p.PID || e.Start != p.Start {
+		return "origin_changed"
 	}
-	f, ok, err := callbackForeground(ctx)
-	if err != nil || !ok || f.pane != p.Pane || f.home != p.Home || f.actor.PID != p.PID || f.actor.StartIdentity != p.Start {
-		return errors.New("native invocation process changed")
-	}
-	term, pane, ok := strings.Cut(f.pane, "/")
+	term, pane, ok := strings.Cut(e.Pane, "/")
 	if !ok {
-		return errors.New("native pane changed")
+		return "origin_changed"
 	}
 	sample, ok := Read(term, pane, p.PID, p.Start)
-	if !ok || sample.Status.ConversationID != conversation || sample.Login == "" || api.BriefSHA256(strings.ToLower(sample.Login)) != p.Account {
-		return errors.New("native invocation account unproven")
+	if !ok || sample.Status.ConversationID != p.Conversation || sample.Login == "" || api.BriefSHA256(strings.ToLower(sample.Login)) != p.Account {
+		return "account_unverified"
 	}
-	return nil
+	first := true
+	for _, old := range events {
+		if old.Pane != e.Pane || old.Home != e.Home || old.PID != e.PID || old.Start != e.Start || old.Conversation != e.Conversation {
+			continue
+		}
+		if old.Event == "Stop" {
+			return "execution_closed"
+		}
+		if old.InvocationDecision == "first" {
+			first = false
+		}
+	}
+	if first {
+		if *e.Invocation != 0 || *e.InitialSteps != 1 || e.LastUserInputSHA256 != p.BriefSHA256 {
+			return "first_input_mismatch"
+		}
+		return "first"
+	}
+	return "continue"
 }
 
 // RecordAssignment appends one callback in native order and answers stock. A
@@ -115,6 +130,7 @@ func RecordAssignment(ctx context.Context, input string, stdin io.Reader, stdout
 	var hook struct {
 		Event         string `json:"hookEventName"`
 		Invocation    *int   `json:"invocationNum"`
+		InitialSteps  *int   `json:"initialNumSteps"`
 		Conversation  string `json:"conversationId"`
 		FullyIdle     *bool  `json:"fullyIdle"`
 		Termination   string `json:"terminationReason"`
@@ -132,11 +148,7 @@ func RecordAssignment(ctx context.Context, input string, stdin io.Reader, stdout
 		err = errors.New("invalid native callback")
 	}
 	if err == nil {
-		if hook.Event == "PreInvocation" {
-			err = checkInvocation(ctx, input, hook.Conversation, hook.Invocation, hook.LastUserInput)
-		} else {
-			err = appendAssignment(ctx, input, at, hook.Event, hook.Conversation, hook.ToolCall, hook.FullyIdle, hook.Termination, hook.LastUserInput)
-		}
+		err = appendAssignment(ctx, input, at, hook.Event, hook.Conversation, hook.ToolCall, hook.FullyIdle, hook.Termination, hook.LastUserInput, hook.Invocation, hook.InitialSteps)
 	}
 	if hook.Event == "PreToolUse" {
 		if err != nil {
@@ -149,9 +161,9 @@ func RecordAssignment(ctx context.Context, input string, stdin io.Reader, stdout
 	return errors.Join(err, werr)
 }
 
-func appendAssignment(ctx context.Context, input string, at time.Time, event, conversation string, tool *struct{ ID string }, idle *bool, termination string, last *string) error {
+func appendAssignment(ctx context.Context, input string, at time.Time, event, conversation string, tool *struct{ ID string }, idle *bool, termination string, last *string, invocation, steps *int) error {
 	switch event {
-	case "SessionStart", "PreToolUse", "PostToolUse", "Stop":
+	case "SessionStart", "PreToolUse", "PostToolUse", "Stop", "PreInvocation":
 	default:
 		return errors.New("unsupported native callback")
 	}
@@ -162,7 +174,7 @@ func appendAssignment(ctx context.Context, input string, at time.Time, event, co
 	if err != nil || !ok {
 		return errors.Join(err, errors.New("callback origin unproven"))
 	}
-	e := AssignmentEvent{At: at, Pane: f.pane, PID: f.actor.PID, Start: f.actor.StartIdentity, Home: f.home, Event: event, Conversation: conversation, FullyIdle: idle, TerminationReason: termination}
+	e := AssignmentEvent{At: at, Pane: f.pane, PID: f.actor.PID, Start: f.actor.StartIdentity, Home: f.home, Event: event, Conversation: conversation, FullyIdle: idle, TerminationReason: termination, Invocation: invocation, InitialSteps: steps}
 	if tool != nil {
 		e.Tool = tool.ID
 	}
@@ -188,11 +200,17 @@ func saveAssignmentEvent(ctx context.Context, input string, e AssignmentEvent, p
 		return err
 	}
 	defer lock.Close()
-	if e.Event == "Status" {
-		events, err := readAssignmentEvents(path)
+	var events []AssignmentEvent
+	if e.Event == "Status" || e.Event == "PreInvocation" {
+		events, err = readAssignmentEvents(path)
 		if err != nil {
 			return err
 		}
+	}
+	if e.Event == "PreInvocation" {
+		e.InvocationDecision = invocationDecision(path, input, e, events)
+	}
+	if e.Event == "Status" {
 		open := map[string]bool{}
 		seen := map[string]bool{}
 		lastAccount := ""
@@ -237,7 +255,11 @@ func saveAssignmentEvent(ctx context.Context, input string, e AssignmentEvent, p
 	if err == nil {
 		err = file.Sync()
 	}
-	return errors.Join(err, file.Close())
+	err = errors.Join(err, file.Close())
+	if err == nil && e.Event == "PreInvocation" && e.InvocationDecision != "first" && e.InvocationDecision != "continue" {
+		return errors.New(e.InvocationDecision)
+	}
+	return err
 }
 
 // AssignmentEvents reads every complete recorded callback in order.

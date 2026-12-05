@@ -44,6 +44,7 @@ import (
 // Any changed foreground, home or conversation leaves the assignment unresolved.
 type Assignment struct {
 	InputStage      string                 `json:"inputStage,omitempty"` // empty on existing one-phase assignments, which must never resend
+	AttemptedAt     time.Time              `json:"attemptedAt,omitzero"`
 	OpenedAt        time.Time              `json:"openedAt,omitzero"`
 	InputID         string                 `json:"inputId"`
 	ExpectedLogin   string                 `json:"expectedLogin"`
@@ -424,6 +425,7 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 		return err
 	}
 	pane := a.Terminal.IdentityToken + "/" + a.Terminal.PaneID
+	nativeInputObserved, invocationObserved, invocationDenied := false, false, false
 	var stop *agynative.AssignmentEvent
 	// Older one-phase assignments can have an authenticated status before
 	// SessionStart. Bind the process first, then replay every callback in order.
@@ -463,6 +465,9 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 		if a.Unresolved != "" {
 			return manager.sealUnresolved(dir, a)
 		}
+		if e.Event != "Status" || e.Tool != "" {
+			nativeInputObserved = true
+		}
 		switch e.Event {
 		case "SessionStart":
 			if a.InputStage == "waiting" {
@@ -481,6 +486,9 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 			if e.Tool != "" && !containsNotice(a.Notices, e.Tool) {
 				a.Notices = append(a.Notices, AssignmentNotice{ID: e.Tool, Pending: true})
 			}
+		case "PreInvocation":
+			invocationObserved = true
+			invocationDenied = e.InvocationDecision != "" && e.InvocationDecision != "first" && e.InvocationDecision != "continue"
 		case "PostToolUse":
 			resolved[e.Tool] = true
 		case "Stop":
@@ -517,7 +525,24 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 		return nil
 	}
 	reply, err := assignmentRuntime(ctx, *a, stop, 0)
-	if err != nil {
+	attemptedAt := a.AttemptedAt
+	if attemptedAt.IsZero() {
+		attemptedAt = a.OpenedAt
+	}
+	// A reservation is durable before the paste. A restart must never resubmit it.
+	// Expire only unbound silence, never a native turn or a pending permission.
+	if a.InputStage == "attempted" && a.Binding == nil && reply.Root == nil && !nativeInputObserved && time.Since(attemptedAt) >= 2*time.Minute {
+		if err := agynative.CloseInvocation(a.InputID); err != nil {
+			return err
+		}
+		a.Unresolved = "dispatch_unconfirmed"
+		return nil
+	}
+	// A partially flushed native root can precede its first invocation callback.
+	if a.InputStage == "attempted" && a.Binding == nil && !invocationObserved && stop == nil && reply.State == "unknown" && time.Since(attemptedAt) < 2*time.Minute {
+		return nil
+	}
+	if err != nil && !invocationDenied {
 		if stop == nil && assignmentProcessGone(a) {
 			a.Unresolved = "exited_without_close"
 			return manager.sealUnresolved(dir, a)
@@ -537,6 +562,10 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 			return manager.sealUnresolved(dir, a)
 		}
 		a.Binding = &bound
+	}
+	if invocationDenied {
+		a.Unresolved = "invocation_refused"
+		return manager.sealUnresolved(dir, a)
 	}
 	switch reply.State {
 	case "completed":
@@ -590,7 +619,7 @@ func (manager *Manager) submitAssignmentInput(ctx context.Context, dir string, a
 		a.InputStage, a.Unresolved = "refused", reason
 		return nil
 	}
-	a.InputStage = "attempted"
+	a.InputStage, a.AttemptedAt = "attempted", time.Now().UTC()
 	if err := writeAssignment(dir, *a); err != nil {
 		return err
 	}
@@ -623,6 +652,9 @@ func containsNotice(notices []AssignmentNotice, id string) bool {
 
 // An unbound assignment has no seal: without a proven root nothing may answer it.
 func (manager *Manager) sealUnresolved(dir string, a *Assignment) error {
+	if err := agynative.CloseInvocation(a.InputID); err != nil {
+		return err
+	}
 	if a.Binding == nil {
 		return nil
 	}
