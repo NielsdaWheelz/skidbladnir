@@ -24,7 +24,7 @@ func (p *passageView) promptSuggestion() *api.ReviewPromptSuggestion {
 		v.Editor == nil || v.Editor.PendingClaimed || len(v.Editor.Segments) != 0 || p.hasBlockingInteraction() ||
 		len(p.local.Draft) != 0 || len(p.local.FollowUp) != 0 || len(p.local.MainAttachments) != 0 || len(p.local.MainThreads) != 0 ||
 		p.editing || p.sending || p.local.Edit != nil || p.local.Delivery != nil || p.local.Dirty || p.local.Conflict ||
-		p.local.Switch != nil || p.local.WaitRevision != 0 || p.freshArm().id != "" || p.speech != nil || p.speechConfirm {
+		p.local.Switch != nil || p.local.WaitRevision != 0 || p.freshArm().id != "" {
 		return nil
 	}
 	thread := api.ReviewThreadRef{EnvironmentID: v.EnvironmentID, ThreadID: v.Conversation.Thread}

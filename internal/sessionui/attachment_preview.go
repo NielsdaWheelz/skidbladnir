@@ -234,7 +234,7 @@ func renderAttachment(ctx context.Context, file *os.File, part api.ReviewAttachm
 			}
 			return "", openLocalVisual(ctx, "attachment-office", part.Name, path, "")
 		}
-		lib, err := installedManagedLibexec()
+		lib, err := fleetclient.InstalledManagedLibexec()
 		if err != nil {
 			return "", err
 		}
@@ -267,7 +267,7 @@ func renderAttachment(ctx context.Context, file *os.File, part api.ReviewAttachm
 			return fmt.Sprintf("%s · %d bytes\nvisual preview unavailable on this terminal", attachmentText(text, clipped), part.Length), nil
 		}
 		if pin.Kind == "image" {
-			lib, err := installedManagedLibexec()
+			lib, err := fleetclient.InstalledManagedLibexec()
 			if err != nil {
 				return "", err
 			}

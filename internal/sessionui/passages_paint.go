@@ -176,42 +176,6 @@ func (p *passageView) paint() string {
 		}
 		return strings.Join(lines, "\n")
 	}
-	if p.speechConfirm || p.speech != nil {
-		stage(2, bold("dictate on this mac"))
-		if p.speechConfirm {
-			stage(4, "apple speech transcribes locally. the first use may download a language model.")
-			stage(p.height-2, "enter starts the microphone · esc returns")
-		} else if p.speech.cleaning {
-			stage(4, "cleaning the transcript on this mac…")
-			stage(p.height-2, "esc keeps the original")
-		} else if p.speech.finishing {
-			stage(4, "transcribing on this mac…")
-			stage(p.height-2, "esc discards")
-		} else if p.speech.recording {
-			stage(4, "recording · five minute limit")
-			stage(p.height-2, "enter finishes · esc discards")
-		} else {
-			stage(4, "preparing local speech and microphone access…")
-			stage(p.height-2, "esc cancels")
-		}
-		return strings.Join(lines, "\n")
-	}
-	if p.speechText != "" {
-		stage(2, bold("review dictation"))
-		rows := wrapped(displaytext.SingleLine(p.speechText), p.textW)
-		hint := p.dictationHint()
-		room := max(1, p.height-8-len(hint))
-		start := min(p.speechTop, max(0, len(rows)-room))
-		for i, row := range rows[start:min(len(rows), start+room)] {
-			stage(4+i, row)
-		}
-		for i, line := range hint {
-			stage(p.height-3-len(hint)+i, line)
-		}
-		stage(p.height-2, "enter inserts at caret · esc discards · ↑↓ scroll")
-		stage(p.height-1, displaytext.SingleLine(p.notice))
-		return strings.Join(lines, "\n")
-	}
 	if p.lifecycle != nil {
 		for i, v := range p.lifecycle.lines() {
 			stage(2+i, v)

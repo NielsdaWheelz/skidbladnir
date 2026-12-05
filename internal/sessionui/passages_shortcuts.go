@@ -146,7 +146,6 @@ func (p *passageView) shortcuts() []passageShortcut {
 	}
 	_, search := p.transcriptScope()
 	cmd('t', "search transcript", "alt+t", search, func() tea.Cmd { p.showTranscript(); return nil })
-	cmd('m', "dictate on this mac", "alt+m", prompt && p.speechHelper != "", func() tea.Cmd { p.speechConfirm = true; return nil })
 	cmd('i', "request or answer receipt", "alt+i", len(p.answerPanels()) > 0, func() tea.Cmd { p.showInteraction(""); return nil })
 	cmd('f', "attach a file", "alt+f", prompt, func() tea.Cmd { p.openAttachmentPicker(); return nil })
 	cmd('#', "link a pull request", "alt+#", edit && p.canPickPull(), func() tea.Cmd { return p.openPullPicker(false) })

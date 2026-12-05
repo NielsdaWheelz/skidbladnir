@@ -107,12 +107,6 @@ type passageView struct {
 	lifecycle         *lifecycleMenu
 	shortcutsOpen     bool
 	stashPicker       *passageStashPicker
-	speechHelper      string
-	speechConfirm     bool
-	speech            *speechCapture
-	speechDraft       *dictationDraft
-	speechText        string
-	speechTop         int
 	rootPainted       bool
 	appPainted        string
 	appRun            string
@@ -230,7 +224,7 @@ type passageView struct {
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &passageView{now: time.Now, triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
-		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1, speechHelper: localDesktopHelper("skid-apple-speech")}
+		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1}
 	return p
 }
 
@@ -551,9 +545,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, p.acceptTranscript(event)
 	case tea.BlurMsg:
 		p.blurred = true
-		if p.speech != nil && p.speech.recording && !p.speech.finishing {
-			p.cancelDictation()
-		}
 		p.readPainted, p.readAttempted, p.appPainted, p.appRun = "", "", "", ""
 	case tea.FocusMsg:
 		p.blurred = false
@@ -653,30 +644,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if event.view == p && p.visible() {
 			return p, p.read(passageLatest, "", nil)
 		}
-	case passageDictation:
-		if event.capture == p.speech && event.view == p {
-			if event.Recording {
-				event.capture.recording = true
-				if p.blurred {
-					p.cancelDictation()
-					return p, nil
-				}
-				return p, func() tea.Msg { return <-event.capture.events }
-			}
-			p.speech = nil
-			if !p.ownsDictation() {
-				p.speechText, p.speechDraft, p.notice = "", nil, "dictation draft changed"
-			} else if event.capture.cleaning && event.Error != "" {
-				p.notice = event.Error + " · original retained"
-			} else if event.capture.cleaning && !p.sameCleanupSelection() {
-				p.notice = "draft changed · original retained"
-			} else {
-				p.speechText, p.speechTop, p.notice = event.Text, 0, event.Error
-				if !event.capture.cleaning {
-					p.speechDraft.original = event.Text
-				}
-			}
-		}
 	case attachmentPreviewRead:
 		event.apply()
 	case passageAttachmentPicked:
@@ -740,9 +707,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.stashPicker != nil || p.outputActions != nil || p.linkedFile != nil {
 			return p, nil
 		}
-		if p.speechText != "" || p.speechConfirm || p.speech != nil {
-			return p, nil
-		}
 		if pressed := p.clickedFigure; pressed != nil {
 			p.clickedFigure = nil
 			return p, p.pressFigure(*pressed)
@@ -798,9 +762,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if p.stashPicker != nil || p.outputActions != nil || p.linkedFile != nil {
-			return p, nil
-		}
-		if p.speechText != "" || p.speechConfirm || p.speech != nil {
 			return p, nil
 		}
 		if p.detail != nil {
@@ -923,63 +884,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			p.lifecycle = nil
 		}
 		return cmd
-	}
-	if p.speechConfirm {
-		switch key.String() {
-		case "enter":
-			p.speechConfirm = false
-			return p.startDictation()
-		case "esc":
-			p.speechConfirm = false
-		}
-		return nil
-	}
-	if active := p.speech; active != nil {
-		switch key.String() {
-		case "esc":
-			p.cancelDictation()
-		case "enter":
-			if active.recording && !active.finishing {
-				if _, err := active.control.WriteString("finish\n"); err != nil {
-					active.cancel()
-				}
-				active.finishing = true
-			}
-		}
-		return nil
-	}
-	if p.speechText != "" {
-		if !p.ownsDictation() {
-			p.speechText, p.speechDraft, p.notice = "", nil, "dictation draft changed"
-			return nil
-		}
-		switch key.String() {
-		case "c":
-			if p.speechText == p.speechDraft.original {
-				return p.cleanDictation()
-			}
-		case "r":
-			p.speechText, p.speechTop, p.notice = p.speechDraft.original, 0, ""
-		case "enter":
-			if p.speechText != p.speechDraft.original && !p.sameCleanupSelection() {
-				p.speechText, p.speechTop, p.notice = p.speechDraft.original, 0, "draft changed · review original"
-				return nil
-			}
-			cmd, inserted := p.tryInsertText(p.speechText)
-			if inserted {
-				p.speechText, p.speechDraft = "", nil
-			}
-			return cmd
-		case "esc":
-			p.speechText, p.speechDraft = "", nil
-		case "up", "pgup":
-			p.speechTop = max(0, p.speechTop-max(1, p.height-8-len(p.dictationHint())))
-		case "down", "pgdown":
-			lines := wrapped(displaytext.SingleLine(p.speechText), p.textW)
-			room := max(1, p.height-8-len(p.dictationHint()))
-			p.speechTop = min(max(0, len(lines)-room), p.speechTop+room)
-		}
-		return nil
 	}
 	if p.stashPicker != nil {
 		if key.String() != "ctrl+]" {
@@ -1117,7 +1021,7 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg) tea.Cmd {
 	case "pgup", "pgdown":
 		step := max(1, len(p.rows)-1)
 		if p.window.WorkInspection != nil {
-			step = max(1, p.height-8-len(p.dictationHint())-p.startY)
+			step = max(1, p.height-8-p.startY)
 		}
 		if key.String() == "pgup" {
 			step = -step

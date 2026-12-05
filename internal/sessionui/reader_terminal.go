@@ -125,7 +125,6 @@ func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
 	}
 	p.sendAfterEdit = nil
 	p.drag = false
-	p.cancelDictation()
 	p.retireCheckout()
 	m.terminalLent = true
 	if r := m.recapFocus; r != nil {

@@ -217,14 +217,6 @@ def build(source, platform, output):
         build_workflows(project, platform, cache, scratch, root)
         build_image_prepare(source, platform, cache, root)
         if platform == "darwin-arm64":
-            speech = source / "macos/speech"
-            subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
-                            "-target", "arm64-apple-macos26.0", "-module-name", "SkidDictation",
-                            "-file-prefix-map", f"{speech}=macos/speech",
-                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
-                            "-Xlinker", speech / "Info.plist", speech / "Dictation.swift", speech / "AppleSpeechEngine.swift",
-                            "-o", root / "libexec/skid-apple-speech"], check=True)
-            shutil.copyfile(speech / "LICENSE", root / "licenses/LICENSE.apple-speech.txt")
             preview = source / "macos/preview"
             subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
                             "-target", "arm64-apple-macos26.0", "-module-name", "SkidFilePreview",
@@ -238,7 +230,7 @@ def build(source, platform, output):
         for path in root.rglob("*"):
             execute = path.is_dir() or path in (launcher, root / "bin/python3.12", root / "libexec/skid-workflow-node",
                                                 root / "libexec/skid-image-prepare", root / "lib/workflow/node",
-                                                root / "libexec/skid-apple-speech", root / "libexec/skid-file-preview")
+                                                root / "libexec/skid-file-preview")
             path.chmod(0o755 if execute else 0o644)
         root.chmod(0o755)
         root.rename(output)

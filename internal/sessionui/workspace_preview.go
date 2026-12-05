@@ -12,12 +12,28 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workspacehtml"
 )
 
 type filePreviewClosed struct {
 	view *checkoutDiff
 	err  error
+}
+
+func localDesktopHelper(name string) string {
+	if runtime.GOOS != "darwin" || os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
+		return ""
+	}
+	lib, err := fleetclient.InstalledManagedLibexec()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(lib, name)
+	if file, err := os.Stat(path); err == nil && file.Mode().IsRegular() && file.Mode().Perm()&0o111 != 0 {
+		return path
+	}
+	return ""
 }
 
 func visualDesktopAvailable() bool {
@@ -151,7 +167,7 @@ func openLocalVisual(ctx context.Context, mode, title, path, companion string) e
 
 // The receiving machine parses exactly the original selected by this preview.
 func renderDesktopOffice(ctx context.Context, source, extension, output string) error {
-	lib, err := installedManagedLibexec()
+	lib, err := fleetclient.InstalledManagedLibexec()
 	if err != nil {
 		return err
 	}
