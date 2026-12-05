@@ -119,10 +119,7 @@ func (s statusLine) snapshot(at time.Time) (api.NativeStatus, api.AntigravityUsa
 // A callback can inherit TMUX from an unrelated process. Admit it only if its
 // own stock ancestor is still the actual foreground in the gateway's server.
 // ReadPaneProcesses resolves protected shells to their inner PTY.
-func Observe(ctx context.Context, kind string, input io.Reader) error {
-	if kind != "statusline" && kind != "hook" {
-		return errors.New("unknown observer")
-	}
+func Observe(ctx context.Context, input io.Reader) error {
 	if os.Getenv("TMUX_PANE") == "" {
 		return nil
 	}
@@ -188,9 +185,6 @@ func Observe(ctx context.Context, kind string, input io.Reader) error {
 			return nil
 		}
 		key := "pane/" + server.Identity.SessionToken(p.SessionID) + "/" + p.PaneID
-		if kind == "hook" {
-			continue
-		} // hooks do not imply a displayed dialog or a completed task.
 		var native statusLine
 		if err := json.Unmarshal(data, &native); err != nil {
 			return err

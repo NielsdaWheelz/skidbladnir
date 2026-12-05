@@ -145,6 +145,8 @@ func (observer *Observer) observe(parent context.Context, key agentruntime.Profi
 				usage.BindingAt = sample.Reading.SnapshotAt
 				if usage.Principal != "" && strings.EqualFold(sample.Login, usage.Profile.AccountEmail) {
 					usage.Antigravity, usage.BindingState = sample, BindingVerified
+				} else if sample.Login == "" {
+					usage.BindingState = BindingSignedOut
 				} else {
 					usage.BindingState = BindingChanged
 				}

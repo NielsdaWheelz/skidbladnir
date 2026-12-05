@@ -37,12 +37,12 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 	}
 	switch arguments[0] {
 	case "agy-observe":
-		if len(arguments) != 2 {
+		if len(arguments) != 2 || arguments[1] != "statusline" {
 			return exitUsage
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if err := agynative.Observe(ctx, arguments[1], stdin); err != nil {
+		if err := agynative.Observe(ctx, stdin); err != nil {
 			return exitFailure
 		}
 		return 0
