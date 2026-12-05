@@ -76,7 +76,11 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 			if target.kind == pointerVisitReview || target.kind == pointerCopyReview {
 				target.source = p.ref
 				if target.kind == pointerVisitReview && p.canPickPull() {
-					target.kind, target.workspace, target.epoch = pointerPassagePull, p.cwd, p.latest.Epoch
+					managed := target
+					managed.kind, managed.workspace, managed.epoch = pointerPassagePull, p.cwd, p.latest.Epoch
+					if p.currentCheckout(managed) {
+						target = managed
+					}
 				}
 			}
 			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x + left, y, min(control.cells, limit-left), target, nil})
@@ -131,7 +135,7 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 			switch {
 			case report.Running != nil && report.Running.Step == "pr":
 				review = sideWords("creating pull request…", quietRole)
-			case report.PullRequest != nil && (bound || !p.canPickPull()):
+			case report.PullRequest != nil:
 				review = pullRequestLink(&sideReport{Report: *report, ref: p.ref}, p.gitCopyReview)
 			case report.PullRequestOutcomeUnknown:
 				review = sideWords("pr outcome unknown", quietRole)
