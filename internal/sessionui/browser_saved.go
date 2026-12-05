@@ -449,28 +449,57 @@ func (m *model) savedBrowserRows() []browserRow {
 	}
 	hasStatus := false
 	if c := b.catalog; c != nil {
-		for _, s := range c.sources {
-			reason := cmp.Or(s.problem, m.savedScopeProblem(s.scope))
-			if reason == "" && !s.loading && !slices.Contains(need, s) {
-				continue
+		// Enrollments are sorted by machine. The browser summarizes each machine;
+		// full resume keeps the result of each profile's read.
+		for sources := c.sources; len(sources) > 0; {
+			machine := sources[0].scope.machine
+			end := 1
+			for end < len(sources) && sources[end].scope.machine == machine {
+				end++
 			}
-			hasStatus = true
-			label := s.scope.machine
-			if i := m.peerIndex(label); i >= 0 {
+			group := sources[:end]
+			sources = sources[end:]
+			host := machine
+			if i := m.peerIndex(machine); i >= 0 {
 				peer := m.peers[i]
 				// The browser already reports this machine's inventory once below the list.
 				if !peer.OK && (peer.Error != nil || len(peer.Sessions) == 0) {
+					hasStatus = true
 					continue
 				}
-				label = cmp.Or(peer.Label, label)
+				host = cmp.Or(peer.Label, machine)
 			}
-			if s.scope.profile != "" {
-				label += " / " + s.scope.profile
+			start, failed := len(rows), 0
+			for _, s := range group {
+				reason := cmp.Or(s.problem, m.savedScopeProblem(s.scope))
+				if reason == "" && !s.loading && !slices.Contains(need, s) {
+					continue
+				}
+				hasStatus = true
+				label := host
+				if s.scope.profile != "" {
+					label += " / " + s.scope.profile
+				}
+				if reason != "" {
+					failed++
+					source("unavailable", label+" · "+reason, "", s.scope)
+				} else {
+					source("waiting", "checking "+label, "", s.scope)
+				}
 			}
-			if reason != "" {
-				source("unavailable", label+" · "+reason, "", s.scope)
-			} else {
-				source("waiting", "checking "+label, "", s.scope)
+			count := len(rows) - start
+			if !full && count > 1 {
+				rows = rows[:start]
+				scope := retainedScope{machine: machine}
+				if failed == 0 {
+					source("waiting", "checking "+host, "", scope)
+				} else {
+					title := fmt.Sprintf("%s · %d unavailable", host, failed)
+					if failed < count {
+						title += " · checking"
+					}
+					source("unavailable", title, "", scope)
+				}
 			}
 		}
 	}
