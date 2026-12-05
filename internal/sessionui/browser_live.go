@@ -211,7 +211,11 @@ func (m *model) revealTaskRequest(owner browserRowKey, epoch, id string) {
 		m.workExpanded[key] = true
 		return true
 	}
-	slices.ContainsFunc(p.tasks, reveal)
+	for _, n := range p.tasks {
+		if reveal(n) {
+			return
+		}
+	}
 }
 
 func (node *treeNode) firstBrowserDecision() browserRowKey {
