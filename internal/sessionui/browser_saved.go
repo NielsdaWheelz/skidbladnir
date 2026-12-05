@@ -18,6 +18,8 @@ import (
 const savedPageSize = 30
 
 type savedBrowser struct {
+	backIndex                     int
+	backTyping                    bool
 	landAfter                     *browserRowKey
 	catalog, previous             *savedCatalog
 	back                          selectedView
@@ -285,6 +287,8 @@ func (m *model) openResumeBrowser() tea.Cmd {
 	}
 	b := &m.savedBrowser
 	b.back, b.previous = m.view, b.catalog
+	b.backIndex, b.backTyping = m.cursor, m.sessionSearch.typing
+	m.sessionSearch.typing = false
 	if r := m.selectedEntry(); r != nil {
 		b.backKey, b.haveBackKey = r.key, true
 	} else {
@@ -315,7 +319,7 @@ func (m *model) leaveSavedBrowser() tea.Cmd {
 		c.cancel()
 	}
 	b.catalog, b.previous = b.previous, nil
-	m.view = b.back
+	m.view, m.sessionSearch.typing = b.back, b.backTyping
 	b.landAfter = nil
 	m.cursor, m.guest = -1, false
 	b.typing, b.focusing, b.selected = false, false, nil
@@ -323,6 +327,11 @@ func (m *model) leaveSavedBrowser() tea.Cmd {
 	if b.haveBackKey {
 		if i := m.browserKeyIndex(b.backKey); i >= 0 {
 			m.navigateRow(i)
+		} else if old := m.rowForReference(b.backKey.ref); b.backKey.kind == browserSession && old != nil && sessionBrowserRow(old).key == b.backKey {
+			m.selectGuest(b.backIndex, old)
+		} else if len(m.rows) > 0 {
+			m.navigateRow(min(max(0, b.backIndex), len(m.rows)-1))
+			m.activationDisarmed = true
 		}
 	}
 	return m.refreshSavedBrowser()

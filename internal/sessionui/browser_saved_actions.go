@@ -105,6 +105,15 @@ func (m *model) savedBrowserKeys() []key {
 		label := row.title
 		if row.key.kind == browserPending {
 			label = "check again"
+		} else {
+			switch row.key.id {
+			case "waiting", "loading", "group":
+				return keys
+			case "unavailable", "empty":
+				label = "refresh catalog"
+			case "reminders":
+				label = "check reminders"
+			}
 		}
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: label, rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }})
 	}
