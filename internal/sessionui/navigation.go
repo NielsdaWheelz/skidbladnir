@@ -223,6 +223,7 @@ type treeNode struct {
 	relatedParent      *treeNode // observed ancestry, independent of the visible view
 	walk               int       // starting index + 1 of the walk that checked this node
 	queueRank          int
+	childDecisions     int
 	visibleChildren    int
 	parent             *treeNode
 	depth              int
@@ -244,11 +245,16 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	}
 	for _, node := range m.nodes {
 		session := node.row.Session
-		if session.Parent == nil && !session.ParentUnresolved {
+		if session.Parent == nil && !session.ParentUnresolved || session.TerminalStatus.Interaction.Request() {
 			sign := m.statusView(node.row).Sign
 			node.queueRank = fleetview.QueueRank(sign)
 			if node.queueRank >= 0 && node.queueRank < firstRank {
 				m.firstQueued, firstRank = sign, node.queueRank
+			}
+			if sign == api.SignRequest && session.TerminalStatus.Decision.Valid() {
+				for p := node.relatedParent; p != nil; p = p.relatedParent {
+					p.childDecisions++
+				}
 			}
 		}
 	}

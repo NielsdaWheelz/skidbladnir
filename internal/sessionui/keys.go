@@ -508,9 +508,6 @@ func (m *model) attachGuard(row fleetclient.Row) string {
 // admits the selected row.
 func (m *model) attach() tea.Cmd {
 	row := m.selectedRow()
-	if current := m.rail.visit; current != nil && row.Session.Ref.SessionEqual(current.ref) {
-		return m.returnStageKeys(current.id)
-	}
 	return m.enter(row.Session.Ref.Reference)
 }
 

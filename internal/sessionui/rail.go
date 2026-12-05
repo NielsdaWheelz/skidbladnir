@@ -21,7 +21,6 @@ type rail struct {
 	client        *compositor.Client
 	state         compositor.State
 	visit         *visit
-	rawSelections map[api.SessionRef]fleetclient.RawTerminalTarget
 	closing       *closingVisit
 	moving        bool
 	mutations     sync.WaitGroup
@@ -143,14 +142,6 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	m.endSearch()
 	m.fold, m.reveal = fold{}, time.Time{}
 	m.revealGeneration++
-	if selected, ok := m.rail.rawSelections[ref.SessionRef()]; ok {
-		for _, pane := range row.Session.RawPanes {
-			if row.Session.RawTerminal(pane) == selected {
-				return m.openRawPane(row, pane)
-			}
-		}
-		return m.chooseRawPane(row)
-	}
 	if managedSession(row.Session) {
 		if m.rail.visit != nil {
 			m.rail.visit.returnTo = nil
@@ -185,10 +176,6 @@ func (m *model) openRawPane(row *fleetclient.Row, pane api.RawPane) tea.Cmd {
 		}
 		current.returnTo = nil // An onward visit supersedes the reader that opened this stage.
 	}
-	if m.rail.rawSelections == nil {
-		m.rail.rawSelections = make(map[api.SessionRef]fleetclient.RawTerminalTarget)
-	}
-	m.rail.rawSelections[target.SessionRef()] = target
 	if m.rail.client == nil {
 		return m.directTerminal(target)
 	}

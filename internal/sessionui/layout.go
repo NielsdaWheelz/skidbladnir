@@ -323,6 +323,9 @@ func tail(text string, cells int) string {
 
 func (node *treeNode) name() string {
 	name := node.row.Session.Name
+	if node.childDecisions > 0 {
+		name += " · child needs input"
+	}
 	if node.row.Session.Parent != nil && (node.parent == nil || node.parent.row.Machine != node.row.Machine) {
 		name += " · " + node.row.Label
 	}
