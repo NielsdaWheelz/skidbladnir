@@ -152,7 +152,14 @@ func (m *model) frame() frame {
 	case m.fold.kind == foldDraft && !m.fold.seeded:
 		caption = line{{text: ansi.Truncate("new session on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.fold.savedConversationPicker():
-		caption = line{{text: ansi.Truncate("saved conversations on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
+		label := "saved conversations"
+		if machine := m.fold.conversations.scope.machine; machine != "" {
+			if i := m.peerIndex(machine); i >= 0 && m.peers[i].Label != "" {
+				machine = m.peers[i].Label
+			}
+			label += " on " + displaytext.SingleLine(machine)
+		}
+		caption = line{{text: ansi.Truncate(label, room, "…")}}
 	case m.cursor >= 0 && m.fold.kind != foldUsageHistory:
 		caption = m.tableCaption(f, len(f.rows) < len(m.rows), room)
 	}

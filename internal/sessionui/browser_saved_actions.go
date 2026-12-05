@@ -26,7 +26,7 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 			b.typing = false
 			b.landAfter = &browserRowKey{}
 			m.rebuild()
-			m.landSavedRows()
+			m.landSavedRows(false)
 			return nil, true
 		case "backspace":
 			_, n := utf8.DecodeLastRuneInString(b.query)
@@ -67,7 +67,7 @@ func (m *model) moreSaved() tea.Cmd {
 	}
 	m.savedBrowser.limit += savedPageSize
 	m.rebuild()
-	m.landSavedRows()
+	m.landSavedRows(false)
 	return m.fetchSavedPages()
 }
 
@@ -271,28 +271,30 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 			if n := len(m.savedBrowser.selected); n > 0 {
 				options = append(options, option("b", fmt.Sprintf("manage %d selected", n), func(m *model) tea.Cmd {
 					p.selected = slices.Clone(m.savedBrowser.selected)
-					p.bulk, p.screen, p.choice = true, "bulk", 0
+					p.bulk, p.screen, p.choice = true, "bulk", ""
 					return nil
 				}))
 			}
 		}
 		if p.screen == "visibility" && r.Archived {
-			options = append(options, option("r", "restore and resume…", func(m *model) tea.Cmd { p.screen, p.choice = "restore", 0; return nil }))
+			options = append(options, option("r", "restore and resume…", func(m *model) tea.Cmd { p.screen, p.choice = "restore", ""; return nil }))
 		}
 		if p.screen == "visibility" && r.Lifecycle == nil && !r.Archived {
 			options = append(options, option("a", "archive conversation", func(m *model) tea.Cmd { return m.changeSavedConversation(r, "app.archive", false) }))
 		}
 		if r.Archived && r.DeleteArchived {
-			options = append(options, option("d", "delete native archive…", func(*model) tea.Cmd { p.screen, p.confirmDelete, p.choice = "delete", &r, 0; return nil }))
+			options = append(options, option("d", "delete native archive…", func(*model) tea.Cmd { p.screen, p.confirmDelete, p.choice = "delete", &r, ""; return nil }))
 		}
 		for _, change := range m.savedBrowser.pending {
 			if q := change.Request.Conversation; change.Machine == s.scope.machine && q.Thread == r.Conversation.Thread && q.MatchesAccount(s.scope.provider, s.scope.account) {
-				options = append(options, option(fmt.Sprint(len(options)+1), "check again · "+savedChangeLabel(change), func(m *model) tea.Cmd { return m.openSavedReminder(p, change, true) }))
-				options[len(options)-1].id = change.ID
+				options = append(options, savedOption{key: key{label: "check again · " + savedChangeLabel(change), act: func(m *model) tea.Cmd {
+					return m.openSavedReminder(p, change, true)
+				}}, id: change.ID})
 			}
 		}
 		if label := m.triage.caption(); label != "" {
 			options = append(options, option("u", label, func(m *model) tea.Cmd { return m.triage.reverse(m.ctx, m.client) }))
+			options[len(options)-1].id = m.triage.lastGroup()[0].id
 		}
 	}
 	return options
@@ -301,7 +303,7 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 func (m *model) savedDetailKeys(p *conversationPicker) []key {
 	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
 		if p.screen == "bulk" && (p.bulkCustom || p.bulkConfirm) {
-			p.bulkCustom, p.bulkConfirm, p.choice = false, false, 0
+			p.bulkCustom, p.bulkConfirm, p.choice = false, false, ""
 			return nil
 		}
 		return m.closeSavedDetail(p)
@@ -311,12 +313,16 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 	if p.sendingChange || p.planning || p.search != nil || p.lifecycle != nil || len(options) == 0 {
 		return keys
 	}
-	pick := min(p.choice, len(options)-1)
-	keys = append(keys, key{keys: []string{"up"}, show: "↑↓", label: "choose", rank: 2, act: func(*model) tea.Cmd { p.choice = max(0, pick-1); return nil }},
-		key{keys: []string{"down"}, act: func(*model) tea.Cmd { p.choice = min(len(options)-1, pick+1); return nil }},
-		key{keys: []string{"enter"}, show: "enter", label: options[pick].label, rank: 1, can: options[pick].can, act: options[pick].act})
+	pick := p.savedChoice(options)
+	keys = append(keys, key{keys: []string{"up"}, show: "↑↓", label: "choose", rank: 2, act: func(*model) tea.Cmd { p.choice = options[max(0, pick-1)].id; return nil }},
+		key{keys: []string{"down"}, act: func(*model) tea.Cmd { p.choice = options[min(len(options)-1, pick+1)].id; return nil }})
+	if pick >= 0 {
+		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: options[pick].label, rank: 1, can: options[pick].can, act: options[pick].act})
+	}
 	for _, o := range options {
-		keys = append(keys, o.key)
+		if len(o.keys) != 0 {
+			keys = append(keys, o.key)
+		}
 	}
 	return keys
 }
@@ -353,10 +359,14 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 	}
 	options := m.savedOptions(p)
 	room := max(0, capacity-len(out))
-	pick := min(p.choice, len(options)-1)
+	pick := p.savedChoice(options)
+	if pick < 0 && p.choice != "" {
+		out = append(out, line{{text: "that action changed · ↑↓ choose again", role: quietRole}})
+		room = max(0, room-1)
+	}
 	start := max(0, pick-room+1)
 	for i := start; i < min(start+room, len(options)); i++ {
-		label := options[i].show + "  " + options[i].label
+		label := strings.TrimSpace(options[i].show + "  " + options[i].label)
 		if i == pick {
 			out = append(out, line{{text: "› " + label, role: goldRole, bold: true}})
 		} else {
@@ -365,6 +375,13 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 		out[len(out)-1].mark(pointerTarget{kind: pointerLiveAction, section: "saved", browser: p.anchor, value: p.optionToken(options[i])})
 	}
 	return out
+}
+
+func (p *conversationPicker) savedChoice(options []savedOption) int {
+	if p.choice == "" && len(options) != 0 {
+		p.choice = options[0].id
+	}
+	return slices.IndexFunc(options, func(o savedOption) bool { return o.id == p.choice })
 }
 
 func (p *conversationPicker) optionToken(o savedOption) string {

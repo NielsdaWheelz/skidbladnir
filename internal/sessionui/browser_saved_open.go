@@ -203,7 +203,7 @@ func (m *model) openSavedVisibility(p *conversationPicker) tea.Cmd {
 	if p.target == nil {
 		return nil
 	}
-	p.screen, p.choice = "visibility", 0
+	p.screen, p.choice = "visibility", ""
 	if reason := m.savedScopeProblem(p.scope); reason != "" {
 		p.problem = reason
 		return nil
@@ -246,7 +246,7 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			s.accept(page.Conversations, page.NextCursor, page.Truncated, r.catalog.shelf)
 		}
 		m.rebuild()
-		m.landSavedRows()
+		m.landSavedRows(true)
 		return m.fetchSavedPages(), true
 	case savedRemindersRead:
 		if r.revision == m.savedBrowser.pendingRevision {

@@ -66,7 +66,7 @@ func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
 		m.inform("saved selection changed")
 		return nil
 	}
-	p.screen, p.choice = "actions", 0
+	p.screen, p.choice = "actions", ""
 	return m.triage.run(m.ctx, m.client, actions)
 }
 
@@ -79,7 +79,7 @@ func (m *model) readSavedOrder(p *conversationPicker) tea.Cmd {
 	if p.target == nil || m.conversationScopeProblem() != "" || p.planning {
 		return nil
 	}
-	p.screen, p.planning, p.choice, p.problem = "order", true, 0, ""
+	p.screen, p.planning, p.choice, p.problem = "order", true, "", ""
 	p.cwd, p.query = p.target.row.CWD, m.savedBrowser.query
 	client, ctx, scope, cwd, query := m.client, m.ctx, p.scope, p.cwd, p.query
 	return func() tea.Msg {

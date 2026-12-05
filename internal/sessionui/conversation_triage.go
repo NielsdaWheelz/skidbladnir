@@ -210,7 +210,7 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 	add := func(k, label, op, until string) {
 		keys = append(keys, key{keys: []string{k}, show: k, label: label, rank: 1, act: func(*model) tea.Cmd {
 			if op == "delete" {
-				p.bulkConfirm = true
+				p.bulkConfirm, p.choice = true, ""
 				return nil
 			}
 			return m.runSelected(p, op, until)
@@ -227,7 +227,7 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 		add("s", "settle", "settle", "")
 	}
 	if canSnooze {
-		keys = append(keys, key{keys: []string{"c"}, show: "c", label: "choose wake time", act: func(*model) tea.Cmd { p.bulkCustom = true; p.bulkWake = ""; return nil }})
+		keys = append(keys, key{keys: []string{"c"}, show: "c", label: "choose wake time", act: func(*model) tea.Cmd { p.bulkCustom, p.choice, p.bulkWake = true, "", ""; return nil }})
 		add("1", "snooze for an hour", "snooze", "1")
 		add("9", "snooze until tomorrow at 9", "snooze", "9")
 	}
@@ -274,7 +274,7 @@ func (m *model) runSelected(p *conversationPicker, op, until string) tea.Cmd {
 	}
 	p.bulk, p.bulkConfirm, p.selected = false, false, nil
 	m.savedBrowser.selected = nil
-	p.screen, p.choice = "actions", 0
+	p.screen, p.choice = "actions", ""
 	return m.triage.run(m.ctx, m.client, actions)
 }
 

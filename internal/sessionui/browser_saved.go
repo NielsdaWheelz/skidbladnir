@@ -309,7 +309,7 @@ func (m *model) openResumeBrowser() tea.Cmd {
 			b.landAfter = nil
 		}
 	}
-	m.landSavedRows()
+	m.landSavedRows(false)
 	return m.refreshSavedBrowser()
 }
 
@@ -501,7 +501,7 @@ func savedShelfLabel(shelf string) string {
 
 // A deliberate search or page turn lands on the first newly visible chat.
 // Manual movement cancels this request before a late response can steal focus.
-func (m *model) landSavedRows() {
+func (m *model) landSavedRows(received bool) {
 	b := &m.savedBrowser
 	if b.landAfter == nil || b.typing || m.view.kind != viewResume || m.fold.kind != foldNone {
 		return
@@ -517,11 +517,24 @@ func (m *model) landSavedRows() {
 		start = i + 1
 	}
 	for i := start; i < len(m.rows); i++ {
-		if m.rows[i].saved != nil {
-			m.navigateRow(i)
-			m.activationDisarmed = false
-			b.landAfter = nil
+		if m.rows[i].saved == nil {
+			continue
+		}
+		b.landAfter = nil
+		// A queued second enter still belongs to the search or page request.
+		// Keep the cursor immediately before the new results for the next down.
+		if received && (after.kind == browserSaved || b.query != "") {
+			if after.kind == browserSaved {
+				m.navigateRow(start - 1)
+			} else if index := m.browserKeyIndex(browserRowKey{kind: browserSource, id: "search"}); index >= 0 {
+				m.navigateRow(index)
+			}
+			m.activationDisarmed = true
+			m.inform("results ready · ↓ to choose a chat")
 			return
 		}
+		m.navigateRow(i)
+		m.activationDisarmed = false
+		return
 	}
 }

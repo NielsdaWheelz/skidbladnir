@@ -40,7 +40,7 @@ type conversationPicker struct {
 	anchor                        browserRowKey
 	target                        *retainedSelection
 	screen                        string
-	choice                        int
+	choice                        string
 	history                       *savedHistoryView
 	lifecycle                     *lifecycleMenu
 	changes                       *savedChangeMenu

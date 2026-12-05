@@ -74,7 +74,7 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	m.buildTree(retained, created)
 	m.guest = false
 	m.cursor = min(0, len(m.rows)-1)
-	if !m.browserNavigated && m.view.kind == viewAll && (selected == nil || selected.key.kind == browserSource || selected.key.kind == browserSaved) {
+	if !m.browserNavigated && m.view.kind == viewAll && (selected == nil || selected.key.kind == browserSource) {
 		if index := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserSession }); index >= 0 {
 			m.cursor = index
 			return
