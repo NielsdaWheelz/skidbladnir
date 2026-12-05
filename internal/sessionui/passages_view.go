@@ -451,6 +451,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					p.diff.visualCancel()
 				}
 				p.diff = p.diff.parent
+				if p.diff == nil {
+					return p, p.readCheckout()
+				}
 				return p, nil
 			}
 			if p.diff.saved != nil {
