@@ -49,6 +49,10 @@ type draftPromptRead struct {
 	captureCWD   string
 }
 
+func (p *createPrompt) hasDraft() bool {
+	return p != nil && (p.text != "" || len(p.files) > 0 || len(p.selected) > 0)
+}
+
 func (p *createPrompt) releaseFiles() {
 	for _, f := range p.files {
 		_ = f.Close()

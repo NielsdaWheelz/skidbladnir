@@ -110,10 +110,19 @@ func (m *model) directoryAvailable() bool {
 	return peer != nil && peer.OK
 }
 
-func declaresLaunch(peer *fleetclient.Peer, launch string) bool {
-	return launch != "" && slices.ContainsFunc(peer.Profiles, func(profile api.Profile) bool {
-		return profile.Key == launch
-	})
+func launchChoices(peer *fleetclient.Peer) []launchChoice {
+	var choices []launchChoice
+	if peer != nil {
+		if slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool { return p.Surface == api.SurfaceManaged }) {
+			choices = append(choices, launchChoice{kind: fleetclient.LaunchAgent})
+		}
+		for _, p := range peer.Profiles {
+			if p.Surface == api.SurfaceTerminal || p.Surface == api.SurfaceManaged {
+				choices = append(choices, profileLaunch(p))
+			}
+		}
+	}
+	return append(choices, launchChoice{kind: fleetclient.LaunchTerminal})
 }
 
 func (m *model) openDraft(form createDraft, field int, seeded bool) tea.Cmd {
@@ -132,7 +141,7 @@ func (m *model) seededDraft() tea.Cmd {
 	switch {
 	case session.LaunchProfile != "":
 		for _, p := range m.peers[m.peerIndex(row.Machine)].Profiles {
-			if p.Key == session.LaunchProfile {
+			if p.Key == session.LaunchProfile && (p.Surface == api.SurfaceManaged || p.Surface == api.SurfaceTerminal) {
 				launch = profileLaunch(p)
 				break
 			}
@@ -247,7 +256,8 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		return fleetclient.Request{}, refusal, formCreate
 	}
 	launch := m.form.launch
-	if launch.kind != fleetclient.LaunchTerminal && !declaresLaunch(m.draftPeer(), m.resolvedDraftProfile()) {
+	selected := launchChoice{kind: launch.kind, profile: m.resolvedDraftProfile()}
+	if !slices.Contains(launchChoices(m.draftPeer()), selected) || launch.kind == fleetclient.LaunchAgent && selected.profile == "" {
 		return fleetclient.Request{}, label + ": choose a launch; nothing was sent.", formCreate
 	}
 	if refusal := m.foldRoom(m.fold); refusal != "" {
@@ -261,6 +271,14 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
 	}
 	request := fleetclient.Request{Operation: "start", Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}
+	if launch.kind == fleetclient.LaunchTerminal && launch.profile != "" {
+		for _, p := range m.draftPeer().Profiles {
+			if p.Key == launch.profile {
+				request.ExpectedAccount = p.AccountScope
+				break
+			}
+		}
+	}
 	if launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
 		v := m.defaultsCurrent()
 		if v == nil || v.page.Effective.Selection == nil {
@@ -429,23 +447,12 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		m.groupSelection.cycle(m.groupChoices(m.form.group), direction < 0)
 	case formLaunch:
 		if peer := m.draftPeer(); peer != nil && peer.OK {
-			options := []launchChoice{{kind: fleetclient.LaunchAgent}}
-			for _, profile := range peer.Profiles {
-				if profile.Surface != "managed" && profile.Surface != "terminal" {
-					continue
-				}
-				options = append(options, profileLaunch(profile))
-			}
-			launch := cycleChoice(append(options, launchChoice{kind: fleetclient.LaunchTerminal}), m.form.launch, direction)
+			launch := cycleChoice(launchChoices(peer), m.form.launch, direction)
 			if m.form.launch != launch {
 				m.form.additionalDirectory, m.form.additionalDirectories = "", nil
 				m.form.trustAdditionalDirs = false
 				m.form.newWorktree, m.form.scratch = false, false
 				m.form.retained = nil
-				if m.form.send != nil && launch.kind != fleetclient.LaunchAgent {
-					m.form.send.releaseFiles()
-					m.form.send = nil
-				}
 			}
 			m.form.launch = launch
 			m.form.options = nil
@@ -460,11 +467,9 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 			m.form.newWorktree, m.form.scratch = false, false
 			m.form.retained = nil
 			m.form.directory = ""
-			if m.form.launch.kind != fleetclient.LaunchTerminal {
-				m.form.launch = launchChoice{kind: fleetclient.LaunchTerminal}
-				if peer := m.draftPeer(); len(peer.Profiles) != 0 {
-					m.form.launch = launchChoice{kind: fleetclient.LaunchAgent}
-				}
+			choices := launchChoices(m.draftPeer())
+			if !slices.Contains(choices, m.form.launch) {
+				m.form.launch = choices[0]
 			}
 			m.defaultDirectories()
 			m.inform("")
@@ -677,7 +682,7 @@ func (m *model) draftKeys() []key {
 				m.startCandidate()
 			},
 			act: func(m *model) tea.Cmd {
-				if p := m.form.send; p != nil && (p.text != "" || len(p.files) > 0 || len(p.selected) > 0) {
+				if request.Kind == fleetclient.LaunchAgent && m.form.send.hasDraft() {
 					return m.submitInitialPrompt(false)
 				}
 				if request.Kind == fleetclient.LaunchAgent {

@@ -151,6 +151,15 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 		m.fail("external terminal · open on " + row.Label)
 		return nil
 	}
+	if row.Session.Open.Kind == "terminal" {
+		for _, pane := range row.Session.RawPanes {
+			if pane.PaneID == row.Session.Open.PaneID && pane.Generation == row.Session.Open.Generation {
+				return m.openRawPane(row, pane)
+			}
+		}
+		m.fail("terminal changed · refresh sessions")
+		return nil
+	}
 	if selected, ok := m.rail.rawSelections[ref.SessionRef()]; ok {
 		for _, pane := range row.Session.RawPanes {
 			if row.Session.RawTerminal(pane) == selected {
@@ -165,15 +174,7 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 		}
 		return m.openManaged(row)
 	}
-	if row.Session.Open.Kind == "terminal" {
-		for _, pane := range row.Session.RawPanes {
-			if pane.PaneID == row.Session.Open.PaneID && pane.Generation == row.Session.Open.Generation {
-				return m.openRawPane(row, pane)
-			}
-		}
-		m.fail("terminal changed · refresh sessions")
-		return nil
-	}
+
 	return m.chooseRawPane(row)
 }
 

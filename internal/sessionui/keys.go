@@ -327,8 +327,8 @@ func (m *model) tableKeys() []key {
 					m.parkedLaunch = nil
 					return m.openDraft(*saved, formCreate, false)
 				}
-				if i := m.peerIndex(defaultMachine.Handle); i >= 0 && len(m.peers[i].Profiles) > 0 {
-					draft.launch = launchChoice{kind: fleetclient.LaunchAgent}
+				if i := m.peerIndex(defaultMachine.Handle); i >= 0 {
+					draft.launch = launchChoices(&m.peers[i])[0]
 				}
 				return m.openDraft(draft, formMachine, false)
 			}},

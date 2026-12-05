@@ -190,6 +190,9 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 						return Failed("native_launch_options_unsupported", "not_sent")
 					}
 					request.Kind = LaunchTerminal
+					if request.ExpectedAccount == "" {
+						request.ExpectedAccount = p.AccountScope
+					}
 					return client.startTerminal(ctx, request)
 				}
 			}
