@@ -179,7 +179,7 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		return p.pullPickerKey(key)
 	}
 	switch key.String() {
-	case "esc", "alt+k":
+	case "esc", "ctrl+c":
 		p.threadPicker = nil
 		p.notice = ""
 	case "up":
@@ -258,8 +258,8 @@ func (p *passageView) paintThreadPicker(stage func(int, string)) {
 		p.paintPullPicker(stage)
 		return
 	}
-	stage(2, "reference thread")
-	stage(3, "search threads  "+displaytext.SingleLine(picker.query))
+	stage(2, "conversation reference")
+	stage(3, "search conversations  "+displaytext.SingleLine(picker.query))
 	count := max(1, p.height-7)
 	start := min(max(0, picker.row-count+1), len(picker.threads))
 	for i, row := range picker.threads[start:min(start+count, len(picker.threads))] {

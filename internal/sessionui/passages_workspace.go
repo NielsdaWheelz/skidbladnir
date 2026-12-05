@@ -13,16 +13,17 @@ import (
 )
 
 type passageWorkspacePicker struct {
-	target  api.ReviewTarget
-	epoch   string
-	note    bool
-	caret   int
-	draft   []api.ReviewSegment
-	editor  *[]api.ReviewSegment
-	typed   string
-	loading bool
-	list    api.ReviewWorkspace
-	row     int
+	chooseSource bool
+	target       api.ReviewTarget
+	epoch        string
+	note         bool
+	caret        int
+	draft        []api.ReviewSegment
+	editor       *[]api.ReviewSegment
+	typed        string
+	loading      bool
+	list         api.ReviewWorkspace
+	row          int
 }
 
 type passageWorkspaceResponse struct {
@@ -35,6 +36,26 @@ type passageWorkspaceResponse struct {
 func (p *passageView) canReferenceWorkspace() bool {
 	return p.workCurrent && p.latest.Target != nil && p.latest.Epoch != "" &&
 		slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceCapability)
+}
+
+func (p *passageView) canAddContext() bool {
+	return !p.localUnavailable && p.child == nil && (p.canReferenceWorkspace() || p.canReferenceThreads())
+}
+
+func (p *passageView) openContext() tea.Cmd {
+	if !p.canAddContext() {
+		p.notice = "context unavailable for this draft"
+		return nil
+	}
+	draft, caret := p.editorText()
+	p.sendAfterEdit = nil
+	p.workspacePicker = &passageWorkspacePicker{chooseSource: true, target: *p.latest.Target, epoch: p.latest.Epoch,
+		note: p.note, caret: *caret, draft: slices.Clone(*draft), editor: draft}
+	if !p.canReferenceWorkspace() {
+		p.workspacePicker.row = 1
+	}
+	p.notice = ""
+	return nil
 }
 
 func (p *passageView) openWorkspacePicker() tea.Cmd {
@@ -66,8 +87,31 @@ func (p *passageView) workspaceRequest(directory, selection string) tea.Cmd {
 
 func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.workspacePicker
+	if picker.chooseSource {
+		switch key.String() {
+		case "esc", "ctrl+c":
+			p.workspacePicker = nil
+		case "up", "down", "tab", "shift+tab":
+			if p.canReferenceWorkspace() && p.canReferenceThreads() {
+				picker.row = 1 - picker.row
+			}
+		case "enter":
+			draft, caret := p.editorText()
+			p.workspacePicker = nil
+			if !p.canAddContext() || *p.latest.Target != picker.target || p.latest.Epoch != picker.epoch ||
+				draft != picker.editor || *caret != picker.caret || !slices.EqualFunc(*draft, picker.draft, passageSameSegment) {
+				p.notice = "draft or conversation changed · reopen add context"
+				return nil
+			}
+			if picker.row == 1 {
+				return p.openThreadPicker()
+			}
+			return p.openWorkspacePicker()
+		}
+		return nil
+	}
 	switch key.String() {
-	case "esc", "alt+p":
+	case "esc", "ctrl+c":
 		p.workspacePicker = nil
 		p.notice = ""
 	case "backspace":
@@ -132,7 +176,7 @@ func (p *passageView) canInspectWorkspaceFile() bool {
 
 func (p *passageView) workspaceType(text string) {
 	picker := p.workspacePicker
-	if !strings.ContainsFunc(text, displaytext.IsControl) && len(picker.typed)+len(text) <= 4096 {
+	if !picker.chooseSource && !strings.ContainsFunc(text, displaytext.IsControl) && len(picker.typed)+len(text) <= 4096 {
 		picker.typed += text
 	}
 }
@@ -191,6 +235,21 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 
 func (p *passageView) paintWorkspace(stage func(int, string)) {
 	picker := p.workspacePicker
+	if picker.chooseSource {
+		stage(2, "add context")
+		for i, label := range []string{"file reference", "conversation reference"} {
+			if i == 0 && !p.canReferenceWorkspace() || i == 1 && !p.canReferenceThreads() {
+				label += " · unavailable"
+			}
+			prefix := "  "
+			if i == picker.row {
+				prefix = "› "
+			}
+			stage(4+i, prefix+label)
+		}
+		stage(p.height-2, "↑↓ choose · enter open · esc back")
+		return
+	}
 	stage(2, "workspace reference · "+displaytext.SingleLine(picker.list.Directory))
 	if picker.typed == "" {
 		stage(3, "type a relative path")
