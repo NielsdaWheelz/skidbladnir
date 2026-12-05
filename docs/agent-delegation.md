@@ -33,4 +33,6 @@ skid start --delegate --machine macbook --id "$task_id" --observe
 {"brief":"two transects recorded 8 of 20 and 15 of 30 occupied plots. compare occupancy and explain what can be inferred from these samples.","files":[],"ownConversationTaskControl":true,"billing":"included"}
 ```
 
-each file has `name`, `sha256` and `contentsBase64`. skid takes the permission and interaction mode from the managed parent. the complete json input fits in 65,536 utf-8 bytes. after a lost submit reply, observe the saved task id. the receipt names the child input id. a short answer returns directly to the parent. for a long answer, follow the result and acknowledgement commands on the return message. keep the complete verified answer before acknowledging it.
+each file has `name`, `sha256` and `contentsBase64`. skid takes the permission and interaction mode from the managed parent. the complete json input fits in 65,536 utf-8 bytes. after a lost submit reply, observe the saved task id. the receipt names the child input id. skid returns the answer inline when the complete parent message fits in 32,768 utf-8 bytes and prompt trimming preserves it exactly. an accepted, steered or queued receipt lets skid acknowledge that inline answer. a queued receipt means the parent’s delivery queue holds the message.
+
+if the answer ends in whitespace the parent would trim, or the message exceeds the byte limit, the wake carries the child’s result and acknowledgement commands. fetch and keep the complete verified bytes before acknowledging them. the child retains its seal until then.
