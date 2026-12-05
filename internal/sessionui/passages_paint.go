@@ -406,7 +406,7 @@ func (p *passageView) footerHint() string {
 		if p.latestFailure != "" || p.latest.Activity == "offline" {
 			hint = "retrying · sending unavailable"
 			if p.note {
-				hint = "reconnect to send · option+n main draft"
+				hint = "reconnect to send · esc returns to main draft"
 			}
 		}
 		return displaytext.SingleLine(hint)

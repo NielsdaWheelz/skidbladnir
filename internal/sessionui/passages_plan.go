@@ -174,7 +174,7 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 				return true, nil
 			}
 			if p.local.WorkReceipt != nil || p.workBusy {
-				p.notice = "a control is pending · option+w opens work"
+				p.notice = "a control is pending · return to chat for check control result"
 				return true, nil
 			}
 			selected, _ := json.Marshal(plan.selected)
@@ -203,7 +203,7 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	case "s":
 		if p.canSavePlan() {
 			if p.local.WorkReceipt != nil || p.workBusy {
-				p.notice = "a control is pending · option+w opens work"
+				p.notice = "a control is pending · return to chat for check control result"
 				return true, nil
 			}
 			plan.editing = true

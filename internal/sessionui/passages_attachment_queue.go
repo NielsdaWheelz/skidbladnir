@@ -84,7 +84,7 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 				slices.Contains(p.latest.RecalledNotes, delivery.ID) && !slices.Contains(p.local.HandledRecalledNotes, delivery.ID) {
 				if entry := foreignRecalledNote(delivery, msg.target, msg.epoch); entry != nil {
 					next = append(next, *entry)
-					recovery, changed = "note recalled · option+n", true
+					recovery, changed = "message recalled · open quick message", true
 				}
 			}
 			continue
@@ -128,9 +128,9 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 					continue
 				}
 				next[index].Note, next[index].Refused, changed = delivery.RefusedNote, true, true
-				recovery = "note refused · option+n then option+f"
+				recovery = "message refused · open quick message, then attach file"
 				if p.note && p.focus == passageEditor {
-					recovery = "note refused · option+f restore note"
+					recovery = "message refused · attach file to recover it"
 				}
 			} else if receipt.State == "refused" && (len(entry.Files) != 0 || len(entry.ThreadReferences) != 0) {
 				next[index].Refused, recovery, changed = true, "queue refused · option+f restore input", true
@@ -145,7 +145,7 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 					if delivery.RecalledNote == nil {
 						continue
 					}
-					next[index].Note, recovery = delivery.RecalledNote, "note recalled · option+n"
+					next[index].Note, recovery = delivery.RecalledNote, "message recalled · open quick message"
 				} else if len(entry.Files) == 0 && len(entry.ThreadReferences) == 0 {
 					next = slices.Delete(next, index, index+1)
 					changed = true
