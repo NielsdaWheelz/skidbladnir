@@ -1,8 +1,11 @@
 package api
 
+import "time"
+
 // TerminalStatus describes one managed-worker observation, or the reason
 // the worker's state is unknown. Activity and interaction do not settle work.
 type TerminalStatus struct {
+	Native      *NativeStatus   `json:"native,omitempty"`
 	Activity    Activity        `json:"activity"`
 	Interaction Interaction     `json:"interaction"`
 	Source      StatusSource    `json:"source"`
@@ -60,6 +63,7 @@ func (interaction Interaction) RequestText() string {
 type StatusSource string
 
 const (
+	SourceNative      StatusSource = "native"
 	SourceTerminal    StatusSource = "terminal"
 	SourceUnavailable StatusSource = "unavailable"
 )
@@ -67,6 +71,7 @@ const (
 type StatusReason string
 
 const (
+	ReasonNativeUnobserved     StatusReason = "native_unobserved"
 	ReasonRecognized           StatusReason = "recognized"
 	ReasonProviderUnrecognized StatusReason = "provider_unrecognized"
 	ReasonRemoteContext        StatusReason = "remote_context"
@@ -78,6 +83,21 @@ const (
 
 // Valid checks the closed public status contract before a client acts on it.
 func (status TerminalStatus) Valid() bool {
+	if status.Source == SourceNative {
+		if status.Attention != (Attention{}) || status.Decision != (PendingDecision{}) {
+			return false
+		}
+		if status.Reason == ReasonNativeUnobserved {
+			return status.Native == nil && status.Activity == ActivityUnknown && status.Interaction == InteractionUnknown
+		}
+		if status.Native == nil || !status.Native.Valid() || status.Reason != ReasonRecognized {
+			return false
+		}
+		return status.Activity == status.Native.Activity() && status.Interaction == status.Native.Interaction()
+	}
+	if status.Native != nil {
+		return false
+	}
 	attention := status.Attention
 	if status.Decision != (PendingDecision{}) && (!status.Decision.Valid() || !status.Interaction.Request()) {
 		return false
@@ -109,6 +129,8 @@ func (status TerminalStatus) Valid() bool {
 func UnknownStatus(reason StatusReason) TerminalStatus {
 	var source StatusSource
 	switch reason {
+	case ReasonNativeUnobserved:
+		source = SourceNative
 	case ReasonProviderUnrecognized, ReasonRemoteContext:
 		source = SourceTerminal
 	case ReasonObservationTimeout, ReasonProcessFailed, ReasonWorkerStatusFailed:
@@ -172,6 +194,27 @@ func PresentStatus(status TerminalStatus, localAgent bool) StatusPresentation {
 	if localAgent && (status.Source == SourceTerminal || attentionLabel != "") {
 		view.Evidence = "worker status"
 	}
+	if status.Source == SourceNative {
+		view.Evidence = "native agy"
+		if n := status.Native; n != nil {
+			if !status.Interaction.Request() {
+				view.Label = n.State
+				if n.State == "tool_use" {
+					view.Label = "using tool"
+				}
+				if n.State == "error" {
+					view.Sign = SignError
+				}
+			}
+			view.Detail = "last reported " + n.ObservedAt.UTC().Format(time.RFC3339)
+			if n.Model != "" {
+				view.Detail += " · " + n.Model
+			}
+			if n.Effort != "" {
+				view.Detail += " · " + n.Effort
+			}
+		}
+	}
 	if view.WorkContinues {
 		if view.Detail != "" {
 			view.Detail += " · "
@@ -180,7 +223,13 @@ func PresentStatus(status TerminalStatus, localAgent bool) StatusPresentation {
 	}
 	switch status.Reason {
 	case ReasonRecognized:
-		view.Reason = "worker status available"
+		if status.Source == SourceNative {
+			view.Reason = "native activity reported"
+		} else {
+			view.Reason = "worker status available"
+		}
+	case ReasonNativeUnobserved:
+		view.Reason = "waiting for native activity"
 	case ReasonProviderUnrecognized:
 		view.Reason = "ordinary terminal"
 	case ReasonRemoteContext:

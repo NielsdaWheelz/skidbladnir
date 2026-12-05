@@ -25,9 +25,10 @@ func codexAccountsPath(stateDir string) string {
 }
 
 func LoadAccounts(stateDir string) (api.QuotaEvidence, error) {
-	codex, err := loadCodexAccounts(codexAccountsPath(stateDir))
+	codex, err := loadAccountRecords[api.CodexEvidence](codexAccountsPath(stateDir))
 	claude, claudeErr := claudeusage.Records(stateDir)
-	return api.QuotaEvidence{Codex: codex, Claude: claude}, errors.Join(err, claudeErr)
+	agy, agyErr := loadAccountRecords[api.AntigravityUsage](filepath.Join(stateDir, "quota", "antigravity-accounts.json"))
+	return api.QuotaEvidence{Codex: codex, Claude: claude, Antigravity: agy}, errors.Join(err, claudeErr, agyErr)
 }
 
 // RememberAccounts serializes each read-merge-replace, preserving usable
@@ -39,7 +40,7 @@ func RememberAccounts(ctx context.Context, stateDir string, incoming api.QuotaEv
 	if len(incoming.Codex) != 0 {
 		lock, err = privatefile.Lock(ctx, path+".lock")
 	}
-	savedCodex, loadErr := loadCodexAccounts(path)
+	savedCodex, loadErr := loadAccountRecords[api.CodexEvidence](path)
 	result := api.QuotaEvidence{Codex: savedCodex}
 	changed := result.MergeAccounts(api.QuotaEvidence{Codex: incoming.Codex})
 	err = errors.Join(err, loadErr)
@@ -60,10 +61,29 @@ func RememberAccounts(ctx context.Context, stateDir string, incoming api.QuotaEv
 	claude, loadErr := claudeusage.Records(stateDir)
 	result.Claude = claude
 	result.MergeAccounts(api.QuotaEvidence{Claude: incoming.Claude})
-	return result, errors.Join(err, loadErr)
+	path = filepath.Join(stateDir, "quota", "antigravity-accounts.json")
+	lock = nil
+	var lockErr error
+	if len(incoming.Antigravity) > 0 {
+		lock, lockErr = privatefile.Lock(ctx, path+".lock")
+	}
+	saved, readErr := loadAccountRecords[api.AntigravityUsage](path)
+	result.Antigravity = saved
+	changed = result.MergeAccounts(api.QuotaEvidence{Antigravity: incoming.Antigravity})
+	if lock != nil {
+		if changed && readErr == nil {
+			b, marshalErr := json.Marshal(result.Antigravity)
+			if marshalErr == nil {
+				marshalErr = privatefile.WriteFile(path, b)
+			}
+			err = errors.Join(err, marshalErr)
+		}
+		err = errors.Join(err, lock.Close())
+	}
+	return result, errors.Join(err, loadErr, lockErr, readErr)
 }
 
-func loadCodexAccounts(path string) (map[string]api.CodexEvidence, error) {
+func loadAccountRecords[T any](path string) (map[string]T, error) {
 	data, err := privatefile.ReadAll(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -71,7 +91,7 @@ func loadCodexAccounts(path string) (map[string]api.CodexEvidence, error) {
 	if err != nil {
 		return nil, err
 	}
-	var records map[string]api.CodexEvidence
+	var records map[string]T
 	if err := json.Unmarshal(data, &records); err != nil {
 		return nil, err
 	}

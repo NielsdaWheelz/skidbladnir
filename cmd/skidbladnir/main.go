@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcli"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/install"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"io"
 	"os"
 	"slices"
 	"strconv"
+	"time"
 )
 
 const (
@@ -33,6 +35,16 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 		arguments = []string{arguments[1], "-h"}
 	}
 	switch arguments[0] {
+	case "agy-observe":
+		if len(arguments) != 2 {
+			return exitUsage
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := agynative.Observe(ctx, arguments[1], stdin); err != nil {
+			return exitFailure
+		}
+		return 0
 	case "rail", "stage", "checkout-diff":
 		return agentcli.RunPane(context.Background(), arguments[0], arguments[1:], stdin, stdout)
 	case "terminal-context":

@@ -3,6 +3,7 @@ package agentcontrol
 import (
 	"context"
 	"errors"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"net"
 	"time"
 
@@ -27,6 +28,11 @@ func terminalStatus(session sessions.Session) (api.TerminalStatus, bool) {
 		return api.UnknownStatus(api.ReasonProcessFailed), true
 	case session.Connection != nil:
 		return api.UnknownStatus(api.ReasonRemoteContext), true
+	case session.Agent != nil && session.Agent.Provider == agentruntime.ProviderAntigravity:
+		if sample, found := agynative.Read(session.IdentityToken, session.ActivePaneID, session.Agent.PID, session.Agent.StartIdentity); found {
+			return sample.Status.TerminalStatus(), true
+		}
+		return api.UnknownStatus(api.ReasonNativeUnobserved), true
 	case session.Agent == nil:
 		return api.UnknownStatus(api.ReasonProviderUnrecognized), true
 	default:

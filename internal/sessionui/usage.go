@@ -204,7 +204,7 @@ func (m *model) selectedUsageKey() string {
 	if agent.Profile != "" {
 		return agent.Profile
 	}
-	if current.Kind == "local" {
+	if current.Kind == "local" && agent.Provider != "Antigravity" {
 		if launched := m.quotaProfile(row.Session.LaunchProfile); launched != nil && launched.Provider == agent.Provider {
 			return launched.Key
 		}
