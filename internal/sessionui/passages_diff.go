@@ -133,7 +133,7 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 	m := p.diff
 	source, file := m.selectedFile()
 	folder := key == "O"
-	if (!file && !folder) || p.latest.Target == nil || (p.latest.Epoch != m.request.Epoch && p.latest.Epoch != m.fileEpoch) || m.workspace != p.latest.WorkspaceCWD {
+	if (!file && !folder) || p.latest.Target == nil || (p.latest.Epoch == "" || p.latest.Epoch != m.request.Epoch && p.latest.Epoch != m.fileEpoch) || m.workspace != p.latest.WorkspaceCWD {
 		return nil
 	}
 	if key == "enter" {

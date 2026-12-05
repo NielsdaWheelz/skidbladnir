@@ -90,12 +90,12 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 // Bind a painted control to its transcript and selection. A repaint may put a
 // different message, or another excerpt of the same message, under the mouse.
 type readingButton struct {
-	key                     string
-	x, y, width, block      int
-	scope                   transcriptScope
-	source                  api.ReviewSource
-	id, revision, selection string
-	anchor, caret           transcriptPos
+	key                 string
+	x, y, width, block  int
+	scope               transcriptScope
+	source              api.ReviewSource
+	id, body, selection string
+	anchor, caret       transcriptPos
 }
 
 func (p *passageView) readingScope() transcriptScope {
@@ -106,7 +106,7 @@ func (p *passageView) readingScope() transcriptScope {
 func (p *passageView) addReadingButton(key string, block, x, y, width int) {
 	b := p.book.page.Blocks[block]
 	p.readButtons = append(p.readButtons, readingButton{key: key, block: block, x: x, y: y, width: width, scope: p.readingScope(),
-		source: b.Source, id: b.ID, revision: p.window.Revision, anchor: p.book.anchor, caret: p.book.caret, selection: p.copy})
+		source: b.Source, id: b.ID, body: b.VisibleText, anchor: p.book.anchor, caret: p.book.caret, selection: p.copy})
 }
 
 func readingButtonAt(buttons []readingButton, x, y int) readingButton {
@@ -119,11 +119,22 @@ func readingButtonAt(buttons []readingButton, x, y int) readingButton {
 }
 
 func (p *passageView) useReadingButton(b readingButton) tea.Cmd {
-	if b.block < 0 || b.block >= len(p.book.page.Blocks) || p.window.Revision != b.revision {
+	if b.block < 0 || b.block >= len(p.book.page.Blocks) {
 		return nil
 	}
 	row := p.book.page.Blocks[b.block]
-	if row.ID != b.id || row.Source != b.source {
+	if row.ID != b.id || row.Source != b.source || row.VisibleText != b.body {
+		return nil
+	}
+	switch b.key {
+	case "fold":
+		p.toggleEntry(transcriptPos{block: b.block, place: foldPlace})
+		return nil
+	case "step":
+		p.toggleEntry(transcriptPos{block: b.block, place: linePlace})
+		return nil
+	case "output":
+		p.toggleEntry(transcriptPos{block: b.block, place: bytesPlace})
 		return nil
 	}
 	if b.key == "t" {

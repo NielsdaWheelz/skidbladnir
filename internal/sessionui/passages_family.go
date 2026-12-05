@@ -74,6 +74,9 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 			target := control.target
 			if target.kind == pointerVisitReview || target.kind == pointerCopyReview {
 				target.source = p.ref
+				if target.kind == pointerVisitReview && p.canPickPull() && target.folder == p.latest.WorkspaceCWD {
+					target.kind, target.epoch = pointerPassagePull, p.latest.Epoch
+				}
 			}
 			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x + left, y, min(control.cells, limit-left), target, nil})
 			if shelf && p.focus == passageShelf && p.familyShelf.selected == target {
@@ -110,6 +113,9 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 				review = pullRequestLink(&sideReport{Report: *report, ref: p.ref}, p.gitCopyReview)
 			case report.PullRequestOutcomeUnknown:
 				review = sideWords("pr outcome unknown", quietRole)
+			case p.canPickPull() && report.Folder == p.latest.WorkspaceCWD:
+				review = pullRequestLine("→", "pull requests", "", pointerTarget{kind: pointerPassagePull, source: p.ref,
+					folder: report.Folder, branch: sideBranch(repo), epoch: p.latest.Epoch})
 			}
 			title = defaultLabel(repo.Branch, repo.Head)
 			if repo.WorktreeOf != "" {
@@ -324,6 +330,13 @@ func (p *passageView) activateFamily(target pointerTarget) tea.Cmd {
 		if target.paste != nil && target.paste == p.currentPastedFiles() {
 			p.openAttachmentPicker()
 			return p.preparePastedFiles()
+		}
+	case pointerPassagePull:
+		report := p.checkout
+		if p.canPickPull() && report != nil && report.Repository != nil && target.folder == p.latest.WorkspaceCWD &&
+			target.folder == report.Folder && target.branch == sideBranch(report.Repository) && target.epoch == p.latest.Epoch &&
+			(report.PullRequest == nil && target.value == "" || report.PullRequest != nil && report.PullRequest.URL == target.value) {
+			return p.openPullPicker(false, target.value)
 		}
 	case pointerCheckoutDiff, pointerEditor:
 		if p.checkout == nil || target.epoch != p.latest.Epoch || !p.workCurrent || target.folder != p.latest.WorkspaceCWD ||

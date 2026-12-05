@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -16,9 +15,6 @@ type passageCheckout struct {
 	view       *passageView
 	generation uint64
 	report     *checkout.Report
-	diff       *api.ReviewPage
-	request    api.ReviewPageRequest
-	epoch      string
 	err        error
 }
 
@@ -41,9 +37,6 @@ func (p *passageView) handoffCheckoutReview(target pointerTarget) tea.Cmd {
 	if expected != target || pr.Number <= 0 || checkout.PullRequestNumber(pr.URL) != pr.Number {
 		p.notice = listingChanged
 		return nil
-	}
-	if target.kind == pointerVisitReview && p.canPickPull() && report.Folder == p.latest.WorkspaceCWD {
-		return p.openPullPicker(false)
 	}
 	ctx, generation := p.ctx, p.gitReview
 	if target.kind == pointerCopyReview {
@@ -115,30 +108,14 @@ func (p *passageView) checkoutReview(file *api.ReviewFile) tea.Cmd {
 	if p.checkout == nil || p.checkout.Repository == nil {
 		return nil
 	}
-	req := checkoutRequest(p.ref, p.checkout.Folder, file, "uncommitted", "")
-	p.gitReview++
-	id, ctx, client, machine, epoch := p.gitReview, p.ctx, p.client, p.ref.Machine, p.latest.Epoch
-	return func() tea.Msg {
-		var page api.ReviewPage
-		err := client.Review(ctx, machine, http.MethodPost, "/v1/review-pages", req, &page)
-		return passageCheckout{view: p, generation: id, diff: &page, request: req, epoch: epoch, err: err}
-	}
+	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref,
+		request:   checkoutRequest(p.ref, p.checkout.Folder, file, "uncommitted", ""),
+		workspace: p.checkout.Folder, fileEpoch: p.latest.Epoch, width: p.width, height: p.height}
+	return p.diff.fetch("")
 }
 
 func (p *passageView) acceptCheckout(message passageCheckout) tea.Cmd {
 	if message.view != p {
-		return nil
-	}
-	if message.diff != nil {
-		if message.generation != p.gitReview || message.epoch != p.latest.Epoch || !p.workCurrent || p.latest.WorkspaceCWD != message.request.Worktree {
-			return nil
-		}
-		if message.err != nil {
-			p.notice = reviewError(message.err)
-			return nil
-		}
-		p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: message.request,
-			fileEpoch: message.epoch, workspace: p.latest.WorkspaceCWD, book: capturedPage(*message.diff), width: p.width, height: p.height}
 		return nil
 	}
 	if _, current := p.gitLane.land(message.generation); !current {

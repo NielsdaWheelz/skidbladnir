@@ -53,6 +53,7 @@ const (
 	pointerPassageBack
 	pointerPassageModel
 	pointerAttachPasted
+	pointerPassagePull
 )
 
 type pointerTarget struct {

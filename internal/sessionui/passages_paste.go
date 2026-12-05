@@ -47,21 +47,20 @@ func (p *passageView) currentPastedFiles() *pastedFileOffer {
 
 // A local file URI list carries the paths, including escaped spaces. An
 // ordinary path paste has no drop metadata. Decode quoting, never a shell.
-func pastedPaths(text string) (paths []string, kept string, uriList bool) {
+func pastedPaths(text string) (paths []string, kept string) {
 	if !strings.Contains(text, "/") || strings.ContainsRune(text, 0) {
-		return nil, text, false
+		return nil, text
 	}
 	if strings.HasPrefix(strings.TrimSpace(text), "file://") {
 		for line := range strings.SplitSeq(strings.TrimSpace(text), "\n") {
 			u, err := url.Parse(strings.TrimSuffix(line, "\r"))
 			if err != nil || u.Scheme != "file" || u.Opaque != "" || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) ||
 				u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !filepath.IsAbs(u.Path) || strings.ContainsRune(u.Path, 0) {
-				return nil, text, false
+				return nil, text
 			}
 			paths = append(paths, u.Path)
 		}
-		// A single URL copied from prose remains a text choice.
-		return paths, "", strings.Contains(text, "\n")
+		return paths, ""
 	}
 	var rest strings.Builder
 	last := 0
@@ -86,7 +85,7 @@ func pastedPaths(text string) (paths []string, kept string, uriList bool) {
 				quote = c
 			case c == '\\' && quote != '\'':
 				if i == len(text) {
-					return nil, text, false
+					return nil, text
 				}
 				// In double quotes only shell-special characters lose the backslash.
 				if quote == '"' && !strings.ContainsRune("\\\"$`", rune(text[i])) {
@@ -100,17 +99,17 @@ func pastedPaths(text string) (paths []string, kept string, uriList bool) {
 			}
 		}
 		if quote != 0 {
-			return nil, text, false
+			return nil, text
 		}
 		path := word.String()
 		if strings.HasPrefix(path, "~/") {
 			home, err := os.UserHomeDir()
 			if err != nil {
-				return nil, text, false
+				return nil, text
 			}
 			path = filepath.Join(home, path[2:])
 		}
-		if !filepath.IsAbs(path) && !strings.HasPrefix(path, "./") && !strings.HasPrefix(path, "../") {
+		if !filepath.IsAbs(path) {
 			continue
 		}
 		// Keep prose and its whitespace on each side of a run of paths.
@@ -121,7 +120,7 @@ func pastedPaths(text string) (paths []string, kept string, uriList bool) {
 		last = i
 	}
 	rest.WriteString(text[last:])
-	return paths, rest.String(), false
+	return paths, rest.String()
 }
 
 func (p *passageView) editorRange() (int, int) {
@@ -170,16 +169,10 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 	_, right := passageSplit(*current, end)
 	if len(text) < 32<<10 && p.latest.Target != nil && p.local.Delivery == nil && !p.sending && !p.local.Conflict &&
 		current != &p.local.FollowUp && len(p.composerAttachmentTypes()) > 0 {
-		text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-		if paths, kept, drop := pastedPaths(text); len(paths) > 0 {
+		normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+		if paths, kept := pastedPaths(normalized); len(paths) > 0 {
 			offer := &pastedFileOffer{owner: current, paths: paths, target: *p.latest.Target, epoch: p.latest.Epoch}
-			if drop {
-				offer.draft = slices.Clone(*current)
-				p.pastedFiles = offer
-				p.openAttachmentPicker()
-				return p.preparePastedFiles()
-			}
-			cmd, saved := p.replaceEditor(start, end, []api.ReviewSegment{{Text: &text}})
+			cmd, saved := p.replaceEditor(start, end, []api.ReviewSegment{{Text: &normalized}})
 			if saved {
 				offer.draft = slices.Clone(*current)
 				after := passageJoin(slices.Concat(left, []api.ReviewSegment{{Text: &kept}}, right))

@@ -192,7 +192,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		// A reader inspecting the latest window keeps addresses across deltas.
 		// If the live page drops an endpoint, its frozen page still owns that text.
-		if p.visible() && !p.follow && !p.drag && p.book.caret == p.book.anchor && same && p.reveal == nil && p.window.WorkID == "" && p.window.Revision == previous.Revision {
+		if p.visible() && !p.follow && !p.drag && same && p.reveal == nil && p.window.WorkID == "" && p.window.Revision == previous.Revision {
 			old := p.book
 			if len(old.entries) > 0 {
 				oldWindow := p.window
@@ -209,6 +209,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 						break
 					}
 					*positions[k] = transcriptPos{i, pos.place, pos.offset}
+				}
+				if keep && old.anchor != old.caret {
+					keep = p.book.selectedText() == old.selectedText()
 				}
 				if !keep {
 					p.window, p.book = oldWindow, old
@@ -619,6 +622,9 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			p.pressedRead = readingButton{}
 			if event.Button == tea.MouseLeft && pressed == p.clickedRead && pressed == readingButtonAt(p.readButtons, m.X, m.Y) && pressed.scope == p.readingScope() {
 				return p.useReadingButton(pressed)
+			}
+			if event.Button == tea.MouseLeft && pressed.y == m.Y && m.X >= pressed.x && m.X < pressed.x+pressed.width {
+				p.notice = "message changed · choose it again"
 			}
 			return nil
 		}

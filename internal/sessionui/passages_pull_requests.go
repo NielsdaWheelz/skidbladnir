@@ -32,9 +32,9 @@ func pullTriggerStart(segments []api.ReviewSegment, at int) bool {
 	return unicode.IsSpace(r) || unicode.Is(unicode.Ps, r)
 }
 
-func (p *passageView) openPullPicker(typed bool) tea.Cmd {
+func (p *passageView) openPullPicker(typed bool, query string) tea.Cmd {
 	_, caret := p.editorText()
-	picker := &passageThreadPicker{target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note, environment: p.latest.EnvironmentID, pulls: &api.ThreadPullRequests{}, typedPull: typed, pullStart: *caret}
+	picker := &passageThreadPicker{target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note, environment: p.latest.EnvironmentID, pulls: &api.ThreadPullRequests{}, typedPull: typed, query: query, pullStart: *caret}
 	if typed {
 		picker.pullStart--
 	}

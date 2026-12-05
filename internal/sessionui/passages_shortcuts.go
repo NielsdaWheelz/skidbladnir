@@ -81,7 +81,7 @@ func (p *passageView) commands() []passageCommand {
 	add("tools", "tools and settings", main, p.openTools)
 	add("changes", "all changes", p.canReadDiff("workspace-diff"), func() tea.Cmd { return p.openPassageDiff("workspace-diff", api.ReviewWork{}) })
 	add("usage", "usage", main && p.latest.Conversation != nil, p.openUsage)
-	add("pr", "pull requests", editable && p.canPickPull(), func() tea.Cmd { return p.openPullPicker(false) })
+	add("pr", "pull requests", editable && p.canPickPull(), func() tea.Cmd { return p.openPullPicker(false, "") })
 	add("attach", "attach file", editable, func() tea.Cmd { p.openAttachmentPicker(); return nil })
 	add("context", "add context", editable && p.canAddContext(), p.openContext)
 	add("terminal", "host terminal", main, p.openHostTerminal)
@@ -320,7 +320,7 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		}
 	case "alt+#":
 		if p.canPickPull() {
-			return true, p.openPullPicker(false)
+			return true, p.openPullPicker(false, "")
 		}
 	case "alt+t":
 		p.showTranscript()
