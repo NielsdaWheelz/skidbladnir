@@ -1480,13 +1480,16 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.request.DelegatedAssignment != nil {
 		// A delegated agy task inherits the parent's grant; stdin names the rest.
 		var in struct {
-			Brief string `json:"brief"`
-			api.DelegatedAssignment
+			Brief                      string               `json:"brief"`
+			OwnConversationTaskControl bool                 `json:"ownConversationTaskControl"`
+			Files                      []api.AssignmentFile `json:"files"`
+			Billing                    string               `json:"billing"`
 		}
-		if strictjson.Decode([]byte(parsed.request.Text), &in) != nil || api.TrimPromptText(in.Brief) == "" || !api.ValidPromptText(in.Brief) {
+		if strictjson.Decode([]byte(parsed.request.Text), &in) != nil || api.TrimPromptText(in.Brief) == "" || !api.ValidPromptText(in.Brief) || !in.OwnConversationTaskControl || in.Files == nil || in.Billing != "included" {
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
 		}
-		parsed.request.Text, *parsed.request.DelegatedAssignment = in.Brief, in.DelegatedAssignment
+		parsed.request.Text = in.Brief
+		parsed.request.DelegatedAssignment = &api.DelegatedAssignment{OwnConversationTaskControl: in.OwnConversationTaskControl, Files: in.Files, Billing: in.Billing}
 	}
 	messageQuestion := false
 	if parsed.request.Operation == "answer" && len(parsed.attachments) > 0 {
