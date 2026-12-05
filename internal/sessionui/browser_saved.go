@@ -164,10 +164,13 @@ func (m *model) savedWindow(c *savedCatalog) ([]retainedSelection, []*savedSourc
 		if count == 0 {
 			return nil, nil, false
 		}
-		items, need, more := c.window(min(limit, count), func(r retainedSelection) bool { g, ok := b.groups[r.identity()]; return ok && g == label })
+		items, need, more := c.window(min(limit, count), func(r retainedSelection) bool {
+			g, ok := b.groups[r.identity()]
+			return ok && g == label && m.savedScopeProblem(r.scope) == ""
+		})
 		return items, need, more && len(items) < count
 	}
-	return c.window(limit, nil)
+	return c.window(limit, func(r retainedSelection) bool { return m.savedScopeProblem(r.scope) == "" })
 }
 
 type savedPageRead struct {
@@ -410,8 +413,8 @@ func (m *model) savedBrowserRows() []browserRow {
 			if !s.loaded && s.loading {
 				source("waiting", "checking "+label, "saved catalog", s.scope)
 			}
-			if s.problem != "" {
-				source("unavailable", s.problem+" · "+label, s.scope.machine, s.scope)
+			if reason := cmp.Or(s.problem, m.savedScopeProblem(s.scope)); reason != "" {
+				source("unavailable", reason+" · "+label, s.scope.machine, s.scope)
 			}
 		}
 	}

@@ -15,6 +15,7 @@ import (
 )
 
 type savedOpenRead struct {
+	search  *conversationSearch
 	picker  *conversationPicker
 	writer  *fleetclient.Row
 	request fleetclient.Request
@@ -42,14 +43,15 @@ func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
 	}
 	p.screen, p.problem = "open", ""
 	ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
-	p.search = &conversationSearch{cancel}
+	search := &conversationSearch{cancel}
+	p.search = search
 	client := m.client
 	req := fleetclient.Request{Operation: "start", Kind: fleetclient.LaunchAgent, MachineID: host, ID: newUUID(),
 		Profile: s.scope.profile, CWD: s.row.CWD, ExpectedAccount: s.scope.account, Conversation: &s.row.Conversation,
 		SelectedRetained: true, RestoreArchive: s.row.Archived}
 	return func() tea.Msg {
 		defer cancel()
-		msg := savedOpenRead{picker: p, request: req}
+		msg := savedOpenRead{search: search, picker: p, request: req}
 		var live struct {
 			Conversation api.AgentConversation
 			Pane         api.Target
@@ -110,7 +112,7 @@ func boundSavedWriter(s fleetclient.Session, t *api.ReviewTarget) bool {
 
 func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	p := msg.picker
-	if m.fold.conversations != p || p.target == nil {
+	if m.fold.conversations != p || p.search != msg.search || p.target == nil {
 		return nil
 	}
 	p.stop()
@@ -144,6 +146,7 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 }
 
 type savedLiveRead struct {
+	search *conversationSearch
 	picker *conversationPicker
 	ref    fleetclient.Reference
 	result fleetclient.Result
@@ -163,17 +166,18 @@ func (m *model) savedVisibility(row *browserRow) tea.Cmd {
 	ref := row.owner.Session.Ref.Reference
 	p := m.openSavedDetail(row, "live visibility")
 	ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
-	p.search = &conversationSearch{cancel}
+	search := &conversationSearch{cancel}
+	p.search = search
 	client := m.client
 	return func() tea.Msg {
 		defer cancel()
-		return savedLiveRead{p, ref, client.Execute(ctx, fleetclient.Request{Operation: "info", Ref: ref})}
+		return savedLiveRead{search, p, ref, client.Execute(ctx, fleetclient.Request{Operation: "info", Ref: ref})}
 	}
 }
 
 func (m *model) acceptSavedLive(msg savedLiveRead) tea.Cmd {
 	p := msg.picker
-	if p != m.fold.conversations {
+	if p != m.fold.conversations || p.search != msg.search {
 		return nil
 	}
 	p.stop()
