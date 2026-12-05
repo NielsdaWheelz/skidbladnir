@@ -723,6 +723,9 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         if not thread or not options.cwd:
             raise ArchiveError("source_conflict")
         if selected:
+            if selected["thread"] != thread:
+                # A native selection has since become part of an app conversation.
+                raise ArchiveError("source_conflict")
             from ._app_history import reference_page
             from ._conversations import _current_row
 

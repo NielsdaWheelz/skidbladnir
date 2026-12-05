@@ -86,7 +86,8 @@ func (client *Client) ReadAppHistory(ctx context.Context, machine string, q api.
 	if err := client.Review(ctx, machine, http.MethodPost, "/v1/app-history", q, &out); err != nil {
 		return out, err
 	}
-	if out.Source != "app" || out.Messages == nil || out.Thread.ThreadID != q.Thread {
+	nativePreview := q.Selection != nil && out.Source == "native" && q.Item == "" && q.LinkedFile == nil
+	if (!nativePreview && out.Source != "app") || out.Messages == nil || out.Thread.ThreadID != q.Thread || out.Thread.EnvironmentID != machine {
 		return out, Failed("protocol_error", "not_sent").Error
 	}
 	return out, nil
