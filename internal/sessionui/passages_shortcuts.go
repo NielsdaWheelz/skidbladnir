@@ -18,7 +18,7 @@ import (
 type passageCommand struct {
 	id, name, label, owner, reason, help string
 	offer                                *api.ReviewAvailableAction
-	takesArgs                            bool
+	takesArgs, showOwner                 bool
 	run                                  func(string) tea.Cmd
 }
 
@@ -118,11 +118,33 @@ func (p *passageView) commands() []passageCommand {
 	add("restore-edit", "reapply conflicting edit", p.local.Conflict && p.latest.Editor != nil, p.reapplyEditor)
 	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
 	add("detach", "detach", true, p.detach)
-	if main {
-		list = append(list, p.providerCommands()...)
-	}
+	providerAt := len(list)
 	add("commands", "commands", true, p.openCommands)
+	if main {
+		native := p.providerCommands()
+		for i := range native {
+			name := commandAlias(native[i].name)
+			for j := range list {
+				if strings.EqualFold(name, list[j].name) {
+					native[i].showOwner, list[j].showOwner = true, true
+					break
+				}
+			}
+		}
+		list = slices.Insert(list, providerAt, native...)
+	}
 	return list
+}
+
+func commandAlias(name string) string {
+	switch {
+	case strings.EqualFold(name, "btw"):
+		return "side"
+	case strings.EqualFold(name, "usage-limits"):
+		return "usage"
+	default:
+		return name
+	}
 }
 
 func (p *passageView) commandMatches() ([]passageCommand, string) {
@@ -135,12 +157,7 @@ func (p *passageView) commandMatches() ([]passageCommand, string) {
 	if cut := strings.IndexFunc(query, unicode.IsSpace); cut >= 0 {
 		name, arg = query[:cut], strings.TrimSpace(query[cut:])
 	}
-	if strings.EqualFold(name, "btw") {
-		name = "side"
-	}
-	if strings.EqualFold(name, "usage-limits") {
-		name = "usage"
-	}
+	name = commandAlias(name)
 	all := p.commands()
 	var rows []passageCommand
 	for _, c := range all {
@@ -181,11 +198,14 @@ func (p *passageView) commandPanel() *passagePanel {
 			panel.cursor = i
 			panel.status = cmp.Or(c.reason, c.help)
 		}
-		owner := c.owner
-		if c.reason != "" {
-			owner += " · unavailable"
+		var detail []string
+		if c.showOwner {
+			detail = append(detail, c.owner)
 		}
-		panel.rows = append(panel.rows, frameLine(line{{text: lead, role: quietRole}, {text: displaytext.SingleLine(c.label), bold: c.id == menu.choice}}, owner, p.textW))
+		if c.reason != "" {
+			detail = append(detail, "unavailable")
+		}
+		panel.rows = append(panel.rows, frameLine(line{{text: lead, role: quietRole}, {text: displaytext.SingleLine(c.label), bold: c.id == menu.choice}}, strings.Join(detail, " · "), p.textW))
 		panel.choices[i] = answerHit{command: c.id, menu: menu, nativeOffer: c.offer}
 	}
 	return panel
