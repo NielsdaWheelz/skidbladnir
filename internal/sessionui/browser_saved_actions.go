@@ -24,7 +24,9 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 			return m.leaveSavedBrowser(), true
 		case "enter":
 			b.typing = false
+			b.landAfter = &browserRowKey{}
 			m.rebuild()
+			m.landSavedRows()
 			return nil, true
 		case "backspace":
 			_, n := utf8.DecodeLastRuneInString(b.query)
@@ -39,6 +41,10 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return m.refreshSavedBrowser(), true
 	}
 	row := m.selectedEntry()
+	if k == "up" || k == "down" {
+		b.focusing = false
+		b.landAfter = nil
+	}
 	if k == "tab" && row != nil && row.saved != nil {
 		b.focusing = !b.focusing || b.actionFocus != row.key
 		b.actionFocus = row.key
@@ -52,14 +58,23 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 }
 
 func (m *model) moreSaved() tea.Cmd {
+	for _, r := range slices.Backward(m.rows) {
+		if r.saved != nil {
+			anchor := r.key
+			m.savedBrowser.landAfter = &anchor
+			break
+		}
+	}
 	m.savedBrowser.limit += savedPageSize
 	m.rebuild()
+	m.landSavedRows()
 	return m.fetchSavedPages()
 }
 
 func (m *model) savedBrowserKeys() []key {
 	b := &m.savedBrowser
 	var keys []key
+	keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh catalog", rank: 3, act: func(m *model) tea.Cmd { return tea.Batch(m.invalidateSavedCatalog(), m.readSavedReminders()) }})
 	full := m.view.kind == viewResume
 	if full {
 		keys = append(keys, key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: (*model).leaveSavedBrowser},
@@ -97,7 +112,8 @@ func (m *model) savedBrowserKeys() []key {
 }
 
 func (m *model) openSavedDetail(row *browserRow, screen string) *conversationPicker {
-	p := &conversationPicker{screen: screen}
+	p := &conversationPicker{screen: screen, opening: newUUID()}
+	m.savedBrowser.landAfter = nil
 	if row != nil {
 		p.anchor, p.target, p.scope = row.key, row.saved, row.key.scope
 	}
@@ -176,16 +192,22 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 	return m.checkSavedWriter(p)
 }
 
-func (m *model) savedOptions(p *conversationPicker) []key {
-	option := func(k, label string, act func(*model) tea.Cmd) key {
-		return key{keys: []string{k}, show: k, label: label, rank: 2, act: act}
+type savedOption struct {
+	key
+	id string
+}
+
+func (m *model) savedOptions(p *conversationPicker) []savedOption {
+	option := func(k, label string, act func(*model) tea.Cmd) savedOption {
+		return savedOption{key{keys: []string{k}, show: k, label: label, rank: 2, act: act}, k}
 	}
-	var options []key
+	var options []savedOption
 	switch p.screen {
 	case "filters":
 		for i, s := range []string{"recent", "snoozed", "archived"} {
 			options = append(options, option(fmt.Sprint(i+1), savedShelfLabel(s), func(m *model) tea.Cmd {
 				m.savedBrowser.shelf, m.savedBrowser.limit = s, savedPageSize
+				m.savedBrowser.landAfter = &browserRowKey{}
 				m.closeSavedDetail(p)
 				return m.refreshSavedBrowser()
 			}))
@@ -202,7 +224,7 @@ func (m *model) savedOptions(p *conversationPicker) []key {
 	case "bulk":
 		for _, k := range m.bulkConversationKeys(p) {
 			if !slices.Contains(k.keys, "esc") {
-				options = append(options, k)
+				options = append(options, savedOption{k, k.keys[0]})
 			}
 		}
 	case "order":
@@ -245,6 +267,9 @@ func (m *model) savedOptions(p *conversationPicker) []key {
 				}))
 			}
 		}
+		if p.screen == "visibility" && r.Archived {
+			options = append(options, option("r", "restore and resume…", func(m *model) tea.Cmd { p.screen, p.choice = "restore", 0; return nil }))
+		}
 		if p.screen == "visibility" && r.Lifecycle == nil && !r.Archived {
 			options = append(options, option("a", "archive conversation", func(m *model) tea.Cmd { return m.changeSavedConversation(r, "app.archive", false) }))
 		}
@@ -254,6 +279,7 @@ func (m *model) savedOptions(p *conversationPicker) []key {
 		for _, change := range m.savedBrowser.pending {
 			if q := change.Request.Conversation; change.Machine == s.scope.machine && q.Thread == r.Conversation.Thread && q.MatchesAccount(s.scope.provider, s.scope.account) {
 				options = append(options, option(fmt.Sprint(len(options)+1), "check again · "+savedChangeLabel(change), func(m *model) tea.Cmd { return m.openSavedReminder(p, change, true) }))
+				options[len(options)-1].id = change.ID
 			}
 		}
 		if label := m.triage.caption(); label != "" {
@@ -280,7 +306,10 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 	keys = append(keys, key{keys: []string{"up"}, show: "↑↓", label: "choose", rank: 2, act: func(*model) tea.Cmd { p.choice = max(0, pick-1); return nil }},
 		key{keys: []string{"down"}, act: func(*model) tea.Cmd { p.choice = min(len(options)-1, pick+1); return nil }},
 		key{keys: []string{"enter"}, show: "enter", label: options[pick].label, rank: 1, can: options[pick].can, act: options[pick].act})
-	return append(keys, options...)
+	for _, o := range options {
+		keys = append(keys, o.key)
+	}
+	return keys
 }
 
 func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
@@ -321,6 +350,29 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 		} else {
 			out = append(out, line{{text: "  " + label}})
 		}
+		out[len(out)-1].mark(pointerTarget{kind: pointerLiveAction, section: "saved", browser: p.anchor, value: p.optionToken(options[i])})
 	}
 	return out
+}
+
+func (p *conversationPicker) optionToken(o savedOption) string {
+	return fmt.Sprintf("%s/%s/%t/%t/%s", p.opening, p.screen, p.bulkConfirm, p.bulkCustom, o.id)
+}
+
+func (m *model) clickSavedOption(target pointerTarget) tea.Cmd {
+	p := m.fold.conversations
+	if p == nil || p.worktrees != nil || target.browser != p.anchor || p.sendingChange || p.planning || p.search != nil || p.lifecycle != nil || p.changes != nil {
+		return nil
+	}
+	for _, o := range m.savedOptions(p) {
+		if p.optionToken(o) != target.value {
+			continue
+		}
+		if refusal := o.refusal(m); refusal != "" {
+			m.fail(refusal)
+			return nil
+		}
+		return o.act(m)
+	}
+	return nil
 }

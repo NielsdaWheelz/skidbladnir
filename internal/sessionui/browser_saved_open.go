@@ -205,7 +205,7 @@ func (m *model) openSavedVisibility(p *conversationPicker) tea.Cmd {
 		return nil
 	}
 	r := p.target.row
-	if r.Lifecycle == nil || r.NativeArchived && r.Lifecycle.State != "archived" {
+	if r.Lifecycle == nil || r.Archived && r.Lifecycle.State != "archived" {
 		return nil
 	}
 	p.lifecycle = &lifecycleMenu{undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
@@ -222,8 +222,10 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		s := r.source
 		s.loading = false
+		s.cancel = nil
 		switch {
 		case !r.result.OK:
+			s.rows = nil
 			s.problem = "catalog unavailable"
 			if r.result.Error != nil {
 				s.problem += " · " + r.result.Error.Code
@@ -240,6 +242,7 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			s.accept(page.Conversations, page.NextCursor, page.Truncated, r.catalog.shelf)
 		}
 		m.rebuild()
+		m.landSavedRows()
 		return m.fetchSavedPages(), true
 	case savedRemindersRead:
 		if r.revision == m.savedBrowser.pendingRevision {

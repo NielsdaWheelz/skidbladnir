@@ -116,7 +116,7 @@ func (m *model) acceptSavedOrder(msg savedOrderRead) tea.Cmd {
 	return nil
 }
 
-func (m *model) savedOrderOptions(p *conversationPicker) []key {
+func (m *model) savedOrderOptions(p *conversationPicker) []savedOption {
 	if p.cursor < 0 || p.cursor >= len(p.page.Conversations) || m.triage.busy {
 		return nil
 	}
@@ -124,7 +124,7 @@ func (m *model) savedOrderOptions(p *conversationPicker) []key {
 	if row.Lifecycle == nil || row.Lifecycle.State != "active" {
 		return nil
 	}
-	var options []key
+	var options []savedOption
 	for _, by := range []int{-1, 1} {
 		i := p.cursor + by
 		if i < 0 || i >= len(p.page.Conversations) {
@@ -138,7 +138,7 @@ func (m *model) savedOrderOptions(p *conversationPicker) []key {
 		if by > 0 {
 			k, label = "b", "move below "
 		}
-		options = append(options, key{keys: []string{k}, show: k, label: label + retainedLabel(other), can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd { return m.moveConversation(p, row, other) }})
+		options = append(options, savedOption{key{keys: []string{k}, show: k, label: label + retainedLabel(other), can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd { return m.moveConversation(p, row, other) }}, other.Conversation.Thread})
 	}
 	return options
 }

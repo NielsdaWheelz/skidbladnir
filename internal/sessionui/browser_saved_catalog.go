@@ -23,6 +23,7 @@ type savedRecord struct {
 }
 
 type savedSource struct {
+	cancel  context.CancelFunc
 	scope   retainedScope
 	problem string
 	rows    []savedRecord
@@ -64,7 +65,11 @@ func (s *savedSource) accept(rows []api.AgentConversationRow, next string, trunc
 		if row.Lifecycle != nil {
 			state = row.Lifecycle.State
 		}
-		if row.Archived {
+		if state == "deleted" {
+			continue
+		}
+		if row.Archived || row.NativeArchived || state == "archived" {
+			row.Archived = true
 			state = "archived"
 		}
 		if shelf == "recent" && (state == "active" || state == "settled") || shelf == state {

@@ -18,6 +18,7 @@ import (
 const savedPageSize = 30
 
 type savedBrowser struct {
+	landAfter                     *browserRowKey
 	catalog, previous             *savedCatalog
 	back                          selectedView
 	backKey, actionFocus          browserRowKey
@@ -118,11 +119,16 @@ func (m *model) observeSavedGroups() {
 			if decision.Valid() {
 				b.groups[savedIdentity{peer.Machine, strings.ToLower(a.Provider), decision.Account, decision.Thread}] = s.Group
 			}
-			if r := m.managedViews[s.Ref.Reference]; r != nil {
-				t := r.latest.Target
-				if t != nil && t.Session == s.Ref.SessionRef() && t.PaneID == s.Ref.PaneID && t.Profile == a.Profile && t.Foreground == (api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}) && api.ValidSHA256(t.Account) && api.ValidAgentThread(t.Thread) {
-					b.groups[savedIdentity{peer.Machine, strings.ToLower(a.Provider), t.Account, t.Thread}] = s.Group
-				}
+			var target *api.ReviewTarget
+			if r := m.managedViews[s.Ref.Reference]; r != nil && boundSavedWriter(s, r.latest.Target) {
+				target = r.latest.Target
+			}
+			row := peer.Row(s)
+			if w := m.workCatalog[sessionBrowserRow(&row).key]; w != nil && w.err == nil && boundSavedWriter(s, &w.target) {
+				target = &w.target
+			}
+			if target != nil {
+				b.groups[savedIdentity{peer.Machine, strings.ToLower(a.Provider), target.Account, target.Thread}] = s.Group
 			}
 		}
 	}
@@ -139,9 +145,9 @@ func (m *model) savedGroup() (group.Label, bool) {
 	return v.label, v.kind == viewGroup
 }
 
-func (m *model) savedWindow() ([]retainedSelection, []*savedSource, bool) {
+func (m *model) savedWindow(c *savedCatalog) ([]retainedSelection, []*savedSource, bool) {
 	b := &m.savedBrowser
-	if b.catalog == nil {
+	if c == nil {
 		return nil, nil, false
 	}
 	limit := 3
@@ -158,9 +164,10 @@ func (m *model) savedWindow() ([]retainedSelection, []*savedSource, bool) {
 		if count == 0 {
 			return nil, nil, false
 		}
-		return b.catalog.window(min(limit, count), func(r retainedSelection) bool { g, ok := b.groups[r.identity()]; return ok && g == label })
+		items, need, more := c.window(min(limit, count), func(r retainedSelection) bool { g, ok := b.groups[r.identity()]; return ok && g == label })
+		return items, need, more && len(items) < count
 	}
-	return b.catalog.window(limit, nil)
+	return c.window(limit, nil)
 }
 
 type savedPageRead struct {
@@ -175,7 +182,7 @@ func (m *model) fetchSavedPages() tea.Cmd {
 		return nil
 	}
 	c := m.savedBrowser.catalog
-	_, need, _ := m.savedWindow()
+	_, need, _ := m.savedWindow(c)
 	var commands []tea.Cmd
 	for _, s := range need {
 		if s.loading {
@@ -184,17 +191,20 @@ func (m *model) fetchSavedPages() tea.Cmd {
 		s.loading = true
 		scope, cursor := s.scope, s.next
 		client := m.client
+		ctx, cancel := context.WithCancel(c.ctx)
+		s.cancel = cancel
 		commands = append(commands, func() tea.Msg {
+			defer cancel()
 			if cursor == "" && c.query != "" {
 				timer := time.NewTimer(150 * time.Millisecond)
 				defer timer.Stop()
 				select {
 				case <-timer.C:
-				case <-c.ctx.Done():
+				case <-ctx.Done():
 					return nil
 				}
 			}
-			return savedPageRead{c, s, cursor, client.ResumeConversations(c.ctx, scope.machine, scope.profile, "", c.query, c.shelf, cursor)}
+			return savedPageRead{c, s, cursor, client.ResumeConversations(ctx, scope.machine, scope.profile, "", c.query, c.shelf, cursor)}
 		})
 	}
 	return tea.Batch(commands...)
@@ -209,25 +219,45 @@ func (m *model) refreshSavedBrowser() tea.Cmd {
 	shelf, query := "recent", ""
 	if m.view.kind == viewResume {
 		shelf, query = cmp.Or(b.shelf, "recent"), b.query
-	} else if m.view.kind == viewSearch {
-		query = m.view.words
 	}
 	roster := savedEnrollments(m.peers)
 	c := b.catalog
-	if c == nil || c.shelf != shelf || c.query != query || !slices.Equal(c.roster, roster) || time.Since(c.started) > time.Minute && !slices.ContainsFunc(c.sources, func(s *savedSource) bool { return s.loading }) {
+	fresh := c == nil || c.shelf != shelf || c.query != query || time.Since(c.started) > time.Minute && !slices.ContainsFunc(c.sources, func(s *savedSource) bool { return s.loading })
+	if fresh {
 		if c != nil && c != b.previous {
 			c.cancel()
 		}
 		ctx, cancel := context.WithCancel(m.ctx)
-		c = &savedCatalog{shelf: shelf, query: query, ctx: ctx, cancel: cancel, roster: roster, started: time.Now()}
-		for _, e := range roster {
-			c.sources = append(c.sources, &savedSource{scope: e.scope, problem: e.problem})
-		}
+		c = &savedCatalog{shelf: shelf, query: query, ctx: ctx, cancel: cancel, started: time.Now()}
 		b.catalog = c
+	}
+	changed := !slices.Equal(c.roster, roster)
+	if changed {
+		prior := make(map[savedEnrollment]*savedSource, len(c.sources))
+		for i, s := range c.sources {
+			prior[c.roster[i]] = s
+		}
+		c.sources = nil
+		for _, e := range roster {
+			source := prior[e]
+			if source == nil {
+				source = &savedSource{scope: e.scope, problem: e.problem}
+			}
+			delete(prior, e)
+			c.sources = append(c.sources, source)
+		}
+		for _, s := range prior {
+			if s.cancel != nil {
+				s.cancel()
+			}
+		}
+		c.roster = roster
+	}
+	if fresh || changed {
 		m.rebuild()
 	}
 	var reminders tea.Cmd
-	if !b.pendingRead {
+	if !b.pendingRead || changed {
 		reminders = m.readSavedReminders()
 	}
 	return tea.Batch(reminders, m.fetchSavedPages())
@@ -263,7 +293,16 @@ func (m *model) openResumeBrowser() tea.Cmd {
 	}
 	m.fold = fold{}
 	m.view = selectedView{kind: viewResume}
+	m.cursor, m.guest = -1, false
+	b.landAfter = &browserRowKey{}
 	m.rebuild()
+	if b.haveBackKey && b.backKey.kind == browserSaved {
+		if i := m.browserKeyIndex(b.backKey); i >= 0 {
+			m.navigateRow(i)
+			b.landAfter = nil
+		}
+	}
+	m.landSavedRows()
 	return m.refreshSavedBrowser()
 }
 
@@ -274,6 +313,8 @@ func (m *model) leaveSavedBrowser() tea.Cmd {
 	}
 	b.catalog, b.previous = b.previous, nil
 	m.view = b.back
+	b.landAfter = nil
+	m.cursor, m.guest = -1, false
 	b.typing, b.focusing, b.selected = false, false, nil
 	m.rebuild()
 	if b.haveBackKey {
@@ -298,7 +339,24 @@ func (m *model) savedBrowserRows() []browserRow {
 	if full && (b.typing || b.query != "") {
 		source("search", "search  "+b.query, "enter to finish", retainedScope{})
 	}
-	visible, need, more := m.savedWindow()
+	visible, need, more := m.savedWindow(b.catalog)
+	// Do not hold responsive machines behind a blocked first request. These
+	// rows form a safe prefix of the explicitly named available catalogs.
+	partial := false
+	if len(need) > 0 && b.catalog != nil {
+		ready := *b.catalog
+		ready.sources = nil
+		for _, s := range b.catalog.sources {
+			if !s.loaded && s.problem == "" {
+				partial = true
+				continue
+			}
+			ready.sources = append(ready.sources, s)
+		}
+		if partial {
+			visible, _, _ = m.savedWindow(&ready)
+		}
+	}
 	for _, r := range visible {
 		name := cmp.Or(displaytext.SingleLine(r.row.Name), "untitled")
 		account := r.scope.account
@@ -313,10 +371,16 @@ func (m *model) savedBrowserRows() []browserRow {
 		machine := r.scope.machine
 		if i := m.peerIndex(machine); i >= 0 {
 			machine = cmp.Or(m.peers[i].Label, machine)
+			if slices.ContainsFunc(m.peers, func(peer fleetclient.Peer) bool { return peer.Label == machine && peer.Machine != r.scope.machine }) {
+				machine += " (" + r.scope.machine + ")"
+			}
 		}
-		detail := strings.Join([]string{cmp.Or(r.row.Project, r.row.CWD), r.scope.provider, r.scope.profile, account[:n], machine}, " · ")
+		detail := strings.Join([]string{machine, r.scope.provider + "/" + r.scope.profile, account[:n], cmp.Or(r.row.Project, r.row.CWD)}, " · ")
 		if r.row.Lifecycle != nil && r.row.Lifecycle.State != "active" {
 			detail += " · " + lifecycleLabel(r.row.Lifecycle)
+		}
+		if at, err := time.Parse(time.RFC3339Nano, r.row.UpdatedAt); err == nil {
+			detail += " · last active " + at.Local().Format("2006-01-02 15:04")
 		}
 		if r.row.Pinned != nil && *r.row.Pinned {
 			detail += " · pinned"
@@ -325,8 +389,8 @@ func (m *model) savedBrowserRows() []browserRow {
 			name = "[x] " + name
 		}
 		k := browserRowKey{kind: browserSaved, scope: r.scope, id: r.row.Conversation.Thread}
-		if b.focusing && k == b.actionFocus {
-			name += "  › row actions"
+		if partial {
+			detail += " · available catalogs only"
 		}
 		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail), section: section})
 	}
@@ -335,22 +399,37 @@ func (m *model) savedBrowserRows() []browserRow {
 	}
 	if c := b.catalog; c != nil {
 		for _, s := range c.sources {
+			host := s.scope.machine
+			if i := m.peerIndex(host); i >= 0 {
+				host = cmp.Or(m.peers[i].Label, host)
+			}
+			label := host
+			if s.scope.profile != "" {
+				label += " / " + s.scope.profile
+			}
+			if !s.loaded && s.loading {
+				source("waiting", "checking "+label, "saved catalog", s.scope)
+			}
 			if s.problem != "" {
-				source("unavailable", cmp.Or(s.scope.profile, s.scope.machine)+" · "+s.problem, s.scope.machine, s.scope)
+				source("unavailable", s.problem+" · "+label, s.scope.machine, s.scope)
 			}
 		}
 	}
 	if len(need) > 0 {
 		source("loading", "checking saved chats…", "waiting for catalog pages", retainedScope{})
 	} else if len(visible) == 0 {
-		source("empty", "no matching closed chats", "in available catalogs", retainedScope{})
+		if b.catalog == nil || !slices.ContainsFunc(b.catalog.sources, func(s *savedSource) bool { return s.loaded && (s.problem == "" || len(s.rows) > 0) }) {
+			source("empty", "no available saved catalog", "refresh to check enrolled machines", retainedScope{})
+		} else {
+			source("empty", "no matching closed chats", "in available catalogs", retainedScope{})
+		}
 	} else if full && more {
 		source("more", "more chats", "next page by last activity", retainedScope{})
 	}
 	if full {
-		source("filters", "filters · "+savedShelfLabel(b.shelf), "visible · snoozed · archived", retainedScope{})
+		source("filters", "filters · "+savedShelfLabel(b.shelf), "visible (active and settled) · snoozed · archived", retainedScope{})
 	} else {
-		source("resume", "resume", "browse and search all saved chats", retainedScope{})
+		source("resume", "resume", "closed chats by last activity · no close time recorded", retainedScope{})
 	}
 	if b.pendingProblem != "" {
 		source("reminders", "pending changes unavailable", b.pendingProblem, retainedScope{})
@@ -368,4 +447,31 @@ func savedShelfLabel(shelf string) string {
 		return "visible"
 	}
 	return shelf
+}
+
+// A deliberate search or page turn lands on the first newly visible chat.
+// Manual movement cancels this request before a late response can steal focus.
+func (m *model) landSavedRows() {
+	b := &m.savedBrowser
+	if b.landAfter == nil || b.typing || m.view.kind != viewResume || m.fold.kind != foldNone {
+		return
+	}
+	after := *b.landAfter
+	start := 0
+	if after.kind == browserSaved {
+		i := m.browserKeyIndex(after)
+		if i < 0 {
+			b.landAfter = nil
+			return
+		}
+		start = i + 1
+	}
+	for i := start; i < len(m.rows); i++ {
+		if m.rows[i].saved != nil {
+			m.navigateRow(i)
+			m.activationDisarmed = false
+			b.landAfter = nil
+			return
+		}
+	}
 }

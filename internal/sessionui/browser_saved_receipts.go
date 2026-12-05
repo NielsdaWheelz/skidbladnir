@@ -15,7 +15,7 @@ import (
 func rememberSavedVisibility(ctx context.Context, client *fleetclient.Client, a triageAction) (string, error) {
 	s := a.change.Selection
 	if s == nil {
-		return a.id, nil
+		s = &api.SavedConversationScope{}
 	}
 	intent, err := json.Marshal(a.change)
 	if err != nil {
@@ -27,7 +27,7 @@ func rememberSavedVisibility(ctx context.Context, client *fleetclient.Client, a 
 }
 
 func finishSavedVisibility(ctx context.Context, client *fleetclient.Client, a triageAction, r api.AppLifecycleReceipt, err error) error {
-	if err == nil && a.change.Selection != nil && r.Thread == a.thread && r.ID == a.id && (r.State == "applied" || r.State == "refused") {
+	if err == nil && r.Thread == a.thread && r.ID == a.id && (r.State == "applied" || r.State == "refused") {
 		return client.DismissConversationChange(ctx, a.machine, a.id)
 	}
 	return err
