@@ -468,6 +468,25 @@ func (manager *Manager) pendingWriterBirth(held agentWriter, paneID string, serv
 
 // Inspect every pane, including inactive windows. Titles and directories are
 // mutable labels. Only process-bound thread evidence narrows a native holder.
+func paneWriter(pid processinfo.PID) (*processinfo.Observation, agentruntime.Agent, map[string]string, error) {
+	foreground, err := paneForeground(pid)
+	if err != nil || foreground == nil {
+		return nil, agentruntime.Agent{}, nil, err
+	}
+	env, err := processinfo.ObserveForegroundEnvironment(pid, *foreground)
+	if err != nil {
+		return nil, agentruntime.Agent{}, nil, errors.New("a pane's foreground account could not be verified")
+	}
+	agent, known := agentruntime.Classify(*foreground)
+	if !known {
+		agent, known = agentruntime.ManagedForeground(*foreground, env)
+	}
+	if !known {
+		return nil, agentruntime.Agent{}, nil, nil
+	}
+	return foreground, agent, env, nil
+}
+
 func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConversation, preferred *api.Target, freshSocket string) (*agentWriter, error) {
 	server, panes, err := manager.writerPanes(ctx)
 	if err != nil {
@@ -482,26 +501,12 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 			continue
 		}
 		seen[pane.PaneID] = true
-		if pane.PID == 0 {
-			continue
-		}
-		foreground, err := paneForeground(processinfo.PID(pane.PID))
+		foreground, agent, env, err := paneWriter(processinfo.PID(pane.PID))
 		if err != nil {
 			return nil, err
 		}
 		if foreground == nil {
 			continue
-		}
-		env, err := processinfo.ObserveForegroundEnvironment(processinfo.PID(pane.PID), *foreground)
-		if err != nil {
-			return nil, errors.New("a pane's foreground account could not be verified")
-		}
-		agent, known := agentruntime.Classify(*foreground)
-		if !known {
-			agent, known = agentruntime.ManagedForeground(*foreground, env)
-			if !known {
-				continue
-			}
 		}
 		provider, socket := agent.Provider, agent.WorkerSocket
 		// A qualified fresh provider start minted its own thread. Observing

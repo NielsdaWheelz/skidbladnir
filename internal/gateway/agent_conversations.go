@@ -17,7 +17,16 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if input.Profile == "" || (input.Shelf != "" && input.Shelf != "active" && input.Shelf != "settled" && input.Shelf != "snoozed" && input.Shelf != "archived") || len(input.Query) > 256 || strings.ContainsFunc(input.Query, displaytext.IsControl) {
+	if input.Profile == "" || len(input.Query) > 256 || strings.ContainsFunc(input.Query, displaytext.IsControl) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	if input.ClosedOnly {
+		if input.Move != nil || len(input.Cursor) > 512 || input.Shelf != "recent" && input.Shelf != "snoozed" && input.Shelf != "archived" {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+	} else if input.Cursor != "" || input.Shelf != "" && input.Shelf != "active" && input.Shelf != "settled" && input.Shelf != "snoozed" && input.Shelf != "archived" {
 		writeError(w, errorInvalidRequest)
 		return
 	}
@@ -35,6 +44,8 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := g.sessions.AgentConversations(r.Context(), input)
 	switch {
+	case errors.Is(err, sessions.ErrConversationCursor):
+		writeError(w, apiError{api.Error{Code: "ConversationCursorChanged", Message: err.Error()}, http.StatusConflict})
 	case errors.Is(err, workdir.Invalid):
 		writeError(w, errorInvalidRequest)
 	case errors.Is(err, sessions.ErrRetainedUnavailable), errors.Is(err, workdir.Unavailable):

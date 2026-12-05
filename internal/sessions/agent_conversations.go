@@ -45,6 +45,9 @@ func (manager *Manager) AgentConversations(ctx context.Context, request api.Agen
 		}
 		request.CWD = cwd
 	}
+	if request.ClosedOnly {
+		return manager.closedConversations(ctx, profile, request)
+	}
 	return manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf, request.Move)
 }
 
@@ -54,16 +57,20 @@ func (manager *Manager) readAgentConversations(ctx context.Context, profile agen
 	return manager.readConversationShelf(ctx, profile, cwd, query, thread, "", nil)
 }
 func (manager *Manager) readConversationShelf(ctx context.Context, profile agentruntime.Profile, cwd, query, thread, shelf string, move *api.ConversationMove) (api.AgentConversationPage, error) {
-	var page api.AgentConversationPage
 	args := []string{"--cwd", cwd, "--query=" + query, "--thread", thread, "--shelf", shelf}
 	if move != nil {
 		encoded, err := json.Marshal(move)
 		if err != nil {
-			return page, err
+			return api.AgentConversationPage{}, err
 		}
 		args = append(args, "--move", string(encoded))
 	}
-	if err := manager.retainedCommand(ctx, profile, "", "", args, &page); err != nil ||
+	return manager.retainedPage(ctx, profile, cwd, thread, "", args)
+}
+
+func (manager *Manager) retainedPage(ctx context.Context, profile agentruntime.Profile, cwd, thread, expectedAccount string, args []string) (api.AgentConversationPage, error) {
+	var page api.AgentConversationPage
+	if err := manager.retainedCommand(ctx, profile, "", expectedAccount, args, &page); err != nil ||
 		page.Conversations == nil || len(page.Conversations) > 60 {
 		return api.AgentConversationPage{}, ErrRetainedUnavailable
 	}
@@ -72,7 +79,7 @@ func (manager *Manager) readConversationShelf(ctx context.Context, profile agent
 		account.Home = profile.AuthHome
 	}
 	scope, err := agentruntime.AccountScope(account)
-	if err != nil {
+	if err != nil || expectedAccount != "" && scope != expectedAccount {
 		return api.AgentConversationPage{}, ErrRetainedUnavailable
 	}
 	seen := make(map[string]bool, len(page.Conversations))
