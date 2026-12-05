@@ -3,7 +3,6 @@ package sessionui
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -34,6 +33,7 @@ func (p *passageView) hasBlockingInteraction() bool {
 }
 
 type passageAnswerAttempt struct {
+	Prompt        *api.ReviewInteraction      `json:"prompt,omitempty"`
 	Status        string                      `json:"status,omitempty"`
 	InteractionID string                      `json:"interactionId"`
 	RequestID     string                      `json:"requestId,omitempty"`
@@ -58,33 +58,27 @@ func sameAnswerConversation(original, current api.ReviewTarget) bool {
 }
 
 func (p *passageView) answerPanels() []api.ReviewInteraction {
-	prompts := slices.Clone(p.pageInteractions())
-	for _, id := range slices.Sorted(maps.Keys(p.local.AnswerAttempts)) {
-		attempt := p.local.AnswerAttempts[id]
-		if p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) &&
-			!slices.ContainsFunc(prompts, func(prompt api.ReviewInteraction) bool { return prompt.ID == attempt.InteractionID }) {
-			prompt := api.ReviewInteraction{ID: attempt.InteractionID, WorkID: attempt.WorkID, Message: attempt.Label, ResponseMode: attempt.Answer.ResponseMode}
-			if prompt.ResponseMode == "message" {
-				for _, block := range p.latest.Blocks {
-					if q := block.MessageQuestion; q != nil && q.ID == prompt.ID {
-						prompt = *q
-						break
-					}
-				}
-			}
-			prompts = append(prompts, prompt)
-		}
+	var prompts []api.ReviewInteraction
+	for _, entry := range p.waitingRequests() {
+		prompts = append(prompts, *entry.request)
 	}
 	return prompts
 }
 
 func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
+	if p.latest.Target != nil {
+		p.focusAnswer(prompt, *p.latest.Target, p.latest.Epoch)
+	}
+}
+
+func (p *passageView) focusAnswer(prompt api.ReviewInteraction, target api.ReviewTarget, epoch string) {
 	p.answer = &prompt
 	p.answerTop = -1
 	p.noteField = false
 	p.answerForm = nil
-	p.answerTarget, p.answerEpoch = *p.latest.Target, p.latest.Epoch
-	p.answerManaged = p.candidatePage()
+	p.answerTarget, p.answerEpoch = target, epoch
+	p.answerManaged = p.workScope(target, epoch) && p.candidatePage() &&
+		slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, prompt) })
 	if prompt.ResponseMode == "message" {
 		p.answerManaged = p.currentMessageQuestion()
 	}
@@ -98,33 +92,13 @@ func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
 }
 
 func (p *passageView) showInteraction(work string) {
-	if !p.workCurrent || p.latest.Target == nil || p.latest.Epoch == "" {
+	if work == "" {
+		p.openWaiting()
 		return
 	}
-	if work == "" && p.focus == passageConversation {
-		if block := p.selectedLiveBlock(); block != nil && block.MessageQuestion != nil {
-			question := *block.MessageQuestion
-			for _, offer := range p.latest.PendingInteractions {
-				if offer.ID == question.ID && offer.ResponseMode == "message" {
-					question = offer
-					break
-				}
-			}
-			p.selectAnswer(question)
-			return
-		}
-	}
-	if work == "" {
-		for _, q := range p.pageInteractions() {
-			if q.ResponseMode != "message" {
-				p.selectAnswer(q)
-				return
-			}
-		}
-	}
-	for _, prompt := range p.answerPanels() {
-		if work == "" || prompt.WorkID == work {
-			p.selectAnswer(prompt)
+	for _, entry := range p.waitingRequests() {
+		if entry.request.WorkID == work {
+			p.focusAnswer(*entry.request, entry.target, entry.epoch)
 			return
 		}
 	}
@@ -132,19 +106,23 @@ func (p *passageView) showInteraction(work string) {
 
 func (p *passageView) answerAttempt() *passageAnswerAttempt {
 	if p.answer != nil {
-		if attempt, ok := p.local.AnswerAttempts[p.answer.ID]; ok && sameAnswerConversation(attempt.Answer.Target, p.answerTarget) {
-			return &attempt
+		for _, attempt := range p.local.AnswerAttempts {
+			if attempt.matches(*p.answer, p.answerTarget, p.answerEpoch) {
+				return &attempt
+			}
 		}
 	}
 	return nil
 }
 
+func (a passageAnswerAttempt) matches(prompt api.ReviewInteraction, target api.ReviewTarget, epoch string) bool {
+	return a.Answer.Target == target && a.Answer.Epoch == epoch && a.InteractionID == prompt.ID &&
+		a.WorkID == prompt.WorkID && a.Answer.ResponseMode == prompt.ResponseMode &&
+		(a.RequestID == "" || a.RequestID == prompt.RequestID)
+}
+
 func (p *passageView) checkAnswer(attempt *passageAnswerAttempt) tea.Cmd {
-	if attempt == nil || p.answerBusy != "" {
-		return nil
-	}
-	if attempt.Answer.ResponseMode != "message" && (!p.workCurrent || !p.candidatePage() ||
-		p.latest.Target == nil || !sameAnswerConversation(attempt.Answer.Target, *p.latest.Target)) {
+	if attempt == nil || p.answerBusy != "" || !p.receiptInReader(attempt.Answer.Target) {
 		return nil
 	}
 	return p.requestAnswer(*attempt, false)
@@ -156,14 +134,14 @@ func (p *passageView) requestAnswer(attempt passageAnswerAttempt, submit bool) t
 	body := attempt.Answer
 	if !submit {
 		method = http.MethodPost
-		// The live actor may have reopened the same conversation. The receipt still
-		// matches the original epoch, action, interaction, choice and note.
-		if body.ResponseMode == "message" {
-			body.ReceiptOnly = true
-			body.Fields, body.Mode, body.Decision = nil, "", ""
-		} else {
+		// Only the transport address follows a replacement writer. The receipt
+		// belongs to the original conversation, epoch, interaction and action.
+		if body.ResponseMode != "message" && p.workCurrent && p.latest.Target != nil && sameAnswerConversation(body.Target, *p.latest.Target) {
 			body.Target = *p.latest.Target
 		}
+		body.ReceiptOnly = true
+		body.Answer, body.Note, body.Decision, body.Mode = "", "", "", ""
+		body.Fields, body.Attachments = nil, nil
 	}
 	path := "/v1/sessions/" + body.Target.Session.TmuxID + "/managed/interactions/" + attempt.InteractionID + "/answer"
 	return func() tea.Msg {
@@ -225,16 +203,21 @@ func (p *passageView) settleAnswer(result passageAnswerResult) {
 			notice, resolved = "answer refused · "+receipt.Reason, true
 		}
 	}
+	// Older journals used the interaction id as the map key.
+	key := attempt.Answer.ActionID
+	if old, ok := p.local.AnswerAttempts[attempt.InteractionID]; ok && old.Answer.ActionID == key {
+		key = attempt.InteractionID
+	}
 	if resolved {
-		delete(p.local.AnswerAttempts, attempt.InteractionID)
+		delete(p.local.AnswerAttempts, key)
 	} else {
-		p.local.AnswerAttempts[attempt.InteractionID] = attempt
+		p.local.AnswerAttempts[key] = attempt
 	}
 	if !p.persist() && resolved {
-		p.local.AnswerAttempts[attempt.InteractionID] = attempt
+		p.local.AnswerAttempts[key] = attempt
 		p.notice = "could not save answer receipt"
 	}
-	if p.answer != nil && p.answer.ID == attempt.InteractionID && sameAnswerConversation(attempt.Answer.Target, p.answerTarget) {
+	if p.answer != nil && attempt.matches(*p.answer, p.answerTarget, p.answerEpoch) {
 		p.answerFeedback = notice
 		// The receipt can arrive before the original card's saved answers.
 		if resolved && questionQueueChanged(receipt.State) && receipt.WinnerActionID == attempt.Answer.ActionID {
@@ -320,10 +303,13 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		p.insertAnswerText(key.Text)
 	case "ctrl+n":
-		prompts := p.answerPanels()
-		if n := len(prompts); n != 0 && p.latest.Target != nil && *p.latest.Target == p.answerTarget && p.latest.Epoch == p.answerEpoch {
-			i := slices.IndexFunc(prompts, func(prompt api.ReviewInteraction) bool { return prompt.ID == p.answer.ID })
-			p.selectAnswer(prompts[(i+1)%n])
+		entries := p.waitingRequests()
+		if n := len(entries); n > 0 {
+			i := slices.IndexFunc(entries, func(e passageActivity) bool {
+				return e.request.ID == p.answer.ID && e.target == p.answerTarget && e.epoch == p.answerEpoch
+			})
+			next := entries[(i+1)%n]
+			p.focusAnswer(*next.request, next.target, next.epoch)
 		}
 	case "pgup":
 		p.answerTop = max(0, p.answerTop-max(1, p.height/2-1))
@@ -463,9 +449,13 @@ func (p *passageView) sendAnswer(attempt passageAnswerAttempt) tea.Cmd {
 	if p.local.AnswerAttempts == nil {
 		p.local.AnswerAttempts = make(map[string]passageAnswerAttempt)
 	}
-	p.local.AnswerAttempts[attempt.InteractionID] = attempt
+	if p.answer != nil && attempt.matches(*p.answer, p.answerTarget, p.answerEpoch) {
+		prompt := *p.answer
+		attempt.Prompt = &prompt
+	}
+	p.local.AnswerAttempts[attempt.Answer.ActionID] = attempt
 	if !p.persist() {
-		delete(p.local.AnswerAttempts, attempt.InteractionID)
+		delete(p.local.AnswerAttempts, attempt.Answer.ActionID)
 		p.answerFeedback = "answer refused · could not save the original action"
 		if attempt.Answer.ResponseMode == "message" {
 			p.answerFeedback = "answer not sent · could not save the original action"

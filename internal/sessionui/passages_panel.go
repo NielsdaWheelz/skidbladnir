@@ -78,7 +78,7 @@ func (p *passageView) bottomPanel() *passagePanel {
 	for _, row := range heading[1:] {
 		panel.rows = append(panel.rows, line{{text: "  " + row, bold: true}})
 	}
-	for _, part := range []string{details, q.Instructions} {
+	for _, part := range []string{details, questionInstructions(q)} {
 		for _, para := range strings.Split(part, "\n") {
 			if para != "" {
 				for _, row := range wrapped(displaytext.SingleLine(para), max(1, p.textW-2)) {

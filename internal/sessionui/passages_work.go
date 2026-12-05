@@ -365,7 +365,8 @@ func (p *passageView) workPointer(event tea.MouseMsg) tea.Cmd {
 		return nil
 	}
 	if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
-		if press := panel.hits[pos.Y]; press != nil {
+		if press := p.clickedWork; press != nil {
+			p.clickedWork = nil
 			return press()
 		}
 	}
@@ -631,7 +632,10 @@ func (p *passageView) paintWork(stage func(int, string)) {
 	rows := p.destinationRows()
 	workAt := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id })
 	end := p.height - 3
-	if panel.confirm != nil {
+	if panel.confirm != nil && panel.confirm.offer.Operation == "queue.edit" && panel.confirm.queueBase == "" {
+		stage(3, "reading the queued message…")
+		stage(end, "esc back")
+	} else if panel.confirm != nil {
 		if panel.confirm.queue != nil {
 			stage(end, fmt.Sprintf("alt+f files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
 			end--

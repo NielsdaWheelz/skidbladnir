@@ -22,6 +22,15 @@ type passageActivity struct {
 	offer           *api.ReviewAvailableAction
 }
 
+func questionInstructions(q *api.ReviewInteraction) string {
+	if len(q.Choices) == 0 {
+		return q.Instructions
+	}
+	choices := strings.Join(q.Choices, " · ")
+	lines := strings.Split(q.Instructions, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool { return line == choices }), "\n")
+}
+
 func requestTitle(q *api.ReviewInteraction) string {
 	if q.ResponseMode == "message" && len(q.Fields) > 0 {
 		return q.Fields[0].Question
@@ -337,8 +346,8 @@ func (p *passageView) requestCardRows(r passageActivity, pos transcriptPos) []tr
 		if r.kind == "request" && q.AnswerUnavailableReason == "" {
 			choices = q.Choices
 		}
-		if q.Instructions != "" {
-			parts = append(parts, q.Instructions)
+		if instructions := questionInstructions(q); instructions != "" {
+			parts = append(parts, instructions)
 		}
 		if q.AnswerUnavailableReason != "" {
 			parts = append(parts, q.AnswerUnavailableReason)

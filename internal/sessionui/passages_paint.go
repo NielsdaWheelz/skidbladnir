@@ -35,6 +35,11 @@ func (p *passageView) View() tea.View {
 	view.MouseMode = tea.MouseModeCellMotion
 	// The terminal may still show this frame while a later layout is pending.
 	panelHits, panelX, panelWidth := p.panelHits, p.startX, p.textW
+	panel := p.work
+	var workHits map[int]func() tea.Cmd
+	if panel != nil {
+		workHits = panel.hits
+	}
 	frameWidth, frameHeight := p.width, p.height
 	button := p.figureButton
 	hits := p.familyShelf.hits
@@ -56,8 +61,14 @@ func (p *passageView) View() tea.View {
 		p.clickedFigure = nil
 		click, ok := msg.(tea.MouseClickMsg)
 		p.clickedAnswer = answerHit{}
+		p.clickedWork = nil
+		if ok && click.Button == tea.MouseLeft && panel != nil && panel == p.work && frameWidth == p.width && frameHeight == p.height && click.X >= panelX && click.X < panelX+panelWidth {
+			p.clickedWork = workHits[click.Y]
+		}
 		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && frameWidth == p.width && frameHeight == p.height && panelX == p.startX && panelWidth == p.textW && panelHits[click.Y].same(p.panelHits[click.Y]) {
 			p.clickedAnswer = panelHits[click.Y]
+		} else if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && panelHits[click.Y].activity.kind != "" {
+			p.clickedAnswer.activity.kind = "changed"
 		}
 		p.promptClick = promptHint{}
 		if ok && click.Button == tea.MouseLeft && button.figure.Kind == "html" && click.Y == button.y && click.X >= button.x && click.X < button.x+button.width {
@@ -249,7 +260,7 @@ func (p *passageView) paint() string {
 	if panel := p.bottomPanel(); panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
 	} else {
-		bottom = p.paintComposer(bottom, stage)
+		bottom = p.paintActivity(p.paintComposer(bottom, stage), stage)
 		footer = p.footerHint()
 	}
 	right := displaytext.SingleLine(p.latest.Model)
@@ -330,7 +341,7 @@ func (p *passageView) paint() string {
 			for i, row := range rows[p.inspectionTop:min(len(rows), p.inspectionTop+height)] {
 				stage(p.startY+i, "  "+row)
 			}
-		} else if height > 0 && len(p.book.page.Blocks) > 0 {
+		} else if height > 0 {
 			p.paintRegion(height, place)
 		}
 	}
@@ -766,15 +777,6 @@ func (p *passageView) messageLine() line {
 		msg.italic = true
 	case p.stopReceipt.text != "":
 		msg.text = p.stopReceipt.text
-	case p.hasBlockingInteraction() && p.answer == nil:
-		for _, q := range p.pageInteractions() {
-			if q.ResponseMode != "message" {
-				title, _, _ := strings.Cut(q.Message, "\n")
-				msg.text = "? " + title + " · option+i"
-				msg.role = emberRole
-				break
-			}
-		}
 	case p.answer != nil:
 		return nil
 	case len(p.pageInteractions()) > 0:

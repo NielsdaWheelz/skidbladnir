@@ -661,6 +661,7 @@ const (
 	foldPlace passagePlace = iota
 	linePlace
 	bytesPlace
+	requestPlace
 )
 
 type transcriptPos struct {
@@ -674,13 +675,15 @@ func compareTranscript(a, b transcriptPos) int {
 }
 
 type transcriptRow struct {
-	at      transcriptPos
-	body    setRow
-	head    line
-	outcome string
-	spacer  bool
-	strip   bool
-	diff    byte
+	question *api.ReviewInteraction
+	activity passageActivity
+	at       transcriptPos
+	body     setRow
+	head     line
+	outcome  string
+	spacer   bool
+	strip    bool
+	diff     byte
 }
 
 func (r transcriptRow) pos() transcriptPos { return r.at }
@@ -965,7 +968,7 @@ func (b *transcriptBook) layout(width int, lips bool) []transcriptRow {
 				}
 			}
 			if q := block.MessageQuestion; q != nil && !block.MoreInItem {
-				all = append(all, transcriptRow{at: transcriptPos{i, bytesPlace, len(block.VisibleText)}, head: line{{text: messageQuestionCardLabel(q), role: quietRole}}})
+				all = append(all, transcriptRow{at: transcriptPos{i, bytesPlace, len(block.VisibleText)}, question: q, head: line{{text: messageQuestionCardLabel(q), role: quietRole}}})
 			}
 		}
 		if begin > 0 && len(all) > begin {
@@ -980,7 +983,7 @@ func (b *transcriptBook) layout(width int, lips bool) []transcriptRow {
 }
 
 func (p *passageView) regionRows() []transcriptRow {
-	return p.book.layout(max(1, p.textW-4), p.height >= 24 && p.ground != nil && p.ground.raise != nil)
+	return p.inlineRequests(p.book.layout(max(1, p.textW-4), p.height >= 24 && p.ground != nil && p.ground.raise != nil))
 }
 func regionIndex(rows []transcriptRow, at transcriptPos) int {
 	i := sort.Search(len(rows), func(i int) bool { return compareTranscript(rows[i].at, at) > 0 }) - 1
@@ -1169,6 +1172,14 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 	if p.follow {
 		top = max(0, len(area)-height)
 	}
+	if p.answer != nil {
+		if at := slices.IndexFunc(area, func(r transcriptRow) bool {
+			a := r.activity
+			return a.request != nil && a.request.ID == p.answer.ID && a.target == p.answerTarget && a.epoch == p.answerEpoch
+		}); at >= 0 && (at < top || at >= top+height) {
+			top = max(0, at-height/3)
+		}
+	}
 	end := min(top+height, len(area))
 	// Keep a clipped strip out of a followed frame; its pinned first line
 	// supplies the context. A very long prompt still shows its own tail.
@@ -1184,8 +1195,16 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 	p.rows = area[top:end]
 	for j, row := range p.rows {
 		i := row.at.block
-		block := p.book.page.Blocks[i]
 		y := p.startY + j
+		if row.activity.kind != "" {
+			if p.answer == nil && p.waiting == nil && p.commandsMenu == nil && !p.modelOpen() {
+				p.recordActivity(y, row.activity)
+			}
+			full := append(line{{text: "  "}}, row.head...)
+			place(p.startX, y, p.textW, p.ground.renderLine(full.filled(p.ground.ask, p.textW)))
+			continue
+		}
+		block := p.book.page.Blocks[i]
 		if !p.blurred && p.window.WorkID == "" && row.at.place == bytesPlace && !row.spacer && len(row.body.runs) > 0 {
 			if p.follow {
 				p.readPainted = p.window.ReadRevision

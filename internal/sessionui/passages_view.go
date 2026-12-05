@@ -83,10 +83,13 @@ type passageView struct {
 	stoppedRoot   string
 	stopID        string
 	stopReceipt   actionCaption
-	requestSeen   map[string]bool
+	requestSeen   map[string]requestAnchor
+	waiting       []passageActivity
+	waitingRow    int
 	noteField     bool
 	panelHits     map[int]answerHit
 	clickedAnswer answerHit
+	clickedWork   func() tea.Cmd
 
 	keptCodeNote      string // note of a quote whose reader closed under it
 	clickedFigure     *passageFigureButton
@@ -764,6 +767,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.modelOpen() {
 			return p, nil
 		}
+		if hit := p.clickedAnswer.activity; hit.kind != "" {
+			p.clickedAnswer = answerHit{}
+			return p, p.openActivity(hit)
+		}
+		if p.waiting != nil {
+			return p, nil
+		}
 		if p.terminalDrawer != nil {
 			p.shellPointer(event, p.shellHit)
 			return p, nil
@@ -816,6 +826,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if p.modelOpen() {
+			return p, nil
+		}
+		if p.waiting != nil {
 			return p, nil
 		}
 		if p.attachmentPreview != nil {
@@ -875,7 +888,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if p.work != nil && p.work.confirm != nil {
 			confirm := p.work.confirm
-			if confirm.queue == nil || !confirm.queue.staging {
+			if (confirm.offer.Operation != "queue.edit" || confirm.queueBase != "") && (confirm.queue == nil || !confirm.queue.staging) {
 				confirm.form.insert(confirm.inputOffer(), event.Content)
 			}
 			return p, nil
@@ -884,6 +897,11 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, p.pasteComposer(event.Content, plain)
 		}
 	case tea.KeyPressMsg:
+		if p.waiting != nil {
+			if handled, cmd := p.waitingKey(event); handled {
+				return p, cmd
+			}
+		}
 		return p, p.key(event)
 	}
 	return p, nil
