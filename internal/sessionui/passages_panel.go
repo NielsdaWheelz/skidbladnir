@@ -2,20 +2,34 @@ package sessionui
 
 import (
 	"fmt"
-	"github.com/charmbracelet/x/ansi"
 	"image/color"
-	"slices"
+	"reflect"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // The pointer refers to the offer whose bytes were actually painted. Reusing
 // its screen row for another request cannot transfer the user's click.
 type answerHit struct {
-	offer  *api.ReviewInteraction
-	choice int
+	offer       *api.ReviewInteraction
+	choice      int
+	command     string
+	menu        *passageCommandMenu
+	nativeOffer *api.ReviewAvailableAction
+	activity    passageActivity
+}
+
+func (hit answerHit) same(other answerHit) bool {
+	if hit.activity.kind != "" || other.activity.kind != "" {
+		return reflect.DeepEqual(hit.activity, other.activity)
+	}
+	if hit.menu == nil || other.menu == nil {
+		return hit == other
+	}
+	return hit.menu == other.menu && hit.command == other.command && reflect.DeepEqual(hit.nativeOffer, other.nativeOffer)
 }
 
 type passagePanel struct {
@@ -27,26 +41,22 @@ type passagePanel struct {
 }
 
 func (p *passageView) bottomPanel() *passagePanel {
-	if p.shortcutsOpen {
-		panel := &passagePanel{title: "actions", hint: "↑↓ choose · enter run · esc back", fill: p.ground.raise}
-		actions := p.shortcuts()
-		selected := slices.IndexFunc(actions, func(a passageShortcut) bool { return a.id() == p.panelChoice })
-		if selected < 0 && len(actions) > 0 {
-			selected = 0
-			p.panelChoice = actions[0].id()
-		}
-		for i, a := range actions {
+	if p.commandsMenu != nil {
+		return p.commandPanel()
+	}
+	if p.modelOpen() {
+		return p.modelPanel()
+	}
+	if p.waiting != nil {
+		panel := &passagePanel{title: "waiting for you", hint: "↑↓ choose · enter open · esc back", cursor: p.waitingRow, fill: p.ground.ask, choices: make(map[int]answerHit)}
+		for i, row := range p.waiting {
 			lead := "  "
-			if i == selected {
+			if i == p.waitingRow {
 				lead = "› "
 			}
-			letter := "  "
-			if a.key != 0 {
-				letter = string(a.key) + " "
-			}
-			panel.rows = append(panel.rows, frameLine(line{{text: lead + letter, role: quietRole}, {text: a.label, bold: i == selected}}, a.chord, p.textW))
+			panel.rows = append(panel.rows, line{{text: lead + displaytext.SingleLine(row.label), role: frostRole}})
+			panel.choices[i] = answerHit{activity: row}
 		}
-		panel.cursor = selected
 		return panel
 	}
 	q := p.answer
@@ -64,7 +74,7 @@ func (p *passageView) bottomPanel() *passagePanel {
 	}
 	title, details, _ := strings.Cut(q.Message, "\n")
 	heading := wrapped(displaytext.SingleLine(title), max(1, p.textW-3))
-	panel := &passagePanel{title: "? " + heading[0], hint: "option+i draft", fill: p.ground.ask, choices: make(map[int]answerHit)}
+	panel := &passagePanel{title: "? " + heading[0], hint: "esc back", fill: p.ground.ask, choices: make(map[int]answerHit)}
 	for _, row := range heading[1:] {
 		panel.rows = append(panel.rows, line{{text: "  " + row, bold: true}})
 	}
@@ -92,7 +102,7 @@ func (p *passageView) bottomPanel() *passagePanel {
 		prefix := fmt.Sprintf("%s%d ", lead, i+1)
 		for _, row := range wrapped(displaytext.SingleLine(choice), max(1, p.textW-ansi.StringWidth(prefix))) {
 			if writable {
-				panel.choices[len(panel.rows)] = answerHit{q, i}
+				panel.choices[len(panel.rows)] = answerHit{offer: q, choice: i}
 			}
 			panel.rows = append(panel.rows, line{{text: prefix, role: quietRole}, {text: row, bold: sel}})
 			prefix = strings.Repeat(" ", ansi.StringWidth(prefix))
@@ -164,8 +174,8 @@ func (p *passageView) bottomPanel() *passagePanel {
 		panel.cursor = len(panel.rows)
 		panel.rows = append(panel.rows, line{{text: "  " + displaytext.SingleLine(status), role: emberRole}})
 	}
-	if attempt != nil && p.workCurrent && p.candidatePage() && p.answerBusy == "" && p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) {
-		hints = append(hints, "r check receipt")
+	if attempt != nil && p.answerBusy == "" && p.receiptInReader(attempt.Answer.Target) {
+		hints = append(hints, "r check result")
 	}
 	if len(p.answerPanels()) > 1 {
 		hints = append(hints, "ctrl+n next request")
@@ -185,12 +195,12 @@ func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int
 	}
 	n := min(room, len(panel.rows))
 	start := min(max(0, panel.cursor-n+1), len(panel.rows)-n)
-	if !p.shortcutsOpen && p.answer != nil && p.answerTop >= 0 {
+	if p.commandsMenu == nil && !p.modelOpen() && p.waiting == nil && p.answer != nil && p.answerTop >= 0 {
 		start = min(p.answerTop, len(panel.rows)-n)
 	}
 	top := bottom - n - 1
 	color := quietRole
-	if !p.shortcutsOpen && p.answer != nil {
+	if p.commandsMenu == nil && !p.modelOpen() && p.waiting == nil && p.answer != nil {
 		color = emberRole
 	}
 	title := line{{text: " " + panel.title, role: color, bold: true}}
@@ -207,39 +217,4 @@ func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int
 		}
 	}
 	return top, panel.hint
-}
-
-func (p *passageView) observeRequest() {
-	if !p.visible() || !p.workCurrent || p.latest.Target == nil || p.latest.Epoch == "" {
-		return
-	}
-	offers := p.pageInteractions()
-	first := slices.IndexFunc(offers, func(q api.ReviewInteraction) bool { return q.ResponseMode != "message" })
-	if p.answer != nil && p.answer.ResponseMode != "message" && !slices.ContainsFunc(offers, func(q api.ReviewInteraction) bool { return q.ID == p.answer.ID }) && (p.answerAttempt() == nil || first >= 0) {
-		p.answer = nil
-	}
-	if first < 0 {
-		return
-	}
-	q := offers[first]
-	if p.requestSeen == nil {
-		p.requestSeen = make(map[string]bool)
-	}
-	id := p.latest.Epoch + "/" + q.ID
-	if p.requestSeen[id] {
-		return
-	}
-	p.requestSeen[id] = true
-	switch {
-	case p.answer != nil, p.focus != passageEditor, p.child != nil, p.note, p.localUnavailable:
-		return
-	case p.linkedFile != nil, p.diff != nil, p.terminalDrawer != nil, p.attachmentPreview != nil, p.attachmentPicker != nil, p.stashPicker != nil, p.threadPicker != nil, p.workspacePicker != nil, p.inputHistory != nil, p.work != nil, p.outputActions != nil, p.detail != nil, p.promptEdit != nil, p.shortcutsOpen, p.lifecycle != nil:
-		return
-	case p.familyShelf.tree != nil, len(p.switchChoices) > 0, p.local.Switch != nil, p.transcript != nil && p.transcript.mode != "", p.window.WorkID != "", p.reveal != nil, p.searching, p.jumpBack:
-		return
-	}
-	draft, _ := p.editorText()
-	if passageDraftSize(*draft) == 0 && len(*p.composerAttachments(false)) == 0 && len(*p.threadReferences(false)) == 0 {
-		p.selectAnswer(q)
-	}
 }

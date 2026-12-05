@@ -627,6 +627,9 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				p.notice = listingChanged
 				return nil
 			}
+			if pressed.target.kind == pointerPassageModel {
+				return p.openModel()
+			}
 			return p.activateFamily(pressed.target)
 		}
 		if p.drag && event.Button == tea.MouseLeft {

@@ -1,296 +1,328 @@
 package sessionui
 
 import (
+	"cmp"
+	"reflect"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
-type passageShortcut struct {
-	key          rune // optional letter while actions has the keys
-	label, chord string
-	run          func() tea.Cmd
+// A displayed command owns its source and target. A later repaint can explain
+// a vanished offer, but it cannot select its replacement for the user.
+type passageCommand struct {
+	id, name, label, owner, reason, help string
+	offer                                *api.ReviewAvailableAction
+	takesArgs                            bool
+	run                                  func(string) tea.Cmd
 }
 
-func (p *passageView) shortcuts() []passageShortcut {
-	var list []passageShortcut
-	cmd := func(letter rune, label, chord string, on bool, run func() tea.Cmd) {
-		if on {
-			list = append(list, passageShortcut{letter, label, chord, run})
-		}
-	}
-	add := func(letter rune, label string, code rune, mod tea.KeyMod, on bool) {
-		k := tea.KeyPressMsg{Code: code, Mod: mod}
-		cmd(letter, label, k.String(), on, func() tea.Cmd { return p.conversationKey(k) })
-	}
-	ctrl := tea.ModCtrl
-	_, stop := p.stopOffer()
-	stop = stop && !p.unsettledAction() && p.stoppedRoot != p.latest.CurrentRoot
-	edit := p.focus == passageEditor
-	prompt := edit && p.child == nil
-	main := p.candidatePage() && !p.note && p.child == nil
-	openActions := func() tea.Cmd { p.panelChoice = ""; p.shortcutsOpen = true; return nil }
+type passageCommandMenu struct {
+	query         string
+	choice        string
+	selectedOffer *api.ReviewAvailableAction
+	target        *api.ReviewTarget
+	epoch, root   string
+}
 
-	if p.answer != nil {
-		q := p.answer
-		cmd('i', "return to draft", "alt+i", true, func() tea.Cmd { return p.answerKey(tea.KeyPressMsg{Code: 'i', Mod: tea.ModAlt}) })
-		cmd('g', "actions", "ctrl+g", true, openActions)
-		key := func(label string, code rune, mod tea.KeyMod, on bool) {
-			k := tea.KeyPressMsg{Code: code, Mod: mod}
-			cmd(0, label, k.String(), on, func() tea.Cmd { return p.answerKey(k) })
-		}
-		cmd(0, "leave conversation", "ctrl+]", true, func() tea.Cmd { return p.key(tea.KeyPressMsg{Code: ']', Mod: ctrl}) })
-		cmd(0, "undo last change", "ctrl+z", p.triage.caption() != "", func() tea.Cmd { return p.triage.reverse(p.ctx, p.client) })
-		if p.answerForm != nil {
-			key("next form field", tea.KeyTab, 0, true)
-			key("previous form field", tea.KeyTab, tea.ModShift, true)
-			key("previous form field", tea.KeyUp, 0, true)
-			key("next form field", tea.KeyDown, 0, true)
-			key("previous choice or character", tea.KeyLeft, 0, true)
-			key("next choice or character", tea.KeyRight, 0, true)
-			key("start of value", tea.KeyHome, 0, true)
-			key("end of value", tea.KeyEnd, 0, true)
-			key("start of value", 'a', ctrl, true)
-			key("end of value", 'e', ctrl, true)
-			key("clear value", 'u', ctrl, true)
-			key("delete before cursor", tea.KeyBackspace, 0, true)
-			key("delete after cursor", tea.KeyDelete, 0, true)
-			if fields := q.Form.Fields; len(fields) > 0 {
-				f := fields[p.answerForm.field]
-				key("set null", 'l', ctrl, f.Nullable)
-				key("next choice", tea.KeySpace, 0, f.Kind == "choice" || f.Kind == "boolean")
-			}
-			key("send form", tea.KeyEnter, 0, true)
-			key("return to request", tea.KeyEscape, 0, true)
-			return list
-		}
-		key("paste question text inline", 'v', ctrl, true)
-		key("question files", 'f', tea.ModAlt, p.questionAllowsFiles())
-		key("next request", 'n', ctrl, len(p.answerPanels()) > 1)
-		key("earlier details", tea.KeyPgUp, 0, true)
-		key("later details", tea.KeyPgDown, 0, true)
-		key("check receipt", 'r', 0, p.answerAttempt() != nil || q.ResponseMode == "message" && q.Status != "")
-		if q.ResponseMode == "message" && p.messageQuestionWritable() {
-			key("previous field", tea.KeyLeft, 0, len(q.Fields) > 1)
-			key("next field", tea.KeyRight, 0, len(q.Fields) > 1)
-			key("previous choice", tea.KeyUp, 0, true)
-			key("next choice", tea.KeyDown, 0, true)
-			key("send answers", tea.KeyEnter, 0, true)
-			key("queue answers", tea.KeyTab, 0, true)
-			key("dismiss question", 'd', tea.ModAlt, true)
-		} else if q.ResponseMode != "message" && p.answerManaged && p.answerBusy == "" && p.answerAttempt() == nil && p.answerFeedback == "" && q.AnswerUnavailableReason == "" {
-			if q.Form != nil {
-				key("fill form", 'f', 0, actionFormSupported(p.answerFormOffer()))
-			}
-			key("previous choice", tea.KeyUp, 0, len(q.Choices) > 0)
-			key("next choice", tea.KeyDown, 0, len(q.Choices) > 0)
-			key("switch answer field", tea.KeyTab, 0, (q.AllowsNote || q.Form == nil && q.AllowsText) && len(q.Choices) > 0)
-			key("confirm answer", tea.KeyEnter, 0, true)
-			key("skip request", 's', tea.ModAlt, q.AllowsSkip)
-			if q.Form == nil && !p.noteField {
-				for i := range min(9, len(q.Choices)) {
-					key("answer "+q.Choices[i], rune('1'+i), 0, true)
-				}
-			}
-		}
-		add(0, "stop turn", tea.KeyEscape, 0, stop)
-		return list
+func (p *passageView) openCommands() tea.Cmd {
+	menu := &passageCommandMenu{epoch: p.latest.Epoch, root: p.latest.CurrentRoot}
+	if p.latest.Target != nil {
+		target := *p.latest.Target
+		menu.target = &target
 	}
-	cmd('h', "host terminal", "ctrl+g h", main, p.openHostTerminal)
-	cmd('b', "browse prompt stash", "ctrl+g b", main, func() tea.Cmd { return p.promptStash(true) })
-	cmd('s', "save or restore prompt stash", "ctrl+s", main, func() tea.Cmd { return p.promptStash(false) })
-	thread, offer := p.returnCompaction()
-	if offer != nil {
-		label := "keep full history"
-		if p.browser.keepFullHistory[thread] {
-			label = "compact before sending"
-		}
-		cmd('c', label, "alt+c", true, func() tea.Cmd { p.toggleKeepHistory(); return nil })
-	} else if arm := p.freshArm(); arm.id != "" {
-		cmd('c', "cancel fresh context", "alt+c", !p.sending && p.local.Delivery == nil, func() tea.Cmd {
-			p.disarmFresh(arm)
-			p.sendAfterEdit = nil
-			p.notice = "fresh context canceled"
-			return nil
-		})
+	p.commandsMenu = menu
+	p.chooseCommand()
+	return nil
+}
+
+func (p *passageView) composerEmpty() bool {
+	return passageDraftSize(p.local.Draft) == 0 && len(p.local.MainAttachments) == 0 && len(p.local.MainThreads) == 0
+}
+
+func (p *passageView) openVisibility() tea.Cmd {
+	if p.latest.Conversation == nil || p.latest.Lifecycle == nil {
+		return nil
 	}
-	cmd('l', "conversation visibility", "alt+l", p.latest.Conversation != nil && p.latest.Lifecycle != nil && p.child == nil, func() tea.Cmd {
-		p.lifecycle = &lifecycleMenu{undo: p.triage, ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
-		return p.lifecycle.send(nil, true)
-	})
-	cmd('v', "switch provider", "alt+v", len(p.switchOptions()) > 0 || p.local.Switch != nil, p.openSwitch)
-	cmd('d', "file changes", "alt+d", p.canReadDiff("workspace-diff"), func() tea.Cmd { return p.openPassageDiff("workspace-diff", api.ReviewWork{}) })
-	cmd('e', "agent edits", "alt+e", p.canReadDiff("edits"), func() tea.Cmd { return p.openPassageDiff("edits", api.ReviewWork{}) })
-	cmd('k', "link a conversation", "alt+k", prompt && p.canReferenceThreads(), p.openThreadPicker)
-	noteLabel := "write a separate note"
-	if p.note {
-		noteLabel = "return to main draft"
+	p.lifecycle = &lifecycleMenu{undo: p.triage, ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
+	return p.lifecycle.send(nil, true)
+}
+
+func (p *passageView) openUsage() tea.Cmd {
+	if p.latest.Conversation == nil {
+		return nil
 	}
-	cmd('n', noteLabel, "alt+n", p.canOpenNote(), func() tea.Cmd { p.note, p.focus = !p.note, passageEditor; return nil })
-	cmd('o', "open folder in host editor", "alt+o", p.workCurrent && p.latest.WorkspaceCWD != "" && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), func() tea.Cmd { return p.launchHostEditor(api.ReviewSource{NewPath: "."}) })
-	cmd('p', "cite a file", "alt+p", prompt && p.canReferenceWorkspace(), p.openWorkspacePicker)
-	if edit {
-		if chip := p.quoteNearCaret(); chip != nil {
-			cmd('q', "saved lines of quote", "alt+q", true, func() tea.Cmd { p.openCodeQuote(*chip); return nil })
+	p.work = p.newWorkPanel("tools")
+	p.work.detail, p.work.limits = "usage limits", []string{"reading account allowance…"}
+	req := pageRequest(p.ref, "conversation", nil, "")
+	req.UsageLimits, req.Latest, req.Conversation, req.Epoch = true, true, p.latest.Conversation, p.latest.Epoch
+	return p.readPage(passageUsageLimits, req)
+}
+
+func (p *passageView) commands() []passageCommand {
+	var list []passageCommand
+	add := func(name, label string, available bool, run func() tea.Cmd) {
+		if available {
+			list = append(list, passageCommand{id: name, name: name, label: label, owner: "skid", run: func(string) tea.Cmd { return run() }})
 		}
 	}
+	chat := p.child == nil
+	main := p.candidatePage() && chat
+	editable := p.focus == passageEditor && chat && p.answer == nil
 	_, search := p.transcriptScope()
-	cmd('t', "search transcript", "alt+t", search, func() tea.Cmd { p.showTranscript(); return nil })
-	cmd('i', "request or answer receipt", "alt+i", len(p.answerPanels()) > 0, func() tea.Cmd { p.showInteraction(""); return nil })
-	cmd('f', "attach a file", "alt+f", prompt, func() tea.Cmd { p.openAttachmentPicker(); return nil })
-	cmd('#', "link a pull request", "alt+#", edit && p.canPickPull(), func() tea.Cmd { return p.openPullPicker(false) })
-	cmd('a', "ask a child", "alt+a", p.local.Child != nil || p.local.LastChild != nil, func() tea.Cmd { return p.ask(api.ReviewCitation{}) })
-	if state := p.transcript; state != nil {
-		cmd(0, "previous search match", "alt+,", true, func() tea.Cmd { return p.openTranscriptMatch(state.index - 1) })
-		cmd(0, "next search match", "alt+.", true, func() tea.Cmd { return p.openTranscriptMatch(state.index + 1) })
+	add("find", "find", search, p.openFind)
+	add("model", "model and effort", main, p.openModel)
+	add("tasks", "tasks", main, p.openTasks)
+	add("tools", "tools and settings", main, p.openTools)
+	add("changes", "all changes", p.canReadDiff("workspace-diff"), func() tea.Cmd { return p.openPassageDiff("workspace-diff", api.ReviewWork{}) })
+	add("usage", "usage", main && p.latest.Conversation != nil, p.openUsage)
+	add("pr", "pull requests", editable && p.canPickPull(), func() tea.Cmd { return p.openPullPicker(false) })
+	add("attach", "attach file", editable, func() tea.Cmd { p.openAttachmentPicker(); return nil })
+	add("context", "add context", editable && p.canAddContext(), p.openContext)
+	add("terminal", "host terminal", main, p.openHostTerminal)
+	add("child", "child agent", main, func() tea.Cmd { return p.ask(api.ReviewCitation{}) })
+	if main && p.latest.EnvironmentID != "" && slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
+		list = append(list, passageCommand{id: "side", name: "side", label: "side chat · /btw", owner: "skid", help: "optional question · opens a separate conversation", takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat("direct", nil, text) }})
 	}
-	pending := p.candidatePage() && p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed
-	cmd('x', "cancel pending input", "alt+x", pending, p.cancelPending)
-	cmd(0, "check delivery", "alt+enter", pending || p.local.SideChat != nil, func() tea.Cmd {
-		if p.local.SideChat != nil {
-			return p.checkSideChat(false)
+	if chat {
+		label := "quick message"
+		if p.note {
+			label = "return to main draft"
 		}
-		return p.retryPending()
-	})
-	cmd('u', "fresh draft", "alt+u", p.local.WaitUnknown && p.local.WaitRevision != 0 && p.local.Delivery == nil, p.freshDraft)
-	cmd('g', "actions", "ctrl+g", true, openActions)
-	cmd(0, "leave conversation", "ctrl+]", true, func() tea.Cmd { return p.key(tea.KeyPressMsg{Code: ']', Mod: ctrl}) })
-	cmd(0, "undo last change", "ctrl+z", p.triage.caption() != "", func() tea.Cmd { return p.triage.reverse(p.ctx, p.client) })
-	if child := p.child; child != nil && edit {
-		add(0, "close child form", tea.KeyEscape, 0, !child.busy())
-		switch {
-		case child.busy():
-			return list
-		case child.Trust != nil && (!child.Trust.ready() || !child.preview):
-			add(0, "trust the child project", 'y', 0, child.Trust.State == "needs_approval")
-			add(0, "continue child setup", tea.KeyEnter, 0, child.Trust.State == "unknown" || child.Trust.ready())
-			add(0, "scroll up", tea.KeyUp, 0, true)
-			add(0, "scroll down", tea.KeyDown, 0, true)
-			return list
-		case child.preview:
-			add(0, "launch child", tea.KeyEnter, 0, true)
-			add(0, "earlier preview", tea.KeyPgUp, 0, true)
-			add(0, "later preview", tea.KeyPgDown, 0, true)
-			add(0, "scroll up", tea.KeyUp, 0, true)
-			add(0, "scroll down", tea.KeyDown, 0, true)
-			add(0, "previous source", tea.KeyLeft, 0, true)
-			add(0, "next source", tea.KeyRight, 0, true)
-			return list
-		case child.Confirmed:
-			add(0, "check launch", tea.KeyEnter, 0, true)
-			return list
-		}
-		add(0, "next child field", tea.KeyTab, 0, true)
-		add(0, "previous child field", tea.KeyTab, tea.ModShift, true)
-		label := "next child field"
-		if child.field >= childQuestion {
-			label = "submit child request"
-		}
-		add(0, label, tea.KeyEnter, 0, true)
-		if child.field != childQuestion {
-			change := child.field == childMachine || child.field == childLaunch || child.field == childInclude || child.field == childModel && len(child.models) > 0
-			add(0, "previous setting", tea.KeyLeft, 0, change)
-			add(0, "next setting", tea.KeyRight, 0, change)
-			add(0, "include conversation context", tea.KeySpace, 0, child.field == childInclude)
-			add(0, "delete last character", tea.KeyBackspace, 0, child.field == childModel || child.field == childDirectory)
-			return list
-		}
+		add("quick", label, p.canOpenNote(), func() tea.Cmd { p.note, p.focus = !p.note, passageEditor; return nil })
 	}
-	add(0, "focus conversation", tea.KeyUp, ctrl, true)
-	add(0, "focus shelf", tea.KeyRight, ctrl, true)
-	add(0, "previous page", tea.KeyPgUp, 0, true)
-	add(0, "next page", tea.KeyPgDown, 0, true)
-	if edit {
-		add(0, "send", tea.KeyEnter, 0, p.child == nil)
-		add(0, "queue or accept suggestion", tea.KeyTab, 0, p.child == nil)
-		add(0, "insert a newline", tea.KeyEnter, tea.ModShift, true)
-		add(0, "paste inline", 'v', ctrl, true)
-		add('r', "previous input", 'r', ctrl, true)
-		for _, key := range []struct {
-			code             rune
-			move, selectText string
-		}{
-			{tea.KeyLeft, "previous character", "select previous character"},
-			{tea.KeyRight, "next character", "select next character"},
-			{tea.KeyHome, "start of draft", "select to start of draft"},
-			{tea.KeyEnd, "end of draft", "select to end of draft"},
-		} {
-			add(0, key.move, key.code, 0, true)
-			add(0, key.selectText, key.code, tea.ModShift, true)
-		}
-		add(0, "delete before cursor", tea.KeyBackspace, 0, true)
-		add(0, "delete after cursor", tea.KeyDelete, 0, true)
-	} else {
-		add(0, "move up", tea.KeyUp, 0, true)
-		add(0, "move down", tea.KeyDown, 0, true)
-		if p.focus == passageConversation {
-			add(0, "open or save selection", tea.KeyEnter, 0, true)
-			add(0, "previous character", tea.KeyLeft, 0, true)
-			add(0, "next character", tea.KeyRight, 0, true)
-			for _, k := range []rune{tea.KeyUp, tea.KeyDown, tea.KeyLeft, tea.KeyRight} {
-				add(0, "extend selection", k, tea.ModShift, true)
-			}
-			add(0, "open app", 'v', 0, p.selectedApp() != nil)
-			add(0, "output actions", 'o', 0, p.selectedOutputBlock() != nil)
-			add(0, "edit from here", 'e', 0, p.selectedPrompt() != nil)
-			add(0, "fork through turn", 'f', 0, p.selectedForkTurn() != "")
-			add(0, "item detail", 'd', 0, p.selectedDetailBlock() != nil)
-			add(0, "refresh work", 'r', 0, p.window.WorkID != "")
-		} else {
-			family := p.familyShelf.selected.kind != 0
-			label := "open selected citation"
-			if family {
-				label = "open family entry"
-			}
-			add(0, label, tea.KeyEnter, 0, family || len(p.shelf) > 0)
-			for _, a := range []struct {
-				k rune
-				s string
-			}{{'x', "remove citation"}, {'q', "quote citation"}, {'n', "note with citation"}, {'j', "jump to citation"}, {'a', "ask with citation"}} {
-				add(0, a.s, a.k, 0, !family && len(p.shelf) > 0)
-			}
-		}
+	add("stash", "draft stash", main && !p.note, func() tea.Cmd { return p.promptStash(true) })
+	add("visibility", "visibility", chat && p.latest.Conversation != nil && p.latest.Lifecycle != nil, p.openVisibility)
+	add("queue", "queued inputs", main, p.openQueue)
+	add("waiting", "waiting for you", p.hasWaiting(), p.openWaiting)
+	add("history", "prompt history", main && !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability), p.openInputHistory)
+	add("transcript", "transcript search, copy and export", search, func() tea.Cmd { p.showTranscript(); return nil })
+	add("switch", "check provider switch", p.local.Switch != nil, p.openSwitch)
+	add("check-control", "check control result", p.local.WorkReceipt != nil, p.checkControl)
+	add("check-delivery", "check delivery", p.local.Delivery != nil, p.inspectDelivery)
+	add("check-side", "check side chat", p.local.SideChat != nil, func() tea.Cmd { return p.checkSideChat(false) })
+	add("restore-edit", "reapply conflicting edit", p.local.Conflict && p.latest.Editor != nil, p.reapplyEditor)
+	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
+	add("detach", "detach", true, p.detach)
+	if main {
+		list = append(list, p.providerCommands()...)
 	}
-	if p.child == nil {
-		if !edit || p.note || p.reveal != nil || p.jumpBack || p.seekCancel != nil || p.promptSuggestion() != nil {
-			add(0, "return to draft", tea.KeyEscape, 0, true)
-		} else {
-			add(0, "stop turn", tea.KeyEscape, 0, stop)
-		}
-	}
+	add("commands", "commands", true, p.openCommands)
 	return list
 }
 
+func (p *passageView) commandMatches() ([]passageCommand, string) {
+	menu := p.commandsMenu
+	if menu == nil {
+		return nil, ""
+	}
+	query := strings.TrimSpace(menu.query)
+	name, arg := query, ""
+	if cut := strings.IndexFunc(query, unicode.IsSpace); cut >= 0 {
+		name, arg = query[:cut], strings.TrimSpace(query[cut:])
+	}
+	if strings.EqualFold(name, "btw") {
+		name = "side"
+	}
+	if strings.EqualFold(name, "usage-limits") {
+		name = "usage"
+	}
+	all := p.commands()
+	var rows []passageCommand
+	for _, c := range all {
+		if strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs) {
+			rows = append(rows, c)
+		}
+	}
+	for _, c := range all {
+		if strings.EqualFold(name, c.name) && (arg == "" || c.takesArgs) {
+			continue
+		}
+		if strings.Contains(strings.ToLower(c.name+" "+c.label+" "+c.owner), strings.ToLower(query)) {
+			rows = append(rows, c)
+		}
+	}
+	if p.focus == passageEditor && p.answer == nil && p.child == nil {
+		rows = append(rows, passageCommand{id: "literal", name: "literal", label: "insert as text", owner: "draft", run: func(string) tea.Cmd { return p.insertText("/" + menu.query) }})
+	}
+	return rows, arg
+}
+
+func (p *passageView) chooseCommand() {
+	rows, _ := p.commandMatches()
+	p.commandsMenu.choice, p.commandsMenu.selectedOffer = "", nil
+	if len(rows) > 0 {
+		p.commandsMenu.choice, p.commandsMenu.selectedOffer = rows[0].id, rows[0].offer
+	}
+}
+
+func (p *passageView) commandPanel() *passagePanel {
+	menu := p.commandsMenu
+	rows, _ := p.commandMatches()
+	panel := &passagePanel{title: "commands  /" + displaytext.SingleLine(menu.query), hint: "type to filter · ↑↓ choose · enter run · esc back", choices: make(map[int]answerHit), fill: p.ground.raise}
+	for i, c := range rows {
+		lead := "  "
+		if c.id == menu.choice {
+			lead = "› "
+			panel.cursor = i
+			panel.status = cmp.Or(c.reason, c.help)
+		}
+		owner := c.owner
+		if c.reason != "" {
+			owner += " · unavailable"
+		}
+		panel.rows = append(panel.rows, frameLine(line{{text: lead, role: quietRole}, {text: displaytext.SingleLine(c.label), bold: c.id == menu.choice}}, owner, p.textW))
+		panel.choices[i] = answerHit{command: c.id, menu: menu, nativeOffer: c.offer}
+	}
+	return panel
+}
+
+func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) tea.Cmd {
+	menu := p.commandsMenu
+	if menu == nil {
+		return nil
+	}
+	rows, arg := p.commandMatches()
+	for _, c := range rows {
+		if c.id != id {
+			continue
+		}
+		if p.local.Switch != nil {
+			switch c.id {
+			case "commands", "switch", "model", "find", "transcript", "detach":
+			default:
+				p.notice = "provider switch pending · choose check provider switch"
+				return nil
+			}
+		}
+		if c.reason != "" {
+			p.notice = c.reason
+			return nil
+		}
+		if !reflect.DeepEqual(c.offer, painted) || !reflect.DeepEqual(p.latest.Target, menu.target) || menu.epoch != p.latest.Epoch || c.takesArgs && menu.root != p.latest.CurrentRoot {
+			p.notice = "conversation or command changed · reopen commands"
+			return nil
+		}
+		p.commandsMenu = nil
+		if c.id != "commands" && c.id != "detach" {
+			p.answer = nil
+			p.answerForm = nil
+		}
+		return c.run(arg)
+	}
+	p.notice = "command changed · choose it again"
+	return nil
+}
+
 func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
-	list := p.shortcuts()
-	i := slices.IndexFunc(list, func(a passageShortcut) bool { return a.id() == p.panelChoice })
+	m := p.commandsMenu
+	rows, _ := p.commandMatches()
+	i := slices.IndexFunc(rows, func(c passageCommand) bool { return c.id == m.choice })
 	switch key.String() {
+	case "esc", "ctrl+c", "ctrl+g":
+		p.commandsMenu = nil
+	case "enter":
+		if i >= 0 {
+			return p.runCommand(m.choice, m.selectedOffer)
+		}
 	case "up", "down":
-		if len(list) > 0 {
+		if len(rows) > 0 {
 			step := 1
 			if key.String() == "up" {
 				step = -1
 			}
-			next := min(len(list)-1, max(0, i+step))
-			p.panelChoice = list[next].id()
+			n := max(0, min(len(rows)-1, i+step))
+			m.choice, m.selectedOffer = rows[n].id, rows[n].offer
 		}
-	case "esc", "ctrl+g":
-		p.shortcutsOpen = false
-	case "enter":
-		if i >= 0 {
-			p.shortcutsOpen = false
-			return list[i].run()
-		}
+	case "backspace":
+		_, n := utf8.DecodeLastRuneInString(m.query)
+		m.query = m.query[:len(m.query)-n]
+		p.chooseCommand()
 	default:
-		for _, a := range list {
-			if a.key != 0 && key.String() == string(a.key) {
-				p.shortcutsOpen = false
-				return a.run()
-			}
+		if key.Text != "" && !strings.ContainsRune(key.Text, 0) {
+			m.query += key.Text
+			p.chooseCommand()
 		}
 	}
 	return nil
 }
 
-func (a passageShortcut) id() string { return a.chord + "\t" + a.label }
+func (p *passageView) detach() tea.Cmd { p.sendAfterEdit = nil; return p.leave }
+
+func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
+	switch key.String() {
+	case "ctrl+g":
+		return true, p.openCommands()
+	case "ctrl+f":
+		return true, p.openFind()
+	case "ctrl+l":
+		return true, p.openVisibility()
+	case "ctrl+s":
+		if !p.note && p.child == nil && p.candidatePage() {
+			return true, p.promptStash(false)
+		}
+	case "alt+i":
+		return true, p.openWaiting()
+	case "alt+f":
+		if p.focus == passageEditor && p.child == nil {
+			p.openAttachmentPicker()
+			return true, nil
+		}
+	case "alt+o":
+		if p.workCurrent && p.latest.WorkspaceCWD != "" && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
+			return true, p.launchHostEditor(api.ReviewSource{NewPath: "."})
+		}
+	case "alt+q":
+		if chip := p.quoteNearCaret(); chip != nil {
+			p.openCodeQuote(*chip)
+			return true, nil
+		}
+	case "alt+#":
+		if p.canPickPull() {
+			return true, p.openPullPicker(false)
+		}
+	case "alt+t":
+		p.showTranscript()
+		return true, nil
+	case "alt+,", "alt+.":
+		if p.transcript != nil {
+			by := 1
+			if key.String() == "alt+," {
+				by = -1
+			}
+			return true, p.openTranscriptMatch(p.transcript.index + by)
+		}
+	case "alt+x":
+		if p.latest.Editor != nil && p.latest.Editor.Pending != "" && !p.latest.Editor.PendingClaimed {
+			return true, p.cancelPending()
+		}
+	case "alt+enter":
+		if p.local.SideChat != nil {
+			return true, p.checkSideChat(false)
+		}
+		if p.latest.Editor != nil && p.latest.Editor.Pending != "" {
+			return true, p.retryPending()
+		}
+	case "alt+u":
+		if p.local.WaitUnknown {
+			return true, p.freshDraft()
+		}
+	case "alt+c":
+		if _, offer := p.returnCompaction(); offer != nil {
+			p.toggleKeepHistory()
+			return true, nil
+		}
+		if arm := p.freshArm(); arm.id != "" && !p.sending && p.local.Delivery == nil {
+			p.disarmFresh(arm)
+			p.sendAfterEdit = nil
+			p.notice = "fresh context canceled"
+			return true, nil
+		}
+	}
+	return false, nil
+}

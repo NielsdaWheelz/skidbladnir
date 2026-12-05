@@ -56,7 +56,7 @@ func (p *passageView) View() tea.View {
 		p.clickedFigure = nil
 		click, ok := msg.(tea.MouseClickMsg)
 		p.clickedAnswer = answerHit{}
-		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && frameWidth == p.width && frameHeight == p.height && panelX == p.startX && panelWidth == p.textW && panelHits[click.Y] == p.panelHits[click.Y] {
+		if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && frameWidth == p.width && frameHeight == p.height && panelX == p.startX && panelWidth == p.textW && panelHits[click.Y].same(p.panelHits[click.Y]) {
 			p.clickedAnswer = panelHits[click.Y]
 		}
 		p.promptClick = promptHint{}
@@ -225,7 +225,7 @@ func (p *passageView) paint() string {
 		p.paintStash(stage)
 		return strings.Join(lines, "\n")
 	}
-	if p.child != nil && p.focus == passageEditor && !p.shortcutsOpen {
+	if p.child != nil && p.focus == passageEditor && p.commandsMenu == nil && !p.modelOpen() {
 		stage(2, bold("new session"))
 		child := p.childLines()
 		if p.child.preview || p.child.Trust != nil {
@@ -263,7 +263,19 @@ func (p *passageView) paint() string {
 			}
 		}
 	}
-	stage(p.height-1, p.ground.renderLine(frameLine(keyWords(footer), right, p.textW)))
+	if p.modelOpen() {
+		right = ""
+	}
+	footerLine := frameLine(keyWords(footer), right, p.textW)
+	if right != "" && p.answer == nil && p.commandsMenu == nil && p.child == nil && p.terminalDrawer == nil && !p.onShelf(p.startX+p.textW-1) {
+		if scope := p.modelScope(); scope.epoch != "" {
+			last := &footerLine[len(footerLine)-1]
+			last.under = ansi.UnderlineSingle
+			width := ansi.StringWidth(last.text)
+			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{p.startX + p.textW - width, p.height - 1, width, pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: right}, nil})
+		}
+	}
+	stage(p.height-1, p.ground.renderLine(footerLine))
 	if message := p.messageLine(); len(message) > 0 && bottom > 1 {
 		style := message[0]
 		rows := wrapped(strings.TrimSpace(style.text), max(1, p.textW-2))
@@ -285,7 +297,7 @@ func (p *passageView) paint() string {
 		}
 		stop := ""
 		if _, ok := p.stopOffer(); ok && p.stoppedRoot != p.latest.CurrentRoot && !p.unsettledAction() {
-			stop = "esc stop"
+			stop = "ctrl+c interrupt"
 		}
 		stage(bottom, p.ground.renderLine(frameLine(live, stop, p.textW)))
 	}
@@ -421,7 +433,7 @@ func (p *passageView) footerHint() string {
 }
 
 func (p *passageView) composer(width, height int) []line {
-	if hint := p.promptSuggestion(); hint != nil {
+	if hint := p.promptSuggestion(); hint != nil && p.historyCycle == nil {
 		p.promptHit = promptHint{
 			text: *hint, epoch: p.latest.Epoch,
 			thread: api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread},
@@ -438,6 +450,10 @@ func (p *passageView) composer(width, height int) []line {
 		result[0] = append(line{{text: " ", role: goldRole, inverse: true}}, span{text: strings.TrimPrefix(words[0], " "), role: faintRole, italic: true})
 		return result
 	}
+	return p.layoutComposer(width, height, nil)
+}
+
+func (p *passageView) layoutComposer(width, height int, position func(int, int)) []line {
 	current, caret := p.editorText()
 	start, end := p.editorRange()
 	var row line
@@ -453,6 +469,9 @@ func (p *passageView) composer(width, height int) []line {
 	write := func(value string, cellWidth int, cite *api.ReviewCitation, quote *api.ReviewComment) {
 		if column+cellWidth > width && column > 0 {
 			newLine()
+		}
+		if position != nil {
+			position(len(lines), column)
 		}
 		part := span{text: value}
 		if cite != nil {
@@ -479,6 +498,10 @@ func (p *passageView) composer(width, height int) []line {
 		at++
 	}
 	if len(*current) == 0 {
+		if position != nil {
+			position(0, 0)
+			return nil
+		}
 		placeholder := "reply"
 		if p.latest.Conversation != nil {
 			placeholder += " to " + strings.ToLower(p.latest.Conversation.Provider)
@@ -509,6 +532,9 @@ func (p *passageView) composer(width, height int) []line {
 		for g := graphemes.FromString(*seg.Text); g.Next(); {
 			value := g.Value()
 			if value == "\n" || value == "\r\n" {
+				if position != nil {
+					position(len(lines), column)
+				}
 				if at == *caret {
 					caretRow = len(lines)
 					if p.focus == passageEditor {
@@ -522,6 +548,14 @@ func (p *passageView) composer(width, height int) []line {
 			shown, w := displayCell(value, clusterCell(value, ansi.StringWidth(value)), column)
 			write(shown, w, nil, nil)
 		}
+	}
+	if position != nil {
+		if column >= width {
+			position(len(lines)+1, 0)
+		} else {
+			position(len(lines), column)
+		}
+		return nil
 	}
 	if at == *caret {
 		caretRow = len(lines)
@@ -644,11 +678,7 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 	place(x, 0, width, p.ground.renderLine(frameLine(left, identity, width)))
 }
 
-func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
-	lip := 0
-	if p.ground.forge != nil && p.height >= 24 {
-		lip = 1
-	}
+func (p *passageView) composerFrame() (string, int) {
 	tag := ""
 	switch {
 	case p.child != nil:
@@ -661,8 +691,20 @@ func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
 	case p.latest.Editor != nil && p.latest.Editor.PendingClaimed || p.local.WaitRevision != 0 || p.local.Delivery != nil && p.local.Delivery.Scope == "main":
 		tag = "next message"
 	}
+	return tag, max(1, p.textW-4-ansi.StringWidth(tag))
+}
+
+func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
+	lip := 0
+	if p.ground.forge != nil && p.height >= 24 {
+		lip = 1
+	}
+	tag, width := p.composerFrame()
 	var names []string
 	for _, file := range *p.composerAttachments(p.note) {
+		if p.historyCycle != nil && p.historyCycle.draft != nil {
+			break
+		}
 		name := file.Descriptor.Name + preparationLabel(file.Descriptor, file.SourceName, file.FileOnly)
 		if file.stashUsable(p.latest.EnvironmentID, p.now()) != nil {
 			name += " (reattach)"
@@ -677,7 +719,7 @@ func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
 	if offer != nil {
 		attachment++
 	}
-	rows := p.composer(max(1, p.textW-4-ansi.StringWidth(tag)), max(1, p.height/3-2*lip-attachment))
+	rows := p.composer(width, max(1, p.height/3-2*lip-attachment))
 	y := bottom - lip - len(rows)
 	p.composerY = y - lip - attachment
 	if lip != 0 {

@@ -132,9 +132,9 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 			p.local.Switch = nil
 			p.persist()
 		} else if failure != nil {
-			p.notice = "switch unconfirmed · " + reviewError(failure) + " · option+v checks again"
+			p.notice = "switch unconfirmed · " + reviewError(failure) + " · /switch checks again"
 		} else {
-			p.notice = "switch unconfirmed · option+v checks the same request"
+			p.notice = "switch unconfirmed · /switch checks the same request"
 		}
 		return nil
 	}

@@ -113,6 +113,7 @@ type model struct {
 	rail                  rail
 	managed               *passageView
 	managedViews          map[fleetclient.Reference]*passageView
+	detachFrom            *passageView
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
 	keepFullHistory       map[api.ReviewThreadRef]bool

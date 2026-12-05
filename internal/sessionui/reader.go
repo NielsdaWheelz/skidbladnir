@@ -1,6 +1,8 @@
 package sessionui
 
 import (
+	"time"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
@@ -66,6 +68,7 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 		p.requestSeen = nil
 	}
 	if old := m.managed; old != nil && old != p {
+		old.lastEscape = time.Time{}
 		old.sendAfterEdit = nil
 		old.drag = false
 		old.retireCheckout()
@@ -168,6 +171,24 @@ func (m *model) visitReaderFamily(event passageFamilyVisit) tea.Cmd {
 
 func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	p := m.managed
+	if k, ok := message.(tea.KeyPressMsg); ok {
+		if from := m.detachFrom; from != nil {
+			m.detachFrom = nil
+			if from != p || m.terminalLent || m.rail.moving {
+				from.detachPending = false
+				return nil, true
+			}
+		}
+		if p != nil && !m.terminalLent && !m.rail.moving && k.String() == "ctrl+b" && (p.terminalDrawer == nil || p.terminalDrawer.mode != "live") {
+			m.detachFrom = p
+		}
+	} else {
+		switch message.(type) {
+		case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
+			m.detachFrom = nil
+		}
+	}
+
 	var owner *passageView
 	switch event := message.(type) {
 	case passageTerminalEvent:

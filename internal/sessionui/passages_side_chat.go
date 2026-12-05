@@ -64,7 +64,7 @@ func (p *passageView) submitSideChat(mode string, draft []api.ReviewSegment, tex
 		p.notice = "side chat unavailable in this conversation"
 		return nil
 	}
-	if len(draft) != 1 || len(*p.composerAttachments(p.note)) != 0 {
+	if draft != nil && (len(draft) != 1 || len(*p.composerAttachments(p.note)) != 0) {
 		p.notice = "open the side chat, then add passages or files in its draft"
 		return nil
 	}
@@ -227,7 +227,7 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	p.local.SideChat = nil
 	var clear tea.Cmd
 	current, _ := p.editorText()
-	if pending.Source.ThroughTurn == "" && p.note == pending.Note && p.child == nil && slices.EqualFunc(*current, pending.Original, passageSameSegment) {
+	if pending.Original != nil && pending.Source.ThroughTurn == "" && p.note == pending.Note && p.child == nil && slices.EqualFunc(*current, pending.Original, passageSameSegment) {
 		noteThreads := p.local.NoteThreads
 		if p.note {
 			p.local.NoteThreads = nil

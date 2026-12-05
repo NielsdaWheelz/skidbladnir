@@ -71,7 +71,7 @@ func (p *passageView) clearCommand(words []api.ReviewSegment) bool {
 		len(matchingThreadReferences(words, p.local.MainThreads)) == 0
 }
 
-func (p *passageView) submitClear(words []api.ReviewSegment) tea.Cmd {
+func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
 	if p.freshArm().thread.ThreadID == "" || !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
 		p.notice = "fresh context unavailable in this conversation"
 		return nil
@@ -86,8 +86,11 @@ func (p *passageView) submitClear(words []api.ReviewSegment) tea.Cmd {
 		p.notice = "this conversation already starts fresh"
 		return nil
 	}
-	cmd := p.changeEditor(0, passageDraftSize(words), nil)
-	if len(p.local.Draft) == 0 {
+	var cmd tea.Cmd
+	if words != nil {
+		cmd = p.changeEditor(0, passageDraftSize(words), nil)
+	}
+	if words == nil || len(p.local.Draft) == 0 {
 		p.armFresh("")
 		p.notice = "next message starts a fresh context · option+c cancels"
 	}

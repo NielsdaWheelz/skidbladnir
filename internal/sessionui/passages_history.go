@@ -27,6 +27,7 @@ type passageInputHistory struct {
 type passageHistoryRead struct {
 	view   *passageView
 	picker *passageInputHistory
+	cycle  *passageHistoryCycle
 	search int
 	list   api.ReviewInputHistory
 	err    error
@@ -64,9 +65,38 @@ func (p *passageView) readInputHistory() tea.Cmd {
 	search := h.search
 	p.notice = ""
 	in := api.ReviewInputHistoryQuery{Target: h.target, Epoch: h.epoch, Query: h.query, Scope: h.scope}
-	return func() tea.Msg {
-		out, err := p.client.ReviewInputHistory(p.ctx, in)
-		return passageHistoryRead{p, h, search, out, err}
+	return p.queryInputHistory(in, passageHistoryRead{view: p, picker: h, search: search})
+}
+
+func (p *passageView) queryInputHistory(in api.ReviewInputHistoryQuery, result passageHistoryRead) tea.Cmd {
+	return func() tea.Msg { result.list, result.err = p.client.ReviewInputHistory(p.ctx, in); return result }
+}
+
+func (p *passageView) acceptInputHistory(event passageHistoryRead) {
+	if event.view != p {
+		return
+	}
+	if cycle := event.cycle; cycle != nil {
+		if p.historyCycle != cycle {
+			return
+		}
+		if !cycle.current(p) || event.err != nil {
+			p.endPromptHistory()
+			if event.err != nil {
+				p.notice = reviewError(event.err)
+			}
+			return
+		}
+		cycle.list = event.list
+		p.stepPromptHistory(1)
+		return
+	}
+	if h := p.inputHistory; h != nil && h == event.picker && h.search == event.search {
+		h.loading = false
+		h.row, h.list = 0, event.list
+		if event.err != nil {
+			p.notice = reviewError(event.err)
+		}
 	}
 }
 

@@ -85,6 +85,7 @@ type passageEditorState struct {
 	Edit                 *passageLocalEdit          `json:"edit,omitempty"`
 	Note                 []api.ReviewSegment        `json:"note,omitempty"`
 	NoteCaret            int                        `json:"noteCaret,omitempty"`
+	CommandID            string                     `json:"commandId,omitempty"`
 	DeliveryID           string                     `json:"deliveryId,omitempty"`
 	Child                *passageChildDraft         `json:"child,omitempty"`
 	Delivery             *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
@@ -438,7 +439,7 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if p.local.Dirty {
 		if editor.ID != p.local.ID || editor.Revision != p.local.Revision {
 			p.local.Conflict = true
-			p.notice = "draft changed elsewhere · ctrl+r to reapply your edit"
+			p.notice = "draft changed elsewhere · use /restore-edit to reapply your edit"
 		}
 		return
 	}
@@ -459,6 +460,9 @@ func (p *passageView) editorText() (*[]api.ReviewSegment, *int) {
 	if editor := p.latest.Editor; editor != nil && editor.PendingClaimed ||
 		p.local.Delivery != nil && p.local.Delivery.Scope == "main" || p.local.WaitRevision != 0 {
 		return &p.local.FollowUp, &p.local.FollowCaret
+	}
+	if h := p.historyCycle; h != nil && h.draft != nil {
+		return &h.draft, &h.caret
 	}
 	return &p.local.Draft, &p.local.Caret
 }
@@ -488,6 +492,13 @@ func (p *passageView) replaceEditor(start, end int, insert []api.ReviewSegment) 
 			return nil, false
 		}
 	}
+	if h := p.historyCycle; h != nil && current == &h.draft {
+		if !p.adoptPromptHistory(next, passageDraftSize(left)) {
+			return nil, false
+		}
+		p.selection = nil
+		return p.flushEditor(), true
+	}
 	saved, oldCaret, oldDirty := *current, *caret, p.local.Dirty
 	*caret = passageDraftSize(left)
 	*current = next
@@ -515,13 +526,15 @@ func (p *passageView) replaceEditor(start, end int, insert []api.ReviewSegment) 
 	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return passageFlush{p, generation} }), true
 }
 
-func (p *passageView) insertText(text string) tea.Cmd {
+func (p *passageView) insertText(text string) tea.Cmd { cmd, _ := p.tryInsertText(text); return cmd }
+
+func (p *passageView) tryInsertText(text string) (tea.Cmd, bool) {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	if text == "" {
-		return nil
+		return nil, false
 	}
 	start, end := p.editorRange()
-	return p.changeEditor(start, end, []api.ReviewSegment{{Text: &text}})
+	return p.replaceEditor(start, end, []api.ReviewSegment{{Text: &text}})
 }
 
 func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
@@ -565,7 +578,7 @@ func (p *passageView) flushLocalEdit(firstRestore bool) tea.Cmd {
 		}
 		if page.Editor.ID != local.ID || page.Editor.Revision != local.Revision {
 			local.Conflict = true
-			p.notice = "draft changed elsewhere · ctrl+r to reapply your edit"
+			p.notice = "draft changed elsewhere · use /restore-edit to reapply your edit"
 			return nil
 		}
 		local.Edit = p.newLocalEdit(false)
@@ -711,7 +724,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		} else if result.AppliedRevision != 0 && result.Editor.Revision != result.AppliedRevision {
 			p.local.Base = msg.edit.Draft
 			p.local.Conflict = true
-			p.notice = "draft changed elsewhere · ctrl+r to reapply your edit"
+			p.notice = "draft changed elsewhere · use /restore-edit to reapply your edit"
 		}
 	case "pending":
 		p.notice = "sending · new words saved here"
@@ -719,7 +732,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	case "conflict":
 		p.local.Conflict = true
 		p.sendAfterEdit = nil
-		p.notice = "draft changed elsewhere · ctrl+r to reapply your edit"
+		p.notice = "draft changed elsewhere · use /restore-edit to reapply your edit"
 	default:
 		p.notice = "draft edit refused · words saved here"
 		p.sendAfterEdit = nil
@@ -868,13 +881,13 @@ func (p *passageView) deliveryHints() string {
 			hints = append(hints, "queued input ready to restore")
 		}
 		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Refused }) {
-			hints = append(hints, "option+n then option+f restores refused note")
+			hints = append(hints, "quick message → attachments restores refused note")
 		}
 		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Recalled }) {
-			hints = append(hints, "option+n recalled note")
+			hints = append(hints, "quick message → recalled note")
 		}
 	}
-	hints = append(hints, "ctrl+g actions")
+	hints = append([]string{"/ commands"}, hints...)
 	return strings.Join(hints, "  ·  ")
 }
 
@@ -915,14 +928,11 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		return nil
 	}
 	if p.clearCommand(*current) {
-		return p.submitClear(*current)
+		return p.clearForNextMessage(*current)
 	}
 	plain := api.TrimPromptText(p.plainComposerText())
 	if strings.EqualFold(plain, "/usage-limits") && p.browser != nil && p.latest.Conversation != nil {
-		p.work = &passageWorkPanel{detail: "usage limits", limits: []string{"reading account allowance…"}}
-		req := pageRequest(p.ref, "conversation", nil, "")
-		req.UsageLimits, req.Latest, req.Conversation, req.Epoch = true, true, p.latest.Conversation, p.latest.Epoch
-		return p.readPage(passageUsageLimits, req)
+		return p.openUsage()
 	}
 	if reason, feedback := api.ComposerFeedbackReason(plain); feedback &&
 		p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "codex") {
@@ -1018,7 +1028,7 @@ func (p *passageView) submit(mode string) tea.Cmd {
 func (p *passageView) sendDelivery(id string, req *api.ReviewDeliveryRequest) tea.Cmd {
 	p.local.DeliveryID, p.local.Delivery = id, req
 	if !p.persist() {
-		p.local.DeliveryID, p.local.Delivery = "", nil
+		p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
 		return nil
 	}
 	p.notice = "sending…"
@@ -1051,7 +1061,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	if msg.err != nil || msg.delivery.Receipt == nil {
 		var failure *fleetclient.Failure
 		if msg.method == http.MethodPut && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
-			p.local.DeliveryID, p.local.Delivery = "", nil
+			p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
 			p.notice = reviewError(msg.err)
 			p.persist()
 		} else {
@@ -1089,7 +1099,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	switch receipt.State {
 	case "accepted", "steered", "queued", "applied":
 		files := p.composerAttachments(delivery.Scope == "note")
-		if receipt.State == "queued" {
+		if receipt.State == "queued" && p.local.CommandID != msg.action {
 			p.local.QueuedAttachments = append(slices.Clone(p.local.QueuedAttachments), passageQueuedAttachments{
 				Action: msg.action, Digest: receipt.Digest, Target: delivery.Target, Epoch: delivery.Epoch,
 				Scope: delivery.Scope, Files: *files, ThreadReferences: delivery.ThreadReferences, FreshContext: delivery.FreshContext,
@@ -1100,7 +1110,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		if len(delivery.Attachments) != 0 {
 			*files = nil
 		}
-		if p.local.Delivery.Scope == "note" && slices.EqualFunc(p.local.Note, p.local.Delivery.Segments, passageSameSegment) {
+		if p.local.CommandID != msg.action && p.local.Delivery.Scope == "note" && slices.EqualFunc(p.local.Note, p.local.Delivery.Segments, passageSameSegment) {
 			p.local.Note, p.local.NoteThreads, p.local.NoteCaret, p.note = nil, nil, 0, false
 		}
 		if p.local.Delivery.Scope == "main" {
@@ -1130,7 +1140,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			}
 		}
 		if len(p.local.FollowUp) > 0 {
-			p.notice += " · ctrl+r to add your new words"
+			p.notice += " · use /restore-words to add your new words"
 		}
 	case "unknown":
 		p.notice = "delivery unknown · inspect " + p.name
@@ -1147,7 +1157,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	default:
 		return
 	}
-	p.local.DeliveryID, p.local.Delivery = "", nil
+	p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
 	if !p.persist() {
 		p.local, p.note = before, wasNote
 		return
@@ -1226,23 +1236,20 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 			return cmd
 		}
 		return p.submit("queue")
-	case "ctrl+r":
-		if len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil {
-			tail, caret := p.local.FollowUp, p.local.FollowCaret
-			expected := passageJoin(slices.Concat(*segments, tail))
-			p.local.FollowUp, p.local.FollowCaret = nil, 0
-			cmd := p.changeEditor(size, size, tail)
-			if !slices.EqualFunc(*segments, expected, passageSameSegment) {
-				p.local.FollowUp, p.local.FollowCaret = tail, caret
+	case "up", "down":
+		if p.child == nil && !p.note {
+			if key.String() == "up" {
+				return p.movePrompt(-1)
 			}
-			return cmd
+			return p.movePrompt(1)
 		}
-		if p.local.Conflict && p.latest.Editor != nil {
-			return p.reapplyEditor()
-		}
+	case "ctrl+r":
 		return p.openInputHistory()
 	default:
 		if text := key.Text; text != "" && !strings.ContainsRune(text, 0) {
+			if text == "/" && !p.note && p.child == nil && size == 0 && len(p.local.MainThreads) == 0 {
+				return p.openCommands()
+			}
 			if text == "#" && p.canPickPull() && start == end && pullTriggerStart(*segments, start) {
 				cmd := p.insertText(text)
 				return tea.Batch(cmd, p.openPullPicker(true))
@@ -1273,6 +1280,22 @@ func (p *passageView) freshDraft() tea.Cmd {
 	return p.flushEditor()
 }
 
+func (p *passageView) restoreFollowUp() tea.Cmd {
+	segments, _ := p.editorText()
+	size := passageDraftSize(*segments)
+	if len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil {
+		tail, caret := p.local.FollowUp, p.local.FollowCaret
+		expected := passageJoin(slices.Concat(*segments, tail))
+		p.local.FollowUp, p.local.FollowCaret = nil, 0
+		cmd := p.changeEditor(size, size, tail)
+		if !slices.EqualFunc(*segments, expected, passageSameSegment) {
+			p.local.FollowUp, p.local.FollowCaret = tail, caret
+		}
+		return cmd
+	}
+	return nil
+}
+
 func (p *passageView) openFeedback(offer api.ReviewAvailableAction, reason string, source *passageFeedbackDraft) tea.Cmd {
 	cmd := p.openOfferedAction(offer)
 	if p.work != nil && p.work.confirm != nil && p.work.confirm.offer.Operation == offer.Operation && p.work.confirm.offer.Target == offer.Target {
@@ -1280,4 +1303,35 @@ func (p *passageView) openFeedback(offer api.ReviewAvailableAction, reason strin
 		p.work.confirm.form = passageActionForm{values: map[string]string{"reason": reason}, caret: len(reason)}
 	}
 	return cmd
+}
+
+// Palette text owns no editor revision. Send just its explicit command through the
+// same standalone input scope used by quick messages, retaining both drafts.
+func (p *passageView) typedCommand(name, arg string) tea.Cmd {
+	if p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) {
+		p.notice = "command target unavailable"
+		return nil
+	}
+	if name == "clear" {
+		return p.clearForNextMessage(nil)
+	}
+	if p.sending || p.local.Delivery != nil {
+		p.notice = "delivery pending · choose check delivery"
+		return nil
+	}
+	text := "/" + name
+	if arg != "" {
+		text += " " + arg
+	}
+	compact := name == "compact"
+	if compact && !slices.Contains(p.latest.Modes, "queue") {
+		p.notice = cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes["queue"]), "compaction unavailable")
+		return nil
+	}
+	target := *p.latest.Target
+	id := newUUID()
+	p.local.CommandID = id
+	return p.sendDelivery(id, &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session,
+		Scope: "note", Mode: "direct", ObservedRoot: p.latest.CurrentRoot, Epoch: p.latest.Epoch, Segments: []api.ReviewSegment{{Text: &text}},
+		CompactCommand: compact, GoalCommand: name == "goal"})
 }

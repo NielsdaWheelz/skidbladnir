@@ -51,6 +51,7 @@ const (
 	pointerFamilyChild
 	pointerFamilyReveal
 	pointerPassageBack
+	pointerPassageModel
 	pointerAttachPasted
 )
 
@@ -58,6 +59,7 @@ type pointerTarget struct {
 	kind                   pointerKind
 	browser                browserRowKey
 	ref, source            fleetclient.Reference
+	modelScope             passageModelScope
 	parent                 api.SessionRef
 	view                   selectedView
 	file                   checkout.File
