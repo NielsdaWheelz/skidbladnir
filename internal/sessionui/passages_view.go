@@ -219,6 +219,7 @@ type passageView struct {
 	seekCancel        context.CancelFunc
 	seekRequest       *api.ReviewPageRequest
 	inspectionTop     int
+	inspectionHeight  int
 }
 
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
@@ -1021,7 +1022,7 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg) tea.Cmd {
 	case "pgup", "pgdown":
 		step := max(1, len(p.rows)-1)
 		if p.window.WorkInspection != nil {
-			step = max(1, p.height-8-p.startY)
+			step = max(1, p.inspectionHeight-1)
 		}
 		if key.String() == "pgup" {
 			step = -step

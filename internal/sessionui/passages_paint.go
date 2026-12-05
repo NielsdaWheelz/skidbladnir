@@ -312,6 +312,7 @@ func (p *passageView) paint() string {
 		}
 		p.rootPainted = height > 0 && p.window.WorkID == "" && p.window.WorkInspection == nil
 		if inspection := p.window.WorkInspection; inspection != nil {
+			p.inspectionHeight = height
 			rows := workInspectionLines(inspection, p.textW-4)
 			p.inspectionTop = min(p.inspectionTop, max(0, len(rows)-height))
 			for i, row := range rows[p.inspectionTop:min(len(rows), p.inspectionTop+height)] {
