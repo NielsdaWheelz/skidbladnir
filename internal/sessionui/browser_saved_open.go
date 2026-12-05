@@ -208,7 +208,7 @@ func (m *model) openSavedVisibility(p *conversationPicker) tea.Cmd {
 	if r.Lifecycle == nil || r.Archived && r.Lifecycle.State != "archived" {
 		return nil
 	}
-	p.lifecycle = &lifecycleMenu{undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
+	p.lifecycle = &lifecycleMenu{browser: m, undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: r.Conversation.Thread,
 		provider: p.scope.provider, current: r.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: p.scope.account, CWD: r.CWD}}
 	return p.lifecycle.send(nil, true)
 }
@@ -256,6 +256,17 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			m.rebuild()
 		}
 		return nil, true
+	case savedHistoryRead:
+		if p := m.fold.conversations; p != nil && p.history == r.view {
+			if reason := m.savedScopeProblem(p.scope); reason != "" {
+				r.view.loading = false
+				r.view.page = api.ThreadReferencePage{}
+				r.view.problem = reason
+			} else {
+				r.view.accept(r)
+			}
+		}
+		return nil, true
 	case savedOpenRead:
 		return m.acceptSavedOpen(r), true
 	case savedLiveRead:
@@ -274,6 +285,12 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
 		}
 	case lifecycleReply:
+		if r.menu.browser == m && (m.fold.conversations == nil || m.fold.conversations.lifecycle != r.menu) {
+			if r.menu.id != "" {
+				return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
+			}
+			return nil, true
+		}
 		if p := m.fold.conversations; p != nil && p.lifecycle == r.menu {
 			changed := r.menu.id != ""
 			r.menu.accept(r)

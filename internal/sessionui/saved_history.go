@@ -89,6 +89,9 @@ func (m *model) savedHistoryKeys(p *conversationPicker) []key {
 		return nil
 	}}
 	keys := []key{back}
+	if m.savedScopeProblem(p.scope) != "" {
+		return keys
+	}
 	scroll := func(by int) tea.Cmd {
 		if f := h.file; f != nil {
 			f.top = max(0, f.top+by)

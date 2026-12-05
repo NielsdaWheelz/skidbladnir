@@ -332,6 +332,9 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 			title = "wake at · local yyyy-mm-dd hh:mm  " + p.bulkWake
 		}
 	}
+	if p.screen == "open" && p.search == nil {
+		title = "resume"
+	}
 	if p.target != nil {
 		title += " · " + cmp.Or(displaytext.SingleLine(p.target.row.Name), "untitled")
 	}

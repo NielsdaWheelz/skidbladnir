@@ -195,6 +195,9 @@ func (m *model) conversationLines(capacity, width int) []line {
 	case p.worktrees != nil:
 		return m.worktreeLines(p, capacity, width)
 	case p.history != nil:
+		if reason := m.savedScopeProblem(p.scope); reason != "" {
+			return []line{{{text: "saved history unavailable · " + reason}}}
+		}
 		return p.history.lines(capacity, width)
 	case p.changes != nil:
 		return m.savedChangeLines(p, capacity)

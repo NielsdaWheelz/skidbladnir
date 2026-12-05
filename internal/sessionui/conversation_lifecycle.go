@@ -13,6 +13,7 @@ import (
 )
 
 type lifecycleMenu struct {
+	browser                              *model
 	undo                                 *triageNotice
 	ctx                                  context.Context
 	client                               *fleetclient.Client
@@ -37,6 +38,14 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 	}
 	l.busy, l.missing = true, false
 	if change != nil {
+		if l.browser != nil {
+			scope := retainedScope{l.machine, l.selection.Profile, l.provider, l.selection.Account}
+			if why := l.browser.savedScopeProblem(scope); why != "" {
+				l.busy = false
+				l.notice = why
+				return nil
+			}
+		}
 		change.Selection = l.selection
 		a := triageAction{l.machine, l.thread, newUUID(), *change, l.current, l.provider}
 		id, err := rememberSavedVisibility(l.ctx, l.client, a)
@@ -52,7 +61,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 		q = nil
 	}
 	seen := l.current
-	return func() tea.Msg {
+	request := func() tea.Msg {
 		var result api.AppLifecycleReceipt
 		var err error
 		if q != nil {
@@ -65,6 +74,10 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 		}
 		return lifecycleReply{l, result, err}
 	}
+	if change != nil && l.browser != nil {
+		return tea.Batch(l.browser.readSavedReminders(), request)
+	}
+	return request
 }
 func (l *lifecycleMenu) accept(r lifecycleReply) {
 	l.busy = false
