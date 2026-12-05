@@ -103,9 +103,18 @@ func (p *passageView) commands() []passageCommand {
 	add("history", "prompt history", main && !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability), p.openInputHistory)
 	add("transcript", "transcript search, copy and export", search, func() tea.Cmd { p.showTranscript(); return nil })
 	add("switch", "check provider switch", p.local.Switch != nil, p.openSwitch)
-	add("check-control", "check control result", p.local.WorkReceipt != nil, p.checkControl)
-	add("check-delivery", "check delivery", p.local.Delivery != nil, p.inspectDelivery)
-	add("check-side", "check side chat", p.local.SideChat != nil, func() tea.Cmd { return p.checkSideChat(false) })
+	check := func(name, label, action string, run func() tea.Cmd) {
+		list = append(list, passageCommand{id: name + ":" + action, name: name, label: label, owner: "skid", run: func(string) tea.Cmd { return run() }})
+	}
+	if receipt := p.local.WorkReceipt; receipt != nil {
+		check("check-control", "check control result", receipt.ID, p.checkControl)
+	}
+	if p.local.Delivery != nil {
+		check("check-delivery", "check delivery", p.local.DeliveryID, p.inspectDelivery)
+	}
+	if side := p.local.SideChat; side != nil {
+		check("check-side", "check side chat", side.ID, func() tea.Cmd { return p.checkSideChat(false) })
+	}
 	add("restore-edit", "reapply conflicting edit", p.local.Conflict && p.latest.Editor != nil, p.reapplyEditor)
 	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
 	add("detach", "detach", true, p.detach)
@@ -192,9 +201,18 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 		if c.id != id {
 			continue
 		}
-		if p.local.Switch != nil {
+		if c.id == "detach" {
+			p.commandsMenu = nil
+			return p.detach()
+		}
+		if p.answer != nil && (p.answerForm != nil || p.answerText != "" || p.answerFeedback != "") && c.id != "commands" {
+			p.notice = "answer still open · esc returns to it"
+			return nil
+		}
+		recovery := c.name == "check-control" || c.name == "check-delivery" || c.name == "check-side"
+		if p.local.Switch != nil && !recovery {
 			switch c.id {
-			case "commands", "switch", "model", "find", "transcript", "detach":
+			case "commands", "switch", "model", "find", "transcript":
 			default:
 				p.notice = "provider switch pending · choose check provider switch"
 				return nil
@@ -204,19 +222,36 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			p.notice = c.reason
 			return nil
 		}
-		if !reflect.DeepEqual(c.offer, painted) || !reflect.DeepEqual(p.latest.Target, menu.target) || menu.epoch != p.latest.Epoch || c.takesArgs && menu.root != p.latest.CurrentRoot {
+		if !reflect.DeepEqual(c.offer, painted) || !recovery && (!reflect.DeepEqual(p.latest.Target, menu.target) || menu.epoch != p.latest.Epoch || c.takesArgs && menu.root != p.latest.CurrentRoot) {
 			p.notice = "conversation or command changed · reopen commands"
 			return nil
 		}
 		p.commandsMenu = nil
-		if c.id != "commands" && c.id != "detach" {
+		if c.id != "commands" {
 			p.answer = nil
 			p.answerForm = nil
 		}
-		return c.run(arg)
+		cmd := c.run(arg)
+		if arg != "" && c.takesArgs && cmd == nil && (c.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *c.offer)) {
+			// A synchronous refusal retains the words the person just typed.
+			p.commandsMenu = menu
+		}
+		return cmd
 	}
 	p.notice = "command changed · choose it again"
 	return nil
+}
+
+// A palette command has no editor draft of its own. Preserve the person's
+// words on a definitive refusal before retiring the original action ID.
+func (p *passageView) keepRejectedCommand(id string, words []api.ReviewSegment) bool {
+	status := p.notice
+	if !p.keepDraft(id, words, nil, nil) {
+		p.notice = status + " · " + p.notice
+		return false
+	}
+	p.notice = status + " · words in draft stash"
+	return true
 }
 
 func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
@@ -230,6 +265,7 @@ func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
 		if i >= 0 {
 			return p.runCommand(m.choice, m.selectedOffer)
 		}
+		p.notice = "command changed · choose it again"
 	case "up", "down":
 		if len(rows) > 0 {
 			step := 1

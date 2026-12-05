@@ -285,6 +285,11 @@ func (p *passageView) observeModelResult(result passageWorkResult) {
 	case "settings.update":
 		label += " · effort " + effort
 	}
+	if result.refused != "" && p.local.WorkReceipt == nil {
+		p.notice = k.outcome(label + " refused · " + displaytext.SingleLine(result.refused))
+		p.modelPicker = nil
+		return
+	}
 	got := result.receipt
 	matched := result.err == nil && got.ActionID == r.ID && got.Target == r.Target && got.Epoch == r.Epoch
 	if !matched || p.local.WorkReceipt != nil {

@@ -922,6 +922,8 @@ func (p *passageView) takePlainPaste() bool {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	previousEscape := p.lastEscape
+	p.lastEscape = time.Time{}
 	if key.String() == "ctrl+]" && p.terminalDrawer == nil {
 		p.sendAfterEdit = nil
 		if p.previous != nil {
@@ -1069,10 +1071,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if handled, cmd := p.shortcut(key); handled {
 		return cmd
 	}
-	return p.conversationKey(key)
+	return p.conversationKey(key, previousEscape)
 }
 
-func (p *passageView) conversationKey(key tea.KeyPressMsg) tea.Cmd {
+func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.Time) tea.Cmd {
 	if p.child != nil && p.focus == passageEditor {
 		if handled, command := p.childKey(key); handled {
 			return command
@@ -1114,8 +1116,7 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		if p.latest.CurrentRoot == "" && p.workCurrent && p.composerEmpty() && !p.unsettledAction() && !p.hasBlockingInteraction() {
 			now := p.now()
-			if !p.lastEscape.IsZero() && now.Sub(p.lastEscape) <= 750*time.Millisecond {
-				p.lastEscape = time.Time{}
+			if !previousEscape.IsZero() && now.Sub(previousEscape) <= 750*time.Millisecond {
 				return p.focusMessage(true)
 			}
 			p.lastEscape = now

@@ -185,7 +185,10 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	} else {
 		switch message.(type) {
 		case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
-			m.detachFrom = nil
+			if from := m.detachFrom; from != nil {
+				from.detachPending, from.notice = false, ""
+				m.detachFrom = nil
+			}
 		}
 	}
 

@@ -180,37 +180,7 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 	}
 	defer s.lock.Close()
 	if !browse && (passageDraftSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0) {
-		if len(s.entries) >= promptStashLimit {
-			p.notice = "prompt stash full (100) · open actions → prompt stash to delete an entry"
-			return nil
-		}
-		entry := passageStashEntry{ID: newUUID(), Origin: p.stashOrigin(), Segments: p.local.Draft, Threads: matchingThreadReferences(p.local.Draft, p.local.MainThreads)}
-		if entry.semantic() && (entry.Origin.Environment == "" || entry.Origin.Conversation.Thread == "") {
-			p.notice = "cannot verify the conversation for these references · draft kept"
-			return nil
-		}
-		now := time.Now()
-		for _, file := range p.local.MainAttachments {
-			if err := file.stashUsable(entry.Origin.Environment, now); err != nil {
-				p.notice = err.Error()
-				return nil
-			}
-			if entry.Origin.Environment == "" || file.Source.Action != "" {
-				p.notice = "cannot stash this file here · remove it or select a local copy"
-				return nil
-			}
-			copy := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, SourceName: file.SourceName, FileOnly: file.FileOnly, StashEnvironment: entry.Origin.Environment, StashExpires: file.StashExpires}
-			if copy.StashExpires == 0 {
-				copy.StashExpires = now.Add(24 * time.Hour).Unix()
-			}
-			if err := copyStashFile(file, p.attachmentPath(file), filepath.Join(s.dir, "files", copy.CacheID)); err != nil {
-				p.notice = "file changed or unavailable · reselect " + file.Descriptor.Name + " before stashing"
-				return nil
-			}
-			entry.Files = append(entry.Files, copy)
-		}
-		if err := s.write(append([]passageStashEntry{entry}, s.entries...)); err != nil {
-			p.notice = "could not save prompt stash · draft kept"
+		if !p.appendStash(s, newUUID(), p.local.Draft, p.local.MainThreads, p.local.MainAttachments) {
 			return nil
 		}
 		if !p.installStashDraft(nil, nil, nil, "") {
@@ -226,6 +196,57 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 		return p.restoreStash(s, 0)
 	}
 	return nil
+}
+
+func (p *passageView) keepDraft(id string, draft []api.ReviewSegment, refs []api.ReviewThreadReference, files []passageAttachment) bool {
+	store, err := p.openStash()
+	if err != nil {
+		p.notice = err.Error()
+		return false
+	}
+	defer store.lock.Close()
+	if slices.ContainsFunc(store.entries, func(entry passageStashEntry) bool { return entry.ID == id }) {
+		return true
+	}
+	return p.appendStash(store, id, draft, refs, files)
+}
+
+// The original stays usable until its text, references and local file snapshots are durable.
+func (p *passageView) appendStash(s *passageStashStore, id string, draft []api.ReviewSegment, threads []api.ReviewThreadReference, files []passageAttachment) bool {
+	if len(s.entries) >= promptStashLimit {
+		p.notice = "prompt stash full (100) · open commands → draft stash to delete an entry"
+		return false
+	}
+	entry := passageStashEntry{ID: id, Origin: p.stashOrigin(), Segments: draft, Threads: matchingThreadReferences(draft, threads)}
+	if entry.semantic() && (entry.Origin.Environment == "" || entry.Origin.Conversation.Thread == "") {
+		p.notice = "cannot verify the conversation for these references · draft kept"
+		return false
+	}
+	now := time.Now()
+	for _, file := range files {
+		if err := file.stashUsable(entry.Origin.Environment, now); err != nil {
+			p.notice = err.Error()
+			return false
+		}
+		if entry.Origin.Environment == "" || file.Source.Action != "" {
+			p.notice = "cannot stash this file here · remove it or select a local copy"
+			return false
+		}
+		copy := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, SourceName: file.SourceName, FileOnly: file.FileOnly, StashEnvironment: entry.Origin.Environment, StashExpires: file.StashExpires}
+		if copy.StashExpires == 0 {
+			copy.StashExpires = now.Add(24 * time.Hour).Unix()
+		}
+		if err := copyStashFile(file, p.attachmentPath(file), filepath.Join(s.dir, "files", copy.CacheID)); err != nil {
+			p.notice = "file changed or unavailable · reselect " + file.Descriptor.Name + " before stashing"
+			return false
+		}
+		entry.Files = append(entry.Files, copy)
+	}
+	if err := s.write(append([]passageStashEntry{entry}, s.entries...)); err != nil {
+		p.notice = "could not save prompt stash · draft kept"
+		return false
+	}
+	return true
 }
 
 func (p *passageView) installStashDraft(draft []api.ReviewSegment, threads []api.ReviewThreadReference, files []passageAttachment, stashID string) bool {

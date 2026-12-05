@@ -1061,8 +1061,11 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	if msg.err != nil || msg.delivery.Receipt == nil {
 		var failure *fleetclient.Failure
 		if msg.method == http.MethodPut && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
-			p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
 			p.notice = reviewError(msg.err)
+			if p.local.CommandID == msg.action && !p.keepRejectedCommand(msg.action, p.local.Delivery.Segments) {
+				return
+			}
+			p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
 			p.persist()
 		} else {
 			p.notice = "delivery unknown · inspect " + p.name
@@ -1139,10 +1142,17 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 				p.notice += " · " + modeUnavailableLabel(receipt.Reason)
 			}
 		}
+		if p.local.CommandID == msg.action && !p.keepRejectedCommand(msg.action, delivery.Segments) {
+			return
+		}
 		if len(p.local.FollowUp) > 0 {
 			p.notice += " · use /restore-words to add your new words"
 		}
 	case "unknown":
+		if p.local.CommandID == msg.action {
+			p.notice = "command outcome unknown · choose check delivery"
+			return
+		}
 		p.notice = "delivery unknown · inspect " + p.name
 		if receipt.Reason == "previous_goal_cleared_new_goal_unconfirmed" {
 			p.notice = "previous goal cleared · new goal unconfirmed · inspect " + p.name
@@ -1252,7 +1262,7 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 			if text == "#" && p.canPickPull() && start == end && pullTriggerStart(*segments, start) {
 				cmd := p.insertText(text)
-				return tea.Batch(cmd, p.openPullPicker(true))
+				return tea.Batch(cmd, p.openPullPicker(true, ""))
 			}
 			return p.insertText(text)
 		}

@@ -13,6 +13,7 @@ import (
 type passageHistoryCycle struct {
 	target     api.ReviewTarget
 	epoch      string
+	stashID    string
 	editor     string
 	revision   int64
 	generation uint64
@@ -137,6 +138,14 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 		p.notice = "draft changed · review the current draft"
 		return false
 	}
+	if len(h.parked)+len(h.files)+len(h.refs) != 0 {
+		if h.stashID == "" {
+			h.stashID = newUUID()
+		}
+		if !p.keepDraft(h.stashID, h.parked, h.refs, h.files) {
+			return false
+		}
+	}
 	prior := p.local
 	p.local.Draft, p.local.Caret, p.local.Dirty = draft, caret, true
 	p.local.MainAttachments, p.local.MainThreads = nil, nil
@@ -212,6 +221,9 @@ func (p *passageView) stepPromptHistory(step int) {
 		h.draft = []api.ReviewSegment{{Text: &entry.Text}}
 		h.caret = passageDraftSize(h.draft)
 		p.selection, p.notice = nil, ""
+		if len(h.parked)+len(h.files)+len(h.refs) != 0 {
+			p.notice = "from history · editing or sending stashes the parked draft"
+		}
 		return
 	}
 	if step < 0 {

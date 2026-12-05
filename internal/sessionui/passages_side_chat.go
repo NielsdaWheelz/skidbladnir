@@ -53,10 +53,11 @@ func (p *passageView) submitSideChat(mode string, draft []api.ReviewSegment, tex
 		return nil
 	}
 	if p.sideChatBusy {
+		p.notice = "side chat pending · check its result"
 		return nil
 	}
 	if p.local.SideChat != nil {
-		p.notice = "option+enter checks the previous side chat"
+		p.notice = "choose check side chat for the previous request"
 		return nil
 	}
 	if !p.workCurrent || p.latest.Target == nil || !api.ValidUUID(p.latest.Epoch) ||
@@ -143,6 +144,13 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 		return nil
 	}
 	p.sideChatBusy = false
+	keepQuestion := func() bool {
+		if pending.Original != nil || pending.Question == "" {
+			return true
+		}
+		text := "/side " + pending.Question
+		return p.keepRejectedCommand(pending.ID, []api.ReviewSegment{{Text: &text}})
+	}
 	var refusal *fleetclient.Failure
 	if out.child.Ready == nil && errors.As(out.err, &refusal) &&
 		refusal.Dispatch == "not_sent" && refusal.Code != "ReviewNotFound" ||
@@ -150,6 +158,9 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 		p.notice = "side chat refused"
 		if out.err == nil && out.child.Reason != "" {
 			p.notice += " · " + out.child.Reason
+		}
+		if !keepQuestion() {
+			return nil
 		}
 		p.local.SideChat = nil
 		if !p.persist() {
@@ -159,11 +170,11 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	}
 	child := out.child.Ready
 	if child == nil {
-		p.notice = "side chat unconfirmed · option+enter checks its receipt"
+		p.notice = "side chat unconfirmed · choose check side chat"
 		return nil
 	}
 	if out.err != nil {
-		p.notice = "side chat question unconfirmed · option+enter checks its receipt"
+		p.notice = "side chat question unconfirmed · choose check side chat"
 		return nil
 	}
 	ref := fleetclient.Reference{Machine: child.Session.Machine, TmuxID: child.Session.TmuxID,
@@ -214,13 +225,16 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 			if out.receipt.Reason != "" {
 				p.notice += " · " + modeUnavailableLabel(out.receipt.Reason)
 			}
+			if !keepQuestion() {
+				return nil
+			}
 			p.local.SideChat = nil
 			if !p.persist() {
 				p.local.SideChat = pending
 			}
 			return nil
 		default:
-			p.notice = "side chat question unconfirmed · option+enter checks its receipt"
+			p.notice = "side chat question unconfirmed · choose check side chat"
 			return nil
 		}
 	}
