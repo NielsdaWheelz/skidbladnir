@@ -23,15 +23,15 @@ type passageWorkRow struct {
 }
 
 type passageWorkPanel struct {
-	limits    []string
-	id        string
-	otherID   string
-	inventory bool
-	action    int
-	detail    string
-	top       int
-	confirm   *passageWorkConfirmation
-	forkTrust bool
+	destination         string
+	target              api.ReviewTarget
+	epoch, id, detail   string
+	controls, forkTrust bool
+	offer               *api.ReviewAvailableAction
+	confirm             *passageWorkConfirmation
+	limits              []string
+	top                 int
+	hits                map[int]func() tea.Cmd
 }
 
 type passageFeedbackDraft struct {
@@ -52,11 +52,13 @@ type passageWorkConfirmation struct {
 }
 
 type passageWorkReceipt struct {
-	Feedback *passageFeedbackDraft `json:"feedback,omitempty"`
-	ID       string                `json:"id"`
-	Target   api.ReviewTarget      `json:"target"`
-	Epoch    string                `json:"epoch"`
-	Action   api.ReviewAction      `json:"action"`
+	Destination string                `json:"destination,omitempty"`
+	Label       string                `json:"label,omitempty"`
+	Feedback    *passageFeedbackDraft `json:"feedback,omitempty"`
+	ID          string                `json:"id"`
+	Target      api.ReviewTarget      `json:"target"`
+	Epoch       string                `json:"epoch"`
+	Action      api.ReviewAction      `json:"action"`
 }
 
 type passageWorkResult struct {
@@ -64,6 +66,7 @@ type passageWorkResult struct {
 	id      string
 	receipt api.ReviewReceipt
 	err     error
+	refused string
 }
 
 func passageWorkRows(work []api.ReviewWork) []passageWorkRow {
@@ -158,134 +161,6 @@ func rootStop(page api.ReviewPage, offer api.ReviewAvailableAction) bool {
 	return page.Target != nil && offer.Target != "" && (offer.Operation == "session.interrupt" && offer.Target == page.Target.Thread || offer.Operation == "work.stop" && offer.Target == page.CurrentRoot)
 }
 
-func passageWorkOffers(page api.ReviewPage, id string) []api.ReviewAvailableAction {
-	var offers []api.ReviewAvailableAction
-	for _, offer := range page.AvailableActions {
-		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" || offer.Operation == "plan.save" {
-			continue
-		}
-		if offer.Reason == "" && !rootStop(page, offer) && !actionFormSupported(offer) {
-			offer.Reason = "control details unavailable in this client"
-		}
-		offers = append(offers, offer)
-	}
-	return offers
-}
-
-func (p *passageView) hasWorkPanel() bool {
-	return len(p.workRows()) > 0 || len(p.latest.Commands) > 0 || p.local.WorkReceipt != nil || p.local.Fork != nil ||
-		p.canReadDiff("workspace-diff") || p.canReadDiff("edits")
-}
-
-func (p *passageView) openWork() {
-	if p.hasWorkPanel() {
-		p.work = &passageWorkPanel{action: -1}
-		if rows, _ := p.workLists(); len(rows) > 0 {
-			p.work.id = rows[0].work.ID
-			preferred := p.latest.CurrentRoot
-			if prompts := p.pageInteractions(); len(prompts) > 0 {
-				preferred = prompts[0].WorkID
-			}
-			if slices.ContainsFunc(rows, func(row passageWorkRow) bool { return row.work.ID == preferred }) {
-				p.work.id = preferred
-			}
-		}
-		if !p.localUnavailable && p.local.WorkReceipt != nil && p.workNotice == "" {
-			p.workNotice = "check control receipt with r"
-		}
-	}
-}
-
-func (p *passageView) workRows() []passageWorkRow {
-	rows := passageWorkRows(p.latest.Work)
-	if len(passageWorkOffers(p.latest, "")) != 0 {
-		rows = append([]passageWorkRow{{work: api.ReviewWork{Label: "session controls"}}}, rows...)
-	}
-	listed := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		listed[row.work.ID] = true
-	}
-	for _, offer := range p.latest.AvailableActions {
-		if offer.Target == "" || listed[offer.Target] || offer.Operation == "direct" || offer.Operation == "queue" {
-			continue
-		}
-		listed[offer.Target] = true
-		label := "control target"
-		if p.latest.Target != nil && offer.Target == p.latest.Target.Thread {
-			label = "conversation controls"
-		} else if isMCPCallback(offer.Operation) || offer.Operation == "claude.mcp.oauth.start" || offer.Operation == "codex.mcp.oauth.start" {
-			label = actionOfferLabel(offer)
-		} else if offer.Label != "" {
-			label = offer.Label
-		}
-		rows = append(rows, passageWorkRow{work: api.ReviewWork{ID: offer.Target, Label: label}})
-	}
-	return rows
-}
-
-// Return the displayed list and its alternate. Only known registrations and
-// their settings are inventory. A live request or child keeps its parent in work.
-func (p *passageView) workLists() (work, inventory []passageWorkRow) {
-	rows := p.workRows()
-	settings := make(map[string]bool)
-	keep := map[string]bool{"": true, p.latest.CurrentRoot: true}
-	if p.latest.Target != nil {
-		keep[p.latest.Target.Thread] = true
-	}
-	for _, request := range p.pageInteractions() {
-		keep[request.WorkID] = true
-	}
-	for _, offer := range p.latest.AvailableActions {
-		switch offer.Operation {
-		case "input.skill", "skills.update", "app.enabled", "plugin.install", "plugin.uninstall", "plugin.enabled",
-			"hooks.enabled", "mcp.enabled", "mcp.remove", "preset.run", "preset.command", "preset.clear":
-			settings[offer.Target] = true
-		default:
-			keep[offer.Target] = true
-		}
-	}
-	for i := len(rows) - 1; i >= 0; i-- {
-		row := rows[i].work
-		passive := false
-		switch row.Kind {
-		case "skill":
-			passive = row.State == "enabled" || row.State == "disabled"
-		case "plugin", "app":
-			passive = row.State == "installed" || row.State == "available" || row.State == "configured"
-		case "hook":
-			passive = row.State == "trusted" || row.State == "disabled"
-		case "mcp":
-			passive = row.State == "configured" || row.State == "disabled"
-		case "preset":
-			passive = row.State == "saved"
-		case "":
-			passive = settings[row.ID]
-		}
-		if !passive || keep[row.ID] {
-			keep[row.ID], keep[row.ParentID] = true, true
-		}
-	}
-	for _, row := range rows {
-		if keep[row.work.ID] {
-			work = append(work, row)
-		} else {
-			inventory = append(inventory, row)
-		}
-	}
-	if p.work != nil && p.work.inventory {
-		return inventory, work
-	}
-	return work, inventory
-}
-
-func (panel *passageWorkPanel) switchWorkList(other []passageWorkRow) {
-	panel.id, panel.otherID = panel.otherID, panel.id
-	if len(other) > 0 && !slices.ContainsFunc(other, func(row passageWorkRow) bool { return row.work.ID == panel.id }) {
-		panel.id = other[0].work.ID
-	}
-	panel.inventory, panel.action = !panel.inventory, -1
-}
-
 func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 	key := event.String()
 	panel := p.work
@@ -311,18 +186,17 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if panel.confirm != nil && panel.confirm.queue != nil && panel.confirm.queue.staging {
+	if key != "esc" && key != "ctrl+c" && panel.confirm != nil && panel.confirm.queue != nil && panel.confirm.queue.staging {
 		return nil
 	}
-	if key == "esc" || key == "alt+w" {
+	if key == "esc" || key == "ctrl+c" {
 		p.windowGeneration++
 		if panel.confirm != nil {
 			panel.confirm = nil
 		} else if panel.detail != "" {
 			panel.detail, panel.top = "", 0
-		} else if panel.inventory && key == "esc" {
-			_, other := p.workLists()
-			panel.switchWorkList(other)
+		} else if panel.controls {
+			panel.controls, panel.offer = false, nil
 		} else {
 			p.work = nil
 		}
@@ -330,6 +204,10 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 	}
 	if panel.confirm != nil {
 		confirm := panel.confirm
+		if !p.workScope(confirm.target, confirm.epoch) || !slices.ContainsFunc(p.latest.AvailableActions, func(o api.ReviewAvailableAction) bool { return reflect.DeepEqual(o, confirm.offer) }) {
+			confirm.form.problem = "control changed · esc to return and choose again"
+			return nil
+		}
 		if key == "ctrl+y" {
 			if link := signInURL(confirm.offer); link != "" {
 				return tea.SetClipboard(link)
@@ -375,7 +253,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if key == "r" && p.local.WorkReceipt != nil {
-		return p.workRequest(p.local.WorkReceipt, false)
+		return p.checkControl()
 	}
 	if key == "o" && p.local.Fork != nil {
 		fork := p.local.Fork
@@ -389,10 +267,6 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 	}
 	if panel.detail != "" {
 		switch key {
-		case "c":
-			if panel.detail == "commands" {
-				panel.detail, panel.top = "", 0
-			}
 		case "up":
 			panel.top = max(0, panel.top-1)
 		case "down":
@@ -404,77 +278,103 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	rows, other := p.workLists()
-	id := panel.id
-	offers := passageWorkOffers(p.latest, id)
-	if !slices.ContainsFunc(rows, func(row passageWorkRow) bool { return row.work.ID == id }) {
-		offers = nil
+	if !p.workScope(panel.target, panel.epoch) {
+		return nil
 	}
-	switch key {
-	case "v":
-		if panel.inventory || len(other) > 0 {
-			panel.switchWorkList(other)
-		}
-	case "i":
-		if !slices.ContainsFunc(p.answerPanels(), func(q api.ReviewInteraction) bool { return q.WorkID == id }) {
-			id = "" // Open the current request when the selected row has none.
-		}
-		p.showInteraction(id)
-	case "c":
-		if len(p.latest.Commands) > 0 {
-			panel.detail, panel.top = "commands", 0
-		}
-	case "d":
-		at := slices.IndexFunc(rows, func(row passageWorkRow) bool {
-			return row.work.ID == id && row.work.Kind != ""
+	if panel.controls {
+		offers := p.workOffers(panel.id)
+		at := slices.IndexFunc(offers, func(o api.ReviewAvailableAction) bool {
+			return panel.offer != nil && reflect.DeepEqual(*panel.offer, o)
 		})
-		if at >= 0 && rows[at].work.Kind == "goal" {
-			panel.detail, panel.top = "goal", 0
-		} else if at >= 0 && p.latest.Conversation != nil && p.latest.Epoch != "" {
-			p.notice = "reading work output…"
-			p.windowGeneration++
-			return tea.Batch(p.cancelSeek(), p.readScoped(passageWorkLatest, "", nil, id))
-		}
-	case "g", "alt+d":
-		return p.openPassageDiff("workspace-diff", api.ReviewWork{})
-	case "alt+e":
-		return p.openPassageDiff("edits", api.ReviewWork{})
-	case "e":
-		for _, row := range rows {
-			if row.work.ID == id && hasWorkEdits(row.work) {
-				return p.openPassageDiff("edits", row.work)
+		switch key {
+		case "up", "down":
+			if len(offers) > 0 {
+				if at < 0 {
+					at = 0
+				} else if key == "up" {
+					at = max(0, at-1)
+				} else {
+					at = min(at+1, len(offers)-1)
+				}
+				panel.offer = &offers[at]
 			}
+		case "left":
+			panel.controls, panel.offer = false, nil
+		case "enter":
+			if at >= 0 {
+				return p.openOfferedAction(offers[at])
+			}
+			p.workNotice = "control changed · select it again"
 		}
+		return nil
+	}
+	rows := p.destinationRows()
+	at := slices.IndexFunc(rows, func(r passageWorkRow) bool { return r.work.ID == panel.id })
+	switch key {
 	case "up", "down":
-		if len(rows) == 0 {
-			return nil
+		if len(rows) > 0 {
+			if at < 0 {
+				at = 0
+			} else if key == "up" {
+				at = max(0, at-1)
+			} else {
+				at = min(at+1, len(rows)-1)
+			}
+			panel.id = rows[at].work.ID
 		}
-		index := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == id })
-		if index < 0 {
-			index = 0
-		} else if key == "up" {
-			index = max(0, index-1)
-		} else {
-			index = min(len(rows)-1, index+1)
-		}
-		panel.id, panel.action = rows[index].work.ID, -1
-	case "left":
-		panel.action = max(-1, panel.action-1)
-	case "right":
-		panel.action = min(len(offers)-1, panel.action+1)
 	case "enter":
-		if panel.action < 0 || panel.action >= len(offers) || p.latest.Target == nil || !p.workCurrent {
-			return nil
+		if at >= 0 {
+			return p.activateWorkRow(rows[at])
 		}
-		offer := offers[panel.action]
-		if offer.Reason == "" {
-			if rootStop(p.latest, offer) {
-				return p.stopTurn()
-			}
-			panel.confirm = &passageWorkConfirmation{offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch}
-			if offer.Operation == "queue.edit" {
-				return p.readScoped(passageQueueEdit, "", nil, offer.Target)
-			}
+	case "right":
+		if at >= 0 {
+			p.chooseControls()
+		}
+	}
+	return nil
+}
+
+func (p *passageView) activateWorkRow(row passageWorkRow) tea.Cmd {
+	panel := p.work
+	if panel == nil || !p.workScope(panel.target, panel.epoch) {
+		return nil
+	}
+	current := p.destinationRows()
+	if !slices.ContainsFunc(current, func(r passageWorkRow) bool { return r.work.ID == row.work.ID && r.work.Kind == row.work.Kind }) {
+		return nil
+	}
+	panel.id = row.work.ID
+	if panel.destination == "tasks" && (taskWorkKind(row.work.Kind) || row.work.Kind == "turn") {
+		return p.inspectTask(panel.target, panel.epoch, row.work.ID)
+	}
+	if row.work.Kind == "goal" {
+		panel.detail, panel.top = "goal", 0
+		return nil
+	}
+	p.chooseControls()
+	return nil
+}
+
+func (p *passageView) workPointer(event tea.MouseMsg) tea.Cmd {
+	panel := p.work
+	if panel == nil {
+		return nil
+	}
+	pos := event.Mouse()
+	if pos.X < p.startX || pos.X >= p.startX+p.textW {
+		return nil
+	}
+	if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+		if press := panel.hits[pos.Y]; press != nil {
+			return press()
+		}
+	}
+	if wheel, ok := event.(tea.MouseWheelMsg); ok {
+		switch wheel.Button {
+		case tea.MouseWheelUp:
+			return p.workKey(tea.KeyPressMsg{Code: tea.KeyUp})
+		case tea.MouseWheelDown:
+			return p.workKey(tea.KeyPressMsg{Code: tea.KeyDown})
 		}
 	}
 	return nil
@@ -484,15 +384,14 @@ func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.Revi
 	page := p.latest
 	if !p.workCurrent || page.Target == nil || page.Epoch == "" || page.Epoch != confirm.epoch || *page.Target != confirm.target ||
 		page.Target.Session != p.ref.SessionRef() || page.Target.PaneID != p.ref.PaneID ||
-		confirm.offer.Target != "" && !slices.ContainsFunc(p.workRows(), func(row passageWorkRow) bool { return row.work.ID == confirm.offer.Target }) ||
 		!slices.ContainsFunc(page.AvailableActions, func(offer api.ReviewAvailableAction) bool {
 			return reflect.DeepEqual(offer, confirm.offer)
 		}) {
-		p.workNotice = "control changed · review work again"
+		p.workNotice = "control changed · choose it again"
 		return nil
 	}
 	if p.local.WorkReceipt != nil {
-		p.workNotice = "check the previous control receipt with r"
+		p.workNotice = "check the previous control result first"
 		return nil
 	}
 	if confirm.offer.Operation == "queue.edit" {
@@ -515,8 +414,14 @@ func (p *passageView) startConfirmedWork(target api.ReviewTarget, epoch string, 
 
 func (p *passageView) submitWorkReceipt(pending *passageWorkReceipt) tea.Cmd {
 	if p.local.WorkReceipt != nil {
-		p.workNotice = "a control is pending · r checks its receipt"
+		p.workNotice = "a control is waiting · check result"
 		return nil
+	}
+	for _, offer := range p.latest.AvailableActions {
+		if pending.Action.Operation == offer.Operation && pending.Action.TargetID == offer.Target {
+			pending.Destination, pending.Label = workDestination(p.latest, offer), actionOfferLabel(offer)
+			break
+		}
 	}
 	p.local.WorkReceipt = pending
 	if isMCPCallback(pending.Action.Operation) {
@@ -539,6 +444,9 @@ func (p *passageView) workRequest(pending *passageWorkReceipt, submit bool) tea.
 	}
 	p.workBusy = true
 	p.workNotice = "checking control receipt…"
+	if submit {
+		p.workNotice = "submitting control…"
+	}
 	return func() tea.Msg {
 		method := http.MethodGet
 		var body any
@@ -555,12 +463,22 @@ func (p *passageView) workRequest(pending *passageWorkReceipt, submit bool) tea.
 		path := "/v1/review-input/" + pending.ID
 		err := p.client.Review(p.ctx, pending.Target.Session.Machine, method, path, body, &receipt)
 		var failure *fleetclient.Failure
-		if submit && errors.As(err, &failure) &&
-			(failure.Dispatch == "unknown" || failure.Code == "InvalidRequest" || failure.Code == "ReviewStale") {
-			// A lost response or a mapped provider rejection can leave a durable receipt.
-			err = p.client.Review(p.ctx, pending.Target.Session.Machine, http.MethodGet, path, nil, &receipt)
+		result := passageWorkResult{view: p, id: pending.ID}
+		if submit && errors.As(err, &failure) {
+			rejected := failure.Dispatch == "not_sent"
+			if failure.Dispatch == "unknown" || failure.Code == "InvalidRequest" || failure.Code == "ReviewStale" {
+				// The gateway maps both a stored refusal and a rejection before admission
+				// to these errors. Only the original write can establish no dispatch.
+				err = p.client.Review(p.ctx, pending.Target.Session.Machine, http.MethodGet, path, nil, &receipt)
+				var lookup *fleetclient.Failure
+				rejected = rejected && errors.As(err, &lookup) && lookup.Code == "ReviewNotFound"
+			}
+			if rejected {
+				result.refused = defaultLabel(failure.Message, failure.Code)
+			}
 		}
-		return passageWorkResult{p, pending.ID, receipt, err}
+		result.receipt, result.err = receipt, err
+		return result
 	}
 }
 
@@ -569,18 +487,18 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 	if result.view != p || pending == nil || pending.ID != result.id {
 		return nil
 	}
-	if pending.Action.Operation == "message.edit" {
+	if pending.ID != p.stopID && (p.work == nil || pending.Action.Operation == "message.edit") {
 		defer func() { p.notice = p.workNotice }()
 	}
 	if pending.ID == p.stopID {
 		defer func() {
 			if p.local.WorkReceipt != nil {
-				p.notice = p.stopLabel("stop unconfirmed · ctrl+c opens work to check")
+				p.notice = p.stopLabel("stop unconfirmed · check result")
 				return
 			}
 			p.stopID = ""
 			if result.receipt.State == "applied" {
-				if p.notice == p.stopLabel("stopping") || p.notice == p.stopLabel("stop unconfirmed · ctrl+c opens work to check") {
+				if p.notice == p.stopLabel("stopping") || p.notice == p.stopLabel("stop unconfirmed · check result") {
 					p.notice = ""
 				}
 				p.stopReceipt = actionCaption{text: p.stopLabel("stopped"), expires: p.now().Add(2 * time.Second)}
@@ -591,8 +509,17 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 	}
 	p.workBusy = false
 	receipt := result.receipt
+	if result.refused != "" {
+		p.local.WorkReceipt = nil
+		p.workNotice = "control refused · " + displaytext.SingleLine(result.refused)
+		if !p.persist() {
+			p.local.WorkReceipt = pending
+			p.workNotice += " · could not save the refusal"
+		}
+		return nil
+	}
 	if result.err != nil || receipt.ActionID != result.id || receipt.Target != pending.Target || receipt.Epoch != pending.Epoch {
-		p.workNotice = "control outcome unknown · r checks receipt"
+		p.workNotice = "control outcome unknown · check result"
 		return nil
 	}
 	switch receipt.State {
@@ -603,7 +530,9 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 		}
 		if operation == "message.edit" && receipt.State == "applied" {
 			p.workNotice = "chat rewound · prompt in draft"
-			p.focus, p.note = passageEditor, false
+			if !p.note {
+				p.focus = passageEditor
+			}
 		} else if operation == "plan.save" && receipt.State == "applied" {
 			p.workNotice = "saved plan to " + displaytext.SingleLine(receipt.NativeID)
 		} else if operation == api.ReviewWorkspaceEditorOperation && receipt.Reason != "" {
@@ -636,7 +565,7 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 			return p.changeEditor(0, passageDraftSize(*words), nil)
 		}
 	default:
-		p.workNotice = "control outcome " + displaytext.SingleLine(receipt.State) + " · r checks receipt"
+		p.workNotice = "control outcome " + displaytext.SingleLine(receipt.State) + " · check result"
 		if receipt.State == "unknown" && strings.HasPrefix(receipt.Reason, "project_init_") {
 			p.workNotice += " · " + displaytext.NativeActionReason(receipt.Reason)
 		}
@@ -645,14 +574,40 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 			if receipt.Reason == "background_writer_not_started" {
 				writer = displaytext.NativeActionReason(receipt.Reason)
 			}
-			p.workNotice = "saved fork " + receipt.SavedForkRoot + " · " + writer + " · r checks receipt"
+			p.workNotice = "saved fork " + receipt.SavedForkRoot + " · " + writer + " · check result"
 		}
 	}
 	return nil
 }
 
+// Put a distinguishing part of the native id within the visible line even for
+// long titles. The actual selection and its receipt always use the full id.
+func (p *passageView) taskLabel(label, id string) string {
+	name := []rune(displaytext.SingleLine(id))
+	n := min(8, len(name))
+	for _, row := range p.latest.Work {
+		if row.ID == id {
+			continue
+		}
+		other := displaytext.SingleLine(row.ID)
+		for n < len(name) && strings.HasSuffix(other, string(name[len(name)-n:])) {
+			n++
+		}
+	}
+	idLabel := string(name[len(name)-n:])
+	if n < len(name) {
+		idLabel = "…" + idLabel
+	}
+	if idLabel == "" {
+		return displaytext.SingleLine(label)
+	}
+	idLabel = ansi.Truncate(idLabel, max(1, p.textW/2), "…")
+	return ansi.Truncate(displaytext.SingleLine(label), max(1, p.textW-ansi.StringWidth(idLabel)-3), "…") + " · " + idLabel
+}
+
 func (p *passageView) paintWork(stage func(int, string)) {
 	panel := p.work
+	panel.hits = make(map[int]func() tea.Cmd)
 	if fork := p.local.Fork; panel.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
 		for i, text := range fork.Trust.lines(p.ref.Machine, "enter opens the conversation result", p.textW, p.height-4, &panel.top) {
 			stage(2+i, text)
@@ -662,25 +617,20 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		}
 		return
 	}
-	rows, other := p.workLists()
-	heading := "work"
-	if panel.inventory {
-		heading = "tools & settings"
+	heading := map[string]string{"tasks": "tasks", "tools": "tools and settings", "queue": "queued messages"}[panel.destination]
+	if panel.detail == "usage limits" {
+		heading = "usage limits"
 	}
-	if panel.detail == "" && panel.confirm == nil {
-		switch {
-		case panel.inventory:
-			heading += " · esc back to work"
-		case len(other) > 0:
-			heading += " · v tools & settings · esc to draft"
-		default:
-			heading += " · esc returns to draft"
+	if panel.confirm != nil {
+		heading = actionOfferLabel(panel.confirm.offer)
+		if panel.destination == "tasks" {
+			heading = p.taskLabel(heading, panel.confirm.offer.Target)
 		}
 	}
-	stage(1, heading)
-	end := p.height - 3
-	reserve := end - 2
+	stage(1, displaytext.SingleLine(heading))
+	rows := p.destinationRows()
 	workAt := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id })
+	end := p.height - 3
 	if panel.confirm != nil {
 		if panel.confirm.queue != nil {
 			stage(end, fmt.Sprintf("alt+f files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
@@ -700,21 +650,6 @@ func (p *passageView) paintWork(stage func(int, string)) {
 			} else {
 				paragraphs = []string{"selected goal is no longer listed"}
 			}
-		} else {
-			stage(2, "native commands and skills")
-			for _, command := range p.latest.Commands {
-				label := command.Name
-				if command.ArgumentHint != "" {
-					label += " " + command.ArgumentHint
-				}
-				paragraphs = append(paragraphs, label)
-				if command.Description != "" {
-					paragraphs = append(paragraphs, "  "+command.Description)
-				}
-			}
-			if len(paragraphs) == 0 {
-				paragraphs = []string{"native command discovery unavailable"}
-			}
 		}
 		output := wrappedParagraphs(paragraphs, p.textW)
 		height := max(1, end-3)
@@ -723,98 +658,103 @@ func (p *passageView) paintWork(stage func(int, string)) {
 			stage(3+i, line)
 		}
 		stage(end, "↑↓ scroll · esc back")
-	} else {
-		visible := max(1, min(len(rows), reserve-3))
-		first := max(0, workAt-visible+1)
-		if len(rows) == 0 {
-			if panel.inventory {
-				stage(2, "no tools or settings listed")
-			} else {
-				stage(2, "no work listed")
+	} else if !p.workScope(panel.target, panel.epoch) {
+		stage(3, "source changed or unavailable · esc returns to chat")
+	} else if panel.controls {
+		if workAt >= 0 {
+			label := defaultLabel(rows[workAt].work.Label, rows[workAt].work.Kind)
+			if panel.destination == "tasks" {
+				label = p.taskLabel(label, rows[workAt].work.ID)
+			}
+			stage(2, displaytext.SingleLine(label))
+		}
+		offers := p.workOffers(panel.id)
+		at := slices.IndexFunc(offers, func(o api.ReviewAvailableAction) bool {
+			return panel.offer != nil && reflect.DeepEqual(o, *panel.offer)
+		})
+		first := max(0, at-max(1, end-5)+1)
+		for i := first; i < len(offers) && 4+i-first < end; i++ {
+			offer := offers[i]
+			prefix := "  "
+			if i == at {
+				prefix = "› "
+			}
+			label := actionOfferLabel(offer)
+			if offer.Reason != "" {
+				label += " · " + offer.Reason
+			} else if !actionFormSupported(offer) && !rootStop(p.latest, offer) {
+				label += " · control details unavailable in this client"
+			}
+			y := 4 + i - first
+			stage(y, displaytext.SingleLine(prefix+label))
+			panel.hits[y] = func() tea.Cmd {
+				if !p.workScope(panel.target, panel.epoch) {
+					return nil
+				}
+				return p.openOfferedAction(offer)
 			}
 		}
-		for i, row := range rows[first:min(len(rows), first+visible)] {
+		if len(offers) == 0 {
+			stage(4, "no actions available for this item")
+		}
+		stage(end, "↑↓ select · enter review · esc back")
+	} else {
+		at := workAt
+		first := max(0, at-max(1, end-4)+1)
+		for i := first; i < len(rows) && 2+i-first < end-1; i++ {
+			row := rows[i]
 			prefix := "  "
 			if row.work.ID == panel.id {
 				prefix = "› "
 			}
-			label := row.work.Kind
-			if row.work.Label != "" {
-				label = row.work.Label
+			label := row.work.Label
+			if label == "" {
+				label = row.work.Kind
 			}
 			if row.work.State != "" {
-				label = row.work.State + " · " + label
+				label += " · " + row.work.State
 			}
-			text := prefix + strings.Repeat("  ", min(row.depth, max(0, p.textW/8))) + label
-			if row.work.ID != "" && row.work.Kind != "queued input" && !strings.HasSuffix(" "+label, " "+row.work.ID) {
-				text += " · " + row.work.ID
+			label = prefix + strings.Repeat("  ", min(row.depth, max(0, p.textW/8))) + displaytext.SingleLine(label)
+			if (taskWorkKind(row.work.Kind) || row.work.Kind == "turn") && row.work.ID != "" {
+				label = p.taskLabel(label, row.work.ID)
 			}
-			if slices.ContainsFunc(p.pageInteractions(), func(prompt api.ReviewInteraction) bool { return prompt.WorkID == row.work.ID }) {
-				text += " · request"
-			}
-			if row.depth == 0 && row.work.ParentID != "" {
-				text += " · parent " + row.work.ParentID
-			}
-			stage(2+i, displaytext.SingleLine(text))
+			y := 2 + i - first
+			stage(y, label)
+			panel.hits[y] = func() tea.Cmd { return p.activateWorkRow(row) }
 		}
-		offers := passageWorkOffers(p.latest, panel.id)
-		if workAt < 0 {
-			offers = nil
+		if len(rows) == 0 {
+			stage(3, map[string]string{"tasks": "no tasks to show", "tools": "no tools or settings listed", "queue": "no queued messages"}[panel.destination])
 		}
-		if len(offers) == 0 {
-			stage(reserve, "no controls for this work")
-		} else {
-			i := max(0, min(panel.action, len(offers)-1))
-			offer := offers[i]
-			label := actionOfferLabel(offer)
-			if len(offers) > 1 {
-				label += " · ←/→ for more"
-			}
-			if offer.Reason != "" {
-				label += " · " + offer.Reason
-			}
-			stage(reserve, displaytext.SingleLine(label))
-		}
-		help := "↑↓ select"
-		if workAt >= 0 && rows[workAt].work.Kind != "" {
-			if slices.Contains([]string{"workflow", "workflow-definition", "phase", "goal", "step", "question"}, rows[workAt].work.Kind) {
-				help += " · d inspect"
-			} else {
-				help += " · d output"
+		if workAt >= 0 && (panel.destination == "tasks" || rows[workAt].work.Kind == "goal") && len(p.workOffers(panel.id)) > 0 {
+			row := rows[workAt]
+			label := "actions for " + defaultLabel(row.work.Label, row.work.Kind)
+			stage(end-1, p.taskLabel(label, row.work.ID))
+			panel.hits[end-1] = func() tea.Cmd {
+				if p.work == panel && p.workScope(panel.target, panel.epoch) && panel.id == row.work.ID {
+					p.chooseControls()
+				}
+				return nil
 			}
 		}
-		if len(p.pageInteractions()) != 0 || len(p.local.AnswerAttempts) != 0 {
-			help += " · i request"
-		}
-		if len(offers) > 0 {
-			help += " · → control · enter review"
-		}
-		if len(p.latest.Commands) != 0 {
-			help = "c native commands · " + help
-		}
-		if p.local.Fork != nil {
-			if p.local.Fork.RestoreArchive {
-				help = "o restore archived conversation · " + help
-			} else {
-				help = "o open conversation result · " + help
-			}
+		help := "↑↓ select · enter actions · esc back"
+		if panel.destination == "tasks" {
+			help = "↑↓ select · enter inspect · → actions · esc back"
 		}
 		stage(end, help)
-		var changes []string
-		if p.canReadDiff("workspace-diff") {
-			changes = append(changes, "g checkout changes")
-		}
-		if p.canReadDiff("edits") {
-			if workAt >= 0 && hasWorkEdits(rows[workAt].work) {
-				changes = append(changes, "e selected edits")
-			}
-			changes = append(changes, "option+e conversation edits")
-		}
-		if len(changes) != 0 {
-			stage(end-1, strings.Join(changes, " · "))
-		}
 	}
-	if !p.workCurrent {
+	if pending := p.local.WorkReceipt; pending != nil && panel.confirm == nil && (pending.Destination == panel.destination || pending.Destination == "") {
+		stage(p.height-2, displaytext.SingleLine("r check result · "+defaultLabel(pending.Label, pending.Action.Operation)+" "+pending.Action.TargetID))
+		panel.hits[p.height-2] = func() tea.Cmd {
+			if p.local.WorkReceipt != nil && p.local.WorkReceipt.ID == pending.ID {
+				return p.checkControl()
+			}
+			return nil
+		}
+	} else if p.local.Fork != nil && panel.confirm == nil {
+		stage(p.height-2, "o open conversation result")
+		panel.hits[p.height-2] = func() tea.Cmd { return p.workKey(tea.KeyPressMsg{Code: 'o'}) }
+	}
+	if !p.workCurrent && p.local.WorkReceipt == nil {
 		stage(p.height-2, "live work unavailable · controls paused")
 	}
 	if p.workNotice != "" {

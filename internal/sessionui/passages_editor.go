@@ -938,12 +938,7 @@ func (p *passageView) submit(mode string) tea.Cmd {
 			if !p.note && p.latest.Editor != nil {
 				source.Revision = p.latest.Editor.Revision
 			}
-			p.openWork()
-			p.work.confirm = &passageWorkConfirmation{
-				offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch, feedback: source,
-				form: passageActionForm{values: map[string]string{"reason": reason}, caret: len(reason)},
-			}
-			return nil
+			return p.openFeedback(offer, reason, source)
 		}
 		p.notice = "feedback unavailable for this codex session"
 		return nil
@@ -1276,4 +1271,13 @@ func (p *passageView) freshDraft() tea.Cmd {
 	}
 	p.notice = "fresh draft · send when ready"
 	return p.flushEditor()
+}
+
+func (p *passageView) openFeedback(offer api.ReviewAvailableAction, reason string, source *passageFeedbackDraft) tea.Cmd {
+	cmd := p.openOfferedAction(offer)
+	if p.work != nil && p.work.confirm != nil && p.work.confirm.offer.Operation == offer.Operation && p.work.confirm.offer.Target == offer.Target {
+		p.work.confirm.feedback = source
+		p.work.confirm.form = passageActionForm{values: map[string]string{"reason": reason}, caret: len(reason)}
+	}
+	return cmd
 }

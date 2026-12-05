@@ -235,7 +235,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		return p.readBindings()
 	case passageWorkLatest:
 		if p.work != nil {
-			if p.work.id != r.req.WorkID {
+			if p.work.id != r.req.WorkID || !p.workScope(p.work.target, p.work.epoch) {
 				return nil
 			}
 			p.work = nil

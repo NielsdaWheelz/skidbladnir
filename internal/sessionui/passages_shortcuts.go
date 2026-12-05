@@ -31,16 +31,9 @@ func (p *passageView) shortcuts() []passageShortcut {
 	prompt := edit && p.child == nil
 	main := p.candidatePage() && !p.note && p.child == nil
 	openActions := func() tea.Cmd { p.panelChoice = ""; p.shortcutsOpen = true; return nil }
-	work := func() tea.Cmd {
-		if p.hasWorkPanel() {
-			p.answer = nil
-			p.openWork()
-		}
-		return nil
-	}
+
 	if p.answer != nil {
 		q := p.answer
-		cmd('w', "work and approvals", "ctrl+c", p.hasWorkPanel(), work)
 		cmd('i', "return to draft", "alt+i", true, func() tea.Cmd { return p.answerKey(tea.KeyPressMsg{Code: 'i', Mod: tea.ModAlt}) })
 		cmd('g', "actions", "ctrl+g", true, openActions)
 		key := func(label string, code rune, mod tea.KeyMod, on bool) {
@@ -127,8 +120,6 @@ func (p *passageView) shortcuts() []passageShortcut {
 		return p.lifecycle.send(nil, true)
 	})
 	cmd('v', "switch provider", "alt+v", len(p.switchOptions()) > 0 || p.local.Switch != nil, p.openSwitch)
-	cmd('w', "work and approvals", "ctrl+c", p.hasWorkPanel(), work)
-	cmd(0, "work and approvals", "alt+w", p.hasWorkPanel(), work)
 	cmd('d', "file changes", "alt+d", p.canReadDiff("workspace-diff"), func() tea.Cmd { return p.openPassageDiff("workspace-diff", api.ReviewWork{}) })
 	cmd('e', "agent edits", "alt+e", p.canReadDiff("edits"), func() tea.Cmd { return p.openPassageDiff("edits", api.ReviewWork{}) })
 	cmd('k', "link a conversation", "alt+k", prompt && p.canReferenceThreads(), p.openThreadPicker)

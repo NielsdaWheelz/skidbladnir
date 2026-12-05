@@ -3,6 +3,7 @@ package sessionui
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -48,8 +49,8 @@ func (c *passageWorkConfirmation) inputOffer() api.ReviewAvailableAction {
 }
 
 func (p *passageView) queueFormCurrent(c *passageWorkConfirmation) bool {
-	return p.work != nil && p.work.confirm == c && p.workCurrent && p.latest.Target != nil && *p.latest.Target == c.target && p.latest.Epoch == c.epoch &&
-		slices.ContainsFunc(passageWorkOffers(p.latest, c.offer.Target), func(o api.ReviewAvailableAction) bool { return o.Operation == "queue.edit" && o.Reason == "" })
+	return p.work != nil && p.work.confirm == c && p.workScope(c.target, c.epoch) &&
+		slices.ContainsFunc(p.workOffers(c.offer.Target), func(o api.ReviewAvailableAction) bool { return reflect.DeepEqual(o, c.offer) })
 }
 
 func (c *passageWorkConfirmation) queueFiles(added []passageAttachment) []passageAttachment {

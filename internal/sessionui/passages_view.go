@@ -120,6 +120,7 @@ type passageView struct {
 	blurred           bool
 	transcript        *passageTranscript
 	work              *passageWorkPanel
+	wantedWork        *passageWorkVisit
 	detail            *passageDetail
 	workCurrent       bool
 	workBusy          bool
@@ -364,6 +365,7 @@ func (p *passageView) copyText() tea.Cmd {
 func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg.(type) {
 	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg:
+		p.wantedWork = nil
 		p.stopReceipt = actionCaption{}
 	}
 
@@ -492,7 +494,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case passageRead:
-		return p, p.accept(event)
+		cmd := p.accept(event)
+		if event.view == p && event.kind == passageLatest && p.wantedWork != nil && (event.err != nil || p.latest.Revision != "" || p.workCurrent) {
+			visit := *p.wantedWork
+			p.wantedWork = nil
+			return p, tea.Batch(cmd, p.visitWork(visit))
+		}
+		return p, cmd
 	case codeQuoteResult:
 		return p, p.acceptCodeQuote(event)
 	case passagePlanDownloaded:
@@ -742,6 +750,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return p, p.instantChoice(hit.choice)
 			}
 			return p, nil
+		}
+		if p.work != nil && p.answer == nil {
+			return p, p.workPointer(event)
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
@@ -1171,30 +1182,14 @@ func (p *passageView) stopLabel(s string) string {
 func (p *passageView) unsettledAction() bool {
 	local := &p.local
 	return p.workBusy || local.WorkReceipt != nil || p.answerBusy != "" || len(local.AnswerAttempts) > 0 ||
-		p.sending || local.Delivery != nil || local.WaitUnknown || local.Edit != nil ||
+		p.sending || local.Delivery != nil || local.WaitUnknown || local.Edit != nil && local.Edit.Request.RequireIdle ||
 		local.Switch != nil || local.SideChat != nil || local.Child != nil && local.Child.Confirmed
 }
 
 func (p *passageView) stopTurn() tea.Cmd {
-	if p.latest.CurrentRoot == "" || p.stoppedRoot == p.latest.CurrentRoot {
-		return nil
-	}
-	if p.unsettledAction() {
-		p.notice = "another action is unsettled · ctrl+c opens work"
-		return nil
-	}
 	offer, ok := p.stopOffer()
 	if !ok {
-		p.notice = "stop is not offered right now"
 		return nil
 	}
-	cmd := p.confirmWork(passageWorkConfirmation{offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch}, api.ReviewArguments{})
-	if cmd != nil {
-		p.stopID = p.local.WorkReceipt.ID
-		p.stoppedRoot = p.latest.CurrentRoot
-		p.notice = p.stopLabel("stopping")
-	} else {
-		p.notice = p.workNotice
-	}
-	return cmd
+	return p.stopCurrentOffer(offer)
 }
