@@ -40,6 +40,10 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if input.Assignment != nil {
+		g.putAssignment(w, r, id, input)
+		return
+	}
 	if input.ResumeFrom != "" && !input.ValidExactResume(id) ||
 		input.ResumeFrom == "" && ((input.CWD == "") != input.Scratch || input.Profile == "" && (input.Conversation != nil || input.ForkFrom != nil || input.DelegationModes != nil)) ||
 		input.Scratch && (input.Conversation != nil || input.ForkFrom != nil || input.NewWorktree || input.SelectedRetained || input.RestoreArchive) || (input.Parent == nil) != (input.Admission == "") ||
@@ -96,6 +100,58 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, failure)
 	default:
 		writeAgentLaunch(w, receipt)
+	}
+}
+
+// The claiming member is part of the claim. No path here contacts a process,
+// so even an unrecorded claim leaves nothing running.
+func (g *Gateway) putAssignment(w http.ResponseWriter, r *http.Request, id string, input api.AgentLaunchRequest) {
+	member, err := g.fleet.Authenticate(r)
+	if err != nil {
+		writeError(w, errorUnauthenticated)
+		return
+	}
+	if !input.ValidAssignment(id) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	receipt, err := g.sessions.LaunchAssignment(r.Context(), id, input, member.DeviceID)
+	switch {
+	case errors.Is(err, sessions.ErrAgentLaunchConflict):
+		writeError(w, apiError{api.Error{Code: "AgentLaunchConflict", Message: err.Error()}, http.StatusConflict})
+	case err != nil:
+		writeError(w, errorInternal)
+	default:
+		writeAgentLaunch(w, receipt)
+	}
+}
+
+// Stock agy offers only a terminal interrupt with no target turn, which a
+// successor turn could receive. Refuse every assignment stop before sending.
+func (g *Gateway) putAssignmentStop(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("launchId")
+	if !api.ValidUUID(id) || !api.ValidUUID(r.PathValue("stopId")) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	if _, ok := decodeJSON[struct{}](w, r); !ok {
+		return
+	}
+	member, err := g.fleet.Authenticate(r)
+	if err != nil {
+		writeError(w, errorUnauthenticated)
+		return
+	}
+	caller, err := g.sessions.AssignmentCaller(id)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		writeError(w, apiError{api.Error{Code: "AgentLaunchNotFound", Message: "no assignment with that id is recorded here."}, http.StatusNotFound})
+	case err != nil:
+		writeError(w, errorInternal)
+	case caller != member.DeviceID:
+		writeError(w, apiError{api.Error{Code: "AssignmentCallerMismatch", Message: "only the member that started this assignment can stop it."}, http.StatusForbidden})
+	default:
+		writeError(w, apiError{api.Error{Code: "AssignmentStopUnsupported", Message: "agy has no turn-scoped interrupt. nothing was sent.", Dispatch: "not_sent"}, http.StatusConflict})
 	}
 }
 

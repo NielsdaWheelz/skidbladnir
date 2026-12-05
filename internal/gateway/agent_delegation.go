@@ -240,7 +240,7 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	if cwd == "" && !in.Scratch {
 		cwd = "~"
 	}
-	task = api.AgentDelegation{AgentDelegationRequest: in, LaunchCWD: cwd, Worktree: c.DelegatedWorktree, ID: id, InputID: workflowID("delegated input", id), WakeID: workflowID("delegated return", id), Modes: selected, State: "starting"}
+	task = api.AgentDelegation{AgentDelegationRequest: in, LaunchCWD: cwd, Worktree: c.DelegatedWorktree, ID: id, InputID: api.WorkflowID("delegated input", id), WakeID: api.WorkflowID("delegated return", id), Modes: selected, State: "starting"}
 	return task, g.saveDelegation(task)
 }
 
@@ -466,7 +466,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		}
 	}
 	if t.State == "returning" {
-		target, c, err := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(t.Parent), ThreadMode: "continue", LaunchID: workflowID("delegated parent visit", t.ID)})
+		target, c, err := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(t.Parent), ThreadMode: "continue", LaunchID: api.WorkflowID("delegated parent visit", t.ID)})
 		if err != nil {
 			return err
 		}
@@ -514,7 +514,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 }
 
 func (g *Gateway) stopPath(parent api.ReviewTarget, root string) string {
-	return filepath.Join(g.stateDir, "agent-delegation-stops", workflowID("parent stop", parent.Thread+"/"+parent.Profile+"/"+parent.Account+"/"+root))
+	return filepath.Join(g.stateDir, "agent-delegation-stops", api.WorkflowID("parent stop", parent.Thread+"/"+parent.Profile+"/"+parent.Account+"/"+root))
 }
 
 func (g *Gateway) bindParentStop(ctx context.Context, socket string, in api.ReviewInput, id string) error {
@@ -622,7 +622,7 @@ func (g *Gateway) interruptDelegatedInput(w http.ResponseWriter, r *http.Request
 	}
 	var task api.AgentDelegation
 	err := g.peers.Review(r.Context(), in.Source, http.MethodGet, api.AgentDelegationsPath+id, nil, &task)
-	if err != nil || task.ID != id || !recordedDelegationCheckout(task) || !api.ValidUUID(task.StopID) || task.Machine != g.machine.String() || task.InputID != workflowID("delegated input", id) || task.Parent.Session.Machine != in.Source {
+	if err != nil || task.ID != id || !recordedDelegationCheckout(task) || !api.ValidUUID(task.StopID) || task.Machine != g.machine.String() || task.InputID != api.WorkflowID("delegated input", id) || task.Parent.Session.Machine != in.Source {
 		reviewError(w, review.ErrStale)
 		return
 	}
@@ -657,7 +657,7 @@ type delegatedChildStop struct {
 // Freeze the child selection before touching the worker. A retry of a lost
 // stop answer must never advance to a later turn in the same delegated thread.
 func (g *Gateway) stopOwnedChild(ctx context.Context, t api.AgentDelegation, r api.ReviewReceipt) (string, error) {
-	key := workflowID("delegated child stop", t.ID+"/"+t.StopID)
+	key := api.WorkflowID("delegated child stop", t.ID+"/"+t.StopID)
 	path := filepath.Join(g.stateDir, "agent-delegation-interrupts", key+".json")
 	var plan delegatedChildStop
 	raw, err := privatefile.Read(path, 8192)

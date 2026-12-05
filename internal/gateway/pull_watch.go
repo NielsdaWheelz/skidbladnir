@@ -236,7 +236,7 @@ func (g *Gateway) bindPullNotice(ctx context.Context, thread string, notice sess
 		}
 		visit += "/" + prior.Epoch
 	}
-	target, c, err := g.scheduleDestination(ctx, automation.Task{Scope: automation.Scope{Thread: thread}, ThreadMode: "continue", LaunchID: workflowID("pull request watch visit", visit)})
+	target, c, err := g.scheduleDestination(ctx, automation.Task{Scope: automation.Scope{Thread: thread}, ThreadMode: "continue", LaunchID: api.WorkflowID("pull request watch visit", visit)})
 	if err != nil {
 		return nil, err
 	}

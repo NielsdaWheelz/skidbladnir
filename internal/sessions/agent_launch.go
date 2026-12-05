@@ -34,7 +34,14 @@ type agentBirth struct {
 	Account      string                 `json:"account,omitempty"`
 	Conversation *api.AgentConversation `json:"conversation,omitempty"`
 	Settings     *agentLaunchSettings   `json:"settings,omitempty"`
+	Assignment   *assignmentClaim       `json:"assignment,omitempty"`
 	Receipt      api.AgentLaunchReceipt `json:"receipt"`
+}
+
+// The digest binds the whole request; the claim keeps what a later stop checks.
+type assignmentClaim struct {
+	InputID string `json:"inputId"`
+	Caller  string `json:"caller"`
 }
 
 // Settings belong to the birth, independent of the mutable writer lease.
@@ -193,6 +200,9 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 	}
 	if birth.Receipt.Terminal != nil && birth.Receipt.State != "refused" {
 		return birth, errors.New("invalid refused agent terminal")
+	}
+	if a := birth.Assignment; a != nil && (api.AssignmentLaunchID(a.InputID) != id || a.Caller == "" || birth.Receipt.State != "refused" || birth.Settings != nil || birth.Conversation != nil) {
+		return birth, errors.New("invalid native assignment claim")
 	}
 	switch birth.Receipt.State {
 	case "created", "reattached":
@@ -456,6 +466,61 @@ func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
 		return fmt.Sprintf("skid recorded conversation %s in %q. the session launch is still unconfirmed", p.Thread, p.Root)
 	}
 	return fmt.Sprintf("skid created a checkout at %q. the session launch is still unconfirmed", p.Root)
+}
+
+// LaunchAssignment claims one native assignment under its derived birth id.
+// Stock agy has no proven enforcement of a named tool scope, so every claim
+// settles refused before any tmux or process contact. A replay with the same
+// request and caller observes that claim; any other reuse conflicts.
+func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request api.AgentLaunchRequest, caller string) (api.AgentLaunchReceipt, error) {
+	if !request.ValidAssignment(id) || caller == "" {
+		return api.AgentLaunchReceipt{}, errors.New("invalid native assignment")
+	}
+	if err := manager.acquire(ctx); err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	defer manager.release()
+	encoded, err := json.Marshal(struct {
+		Request api.AgentLaunchRequest
+		Caller  string
+	}{request, caller})
+	if err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	birth, err := manager.readBirth(id)
+	if err == nil {
+		if birth.Digest != digest {
+			return api.AgentLaunchReceipt{}, ErrAgentLaunchConflict
+		}
+		return birth.Receipt, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return api.AgentLaunchReceipt{}, err
+	}
+	receipt := api.AgentLaunchReceipt{LaunchID: id, State: "refused", Reason: "native_scope_unenforced", Message: "agy assignments wait for proof that stock agy enforces the research tool scope. nothing was started."}
+	profile, found := manager.Profile(agentruntime.ProfileKey(request.Profile))
+	account, accountErr := agentruntime.AccountScope(profile)
+	switch {
+	case !found || profile.Provider != agentruntime.ProviderAntigravity:
+		receipt.Reason, receipt.Message = "profile_unavailable", "this host has no enrolled agy profile with that key. nothing was started."
+	case accountErr != nil || account != request.ExpectedAccount:
+		receipt.Reason, receipt.Message = "account_changed", "the selected agy account changed. nothing was started."
+	}
+	birth = agentBirth{Digest: digest, Provider: profile.Provider.String(), Account: account, Assignment: &assignmentClaim{InputID: request.Assignment.InputID, Caller: caller}, Receipt: receipt}
+	return receipt, manager.writeBirth(birth)
+}
+
+// AssignmentCaller names the member that claimed an assignment birth.
+func (manager *Manager) AssignmentCaller(id string) (string, error) {
+	birth, err := manager.readBirth(id)
+	if err != nil {
+		return "", err
+	}
+	if birth.Assignment == nil {
+		return "", os.ErrNotExist
+	}
+	return birth.Assignment.Caller, nil
 }
 
 // LaunchAgent reserves the birth before tmux sees it. A crash after reservation

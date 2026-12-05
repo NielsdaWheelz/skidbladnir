@@ -32,6 +32,8 @@ type Request struct {
 	SavedConversations   *api.AgentConversationsRequest
 	Delegate             bool
 	DelegationModes      *api.DelegationModes
+	Assignment           *api.NativeAssignment // start, observe or stop the birth api.AssignmentLaunchID names in ID
+	StopID               string
 	CompactBeforeSend    string // exact native context item selected by the caller
 
 	Lifecycle        *api.AppLifecycleChange

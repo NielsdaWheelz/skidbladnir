@@ -21,11 +21,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func workflowID(kind, key string) string {
-	b := sha256.Sum256([]byte("skid workflow " + kind + "\x00" + key))
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
 type stepTurn struct {
 	ThreadID    string `json:"threadId"`
 	TurnID      string `json:"turnId"`
@@ -95,7 +90,7 @@ func (g *Gateway) interruptWorkflowAgent(ctx context.Context, turn stepTurn) (st
 	if e != nil || owner.Provider != r.Target.Foreground.Provider || owner.Profile != r.Target.Profile || owner.Account != r.Target.Account {
 		return "", review.ErrStale
 	}
-	target, c, e := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(r.Target), ThreadMode: "continue", LaunchID: workflowID("stop-visit", turn.TurnID)})
+	target, c, e := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(r.Target), ThreadMode: "continue", LaunchID: api.WorkflowID("stop-visit", turn.TurnID)})
 	if e != nil {
 		return "", e
 	}
@@ -114,7 +109,7 @@ func (g *Gateway) interruptWorkflowAgent(ctx context.Context, turn stepTurn) (st
 	if e != nil || proof.Digest != r.Digest || proof.ActionID != turn.TurnID || proof.Thread != target.Thread || proof.ActualRoot != r.ActualRoot || proof.AcceptedItem != r.AcceptedItem {
 		return "", review.ErrStale
 	}
-	key := workflowID("stop", turn.TurnID+"/"+c.Epoch+"/"+op)
+	key := api.WorkflowID("stop", turn.TurnID+"/"+c.Epoch+"/"+op)
 	stopped, e := g.submitReviewInput(ctx, key, api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Epoch: c.Epoch, Target: target, Action: &api.ReviewAction{Operation: op, TargetID: what}})
 	if e != nil {
 		return "", e
@@ -196,7 +191,7 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, 
 		source = api.ReviewWorkflowSource{Machine: origin, Digest: fmt.Sprintf("%x", sha256.Sum256(raw))}
 		in.Key = origin + "\x00" + in.Key
 	}
-	launch, id := workflowID("birth", in.Key), workflowID("input", in.Key)
+	launch, id := api.WorkflowID("birth", in.Key), api.WorkflowID("input", in.Key)
 	expected := in.Thread
 	if expected == "" {
 		expected = launch

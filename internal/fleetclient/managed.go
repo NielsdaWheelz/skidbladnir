@@ -99,6 +99,20 @@ func (client *Client) checkManagedSession(ctx context.Context, machine string) e
 	return nil
 }
 
+// An assignment stop is answered by its execution host; no terminal is touched here.
+func (client *Client) stopAssignment(ctx context.Context, request Request) Result {
+	host, found := client.managedPeer(request)
+	if !found {
+		return Failed("machine_unknown", "not_sent")
+	}
+	var receipt json.RawMessage
+	if err := client.Review(ctx, host.Machine, http.MethodPut, "/v1/agent-sessions/"+request.ID+"/stops/"+request.StopID, struct{}{}, &receipt); err != nil {
+		return reviewFailure(err)
+	}
+	// No host qualifies an assignment stop yet. Any success is unexpected.
+	return Failed("protocol_error", "unknown")
+}
+
 func reviewFailure(err error) Result {
 	var failure *Failure
 	if errors.As(err, &failure) {
@@ -109,6 +123,9 @@ func reviewFailure(err error) Result {
 
 // AgentLaunch describes the exact wire selection for an identified managed birth.
 func (request Request) AgentLaunch() api.AgentLaunchRequest {
+	if request.Assignment != nil {
+		return api.AgentLaunchRequest{Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, Assignment: request.Assignment}
+	}
 	cwd := request.CWD
 	if cwd == "" && request.ResumeFrom == "" && !request.Scratch {
 		cwd = "~"

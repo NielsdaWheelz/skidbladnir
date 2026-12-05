@@ -272,6 +272,16 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   omitted options preserve its configured command; provider acceptance is separate.
   start --stdin waits for the captured worker, then reserves one prompt under
   a separate input id. the receipt reports creation and prompt disposition.
+skid start --machine-id HANDLE --profile PROFILE --expected-account ID [--cwd '~'] [--model MODEL] [--effort EFFORT] --assignment-id UUID --stdin
+skid start --machine-id HANDLE --assignment-id UUID --observe
+  gives one fresh agy conversation a whole research brief. stdin is
+  {"brief":TEXT,"grant":{"permission":LABEL,"interaction":"default"|"plan"},
+  "scope":"research","billing":"included"}. the host records the claim under
+  this assignment id before anything else; repeating it observes that claim,
+  and a changed request conflicts. it then refuses with profile_unavailable,
+  account_changed or native_scope_unenforced. every assignment gets the last
+  refusal until stock agy is proven to enforce the research tool scope.
+  nothing starts and the refusal is final for that id.
 `},
 	{"workspace-trust", `skid workspace-trust inspect (--machine LABEL | --machine-id HANDLE) --profile PROFILE (--cwd DIRECTORY [--launch-id UUID] | --scratch --launch-id UUID)
 skid workspace-trust grant (--machine LABEL | --machine-id HANDLE) --id UUID --stdin
@@ -403,6 +413,9 @@ skid send HANDLE (TEXT | --stdin)
 `},
 	{"stop", `skid stop HANDLE
   sends ctrl-c once to the selected ordinary terminal.
+skid stop --machine-id HANDLE --assignment-id UUID --id UUID
+  always unsupported, before anything is sent: agy's only interrupt has no
+  target turn, so a later turn could receive it.
 `},
 	{"connect", `skid connect
   points tailscale serve https:8443 at this computer's gateway, replacing
@@ -544,7 +557,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -691,6 +704,42 @@ func parse(args []string) (command, error) {
 	}
 	result.request.Operation = operands[0]
 	operands = operands[1:]
+	if input, ok := values["--assignment-id"]; ok {
+		request := &result.request
+		request.ExpectedAccount = values["--expected-account"]
+		allowed := []string{"--config", "--json", "--machine-id", "--assignment-id"}
+		switch {
+		case request.Operation == "start" && request.Observe:
+			allowed = append(allowed, "--observe")
+		case request.Operation == "start":
+			allowed = append(allowed, "--profile", "--expected-account", "--cwd", "--model", "--effort", "--stdin")
+		case request.Operation == "stop":
+			allowed = append(allowed, "--id")
+		default:
+			return result, errors.New("--assignment-id is a start or stop option")
+		}
+		for key := range values {
+			if !slices.Contains(allowed, key) {
+				return result, errors.New("option not supported by an assignment")
+			}
+		}
+		if len(operands) != 0 || request.MachineID.String() == "" || !api.ValidUUID(input) || len(result.attachments) != 0 ||
+			len(request.AdditionalDirectories) != 0 || request.WorktreeRepositories != nil || len(request.PullRequests) != 0 || len(request.ThreadReferences) != 0 ||
+			request.Operation == "start" && !request.Observe && (request.Profile == "" || !api.ValidSHA256(request.ExpectedAccount) || !result.stdin) ||
+			request.Operation == "stop" && !api.ValidUUID(request.ID) {
+			return result, errors.New("an assignment needs its machine id, assignment uuid and the documented options")
+		}
+		request.StopID = ""
+		if request.Operation == "stop" {
+			request.StopID = request.ID
+		}
+		if request.Operation == "start" && !request.Observe && request.CWD == "" {
+			request.CWD = "~"
+		}
+		request.ID, request.Kind = api.AssignmentLaunchID(input), fleetclient.LaunchAgent
+		request.Assignment = &api.NativeAssignment{InputID: input}
+		return result, nil
+	}
 	if pane := values["--pane"]; pane != "" {
 		if result.request.Operation != "enter" || values.has("--ref") || !tmux.ValidID(pane, '%') {
 			return result, errors.New("--pane requires an enter handle and a pane id")
@@ -1384,6 +1433,22 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			valid = true // The fleet read validates even an empty query.
 		}
 		if !valid {
+			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
+		}
+	}
+	if a := parsed.request.Assignment; a != nil && parsed.stdin {
+		var in struct {
+			Brief   string              `json:"brief"`
+			Grant   api.DelegationModes `json:"grant"`
+			Scope   string              `json:"scope"`
+			Billing string              `json:"billing"`
+		}
+		if strictjson.Decode([]byte(parsed.request.Text), &in) != nil {
+			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
+		}
+		a.Brief, a.Grant, a.Scope, a.Billing = in.Brief, in.Grant, in.Scope, in.Billing
+		parsed.request.Text = ""
+		if body := parsed.request.AgentLaunch(); !body.ValidAssignment(parsed.request.ID) {
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
 		}
 	}

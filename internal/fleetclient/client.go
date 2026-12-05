@@ -165,6 +165,10 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.workspaceTrust(ctx, request)
 	case "list":
 		return client.list(ctx, request.Machine, request.GroupFilter)
+	case "stop":
+		if request.Assignment != nil {
+			return client.stopAssignment(ctx, request)
+		}
 	case "start":
 		if request.ID != "" {
 			return client.managedStart(ctx, request)
