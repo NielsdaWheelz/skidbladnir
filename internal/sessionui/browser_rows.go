@@ -31,7 +31,6 @@ type browserRowKey struct {
 type browserRow struct {
 	key                            browserRowKey
 	owner                          *fleetclient.Row
-	raw                            *api.RawPane
 	saved                          *retainedSelection
 	target                         api.ReviewTarget
 	workID                         string
@@ -45,6 +44,13 @@ func sessionBrowserRow(row *fleetclient.Row) browserRow {
 	key := browserRowKey{kind: browserSession, ref: row.Session.Ref.Reference}
 	if a := row.Session.Agent; a != nil {
 		key.actor = api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}
+	} else {
+		for _, pane := range row.Session.RawPanes {
+			if pane.PaneID == key.ref.PaneID {
+				key.id = pane.Generation
+				break
+			}
+		}
 	}
 	return browserRow{key: key, owner: row}
 }

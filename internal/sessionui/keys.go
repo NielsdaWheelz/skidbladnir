@@ -383,6 +383,10 @@ func (m *model) tableKeys() []key {
 		navigation := []key{}
 		for _, k := range entries {
 			switch k.keys[0] {
+			case "enter":
+				if row := m.selectedEntry(); row != nil && row.key.kind == browserReport {
+					navigation = append(navigation, k)
+				}
 			case "up", "down", "ctrl+r", "?", "q", "U", "u":
 				navigation = append(navigation, k)
 			}

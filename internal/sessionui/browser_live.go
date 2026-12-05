@@ -269,7 +269,7 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 			if pane.CWD != "" {
 				title += " " + path.Base(pane.CWD)
 			}
-			m.rows = append(m.rows, browserRow{key: browserRowKey{kind: browserRaw, ref: raw.Reference, id: raw.Generation}, owner: &node.row, raw: pane, section: row.section, depth: depth + 1, title: title + " · " + pane.PaneID, detail: pane.Command + " · " + pane.CWD})
+			m.rows = append(m.rows, browserRow{key: browserRowKey{kind: browserRaw, ref: raw.Reference, id: raw.Generation}, owner: &node.row, section: row.section, depth: depth + 1, title: title + " · " + pane.PaneID, detail: pane.Command + " · " + pane.CWD})
 		}
 	}
 	if !canRead {
