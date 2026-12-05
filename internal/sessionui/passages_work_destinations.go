@@ -175,10 +175,10 @@ func (p *passageView) destinationRows() []passageWorkRow {
 	listed := make(map[string]bool)
 	var result []passageWorkRow
 	depth := make(map[string]int)
-	offered := make(map[string]bool)
+	offered := make(map[string]int)
 	for _, offer := range p.latest.AvailableActions {
 		if workDestination(p.latest, offer) == panel.destination {
-			offered[offer.Target] = true
+			offered[offer.Target]++
 		}
 	}
 	for _, row := range rows {
@@ -194,7 +194,7 @@ func (p *passageView) destinationRows() []passageWorkRow {
 			case "skill", "plugin", "app", "hook", "mcp", "preset", "workflow-definition", "goal", "schedule", "provider daemon", "mcp_oauth":
 				visible = true
 			default:
-				visible = offered[w.ID]
+				visible = offered[w.ID] > 0
 			}
 		}
 		if visible {
@@ -223,8 +223,10 @@ func (p *passageView) destinationRows() []passageWorkRow {
 		switch {
 		case panel.destination == "queue" && (target == "" || target == panel.target.Thread):
 			row.Label = "queue settings"
-		case target == "" || target == panel.target.Thread:
+		case target == panel.target.Thread:
 			row.Label = "session settings"
+		case target == "" && offered[target] > 1:
+			row.Label = "provider actions"
 		}
 		result = append(result, passageWorkRow{work: row})
 	}
