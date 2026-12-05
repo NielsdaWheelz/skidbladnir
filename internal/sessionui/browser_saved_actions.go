@@ -107,7 +107,7 @@ func (m *model) savedBrowserKeys() []key {
 			label = "check again"
 		} else {
 			switch row.key.id {
-			case "waiting", "loading", "group":
+			case "waiting", "group":
 				return keys
 			case "unavailable", "empty":
 				label = "refresh catalog"

@@ -377,13 +377,13 @@ func distinguishSavedTitles(rows []browserRow) {
 func (m *model) savedBrowserRows() []browserRow {
 	b := &m.savedBrowser
 	full := m.view.kind == viewResume
-	section := "recent chats"
-	if full {
-		section = "resume"
+	section := ""
+	if !full {
+		section = "recent chats"
 	}
 	var rows []browserRow
 	source := func(id, title, detail string, scope retainedScope) {
-		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: id, scope: scope}, section: section, title: title, detail: detail})
+		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: id, scope: scope}, title: title, detail: detail})
 	}
 	if full && (b.typing || b.query != "") {
 		source("search", "search  "+b.query, "enter to finish", retainedScope{})
@@ -438,48 +438,56 @@ func (m *model) savedBrowserRows() []browserRow {
 			name = "[x] " + name
 		}
 		k := browserRowKey{kind: browserSaved, scope: r.scope, id: r.row.Conversation.Thread}
-		if partial {
-			detail += " · available catalogs only"
-		}
 		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail), section: section})
 	}
 	distinguishSavedTitles(rows)
+	if !full {
+		source("resume", "resume", "", retainedScope{})
+	}
 	if group, ok := m.savedGroup(); ok {
 		source("group", "group · "+cmp.Or(group.String(), "unassigned"), "only chats with an observed group · saved catalog omits groups", retainedScope{})
 	}
+	hasStatus := false
 	if c := b.catalog; c != nil {
 		for _, s := range c.sources {
-			host := s.scope.machine
-			if i := m.peerIndex(host); i >= 0 {
-				host = cmp.Or(m.peers[i].Label, host)
+			reason := cmp.Or(s.problem, m.savedScopeProblem(s.scope))
+			if reason == "" && !s.loading && !slices.Contains(need, s) {
+				continue
 			}
-			label := host
+			hasStatus = true
+			label := s.scope.machine
+			if i := m.peerIndex(label); i >= 0 {
+				peer := m.peers[i]
+				// The browser already reports this machine's inventory once below the list.
+				if !peer.OK && (peer.Error != nil || len(peer.Sessions) == 0) {
+					continue
+				}
+				label = cmp.Or(peer.Label, label)
+			}
 			if s.scope.profile != "" {
 				label += " / " + s.scope.profile
 			}
-			if !s.loaded && s.loading {
-				source("waiting", "checking "+label, "saved catalog", s.scope)
-			}
-			if reason := cmp.Or(s.problem, m.savedScopeProblem(s.scope)); reason != "" {
-				source("unavailable", reason+" · "+label, s.scope.machine, s.scope)
+			if reason != "" {
+				source("unavailable", label+" · "+reason, "", s.scope)
+			} else {
+				source("waiting", "checking "+label, "", s.scope)
 			}
 		}
 	}
-	if len(need) > 0 {
-		source("loading", "checking saved chats…", "waiting for catalog pages", retainedScope{})
-	} else if len(visible) == 0 {
-		if b.catalog == nil || !slices.ContainsFunc(b.catalog.sources, func(s *savedSource) bool { return s.loaded && (s.problem == "" || len(s.rows) > 0) }) {
-			source("empty", "no available saved catalog", "refresh to check enrolled machines", retainedScope{})
-		} else {
-			source("empty", "no matching closed chats", "in available catalogs", retainedScope{})
+	if full && len(visible) == 0 && !hasStatus {
+		switch {
+		case b.catalog == nil:
+			source("waiting", "checking saved chats…", "", retainedScope{})
+		case len(b.catalog.sources) == 0:
+			source("empty", "no enrolled machines", "", retainedScope{})
+		default:
+			source("empty", "no matching closed chats", "", retainedScope{})
 		}
-	} else if full && more {
+	} else if full && len(visible) > 0 && len(need) == 0 && more {
 		source("more", "more chats", "next page by last activity", retainedScope{})
 	}
 	if full {
 		source("filters", "filters · "+savedShelfLabel(b.shelf), "visible (active and settled) · snoozed · archived", retainedScope{})
-	} else {
-		source("resume", "resume", "closed chats by last activity · no close time recorded", retainedScope{})
 	}
 	if b.pendingProblem != "" {
 		source("reminders", "pending changes unavailable", b.pendingProblem, retainedScope{})
