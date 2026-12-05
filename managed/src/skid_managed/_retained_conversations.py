@@ -1023,7 +1023,7 @@ def main(arguments: list[str]) -> None:
     parser.add_argument("--confirm", action="store_true")
     options = parser.parse_args(arguments)
     try:
-        print(json.dumps(asyncio.run(_read(options)), separators=(",", ":")))
+        print(json.dumps(asyncio.run(_read(options)), ensure_ascii=False, separators=(",", ":")))
     except (
         AgentRuntimeError,
         AgentRuntimeDefect,
