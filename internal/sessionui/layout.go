@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -171,22 +172,17 @@ func (m *model) frame() frame {
 // above the viewport. On two lines an expanded parent yields its heading to its child.
 func (m *model) tableViewport(first, height int) []tablePlacement {
 	var rows []tablePlacement
-	showHeadings := (m.view.kind == viewAll || m.view.kind == viewSearch) && m.width >= 14
 	y := 0
 	for index := first; index < len(m.rows) && y < height; index++ {
 		heading := -1
-		if showHeadings {
-			ref := m.rows[index].Session.Ref.SessionRef()
-			node := m.tree[ref]
-			startsGroup := index == 0 || node.heading != m.tree[m.rows[index-1].Session.Ref.SessionRef()].heading
-			hideFirst := index == first && (height == 1 || height == 2 && index == m.cursor && m.expanded[ref] && node.visibleChildren > 0)
-			if startsGroup && !hideFirst {
-				if index != first && m.height >= 24 {
-					y++
-				}
-				heading = y
+		row := m.rows[index]
+		show := row.section != "" && m.width >= 14 && (row.owner == nil || m.view.kind == viewAll || m.view.kind == viewSearch)
+		if show && (index == 0 || row.section != m.rows[index-1].section) && !(index == first && (height == 1 || height == 2 && index == m.cursor && m.rowDisclosed(row))) {
+			if index != first && m.height >= 24 {
 				y++
 			}
+			heading = y
+			y++
 		}
 		if y >= height {
 			break
@@ -358,22 +354,29 @@ func (m *model) tableLines(f frame) []line {
 	showNames := m.width >= 8
 	for _, placement := range f.rows {
 		index := placement.index
-		row := *m.rows[index]
-		ref := row.Session.Ref.SessionRef()
-		node := m.tree[ref]
+		entry := m.rows[index]
 		if placement.heading >= 0 {
-			heading := ansi.Truncate(displaytext.SingleLine(fleetview.GroupHeading(node.heading)), f.width, "…")
-			role := inkRole
-			if node.heading.IsUnassigned() {
-				role = quietRole
+			title := line{{text: " "}, {text: ansi.Truncate(displaytext.SingleLine(entry.section), f.width, "…"), role: quietRole, bold: true}}
+			if entry.owner != nil && (m.view.kind == viewAll || m.view.kind == viewSearch) {
+				node := m.tree[entry.owner.Session.Ref.SessionRef()]
+				title[1:].mark(pointerTarget{kind: pointerChoose, view: selectedView{kind: viewGroup, label: node.heading}})
 			}
-			title := line{{text: " "}, {text: heading, role: role, bold: true}}
-			title[1:].mark(pointerTarget{kind: pointerChoose, view: selectedView{kind: viewGroup, label: node.heading}})
 			lines[placement.heading] = title
 		}
+		if entry.key.kind != browserSession {
+			lines[placement.line] = m.browserEntryLine(entry, index == m.cursor, f.rowWidth)
+			continue
+		}
+		row := *entry.owner
+		ref := row.Session.Ref.SessionRef()
+		node := m.tree[ref]
 		selected := index == m.cursor && !m.fold.savedConversationPicker() && m.fold.kind != foldUsageHistory
 		status := m.statusView(row)
 		sign := signSpan(status.Sign)
+		if entry.attention.id != "" {
+			sign = signSpan(api.SignRequest)
+			sign.pointer = &pointerControl{target: pointerTarget{kind: pointerNeedsInput, browser: entry.attention}, cells: 1}
+		}
 		if status.WorkContinues {
 			sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
 		}
@@ -395,13 +398,13 @@ func (m *model) tableLines(f frame) []line {
 		}
 		if m.width >= 3 {
 			finished = append(finished, span{text: " ", role: mutedRole})
-			if m.view.kind != viewNeedsInput && node.visibleChildren > 0 {
+			if entry.hasChildren {
 				arrow := finished[len(finished)-1:]
 				arrow[0].text = "▸"
-				if m.expanded[ref] {
+				if m.rowDisclosed(entry) {
 					arrow[0].text = "▾"
 				}
-				arrow.mark(pointerTarget{kind: pointerDisclose, parent: ref})
+				arrow.mark(pointerTarget{kind: pointerDisclose, browser: entry.key})
 			}
 		}
 		if showNames {
@@ -414,7 +417,7 @@ func (m *model) tableLines(f frame) []line {
 				name.role = quietRole
 			}
 			finished = append(finished, name)
-			finished[len(finished)-1:].mark(pointerTarget{kind: pointerAttach, ref: row.Session.Ref.Reference})
+			finished[len(finished)-1:].mark(pointerTarget{kind: pointerAttach, browser: entry.key})
 			used := rowNameStart + indent + ansi.StringWidth(name.text)
 			cells := m.rowCells(row)
 			for column, start := range f.columns.start {
@@ -450,7 +453,14 @@ func (m *model) tableLines(f frame) []line {
 }
 
 func (m *model) tableCaption(f frame, hidden bool, room int) line {
-	row := m.selectedRow()
+	entry := m.selectedEntry()
+	if entry == nil {
+		return nil
+	}
+	if entry.key.kind != browserSession {
+		return line{{text: ansi.Truncate(displaytext.SingleLine(entry.detail), room, "…"), role: quietRole}}
+	}
+	row := entry.owner
 	view := m.statusView(*row)
 	name := displaytext.SingleLine(row.Session.Name)
 	caption := line{
@@ -458,6 +468,14 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		{text: " on " + displaytext.SingleLine(row.Label)},
 		{text: "   "},
 		{text: displaytext.SingleLine(view.Label), role: signSpan(view.Sign).role, italic: !m.rowAttachable(*row)},
+	}
+	if page := m.workCatalog[entry.key]; m.rowDisclosed(*entry) && page != nil {
+		switch {
+		case page.err != nil:
+			caption = append(caption, span{text: " · child work unavailable", role: emberRole})
+		case page.reading && page.epoch == "":
+			caption = append(caption, span{text: " · reading child work…", role: quietRole})
+		}
 	}
 	if m.hostChecking(*row) {
 		caption = append(caption, span{text: " · checking", role: mutedRole, italic: true})

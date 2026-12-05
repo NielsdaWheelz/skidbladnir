@@ -52,6 +52,7 @@ func (m *model) onPreview(msg branchPreviewMsg) {
 		d := msg.dialog
 		m.fold = fold{}
 		m.rememberDetail(actionDetail{name: d.name, host: d.label, request: d.request, previewFailure: msg.failure})
+		m.rebuild()
 		m.feedback = actionCaption{text: "couldn’t check " + d.name + " on " + d.label + " · nothing sent", role: emberRole}
 		return
 	}
@@ -160,6 +161,7 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	if !msg.report.Complete() {
 		entry := actionDetail{name: d.name, host: d.label, request: d.request, report: &msg.report}
 		m.rememberDetail(entry)
+		m.rebuild()
 		m.feedback = actionCaption{text: entry.closeSummary(), role: emberRole}
 	}
 	m.settleClosingVisit(d, msg.report)

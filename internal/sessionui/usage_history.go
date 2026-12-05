@@ -252,6 +252,9 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 
 func usageWindowLines(title string, text []string, capacity, width int, v *usageHistoryView) ([]line, textWindow) {
 	header := []line{{{text: title, bold: true}}}
+	if strings.HasPrefix(title, "usage history · ") {
+		header[0] = append(usageTabs("history"), span{text: strings.TrimPrefix(title, "usage history · "), role: quietRole})
+	}
 	window := textWindow{rows: wrappedParagraphs(text, width), room: max(0, capacity-len(header))}
 	if window.last() > 0 && window.room > 0 {
 		start := min(v.offset, window.last())
@@ -275,6 +278,7 @@ func (m *model) usageHistoryKeys() []key {
 		return nil
 	}
 	keys := []key{
+		{keys: []string{"n"}, show: "n", label: "now", rank: 1, act: func(m *model) tea.Cmd { return m.openUsageTab("now") }},
 		{keys: []string{"?"}, show: "?", label: "keys", keep: true, act: func(*model) tea.Cmd { v.showKeys = !v.showKeys; v.offset = 0; return nil }},
 		{keys: []string{"esc", "q"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
 			if v.cancel != nil {

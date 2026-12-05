@@ -74,6 +74,34 @@ func (m *model) leaveQuotaDetails() {
 	m.fold = fold{}
 }
 
+func (m *model) openUsageTab(tab string) tea.Cmd {
+	switch {
+	case tab == "history" && m.fold.kind == foldQuota && m.quotaDetails.confirmation == nil && m.quotaDetails.pending == nil:
+		m.leaveQuotaDetails()
+		return m.openUsageHistory()
+	case tab == "now" && m.fold.kind == foldUsageHistory && m.fold.usageHistory.picking == nil && m.fold.usageHistory.priceScreen == "":
+		if cancel := m.fold.usageHistory.cancel; cancel != nil {
+			cancel()
+		}
+		return m.openQuotaDetails()
+	}
+	return nil
+}
+
+func usageTabs(active string) line {
+	out := line{{text: "usage   ", bold: true}}
+	for _, name := range []string{"now", "history"} {
+		label := line{{text: name, bold: name == active, role: goldRole}}
+		if name != active {
+			label[0].role = quietRole
+			label.mark(pointerTarget{kind: pointerUsageTab, value: name})
+		}
+		out = append(out, label...)
+		out = append(out, span{text: "   "})
+	}
+	return out
+}
+
 func (m *model) reconcileQuotaProfile() {
 	d := &m.quotaDetails
 	if m.usage == nil || m.fold.kind != foldQuota || d.pending != nil || m.quotaProfile(d.key) != nil {
@@ -271,6 +299,7 @@ func (m *model) quotaDetailKeys() []key {
 		}
 	}
 	keys := []key{
+		{keys: []string{"h"}, show: "h", label: "history", rank: 1, act: func(m *model) tea.Cmd { return m.openUsageTab("history") }},
 		{keys: []string{"esc", "U"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { m.leaveQuotaDetails(); return nil }},
 		{keys: []string{"left"}, show: "←→", label: "profile", keep: true, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(-1) }},
 		{keys: []string{"right"}, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(1) }},

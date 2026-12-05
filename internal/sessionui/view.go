@@ -34,6 +34,10 @@ type pointerKind uint8
 
 const (
 	pointerAttach pointerKind = iota + 1
+	pointerRowActions
+	pointerNeedsInput
+	pointerLiveAction
+	pointerUsageTab
 	pointerDisclose
 	pointerChoose
 	pointerEditor
@@ -52,6 +56,7 @@ const (
 
 type pointerTarget struct {
 	kind                   pointerKind
+	browser                browserRowKey
 	ref, source            fleetclient.Reference
 	parent                 api.SessionRef
 	view                   selectedView
@@ -290,6 +295,13 @@ func (m *model) View() tea.View {
 // header draws the strip, or the search box in its place: its / over the signs
 // and its words over the names. The count gives way before the words' head.
 func (m *model) header(room int) line {
+	if m.view.kind == viewResume {
+		title := "resume"
+		if m.savedBrowser.typing || m.savedBrowser.query != "" {
+			title += "  / " + displaytext.SingleLine(m.savedBrowser.query)
+		}
+		return line{{text: ansi.Truncate(title, room, "…"), role: inkRole, bold: true}}
+	}
 	if m.sessionSearch.typing || m.view.kind == viewSearch {
 		slash, words := span{text: "/", role: quietRole}, span{text: displaytext.SingleLine(m.view.words)}
 		if m.sessionSearch.typing {

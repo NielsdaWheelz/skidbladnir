@@ -3,6 +3,7 @@ package sessionui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -135,25 +136,49 @@ func (m *model) historyWindow(capacity, width int) textWindow {
 	return textWindow{rows: wrappedParagraphs(m.historyText(), width), room: capacity}
 }
 
-func (m *model) detailsKey() key {
-	return key{keys: []string{"!"}, show: "!", label: "details", group: "browser", keep: len(m.history) > 0,
-		can: func(m *model) string {
-			if len(m.history) == 0 {
-				return "no close reports or parked drafts"
-			}
-			return ""
-		}, act: func(m *model) tea.Cmd {
-			m.detailsFrom = m.fold.kind
-			m.detailIndex, m.detailOffset = len(m.history)-1, 0
+func (m *model) browserReportRows(ref api.SessionRef) []browserRow {
+	var rows []browserRow
+	for _, d := range slices.Backward(m.history) {
+		target := d.request.Ref.SessionRef()
+		if ref != (api.SessionRef{}) && target != ref || ref == (api.SessionRef{}) && m.rowIndex(d.request.Ref) >= 0 {
+			continue
+		}
+		title := "view close report"
+		if d.draft != nil {
+			title = "recover draft"
+		}
+		rows = append(rows, browserRow{key: browserRowKey{kind: browserReport, id: strconv.FormatUint(d.id, 10)}, title: title, detail: d.name + " on " + d.host, section: "recovery"})
+	}
+	return rows
+}
+
+func (m *model) openBrowserReport(row browserRow) tea.Cmd {
+	for i, d := range m.history {
+		if row.key.kind == browserReport && row.key.id == strconv.FormatUint(d.id, 10) {
+			m.detailIndex, m.detailOffset = i, 0
 			m.fold = fold{kind: foldDetails}
 			return nil
-		}}
+		}
+	}
+	m.fail("this report has been dismissed")
+	return nil
+}
+
+func (m *model) parkedReportKeys() []key {
+	keys := []key{
+		{keys: []string{"up", "k"}, show: "↑↓", label: "choose report", act: func(m *model) tea.Cmd { m.move(-1); return nil }},
+		{keys: []string{"down", "j"}, act: func(m *model) tea.Cmd { m.move(1); return nil }},
+	}
+	if r := m.selectedEntry(); r != nil && r.key.kind == browserReport {
+		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: r.title, rank: 1, act: func(m *model) tea.Cmd { return m.openBrowserReport(*r) }})
+	}
+	return keys
 }
 
 func (m *model) detailKeys() []key {
 	entry := m.history[m.detailIndex]
 	keys := []key{
-		{keys: []string{"esc", "!"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { m.fold = fold{kind: m.detailsFrom}; return nil }},
+		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
 		{keys: []string{"up", "k"}, show: "↑↓", label: "scroll", rank: 3, act: func(m *model) tea.Cmd { m.scrollDetail(-1); return nil }},
 		{keys: []string{"down", "j"}, act: func(m *model) tea.Cmd { m.scrollDetail(1); return nil }},
 	}
@@ -175,8 +200,9 @@ func (m *model) detailKeys() []key {
 		m.detailIndex = min(m.detailIndex, len(m.history)-1)
 		m.detailOffset = 0
 		if len(m.history) == 0 {
-			m.fold = fold{kind: m.detailsFrom}
+			m.fold = fold{}
 		}
+		m.rebuild()
 		return nil
 	}})
 }
@@ -259,6 +285,7 @@ func (m *model) captureLostDraft() {
 func (m *model) parkLostDraft() {
 	m.retainDraft(m.fold.lost)
 	m.fold = fold{}
+	m.rebuild()
 }
 
 func (m *model) retainDraft(d *lostDraft) {

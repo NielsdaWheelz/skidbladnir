@@ -217,8 +217,9 @@ func claudeQuotaText(lines []string, reading *api.QuotaClaudeView, now time.Time
 }
 
 func (m *model) quotaDetailsHeader(width int) []line {
-	header := []line{{{text: "usage details", bold: true}}}
+	header := []line{usageTabs("now")}
 	if confirm := m.quotaDetails.confirmation; confirm != nil {
+		header[0] = line{{text: "usage · confirm reset", bold: true}}
 		actions := "[cancel] use this reset"
 		if confirm.useFocused {
 			actions = "cancel [use this reset]"

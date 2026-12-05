@@ -18,13 +18,13 @@ import (
 )
 
 type rail struct {
-	client        *compositor.Client
-	state         compositor.State
-	visit         *visit
-	closing       *closingVisit
-	moving        bool
-	mutations     sync.WaitGroup
-	err           error
+	client    *compositor.Client
+	state     compositor.State
+	visit     *visit
+	closing   *closingVisit
+	moving    bool
+	mutations sync.WaitGroup
+	err       error
 }
 
 type visit struct {
@@ -148,23 +148,17 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 		}
 		return m.openManaged(row)
 	}
-	if len(row.Session.RawPanes) == 1 {
-		return m.openRawPane(row, row.Session.RawPanes[0])
+	for _, pane := range row.Session.RawPanes {
+		if pane.PaneID == ref.PaneID {
+			return m.openRawPane(row, pane)
+		}
 	}
-	return m.chooseRawPane(row)
-}
-
-func (m *model) chooseRawPane(row *fleetclient.Row) tea.Cmd {
-	if len(row.Session.RawPanes) == 0 {
-		m.fail("no skid-owned shell pane is available. use ssh or mosh for unmanaged shells.")
-		return nil
+	if len(row.Session.RawPanes) > 0 && m.readerTTY == nil {
+		m.setExpanded(ref.SessionRef(), true)
+		m.inform("choose the terminal to open")
+	} else {
+		m.fail("no skid-owned shell at this pane. use ssh or mosh for unmanaged shells.")
 	}
-	chooser := fold{kind: foldRawPane, request: fleetclient.Request{Ref: row.Session.Ref.Reference}, rawPanes: row.Session.RawPanes}
-	if refusal := m.foldRoom(chooser); refusal != "" {
-		m.fail(refusal)
-		return nil
-	}
-	m.fold = chooser
 	return nil
 }
 

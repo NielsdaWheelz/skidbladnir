@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +24,7 @@ const (
 	foldDraft
 	foldConversations
 	foldTerminal
-	foldRawPane
+	foldLiveActions
 	foldKeys
 	foldDetails
 	foldQuota
@@ -40,8 +39,8 @@ type fold struct {
 	branch        *branchDialog
 	usageHistory  *usageHistoryView
 	conversations *conversationPicker
-	rawPanes      []api.RawPane
-	rawIndex      int
+	browser       browserRowKey
+	actionIndex   int
 	lost          *lostDraft
 	ownsNotice    bool // a deliberate save supersedes this opening's previous verdict
 }
@@ -126,8 +125,8 @@ func (m *model) foldRoom(f fold) string {
 		count, cells, action = 3, len("saved conversations"), "for saved conversations"
 	case foldTerminal:
 		count, cells, action = 5, len("directory  ")+8, "for the terminal chooser"
-	case foldRawPane:
-		count, cells, action = 2, len("choose shell pane"), "to choose a shell pane"
+	case foldLiveActions:
+		count, cells, action = 2, len("row actions"), "to choose a row action"
 	default:
 		panic("size predicate without an effect")
 	}
@@ -186,7 +185,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldUsageHistory || f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldRawPane || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
+	return f.kind == foldUsageHistory || f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -295,12 +294,8 @@ func (m *model) foldLines(capacity, columns int) []line {
 	case m.fold.kind == foldConversations:
 		background = m.ground.forge
 		lines = m.conversationLines(capacity, width)
-	case m.fold.kind == foldRawPane:
-		pane := m.fold.rawPanes[m.fold.rawIndex]
-		lines = []line{
-			{{text: fmt.Sprintf("choose shell pane · %d/%d", m.fold.rawIndex+1, len(m.fold.rawPanes)), bold: true}},
-			{{text: fmt.Sprintf("%d:%d  %s  %s", pane.WindowIndex, pane.PaneIndex, pane.Command, pane.CWD), role: goldRole}},
-		}
+	case m.fold.kind == foldLiveActions:
+		lines = m.liveActionLines(capacity)
 	case m.fold.kind == foldTerminal:
 		lines = []line{
 			{{text: "new terminal", bold: true}},

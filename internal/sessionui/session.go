@@ -59,7 +59,12 @@ type model struct {
 	client                *fleetclient.Client
 	fleetPending          bool
 	peers                 []fleetclient.Peer
-	rows                  []*fleetclient.Row
+	rows                  []browserRow
+	savedBrowser          savedBrowser
+	workCatalog           map[browserRowKey]*browserWorkPage
+	workExpanded          map[browserRowKey]bool
+	searchCollapsed       map[api.SessionRef]bool
+	wantedDecision        *browserRowKey
 	cursor                int
 	guest                 bool
 	busy                  bool
@@ -73,7 +78,6 @@ type model struct {
 	nextDetail            uint64
 	detailIndex           int
 	detailOffset          int
-	detailsFrom           foldKind
 	metadataChecks        []*metadataEditor
 	parkedWrite           *lostDraft // original editor still owns the outstanding request
 	pending               fleetclient.Request
@@ -180,7 +184,7 @@ func (m *model) Init() tea.Cmd {
 	if m.readerTTY != nil {
 		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshUsage(nil), tick(), m.waitForCompositor())
+	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -224,6 +228,15 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if r, ok := message.(browserWorkRead); ok {
+		return m, m.acceptBrowserWork(r)
+	}
+	if r, ok := message.(browserCheckoutRead); ok {
+		return m, m.acceptBrowserCheckout(r)
+	}
+	if cmd, ok := m.updateSavedBrowser(message); ok {
+		return m, cmd
+	}
 	if r, ok := message.(linkedFileRead); ok {
 		r.view.accept(r)
 		return m, nil
@@ -681,7 +694,10 @@ func (m *model) selectedRow() *fleetclient.Row {
 	if m.cursor < 0 || m.cursor >= len(m.rows) {
 		return nil
 	}
-	return m.rows[m.cursor]
+	if row := m.selectedEntry(); row != nil && row.key.kind == browserSession {
+		return row.owner
+	}
+	return nil
 }
 
 func (m *model) selectedRef() fleetclient.Reference {

@@ -36,7 +36,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	pressed := m.touch.pressed
 	m.touch = touch{}
 	mouse := message.Mouse()
-	if mouse.Mod != 0 || m.busy && m.fold.lost == nil {
+	if mouse.Mod != 0 || m.busy && m.fold.lost == nil && (painted.target.kind != pointerAttach || painted.target.browser.kind != browserReport || m.parkedWrite == nil) {
 		return nil
 	}
 	if _, wheel := message.(tea.MouseWheelMsg); wheel {
@@ -63,7 +63,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		}
 		return nil
 	}
-	if !m.admitsClick() {
+	if !m.admitsClick() && !(painted.target.kind == pointerUsageTab && (m.fold.kind == foldQuota || m.fold.kind == foldUsageHistory)) && !(painted.target.kind == pointerLiveAction && (m.fold.kind == foldLiveActions)) && !(painted.target.kind == pointerAttach && painted.target.browser.kind == browserReport && m.parkedWrite != nil && m.fold.kind == foldNone) {
 		return nil
 	}
 	if _, motion := message.(tea.MouseMotionMsg); motion {
@@ -144,19 +144,33 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		return m.openCheckoutReader(target.ref, target.folder, target.section, target.value)
 	case pointerCheckoutSteps:
 		return m.startSideAction(target)
-	case pointerAttach, pointerDisclose:
-		if target.kind == pointerDisclose {
-			target.ref = m.tree[target.parent].row.Session.Ref.Reference
-		}
-		m.navigateRow(m.rowIndex(target.ref))
-		// Parking input may move the selection while its save still owns the writer.
-		if m.busy {
+	case pointerUsageTab:
+		return m.openUsageTab(target.value)
+	case pointerLiveAction:
+		return m.runBrowserAction(target.browser, target.value)
+	case pointerNeedsInput:
+		return m.followBrowserDecision(target.browser)
+	case pointerAttach, pointerDisclose, pointerRowActions:
+		index := m.browserKeyIndex(target.browser)
+		if index < 0 {
+			m.fail(listingChanged)
 			return nil
 		}
-		if target.kind == pointerDisclose {
-			return m.toggleDisclosure()
+		m.navigateRow(index)
+		entry := *m.selectedEntry()
+		if m.busy && entry.key.kind != browserReport {
+			return nil
 		}
-		if refusal := rowGuard("attach", true)(m); refusal != "" {
+		switch target.kind {
+		case pointerDisclose:
+			return m.toggleDisclosure()
+		case pointerRowActions:
+			if entry.saved != nil {
+				return m.openSavedActions(entry)
+			}
+			return m.openLiveActions()
+		}
+		if refusal := m.browserAttachGuard(); refusal != "" {
 			m.fail(refusal)
 			return nil
 		}
