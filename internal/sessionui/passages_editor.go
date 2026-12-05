@@ -827,6 +827,9 @@ func (p *passageView) deliveryHints() string {
 	if !p.note && len(*words) == 0 && len(p.local.MainThreads) == 0 {
 		commands = "/ commands"
 	}
+	if p.sending || p.local.Switch != nil || p.local.Delivery != nil || !p.note && (p.local.Conflict || p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
+		return commands
+	}
 	fresh := p.freshArm().id != ""
 	if len(*words) == 0 && len(files) == 0 {
 		if fresh {
@@ -835,9 +838,6 @@ func (p *passageView) deliveryHints() string {
 		if p.canCycleHistory() && p.historyHint != nil && p.historyHint.available && p.latest.Editor.Revision == p.local.Revision {
 			return commands + " · ↑ history"
 		}
-		return commands
-	}
-	if p.sending || p.local.Delivery != nil || !p.note && (p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
 		return commands
 	}
 	if !p.candidatePage() || p.latest.Target == nil {

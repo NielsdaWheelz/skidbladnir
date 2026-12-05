@@ -104,12 +104,10 @@ func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 	if event.view != p {
 		return
 	}
-	if h := event.hint; h != nil {
-		if h == p.historyHint && event.err == nil {
-			h.available = slices.ContainsFunc(event.list.Entries, func(e api.ReviewInputHistoryEntry) bool {
-				return e.Text != "" && e.Unavailable == ""
-			})
-		}
+	if h := event.hint; h != nil && h == p.historyHint && event.err == nil {
+		h.available = slices.ContainsFunc(event.list.Entries, func(e api.ReviewInputHistoryEntry) bool {
+			return e.Text != "" && e.Unavailable == ""
+		})
 	}
 	if cycle := event.cycle; cycle != nil {
 		if p.historyCycle != cycle {
