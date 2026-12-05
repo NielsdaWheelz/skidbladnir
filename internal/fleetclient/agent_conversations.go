@@ -11,10 +11,19 @@ import (
 )
 
 func (client *Client) SearchConversations(ctx context.Context, machine, profile, cwd, query, shelf string) Result {
+	return client.conversationPage(ctx, machine, api.AgentConversationsRequest{Profile: profile, CWD: cwd, Query: query, Shelf: shelf})
+}
+
+func (client *Client) ResumeConversations(ctx context.Context, machine, profile, cwd, query, shelf, cursor string) Result {
+	return client.conversationPage(ctx, machine, api.AgentConversationsRequest{
+		Profile: profile, CWD: cwd, Query: query, Shelf: shelf, Cursor: cursor, ClosedOnly: true,
+	})
+}
+
+func (client *Client) conversationPage(ctx context.Context, machine string, in api.AgentConversationsRequest) Result {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	var page api.AgentConversationPage
-	in := api.AgentConversationsRequest{Profile: profile, CWD: cwd, Query: query, Shelf: shelf}
 	if err := client.Review(ctx, machine, http.MethodPost, api.AgentConversationsPath, in, &page); err != nil {
 		return reviewFailure(err)
 	}

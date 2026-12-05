@@ -16,11 +16,13 @@ type ConversationOrderAssignment struct {
 }
 
 type AgentConversationsRequest struct {
-	Move    *ConversationMove `json:"move,omitempty"`
-	Shelf   string            `json:"shelf,omitempty"`
-	Profile string            `json:"profile"`
-	CWD     string            `json:"cwd,omitempty"`
-	Query   string            `json:"query,omitempty"`
+	ClosedOnly bool              `json:"closedOnly,omitempty"`
+	Cursor     string            `json:"cursor,omitempty"`
+	Move       *ConversationMove `json:"move,omitempty"`
+	Shelf      string            `json:"shelf,omitempty"`
+	Profile    string            `json:"profile"`
+	CWD        string            `json:"cwd,omitempty"`
+	Query      string            `json:"query,omitempty"`
 }
 
 type AgentConversationRow struct {
@@ -60,6 +62,7 @@ type AgentConversationActionReceipt struct {
 }
 
 type AgentConversationPage struct {
+	NextCursor        string                        `json:"nextCursor,omitempty"`
 	CanObserveChanges bool                          `json:"canObserveChanges,omitempty"`
 	OrderPlan         []ConversationOrderAssignment `json:"orderPlan,omitempty"`
 	Conversations     []AgentConversationRow        `json:"conversations"`
