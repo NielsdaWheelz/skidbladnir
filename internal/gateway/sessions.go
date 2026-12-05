@@ -310,7 +310,7 @@ func apiSession(session sessions.Session) api.Session {
 		CWD:             session.CWD,
 		ActiveCommand:   session.ActiveCommand,
 		AttachedClients: session.AttachedClients,
-		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil),
+		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil, time.Time{}),
 	}
 	if agent := session.Agent; agent != nil {
 		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}

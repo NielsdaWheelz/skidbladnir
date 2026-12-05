@@ -1,6 +1,11 @@
 package api
 
-import "time"
+import (
+	"strconv"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+)
 
 // TerminalStatus describes one managed-worker observation, or the reason
 // the worker's state is unknown. Activity and interaction do not settle work.
@@ -164,8 +169,8 @@ type StatusPresentation struct {
 	Reason        string     `json:"-"` // explains without terminal content
 }
 
-// PresentStatus renders a status. A local agent has no remote connection.
-func PresentStatus(status TerminalStatus, localAgent bool) StatusPresentation {
+// PresentStatus renders a status. A zero clock keeps the absolute timestamp on the wire.
+func PresentStatus(status TerminalStatus, localAgent bool, now time.Time) StatusPresentation {
 	if !status.Valid() {
 		panic("invalid terminal status") // justify-defect: producers and fleet clients enforce Valid.
 	}
@@ -206,12 +211,19 @@ func PresentStatus(status TerminalStatus, localAgent bool) StatusPresentation {
 					view.Sign = SignError
 				}
 			}
-			view.Detail = "last reported " + n.ObservedAt.UTC().Format(time.RFC3339)
+			reported := n.ObservedAt.UTC().Format(time.RFC3339)
+			if !now.IsZero() && !n.ObservedAt.After(now) {
+				reported = displaytext.Countdown(n.ObservedAt.Sub(now), now)
+			}
+			view.Detail = "last reported " + reported
 			if n.Model != "" {
 				view.Detail += " · " + n.Model
 			}
 			if n.Effort != "" {
 				view.Detail += " · " + n.Effort
+			}
+			if u := n.ContextUsedPercent; u != nil {
+				view.Detail += " · context " + strconv.FormatFloat(*u, 'f', -1, 64) + "% used"
 			}
 		}
 	}

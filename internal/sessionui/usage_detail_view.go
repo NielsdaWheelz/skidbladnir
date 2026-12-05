@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
 func quotaAccount(account, workspace, plan string) string {
@@ -30,7 +31,7 @@ func quotaAge(age time.Duration) string {
 	if age < time.Minute {
 		return "<1m old"
 	}
-	return countdown(age, time.Time{}) + " old"
+	return displaytext.Countdown(age, time.Time{}) + " old"
 }
 
 func quotaDeadline(reset *time.Time, reference time.Time) string {
@@ -41,7 +42,7 @@ func quotaDeadline(reset *time.Time, reference time.Time) string {
 	if !reset.After(reference) {
 		return "refill passed · " + when
 	}
-	return "refills " + when + " · in " + countdown(reset.Sub(reference), reference)
+	return "refills " + when + " · in " + displaytext.Countdown(reset.Sub(reference), reference)
 }
 
 func quotaDuration(minutes int) string {
