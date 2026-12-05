@@ -290,11 +290,14 @@ skid start --delegate --native-assignment --machine LABEL --profile PROFILE --id
 skid start --delegate --machine LABEL --id UUID --observe
   run from the managed parent. stdin supplies the same brief, files, billing
   and ownConversationTaskControl. the parent supplies the permission grant.
-  choose a fresh task --id and keep it before sending. after a lost answer,
-  the same id and request observe the original task; a different request is
-  refused. --observe reads that task without starting work. completion
-  returns to the parent once. a complete answer retires the child's result;
-  a longer one names the skid result and skid ack commands for the parent.
+  choose a fresh task --id and keep it before sending. in the same turn the
+  same id and request observe the original task. after a lost answer, read
+  it with --observe, which starts nothing and reports the task state; if it
+  is not found, send the same request with the same id. an id already used
+  for a different request, including one from an earlier turn, is refused
+  with DelegationIdConflict. completion returns to the parent once. a
+  complete answer retires the child's result; a longer one names the skid
+  result and skid ack commands for the parent.
 `},
 	{"workspace-trust", `skid workspace-trust inspect (--machine LABEL | --machine-id HANDLE) --profile PROFILE (--cwd DIRECTORY [--launch-id UUID] | --scratch --launch-id UUID)
 skid workspace-trust grant (--machine LABEL | --machine-id HANDLE) --id UUID --stdin

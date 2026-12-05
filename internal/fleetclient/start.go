@@ -267,7 +267,7 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 }
 
 func delegationResult(host peer, task api.AgentDelegation) Result {
-	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: task.ID, InputID: task.InputID, Creation: "unknown", Prompt: "unknown", Input: task.Input}
+	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: task.ID, InputID: task.InputID, Creation: "unknown", Prompt: "unknown", Input: task.Input, Task: task.State}
 	if task.Child != nil {
 		value.Target = Ref{Reference{Machine: host.Machine, TmuxID: task.Child.TmuxID, IdentityToken: task.Child.IdentityToken, PaneID: task.Child.PaneID}}
 		value.Handle, value.Creation = value.Target.Handle(), "created"

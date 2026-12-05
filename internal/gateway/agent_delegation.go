@@ -160,7 +160,7 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 			previous.Prompt = api.TrimPromptText(previous.Prompt)
 		}
 		if !reflect.DeepEqual(in, previous) {
-			return task, review.ErrStale
+			return task, delegationWorkspaceError{"DelegationIdConflict", "this task id already names a different request or an earlier turn's request. read it with skid start --delegate --id ID --observe.", http.StatusConflict}
 		}
 		return task, nil
 	}
