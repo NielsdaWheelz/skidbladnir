@@ -651,7 +651,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passageAttachmentPicked:
 		return p, p.acceptAttachment(event)
 	case passageHistoryRead:
-		p.acceptInputHistory(event)
+		if h := p.inputHistory; h != nil && h == event.picker && h.search == event.search {
+			h.loading = false
+			h.row, h.list = 0, event.list
+			if event.err != nil {
+				p.notice = reviewError(event.err)
+			}
+		}
 	case passageHistorySaved:
 		if h := p.inputHistory; h != nil && h == event.picker {
 			h.saving = false
