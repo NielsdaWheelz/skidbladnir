@@ -44,7 +44,7 @@ import (
 //
 // Any changed foreground, home or conversation leaves the assignment unresolved.
 type Assignment struct {
-	InputStage      string                 `json:"inputStage,omitempty"` // empty on existing one-phase assignments, which must never resend
+	InputStage      string                 `json:"inputStage"`
 	AttemptedAt     time.Time              `json:"attemptedAt,omitzero"`
 	OpenedAt        time.Time              `json:"openedAt,omitzero"`
 	InputID         string                 `json:"inputId"`
@@ -444,34 +444,39 @@ func (manager *Manager) ReconcileAssignment(ctx context.Context, input string) (
 }
 
 func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *Assignment) error {
+	switch {
+	case a.InputStage == "refused":
+		return nil
+	case a.InputStage == "waiting":
+	case a.InputStage == "attempted" && !a.AttemptedAt.IsZero() && a.PID > 0 && a.Start != "" && api.ValidUUID(a.Conversation):
+	default:
+		a.Unresolved = "input_stage_unconfirmed"
+		return manager.sealUnresolved(dir, a)
+	}
 	events, err := agynative.AssignmentEvents(ctx, a.InputID)
 	if err != nil {
 		return err
 	}
 	pane := a.Terminal.IdentityToken + "/" + a.Terminal.PaneID
 	nativeInputObserved, invocationObserved, invocationDenied := false, false, false
-	var stop *agynative.AssignmentEvent
-	// Older one-phase assignments can have an authenticated status before
-	// SessionStart. Bind the process first, then replay every callback in order.
-	if a.PID == 0 && a.InputStage == "" {
-		for _, event := range events {
-			if event.Pane == pane && event.Event == "SessionStart" {
-				if event.Home != a.Home {
-					a.Unresolved = "home_changed"
-					return nil
-				}
-				a.PID, a.Start, a.Conversation = event.PID, string(event.Start), event.Conversation
-				break
-			}
-		}
-	}
+	var stop *assignmentClose
 	resolved := map[string]bool{}
 	for _, e := range events {
 		if e.Pane != pane {
 			continue
 		}
+		if stop != nil {
+			// This execution has closed. A later invocation can only delimit its
+			// native steps; its own denial, status and final cannot answer the task.
+			if stop.next == nil && e.PID == a.PID && string(e.Start) == a.Start && e.Conversation == a.Conversation && e.Home == a.Home &&
+				e.Event == "PreInvocation" && (e.InvocationDecision == "execution_closed" || e.InvocationDecision == "permit_absent") &&
+				e.Invocation != nil && *e.Invocation == 0 && e.InitialSteps != nil && *e.InitialSteps > 1 && api.ValidSHA256(e.LastUserInputSHA256) {
+				stop.next = &nextNativeInput{*e.InitialSteps - 1, e.LastUserInputSHA256}
+			}
+			continue
+		}
 		if a.PID == 0 {
-			if e.Event != "SessionStart" && !(a.InputStage == "waiting" && e.Event == "Status") {
+			if e.Event != "SessionStart" && e.Event != "Status" {
 				continue
 			}
 			if e.Home != a.Home {
@@ -516,7 +521,7 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 		case "PostToolUse":
 			resolved[e.Tool] = true
 		case "Stop":
-			stop = &e
+			stop = &assignmentClose{AssignmentEvent: e}
 		}
 	}
 	if a.InputStage == "waiting" && time.Since(a.OpenedAt) > 2*time.Minute {
@@ -550,9 +555,6 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 	}
 	reply, err := assignmentRuntime(ctx, *a, stop, 0)
 	attemptedAt := a.AttemptedAt
-	if attemptedAt.IsZero() {
-		attemptedAt = a.OpenedAt
-	}
 	// A reservation is durable before the paste. A restart must never resubmit it.
 	// Expire only unbound silence, never a native turn or a pending permission.
 	if a.InputStage == "attempted" && a.Binding == nil && reply.Root == nil && !nativeInputObserved && time.Since(attemptedAt) >= 2*time.Minute {
@@ -595,6 +597,10 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 	case "completed":
 		return manager.sealAnswer(ctx, dir, a, stop, reply)
 	case "unknown":
+		// The user step may reach the native store just before its hook is journaled.
+		if stop != nil && stop.next == nil && stop.FullyIdle != nil && *stop.FullyIdle && stop.TerminationReason == "NO_TOOL_CALL" && reply.Reason == "other_execution" && time.Since(stop.At) < 2*time.Minute {
+			return nil
+		}
 		a.Unresolved = reply.Reason
 		return manager.sealUnresolved(dir, a)
 	}
@@ -690,7 +696,7 @@ func (manager *Manager) sealUnresolved(dir string, a *Assignment) error {
 	return nil
 }
 
-func (manager *Manager) sealAnswer(ctx context.Context, dir string, a *Assignment, stop *agynative.AssignmentEvent, first runtimeResult) error {
+func (manager *Manager) sealAnswer(ctx context.Context, dir string, a *Assignment, stop *assignmentClose, first runtimeResult) error {
 	final := first.Final
 	if stop == nil || stop.FullyIdle == nil || !*stop.FullyIdle || final == nil || a.Binding == nil || final.OccurrenceID == "" || !api.ValidSHA256(final.SHA256) {
 		return errors.New("reader did not bind final")
@@ -763,11 +769,23 @@ type runtimeResult struct {
 
 // assignmentRuntime asks provider-runtime, the only native transcript decoder.
 // "unavailable" is transient; any other refusal leaves the assignment unknown.
-func assignmentRuntime(ctx context.Context, a Assignment, stop *agynative.AssignmentEvent, offset int) (runtimeResult, error) {
+// The first native Stop owns the close. A denied successor supplies a distinct
+// user occurrence only when the reader can verify its exact native boundary.
+type nextNativeInput struct {
+	StepIndex int    `json:"stepIndex"`
+	SHA256    string `json:"sha256"`
+}
+type assignmentClose struct {
+	agynative.AssignmentEvent
+	next *nextNativeInput
+}
+
+func assignmentRuntime(ctx context.Context, a Assignment, stop *assignmentClose, offset int) (runtimeResult, error) {
 	type closeEvidence struct {
-		FullyIdle           bool   `json:"fullyIdle"`
-		TerminationReason   string `json:"terminationReason"`
-		LastUserInputSHA256 string `json:"lastUserInputSha256"`
+		NextInput           *nextNativeInput `json:"nextInput,omitempty"`
+		FullyIdle           bool             `json:"fullyIdle"`
+		TerminationReason   string           `json:"terminationReason"`
+		LastUserInputSHA256 string           `json:"lastUserInputSha256"`
 	}
 	request := struct {
 		Home           string         `json:"home"`
@@ -780,7 +798,7 @@ func assignmentRuntime(ctx context.Context, a Assignment, stop *agynative.Assign
 		if stop.FullyIdle == nil || stop.LastUserInputSHA256 == "" {
 			return runtimeResult{State: "unknown", Reason: "close_incomplete"}, nil
 		}
-		request.Close = &closeEvidence{*stop.FullyIdle, stop.TerminationReason, stop.LastUserInputSHA256}
+		request.Close = &closeEvidence{stop.next, *stop.FullyIdle, stop.TerminationReason, stop.LastUserInputSHA256}
 	}
 	input, err := json.Marshal(request)
 	if err != nil {
