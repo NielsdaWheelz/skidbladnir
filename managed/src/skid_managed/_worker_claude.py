@@ -40,7 +40,7 @@ from ._claude_history import (
     compaction_block,
     content_blocks,
     saved_workspace,
-    sent_message_calls,
+    tool_call_ids,
     tool_figure,
     tool_outputs,
     workflow_member_id,
@@ -2368,7 +2368,7 @@ class ClaudeWorker:
                 if not owner:
                     return
             if kind == "assistant":
-                self.sent_calls.update(sent_message_calls(content))
+                self.sent_calls.update(tool_call_ids(content, CLAUDE_SENT_MESSAGE))
             await _claude_mcp_apps.observe(self, message, turn, item, content)
             texts = []
             for row in content_blocks(
@@ -2379,6 +2379,10 @@ class ClaudeWorker:
                 content,
                 tool_result=message.get("tool_use_result"),
                 sent_calls=self.sent_calls,
+                write_calls={
+                    call for (source, call), (name, _) in self.figure_calls.items()
+                    if source == scope and name == "Write"
+                } if kind == "user" else (),
             ):
                 if owner:
                     row["workId"] = owner

@@ -8,7 +8,7 @@ import re
 from asyncio import CancelledError
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
@@ -127,7 +127,7 @@ def _file_edit_call(parts: Any, tool: str) -> bool:
     )
 
 
-def sent_message_calls(parts: Any) -> set[str]:
+def tool_call_ids(parts: Any, name: str) -> set[str]:
     if not isinstance(parts, list):
         return set()
     return {
@@ -135,7 +135,7 @@ def sent_message_calls(parts: Any) -> set[str]:
         for p in parts
         if isinstance(p, dict)
         and p.get("type") == "tool_use"
-        and p.get("name") == CLAUDE_SENT_MESSAGE
+        and p.get("name") == name
         and isinstance(p.get("id"), str)
     }
 
@@ -174,7 +174,8 @@ def _tool_edge(row: dict[str, Any]) -> dict[str, Any]:
         if message_id and calls:
             return {
                 "parallel_call": (message_id, tuple(tool for tool, _ in calls)),
-                "sent_calls": sent_message_calls(parts),
+                "sent_calls": tool_call_ids(parts, CLAUDE_SENT_MESSAGE),
+                "write_calls": tuple(tool for tool, name in calls if name == "Write"),
                 "bash_tools": tuple(tool for tool, name in calls if name == "Bash"),
             }
     if (
@@ -326,6 +327,7 @@ def content_blocks(
     *,
     tool_result: Any = None,
     sent_calls: set[str] | None = None,
+    write_calls: Collection[str] = (),
     declined: bool = False,
     outputs: dict[str, object] | None = None,
 ) -> list[dict[str, Any]]:
@@ -391,15 +393,33 @@ def content_blocks(
         if len(tool_ids) == 1 and tool_ids[0]:
             row["step"] = {"id": tool_ids[0]}
         result.append(row)
-    elif isinstance(tool_result, dict) and isinstance(tool_result.get("filePath"), str):
+    elif (
+        isinstance(tool_result, dict)
+        and isinstance(path := tool_result.get("filePath"), str)
+        and len(tool_ids) == 1
+        and not any(isinstance(p, dict) and p.get("is_error") is True for p in parts)
+    ):
         patch = tool_result.get("structuredPatch")
-        if (
-            isinstance(patch, list)
-            and patch
-            and len(tool_ids) == 1
-            and not any(isinstance(p, dict) and p.get("is_error") is True for p in parts)
-        ):
-            lines = [tool_result["filePath"]]
+        created = (
+            role == "user"
+            and isinstance(tool_ids[0], str)
+            and tool_ids[0] in write_calls
+            and os.path.isabs(path)
+            and tool_result.get("type") == "create"
+            and patch == []
+            and "originalFile" in tool_result
+            and tool_result["originalFile"] is None
+            and tool_result.get("userModified") is False
+            and isinstance(tool_result.get("content"), str)
+        )
+        if created:
+            # Claude Write returns the complete new file instead of a unified hunk.
+            body = tool_result["content"]
+            added = body.count("\n") + int(bool(body) and not body.endswith("\n"))
+            removed = 0
+        elif isinstance(patch, list) and patch:
+            lines = []
+            added = removed = 0
             for hunk in patch:
                 spans = ("oldStart", "oldLines", "newStart", "newLines")
                 if (
@@ -408,38 +428,26 @@ def content_blocks(
                     or not isinstance(hunk.get("lines"), list)
                     or not all(isinstance(line, str) for line in hunk["lines"])
                 ):
-                    break
+                    return result
                 lines.append(
                     f"@@ -{hunk['oldStart']},{hunk['oldLines']} +{hunk['newStart']},{hunk['newLines']} @@"
                 )
                 lines.extend(hunk["lines"])
-            else:
-                row = block(
-                    "claude", thread, turn, f"{item}/diff", "file_change", cutoff, "\n".join(lines)
-                )
-                row["editFiles"] = [tool_result["filePath"]]
-                # The hunks begin after the single path line of the emitted text.
-                head = visible_text(tool_result["filePath"]) + "\n"
-                if (
-                    os.path.isabs(tool_result["filePath"])
-                    and row["visibleText"].startswith(head)
-                    and len(row["visibleText"]) > len(head)
-                ):
-                    row["codeFiles"] = [
-                        {
-                            "startByte": len(head.encode()),
-                            "endByte": len(row["visibleText"].encode()),
-                            "path": tool_result["filePath"],
-                        }
-                    ]
-                if tool_ids[0]:
-                    row["step"] = {
-                        "id": tool_ids[0],
-                        "body": {"startByte": len(head.encode()), "endByte": len(row["visibleText"].encode())},
-                        "added": sum(line.startswith("+") for hunk in patch for line in hunk["lines"]),
-                        "removed": sum(line.startswith("-") for hunk in patch for line in hunk["lines"]),
-                    }
-                result.append(row)
+                added += sum(line.startswith("+") for line in hunk["lines"])
+                removed += sum(line.startswith("-") for line in hunk["lines"])
+            body = "\n".join(lines)
+        else:
+            return result
+        text = path + "\n" + (body or "Created empty file")
+        row = block("claude", thread, turn, f"{item}/diff", "file_change", cutoff, text)
+        row["editFiles"] = [path]
+        head = visible_text(path) + "\n"
+        span = {"startByte": len(head.encode()), "endByte": len(row["visibleText"].encode())}
+        if os.path.isabs(path) and body and row["visibleText"].startswith(head) and span["endByte"] > span["startByte"]:
+            row["codeFiles"] = [{**span, "path": path, **({"plainSide": "new"} if created else {})}]
+        if tool_ids[0]:
+            row["step"] = {"id": tool_ids[0], "body": span, "added": added, "removed": removed}
+        result.append(row)
     return result
 
 
@@ -453,12 +461,12 @@ def child_items(
     """Preserve each subagent's native namespace and independently sealed replies."""
     result: dict[str, list[dict[str, Any]]] = {}
     cutoff = ""
-    sent_calls = {
-        call
-        for msg in messages
-        if msg.type == "assistant"
-        for call in sent_message_calls(msg.message.get("content"))
-    }
+    sent_calls, write_calls = set(), set()
+    for msg in messages:
+        if msg.type == "assistant":
+            parts = msg.message.get("content")
+            sent_calls.update(tool_call_ids(parts, CLAUDE_SENT_MESSAGE))
+            write_calls.update(tool_call_ids(parts, "Write"))
     outputs = {}
     for msg in messages:
         if msg.type == "user":
@@ -482,6 +490,7 @@ def child_items(
             cutoff,
             tool_result=native_result,
             sent_calls=sent_calls,
+            write_calls=write_calls,
             declined=declined,
             outputs=outputs,
         )
@@ -1637,10 +1646,12 @@ class ClaudeHistory:
                     (source.get("message") or {}).get("content"), rejected[1]
                 )
         sent_calls = None
+        write_calls = ()
         if edge := addr.get("parallel_result"):
             source_index = self.review_positions.get(edge[0])
             if source_index is not None and (source := self.review_rows[source_index])["turn"] == root:
                 sent_calls = source.get("sent_calls")
+                write_calls = source.get("write_calls", ())
         outputs = {}
         if calling := addr.get("parallel_call"):
             for call in calling[1]:
@@ -1663,6 +1674,7 @@ class ClaudeHistory:
             end,
             tool_result=row.get("toolUseResult"),
             sent_calls=sent_calls,
+            write_calls=write_calls,
             declined=declined,
             outputs=outputs,
         )
