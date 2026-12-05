@@ -204,7 +204,28 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 func (client *Client) startDelegation(ctx context.Context, req Request, host peer) Result {
 	// Normalize the task before transport. JSON can double the byte length
 	// of surrounding tabs even when the provider turn fits its text limit.
-	req.Text = api.TrimPromptText(req.Text)
+	if req.DelegatedAssignment == nil {
+		req.Text = api.TrimPromptText(req.Text)
+	} else {
+		inventory := client.InventoryMachine(ctx, host.Machine)
+		if !inventory.OK {
+			return inventory
+		}
+		var scope string
+		for _, profile := range inventory.Value.(Peer).Profiles {
+			if profile.Key == req.Profile && profile.Provider == "Antigravity" && profile.Surface == api.SurfaceTerminal {
+				scope = profile.AccountScope
+				break
+			}
+		}
+		if !api.ValidSHA256(scope) {
+			return Failed("native_profile_unavailable", "not_sent")
+		}
+		if req.ExpectedAccount != "" && req.ExpectedAccount != scope {
+			return Failed("account_changed", "not_sent")
+		}
+		req.ExpectedAccount = scope
+	}
 	if req.Parent == nil {
 		return Failed("ParentUnavailable", "not_sent")
 	}
@@ -222,7 +243,7 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 	if parent.CurrentRoot == "" {
 		return Failed("ParentNotActive", "not_sent")
 	}
-	in := api.AgentDelegationRequest{SessionProtocol: api.ManagedSessionProtocol, Parent: *parent.Target, Epoch: parent.Epoch, Run: parent.CurrentRoot, Machine: host.Machine, CWD: req.CWD, Profile: req.Profile, Prompt: req.Text, Name: req.Name, Model: req.Model, Effort: req.Effort, NewWorktree: req.NewWorktree, Group: req.Group.String(), Scratch: req.Scratch, ExpectedAccount: req.ExpectedAccount, AdditionalDirectories: req.AdditionalDirectories, TrustAdditionalDirs: req.TrustAdditionalDirs}
+	in := api.AgentDelegationRequest{SessionProtocol: api.ManagedSessionProtocol, Parent: *parent.Target, Epoch: parent.Epoch, Run: parent.CurrentRoot, Machine: host.Machine, CWD: req.CWD, Profile: req.Profile, Prompt: req.Text, Name: req.Name, Model: req.Model, Effort: req.Effort, NewWorktree: req.NewWorktree, Group: req.Group.String(), Scratch: req.Scratch, ExpectedAccount: req.ExpectedAccount, AdditionalDirectories: req.AdditionalDirectories, TrustAdditionalDirs: req.TrustAdditionalDirs, Assignment: req.DelegatedAssignment}
 	var task api.AgentDelegation
 	err = client.Review(ctx, req.Parent.Machine, "PUT", api.AgentDelegationsPath+req.ID, in, &task)
 	if err != nil {

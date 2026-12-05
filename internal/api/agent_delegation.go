@@ -65,6 +65,14 @@ type AgentDelegationRequest struct {
 	TrustAdditionalDirs   bool         `json:"trustAdditionalDirs,omitempty"`
 	Scratch               bool         `json:"scratch,omitempty"`
 	NewWorktree           bool         `json:"newWorktree,omitempty"`
+	// An agy profile runs the task as a native assignment over this corpus.
+	Assignment *DelegatedAssignment `json:"assignment,omitempty"`
+}
+
+type DelegatedAssignment struct {
+	OwnConversationTaskControl bool             `json:"ownConversationTaskControl"`
+	Files                      []AssignmentFile `json:"files"`
+	Billing                    string           `json:"billing"`
 }
 
 // DelegatedWorktree records the local parent checkout selection at task admission.

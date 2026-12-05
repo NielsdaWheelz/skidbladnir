@@ -1,7 +1,6 @@
 package api
 
 import (
-	"reflect"
 	"strings"
 	"unicode"
 )
@@ -63,32 +62,6 @@ type AgentLaunchRequest struct {
 	Assignment *NativeAssignment `json:"assignment,omitempty"`
 }
 
-// NativeAssignment gives one fresh stock agy conversation a whole brief. The
-// caller names the grant, the tool scope and the funding explicitly; the
-// execution host refuses whatever it cannot enforce.
-type NativeAssignment struct {
-	InputID string          `json:"inputId"`
-	Brief   string          `json:"brief"`
-	Grant   DelegationModes `json:"grant"`
-	Scope   string          `json:"scope"`   // "research": the pinned research tool allowlist and sandbox
-	Billing string          `json:"billing"` // "included": the subscriber's included quota, paid credits off
-}
-
-// AssignmentLaunchID is the birth id that owns assignment input.
-func AssignmentLaunchID(input string) string { return WorkflowID("native assignment", input) }
-
-// ValidAssignment admits only the fields an assignment birth defines. A stock
-// process speaks no managed protocol, and parent admission is not yet supported.
-func (request AgentLaunchRequest) ValidAssignment(id string) bool {
-	a := request.Assignment
-	if a == nil || !ValidUUID(a.InputID) || id != AssignmentLaunchID(a.InputID) || TrimPromptText(a.Brief) == "" || !ValidPromptText(a.Brief) ||
-		!a.Grant.Valid() || a.Scope != "research" || a.Billing != "included" ||
-		request.Profile == "" || request.CWD == "" || !ValidSHA256(request.ExpectedAccount) {
-		return false
-	}
-	return reflect.DeepEqual(request, AgentLaunchRequest{Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, Assignment: a})
-}
-
 // Fan-out starts fresh writers at an explicitly selected git base.
 func (request AgentLaunchRequest) ValidGitRequirement() bool {
 	return !request.RequireGitProject || (request.NewWorktree && request.WorktreeBaseRef != "" && request.ExpectedAccount != "" && request.Conversation == nil && request.ForkFrom == nil && !request.SelectedRetained && !request.RestoreArchive && !request.Scratch && request.ResumeFrom == "")
@@ -105,11 +78,13 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 }
 
 type AgentLaunchReceipt struct {
-	LaunchID  string    `json:"launchId"`
-	State     string    `json:"state"`
-	Target    *Target   `json:"target,omitempty"`
-	Terminal  *Target   `json:"terminal,omitempty"` // a pre-contact refusal can leave an ordinary terminal open
-	Reason    string    `json:"reason,omitempty"`
-	Message   string    `json:"message,omitempty"`
-	Attention Attention `json:"attention,omitzero"`
+	NativeInput *NativeInputDisposition `json:"nativeInput,omitempty"`
+	Assignment  *AssignmentBinding      `json:"assignment,omitempty"`
+	LaunchID    string                  `json:"launchId"`
+	State       string                  `json:"state"`
+	Target      *Target                 `json:"target,omitempty"`
+	Terminal    *Target                 `json:"terminal,omitempty"` // a pre-contact refusal can leave an ordinary terminal open
+	Reason      string                  `json:"reason,omitempty"`
+	Message     string                  `json:"message,omitempty"`
+	Attention   Attention               `json:"attention,omitzero"`
 }

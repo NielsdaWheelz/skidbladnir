@@ -128,6 +128,7 @@ func New(config Config) *Gateway {
 	mutation("PUT /v1/agent-sessions/{launchId}", gateway.putAgentLaunch)
 	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}", gateway.getAgentLaunch)
 	mutation("PUT /v1/agent-sessions/{launchId}/stops/{stopId}", gateway.putAssignmentStop)
+	gateway.routes.Handle("GET /v1/agent-assignments/{input}/attention", endpoint{HandlerFunc: gateway.assignmentAttention, query: true})
 	mutation("PUT "+agentSwitchRoute, gateway.agentSwitch)
 	gateway.routes.HandleFunc("GET "+agentSwitchRoute, gateway.agentSwitch)
 	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)

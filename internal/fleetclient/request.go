@@ -34,7 +34,9 @@ type Request struct {
 	DelegationModes      *api.DelegationModes
 	Assignment           *api.NativeAssignment // start, observe or stop the birth api.AssignmentLaunchID names in ID
 	StopID               string
-	CompactBeforeSend    string // exact native context item selected by the caller
+	AfterAttention       *int                     // a result read first pages assignment notices after this cursor
+	DelegatedAssignment  *api.DelegatedAssignment // a delegated agy task's corpus and funding
+	CompactBeforeSend    string                   // exact native context item selected by the caller
 
 	Lifecycle        *api.AppLifecycleChange
 	Operation        string

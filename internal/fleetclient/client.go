@@ -36,6 +36,7 @@ type Failure struct {
 	PendingGrant      *api.ParentGrant        `json:"-"`
 	Message           string                  `json:"-"`
 	Code              string                  `json:"code"`
+	Reason            string                  `json:"reason,omitempty"`
 	Dispatch          string                  `json:"dispatch"`
 	ActionID          string                  `json:"actionId,omitempty"`
 	Target            Ref                     `json:"target,omitzero"`
@@ -839,6 +840,12 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 		dispatch = "not_sent"
 	}
 	failure := &Failure{fromGateway: true, Code: envelope.Code, Dispatch: dispatch, Message: envelope.Message}
+	if envelope.Code == "AssignmentRefused" || envelope.Code == "AssignmentUnresolved" {
+		if !api.ValidUUID(envelope.ActionID) || envelope.Reason == "" || len(envelope.Reason) > 128 || strings.Trim(envelope.Reason, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" || envelope.Code == "AssignmentRefused" && envelope.Dispatch != "not_sent" || envelope.Code == "AssignmentUnresolved" && envelope.Dispatch != "unknown" {
+			return nil
+		}
+		failure.ActionID, failure.Reason = envelope.ActionID, envelope.Reason
+	}
 	if envelope.Code == "ReviewEditorConflict" {
 		var editor api.ReviewEditorResult
 		if json.Unmarshal(encoded, &editor) != nil || editor.Editor.ID == "" ||

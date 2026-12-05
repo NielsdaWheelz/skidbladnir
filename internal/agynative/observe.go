@@ -116,10 +116,81 @@ func (s statusLine) snapshot(at time.Time) (api.NativeStatus, api.AntigravityUsa
 	return n, u, s.Product == "antigravity" && n.Valid() && u.Valid()
 }
 
-// A callback can inherit TMUX from an unrelated process. Admit it only if its
-// own stock ancestor is still the actual foreground in the gateway's server.
-// ReadPaneProcesses resolves protected shells to their inner PTY.
-func Observe(ctx context.Context, input io.Reader) error {
+// foreground is a callback's proven origin: its own stock ancestor is still the
+// actual foreground of TMUX_PANE in the gateway's server. A callback can
+// inherit TMUX from an unrelated process. ReadPaneProcesses resolves protected
+// shells to their inner PTY.
+type foreground struct {
+	pane  string // terminal identity token and pane id
+	actor process.Observation
+	home  string // canonical native home
+}
+
+func callbackForeground(ctx context.Context) (foreground, bool, error) {
+	paneID := os.Getenv("TMUX_PANE")
+	if paneID == "" {
+		return foreground{}, false, nil
+	}
+	pid := process.PID(os.Getppid())
+	var actor process.Observation
+	for pid > 1 {
+		o, err := process.Observe(pid)
+		if err != nil {
+			return foreground{}, false, nil
+		}
+		if o.ExecutableBase() == "agy" {
+			if agent, ok := agentruntime.Classify(o); !ok || agent.Provider != agentruntime.ProviderAntigravity {
+				return foreground{}, false, nil
+			}
+			actor = o
+			break
+		}
+		pid = o.ParentPID
+	}
+	if actor.PID == 0 {
+		return foreground{}, false, nil
+	}
+	tmuxPath, err := exec.LookPath("tmux")
+	if err != nil {
+		return foreground{}, false, err
+	}
+	c, err := tmux.New(tmuxPath, "")
+	if err != nil {
+		return foreground{}, false, err
+	}
+	server, present, err := c.InspectServer(ctx)
+	if err != nil || !present || server.Identity.Epoch == "" {
+		return foreground{}, false, nil
+	}
+	panes, err := c.ReadPaneProcesses(ctx, server.Identity)
+	if err != nil {
+		return foreground{}, false, err
+	}
+	for _, p := range panes {
+		if p.PaneID != paneID {
+			continue
+		}
+		observed, err := process.ObserveForeground(process.PID(p.PID))
+		if err != nil || observed != actor {
+			continue
+		}
+		environment, err := process.ObserveForegroundEnvironment(process.PID(p.PID), actor)
+		if err != nil || !filepath.IsAbs(environment["HOME"]) {
+			return foreground{}, false, nil
+		}
+		home, err := filepath.EvalSymlinks(filepath.Join(environment["HOME"], ".gemini"))
+		if err != nil {
+			return foreground{}, false, nil
+		}
+		return foreground{pane: server.Identity.SessionToken(p.SessionID) + "/" + p.PaneID, actor: actor, home: home}, true, nil
+	}
+	return foreground{}, false, nil
+}
+
+func Observe(ctx context.Context, input io.Reader, assignment string) error {
+	if assignment != "" && !api.ValidUUID(assignment) {
+		return errors.New("invalid assignment id")
+	}
 	if os.Getenv("TMUX_PANE") == "" {
 		return nil
 	}
@@ -128,80 +199,28 @@ func Observe(ctx context.Context, input io.Reader) error {
 	if err != nil || len(data) > 1<<20 {
 		return errors.New("invalid native input")
 	}
-	pid := process.PID(os.Getppid())
-	var actor process.Observation
-	for pid > 1 {
-		o, err := process.Observe(pid)
-		if err != nil {
-			return nil
-		}
-		if o.ExecutableBase() == "agy" {
-			if agent, ok := agentruntime.Classify(o); !ok || agent.Provider != agentruntime.ProviderAntigravity {
-				return nil
-			}
-			actor = o
-			break
-		}
-		pid = o.ParentPID
-	}
-	if actor.PID == 0 {
-		return nil
-	}
-	tmuxPath, err := exec.LookPath("tmux")
-	if err != nil {
+	f, ok, err := callbackForeground(ctx)
+	if err != nil || !ok {
 		return err
 	}
-	c, err := tmux.New(tmuxPath, "")
-	if err != nil {
+	var native statusLine
+	if err := json.Unmarshal(data, &native); err != nil {
 		return err
 	}
-	server, present, err := c.InspectServer(ctx)
-	if err != nil || !present || server.Identity.Epoch == "" {
-		return nil
+	n, u, ok := native.snapshot(at)
+	if !ok {
+		return errors.New("invalid native activity")
 	}
-	panes, err := c.ReadPaneProcesses(ctx, server.Identity)
-	if err != nil {
+	if err := writeSample(ctx, "pane/"+f.pane, Sample{PID: f.actor.PID, Start: f.actor.StartIdentity, Login: native.Email, Plan: native.Plan, Status: n}); err != nil {
 		return err
 	}
-	paneID := os.Getenv("TMUX_PANE")
-	for _, p := range panes {
-		if p.PaneID != paneID {
-			continue
-		}
-		foreground, err := process.ObserveForeground(process.PID(p.PID))
-		if err != nil || foreground != actor {
-			continue
-		}
-		environment, err := process.ObserveForegroundEnvironment(process.PID(p.PID), actor)
-		if err != nil {
-			return nil
-		}
-		home := environment["HOME"]
-		if !filepath.IsAbs(home) {
-			return nil
-		}
-		home, err = filepath.EvalSymlinks(filepath.Join(home, ".gemini"))
-		if err != nil {
-			return nil
-		}
-		key := "pane/" + server.Identity.SessionToken(p.SessionID) + "/" + p.PaneID
-		var native statusLine
-		if err := json.Unmarshal(data, &native); err != nil {
-			return err
-		}
-		n, u, ok := native.snapshot(at)
-		if !ok {
-			return errors.New("invalid native activity")
-		}
-		sample := Sample{PID: actor.PID, Start: actor.StartIdentity, Login: native.Email, Plan: native.Plan, Status: n}
-		if err := writeSample(ctx, key, sample); err != nil {
-			return err
-		}
-		if err := writeUsage(ctx, home, HomeUsage{Login: native.Email, Plan: native.Plan, Reading: u}); err != nil {
+	if assignment != "" && api.ValidUUID(n.ConversationID) && native.Email != "" {
+		event := AssignmentEvent{At: at, Pane: f.pane, PID: f.actor.PID, Start: f.actor.StartIdentity, Home: f.home, Event: "Status", Conversation: n.ConversationID, Account: api.BriefSHA256(strings.ToLower(native.Email))}
+		if err := saveAssignmentEvent(ctx, assignment, event, n.ToolConfirmationPending != nil && *n.ToolConfirmationPending); err != nil {
 			return err
 		}
 	}
-	return nil
+	return writeUsage(ctx, f.home, HomeUsage{Login: native.Email, Plan: native.Plan, Reading: u})
 }
 
 func writeSample(ctx context.Context, key string, s Sample) error {

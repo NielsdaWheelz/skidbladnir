@@ -244,6 +244,8 @@ type QuotaReport struct {
 // effect may have happened, never replay; absent: the client infers. Target names a created
 // terminal whose creation follow-up failed.
 type Error struct {
+	ActionID string  `json:"actionId,omitempty"`
+	Reason   string  `json:"reason,omitempty"`
 	Target   *Target `json:"target,omitempty"`
 	Dispatch string  `json:"dispatch,omitempty"`
 	Code     string  `json:"code"`

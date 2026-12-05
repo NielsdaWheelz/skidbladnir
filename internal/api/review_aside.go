@@ -117,8 +117,11 @@ type ReviewAsideResult struct {
 }
 
 type ReviewInputResultAck struct {
-	SessionProtocol   string            `json:"sessionProtocol,omitempty"`
-	ReviewAsideResult ReviewAsideResult `json:"result"`
+	FinalItem         string             `json:"finalItem,omitempty"`
+	NoticeCount       *int               `json:"noticeCount,omitempty"`
+	SessionProtocol   string             `json:"sessionProtocol,omitempty"`
+	ReviewAsideResult ReviewAsideResult  `json:"result"`
+	Assignment        *AssignmentBinding `json:"assignment,omitempty"`
 }
 
 type ReviewAsideResultWrite struct {
@@ -145,15 +148,18 @@ func (r ReviewReceipt) ResultBinding() ReviewResultBinding {
 
 // Page is base64. Binding is present for a result sealed by the execution worker.
 type ReviewAsidePage struct {
-	Binding    *ReviewResultBinding `json:"binding,omitempty"`
-	ActionID   string               `json:"job_id"`
-	ActualRoot string               `json:"actualRoot"`
-	State      ReviewResultState    `json:"state"`
-	Reason     string               `json:"reason,omitempty"`
-	Length     int                  `json:"length" required:"true"`
-	SHA256     string               `json:"sha256"`
-	Offset     int                  `json:"offset" required:"true"`
-	Page       string               `json:"page" required:"true"`
+	FinalItem   string               `json:"finalItem,omitempty"`
+	NoticeCount *int                 `json:"noticeCount,omitempty"`
+	Binding     *ReviewResultBinding `json:"binding,omitempty"`
+	Assignment  *AssignmentBinding   `json:"assignment,omitempty"`
+	ActionID    string               `json:"job_id"`
+	ActualRoot  string               `json:"actualRoot"`
+	State       ReviewResultState    `json:"state"`
+	Reason      string               `json:"reason,omitempty"`
+	Length      int                  `json:"length" required:"true"`
+	SHA256      string               `json:"sha256"`
+	Offset      int                  `json:"offset" required:"true"`
+	Page        string               `json:"page" required:"true"`
 }
 
 func (p ReviewAsidePage) Result() ReviewAsideResult {

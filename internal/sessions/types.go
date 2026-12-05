@@ -36,9 +36,11 @@ type TerminalInput struct {
 
 type createInput struct {
 	TerminalInput
-	Profile       string
-	Model, Effort *string
-	Worker        *workerLaunch
+	Profile              string
+	Model, Effort        *string
+	Worker               *workerLaunch
+	assignmentGeneration string
+	assignmentLaunch     string // a qualified assignment command replaces the ordinary native launch
 }
 
 type workerLaunch struct {

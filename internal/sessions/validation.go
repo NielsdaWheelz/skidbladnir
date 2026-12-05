@@ -137,11 +137,6 @@ func (manager *Manager) nativeCommand(ctx context.Context, profile agentruntime.
 	if profile.Provider != agentruntime.ProviderAntigravity {
 		return profile.Command, nil
 	}
-	setup := newSessionError(ErrorProfileUnknown, "native agy launch unavailable: check the subscribed profile and stock executable")
-	if !filepath.IsAbs(manager.launchRouter) {
-		return "", setup
-	}
-	identity := []string{string(profile.Key), "antigravity", profile.Home}
 	var options []string
 	for _, opt := range []struct {
 		name  string
@@ -155,21 +150,32 @@ func (manager *Manager) nativeCommand(ctx context.Context, profile agentruntime.
 			options = append(options, opt.name, *opt.value)
 		}
 	}
-	check, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	args := append([]string{"check-native"}, identity...)
-	out, err := exec.CommandContext(check, manager.launchRouter, append(args, options...)...).Output()
-	lines := strings.Split(string(out), "\n")
-	if err != nil || len(lines) != 3 || lines[2] != "" || !validWorkspacePath(lines[0]) || !api.ValidSHA256(lines[1]) {
-		return "", setup
+	native, digest, err := manager.checkNative(ctx, profile, options)
+	if err != nil {
+		return "", err
 	}
-	launch := append([]string{manager.launchRouter, "launch-native"}, identity...)
-	launch = append(launch, lines[0], lines[1])
-	launch = append(launch, options...)
+	launch := append([]string{manager.launchRouter, "launch-native", string(profile.Key), "antigravity", profile.Home, native, digest}, options...)
 	for i, arg := range launch {
 		launch[i] = quoteLaunchArgument(arg)
 	}
 	return strings.Join(launch, " "), nil
+}
+
+// checkNative resolves the stock executable the router qualifies for this account.
+func (manager *Manager) checkNative(ctx context.Context, profile agentruntime.Profile, options []string) (string, string, error) {
+	setup := newSessionError(ErrorProfileUnknown, "native agy launch unavailable: check the subscribed profile and stock executable")
+	if !filepath.IsAbs(manager.launchRouter) {
+		return "", "", setup
+	}
+	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	args := append([]string{"check-native", string(profile.Key), "antigravity", profile.Home}, options...)
+	out, err := exec.CommandContext(check, manager.launchRouter, args...).Output()
+	lines := strings.Split(string(out), "\n")
+	if err != nil || len(lines) != 3 || lines[2] != "" || !validWorkspacePath(lines[0]) || !api.ValidSHA256(lines[1]) {
+		return "", "", setup
+	}
+	return lines[0], lines[1], nil
 }
 
 // A managed launch can only invoke the deployment router. Its read-only check

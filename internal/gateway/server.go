@@ -65,6 +65,7 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	maintenance.Go(func() { gateway.runPullWatches(ctx) })
 	maintenance.Go(func() { gateway.runWorktreeMoves(ctx) })
 	maintenance.Go(func() { gateway.runDelegations(ctx) })
+	maintenance.Go(func() { gateway.runAssignments(ctx) })
 	pendingSchedules, err := gateway.schedules.Running()
 	if err != nil {
 		gateway.logger.Warn("Schedule.RecoveryFailed", "error", err)

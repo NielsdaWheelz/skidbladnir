@@ -1,0 +1,731 @@
+package sessions
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+)
+
+// An assignment gives one fresh stock agy conversation one brief. Its custody:
+//
+//   - claim: the request digest and caller are durable before anything else.
+//     A replay observes the claim; any other reuse conflicts.
+//   - admission: the dev-server research helper is the only enforcer of the
+//     file-only scope. Without it, or when it rejects the grant, the claim is
+//     refused before any native contact.
+//   - dispatch: "unknown" is durable before tmux sees the pane. A lost answer
+//     never resubmits; an unresolved dispatch stays unknown.
+//   - binding: the first proven SessionStart in the created pane binds the
+//     stock process and conversation. The assignment binding exists only after
+//     provider-runtime proves the stock root reproduces the brief byte for byte.
+//   - notices: a dialog is the single unresolved tool request while the bound
+//     process's own status reports a pending confirmation.
+//   - seal: a bound completed or unknown answer is sealed once and retired by ack.
+//
+// Any changed foreground, home or conversation leaves the assignment unresolved.
+type Assignment struct {
+	InputID         string                 `json:"inputId"`
+	ExpectedLogin   string                 `json:"expectedLogin"`
+	LoginObserved   bool                   `json:"loginObserved,omitempty"`
+	Runtime         string                 `json:"runtime"`
+	FinalOccurrence string                 `json:"finalOccurrence,omitempty"`
+	Caller          string                 `json:"caller"`
+	BriefSHA256     string                 `json:"briefSha256"`
+	Home            string                 `json:"home"`
+	Terminal        *api.Target            `json:"terminal,omitempty"`
+	PID             processinfo.PID        `json:"pid,omitempty"`
+	Start           string                 `json:"start,omitempty"`
+	Conversation    string                 `json:"conversation,omitempty"`
+	Binding         *api.AssignmentBinding `json:"binding,omitempty"`
+	Notices         []AssignmentNotice     `json:"notices,omitempty"`
+	Result          *api.ReviewAsideResult `json:"result,omitempty"`
+	Unresolved      string                 `json:"unresolved,omitempty"`
+	Acknowledged    bool                   `json:"acknowledged,omitempty"`
+}
+
+// AssignmentNotice is one proven dialog. Its sequence is its position plus one.
+type AssignmentNotice struct {
+	ID      string `json:"id"`
+	Pending bool   `json:"pending"`
+}
+
+var ErrAssignmentAcknowledged = errors.New("assignment result acknowledged")
+
+func (manager *Manager) assignmentDir(id string) string {
+	return filepath.Join(filepath.Dir(manager.recovery.path), "agent-assignments", id)
+}
+
+func researchHelper() (string, error) {
+	if selected := os.Getenv("SKID_AGY_RESEARCH_HELPER"); selected != "" {
+		if !filepath.IsAbs(selected) {
+			return "", errors.New("research helper must be absolute")
+		}
+		return filepath.EvalSymlinks(selected)
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".local", "share", "dev-server", "agy-research"), err
+}
+
+func assignmentDigest(request api.AgentLaunchRequest, caller string) (string, error) {
+	encoded, err := json.Marshal(struct {
+		Request api.AgentLaunchRequest
+		Caller  string
+	}{request, caller})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(encoded)), nil
+}
+
+// Replays keep the original caller authority even when its parent is offline.
+func (manager *Manager) AssignmentReplay(ctx context.Context, id string, request api.AgentLaunchRequest, caller string) (api.AgentLaunchReceipt, bool, error) {
+	birth, err := manager.readBirth(id)
+	if errors.Is(err, os.ErrNotExist) {
+		return api.AgentLaunchReceipt{}, false, nil
+	}
+	if err != nil {
+		return api.AgentLaunchReceipt{}, true, err
+	}
+	digest, err := assignmentDigest(request, caller)
+	if err != nil {
+		return api.AgentLaunchReceipt{}, true, err
+	}
+	if birth.Assignment == nil || birth.Digest != digest {
+		return api.AgentLaunchReceipt{}, true, ErrAgentLaunchConflict
+	}
+	receipt, err := manager.observeAssignmentBirth(ctx, birth)
+	return receipt, true, err
+}
+
+// LaunchAssignment claims, admits and dispatches one assignment.
+func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request api.AgentLaunchRequest, caller string) (api.AgentLaunchReceipt, error) {
+	if !request.ValidAssignment(id) || caller == "" {
+		return api.AgentLaunchReceipt{}, errors.New("invalid native assignment")
+	}
+	if err := manager.acquire(ctx); err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	var confirmed tmuxclient.ServerIdentity
+	defer manager.finishMutation(ctx, &confirmed)
+	digest, err := assignmentDigest(request, caller)
+	if err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	birth, err := manager.readBirth(id)
+	if err == nil {
+		if birth.Digest != digest {
+			return api.AgentLaunchReceipt{}, ErrAgentLaunchConflict
+		}
+		return birth.Receipt, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return api.AgentLaunchReceipt{}, err
+	}
+	a := request.Assignment
+	profile, found := manager.Profile(agentruntime.ProfileKey(request.Profile))
+	account, accountErr := agentruntime.AccountScope(profile)
+	claim := &assignmentClaim{
+		InputID: a.InputID, Caller: caller, Profile: request.Profile, ExpectedAccount: request.ExpectedAccount,
+		BriefSHA256: api.BriefSHA256(a.Brief), CWD: request.CWD, Model: request.Model, Effort: request.Effort,
+		Parent: a.Parent, Grant: a.Grant, Billing: a.Billing, OwnConversationTaskControl: a.OwnConversationTaskControl,
+	}
+	birth = agentBirth{
+		Digest: digest, Provider: profile.Provider.String(), Account: account, Assignment: claim,
+		Receipt: api.AgentLaunchReceipt{LaunchID: id, NativeInput: &api.NativeInputDisposition{InputID: a.InputID}},
+	}
+	refuse := func(reason, message string) (api.AgentLaunchReceipt, error) {
+		birth.Receipt.State, birth.Receipt.NativeInput.State = "refused", "refused"
+		birth.Receipt.Reason, birth.Receipt.Message = reason, message+" nothing was started."
+		return birth.Receipt, manager.writeBirth(birth)
+	}
+	helper, helperErr := researchHelper()
+	switch {
+	case !found || profile.Provider != agentruntime.ProviderAntigravity:
+		return refuse("profile_unavailable", "this host has no enrolled agy profile with that key.")
+	case accountErr != nil || account != request.ExpectedAccount || profile.AccountEmail == "":
+		return refuse("account_changed", "the selected agy account changed.")
+	case request.Model != nil || request.Effort != nil:
+		return refuse("selection_unqualified", "explicit model and effort are not qualified for this native research grant.")
+	case a.Grant.Interaction != "default":
+		return refuse("plan_unsupported", "stock agy has no qualified plan mode for assignments.")
+	}
+	if info, err := os.Stat(helper); helperErr != nil || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return refuse("native_scope_unenforced", "this host has no research helper to enforce the file-only scope.")
+	}
+	runtime, err := exec.LookPath("provider-runtime-agy-assignment")
+	if err != nil || !filepath.IsAbs(runtime) {
+		return refuse("native_runtime_unavailable", "the native assignment reader is unavailable.")
+	}
+	runtime, err = filepath.EvalSymlinks(runtime)
+	if err != nil {
+		return refuse("native_runtime_unavailable", "the native assignment reader is unavailable.")
+	}
+	home, err := filepath.EvalSymlinks(profile.Home)
+	if err != nil {
+		return refuse("account_changed", "the selected agy home is unavailable.")
+	}
+	// The helper admits only a canonical private workspace named by the input.
+	dir := manager.assignmentDir(id)
+	if err := os.MkdirAll(filepath.Join(dir, a.InputID), 0o700); err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	work, brief := filepath.Join(dir, a.InputID), filepath.Join(dir, "brief")
+	// Intent precedes every contact. From here a lost answer observes "unknown".
+	birth.Receipt.State = "unknown"
+	birth.Receipt.NativeInput.State = "unresolved"
+	if err := manager.writeBirth(birth); err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	state := Assignment{
+		InputID: a.InputID, Caller: caller, BriefSHA256: claim.BriefSHA256,
+		Home: home, Runtime: runtime, ExpectedLogin: api.BriefSHA256(strings.ToLower(profile.AccountEmail)),
+	}
+	if err := writeAssignment(dir, state); err != nil {
+		return birth.Receipt, err
+	}
+	if err := privatefile.WriteFile(brief, []byte(a.Brief)); err != nil {
+		return birth.Receipt, err
+	}
+	grant, err := json.Marshal(struct {
+		InputID                    string               `json:"inputId"`
+		OwnConversationTaskControl bool                 `json:"ownConversationTaskControl"`
+		Files                      []api.AssignmentFile `json:"files"`
+	}{a.InputID, a.OwnConversationTaskControl, a.Files})
+	if err != nil {
+		return birth.Receipt, err
+	}
+	prepare, cancel := context.WithTimeout(ctx, 30*time.Second)
+	command := exec.CommandContext(prepare, helper, "prepare", work)
+	command.Stdin = bytes.NewReader(grant)
+	err = command.Run()
+	cancel()
+	if err != nil {
+		return refuse("grant_refused", "the research helper refused this grant or corpus.")
+	}
+	check, cancelCheck := context.WithTimeout(ctx, 15*time.Second)
+	output, err := exec.CommandContext(check, helper, "check", work).Output()
+	cancelCheck()
+	pin := strings.Split(string(output), "\n")
+	if err != nil || len(pin) != 3 || pin[2] != "" || !validWorkspacePath(pin[0]) || !api.ValidSHA256(pin[1]) {
+		return refuse("native_unavailable", "the stock agy executable could not be qualified.")
+	}
+	// The file-only primary always asks, even when the caller allowed more.
+	birth.Assignment.EffectiveGrant = &api.DelegationModes{Permission: "Supervised", Interaction: "default"}
+	if err := manager.writeBirth(birth); err != nil {
+		return birth.Receipt, err
+	}
+	launch := strings.Join([]string{quoteLaunchArgument(helper), "launch", quoteLaunchArgument(work), quoteLaunchArgument(pin[0]), quoteLaunchArgument(pin[1]), "<", quoteLaunchArgument(brief)}, " ")
+	terminal := createInput{
+		TerminalInput:    TerminalInput{CWD: work, NativeProfile: request.Profile, ExpectedAccount: request.ExpectedAccount},
+		assignmentLaunch: launch, assignmentGeneration: id,
+	}
+	created, err := manager.createLocked(ctx, terminal, nil, &confirmed)
+	target := created.Target()
+	if target == nil {
+		if errors.Is(err, ErrCreateDispatchUnknown) || ctx.Err() != nil {
+			return birth.Receipt, nil
+		}
+		return refuse("launch_refused", "the assignment terminal could not be created.")
+	}
+	state.Terminal = target
+	if err := writeAssignment(dir, state); err != nil {
+		return birth.Receipt, err
+	}
+	birth.Receipt.State, birth.Receipt.Target = "created", target
+	birth.Receipt.NativeInput.State = "claimed"
+	return birth.Receipt, manager.writeBirth(birth)
+}
+
+func writeAssignment(dir string, a Assignment) error {
+	data, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteFile(filepath.Join(dir, "state.json"), data)
+}
+
+func readAssignment(dir string) (Assignment, error) {
+	var a Assignment
+	data, err := privatefile.Read(filepath.Join(dir, "state.json"), 1<<20)
+	if err == nil {
+		err = strictjson.Decode(data, &a)
+	}
+	return a, err
+}
+
+// A restart only looks for the original raw generation. A recycled pane number
+// cannot become a child. Taking the mutation lock distinguishes a live launch
+// from an interrupted one before returning a terminal unknown.
+func (manager *Manager) observeAssignmentBirth(ctx context.Context, birth agentBirth) (api.AgentLaunchReceipt, error) {
+	if birth.Receipt.State == "unknown" {
+		if err := manager.acquire(ctx); err != nil {
+			return birth.Receipt, err
+		}
+		defer manager.release()
+		var err error
+		birth, err = manager.readBirth(birth.Receipt.LaunchID)
+		if err != nil {
+			return birth.Receipt, err
+		}
+		if birth.Receipt.State == "unknown" {
+			recovered, err := manager.recoverAssignmentTarget(ctx, birth.Receipt.LaunchID)
+			if err != nil {
+				return birth.Receipt, err
+			}
+			if recovered != nil {
+				state, err := readAssignment(manager.assignmentDir(birth.Receipt.LaunchID))
+				if err != nil {
+					return birth.Receipt, err
+				}
+				if state.Terminal != nil && *state.Terminal != *recovered {
+					return birth.Receipt, nil
+				}
+				state.Terminal = recovered
+				if err = writeAssignment(manager.assignmentDir(birth.Receipt.LaunchID), state); err != nil {
+					return birth.Receipt, err
+				}
+				birth.Receipt.State, birth.Receipt.Target = "created", recovered
+				if err = manager.writeBirth(birth); err != nil {
+					return birth.Receipt, err
+				}
+			}
+		}
+	}
+	disposition := &api.NativeInputDisposition{InputID: birth.Assignment.InputID, State: "unresolved"}
+	if birth.Receipt.State == "refused" {
+		disposition.State = "refused"
+	}
+	if birth.Receipt.State == "created" {
+		state, err := readAssignment(manager.assignmentDir(birth.Receipt.LaunchID))
+		if err != nil {
+			return birth.Receipt, err
+		}
+		if state.Terminal == nil || birth.Receipt.Target == nil || *state.Terminal != *birth.Receipt.Target {
+			return birth.Receipt, errors.New("assignment/launch targets differ")
+		}
+		birth.Receipt.Assignment = state.Binding
+		disposition.ProcessID, disposition.ProcessStart, disposition.ConversationID = int(state.PID), state.Start, state.Conversation
+		switch {
+		case state.Binding != nil:
+			disposition.State = "accepted"
+		case state.Unresolved == "":
+			disposition.State = "claimed"
+		}
+	}
+	birth.Receipt.NativeInput = disposition
+	return birth.Receipt, nil
+}
+
+func (manager *Manager) recoverAssignmentTarget(ctx context.Context, generation string) (*api.Target, error) {
+	server, present, err := manager.tmux.InspectServer(ctx)
+	if err != nil || !present {
+		return nil, err
+	}
+	raw, err := manager.tmux.ReadRawPanes(ctx, server.Identity)
+	if err != nil {
+		return nil, err
+	}
+	var target *api.Target
+	for id, owners := range raw {
+		for _, owner := range owners {
+			if owner.Generation != generation {
+				continue
+			}
+			if target != nil {
+				return nil, nil
+			}
+			target = &api.Target{TmuxID: id, IdentityToken: server.Identity.SessionToken(id), PaneID: owner.PaneID}
+		}
+	}
+	return target, nil
+}
+
+// AssignmentClaim reads the immutable claim and launch receipt for input.
+func (manager *Manager) AssignmentClaim(input string) (api.AgentLaunchReceipt, string, error) {
+	birth, err := manager.readBirth(api.AssignmentLaunchID(input))
+	if err != nil {
+		return api.AgentLaunchReceipt{}, "", err
+	}
+	if birth.Assignment == nil || birth.Assignment.InputID != input {
+		return api.AgentLaunchReceipt{}, "", os.ErrNotExist
+	}
+	return birth.Receipt, birth.Assignment.Caller, nil
+}
+
+// ReconcileAssignment advances a created assignment from its recorded native
+// evidence and returns its custody record.
+func (manager *Manager) ReconcileAssignment(ctx context.Context, input string) (Assignment, error) {
+	receipt, _, err := manager.AssignmentClaim(input)
+	if err != nil {
+		return Assignment{}, err
+	}
+	dir := manager.assignmentDir(receipt.LaunchID)
+	if receipt.State != "created" {
+		return Assignment{}, nil
+	}
+	lock, err := privatefile.Lock(ctx, filepath.Join(dir, "state.lock"))
+	if err != nil {
+		return Assignment{}, err
+	}
+	defer lock.Close()
+	a, err := readAssignment(dir)
+	if err != nil || a.Result != nil || a.Unresolved != "" || a.Terminal == nil {
+		return a, err
+	}
+	before, _ := json.Marshal(a)
+	err = manager.advanceAssignment(ctx, dir, &a)
+	if err != nil && a.Binding != nil && a.Result == nil {
+		a.Unresolved = ""
+	} // Retain notices and binding; retry an incomplete seal.
+	if after, _ := json.Marshal(a); !bytes.Equal(before, after) {
+		if writeErr := writeAssignment(dir, a); writeErr != nil {
+			return Assignment{}, errors.Join(err, writeErr)
+		}
+	}
+	return a, err
+}
+
+func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *Assignment) error {
+	events, err := agynative.AssignmentEvents(ctx, a.InputID)
+	if err != nil {
+		return err
+	}
+	pane := a.Terminal.IdentityToken + "/" + a.Terminal.PaneID
+	var stop *agynative.AssignmentEvent
+	resolved := map[string]bool{}
+	for _, e := range events {
+		if e.Pane != pane {
+			continue
+		}
+		if a.PID == 0 {
+			if e.Event != "SessionStart" {
+				continue
+			}
+			if e.Home != a.Home {
+				a.Unresolved = "home_changed"
+				return nil
+			}
+			a.PID, a.Start, a.Conversation = e.PID, string(e.Start), e.Conversation
+		}
+		switch {
+		case e.PID != a.PID || string(e.Start) != a.Start:
+			a.Unresolved = "foreground_changed"
+		case e.Conversation != a.Conversation || e.Home != a.Home:
+			a.Unresolved = "conversation_changed"
+		}
+		if a.Unresolved != "" {
+			return manager.sealUnresolved(dir, a)
+		}
+		switch e.Event {
+		case "Status":
+			if e.Account != a.ExpectedLogin {
+				a.Unresolved = "account_changed"
+				return manager.sealUnresolved(dir, a)
+			}
+			a.LoginObserved = true
+			if e.Tool != "" && !containsNotice(a.Notices, e.Tool) {
+				a.Notices = append(a.Notices, AssignmentNotice{ID: e.Tool, Pending: true})
+			}
+		case "PostToolUse":
+			resolved[e.Tool] = true
+		case "Stop":
+			stop = &e
+		}
+	}
+	if a.PID == 0 {
+		target, err := manager.recoverAssignmentTarget(ctx, api.AssignmentLaunchID(a.InputID))
+		if err != nil {
+			return err
+		}
+		if target == nil || *target != *a.Terminal {
+			a.Unresolved = "foreground_unconfirmed"
+		}
+		return nil
+	}
+	for i := range a.Notices {
+		a.Notices[i].Pending = a.Notices[i].Pending && !resolved[a.Notices[i].ID]
+	}
+	if !a.LoginObserved {
+		if assignmentProcessGone(a) {
+			a.Unresolved = "account_unverified"
+		}
+		return nil
+	}
+	reply, err := assignmentRuntime(ctx, *a, stop, 0)
+	if err != nil {
+		if stop == nil && assignmentProcessGone(a) {
+			a.Unresolved = "exited_without_close"
+			return manager.sealUnresolved(dir, a)
+		}
+		return err
+	}
+	if reply.Conversation != "" && reply.Conversation != a.Conversation {
+		return errors.New("reader conversation does not match assignment")
+	}
+	if reply.Root != nil {
+		if reply.Conversation != a.Conversation || reply.Root.OccurrenceID == "" || !api.ValidUUID(reply.Root.ExecutionID) || reply.Root.SHA256 != a.BriefSHA256 {
+			return errors.New("reader root does not match assignment")
+		}
+		bound := api.AssignmentBinding{InputID: a.InputID, BriefSHA256: a.BriefSHA256, ConversationID: a.Conversation, AcceptedItem: reply.Root.OccurrenceID, ActualRoot: reply.Root.ExecutionID}
+		if a.Binding != nil && *a.Binding != bound {
+			a.Unresolved = "root_changed"
+			return manager.sealUnresolved(dir, a)
+		}
+		a.Binding = &bound
+	}
+	switch reply.State {
+	case "completed":
+		return manager.sealAnswer(ctx, dir, a, stop, reply)
+	case "unknown":
+		a.Unresolved = reply.Reason
+		return manager.sealUnresolved(dir, a)
+	}
+	if stop == nil {
+		if assignmentProcessGone(a) {
+			a.Unresolved = "exited_without_close"
+			return manager.sealUnresolved(dir, a)
+		}
+	}
+	return nil
+}
+
+func assignmentProcessGone(a *Assignment) bool {
+	o, err := processinfo.Observe(a.PID)
+	return errors.Is(err, processinfo.ErrProcessAbsent) || err == nil && string(o.StartIdentity) != a.Start
+}
+
+func containsNotice(notices []AssignmentNotice, id string) bool {
+	for _, n := range notices {
+		if n.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// An unbound assignment has no seal: without a proven root nothing may answer it.
+func (manager *Manager) sealUnresolved(dir string, a *Assignment) error {
+	if a.Binding == nil {
+		return nil
+	}
+	if err := privatefile.WriteFile(filepath.Join(dir, "result"), nil); err != nil {
+		return err
+	}
+	empty := sha256.Sum256(nil)
+	a.Result = &api.ReviewAsideResult{ActualRoot: a.Binding.ActualRoot, State: api.ReviewResultUnknown, Reason: a.Unresolved, SHA256: hex.EncodeToString(empty[:])}
+	return nil
+}
+
+func (manager *Manager) sealAnswer(ctx context.Context, dir string, a *Assignment, stop *agynative.AssignmentEvent, first runtimeResult) error {
+	final := first.Final
+	if stop == nil || stop.FullyIdle == nil || !*stop.FullyIdle || final == nil || a.Binding == nil || final.OccurrenceID == "" || !api.ValidSHA256(final.SHA256) {
+		return errors.New("reader did not bind final")
+	}
+	if final.Bytes <= 0 || final.Bytes > api.ReviewResultLimit {
+		a.Unresolved = "final_unsupported"
+		return manager.sealUnresolved(dir, a)
+	}
+	var answer []byte
+	for page := first; ; {
+		if page.State != "completed" || page.Final == nil || page.Root == nil || page.Conversation != a.Conversation || page.Root.ExecutionID != a.Binding.ActualRoot || page.Root.SHA256 != a.BriefSHA256 || page.Root.OccurrenceID != a.Binding.AcceptedItem ||
+			page.Final.OccurrenceID != final.OccurrenceID || page.Final.SHA256 != final.SHA256 || page.Final.Bytes != final.Bytes || page.Final.Offset != len(answer) {
+			return errors.New("assignment final pages disagree")
+		}
+		chunk, err := base64.StdEncoding.Strict().DecodeString(page.Final.ChunkBase64)
+		if err != nil {
+			return err
+		}
+		if len(chunk) == 0 || len(chunk) > final.Bytes-len(answer) {
+			return errors.New("reader final page made invalid progress")
+		}
+		answer = append(answer, chunk...)
+		if page.Final.NextOffset == nil {
+			break
+		}
+		if *page.Final.NextOffset != len(answer) || len(answer) > final.Bytes {
+			return errors.New("assignment final pages disagree")
+		}
+		if page, err = assignmentRuntime(ctx, *a, stop, len(answer)); err != nil {
+			return err
+		}
+	}
+	sum := sha256.Sum256(answer)
+	if len(answer) != final.Bytes || hex.EncodeToString(sum[:]) != final.SHA256 {
+		return errors.New("assignment final does not match its digest")
+	}
+	if len(answer) > api.ReviewResultLimit || !utf8.Valid(answer) || bytes.IndexByte(answer, 0) >= 0 {
+		a.Unresolved = "final_unsupported"
+		return manager.sealUnresolved(dir, a)
+	}
+	if err := privatefile.WriteFile(filepath.Join(dir, "result"), answer); err != nil {
+		return err
+	}
+	a.FinalOccurrence = final.OccurrenceID
+	a.Result = &api.ReviewAsideResult{ActualRoot: a.Binding.ActualRoot, State: api.ReviewResultAnswered, Length: len(answer), SHA256: final.SHA256}
+	return nil
+}
+
+type runtimeResult struct {
+	Conversation string `json:"conversationId"`
+	State        string `json:"state"`
+	Reason       string `json:"reason"`
+	Root         *struct {
+		OccurrenceID string `json:"occurrenceId"`
+		ExecutionID  string `json:"executionId"`
+		SHA256       string `json:"sha256"`
+	} `json:"root"`
+	Final *struct {
+		OccurrenceID string `json:"occurrenceId"`
+		Bytes        int    `json:"bytes"`
+		SHA256       string `json:"sha256"`
+		Offset       int    `json:"offset"`
+		ChunkBase64  string `json:"chunkBase64"`
+		NextOffset   *int   `json:"nextOffset"`
+	} `json:"final"`
+}
+
+// assignmentRuntime asks provider-runtime, the only native transcript decoder.
+// "unavailable" is transient; any other refusal leaves the assignment unknown.
+func assignmentRuntime(ctx context.Context, a Assignment, stop *agynative.AssignmentEvent, offset int) (runtimeResult, error) {
+	type closeEvidence struct {
+		FullyIdle           bool   `json:"fullyIdle"`
+		TerminationReason   string `json:"terminationReason"`
+		LastUserInputSHA256 string `json:"lastUserInputSha256"`
+	}
+	request := struct {
+		Home           string         `json:"home"`
+		ConversationID string         `json:"conversationId"`
+		BriefSHA256    string         `json:"briefSha256"`
+		Close          *closeEvidence `json:"close,omitempty"`
+		FinalOffset    int            `json:"finalOffset"`
+	}{Home: a.Home, ConversationID: a.Conversation, BriefSHA256: a.BriefSHA256, FinalOffset: offset}
+	if stop != nil {
+		if stop.FullyIdle == nil || stop.LastUserInputSHA256 == "" {
+			return runtimeResult{State: "unknown", Reason: "close_incomplete"}, nil
+		}
+		request.Close = &closeEvidence{*stop.FullyIdle, stop.TerminationReason, stop.LastUserInputSHA256}
+	}
+	input, err := json.Marshal(request)
+	if err != nil {
+		return runtimeResult{}, err
+	}
+	call, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	command := exec.CommandContext(call, a.Runtime)
+	command.Stdin = bytes.NewReader(input)
+	output, runErr := command.Output()
+	var reply struct {
+		OK     bool          `json:"ok"`
+		Result runtimeResult `json:"result"`
+		Error  *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(output, &reply); err != nil {
+		return runtimeResult{}, errors.Join(errors.New("provider-runtime unavailable"), runErr)
+	}
+	switch {
+	case reply.OK && runErr == nil:
+		switch reply.Result.State {
+		case "pending", "completed":
+			return reply.Result, nil
+		case "unknown":
+			if reply.Result.Reason != "" && len(reply.Result.Reason) <= 128 && strings.Trim(reply.Result.Reason, "abcdefghijklmnopqrstuvwxyz0123456789_") == "" {
+				return reply.Result, nil
+			}
+		}
+		return runtimeResult{State: "unknown", Reason: "runtime_response_invalid"}, nil
+	case reply.Error != nil && reply.Error.Code == "unavailable":
+		return runtimeResult{}, errors.New("provider-runtime store unavailable")
+	case reply.Error != nil:
+		return runtimeResult{State: "unknown", Reason: "runtime_" + reply.Error.Code}, nil
+	}
+	return runtimeResult{}, errors.Join(errors.New("provider-runtime answer invalid"), runErr)
+}
+
+// AssignmentAnswer returns the sealed bytes until acknowledgement retires them.
+func (manager *Manager) AssignmentAnswer(input string, a Assignment) ([]byte, error) {
+	if a.Acknowledged {
+		return nil, ErrAssignmentAcknowledged
+	}
+	data, err := privatefile.Read(filepath.Join(manager.assignmentDir(api.AssignmentLaunchID(input)), "result"), api.ReviewResultLimit)
+	if err == nil && (len(data) != a.Result.Length || fmt.Sprintf("%x", sha256.Sum256(data)) != a.Result.SHA256) {
+		err = errors.New("assignment seal does not match its result")
+	}
+	return data, err
+}
+
+// AckAssignment retires a sealed result after custody transfers. The caller
+// echoes the exact seal and binding; a repeat observes the retirement.
+func (manager *Manager) AckAssignment(ctx context.Context, input string, ack api.ReviewInputResultAck) error {
+	dir := manager.assignmentDir(api.AssignmentLaunchID(input))
+	lock, err := privatefile.Lock(ctx, filepath.Join(dir, "state.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	a, err := readAssignment(dir)
+	if err != nil {
+		return err
+	}
+	if a.Result == nil || a.Binding == nil || ack.Assignment == nil || ack.NoticeCount == nil || *ack.NoticeCount != len(a.Notices) || a.FinalOccurrence != ack.FinalItem || *a.Result != ack.ReviewAsideResult || *a.Binding != *ack.Assignment {
+		return errors.New("acknowledgement does not match the sealed assignment result")
+	}
+	if !a.Acknowledged {
+		a.Acknowledged = true
+		if err := writeAssignment(dir, a); err != nil {
+			return err
+		}
+	}
+	return privatefile.WriteFile(filepath.Join(dir, "result"), nil)
+}
+
+// AssignmentCaller names the member that claimed an assignment birth.
+func (manager *Manager) AssignmentCaller(id string) (string, error) {
+	birth, err := manager.readBirth(id)
+	if err != nil {
+		return "", err
+	}
+	if birth.Assignment == nil {
+		return "", os.ErrNotExist
+	}
+	return birth.Assignment.Caller, nil
+}
+
+// ActiveAssignments lists created assignments that still await a seal.
+func (manager *Manager) ActiveAssignments() ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(filepath.Dir(manager.recovery.path), "agent-assignments"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var inputs []string
+	for _, entry := range entries {
+		a, e := readAssignment(manager.assignmentDir(entry.Name()))
+		if e == nil && a.Terminal != nil && a.Result == nil && a.Unresolved == "" {
+			inputs = append(inputs, a.InputID)
+		}
+	}
+	return inputs, err
+}
