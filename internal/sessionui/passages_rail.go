@@ -18,6 +18,7 @@ type passageCheckout struct {
 	report     *checkout.Report
 	diff       *api.ReviewPage
 	request    api.ReviewPageRequest
+	epoch      string
 	err        error
 }
 
@@ -40,6 +41,9 @@ func (p *passageView) handoffCheckoutReview(target pointerTarget) tea.Cmd {
 	if expected != target || pr.Number <= 0 || checkout.PullRequestNumber(pr.URL) != pr.Number {
 		p.notice = listingChanged
 		return nil
+	}
+	if target.kind == pointerVisitReview && p.canPickPull() && report.Folder == p.latest.WorkspaceCWD {
+		return p.openPullPicker(false)
 	}
 	ctx, generation := p.ctx, p.gitReview
 	if target.kind == pointerCopyReview {
@@ -102,7 +106,7 @@ func (p *passageView) retireCheckout() {
 	p.gitLane.fence()
 	p.gitLane.flight, p.gitLane.trailing = 0, false
 	p.gitReview++
-	p.checkout, p.gitFiles, p.gitHeadingY, p.gitShelfWidth = nil, nil, -1, 0
+	p.checkout = nil
 	p.gitCopyReview = pointerTarget{}
 	p.gitError, p.gitReadAt = "", time.Time{}
 }
@@ -113,11 +117,11 @@ func (p *passageView) checkoutReview(file *api.ReviewFile) tea.Cmd {
 	}
 	req := checkoutRequest(p.ref, p.checkout.Folder, file, "uncommitted", "")
 	p.gitReview++
-	id, ctx, client, machine := p.gitReview, p.ctx, p.client, p.ref.Machine
+	id, ctx, client, machine, epoch := p.gitReview, p.ctx, p.client, p.ref.Machine, p.latest.Epoch
 	return func() tea.Msg {
 		var page api.ReviewPage
 		err := client.Review(ctx, machine, http.MethodPost, "/v1/review-pages", req, &page)
-		return passageCheckout{view: p, generation: id, diff: &page, request: req, err: err}
+		return passageCheckout{view: p, generation: id, diff: &page, request: req, epoch: epoch, err: err}
 	}
 }
 
@@ -126,7 +130,7 @@ func (p *passageView) acceptCheckout(message passageCheckout) tea.Cmd {
 		return nil
 	}
 	if message.diff != nil {
-		if message.generation != p.gitReview {
+		if message.generation != p.gitReview || message.epoch != p.latest.Epoch || !p.workCurrent || p.latest.WorkspaceCWD != message.request.Worktree {
 			return nil
 		}
 		if message.err != nil {
@@ -134,7 +138,7 @@ func (p *passageView) acceptCheckout(message passageCheckout) tea.Cmd {
 			return nil
 		}
 		p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: message.request,
-			book: capturedPage(*message.diff), width: p.width, height: p.height}
+			fileEpoch: message.epoch, workspace: p.latest.WorkspaceCWD, book: capturedPage(*message.diff), width: p.width, height: p.height}
 		return nil
 	}
 	if _, current := p.gitLane.land(message.generation); !current {
@@ -143,7 +147,6 @@ func (p *passageView) acceptCheckout(message passageCheckout) tea.Cmd {
 	if message.report == nil || p.checkout != nil && (message.report.Folder != p.checkout.Folder ||
 		sideBranch(message.report.Repository) != sideBranch(p.checkout.Repository)) {
 		p.gitReview++
-		p.gitFiles, p.gitHeadingY, p.gitShelfWidth = nil, -1, 0
 		p.gitCopyReview = pointerTarget{}
 	}
 	p.checkout, p.gitReadAt, p.gitError = message.report, time.Now(), ""

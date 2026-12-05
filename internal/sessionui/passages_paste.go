@@ -179,7 +179,7 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 				p.openAttachmentPicker()
 				return p.preparePastedFiles()
 			}
-			cmd, saved := p.tryInsertText(text)
+			cmd, saved := p.replaceEditor(start, end, []api.ReviewSegment{{Text: &text}})
 			if saved {
 				offer.draft = slices.Clone(*current)
 				after := passageJoin(slices.Concat(left, []api.ReviewSegment{{Text: &kept}}, right))

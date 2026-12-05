@@ -95,6 +95,7 @@ type checkoutDiff struct {
 	codeRows   map[int][]int      // per block, first bytes of its whole source lines
 	rowsY      []int              // screen offset of each painted text row
 
+	fileEpoch     string // selected checkout file; the diff request itself is scoped by worktree
 	visualCancel  context.CancelFunc
 	workspace     string
 	editor        bool

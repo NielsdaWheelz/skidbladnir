@@ -63,6 +63,10 @@ func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.
 }
 
 func (p *passageView) recheckDiff() {
+	if p.diff != nil && p.diff.fileEpoch != "" && (p.diff.fileEpoch != p.latest.Epoch || !p.workCurrent || p.diff.workspace != p.latest.WorkspaceCWD) {
+		p.diff = nil
+		p.notice = "diff scope changed · reopen"
+	}
 	if p.diff == nil || p.diff.request.Epoch == "" {
 		return
 	}
@@ -114,7 +118,7 @@ func (m *checkoutDiff) selectedFile() (api.ReviewSource, bool) {
 		}
 		s.Worktree, s.NewPath = "", rel
 	}
-	return s, (m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && s.NewPath != ""
+	return s, (m.fileEpoch != "" && m.request.File != nil && s.NewPath == m.request.File.Path || m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && s.NewPath != ""
 }
 
 func (m *checkoutDiff) inWorkspace(source api.ReviewSource) bool {
@@ -129,7 +133,7 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 	m := p.diff
 	source, file := m.selectedFile()
 	folder := key == "O"
-	if (!file && !folder) || p.latest.Target == nil || p.latest.Epoch != m.request.Epoch || m.workspace != p.latest.WorkspaceCWD {
+	if (!file && !folder) || p.latest.Target == nil || (p.latest.Epoch != m.request.Epoch && p.latest.Epoch != m.fileEpoch) || m.workspace != p.latest.WorkspaceCWD {
 		return nil
 	}
 	if key == "enter" {

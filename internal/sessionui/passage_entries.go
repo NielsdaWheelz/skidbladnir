@@ -55,7 +55,7 @@ type stepFacts struct {
 type entry struct {
 	step         *stepFacts
 	stretch      int
-	over, work   bool
+	over, work, changes bool
 	fold, detail string
 }
 
@@ -76,7 +76,14 @@ func entries(page api.ReviewPage) []entry {
 	blocks := page.Blocks
 	out := make([]entry, len(blocks))
 	steps := make(map[string]*stepFacts)
+	edited := make(map[api.ReviewWork]bool)
 	for i, b := range blocks {
+		if b.IsNativeEdit() {
+			if turn, ok := recordedTurn(page, b); ok && !edited[turn] {
+				out[i].changes = true
+				edited[turn] = true
+			}
+		}
 		s := b.Step
 		if s == nil || s.ID == "" {
 			continue

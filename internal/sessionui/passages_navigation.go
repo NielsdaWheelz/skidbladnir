@@ -155,8 +155,9 @@ func (p *passageView) cancelSeek() tea.Cmd {
 	p.seekCancel()
 	request := *p.seekRequest
 	p.seekRequest, p.seekCancel = nil, nil
+	p.quoteDraft = nil
 	p.searching = false
-	if request.Seek.Continuation == "" || request.Conversation == nil {
+	if request.Seek == nil || request.Seek.Continuation == "" || request.Conversation == nil {
 		return nil
 	}
 	request.Seek = &api.ReviewSeek{Cancel: true, Continuation: request.Seek.Continuation}

@@ -259,7 +259,7 @@ func (m *model) sideLines() []line {
 			if sections[0].heading != nil {
 				visible := files[:shown[0]]
 				resolveVisible := slices.ContainsFunc(button, func(part span) bool { return part.text == "resolve " })
-				rows := uncommittedRows(report.Repository, visible, panelEdge-1, resolveVisible)
+				rows := uncommittedRows(report.Repository, visible, panelEdge-1, resolveVisible, "uncommitted")
 				for i, row := range rows {
 					target := pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: "uncommitted"}
 					if i > 0 {

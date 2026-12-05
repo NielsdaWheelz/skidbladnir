@@ -66,7 +66,7 @@ type pointerTarget struct {
 	paste                  *pastedFileOffer
 	section, value, branch string
 	reviewTarget           string // exact published branch and base for creating a PR
-	folder                 string
+	folder, epoch          string
 	editor                 string
 }
 
@@ -312,14 +312,13 @@ func (m *model) header(room int) line {
 		box := line{slash, {text: "  "}}
 		room -= box.width()
 		if m.view.kind == viewSearch {
-			listed, retained := len(m.rows), 0
-			if m.guest {
-				listed--
+			listed := 0
+			for _, node := range m.nodes {
+				if node.searchMatch {
+					listed++
+				}
 			}
-			for _, peer := range m.peers {
-				retained += len(peer.Sessions)
-			}
-			count := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(retained)
+			count := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(len(m.nodes)) + " sessions"
 			if ansi.StringWidth(words.text+count) <= room {
 				return append(box, words, span{text: count, role: quietRole})
 			}

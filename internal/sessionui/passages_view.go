@@ -70,12 +70,6 @@ type passageChip struct {
 	quote       *api.ReviewComment
 }
 
-type passageCheckoutHit struct {
-	folder     string
-	generation uint64
-	file       api.ReviewFile // zero for the heading
-}
-
 type passageView struct {
 	now           func() time.Time
 	heardAt       time.Time
@@ -140,15 +134,11 @@ type passageView struct {
 	checkout          *checkout.Report
 	diff              *checkoutDiff
 	ground            *ground
-	gitHit            *passageCheckoutHit
-	gitHeadingY       int
-	gitShelfWidth     int
 	gitError          string
 	gitReadAt         time.Time
 	gitLane           lane
 	gitReview         uint64
 	gitTargetMissing  bool
-	gitFiles          map[int]api.ReviewFile
 	gitCopyReview     pointerTarget
 	seekGeneration    uint64
 	journal           string
@@ -217,7 +207,12 @@ type passageView struct {
 	textW             int
 	shelfX            int
 	shelfY            int
-	copyY             int
+	readButtons       []readingButton
+	clickedRead       readingButton
+	pressedRead       readingButton
+	revealMessage     bool
+	dragStart         transcriptPos
+	quoteDraft        *readingDraft
 	drag              bool
 	save              bool
 	copy              string
@@ -380,6 +375,12 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		defer p.checkPromptHistory(msg)
+	}
+	if p.seekRequest != nil && p.seekRequest.Seek == nil {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg, tea.BlurMsg:
+			p.cancelSeek()
+		}
 	}
 	switch k := msg.(type) {
 	case tea.KeyPressMsg:
@@ -544,6 +545,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.notice = "could not copy pr url"
 			}
 		}
+	case readingMessageResult:
+		return p, p.receiveMessage(event)
 	case passageRead:
 		cmd := p.accept(event)
 		if event.view == p && event.kind == passageLatest && p.wantedWork != nil && (event.err != nil || p.latest.Revision != "" || p.workCurrent) {
@@ -799,6 +802,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.inputHistory != nil || p.workspacePicker != nil || p.threadPicker != nil || p.attachmentPicker != nil || p.transcript != nil && p.transcript.mode != "" {
 			return p, nil
 		}
+
 		if p.answer != nil {
 			if wheel, ok := event.(tea.MouseWheelMsg); ok {
 				switch wheel.Button {
@@ -882,6 +886,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return p, nil
 		}
+
 		if p.answer != nil {
 			p.pasteAnswer(event.Content, plain)
 			return p, nil

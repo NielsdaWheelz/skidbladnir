@@ -43,12 +43,8 @@ func (p *passageView) View() tea.View {
 	frameWidth, frameHeight := p.width, p.height
 	button := p.figureButton
 	hits := p.familyShelf.hits
+	readButtons := p.readButtons
 	prompt := p.promptHit
-	x, width, heading, files := p.shelfX, p.gitShelfWidth, p.gitHeadingY, p.gitFiles
-	folder, generation := "", p.gitReview
-	if p.checkout != nil {
-		folder = p.checkout.Folder
-	}
 	var shell shellViewport
 	if p.terminalDrawer != nil {
 		shell = p.terminalDrawer.painted
@@ -56,8 +52,8 @@ func (p *passageView) View() tea.View {
 	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
 		p.shellHit = shell
 		mouse := msg.Mouse()
+		p.clickedRead = readingButtonAt(readButtons, mouse.X, mouse.Y)
 		p.familyShelf.painted = hitFamily(hits, mouse.X, mouse.Y)
-		p.gitHit = nil
 		p.clickedFigure = nil
 		click, ok := msg.(tea.MouseClickMsg)
 		p.clickedAnswer = answerHit{}
@@ -79,11 +75,6 @@ func (p *passageView) View() tea.View {
 			click.X >= prompt.x && click.X < prompt.x+prompt.width {
 			p.promptClick = prompt
 		}
-		if ok && click.Button == tea.MouseLeft && click.X >= x && click.X < x+width {
-			if file, listed := files[click.Y]; listed || click.Y == heading {
-				p.gitHit = &passageCheckoutHit{folder: folder, generation: generation, file: file}
-			}
-		}
 		return nil
 	}
 	return view
@@ -92,10 +83,10 @@ func (p *passageView) View() tea.View {
 func (p *passageView) paint() string {
 	p.panelHits = nil
 	p.promptHit = promptHint{}
-	p.shelfX, p.copyY, p.composerY = -1, -1, -1
+	p.shelfX, p.composerY = -1, -1
+	p.readButtons = nil
 	p.familyShelf.hits = nil // the last flushed view retains its own hit map
 	p.rows, p.chips, p.shelfRows = nil, nil, 0
-	p.gitFiles, p.gitHeadingY, p.gitShelfWidth = nil, -1, 0
 	p.startX, p.startY = 0, 1
 	rail := 0
 	switch {
@@ -313,6 +304,9 @@ func (p *passageView) paint() string {
 		stage(bottom, p.ground.renderLine(frameLine(live, stop, p.textW)))
 	}
 	if p.child == nil || p.focus != passageEditor {
+		if p.answer == nil && p.commandsMenu == nil && !p.modelOpen() && p.window.WorkInspection == nil {
+			bottom = p.paintReadingActions(bottom, stage)
+		}
 		if p.window.OmittedBefore {
 			stage(p.startY, "  unavailable text before this window")
 			p.startY++
@@ -379,45 +373,16 @@ func (p *passageView) paint() string {
 }
 
 func (p *passageView) footerHint() string {
-	if p.copy != "" && p.window.WorkInspection == nil {
-		p.copyY = p.height - 1
-		hint := "copy"
-		if p.focus == passageConversation && p.selectedOutputBlock() != nil {
-			hint += " · o output actions"
-		}
-		return hint
-	} else if p.focus == passageShelf && p.familyShelf.tree == nil && p.familyShelf.selected.kind == 0 && len(p.shelf) > 0 {
+	if p.focus == passageShelf && p.familyShelf.tree == nil && p.familyShelf.selected.kind == 0 && len(p.shelf) > 0 {
 		return "q quote  n note  a ask  j jump  x remove"
 	} else if p.focus == passageConversation && p.book.caret != p.book.anchor {
-		return "enter save · shift+arrows select · esc composer"
+		return "shift+arrows select · esc composer"
+	} else if p.focus == passageConversation && p.book.caret.place == changesPlace && p.book.caret.block < len(p.book.entries) && p.book.entries[p.book.caret.block].changes {
+		return "enter open changes · ↑↓ messages · esc composer"
 	} else if p.focus == passageConversation && p.book.caret.block >= 0 && p.book.caret.block < len(p.book.page.Blocks) && (p.book.caret.place != bytesPlace || p.book.page.Blocks[p.book.caret.block].Source.Kind == "pane-output") {
 		return "enter expand/collapse · ↑↓ read · esc composer"
 	} else if p.focus == passageConversation && p.window.WorkInspection != nil {
 		return "↑↓/pgup/pgdn read · r refresh inspection · esc back"
-	} else if app := p.selectedApp(); p.focus == passageConversation && app != nil {
-		hint := "v open app · " + displaytext.SingleLine(app.Title)
-		if !localAppViewerAvailable() {
-			hint = "app · " + displaytext.SingleLine(app.Title) + " · no supported viewer"
-		} else if p.appViewer != nil {
-			hint = "v close app viewer"
-		}
-		return hint
-	} else if p.focus == passageConversation && p.selectedForkTurn() != "" {
-		hint := "f fork through this turn"
-		if p.selectedOutputBlock() != nil {
-			hint = "o output actions · " + hint
-		}
-		if p.selectedPrompt() != nil {
-			hint = "e edit from here · " + hint
-		}
-		if p.selectedDetailBlock() != nil {
-			hint = p.detailLabel(hint + " · d ")
-		}
-		return hint
-	} else if p.focus == passageConversation && p.selectedOutputBlock() != nil {
-		return "o output actions · pgup/pgdn read · esc back"
-	} else if p.focus == passageConversation && p.selectedDetailBlock() != nil {
-		return p.detailLabel("d ") + " · pgup/pgdn read · esc back"
 	} else if p.focus == passageConversation && p.window.WorkID != "" {
 		return "pgup/pgdn read · r latest work output · esc back"
 	} else if p.focus == passageEditor && p.child == nil {
@@ -435,7 +400,7 @@ func (p *passageView) footerHint() string {
 		return displaytext.SingleLine(hint)
 	}
 	if p.focus == passageConversation {
-		return "↑↓ read · shift+arrows select · esc composer"
+		return "↑↓ messages · shift+arrows select · esc composer"
 	}
 	if p.focus == passageShelf {
 		return "↑↓ choose · enter open · esc composer"
@@ -779,10 +744,6 @@ func (p *passageView) messageLine() line {
 		msg.text = p.stopReceipt.text
 	case p.answer != nil:
 		return nil
-	case len(p.pageInteractions()) > 0:
-		msg.text = "optional question · option+i"
-	case len(p.answerPanels()) > 0:
-		msg.text = "answer receipts · option+i"
 	case p.latest.Editor != nil && p.latest.Editor.Pending != "":
 		msg.text = "draft waiting to send · option+enter retry · option+x cancel"
 		if p.latest.Editor.PendingClaimed {

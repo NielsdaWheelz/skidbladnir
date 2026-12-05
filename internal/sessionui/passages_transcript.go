@@ -99,6 +99,14 @@ func (p *passageView) showTranscript() {
 	p.transcript.mode = "menu"
 }
 
+func (p *passageView) openFind() tea.Cmd {
+	p.showTranscript()
+	if p.transcript != nil && p.transcript.mode == "menu" {
+		p.transcript.mode = "find"
+	}
+	return nil
+}
+
 func (p *passageView) paintTranscript(stage func(int, string)) {
 	state := p.transcript
 	stage(2, "transcript")
@@ -295,6 +303,23 @@ func transcriptRead(ctx context.Context, client *fleetclient.Client, scope trans
 	return page, nil
 }
 
+// An exponentially spaced checkpoint detects cursor cycles in constant space.
+type transcriptCursorCycle struct {
+	checkpoint string
+	span, stride uint64
+}
+
+func (c *transcriptCursorCycle) repeated(current, next string) bool {
+	if next == current || next == c.checkpoint {
+		return true
+	}
+	if c.span == c.stride {
+		c.checkpoint, c.span, c.stride = next, 0, max(1,c.stride*2)
+	}
+	c.span++
+	return false
+}
+
 func (p *passageView) findTranscript() tea.Cmd {
 	state := p.transcript
 	ctx, cancel := context.WithCancel(p.ctx)
@@ -309,10 +334,7 @@ func (p *passageView) findTranscript() tea.Cmd {
 		result := passageTranscriptResult{view: p, tool: state, kind: "find", generation: generation}
 		search := transcriptSearch{query: query}
 		request.Latest = true
-		// Remember an exponentially spaced checkpoint to detect a cursor cycle
-		// without keeping a set proportional to the archive.
-		var checkpoint string
-		var span, stride uint64 = 0, 1
+		var cycle transcriptCursorCycle
 		for {
 			page, err := transcriptRead(ctx, client, scope, request)
 			if ctx.Err() != nil {
@@ -344,13 +366,9 @@ func (p *passageView) findTranscript() tea.Cmd {
 			if cursor == "" {
 				break
 			}
-			if cursor == request.Cursor || cursor == checkpoint {
+			if cycle.repeated(request.Cursor, cursor) {
 				result.omission = "older cursor repeated"
 				break
-			}
-			span++
-			if span == stride {
-				checkpoint, span, stride = cursor, 0, stride*2
 			}
 			request.Latest, request.Cursor = false, cursor
 		}

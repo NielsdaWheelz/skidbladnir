@@ -192,7 +192,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		// A reader inspecting the latest window keeps addresses across deltas.
 		// If the live page drops an endpoint, its frozen page still owns that text.
-		if p.visible() && !p.follow && !p.drag && same && p.reveal == nil && p.window.WorkID == "" && p.window.Revision == previous.Revision {
+		if p.visible() && !p.follow && !p.drag && p.book.caret == p.book.anchor && same && p.reveal == nil && p.window.WorkID == "" && p.window.Revision == previous.Revision {
 			old := p.book
 			if len(old.entries) > 0 {
 				oldWindow := p.window
@@ -258,11 +258,8 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			p.notice = "finding original…"
 			return p.readPage(r.kind, request)
 		case "found":
-			if r.kind == passageSeal && r.page.Citation != nil && r.page.Citation.WorkID == r.req.WorkID {
-				p.shelf = append(p.shelf, *r.page.Citation)
-				p.row, p.focus = len(p.shelf)-1, passageShelf
-				p.notice = ""
-				return nil
+			if r.kind == passageSeal {
+				return p.receiveSelection(r)
 			}
 			if r.kind == passageJump {
 				before := passageReturn{p.book, p.window, p.focus, p.follow}
@@ -409,6 +406,14 @@ func (p *passageView) saveSelection() tea.Cmd {
 	if p.book.anchor == p.book.caret && p.toggleEntry(p.book.caret) {
 		return nil
 	}
+	return p.sealSelection(false)
+}
+
+func (p *passageView) sealSelection(toDraft bool) tea.Cmd {
+	scope, ok := p.transcriptScope()
+	if !ok {
+		return nil
+	}
 	var parts []api.ReviewAnchor
 	total := 0
 	for selected := range p.book.selected {
@@ -432,8 +437,15 @@ func (p *passageView) saveSelection() tea.Cmd {
 		return nil
 	}
 	cancel := p.cancelSeek()
-	p.notice = "saving passage…"
-	return tea.Batch(cancel, p.read(passageSeal, "", &api.ReviewSeek{Seal: true, Parts: parts}))
+	p.quoteDraft = nil
+	if toDraft {
+		editor, caret := p.editorText()
+		p.quoteDraft = &readingDraft{editor, slices.Clone(*editor), *caret}
+	}
+	p.notice = "saving quote…"
+	request := p.transcriptRequest(scope)
+	request.Seek = &api.ReviewSeek{Seal: true, Parts: parts}
+	return tea.Batch(cancel, p.readPage(passageSeal, request))
 }
 
 func (p *passageView) jump(citation api.ReviewCitation) tea.Cmd {
@@ -501,8 +513,6 @@ func (p *passageView) scroll(delta int) tea.Cmd {
 }
 
 func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
-	hit := p.gitHit
-	p.gitHit = nil
 	m := msg.Mouse()
 	painted := p.familyShelf.painted
 	p.familyShelf.painted = passageHit{}
@@ -528,6 +538,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			return p.scroll(3)
 		}
 	case tea.MouseClickMsg:
+		p.pressedRead = readingButton{}
 		p.familyShelf.press = passageHit{}
 		p.familyShelf.pressChanged = false
 		if event.Button != tea.MouseLeft {
@@ -554,19 +565,6 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			}
 			return nil
 		}
-		if hit != nil {
-			if hit.generation != p.gitReview || p.checkout == nil || p.checkout.Folder != hit.folder || p.checkout.Repository == nil || !p.onShelf(m.X) {
-				return nil
-			}
-			repo := p.checkout.Repository
-			if hit.file.Path == "" && m.Y == p.gitHeadingY && repo.Changed > 0 {
-				return p.checkoutReview(nil)
-			}
-			if file, ok := p.gitFiles[m.Y]; ok && file == hit.file && slices.ContainsFunc(repo.Files, func(row checkout.SizedFile) bool { return row.File == file }) {
-				return p.checkoutReview(&file)
-			}
-			return nil
-		}
 		for _, chip := range p.chips {
 			if m.Y == chip.y && m.X >= chip.x && m.X < chip.x+chip.width {
 				if chip.quote != nil {
@@ -576,8 +574,13 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				return p.jump(chip.citation)
 			}
 		}
-		if p.copy != "" && m.X >= p.startX+2 && m.X < p.startX+6 && m.Y == p.copyY {
-			return p.copyText()
+		if button := p.clickedRead; button.key != "" || readingButtonAt(p.readButtons, m.X, m.Y).key != "" {
+			p.clickedRead = readingButton{}
+			if button != readingButtonAt(p.readButtons, m.X, m.Y) || button.scope != p.readingScope() {
+				return nil
+			}
+			p.pressedRead = button
+			return nil
 		}
 		if p.onShelf(m.X) && m.Y >= p.shelfY && m.Y < p.shelfY+p.shelfRows {
 			p.row, p.focus = p.shelfFirst+m.Y-p.shelfY, passageShelf
@@ -604,19 +607,21 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			p.drag = false
 			return nil
 		}
-		p.book.verified = nil
-		p.book.anchor = p.regionAt(row, m.X-p.startX-2)
-		p.book.caret = p.book.anchor
-		if p.selectedApp() != nil || p.selectedDetailBlock() != nil || p.selectedForkTurn() != "" || p.selectedOutputBlock() != nil {
-			p.focus = passageConversation
-		}
-		p.copy = ""
+		p.dragStart = p.regionAt(row, m.X-p.startX-2)
 	case tea.MouseMotionMsg:
 		if p.drag && len(p.rows) != 0 {
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
-			p.book.caret = p.regionAt(row, m.X-p.startX-2)
+			p.book.verified = nil
+			p.book.anchor, p.book.caret = p.dragStart, p.regionAt(row, m.X-p.startX-2)
 		}
 	case tea.MouseReleaseMsg:
+		if pressed := p.pressedRead; pressed.key != "" {
+			p.pressedRead = readingButton{}
+			if event.Button == tea.MouseLeft && pressed == p.clickedRead && pressed == readingButtonAt(p.readButtons, m.X, m.Y) && pressed.scope == p.readingScope() {
+				return p.useReadingButton(pressed)
+			}
+			return nil
+		}
 		if pressed := p.familyShelf.press; pressed.target.kind != 0 {
 			p.familyShelf.press = passageHit{}
 			if event.Button != tea.MouseLeft || !pressed.contains(m.X, m.Y) {
@@ -634,19 +639,21 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		}
 		if p.drag && event.Button == tea.MouseLeft {
 			p.drag = false
-			if len(p.rows) != 0 {
-				row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
-				p.book.caret = p.regionAt(row, m.X-p.startX-2)
-			}
-			// Keep the painted rows under the pointer until the release has been read.
-			p.copy = p.book.selectedText()
-			if (p.focus == passageConversation || p.copy != "") && len(p.rows) != 0 {
-				p.book.top = p.rows[0].pos()
-				p.follow = false
-			}
-			if p.book.caret == p.book.anchor && p.toggleEntry(p.book.caret) {
+			if len(p.rows) == 0 {
 				return nil
 			}
+			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
+			end := p.regionAt(row, m.X-p.startX-2)
+			if end == p.dragStart {
+				p.book.anchor, p.book.verified, p.copy = p.book.caret, nil, ""
+				return nil
+			}
+			p.book.anchor, p.book.caret, p.book.verified = p.dragStart, end, nil
+			p.copy = p.book.selectedText()
+			if p.copy == "" {
+				return nil
+			}
+			p.book.top, p.follow, p.focus = p.rows[0].pos(), false, passageConversation
 			if p.save {
 				return p.saveSelection()
 			}
@@ -658,7 +665,8 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 type passagePlace uint8
 
 const (
-	foldPlace passagePlace = iota
+	changesPlace passagePlace = iota
+	foldPlace
 	linePlace
 	bytesPlace
 	requestPlace
@@ -707,6 +715,7 @@ type transcriptBook struct {
 	laid     []transcriptRow
 	width    int
 	lips     bool
+	changes  bool
 }
 
 func (b *transcriptBook) sorted() (transcriptPos, transcriptPos) {
@@ -780,11 +789,17 @@ func (b *transcriptBook) selected(yield func(blockSpan) bool) {
 	flush()
 }
 func (b *transcriptBook) selectedText() string {
-	var parts []string
+	var text strings.Builder
+	var previous api.ReviewSource
 	for s := range b.selected {
-		parts = append(parts, b.page.Blocks[s.block].VisibleText[s.start:s.end])
+		block := b.page.Blocks[s.block]
+		if text.Len() != 0 && previous != block.Source {
+			text.WriteByte('\n')
+		}
+		text.WriteString(block.VisibleText[s.start:s.end])
+		previous = block.Source
 	}
-	return strings.Join(parts, "\n")
+	return text.String()
 }
 
 // Parsed bytes and wrapped rows have a block's lifetime. A changed body
@@ -883,18 +898,21 @@ func setDiffLines(block api.ReviewBlock, lines []setLine) {
 		}
 	}
 }
-func (b *transcriptBook) layout(width int, lips bool) []transcriptRow {
+func (b *transcriptBook) layout(width int, lips, changes bool) []transcriptRow {
 	width = max(1, width)
-	if b.laid != nil && b.width == width && b.lips == lips {
+	if b.laid != nil && b.width == width && b.lips == lips && b.changes == changes {
 		return b.laid
 	}
-	b.width, b.lips = width, lips
+	b.width, b.lips, b.changes = width, lips, changes
 	var all []transcriptRow
 	for i, e := range b.entries {
 		block := b.page.Blocks[i]
 		foldKey := b.page.Blocks[e.stretch].ID
 		open := b.folds[foldKey]
 		begin := len(all)
+		if changes && e.changes {
+			all = append(all, transcriptRow{at: transcriptPos{i, changesPlace, 0}, head: line{{text: turnChangesLabel, role: frostRole, under: ansi.UnderlineSingle}}})
+		}
 		if e.fold != "" {
 			glyph := "▸ "
 			if open {
@@ -923,6 +941,13 @@ func (b *transcriptBook) layout(width int, lips bool) []transcriptRow {
 				// Repeat a call heading only when another call separated its result.
 				if i == s.first || (body || showTail > 0) && i > 0 && b.entries[i-1].step != s {
 					h, out := e.heading()
+					if s.lineCount > 0 {
+						glyph := "▸ "
+						if body {
+							glyph = "▾ "
+						}
+						h = append(line{{text: glyph, role: quietRole}}, h...)
+					}
 					all = append(all, transcriptRow{at: pos, head: h, outcome: out})
 				}
 			}
@@ -983,7 +1008,9 @@ func (b *transcriptBook) layout(width int, lips bool) []transcriptRow {
 }
 
 func (p *passageView) regionRows() []transcriptRow {
-	return p.inlineRequests(p.book.layout(max(1, p.textW-4), p.height >= 24 && p.ground != nil && p.ground.raise != nil))
+	changes := p.canReadDiff("edits") && p.window.Epoch == p.latest.Epoch && p.window.Conversation != nil &&
+		*p.window.Conversation == *p.latest.Conversation
+	return p.inlineRequests(p.book.layout(max(1, p.textW-4), p.height >= 24 && p.ground != nil && p.ground.raise != nil, changes))
 }
 func regionIndex(rows []transcriptRow, at transcriptPos) int {
 	i := sort.Search(len(rows), func(i int) bool { return compareTranscript(rows[i].at, at) > 0 }) - 1
@@ -1042,7 +1069,7 @@ func (p *passageView) toggleEntry(pos transcriptPos) bool {
 		key := e.step.ID
 		open, ok := b.bodies[key]
 		if !ok {
-			open = !e.over && (e.step.Verb == "edit" || e.step.Verb == "write")
+			open = !e.over && (e.step.Verb == "edit" || e.step.Verb == "write") && (block.IsNativeEdit() || len(block.CodeFiles) > 0)
 		}
 		b.bodies[key] = !open
 	default:
@@ -1125,6 +1152,7 @@ func (p *passageView) moveCaret(key string) {
 	if key == plain {
 		p.book.anchor = pos
 	}
+	p.copy = p.book.selectedText()
 }
 func (p *passageView) liveStep() string {
 	current := p.book.entries
@@ -1171,7 +1199,12 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 	top := regionIndex(area, p.book.top)
 	if p.follow {
 		top = max(0, len(area)-height)
+	} else if p.revealMessage {
+		i := regionIndex(area, p.book.caret)
+		top = min(i, max(top, i-height+1))
+		p.book.top = area[top].at
 	}
+	p.revealMessage = false
 	if p.answer != nil {
 		if at := slices.IndexFunc(area, func(r transcriptRow) bool {
 			a := r.activity
@@ -1216,6 +1249,26 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 		var bg color.Color
 		var margin = "  "
 		var content line
+		if !row.spacer {
+			switch row.at.place {
+			case changesPlace:
+				p.addReadingButton("t", i, p.startX+2, y, min(p.textW-2, ansi.StringWidth(turnChangesLabel)))
+			case foldPlace:
+				p.addReadingButton("fold", i, p.startX, y, p.textW)
+			case linePlace:
+				if step := p.book.entries[i].step; step != nil && step.lineCount > 0 {
+					p.addReadingButton("step", i, p.startX, y, p.textW)
+				}
+			case bytesPlace:
+				if block.Source.Kind == "pane-output" && row.at.offset == 0 && len(p.book.cache[block.ID].rows) > 1 {
+					margin = "▸ "
+					if p.book.bodies[block.ID] {
+						margin = "▾ "
+					}
+					p.addReadingButton("output", i, p.startX, y, 2)
+				}
+			}
+		}
 		if row.strip {
 			bg = p.ground.raise
 		}
