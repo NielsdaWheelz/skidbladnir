@@ -174,8 +174,8 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
         open.kind == "managed" -> if (managed) null else "Update Skid on the execution host to open this conversation."
         open.kind == "terminal" -> if (terminalPane == null) "selected pane unavailable" else null
         open.kind == "choosePane" -> null
-        // A plain tmux session without owned panes stays an ordinary row; an agent in an unowned pane is observation only.
-        open.kind == "external" -> if (agent == null) null else "observing only"
+        // Without an owned pane the host grants no input or close authority, agent or not.
+        open.kind == "external" -> "observing only"
         else -> "unsupported session"
     }
     fun permitsPane(pane: RawPane): Boolean = openNotice == null && when (open.kind) {
