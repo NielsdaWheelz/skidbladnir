@@ -190,7 +190,7 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 	}
 	if preview {
 		p := m.openSavedDetail(&row, "preview")
-		p.history = &savedHistoryView{machine: r.scope.machine, thread: r.row.Conversation.Thread, title: r.row.Name, selection: &api.SavedConversationScope{Profile: r.scope.profile, Account: r.scope.account, CWD: r.row.CWD}}
+		p.history = &savedHistoryView{machine: r.scope.machine, thread: r.row.Conversation.Thread, title: r.title(), selection: &api.SavedConversationScope{Profile: r.scope.profile, Account: r.scope.account, CWD: r.row.CWD}}
 		return p.history.read(m, "")
 	}
 	p := m.openSavedDetail(&row, "open")

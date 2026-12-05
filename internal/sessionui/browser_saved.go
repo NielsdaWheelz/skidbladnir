@@ -337,6 +337,43 @@ func (m *model) leaveSavedBrowser() tea.Cmd {
 	return m.refreshSavedBrowser()
 }
 
+func (r retainedSelection) title() string {
+	return cmp.Or(displaytext.SingleLine(r.row.Name), "untitled")
+}
+
+// A title, project and activity time can all coincide in the same account.
+// Reserve space in the row for a distinguishing part of the recorded id.
+func distinguishSavedTitles(rows []browserRow) {
+	type label struct {
+		scope retainedScope
+		name  string
+	}
+	byLabel := make(map[label][]int)
+	for i, row := range rows {
+		if r := row.saved; r != nil {
+			k := label{r.scope, r.title()}
+			byLabel[k] = append(byLabel[k], i)
+		}
+	}
+	for _, same := range byLabel {
+		if len(same) < 2 {
+			continue
+		}
+		for width := 6; ; width++ {
+			seen := make(map[string]bool, len(same))
+			for _, i := range same {
+				id := []rune(rows[i].key.id)
+				suffix := string(id[max(0, len(id)-width):])
+				rows[i].suffix = "#" + suffix
+				seen[suffix] = true
+			}
+			if len(seen) == len(same) {
+				break
+			}
+		}
+	}
+}
+
 func (m *model) savedBrowserRows() []browserRow {
 	b := &m.savedBrowser
 	full := m.view.kind == viewResume
@@ -370,7 +407,7 @@ func (m *model) savedBrowserRows() []browserRow {
 		}
 	}
 	for _, r := range visible {
-		name := cmp.Or(displaytext.SingleLine(r.row.Name), "untitled")
+		name := r.title()
 		account := r.scope.account
 		// Use the shortest prefix that distinguishes enrolled accounts.
 		n := min(8, len(account))
@@ -406,6 +443,7 @@ func (m *model) savedBrowserRows() []browserRow {
 		}
 		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail), section: section})
 	}
+	distinguishSavedTitles(rows)
 	if group, ok := m.savedGroup(); ok {
 		source("group", "group · "+cmp.Or(group.String(), "unassigned"), "only chats with an observed group · saved catalog omits groups", retainedScope{})
 	}
