@@ -201,12 +201,9 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 		}
 		host, _ := client.peerByMachine(ref.Machine)
 		target := CloseTarget{Ref: ref, Name: node.Name, Label: host.Label}
-		if !plan.TerminalOnly {
-			var failure *Failure
-			target.Managed, failure = client.managedTerminal(ctx, resolved{ref: ref})
-			if failure != nil {
-				return -1, failure
-			}
+		target.Managed, failure = client.controlForeground(ctx, resolved{ref: ref}, plan.TerminalOnly)
+		if failure != nil {
+			return -1, failure
 		}
 		plan.Targets = append(plan.Targets, target)
 		plan.observations = append(plan.observations, observation)
@@ -240,16 +237,14 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			}
 			machines[target.Ref.Machine] = true
 		}
-		if !plan.TerminalOnly {
-			managed, failure := client.managedTerminal(ctx, resolved{ref: target.Ref})
-			if failure != nil {
-				report.Failure = failure
-				return report
-			}
-			if managed != target.Managed {
-				report.Failure = Failed("BranchChanged", "not_sent").Error
-				return report
-			}
+		managed, failure := client.controlForeground(ctx, resolved{ref: target.Ref}, plan.TerminalOnly)
+		if failure != nil {
+			report.Failure = failure
+			return report
+		}
+		if managed != target.Managed {
+			report.Failure = Failed("BranchChanged", "not_sent").Error
+			return report
 		}
 	}
 	id := NewBranchID()

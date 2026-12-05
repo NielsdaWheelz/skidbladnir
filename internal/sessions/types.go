@@ -116,6 +116,29 @@ type Session struct {
 	Previous         []api.SessionRef
 }
 
+// Open describes the surface this captured session owns. An identified agent
+// opens only its own pane; an unrelated owned shell cannot admit that agent.
+func (session Session) Open() api.SessionOpen {
+	open := api.SessionOpen{Kind: "external"}
+	switch {
+	case session.Agent != nil && session.Agent.WorkerSocket != "":
+		open = api.SessionOpen{Kind: "managed", Target: &api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
+	case session.Agent != nil:
+		for _, p := range session.RawPanes {
+			if p.PaneID == session.ActivePaneID {
+				open = api.SessionOpen{Kind: "terminal", PaneID: p.PaneID, Generation: p.Generation}
+				break
+			}
+		}
+	case len(session.RawPanes) == 1:
+		pane := session.RawPanes[0]
+		open = api.SessionOpen{Kind: "terminal", PaneID: pane.PaneID, Generation: pane.Generation}
+	case len(session.RawPanes) > 1:
+		open = api.SessionOpen{Kind: "choosePane"}
+	}
+	return open
+}
+
 // ForegroundFailed reports that this sample could not identify the pane's
 // foreground process. Agent and Connection are then unknown, not absent.
 func (session Session) ForegroundFailed() bool { return session.foregroundFailed }

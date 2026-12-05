@@ -196,6 +196,9 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		claims.Reservations[request.ID] = reservation
 		return reservation, manager.saveBranches(store)
 	case "prepare":
+		if err := manager.requireCloseSurface(ctx, id, request.IdentityToken); err != nil {
+			return nil, err
+		}
 		want := request.Expected
 		if slices.Contains(claims.Canceled, request.CloseID) {
 			return nil, branchChanged()
@@ -233,6 +236,9 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, c
 	}
 	node, err := manager.inspectBranch(ctx, id, token, store)
 	if err != nil {
+		return "", err
+	}
+	if err := manager.requireCloseSurface(ctx, id, token); err != nil {
 		return "", err
 	}
 	claims := store.claims(token)

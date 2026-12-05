@@ -261,7 +261,7 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			selection = exact.observed
 		}
 		agent := selection.Session.Agent
-		if agent == nil {
+		if selection.Session.Open.Kind != "managed" || agent == nil {
 			return Failed("ManagedSessionProtocolMismatch", "not_sent")
 		}
 		text, _, failure := client.withReplyAddress(ctx, request)
@@ -620,7 +620,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 
 // A cold legacy agent row cannot authorize a raw fallback. The current
 // gateway separately checks the actual foreground at terminal admission.
-func (client *Client) managedTerminal(ctx context.Context, target resolved) (api.PeerForeground, *Failure) {
+func (client *Client) controlForeground(ctx context.Context, target resolved, terminalOnly bool) (api.PeerForeground, *Failure) {
 	if target.observed.Machine == "" {
 		observed, failure := client.resolve(ctx, Request{Operation: "info", Ref: target.ref})
 		if failure != nil {
@@ -629,8 +629,11 @@ func (client *Client) managedTerminal(ctx context.Context, target resolved) (api
 		target = observed
 	}
 	row := target.observed.Session
-	if row.Open.Kind == "unsupported" || row.Open.Kind == "external" && row.Agent != nil {
+	if row.Open.Kind == "unsupported" || row.Open.Kind == "external" {
 		return api.PeerForeground{}, Failed("TerminalSurfaceUnavailable", "not_sent").Error
+	}
+	if terminalOnly {
+		return api.PeerForeground{}, nil
 	}
 	if row.unqualifiedAgent {
 		return api.PeerForeground{}, Failed("ManagedSessionProtocolMismatch", "not_sent").Error
@@ -642,7 +645,7 @@ func (client *Client) managedTerminal(ctx context.Context, target resolved) (api
 }
 
 func (client *Client) requireRawTerminal(ctx context.Context, target resolved) *Failure {
-	managed, failure := client.managedTerminal(ctx, target)
+	managed, failure := client.controlForeground(ctx, target, false)
 	if failure != nil {
 		return failure
 	}

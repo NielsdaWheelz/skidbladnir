@@ -100,37 +100,57 @@ func (manager *Manager) ReadTerminal(ctx context.Context, target TerminalTarget,
 	return before, api.ReadResult{Text: capture.Text, Source: "terminal", Scope: scope, Truncated: capture.Truncated}, nil
 }
 
-// SendTerminal and TerminalKeys accept explicit input to the active pane of an
-// ordinary terminal. Tmux guards the pane and lifetime again at dispatch.
+// Text and keys address the captured inner terminal generation. A visible
+// process in an external pane is observable but grants no input authority.
 func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget, text string) error {
-	if err := manager.requireOrdinaryTerminal(ctx, target); err != nil {
+	owner, err := manager.writableTerminal(ctx, target)
+	if err != nil {
 		return err
 	}
-	return manager.tmux.Paste(ctx, target.paneTarget(), text, func() error {
-		return manager.requireOrdinaryTerminal(ctx, target)
+	return manager.tmux.RunShellCommand(ctx, *owner, text, func() error {
+		current, err := manager.writableTerminal(ctx, target)
+		if err == nil && (current.InnerServer != owner.InnerServer || current.Generation != owner.Generation) {
+			return ErrTerminalTargetChanged
+		}
+		return err
 	})
 }
 
 func (manager *Manager) TerminalKeys(ctx context.Context, target TerminalTarget, keys []string) error {
-	if err := manager.requireOrdinaryTerminal(ctx, target); err != nil {
-		return err
-	}
-	return manager.tmux.Keys(ctx, target.paneTarget(), keys)
-}
-
-func (manager *Manager) requireOrdinaryTerminal(ctx context.Context, target TerminalTarget) error {
-	session, err := manager.ResolveTerminal(ctx, target)
+	owner, err := manager.writableTerminal(ctx, target)
 	if err != nil {
 		return err
 	}
+	return manager.tmux.RawKeys(ctx, *owner, keys)
+}
+
+func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTarget) (*tmuxclient.RawOwner, error) {
+	session, err := manager.ResolveTerminal(ctx, target)
+	if err != nil {
+		return nil, err
+	}
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
-		return managedworker.ErrSessionProtocol
+		return nil, managedworker.ErrSessionProtocol
 	}
-	if session.Agent != nil && session.activeRawOwner == nil {
-		return ErrTerminalUnavailable
+	if session.activeRawOwner == nil || session.ForegroundFailed() {
+		return nil, ErrTerminalUnavailable
 	}
-	if session.ForegroundFailed() {
-		return ErrTerminalUnavailable
+	return session.activeRawOwner, nil
+}
+
+// Recheck before reserving close and again before the irreversible effect.
+func (manager *Manager) requireCloseSurface(ctx context.Context, id, token string) error {
+	server, row, err := manager.resolve(ctx, id, token)
+	if err != nil {
+		return err
+	}
+	raw, err := manager.tmux.ReadRawPanes(ctx, server)
+	if err != nil {
+		return err
+	}
+	current := enrichOwnedSession(server, row, manager.settings.Load(), raw[id])
+	if current.Open().Kind == "external" {
+		return newSessionError(ErrorLaunchOptionsInvalid, "external terminal is observation only")
 	}
 	return nil
 }

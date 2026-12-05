@@ -217,6 +217,10 @@ func (client Client) RunShellCommand(ctx context.Context, owner RawOwner, comman
 	return client.rawServer().Paste(ctx, target, command, revalidate)
 }
 
+func (client Client) RawKeys(ctx context.Context, owner RawOwner, keys []string) error {
+	return client.rawServer().Keys(ctx, owner.shellTarget(), keys)
+}
+
 // CaptureRawPane reads the real shell history or the real alternate screen.
 func (client Client) CaptureRawPane(ctx context.Context, owner RawOwner, maxBytes int) (Capture, error) {
 	return client.rawServer().CapturePane(ctx, owner.shellTarget(), maxBytes)

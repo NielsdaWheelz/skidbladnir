@@ -294,23 +294,7 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 }
 
 func apiSession(session sessions.Session) api.Session {
-	open := api.SessionOpen{Kind: "external"}
-	switch {
-	case session.Agent != nil && session.Agent.WorkerSocket != "":
-		open = api.SessionOpen{Kind: "managed", Target: &api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
-	case session.Agent != nil:
-		for _, p := range session.RawPanes {
-			if p.PaneID == session.ActivePaneID {
-				open = api.SessionOpen{Kind: "terminal", PaneID: p.PaneID, Generation: p.Generation}
-				break
-			}
-		}
-	case len(session.RawPanes) == 1:
-		pane := session.RawPanes[0]
-		open = api.SessionOpen{Kind: "terminal", PaneID: pane.PaneID, Generation: pane.Generation}
-	case len(session.RawPanes) > 1:
-		open = api.SessionOpen{Kind: "choosePane"}
-	}
+	open := session.Open()
 	wire := api.Session{Open: open, RawPanes: session.RawPanes, Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
 		TerminalStatus:  session.TerminalStatus,
 		Connection:      session.Connection,

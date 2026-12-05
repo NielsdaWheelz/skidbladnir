@@ -482,7 +482,7 @@ func rowGuard(action string, attach bool) func(*model) string {
 		if row == nil {
 			return "no session selected; nothing was sent."
 		}
-		if row.Available && (row.Session.Open.Kind == "unsupported" || (row.Session.Open.Kind == "external" && row.Session.Agent != nil && (attach || action == "interrupt" || action == "close"))) {
+		if row.Available && (row.Session.Open.Kind == "unsupported" || (row.Session.Open.Kind == "external" && (attach || action == "interrupt" || action == "close"))) {
 			if row.Session.Open.Kind == "unsupported" {
 				return "unsupported session"
 			}

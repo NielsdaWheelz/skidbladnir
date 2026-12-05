@@ -214,17 +214,8 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		return branchChanged()
 	}
 	if input.Managed == nil {
-		_, row, err := manager.resolve(ctx, input.TmuxID, input.IdentityToken)
-		if err != nil {
+		if err := manager.requireCloseSurface(ctx, input.TmuxID, input.IdentityToken); err != nil {
 			return err
-		}
-		raw, err := manager.tmux.ReadRawPanes(ctx, server)
-		if err != nil {
-			return err
-		}
-		active := enrichOwnedSession(server, row, manager.settings.Load(), raw[row.ID])
-		if active.Agent != nil && active.Agent.Provider == agentruntime.ProviderAntigravity && active.activeRawOwner == nil {
-			return newSessionError(ErrorLaunchOptionsInvalid, "external agy terminal is observation only")
 		}
 	}
 	var held agentWriter

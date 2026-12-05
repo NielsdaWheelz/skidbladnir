@@ -32,7 +32,7 @@ func ManagedForeground(foreground processinfo.Observation, environment map[strin
 }
 
 // Classify recognizes a provider from one foreground sample: an executable
-// named codex or claude, or one directly inside claude's canonical versions
+// at the stock agy path, named codex or claude, or directly inside claude's canonical versions
 // directory, which outranks the name. The directory is resolved per call, so
 // one created after start is recognized.
 func Classify(observation processinfo.Observation) (Agent, bool) {
