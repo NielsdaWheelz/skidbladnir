@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -74,8 +75,8 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 			target := control.target
 			if target.kind == pointerVisitReview || target.kind == pointerCopyReview {
 				target.source = p.ref
-				if target.kind == pointerVisitReview && p.canPickPull() && target.folder == p.latest.WorkspaceCWD {
-					target.kind, target.epoch = pointerPassagePull, p.latest.Epoch
+				if target.kind == pointerVisitReview && p.canPickPull() {
+					target.kind, target.workspace, target.epoch = pointerPassagePull, p.cwd, p.latest.Epoch
 				}
 			}
 			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x + left, y, min(control.cells, limit-left), target, nil})
@@ -93,29 +94,50 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 	place(x, y, limit, p.ground.renderLine(row))
 }
 
+// Git paths are relative to the checkout root. Current-file and editor actions
+// belong to the live session directory, which may be a subdirectory.
+func (p *passageView) currentCheckout(t pointerTarget) bool {
+	report := p.checkout
+	if report == nil || p.latest.Target == nil || !api.ValidUUID(t.epoch) || !p.workScope(*p.latest.Target, t.epoch) ||
+		t.source != p.ref || t.folder != report.Folder || t.branch != sideBranch(report.Repository) ||
+		t.workspace != p.cwd || t.workspace != p.latest.WorkspaceCWD || !filepath.IsAbs(t.folder) || !filepath.IsAbs(t.workspace) {
+		return false
+	}
+	relative, err := filepath.Rel(t.folder, t.workspace)
+	return err == nil && filepath.IsLocal(relative)
+}
+
 // Reserve space for the current citation and any conflict before allocating family detail.
 func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, int, string)) int {
 	title, folder, worktree := defaultLabel(sideFolder(p.cwd, "", "", false), "—"), "", ""
 	var repo *checkout.Repository
+	target := pointerTarget{source: p.ref, workspace: p.cwd, epoch: p.latest.Epoch}
+	bound := false
 	var parent, compact, sharedCompact, review line
 	var children, shared []line
 	if p.browser != nil {
 		parent, children, compact = p.browser.familyLines(p.ref)
 	}
 	if report := p.checkout; report != nil {
-		folder = sideFolder(report.Folder, report.Home, "", false)
 		repo = report.Repository
+		target.folder, target.branch = report.Folder, sideBranch(repo)
+		bound = p.currentCheckout(target)
+		directory := report.Folder
+		if bound {
+			directory = target.workspace
+		}
+		folder = sideFolder(directory, report.Home, "", false)
 		if repo != nil {
 			switch {
 			case report.Running != nil && report.Running.Step == "pr":
 				review = sideWords("creating pull request…", quietRole)
-			case report.PullRequest != nil:
+			case report.PullRequest != nil && (bound || !p.canPickPull()):
 				review = pullRequestLink(&sideReport{Report: *report, ref: p.ref}, p.gitCopyReview)
 			case report.PullRequestOutcomeUnknown:
 				review = sideWords("pr outcome unknown", quietRole)
-			case p.canPickPull() && report.Folder == p.latest.WorkspaceCWD:
-				review = pullRequestLine("→", "pull requests", "", pointerTarget{kind: pointerPassagePull, source: p.ref,
-					folder: report.Folder, branch: sideBranch(repo), epoch: p.latest.Epoch})
+			case bound && p.canPickPull():
+				target.kind = pointerPassagePull
+				review = pullRequestLine("→", "pull requests", "", target)
 			}
 			title = defaultLabel(repo.Branch, repo.Head)
 			if repo.WorktreeOf != "" {
@@ -145,8 +167,6 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 	}
 	var files []checkout.SizedFile
 	var gitRows []line
-	target := pointerTarget{source: p.ref, folder: p.cwd, epoch: p.latest.Epoch, branch: sideBranch(repo)}
-	bound := p.checkout != nil && p.checkout.Folder == target.folder && p.latest.WorkspaceCWD == target.folder && p.workCurrent && api.ValidUUID(target.epoch)
 	if repo != nil && (repo.Changed > 0 || bound && p.canReadDiff("workspace-diff")) {
 		files = checkoutFiles(repo)
 		files = files[:min(len(files), 3, max(0, room-base-1))]
@@ -333,14 +353,12 @@ func (p *passageView) activateFamily(target pointerTarget) tea.Cmd {
 		}
 	case pointerPassagePull:
 		report := p.checkout
-		if p.canPickPull() && report != nil && report.Repository != nil && target.folder == p.latest.WorkspaceCWD &&
-			target.folder == report.Folder && target.branch == sideBranch(report.Repository) && target.epoch == p.latest.Epoch &&
+		if p.canPickPull() && p.currentCheckout(target) && report.Repository != nil &&
 			(report.PullRequest == nil && target.value == "" || report.PullRequest != nil && report.PullRequest.URL == target.value) {
 			return p.openPullPicker(false, target.value)
 		}
 	case pointerCheckoutDiff, pointerEditor:
-		if p.checkout == nil || target.epoch != p.latest.Epoch || !p.workCurrent || target.folder != p.latest.WorkspaceCWD ||
-			target.folder != p.checkout.Folder || target.branch != sideBranch(p.checkout.Repository) {
+		if !p.currentCheckout(target) {
 			break
 		}
 		if target.kind == pointerEditor {

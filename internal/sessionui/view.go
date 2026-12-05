@@ -68,6 +68,7 @@ type pointerTarget struct {
 	section, value, branch string
 	reviewTarget           string // exact published branch and base for creating a PR
 	folder, epoch          string
+	workspace              string
 	editor                 string
 }
 

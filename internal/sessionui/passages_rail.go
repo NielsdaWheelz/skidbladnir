@@ -110,7 +110,7 @@ func (p *passageView) checkoutReview(file *api.ReviewFile) tea.Cmd {
 	}
 	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref,
 		request:   checkoutRequest(p.ref, p.checkout.Folder, file, "uncommitted", ""),
-		workspace: p.checkout.Folder, fileEpoch: p.latest.Epoch, width: p.width, height: p.height}
+		workspace: p.latest.WorkspaceCWD, fileEpoch: p.latest.Epoch, width: p.width, height: p.height}
 	return p.diff.fetch("")
 }
 

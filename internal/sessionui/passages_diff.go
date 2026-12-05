@@ -134,11 +134,11 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 	m := p.diff
 	source, file := m.selectedFile()
 	folder := key == "O"
-	if (!file && !folder) || p.latest.Target == nil || (p.latest.Epoch == "" || p.latest.Epoch != m.request.Epoch && p.latest.Epoch != m.fileEpoch) || m.workspace != p.latest.WorkspaceCWD {
+	if !folder && (!file || !m.inWorkspace(source)) || p.latest.Target == nil || (p.latest.Epoch == "" || p.latest.Epoch != m.request.Epoch && p.latest.Epoch != m.fileEpoch) || m.workspace != p.latest.WorkspaceCWD {
 		return nil
 	}
 	if key == "enter" {
-		if m.request.Kind == "workspace-file" || !m.inWorkspace(source) || !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceFileCapability) {
+		if m.request.Kind == "workspace-file" || !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceFileCapability) {
 			return nil
 		}
 		return p.openWorkspaceFile(source.NewPath, source.Worktree, m)

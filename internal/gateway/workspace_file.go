@@ -35,7 +35,15 @@ func (g *Gateway) selectedWorkspaceFile(ctx context.Context, socket string, targ
 	if !changed {
 		return "", review.ErrStale
 	}
-	return workdir.WorkspaceFile(worktree, path)
+	root, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return "", workdir.Unavailable
+	}
+	relative, err := filepath.Rel(root, filepath.Join(worktree, path))
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", workdir.Unavailable
+	}
+	return workdir.WorkspaceFile(root, relative)
 }
 
 func (g *Gateway) hostEditor() string {
