@@ -319,6 +319,10 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 		return nil
 	}
 	observed := fleetclient.Row{Session: result.session}
+	if current := m.rowForReference(result.ref); current != nil && sessionBrowserRow(current).key != sessionBrowserRow(&observed).key {
+		p.notice = "the original writer changed"
+		return nil
+	}
 	if t := result.page.Target; t != nil && !boundSavedWriter(result.session, t) {
 		p.notice = "the original writer changed"
 		return nil
