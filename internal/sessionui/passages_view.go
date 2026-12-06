@@ -1220,7 +1220,7 @@ func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
 		p.lastEscape = time.Time{}
 	}
 	p.observeRequest()
-	return tea.Batch(p.clockTick(), p.refreshModel(), p.refreshHistoryHint(previous.CurrentRoot != "" && p.latest.CurrentRoot == ""))
+	return tea.Batch(p.clockTick(), p.refreshModel())
 }
 
 func (p *passageView) clockTick() tea.Cmd {

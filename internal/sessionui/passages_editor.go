@@ -835,7 +835,7 @@ func (p *passageView) deliveryHints() string {
 		if fresh {
 			return "next message starts fresh · option+c cancels · " + commands
 		}
-		if p.canCycleHistory() && p.historyHint != nil && p.historyHint.available && p.latest.Editor.Revision == p.local.Revision {
+		if h := p.historyHint; h != nil && p.canCycleHistory() && p.workScope(h.target, h.epoch) && p.latest.Editor.Revision == p.local.Revision {
 			return commands + " · ↑ history"
 		}
 		return commands

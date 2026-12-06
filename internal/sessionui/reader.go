@@ -66,7 +66,6 @@ func (m *model) closeReaders() {
 func (m *model) resumeReader(p *passageView) tea.Cmd {
 	if m.managed != p {
 		p.requestSeen = nil
-		p.historyHint = nil
 	}
 	if old := m.managed; old != nil && old != p {
 		old.lastEscape = time.Time{}

@@ -26,13 +26,11 @@ type passageInputHistory struct {
 
 // The footer only needs to know whether ↑ can recall text. Keep no prompt contents.
 type passageHistoryHint struct {
-	target    api.ReviewTarget
-	epoch     string
-	available bool
+	target api.ReviewTarget
+	epoch  string
 }
 
 type passageHistoryRead struct {
-	hint   *passageHistoryHint
 	view   *passageView
 	picker *passageInputHistory
 	cycle  *passageHistoryCycle
@@ -77,37 +75,24 @@ func (p *passageView) readInputHistory() tea.Cmd {
 }
 
 func (p *passageView) queryInputHistory(in api.ReviewInputHistoryQuery, result passageHistoryRead) tea.Cmd {
-	if in.Query == "" && in.Scope == "" && p.latest.Target != nil && *p.latest.Target == in.Target && p.latest.Epoch == in.Epoch {
-		h := &passageHistoryHint{target: in.Target, epoch: in.Epoch}
-		if previous := p.historyHint; previous != nil && previous.target == in.Target && previous.epoch == in.Epoch {
-			h.available = previous.available
-		}
-		p.historyHint, result.hint = h, h
-	}
 	return func() tea.Msg { result.list, result.err = p.client.ReviewInputHistory(p.ctx, in); return result }
 }
 
-// Check once on arrival, then after a turn finishes if history was empty.
-func (p *passageView) refreshHistoryHint(finished bool) tea.Cmd {
-	target := p.latest.Target
-	h := p.historyHint
-	if h != nil && (target == nil || h.target != *target || h.epoch != p.latest.Epoch || finished && !h.available) {
-		p.historyHint = nil
+func (p *passageView) rememberInputHistory(target api.ReviewTarget, epoch string, list api.ReviewInputHistory) {
+	if !p.workScope(target, epoch) {
+		return
 	}
-	if p.historyHint != nil || !p.canCycleHistory() || !p.composerEmpty() || p.latest.CurrentRoot != "" || p.local.Revision != p.latest.Editor.Revision {
-		return nil
+	p.historyHint = nil
+	if slices.ContainsFunc(list.Entries, func(e api.ReviewInputHistoryEntry) bool {
+		return e.Text != "" && e.Unavailable == ""
+	}) {
+		p.historyHint = &passageHistoryHint{target: target, epoch: epoch}
 	}
-	return p.queryInputHistory(api.ReviewInputHistoryQuery{Target: *target, Epoch: p.latest.Epoch}, passageHistoryRead{view: p})
 }
 
 func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 	if event.view != p {
 		return
-	}
-	if h := event.hint; h != nil && h == p.historyHint && event.err == nil {
-		h.available = slices.ContainsFunc(event.list.Entries, func(e api.ReviewInputHistoryEntry) bool {
-			return e.Text != "" && e.Unavailable == ""
-		})
 	}
 	if cycle := event.cycle; cycle != nil {
 		if p.historyCycle != cycle {
@@ -120,6 +105,7 @@ func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 			}
 			return
 		}
+		p.rememberInputHistory(cycle.target, cycle.epoch, event.list)
 		cycle.list = event.list
 		p.stepPromptHistory(1)
 		return
@@ -129,6 +115,8 @@ func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 		h.row, h.list = 0, event.list
 		if event.err != nil {
 			p.notice = reviewError(event.err)
+		} else if h.scope == "" && h.query == "" {
+			p.rememberInputHistory(h.target, h.epoch, event.list)
 		}
 	}
 }
