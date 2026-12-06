@@ -60,7 +60,7 @@ from ._input_attachments import (
 from ._input_history import InputBindings, TimedInput
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._review_items import block as review_block
-from ._review_items import command_approval_heading
+from ._review_items import command_approval_heading, file_approval_heading
 from ._worker_qualification import (
     CLAUDE_ENDPOINT_KEY,
     CLAUDE_ENROLLED_ENDPOINT,
@@ -358,6 +358,10 @@ class ClaudeWorker:
             heading = context.title or f"claude requested {name}"
             if name == "Bash":
                 heading = command_approval_heading(command.get("command"), heading)
+            elif name in ("Write", "Edit", "Read", "MultiEdit"):
+                heading = file_approval_heading(name.lower(), command.get("file_path"), heading)
+            elif name == "NotebookEdit":
+                heading = file_approval_heading("edit notebook", command.get("notebook_path"), heading)
             operation = ""
             if name and request_id and context.tool_use_id:
                 family = "bash" if name == "Bash" else "tool"

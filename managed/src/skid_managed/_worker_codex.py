@@ -56,6 +56,7 @@ from ._review_items import (
     codex_file_change,
     command_approval_heading,
     display_json,
+    file_approval_heading,
     review_timestamp,
     tool_content,
     visible_text,
@@ -2645,11 +2646,11 @@ class CodexWorker:
                     # Native permission metadata also repeats the tool arguments in display text.
                     # Show the exact selection and full prompt once in the ordinary approval.
                     message = _show_operation({"serverName": WORKFLOW_SERVER, "_meta": {"tool_name": HANDOFF, "tool_params": args}})
+                server = str(params["serverName"])
+                meta = params.get("_meta")
+                tool = meta.get("tool_name") if isinstance(meta, dict) else None
+                source = f"{server} · {tool}" if isinstance(tool, str) and tool else server
                 if form is not None:
-                    server = str(params["serverName"])
-                    meta = params.get("_meta")
-                    tool = meta.get("tool_name") if isinstance(meta, dict) else None
-                    source = f"{server} · {tool}" if isinstance(tool, str) and tool else server
                     if source == server and turn and turn.thread == thread_id:
                         # A standalone server request has no calling-item id on this protocol.
                         active = [
@@ -2677,7 +2678,7 @@ class CodexWorker:
                         raise ProtocolDefect("Recorded Codex reply does not match its form")
                     response = submitted
                 else:
-                    response = await choice(message, mcp_choices(family, params))
+                    response = await choice(f"tool approval · {source}\n{message}", mcp_choices(family, params))
             case "item/fileChange/requestApproval":
                 decisions = {
                     "allow once": "accept",
@@ -2706,10 +2707,10 @@ class CodexWorker:
                 if changes is None:
                     decisions = {"cancel turn": "cancel"}
                     self.view.note_gap("provider_projection_unverified")
-                decision = await choice(
-                    f"codex requested file changes\n{_show_operation(params, changes=changes)}",
-                    decisions,
-                )
+                heading = f"codex requested file changes\n{_show_operation(params, changes=changes)}"
+                if isinstance(changes, list) and changes and isinstance(changes[0], dict):
+                    heading = file_approval_heading("file change", changes[0].get("path"), heading, len(changes))
+                decision = await choice(heading, decisions)
                 response = {"decision": decision}
             case "item/commandExecution/requestApproval":
                 decision = await choice(

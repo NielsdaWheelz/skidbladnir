@@ -32,6 +32,11 @@ func (p *passageView) hasBlockingInteraction() bool {
 	return slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return q.ResponseMode != "message" })
 }
 
+func (p *passageView) showsPendingApproval() bool {
+	return p.workCurrent && p.latest.Target != nil && p.latest.Epoch != "" && p.child == nil && p.window.WorkID == "" &&
+		slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return q.Kind == "approval" && q.ResponseMode != "message" })
+}
+
 type passageAnswerAttempt struct {
 	Prompt        *api.ReviewInteraction      `json:"prompt,omitempty"`
 	Status        string                      `json:"status,omitempty"`

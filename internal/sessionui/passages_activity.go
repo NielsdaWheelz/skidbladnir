@@ -10,7 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // A painted row owns its original offer, even when its screen position is reused.
@@ -59,6 +58,8 @@ func (p *passageView) waitingRequests() []passageActivity {
 			prefix := "waiting · "
 			if q.ResponseMode == "message" {
 				prefix = "optional question · "
+			} else if q.Kind == "approval" {
+				prefix = ""
 			}
 			rows = append(rows, passageActivity{kind: "request", id: q.ID, request: &q, target: *p.latest.Target, epoch: p.latest.Epoch, label: prefix + requestTitle(&q)})
 		}
@@ -215,6 +216,7 @@ func (p *passageView) paintActivity(bottom int, stage func(int, string)) int {
 		return bottom
 	}
 	rows := p.waitingEntries()
+	waitingCount := len(rows)
 	var queue []passageActivity
 	var tasks bool
 	live := p.workCurrent && p.latest.Target != nil && p.latest.Epoch != ""
@@ -263,8 +265,15 @@ func (p *passageView) paintActivity(bottom int, stage func(int, string)) int {
 	for i, r := range rows {
 		y := top + i
 		p.recordActivity(y, r)
-		label := ansi.Truncate(displaytext.SingleLine(r.label), max(1, p.textW-2), "…")
-		stage(y, p.ground.renderLine(line{{text: "  " + label, role: frostRole}}))
+		hint := ""
+		if r.kind == "request" && r.request.Kind == "approval" {
+			hint = "option+i review"
+			if waitingCount > 1 {
+				hint = "option+i requests"
+			}
+		}
+		left := line{{text: "  " + displaytext.SingleLine(r.label), role: frostRole}}
+		stage(y, p.ground.renderLine(frameLine(left, hint, p.textW)))
 	}
 	return top
 }
@@ -391,6 +400,9 @@ func (p *passageView) inlineRequests(rows []transcriptRow) []transcriptRow {
 	entries := p.waitingEntries()
 	cards := make(map[string][]passageActivity)
 	for _, r := range entries {
+		if r.kind == "request" && r.request.Kind == "approval" && p.child == nil && p.window.WorkID == "" {
+			continue // The approval has a fixed row above the draft, including while scrolling.
+		}
 		key, _ := r.anchorKey()
 		if an, ok := p.requestSeen[key]; ok && an.target == r.target && an.epoch == r.epoch {
 			cards[an.block] = append(cards[an.block], r)

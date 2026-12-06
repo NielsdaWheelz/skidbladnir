@@ -631,7 +631,9 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 		words = defaultLabel(p.latestFailure, "offline") + " · "
 	case p.workCurrent && p.hasBlockingInteraction():
 		status = api.SignRequest
-		words = "needs an answer · "
+		if !p.showsPendingApproval() {
+			words = "needs an answer · "
+		}
 	case p.latest.CurrentRoot != "":
 		status = api.SignWorking
 	case p.latest.Revision == "":

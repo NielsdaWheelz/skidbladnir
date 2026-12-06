@@ -845,8 +845,14 @@ func (p *passageView) deliveryHints() string {
 	}
 	direct, queue := p.supportsDelivery("direct"), p.supportsDelivery("queue")
 	if !direct && !queue {
-		reason := cmp.Or(p.latest.UnavailableModes["direct"], p.latest.UnavailableModes["queue"])
-		return cmp.Or(modeUnavailableLabel(reason), "sending unavailable") + " · " + commands
+		directReason, queueReason := p.latest.UnavailableModes["direct"], p.latest.UnavailableModes["queue"]
+		if p.showsPendingApproval() && (directReason == "" || directReason == "dialog") {
+			if queueReason == "" || queueReason == "dialog" {
+				return commands
+			}
+			directReason = queueReason
+		}
+		return cmp.Or(modeUnavailableLabel(cmp.Or(directReason, queueReason)), "sending unavailable") + " · " + commands
 	}
 	if len(files) != 0 {
 		for _, file := range files {
