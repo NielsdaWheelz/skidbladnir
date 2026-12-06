@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // A painted row owns its original offer, even when its screen position is reused.
@@ -265,14 +266,18 @@ func (p *passageView) paintActivity(bottom int, stage func(int, string)) int {
 	for i, r := range rows {
 		y := top + i
 		p.recordActivity(y, r)
+		label := "  " + displaytext.SingleLine(r.label)
 		hint := ""
 		if r.kind == "request" && r.request.Kind == "approval" {
 			hint = "option+i review"
 			if waitingCount > 1 {
 				hint = "option+i requests"
 			}
+			if ansi.StringWidth(label)+1+len(hint) > p.textW {
+				hint = "option+i"
+			}
 		}
-		left := line{{text: "  " + displaytext.SingleLine(r.label), role: frostRole}}
+		left := line{{text: label, role: frostRole}}
 		stage(y, p.ground.renderLine(frameLine(left, hint, p.textW)))
 	}
 	return top
