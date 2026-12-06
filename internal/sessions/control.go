@@ -22,10 +22,10 @@ var (
 )
 
 type TerminalTarget struct {
-	Root          string `json:"root,omitempty"`
 	TmuxID        string `json:"-"`
 	IdentityToken string `json:"identityToken"`
 	PaneID        string `json:"paneId"`
+	Root          string `json:"root,omitempty"`
 }
 
 // Called only after resolution has accepted this exact lifetime token.
