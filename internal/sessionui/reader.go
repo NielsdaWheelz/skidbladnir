@@ -59,7 +59,7 @@ func (p *passageView) tabTarget() browserRowKey {
 
 func (m *model) openManaged(row *fleetclient.Row) tea.Cmd { return m.openManagedTab(row, 0, nil) }
 
-func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWorkVisit) tea.Cmd {
+func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 	s := row.Session
 	ref := s.Ref.Reference
 	writer := sessionBrowserRow(row).key.actor
@@ -72,6 +72,11 @@ func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWo
 	}
 	p := m.reader(ref, s.Name, s.CWD, s.Agent.Profile)
 	p.tabWriter = writer
+	return p
+}
+
+func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWorkVisit) tea.Cmd {
+	p := m.readerForSession(row)
 	tab := number
 	if tab == 0 {
 		tab = m.currentTab()
@@ -114,6 +119,12 @@ func (m *model) hideReader() {
 }
 
 func (m *model) resumeReader(p *passageView) tea.Cmd {
+	if m.rail.client != nil && p.tabWriter != (api.PeerForeground{}) {
+		if row := m.rowForReference(p.ref); row != nil && sessionBrowserRow(row).key != p.tabTarget() {
+			m.refuse("the selected writer changed")
+			return nil
+		}
+	}
 	m.cancelReaderOpen()
 	if m.managed != p {
 		p.requestSeen = nil
@@ -212,6 +223,7 @@ func managedSession(s fleetclient.Session) bool {
 // until the first normal review read succeeds.
 type readerOpen struct {
 	created     bool // the creation receipt can arrive before the next inventory
+	keepBack    bool // a provider switch replaces the writer within its existing history
 	reader      *passageView
 	number, tab int
 	previous    *visit
@@ -273,7 +285,7 @@ func (m *model) showReader(open *readerOpen) tea.Cmd {
 		m.hideReader()
 	}
 	p.gitTargetMissing = false
-	if source := m.managed; source != nil && source != p {
+	if source := m.managed; source != nil && source != p && !open.keepBack {
 		p.previous, p.jumpBack = source.history(), false
 	}
 	if m.rail.client != nil {
@@ -306,7 +318,12 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 		p.notice = reviewError(result.err)
 		return nil
 	}
-	next := m.reader(result.ref, result.session.Name, result.session.CWD, result.session.Agent.Profile)
+	observed := fleetclient.Row{Session: result.session}
+	if t := result.page.Target; t != nil && !boundSavedWriter(result.session, t) {
+		p.notice = "the original writer changed"
+		return nil
+	}
+	next := m.readerForSession(&observed)
 	history := p.history()
 	window, book := next.window, next.book
 	next.showPage(result.page, false)
@@ -440,6 +457,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 		if source.visible() {
 			next := m.reader(event.ref, event.name, event.cwd, event.profile)
+			if row := m.rowForReference(event.ref); row != nil && row.Session.Ref.Reference == event.ref && row.Session.Agent != nil && row.Session.Agent.Profile == event.profile {
+				next = m.readerForSession(row)
+			}
 			if next.latest.Conversation == nil {
 				next.latest.Conversation = event.conversation
 			}

@@ -90,7 +90,7 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient
 		p.note = len(p.local.Note) != 0 || len(p.local.NoteAttachments) != 0
 		m.managed = p
 	} else {
-		m.managed = m.reader(ref, row.Name, row.CWD, row.Agent.Profile)
+		m.managed = m.readerForSession(&fleetclient.Row{Session: *row})
 	}
 	if err := tty.acquireInput(); err != nil {
 		cancel()

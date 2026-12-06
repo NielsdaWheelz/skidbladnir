@@ -2217,14 +2217,17 @@ that parent. a candidate or accepted parent that inventory drops reads
 unavailable and is refused.
 
 **tabs.** the browser holds up to nine numbered slots and remembers which is
-active, including when the list fills the window. each slot holds a session
-lifetime. two slots can show the same session and share its terminal or reader.
+active, including when the list fills the window. a tab remembers its session
+and the managed writer or shell pane it opened. a replacement writer or pane
+generation cannot inherit that tab. two tabs can share the same terminal or reader.
 the first open takes 1. selecting a row and pressing `enter` opens it in the
 active slot. `shift+enter` takes the lowest free number, including for a session
 already open. when all nine are occupied it refuses before opening anything.
 a refused or failed open retains the previous contents and active number.
 the terminal confirms its first output to the browser locally. a first
-managed-reader open needs a successful page read. a cached reader can
+managed-reader open needs a successful page read. while that read is pending,
+ordinary typing cannot run browser commands. escape cancels the open.
+a cached reader can
 reopen while its source is offline, subject to the existing row checks.
 
 option+1 through option+9 select a numbered tab from the list, a visit or an

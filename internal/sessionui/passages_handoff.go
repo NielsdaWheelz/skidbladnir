@@ -147,6 +147,9 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	target := receipt.Target
 	ref := fleetclient.Reference{Machine: p.ref.Machine, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 	next := m.reader(ref, p.name, p.cwd, attempt.Profile)
+	if row := m.rowForReference(ref); row != nil && row.Session.Ref.Reference == ref && row.Session.Agent != nil && row.Session.Agent.Profile == attempt.Profile {
+		next = m.readerForSession(row)
+	}
 	if err := next.receiveSwitch(attempt.ID, p); err != nil {
 		p.notice = "provider ready · " + err.Error()
 		return nil
@@ -158,7 +161,7 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 		return nil
 	}
 	next.previous = p.previous
-	return m.resumeReader(next)
+	return m.requestReader(readerOpen{reader: next, tab: m.currentTab(), created: true, keepBack: true})
 }
 
 // The host restores the shared editor. Files and the note belong to this
