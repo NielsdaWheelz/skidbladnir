@@ -634,7 +634,11 @@ func (m *model) tabBar(width int, keys bool) line {
 			}
 			key := m.rail.tabs[index]
 			node := m.tree[key.ref.SessionRef()]
-			tab := line{{text: strconv.Itoa(index + 1), role: quietRole}, {text: " "}, m.rowSign(node.row)}
+			sign := m.rowSign(node.row)
+			if key.kind == browserRaw && m.rowAttachable(node.row) {
+				sign = signSpan(api.SignTerminal)
+			}
+			tab := line{{text: strconv.Itoa(index + 1), role: quietRole}, {text: " "}, sign}
 			if !nameless[i] {
 				cells := room
 				if i == here {

@@ -72,7 +72,7 @@ func (m *model) sideShortcut(key sideKey) tea.Cmd {
 			return nil
 		}
 	}
-	if reason := m.sideUnasked(m.rowForReference(current.ref)); reason != "" {
+	if _, reason := m.sideCheckout(m.rowForReference(current.ref)); reason != "" {
 		m.answerSide(reason)
 		return nil
 	}
