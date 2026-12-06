@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -91,7 +92,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 		name, value := args[i], args[i+1]
 		switch name {
 		case "--config", first, second:
-		case "--ready":
+		case "--visit", "--ready":
 			if pane != "stage" {
 				return 2
 			}
@@ -107,7 +108,15 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 		return 2
 	}
 	if pane == "stage" {
-		return runStage(ctx, flags["--config"], flags["--outcome"], flags["--ref"], flags["--ready"], input, output)
+		var visit int
+		if raw := flags["--visit"]; raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 || flags["--ready"] != "" {
+				return 2
+			}
+			visit = n
+		}
+		return runStage(ctx, flags["--config"], flags["--outcome"], flags["--ref"], flags["--ready"], visit, input, output)
 	}
 
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -134,7 +143,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 	return 0
 }
 
-func runStage(ctx context.Context, config, outcome, encodedRef, readyPath string, input, output *os.File) int {
+func runStage(ctx context.Context, config, outcome, encodedRef, readyPath string, visit int, input, output *os.File) int {
 	var result terminalclient.Result
 	target, err := fleetclient.DecodeRawTerminalTarget(encodedRef)
 	if err != nil {
@@ -145,11 +154,14 @@ func runStage(ctx context.Context, config, outcome, encodedRef, readyPath string
 		// Tmux 3.8's server_client_check_pane_resize defers a follow-up pane
 		// resize ioctl for 250 ms. Wait past that interval for the final size.
 		const settle = 275 * time.Millisecond
-		var ready func() error
+		var ready, presented func() error
 		if readyPath != "" {
 			ready = func() error { return compositor.WriteHandoff(readyPath, []byte("ready\n")) }
 		}
-		result = terminalclient.RunStage(ctx, client, target, input, output, settle, ready)
+		if visit != 0 {
+			presented = func() error { return compositor.PresentStage(outcome, visit) }
+		}
+		result = terminalclient.RunStage(ctx, client, target, input, output, settle, ready, presented)
 	}
 	data, err := json.Marshal(stageOutcome(result))
 	if err != nil || compositor.WriteHandoff(outcome, append(data, '\n')) != nil {

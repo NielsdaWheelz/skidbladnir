@@ -2,6 +2,7 @@
 package terminalclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,12 @@ import (
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 )
+
+// ctrlBracket is ctrl-] as a terminal sends it, plain and in the csi-u and
+// xterm forms it switches to once the host's tmux asks for extended keys. A
+// form counts only whole within one read: holding a lone ESC for the rest
+// would delay it.
+var ctrlBracket = [][]byte{{0x1d}, []byte("\x1b[93;5u"), []byte("\x1b[27;5;93~")}
 
 var errDimensions = errors.New("terminal size must be 20–1024 columns and 5–512 rows; detached, work continues")
 var errDetached = errors.New("terminal detached")
@@ -46,15 +53,15 @@ type Result struct {
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
 func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
-	return run(ctx, client, target, input, output, false, 0, nil)
+	return run(ctx, client, target, input, output, false, 0, nil, nil)
 }
 
 // RunStage forwards input unchanged and sends later resizes only after the size settles and changes.
-func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, settle time.Duration, ready func() error) Result {
-	return run(ctx, client, target, input, output, true, settle, ready)
+func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, settle time.Duration, onReady, onPresent func() error) Result {
+	return run(ctx, client, target, input, output, true, settle, onReady, onPresent)
 }
 
-func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stage bool, settle time.Duration, ready func() error) (result Result) {
+func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stage bool, settle time.Duration, onReady, onPresent func() error) (result Result) {
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
 	defer signal.Stop(resized)
@@ -107,7 +114,13 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			result.RestoreErr = errors.New("terminal restoration failed")
 		}
 	}()
-	result.Err = stream(ctx, connection, input, output, columns, rows, resized, presented, stage, settle, ready)
+	result.Err = stream(ctx, connection, input, output, columns, rows, resized, onReady, func() error {
+		close(presented)
+		if onPresent != nil {
+			return onPresent()
+		}
+		return nil
+	}, stage, settle)
 	return result
 }
 
@@ -140,8 +153,8 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 }
 
 // stream cancels and joins both readers before returning ownership of stdin.
-// It closes presented after the first nonempty output is written.
-func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, presented chan<- struct{}, stage bool, settle time.Duration, ready func() error) error {
+// It reports presentation after the first nonempty output is written.
+func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, onReady, onPresent func() error, stage bool, settle time.Duration) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	connection.SetReadLimit(terminal.MaximumFrameBytes)
@@ -159,8 +172,8 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 	}
 	switch frame := terminal.ParseServerText(body); frame.Kind {
 	case "Hello":
-		if ready != nil {
-			if err := ready(); err != nil {
+		if onReady != nil {
+			if err := onReady(); err != nil {
 				return err
 			}
 		}
@@ -238,7 +251,7 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 		settled = timer.C
 		defer timer.Stop()
 	}
-	prefix := false
+	var prefix []byte
 	for {
 		select {
 		case <-ctx.Done():
@@ -298,9 +311,11 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 					if _, err := output.Write(event.body); err != nil {
 						return errors.New("terminal output unavailable")
 					}
-					if presented != nil {
-						close(presented)
-						presented = nil
+					if onPresent != nil {
+						if err := onPresent(); err != nil {
+							return err
+						}
+						onPresent = nil
 					}
 				}
 				continue
@@ -325,22 +340,30 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			forwarded := event.body
 			detach := false
 			if !stage {
-				forwarded = make([]byte, 0, len(event.body)+1)
-				for _, b := range event.body {
-					if prefix {
-						prefix = false
-						if b == 'd' {
+				forwarded = make([]byte, 0, len(event.body)+len(prefix))
+				for body := event.body; len(body) > 0; {
+					key, bracket := body[:1], false
+					for _, form := range ctrlBracket {
+						if bytes.HasPrefix(body, form) {
+							key, bracket = form, true
+							break
+						}
+					}
+					body = body[len(key):]
+					if prefix != nil {
+						if string(key) == "d" {
 							detach = true
 							break
 						}
-						forwarded = append(forwarded, 0x1d)
-						if b != 0x1d {
-							forwarded = append(forwarded, b)
+						if !bracket {
+							forwarded = append(forwarded, prefix...)
 						}
-					} else if b == 0x1d {
-						prefix = true
+						forwarded = append(forwarded, key...)
+						prefix = nil
+					} else if bracket {
+						prefix = key
 					} else {
-						forwarded = append(forwarded, b)
+						forwarded = append(forwarded, key...)
 					}
 				}
 			}

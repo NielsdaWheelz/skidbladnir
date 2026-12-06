@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -33,15 +34,15 @@ type tablePlacement struct {
 }
 
 type frame struct {
-	width, rowWidth, body, top      int
-	strip, blank, caption, hintLine bool
-	columns                         tableColumns
-	rows                            []tablePlacement
-	foldAt                          int
-	fold                            []line
-	notices, band                   []line
-	bankedReads                     []quotaDemand
-	rule, hints                     line
+	width, rowWidth, body, top           int
+	strip, bar, blank, caption, hintLine bool
+	columns                              tableColumns
+	rows                                 []tablePlacement
+	foldAt                               int
+	fold                                 []line
+	notices, band                        []line
+	bankedReads                          []quotaDemand
+	rule, hints                          line
 }
 
 func (f frame) bandLimit() int { return (f.body - len(f.fold)) / 2 }
@@ -55,9 +56,11 @@ func (m *model) chrome() frame {
 	}
 	f.strip = m.height >= 3 && m.width >= 6
 	f.blank = m.height >= 12 && f.strip
+	// The table draws the tab bar under the strip; beside a visit it is the session's.
+	f.bar = m.height >= 5 && f.strip && m.rail.visit == nil && m.tabbed()
 	f.caption = m.height >= 2
 	f.hintLine = m.height >= 8
-	for _, drawn := range [...]bool{f.strip, f.blank, f.caption, f.hintLine} {
+	for _, drawn := range [...]bool{f.strip, f.bar, f.blank, f.caption, f.hintLine} {
 		if drawn {
 			f.body--
 		}
@@ -112,7 +115,17 @@ func (m *model) frame() frame {
 	if len(f.fold) != 0 {
 		f.foldAt = f.body - len(f.fold)
 	} else if m.fold.kind != foldNone && (m.fold.foot() || m.cursor >= 0) {
-		lines := m.foldLines(m.fold.capacity(f.body), f.rowWidth)
+		capacity := m.fold.capacity(f.body)
+		if m.fold.kind == foldKeys {
+			// The map cannot scroll, so it also takes the lines below the list's
+			// last row; an empty list keeps the line that says so.
+			drawn := 1
+			if len(f.rows) > 0 {
+				drawn = f.rows[len(f.rows)-1].line + 1
+			}
+			capacity = max(capacity, f.body-drawn)
+		}
+		lines := m.foldLines(capacity, f.rowWidth)
 		if m.fold.foot() {
 			f.composeFoot(lines)
 		} else {
@@ -227,6 +240,13 @@ func (m *model) fitColumns(room int) tableColumns {
 		groupColumn: min(m.extent.group, 16), profileColumn: min(max(len("unknown"), m.extent.profile), 16),
 		placeColumn: 24,
 	}}
+	// While a tab exists, its column, a blank and a digit, follows the names.
+	// Its cells come out of their room before a lane is admitted.
+	digits := 0
+	if m.tabbed() {
+		digits = 2
+		room = max(0, room-digits)
+	}
 
 	first := profileColumn
 	if m.view.kind == viewNeedsInput {
@@ -247,14 +267,17 @@ func (m *model) fitColumns(room int) tableColumns {
 	columns.name = max(0, room)
 	if used > 0 {
 		columns.name = min(target, room-used)
+	} else if digits > 0 {
+		// With no lane the digits follow the longest name, not the line's end.
+		columns.name = min(m.extent.name, room)
 	}
 	for column, start := range columns.start {
 		if start != 0 {
-			columns.start[column] = rowNameStart + columns.name + start
+			columns.start[column] = rowNameStart + columns.name + digits + start
 		}
 	}
 	if start := columns.start[placeColumn]; start != 0 {
-		columns.width[placeColumn] = rowNameStart + room - start
+		columns.width[placeColumn] = rowNameStart + digits + room - start
 	}
 	return columns
 }
@@ -371,21 +394,28 @@ func (m *model) tableLines(f frame) []line {
 			lines[placement.heading] = title
 		}
 		if entry.key.kind != browserSession {
-			lines[placement.line] = m.browserEntryLine(entry, index == m.cursor, f.rowWidth)
+			width, tab := f.rowWidth, 0
+			if entry.key.kind == browserRaw && width >= 8 {
+				tab = m.tabNumber(entry.key)
+				if tab != 0 {
+					width -= 2
+				}
+			}
+			l := m.browserEntryLine(entry, index == m.cursor, width)
+			if tab != 0 {
+				l = append(l, span{text: strings.Repeat(" ", max(1, f.rowWidth-1-l.width())) + strconv.Itoa(tab), role: quietRole})
+			}
+			lines[placement.line] = l
 			continue
 		}
 		row := *entry.owner
 		ref := row.Session.Ref.SessionRef()
 		node := m.tree[ref]
 		selected := index == m.cursor && !m.fold.savedConversationPicker() && m.fold.kind != foldUsageHistory
-		status := m.statusView(row)
-		sign := signSpan(status.Sign)
+		sign := m.rowSign(row)
 		if entry.attention.id != "" {
 			sign = signSpan(api.SignRequest)
 			sign.pointer = &pointerControl{target: pointerTarget{kind: pointerNeedsInput, browser: entry.attention}, cells: 1}
-		}
-		if status.WorkContinues {
-			sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
 		}
 		if m.width == 1 {
 			lines[placement.line] = line{sign}
@@ -432,6 +462,11 @@ func (m *model) tableLines(f frame) []line {
 			finished = append(finished, name)
 			finished[len(finished)-1:].mark(pointerTarget{kind: pointerAttach, browser: entry.key})
 			used := rowNameStart + indent + ansi.StringWidth(name.text)
+			if number := m.tabNumber(entry.key); number != 0 {
+				digit := rowNameStart + f.columns.name + 1
+				finished = append(finished, span{text: strings.Repeat(" ", max(0, digit-used))}, span{text: strconv.Itoa(number), role: quietRole})
+				used = digit + 1
+			}
 			cells := m.rowCells(row)
 			for column, start := range f.columns.start {
 				if start == 0 {
@@ -455,7 +490,7 @@ func (m *model) tableLines(f frame) []line {
 			if m.rail.state.StageKeys {
 				role = goldRole
 			}
-			finished = append(finished, span{text: strings.Repeat(" ", f.rowWidth-1-finished.width())}, span{text: "▐", role: role})
+			finished = append(finished, span{text: strings.Repeat(" ", max(0, f.rowWidth-1-finished.width()))}, span{text: "▐", role: role})
 		}
 		if selected && m.width >= 4 {
 			finished = finished.filled(m.ground.raise, f.rowWidth)

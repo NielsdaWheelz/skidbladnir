@@ -538,10 +538,10 @@ steps until it clears both fills.
 | role | carries | dark | light | plain |
 | --- | --- | --- | --- | --- |
 | ink | names, labels, notices, focused input; the band's names, numbers, heavy line, stems and an exhausted general window's countdown | default | default | default |
-| quiet | group, profile, model, place, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
+| quiet | group, profile, model, place, a tab’s number, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
 | faint | step bodies, notes, context and comments | derived | derived | faint |
 | muted | other status and client notes | quiet | quiet | `#AAA69D` |
-| gold | `▌`, `▐` while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
+| gold | `▌`, `▐` and the dividers while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
 | ember | request or error, failed outcome, question | `#E46C55` | `#B23B24` | bright red |
 | moss | ready, additions, strings | `#76B082` | `#3B7448` | `#76B082` |
 | frost | starting and working, the work line, code and file names | `#78A9C6` | `#2C6688` | `#78A9C6` |
@@ -564,14 +564,19 @@ quiet `▏` while the session has them. every fold line carries gold `▌`.
 root names and fold text begin in column 5. immediately before its name,
 a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
 reserve that cell. children indent two cells per level. space and the arrow
-reveal children inline. the caption names an exceptional host or group and
-known direct children hidden by the current view. the parent editor reviews
-the chosen name and host, or `top-level`, with enough lines to distinguish
-choices in the rail. one rule separates the body from the usage band, while
-shown, and the controls. hints use ink and quiet.
+reveal children inline. while any tab exists, a column of a blank and one
+quiet digit follows the name lane, so a tabbed session's number lines up with
+the others. for duplicate sessions use the active number when applicable, otherwise the first. an untabbed row leaves the digit blank; the session tree in a
+managed reader's shelf draws its rows without the column. the caption names an
+exceptional host or group and known direct children hidden by the current
+view. the parent editor reviews the chosen name and host, or `top-level`, with
+enough lines to distinguish choices in the rail. one rule separates the body
+from the usage band, while shown, and the controls. hints use ink and quiet.
 a successful close removes the row and proposal together. visible saves and
 intentional detach need no footer. an interrupt receipt names the session, host
-and confirmed delivery. the first deliberate action clears it and acts. on idle
+and confirmed delivery. the first deliberate action clears it and acts, but an
+option key from inside a session or a managed reader that opens nothing, one
+for the session on screen or a refused one, leaves it. on idle
 it expires on the first five-second tick after two seconds. errors keep their
 specific evidence. `! details` opens a report or parked draft on demand.
 on phone, close details fits the existing bar and leaves the terminal and ime
@@ -580,12 +585,31 @@ the search box puts `/` in column 2 and its words in column 5: gold `/` and
 bold words while the box has the keys, quiet `/` and plain words in the list.
 its count is quiet.
 
-`▐` marks the shown row before the rail's blank last column. on the full path
-the divider is gold when the stage has the keys and quiet when the rail has
-them. quiet replaces default foreground ink on the inactive side. on the plain
-path the stage's divider is bright yellow and both sides keep their usual ink.
-under `NO_COLOR` the lip's shape, `▐`, the terminal cursor and the hints carry
-the state.
+`▐` marks the shown row before the rail's blank last column. the browser draws
+the dividers. on the full path they are gold when the stage has the keys and
+quiet when the rail has them, and quiet replaces default foreground ink on the
+side without the keys: tmux quiets the stage, and the browser gives the rail's
+default-ink spans the quiet role, keeping their bold and leaving coloured spans
+and the right sidebar as they are. on the plain path the dividers are bright
+yellow when the stage has the keys and default ink otherwise, and both sides
+keep their usual ink. before the colours are read the dividers are default
+ink. under `NO_COLOR` the lip's shape, `▐`, the terminal cursor and the hints
+carry the state.
+
+the tab bar, with the layout in [architecture](architecture.md#browser), is
+one blank and then each tab: its quiet digit, a blank, its sign as the list
+draws it, a blank, its name in ink, quiet where the list's is, the mark cell
+and two blanks. a name is bold while its session is in the needs-input queue;
+the cursor never bolds one. the active tab carries `▐`, including over the full list,
+gold while the session has the keys and quiet while the rail has them; a
+managed reader always has the keys, so its tab's is gold. the rest of the bar
+keeps its ink whoever has the keys, as the right sidebar does, and the rail's
+quiet never reaches it: it is the map for the option keys, read while the
+session has them. the pointer anywhere on a tab underlines its name, or a
+nameless tab from its digit to its sign; over a managed reader it underlines
+none.
+when space runs short, numbers and the active mark take priority over signs.
+under `NO_COLOR` the digits, signs and `▐` carry the bar.
 
 the right sidebar is 32 cells, with a blank, the sign cell, a blank, 28 cells
 of text and a blank. the branch and the three section headings are bold. ink
@@ -593,9 +617,11 @@ marks local work and sharers' names. pushed subjects and file codes are quiet.
 conflict codes and counts are bold ember. each sharer's sign keeps its rail
 colour. the uncommitted heading and file rows align signed additions in moss
 and deletions in ember, with quiet zeros. a deleted name is struck through.
-the wide managed shelf uses the same count columns. the editor folder and the bottom action are underlined. a press
-raises the whole row until release. the sidebar keeps its ink while the stage
-has the keys. under `NO_COLOR` position and signs carry the same layout.
+the wide managed shelf uses the same count columns. the editor folder and the
+bottom action are underlined. the pointer underlines a control as in the list,
+and a press raises the pressed control until release or a drag off its row.
+the sidebar keeps its ink while the stage has the keys. under `NO_COLOR`
+position and signs carry the same layout.
 
 a quiet `↑ parent` and a name in ink sit above the branch when the shown
 session has a reachable parent. direct children follow checkout sharing.
@@ -608,7 +634,7 @@ managed reader, `←` returns to the preceding reader and `↑` opens the parent
 
 empty sections leave no heading. the main line and the action occupy the last
 two rows. blank space goes between the folder block and the sections that
-rise from the main line. smaller panes fold children to a single row, compress
+rise from the main line. shorter windows fold children to a single row, compress
 sharing and give up working
 detail before losing the folder, headings or action. the bottom row also
 carries the action's progress and outcome.
@@ -618,9 +644,10 @@ shared desktop outcome words. Browser copy names the session and listing host,
 reports only what was sampled or completed, and names the refused action and
 reason. Label ellipses mean a pending confirmation before sending. An empty
 draft value reads `—` and an empty directory `~`; a key has one label at every
-width. Fit within
-78 cells or wrap whole. A narrower window wraps outcomes and cuts other
-lines to its width. Words and signs survive stripping every style. The
+width. the list labels `shift+enter` as `new tab`, `t` as `close tab` with its active number,
+and `option+1–9` as `go to tab`.
+Fit within 78 cells or wrap whole. A narrower window wraps outcomes and cuts
+other lines to its width. Words and signs survive stripping every style. The
 work line, the Fable underline, the pointer's underline and usage readings'
 staleness are style-only.
 The caption can repeat `work continues` for the cursor row, and the

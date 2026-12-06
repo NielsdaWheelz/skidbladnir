@@ -171,6 +171,7 @@ type passageView struct {
 	cancel            context.CancelFunc
 	client            *fleetclient.Client
 	ref               fleetclient.Reference
+	tabWriter         api.PeerForeground
 	name              string
 	profile           string
 	cwd               string

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
@@ -52,6 +53,42 @@ func (m *model) reader(ref fleetclient.Reference, name, cwd, profile string) *pa
 	return p
 }
 
+func (p *passageView) tabTarget() browserRowKey {
+	return browserRowKey{kind: browserSession, ref: p.ref, actor: p.tabWriter}
+}
+
+func (m *model) openManaged(row *fleetclient.Row) tea.Cmd { return m.openManagedTab(row, 0, nil) }
+
+func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWorkVisit) tea.Cmd {
+	s := row.Session
+	ref := s.Ref.Reference
+	writer := sessionBrowserRow(row).key.actor
+	if old := m.managedViews[ref]; old != nil && old.tabWriter != (api.PeerForeground{}) && old.tabWriter != writer {
+		// A new foreground in the same pane starts with its own read. A late
+		// response to the old reader still carries its original recipient.
+		old.closeHostTerminal()
+		old.cancel()
+		delete(m.managedViews, ref)
+	}
+	p := m.reader(ref, s.Name, s.CWD, s.Agent.Profile)
+	p.tabWriter = writer
+	tab := number
+	if tab == 0 {
+		tab = m.currentTab()
+	}
+	if p == m.managed {
+		m.cancelReaderOpen()
+		if m.rail.client != nil {
+			m.setTab(tab, p.tabTarget())
+		}
+		if work != nil {
+			return p.visitWork(*work)
+		}
+		return nil
+	}
+	return m.requestReader(readerOpen{reader: p, number: number, tab: tab, work: work})
+}
+
 func (p *passageView) visible() bool {
 	return p.browser != nil && p.browser.managed == p && !p.browser.terminalLent
 }
@@ -63,25 +100,34 @@ func (m *model) closeReaders() {
 	}
 }
 
+// hideReader takes the reader on screen off it. Its draft, place and way back
+// stay; its queued send, drag and checkout lane belong to the screen.
+func (m *model) hideReader() {
+	m.cancelReaderOpen()
+	m.rail.unlistedReaderTab = 0
+	if p := m.managed; p != nil {
+		p.lastEscape = time.Time{}
+		p.sendAfterEdit, p.drag = nil, false
+		p.retireCheckout()
+		m.managed = nil
+	}
+}
+
 func (m *model) resumeReader(p *passageView) tea.Cmd {
+	m.cancelReaderOpen()
 	if m.managed != p {
 		p.requestSeen = nil
-	}
-	if old := m.managed; old != nil && old != p {
-		old.lastEscape = time.Time{}
-		old.sendAfterEdit = nil
-		old.drag = false
-		old.retireCheckout()
+		m.hideReader()
 	}
 	m.managed = p
 	p.readPainted, p.appPainted, p.appRun = "", "", ""
 	if p.follow && p.latest.Revision != "" && (p.window.Revision != p.latest.Revision || p.window.Epoch != p.latest.Epoch) {
 		p.showPage(p.latest, true)
 	}
-	width, height := m.width, m.height
 	if m.rail.client != nil {
-		width, height = m.rail.state.Columns, m.rail.state.Rows
+		m.setTab(m.currentTab(), p.tabTarget())
 	}
+	width, height := m.readerSize()
 	var checkout tea.Cmd
 	if index := m.peerIndex(p.ref.Machine); index >= 0 {
 		checkout = p.observeCheckoutTarget(m.peers[index])
@@ -93,18 +139,153 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 	return tea.Batch(p.read(passageLatest, "", nil), checkout, resized)
 }
 
+// readerBar is whether the tab bar is the window's first line over a reader:
+// while a tab exists, where the reader keeps its least height under it. A
+// reader run alone has no tabs.
+func (m *model) readerBar() bool {
+	return m.tabbed() && m.rail.state.Rows > readerRows
+}
+
+// readerSize is the reader's window: the compositor's, less the tab bar's
+// row, or a reader run alone's own terminal.
+func (m *model) readerSize() (width, height int) {
+	switch {
+	case m.rail.client == nil:
+		return m.width, m.height
+	case m.readerBar():
+		return m.rail.state.Columns, m.rail.state.Rows - 1
+	}
+	return m.rail.state.Columns, m.rail.state.Rows
+}
+
+// sizeReader gives the reader on screen the window's new size, or the row the
+// tab bar took or gave back.
+func (m *model) sizeReader() tea.Cmd {
+	p := m.managed
+	width, height := m.readerSize()
+	if p == nil || p.width == width && p.height == height {
+		return nil
+	}
+	_, resized := p.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	return resized
+}
+
+// barGesture is whether a pointer event over a reader under the tab bar is the
+// browser's: a press on the bar, and what follows while the browser holds that
+// press on a tab, which a motion ends. The reader hears every other one, in its
+// own rows.
+func (m *model) barGesture(message tea.MouseMsg) bool {
+	switch message.(type) {
+	case tea.MouseClickMsg:
+		return message.Mouse().Y == 0
+	case tea.MouseWheelMsg:
+		return false
+	}
+	return m.touch.pressed.kind != 0
+}
+
+// readerRow is a pointer event in the reader's rows, which start under the
+// tab bar.
+func readerRow(message tea.MouseMsg) tea.MouseMsg {
+	switch event := message.(type) {
+	case tea.MouseClickMsg:
+		event.Y--
+		return event
+	case tea.MouseReleaseMsg:
+		event.Y--
+		return event
+	case tea.MouseMotionMsg:
+		event.Y--
+		return event
+	case tea.MouseWheelMsg:
+		event.Y--
+		return event
+	}
+	panic("invalid mouse message")
+}
+
 func managedSession(s fleetclient.Session) bool {
 	return s.Agent != nil
 }
 
-func (m *model) openManaged(row *fleetclient.Row) tea.Cmd {
-	s := row.Session
-	p := m.reader(s.Ref.Reference, s.Name, s.CWD, s.Agent.Profile)
+// A cold reader has no usable page yet. Keep its destination uncommitted
+// until the first normal review read succeeds.
+type readerOpen struct {
+	created     bool // the creation receipt can arrive before the next inventory
+	reader      *passageView
+	number, tab int
+	previous    *visit
+	work        *passageWorkVisit
+	stageKeys   bool
+	notice      string
+}
+
+func (m *model) cancelReaderOpen() {
+	if open := m.rail.waitingReader; open != nil {
+		m.rail.waitingReader = nil
+		if m.managed != nil && m.managed.notice == open.notice {
+			m.managed.notice = ""
+		} else if m.notice == open.notice {
+			m.inform("")
+		}
+	}
+}
+
+func (m *model) requestReader(request readerOpen) tea.Cmd {
+	m.cancelReaderOpen()
+	open, p := &request, request.reader
+	if m.readerTTY != nil || p.window.Conversation != nil {
+		return m.showReader(open)
+	}
+	var retired tea.Cmd
+	if v := m.rail.visit; v != nil {
+		open.previous, open.stageKeys = v, m.rail.state.StageKeys
+		if !v.presented {
+			open.previous, open.stageKeys = v.previous, v.previousStageKeys
+		}
+		// Only the list can accept input while the new reader is loading.
+		// Save the source for recovery, including its original Back target.
+		if err := m.rail.client.Table(v.id); err != nil {
+			m.refuse("could not detach from " + v.subject() + ".")
+			return nil
+		}
+		savedReturn := v.returnTo
+		v.returnTo = nil
+		retired = m.readRail(nil)
+		v.returnTo = savedReturn
+	}
+	open.notice = "opening " + p.name + "… · esc cancel"
+	if m.managed != nil {
+		m.managed.notice = open.notice
+	} else {
+		m.inform(open.notice)
+	}
+	m.rail.waitingReader = open
+	return tea.Batch(retired, p.read(passageLatest, "", nil))
+}
+
+func (m *model) showReader(open *readerOpen) tea.Cmd {
+	p := open.reader
+	if row := m.rowForReference(p.ref); row != nil {
+		m.prepareOpen(row, open.number)
+	}
+	if open.number != 0 {
+		m.hideReader()
+	}
 	p.gitTargetMissing = false
 	if source := m.managed; source != nil && source != p {
 		p.previous, p.jumpBack = source.history(), false
 	}
+	if m.rail.client != nil {
+		m.setTab(open.tab, p.tabTarget())
+	}
 	command := m.resumeReader(p)
+	if open.work != nil {
+		command = tea.Batch(command, p.visitWork(*open.work))
+	}
+	if open.created && m.rail.client != nil && m.tree[p.ref.SessionRef()] == nil {
+		m.rail.unlistedReaderTab = open.tab
+	}
 	if current := m.rail.visit; current != nil && m.rail.state.Live {
 		return tea.Batch(command, m.moveKeys(func() movementResult {
 			return movementResult{err: m.rail.client.Table(current.id)}
@@ -171,6 +352,25 @@ func (m *model) visitReaderFamily(event passageFamilyVisit) tea.Cmd {
 
 func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	p := m.managed
+	if open := m.rail.waitingReader; open != nil {
+		switch input := message.(type) {
+		case tea.KeyPressMsg:
+			if input.String() == "esc" {
+				m.cancelReaderOpen()
+				return m.restoreVisit(open.previous, open.stageKeys), true
+			}
+			// While the destination is opening, typing belongs to neither the
+			// previous reader nor the list. Only an explicit tab choice can replace it.
+			if m.optionKey(input) {
+				return m.onKey(input), true
+			}
+			return nil, true
+		case tea.PasteMsg:
+			return nil, true
+		case tea.MouseMsg:
+			return nil, m.paintedPointer.target.kind != pointerTab && m.touch.pressed.kind != pointerTab
+		}
+	}
 	if k, ok := message.(tea.KeyPressMsg); ok {
 		if from := m.detachFrom; from != nil {
 			m.detachFrom = nil
@@ -243,11 +443,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			if next.latest.Conversation == nil {
 				next.latest.Conversation = event.conversation
 			}
-			if next != source {
-				next.previous, next.jumpBack = source.history(), false
-			}
 			source.sendAfterEdit = nil
-			return m.resumeReader(next), true
+			return m.requestReader(readerOpen{reader: next, tab: m.currentTab(), created: true}), true
 		}
 	case filePreviewClosed:
 		_, command := event.view.Update(event)
@@ -305,6 +502,41 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 		owner = p
 	case passageRead:
+		if event.kind == passageLatest && event.view.window.Conversation == nil && event.view != p && m.readerTTY == nil {
+			open := m.rail.waitingReader
+			if open == nil || open.reader != event.view {
+				// The user left before this reader first opened.
+				event.view.latestReading = false
+				return nil, true
+			}
+			m.cancelReaderOpen()
+			row := m.rowForReference(event.view.ref)
+			var failure string
+			switch {
+			case event.err != nil:
+				failure = reviewError(event.err)
+			case row == nil && !open.created || row != nil && (row.Session.Ref.Reference != event.view.ref || row.Session.Agent == nil ||
+				event.view.tabWriter != (api.PeerForeground{}) && sessionBrowserRow(row).key.actor != event.view.tabWriter):
+				failure = listingChanged
+			case event.page.Conversation == nil:
+				failure = "no conversation page was returned"
+			case event.view.latest.Conversation != nil && *event.view.latest.Conversation != *event.page.Conversation:
+				failure = "the selected conversation changed"
+			case event.page.Target == nil || event.page.Target.Session != event.view.ref.SessionRef() || event.page.Target.PaneID != event.view.ref.PaneID ||
+				event.page.Target.Profile != event.view.profile || row != nil && !boundSavedWriter(row.Session, event.page.Target):
+				failure = "the selected writer could not be verified"
+			}
+			if failure != "" {
+				event.view.latestReading = false
+				m.refuse("could not open " + event.view.name + " · " + failure)
+				return m.restoreVisit(open.previous, open.stageKeys), true
+			}
+			event.view.tabWriter = event.page.Target.Foreground
+			// latestReading remains set during showReader: it reuses this read.
+			show := m.showReader(open)
+			_, accept := event.view.Update(event)
+			return tea.Batch(show, accept), true
+		}
 		owner = event.view
 	case codeQuoteResult:
 		owner = m.managedViews[event.view.ref]
@@ -373,15 +605,15 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case passageReviewHandoff:
 		owner = event.view
 	case tea.WindowSizeMsg:
-		if m.readerTTY != nil {
-			m.width, m.height = event.Width, event.Height
-		}
-		if p == nil {
+		// The browser reads the window from the compositor and sizes the reader
+		// under the tab bar (sizeReader).
+		if m.readerTTY == nil {
 			return nil, false
 		}
 		if m.rail.client != nil {
 			return nil, false // readRail owns the outer dimensions.
 		}
+		m.width, m.height = event.Width, event.Height
 		if !m.terminalLent {
 			owner = p
 		}
@@ -397,8 +629,14 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			owner = p
 		}
 	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg, passageClipboardError:
-		if p == nil {
+		if p == nil || m.readerTTY == nil && m.optionKey(message) {
 			return nil, false
+		}
+		if mouse, pointer := message.(tea.MouseMsg); pointer && m.readerBar() {
+			if m.barGesture(mouse) {
+				return nil, false
+			}
+			message = readerRow(mouse)
 		}
 		if !m.terminalLent && !m.rail.moving {
 			owner = p

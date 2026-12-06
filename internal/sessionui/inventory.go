@@ -33,7 +33,7 @@ func (m *model) refresh(manual bool) tea.Cmd {
 	if !m.observing() {
 		return nil
 	}
-	// A manual refresh owes the right sidebar its read too; paintSide starts it.
+	// A manual refresh owes the right sidebar its read too; followSide starts it.
 	m.side.lane.trailing = m.side.lane.trailing || manual
 	commands := []tea.Cmd{m.refreshNotifications(manual), m.refreshFleet()}
 	for index := range m.peers {

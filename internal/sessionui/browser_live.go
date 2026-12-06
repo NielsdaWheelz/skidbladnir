@@ -329,13 +329,17 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 }
 
 func (m *model) openBrowserEntry(row browserRow) tea.Cmd {
+	return m.openBrowserTab(row, 0)
+}
+
+func (m *model) openBrowserTab(row browserRow, number int) tea.Cmd {
 	if row.key.kind == browserSession {
 		owner := m.rowForReference(row.key.ref)
 		if owner == nil || sessionBrowserRow(owner).key != row.key {
 			m.fail("the selected session changed")
 			return nil
 		}
-		return m.enter(row.key.ref)
+		return m.openTab(row.key.ref, number)
 	}
 	owner := m.rowForReference(row.key.ref)
 	if owner == nil || !owner.Available {
@@ -344,7 +348,7 @@ func (m *model) openBrowserEntry(row browserRow) tea.Cmd {
 	}
 	if row.key.kind == browserRaw {
 		if i := slices.IndexFunc(owner.Session.RawPanes, func(p api.RawPane) bool { return p.PaneID == row.key.ref.PaneID && p.Generation == row.key.id }); i >= 0 {
-			return m.openRawPane(owner, owner.Session.RawPanes[i])
+			return m.openShellTab(owner, owner.Session.RawPanes[i], number)
 		}
 		m.fail("the selected shell has changed. choose a current pane.")
 		return nil
@@ -359,11 +363,11 @@ func (m *model) openBrowserEntry(row browserRow) tea.Cmd {
 		m.inform("checking the selected request…")
 		return m.readBrowserWork(owner)
 	}
-	cmd := m.openManaged(owner)
+	visit := passageWorkVisit{target: row.target, epoch: row.key.epoch, id: row.workID}
 	if row.key.kind == browserDecision {
-		return tea.Batch(cmd, m.managed.inspectInteraction(row.target, row.key.epoch, row.workID, row.key.id))
+		visit.interaction = row.key.id
 	}
-	return tea.Batch(cmd, m.managed.inspectTask(row.target, row.key.epoch, row.workID))
+	return m.openManagedTab(owner, number, &visit)
 }
 
 func (m *model) rowDisclosed(row browserRow) bool {

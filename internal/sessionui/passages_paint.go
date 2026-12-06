@@ -81,6 +81,9 @@ func (p *passageView) View() tea.View {
 	return view
 }
 
+// readerRows is the reader's least height: in fewer it draws nothing.
+const readerRows = 8
+
 func (p *passageView) paint() string {
 	p.panelHits = nil
 	p.promptHit = promptHint{}
@@ -108,7 +111,7 @@ func (p *passageView) paint() string {
 		p.shelfX = -1
 	}
 	p.textW = max(1, p.width-rail)
-	if p.height < 8 || p.width < 12 {
+	if p.height < readerRows || p.width < 12 {
 		return ""
 	}
 

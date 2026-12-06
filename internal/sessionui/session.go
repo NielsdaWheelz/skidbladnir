@@ -288,9 +288,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			command = m.paintGround()
 		}
 	case tea.WindowSizeMsg:
-		if message.Width != m.width || message.Height != m.height {
-			m.touch = touch{}
-		}
+		// The browser's pane is the window, so readRail sees the resize and ends the touch.
 		if !m.rail.moving {
 			command = m.readRail(nil)
 		}
@@ -449,10 +447,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if m.rail.client == nil {
 		return m, command
 	}
+	command = tea.Batch(command, m.placeStage(), m.sizeReader())
 	m.reconcileQuotaProfile()
 	frame := m.viewport()
 	m.top = frame.top
-	return m, tea.Batch(command, m.paintSide(), m.refreshUsage(frame.bankedReads), m.prepareQuotaDetails())
+	return m, tea.Batch(command, m.followSide(), m.refreshUsage(frame.bankedReads), m.prepareQuotaDetails())
 }
 
 func (m *model) onFleet() tea.Cmd {
@@ -670,6 +669,17 @@ func (m *model) inform(text string) {
 	m.notice, m.noticeFailure, m.fold.ownsNotice = text, false, false
 }
 func (m *model) fail(text string) { m.notice, m.noticeFailure, m.fold.ownsNotice = text, true, false }
+
+// refuse says why a key did nothing where he looks: a reader on screen covers
+// the list, so its notice line takes it and the list's notice keeps its owner.
+func (m *model) refuse(text string) {
+	if m.managed != nil {
+		m.managed.notice = text
+		return
+	}
+	m.fail(text)
+	m.fold.ownsNotice = m.fold.metadata() || m.fold.kind == foldParent
+}
 
 // accessRejected reports a failure that holds for its whole host until the next inventory.
 func accessRejected(failure *fleetclient.Failure) bool {

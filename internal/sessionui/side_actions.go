@@ -45,7 +45,7 @@ type sideActionMsg struct {
 type sidePollMsg struct{ visit *visit }
 
 func (m *model) answerSide(text string) {
-	if m.rail.state.Side {
+	if m.sideDrawn() {
 		m.side.answer = actionCaption{text: text, expires: m.now.Add(sideAnswerTime)}
 	} else {
 		m.inform(text)
@@ -76,7 +76,7 @@ func (m *model) sideShortcut(key sideKey) tea.Cmd {
 		m.answerSide(reason)
 		return nil
 	}
-	if s.report != nil && m.rail.state.Side {
+	if s.report != nil && m.sideDrawn() {
 		return m.runSideKey(key, s.report)
 	}
 	s.key, s.lane.trailing = key, true
@@ -423,7 +423,7 @@ func (m *model) reconcileSideAction(report *sideReport) {
 
 func (m *model) sidePoll() tea.Cmd {
 	s := &m.side
-	if s.polling || !m.rail.state.Side || s.action == nil && (s.report == nil || s.report.Running == nil) {
+	if s.polling || !m.sideDrawn() || s.action == nil && (s.report == nil || s.report.Running == nil) {
 		return nil
 	}
 	s.polling = true

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -16,33 +15,39 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
 
-// StageSize gives the pane size for a session entered at this window size.
-func StageSize(columns, rows int) (int, int) {
-	stage := columns
-	if columns >= SplitColumns {
-		stage -= RailColumns + 1
+// StageSize gives the session's pane in a window of this size: its first
+// column and row, its width and its height. Under SplitColumns it is the whole
+// window; from there the list and a divider are left of it, and from
+// WideColumns a divider and the sidebar right of it. Its first row is top, 1
+// under the browser's tab bar, where the session keeps its least height under
+// it, else 0. compositor.conf's skid-place says the same.
+func StageSize(columns, rows, top int) (left, first, width, height int) {
+	if rows-top >= terminal.MinimumRows {
+		first = top
 	}
-	if columns >= WideColumns {
-		stage -= SideColumns + 1
+	switch {
+	case columns < SplitColumns:
+		return 0, first, columns, rows - first
+	case columns < WideColumns:
+		return RailColumns + 1, first, columns - RailColumns - 1, rows - first
 	}
-	return stage, rows
+	return RailColumns + 1, first, columns - RailColumns - 1 - SideColumns - 1, rows - first
 }
 
 type State struct {
 	Columns, Rows int
+	Top           int
 	Visit         string
 	Live          bool
+	Presented     bool
 	End           string
 	StageKeys     bool
 	Returns       int
 	Focused       bool
 	FocusEvents   uint64
-	Side          bool
-	SideClicks    int
-	SideClick     [5]int // down x, down y, controls revision, up x, up y
-	SideDown      [3]int // x, y, controls revision, or zero when up
 }
 
 type Client struct {
@@ -71,93 +76,69 @@ func (client *Client) Close() { signal.Stop(client.woken) }
 func (client *Client) Woken() <-chan os.Signal { return client.woken }
 
 func (client *Client) State() (State, error) {
-	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t" +
-		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_side_down}\t#{@skid_focus_events}"
+	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t#{@skid_top}\t" +
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 13 {
+	if len(fields) != 11 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
-	for index, target := range []*int{&state.Columns, &state.Rows, &state.Returns} {
+	for index, target := range []*int{&state.Columns, &state.Rows, &state.Returns, &state.Top} {
 		*target, err = strconv.Atoi(fields[index])
 		if err != nil {
 			return State{}, errors.New("invalid compositor state")
 		}
 	}
-	if fields[3] != "0" && fields[3] != "1" || fields[4] != "0" && fields[4] != "1" ||
-		fields[7] != "0" && fields[7] != "1" {
+	if fields[4] != "0" && fields[4] != "1" || fields[5] != "0" && fields[5] != "1" ||
+		fields[8] != "0" && fields[8] != "1" {
 		return State{}, errors.New("invalid compositor state")
 	}
-	switch fields[6] {
+	switch fields[7] {
 	case "", "rail", "narrow", "exit":
 	default:
 		return State{}, errors.New("invalid compositor state")
 	}
-	if fields[8] != "1" && fields[8] != "2" && fields[8] != "3" {
-		return State{}, errors.New("invalid compositor state")
-	}
-	state.SideClicks, err = strconv.Atoi(fields[9])
+	state.FocusEvents, err = strconv.ParseUint(fields[10], 10, 64)
 	if err != nil {
 		return State{}, errors.New("invalid compositor state")
 	}
-	// The click is empty until the first one.
-	if fields[10] != "" || state.SideClicks != 0 {
-		click := strings.Split(fields[10], " ")
-		if len(click) != len(state.SideClick) {
-			return State{}, errors.New("invalid compositor state")
-		}
-		for index, text := range click {
-			state.SideClick[index], err = strconv.Atoi(text)
-			if err != nil {
-				return State{}, errors.New("invalid compositor state")
-			}
-		}
-	}
-	if down := fields[11]; down != "" && down != "again" {
-		parts := strings.Split(down, " ")
-		if len(parts) != len(state.SideDown) {
-			return State{}, errors.New("invalid compositor state")
-		}
-		for index, part := range parts {
-			state.SideDown[index], err = strconv.Atoi(part)
-			if err != nil {
-				return State{}, errors.New("invalid compositor state")
-			}
-		}
-	}
-	state.FocusEvents, err = strconv.ParseUint(fields[12], 10, 64)
-	if err != nil {
-		return State{}, errors.New("invalid compositor state")
-	}
-	state.Live, state.StageKeys, state.Focused = fields[3] == "1", fields[4] == "1", fields[7] == "1"
-	state.Visit, state.End = fields[5], fields[6]
-	state.Side = fields[8] == "3"
+	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
+	state.Visit, state.End = fields[6], fields[7]
+	state.Presented = state.Visit != "" && fields[9] == state.Visit
 	return state, nil
 }
 
-// Visit returns the proposed id even if the tmux result is uncertain.
-func (client *Client) Visit(ref string) (string, error) {
+// Visit returns the proposed id even if the tmux result is uncertain. The
+// first visit makes the session's pane %1, the server's first pane after %0;
+// each one places it from row top before spawning, so the session starts at
+// its final size. skid-place waits for tmux, which then runs hooks queued so
+// far: it precedes the selection, whose layout hook must find the visit live.
+func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error) {
 	client.nextVisit++
 	visit := strconv.Itoa(client.nextVisit)
 	outcome := filepath.Join(client.directory, "outcome-"+visit)
+	selectPane := "skid-select-rail"
+	if stageKeys {
+		selectPane = "skid-select-stage"
+	}
 	args := []string{
 		"if-shell", "-F", "-t", "%0", "#{==:#{window_panes},1}",
-		"split-window -dhE -t %0 ; new-window -dE", "if -F '#{@skid_live}' 'skid-retire rail'",
-		";", "skid-select-stage",
-		";", "skid-visit-layout",
+		"new-pane -d -B none -E -t %0", "if -F '#{@skid_live}' 'skid-retire rail'",
+		";", "if-shell", "-F", "-t", "%0", "#{window_zoomed_flag}", "resize-pane -Z -t %0",
+		";", "set-option", "-s", "@skid_top", strconv.Itoa(top),
+		";", "skid-place",
+		";", selectPane,
 		";", "respawn-pane", "-k", "-t", "%1", "--",
 	}
-	args = append(args, paneCommand(client.command, "stage", client.config, "--outcome", outcome, "--ref", ref)...)
+	args = append(args, paneCommand(client.command, "stage", client.config, "--outcome", outcome, "--ref", ref, "--visit", visit)...)
 	args = append(args, ";", "set-option", "-s", "@skid_visit", visit,
 		";", "set-option", "-s", "@skid_live", "1",
 		";", "set-option", "-s", "@skid_end", "",
-		";", "skid-mark-return",
-		";", "skid-layout")
+		";", "skid-mark-return")
 	if _, err := client.run(args...); err != nil {
 		// A failed spawn can leave the empty stage selected at its proposed size.
 		// Layout reads the recorded visit, so it also preserves a successful spawn.
@@ -165,6 +146,14 @@ func (client *Client) Visit(ref string) (string, error) {
 		return visit, errors.Join(err, layoutErr)
 	}
 	return visit, nil
+}
+
+// PresentStage records the first output written by this visit. A replaced
+// stage cannot acknowledge the stage that followed it.
+func PresentStage(outcome string, number int) error {
+	client := Client{directory: filepath.Dir(outcome), tmux: "tmux"}
+	visit := strconv.Itoa(number)
+	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; skid-wake")
 }
 
 func (client *Client) Keys(visit string, stage bool) error {
@@ -177,6 +166,11 @@ func (client *Client) Keys(visit string, stage bool) error {
 
 func (client *Client) Table(visit string) error {
 	return client.whileLive(visit, "skid-retire rail ; skid-layout")
+}
+
+// Top places a live visit's session again from row top.
+func (client *Client) Top(visit string, top int) error {
+	return client.whileLive(visit, "set-option -s @skid_top "+strconv.Itoa(top)+" ; skid-place")
 }
 
 func (client *Client) whileLive(visit, action string) error {
@@ -232,32 +226,12 @@ func (client *Client) Outcome(visit string) (StageOutcome, error) {
 	return out, removeErr
 }
 
-func (client *Client) Paint(gold, quiet string, dim bool) error {
-	border := "default"
-	if quiet != "" {
-		border = "fg=" + quiet
-	}
-	args := []string{"set-option", "-w", "pane-border-style", border,
-		";", "set-option", "-w", "pane-active-border-style", "fg=" + gold,
-		";", "set-option", "-p", "-t", "%0", "pane-active-border-style", border}
-	if dim {
-		args = append(args, ";", "set-option", "-w", "window-style", "fg="+quiet,
-			";", "set-option", "-w", "window-active-style", "fg=terminal")
-	}
-	_, err := client.run(args...)
-	return err
-}
-
-// Side paints the frame into the side pane, shown or parked, then publishes its
-// controls revision: tmux runs that last command once display-message -I has read
-// the whole frame. Every row of the frame begins with a cursor address: a
-// parked pane keeps no wrapped row.
-func (client *Client) Side(frame string, paint int) error {
-	_, err := client.runInput(strings.NewReader(frame),
-		"set-option", "-p", "-t", "%2", "scroll-on-clear", "off",
-		";", "set-option", "-p", "-t", "%2", "window-style", "fg=terminal",
-		";", "display-message", "-I", "-t", "%2",
-		";", "set-option", "-s", "@skid_side_paint", strconv.Itoa(paint))
+// Paint quiets the session's ink while the browser has the keys. The browser
+// quiets its own list, so its pane keeps the terminal's ink.
+func (client *Client) Paint(quiet string) error {
+	_, err := client.run("set-option", "-w", "window-style", "fg="+quiet,
+		";", "set-option", "-w", "window-active-style", "fg=terminal",
+		";", "set-option", "-p", "-t", "%0", "window-style", "fg=terminal")
 	return err
 }
 
@@ -283,15 +257,9 @@ func (client *Client) CheckoutDiff(ctx context.Context, data []byte) error {
 }
 
 func (client *Client) run(args ...string) (string, error) {
-	return client.runInput(nil, args...)
-}
-
-func (client *Client) runInput(input io.Reader, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	command := client.control(ctx, args...)
-	command.Stdin = input
-	output, err := command.Output()
+	output, err := client.control(ctx, args...).Output()
 	if err != nil {
 		return "", fmt.Errorf("control compositor: %w", err)
 	}
