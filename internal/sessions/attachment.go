@@ -3,8 +3,8 @@ package sessions
 import (
 	"context"
 	"errors"
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 

@@ -142,6 +142,10 @@ func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, tex
 	args := []string{"-r", "-d", "-b", name, "-t", target.PaneID}
 	if bracketed {
 		args = append([]string{"-p"}, args...)
+	} else {
+		// This is the authenticated terminal's keyboard stream. tmux 3.8
+		// otherwise renders controls as printable paste text (ESC becomes "^[").
+		args = append([]string{"-S"}, args...)
 	}
 	return send(commandText("paste-buffer", args...))
 }
