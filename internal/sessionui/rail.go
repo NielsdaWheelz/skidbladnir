@@ -541,6 +541,7 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		return nil
 	}
 	var ended, action tea.Cmd
+	resumeInput := false
 	if m.rail.visit != nil {
 		ended = m.readRail(nil)
 		// The compositor sends the browser the table's option keys and every
@@ -549,8 +550,11 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		// and the tab bar; other input was typed before a handoff or pointed
 		// elsewhere on its pane.
 		mouse, pointer := message.(tea.MouseMsg)
+		tabKey := m.optionKey(message)
+		_, release := message.(tea.MouseReleaseMsg)
+		resumeInput = tabKey || release && m.onBar(mouse.Mouse().X, mouse.Mouse().Y)
 		if m.rail.moving || m.rail.err != nil || m.managed != nil || m.rail.visit != nil && m.rail.state.StageKeys &&
-			!m.optionKey(message) && !(pointer && (m.onSide(mouse.Mouse().X) || m.onBar(mouse.Mouse().X, mouse.Mouse().Y))) {
+			!tabKey && !(pointer && (m.onSide(mouse.Mouse().X) || m.onBar(mouse.Mouse().X, mouse.Mouse().Y))) {
 			return ended
 		}
 	}
@@ -563,18 +567,18 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 			}
 		}
 		action = m.onKey(message)
-		// The tmux tab binding closed input before passing its choice here.
-		// A refused or redundant choice keeps the existing confirmed visit.
-		if v := m.rail.visit; v != nil && v.presented && m.rail.state.StageKeys && !m.rail.moving && m.rail.waitingReader == nil && m.optionKey(message) {
-			if err := m.rail.client.ContinueStageInput(v.id); err != nil {
-				m.rail.err = err
-				return tea.Quit
-			}
-		}
 	case tea.PasteMsg:
 		action = m.editText(message.Content, insertPaste)
 	case tea.MouseMsg:
 		action = m.pointerInput(message, painted)
+	}
+	// Tmux closed the raw input before sending a possible tab choice.
+	// A refusal or an empty part of the bar keeps the same confirmed visit.
+	if v := m.rail.visit; resumeInput && v != nil && v.presented && m.rail.state.StageKeys && !m.rail.moving && m.rail.waitingReader == nil {
+		if err := m.rail.client.ContinueStageInput(v.id); err != nil {
+			m.rail.err = err
+			return tea.Quit
+		}
 	}
 	return tea.Batch(ended, action)
 }
