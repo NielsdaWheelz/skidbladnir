@@ -17,6 +17,18 @@ var (
 // OpenTerminal attaches while the admitted pane is current in the token's
 // lifetime. The tmux startup queue checks both before attaching.
 func (manager *Manager) OpenTerminal(lifetimeCtx, startupCtx context.Context, input OpenTerminalInput) (*tmuxclient.Attachment, error) {
+	if input.Generation == "" {
+		current, err := manager.ResolveTerminal(startupCtx, input.TerminalTarget)
+		if err != nil {
+			return nil, err
+		}
+		if current.Open().Kind != "direct" {
+			return nil, ErrTerminalTargetChanged
+		}
+		pane := input.paneTarget()
+		pane.ProcessID = current.directPID
+		return manager.tmux.AttachDirect(lifetimeCtx, startupCtx, pane, input.Columns, input.Rows)
+	}
 	selected, err := manager.rawOwner(startupCtx, input.TerminalTarget, input.Generation)
 	if err != nil {
 		return nil, err

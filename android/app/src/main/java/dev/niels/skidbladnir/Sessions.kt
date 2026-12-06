@@ -126,6 +126,12 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     )
 }
 
+/** A direct terminal has a real tmux pane but no Skid-owned raw generation. */
+internal data class TerminalBinding(val paneId: String, val generation: String?) {
+    val header get() = if (generation == null) "Skidbladnir-Terminal-Surface" else "Skidbladnir-Pane-Generation"
+    val value get() = generation ?: "direct"
+}
+
 @Serializable internal data class SessionOpen(
     val kind: String,
     val target: BranchTarget? = null,
@@ -165,6 +171,8 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
         open.kind == "managed" && open.target == BranchTarget(tmuxId, identityToken, activePaneId) &&
             agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL && agent.paneId == activePaneId &&
             agent.provider != AgentProvider.Unsupported
+    val direct: Boolean get() = open.kind == "direct" && agent == null && connection == null && rawPanes.isEmpty() &&
+        open.target == BranchTarget(tmuxId, identityToken, activePaneId) && open.paneId == null && open.generation == null
     val terminalPane: RawPane? get() = if (open.kind == "terminal") rawPanes.singleOrNull {
         it.paneId == open.paneId && it.generation == open.generation && it.generation.isNotBlank()
     } else null
@@ -172,6 +180,7 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val openNotice: String? get() = when {
         agent?.provider == AgentProvider.Unsupported -> "unsupported session"
         open.kind == "managed" -> if (managed) null else "Update Skid on the execution host to open this conversation."
+        open.kind == "direct" -> if (direct) null else "Selected terminal changed."
         open.kind == "terminal" -> if (terminalPane == null) "selected pane unavailable" else null
         open.kind == "choosePane" -> null
         // Without an owned pane the host grants no input or close authority, agent or not.

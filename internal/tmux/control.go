@@ -104,7 +104,7 @@ func (client Client) CapturePane(ctx context.Context, target PaneTarget, maxByte
 // Both paste and submit are inside one successful lifetime/active-pane branch.
 // The gateway bounds text.
 func (client Client) Paste(ctx context.Context, target PaneTarget, text string, revalidate func() error) error {
-	return client.withPasteBuffer(ctx, target, text, func(paste string) error {
+	return client.withPasteBuffer(ctx, target, text, true, func(paste string) error {
 		if err := revalidate(); err != nil {
 			return err
 		}
@@ -112,7 +112,7 @@ func (client Client) Paste(ctx context.Context, target PaneTarget, text string, 
 	})
 }
 
-func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, text string, send func(string) error) error {
+func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, text string, bracketed bool, send func(string) error) error {
 	var entropy [16]byte
 	rand.Read(entropy[:]) // never fails since go 1.24
 	name := "skid-input-" + hex.EncodeToString(entropy[:])
@@ -126,7 +126,11 @@ func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, tex
 	if err := load.Run(); err != nil {
 		return ErrUnavailable
 	}
-	return send(commandText("paste-buffer", "-p", "-r", "-d", "-b", name, "-t", target.PaneID))
+	args := []string{"-r", "-d", "-b", name, "-t", target.PaneID}
+	if bracketed {
+		args = append([]string{"-p"}, args...)
+	}
+	return send(commandText("paste-buffer", args...))
 }
 
 // KeyName gives the tmux spelling of a logical key, or "" for an unknown name.

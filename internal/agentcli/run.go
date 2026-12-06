@@ -1620,6 +1620,21 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			}
 			return 0
 		}
+		if row.Open.Kind == "direct" {
+			if parsed.shellPane != "" || row.Ref.Reference != ref {
+				return report(fleetclient.Failed("TerminalTargetChanged", "not_sent"))
+			}
+			io.WriteString(stderr, "ctrl-] then d detaches\n")
+			result := terminalclient.Run(ctx, client, fleetclient.RawTerminalTarget{Reference: ref, Direct: true}, input, output)
+			if result.NotificationErr != nil {
+				fmt.Fprintln(stderr, "notifications unavailable")
+			}
+			if err := errors.Join(result.Err, result.RestoreErr); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return 0
+		}
 		if row.Open.Kind == "unsupported" {
 			fmt.Fprintln(stderr, "unsupported session")
 			return 1

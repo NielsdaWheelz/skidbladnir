@@ -269,6 +269,18 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 	row, active := rawForeground(row, owners)
 	session := enrichSession(server, row, settings)
 	session.activeRawOwner = active
+	if active == nil && session.Agent == nil && session.Connection == nil && session.foreground != nil {
+		// A known ordinary shell or native codex/claude on this admitted tty
+		// can be addressed directly. Discovering any other process grants nothing.
+		fg := *session.foreground
+		native, recognized := agentruntime.Classify(fg)
+		switch {
+		case recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude):
+			session.directPID = row.PanePID
+		case processinfo.InteractiveRootShell(processinfo.PID(row.PanePID), fg, settings.shellPath):
+			session.directPID = row.PanePID
+		}
+	}
 	for _, owner := range owners {
 		session.RawPanes = append(session.RawPanes, owner.RawPane)
 		session.AttachedClients += owner.Viewers

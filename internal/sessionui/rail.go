@@ -151,6 +151,9 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 		m.fail("external terminal · open on " + row.Label)
 		return nil
 	}
+	if row.Session.Open.Kind == "direct" {
+		return m.openTerminalTarget(row, fleetclient.RawTerminalTarget{Reference: ref, Direct: true})
+	}
 	if row.Session.Open.Kind == "terminal" {
 		for _, pane := range row.Session.RawPanes {
 			if pane.PaneID == row.Session.Open.PaneID && pane.Generation == row.Session.Open.Generation {
@@ -193,7 +196,10 @@ func (m *model) chooseRawPane(row *fleetclient.Row) tea.Cmd {
 }
 
 func (m *model) openRawPane(row *fleetclient.Row, pane api.RawPane) tea.Cmd {
-	target := row.Session.RawTerminal(pane)
+	return m.openTerminalTarget(row, row.Session.RawTerminal(pane))
+}
+
+func (m *model) openTerminalTarget(row *fleetclient.Row, target fleetclient.RawTerminalTarget) tea.Cmd {
 	if current := m.rail.visit; current != nil {
 		if current.ref == target.Reference && current.generation == target.Generation {
 			return m.returnStageKeys(current.id)
@@ -203,7 +209,9 @@ func (m *model) openRawPane(row *fleetclient.Row, pane api.RawPane) tea.Cmd {
 	if m.rail.rawSelections == nil {
 		m.rail.rawSelections = make(map[api.SessionRef]fleetclient.RawTerminalTarget)
 	}
-	m.rail.rawSelections[target.SessionRef()] = target
+	if !target.Direct {
+		m.rail.rawSelections[target.SessionRef()] = target
+	}
 	if m.rail.client == nil {
 		return m.directTerminal(target)
 	}

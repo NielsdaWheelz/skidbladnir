@@ -92,6 +92,7 @@ type RenameInput struct {
 }
 
 type Session struct {
+	directPID        int // observed root of an ordinary pane on the admitted tmux server
 	activeRawOwner   *tmuxclient.RawOwner
 	RawPanes         []api.RawPane
 	foreground       *processinfo.Observation
@@ -137,6 +138,8 @@ func (session Session) Open() api.SessionOpen {
 		open = api.SessionOpen{Kind: "terminal", PaneID: pane.PaneID, Generation: pane.Generation}
 	case len(session.RawPanes) > 1:
 		open = api.SessionOpen{Kind: "choosePane"}
+	case session.directPID > 0:
+		open = api.SessionOpen{Kind: "direct", Target: &api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
 	}
 	return open
 }

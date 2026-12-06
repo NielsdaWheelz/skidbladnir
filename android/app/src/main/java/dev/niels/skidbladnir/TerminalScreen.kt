@@ -365,7 +365,9 @@ private fun RawPaneRows(
     onDismiss: () -> Unit = {},
 ) {
     val panes = state.target.session.rawPanes.filter(state.target.session::permitsPane)
-    if (panes.isEmpty()) {
+    if (panes.isEmpty() && state.target.session.direct) {
+        Text("Current terminal · ${state.target.session.activePaneId}", color = Muted)
+    } else if (panes.isEmpty()) {
         Text("No Skid-owned shell panes. Use SSH or Mosh for unmanaged shells.", color = Muted)
     } else {
         Text("Shell panes", color = Muted, modifier = Modifier.padding(horizontal = 16.dp))

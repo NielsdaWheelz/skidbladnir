@@ -600,7 +600,11 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	headers.Set("Skidbladnir-Machine", selected.Machine)
 	headers.Set("Skidbladnir-Session-Identity", ref.IdentityToken)
 	headers.Set("Skidbladnir-Pane-Id", ref.PaneID)
-	headers.Set("Skidbladnir-Pane-Generation", target.Generation)
+	bindingHeader, bindingValue := "Skidbladnir-Pane-Generation", target.Generation
+	if target.Direct {
+		bindingHeader, bindingValue = "Skidbladnir-Terminal-Surface", "direct"
+	}
+	headers.Set(bindingHeader, bindingValue)
 	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+"/v1/sessions/"+ref.TmuxID+"/terminal", &websocket.DialOptions{HTTPClient: client.http, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		if response != nil && response.Body != nil {
@@ -616,7 +620,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 		return nil, &Failure{Code: "terminal_unavailable", Dispatch: "not_sent"}
 	}
 	if !slices.Equal(response.Header.Values("Skidbladnir-Pane-Id"), []string{ref.PaneID}) ||
-		!slices.Equal(response.Header.Values("Skidbladnir-Pane-Generation"), []string{target.Generation}) {
+		!slices.Equal(response.Header.Values(bindingHeader), []string{bindingValue}) {
 		connection.CloseNow()
 		return nil, Failed("TerminalTargetChanged", "not_sent").Error
 	}

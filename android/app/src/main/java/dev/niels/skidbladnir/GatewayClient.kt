@@ -463,11 +463,11 @@ internal object GatewayClient {
         productJson.encodeToString(GroupRequest(target.session.identityToken, label?.text.orEmpty())), 204, {},
     )
 
-    internal fun terminalRequest(credential: MachineCredential, target: SessionTarget, pane: RawPane): Request =
+    internal fun terminalRequest(credential: MachineCredential, target: SessionTarget, pane: TerminalBinding): Request =
         authorizedRequest(credential, listOf("v1", "sessions", target.session.tmuxId, "terminal"))
             .header("Skidbladnir-Session-Identity", target.session.identityToken)
             .header("Skidbladnir-Pane-Id", pane.paneId)
-            .header("Skidbladnir-Pane-Generation", pane.generation)
+            .header(pane.header, pane.value)
             .build()
 
     /**

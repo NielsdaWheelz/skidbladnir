@@ -100,42 +100,56 @@ func (manager *Manager) ReadTerminal(ctx context.Context, target TerminalTarget,
 	return before, api.ReadResult{Text: capture.Text, Source: "terminal", Scope: scope, Truncated: capture.Truncated}, nil
 }
 
-// Text and keys address the captured inner terminal generation. A visible
-// process in an external pane is observable but grants no input authority.
+// Owned input goes to the inner generation. Direct input goes to the
+// observed root of the exact original outer pane.
 func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget, text string) error {
-	owner, err := manager.writableTerminal(ctx, target)
+	session, err := manager.writableTerminal(ctx, target)
 	if err != nil {
 		return err
 	}
-	return manager.tmux.RunShellCommand(ctx, *owner, text, func() error {
+	recheck := func() error {
 		current, err := manager.writableTerminal(ctx, target)
-		if err == nil && (current.InnerServer != owner.InnerServer || current.Generation != owner.Generation) {
+		if err != nil {
+			return err
+		}
+		if !sameForeground(session, current) || current.directPID != session.directPID {
 			return ErrTerminalTargetChanged
 		}
-		return err
-	})
+		return nil
+	}
+	if owner := session.activeRawOwner; owner != nil {
+		return manager.tmux.RunShellCommand(ctx, *owner, text, recheck)
+	}
+	pane := target.paneTarget()
+	pane.ProcessID = session.directPID
+	return manager.tmux.Paste(ctx, pane, text, recheck)
 }
 
 func (manager *Manager) TerminalKeys(ctx context.Context, target TerminalTarget, keys []string) error {
-	owner, err := manager.writableTerminal(ctx, target)
+	session, err := manager.writableTerminal(ctx, target)
 	if err != nil {
 		return err
 	}
-	return manager.tmux.RawKeys(ctx, *owner, keys)
+	if owner := session.activeRawOwner; owner != nil {
+		return manager.tmux.RawKeys(ctx, *owner, keys)
+	}
+	pane := target.paneTarget()
+	pane.ProcessID = session.directPID
+	return manager.tmux.Keys(ctx, pane, keys)
 }
 
-func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTarget) (*tmuxclient.RawOwner, error) {
+func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTarget) (Session, error) {
 	session, err := manager.ResolveTerminal(ctx, target)
 	if err != nil {
-		return nil, err
+		return Session{}, err
 	}
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
-		return nil, managedworker.ErrSessionProtocol
+		return Session{}, managedworker.ErrSessionProtocol
 	}
-	if session.activeRawOwner == nil || session.ForegroundFailed() {
-		return nil, ErrTerminalUnavailable
+	if session.ForegroundFailed() || session.activeRawOwner == nil && session.Open().Kind != "direct" {
+		return Session{}, ErrTerminalUnavailable
 	}
-	return session.activeRawOwner, nil
+	return session, nil
 }
 
 // Recheck before reserving close and again before the irreversible effect.

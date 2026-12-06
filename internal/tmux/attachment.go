@@ -29,6 +29,7 @@ var (
 )
 
 type attachmentSpec struct {
+	Direct          bool
 	Workspace       Client
 	WorkspaceTarget PaneTarget
 	Shell           PaneTarget
@@ -36,6 +37,7 @@ type attachmentSpec struct {
 }
 
 type Attachment struct {
+	lifetime      context.Context
 	client        Client
 	spec          attachmentSpec
 	pty           *os.File
@@ -48,6 +50,11 @@ type Attachment struct {
 	ptyClosed bool
 }
 
+// AttachDirect renders the original tmux session, with input confined to the admitted pane.
+func (client Client) AttachDirect(lifetime, startup context.Context, target PaneTarget, cols, rows int) (*Attachment, error) {
+	return client.startAttachment(lifetime, startup, attachmentSpec{Direct: true, Workspace: client, WorkspaceTarget: target, Shell: target, Columns: cols, Rows: rows})
+}
+
 func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, spec attachmentSpec) (*Attachment, error) {
 	if err := startupCtx.Err(); err != nil {
 		return nil, err
@@ -55,13 +62,19 @@ func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, sp
 	if err := lifetimeCtx.Err(); err != nil {
 		return nil, err
 	}
-	attachment := &Attachment{client: client, spec: spec, processDone: make(chan struct{})}
+	attachment := &Attachment{lifetime: lifetimeCtx, client: client, spec: spec, processDone: make(chan struct{})}
 	// Resolve the current pane and attach in the same tmux queue. A resize
 	// arriving after navigation cannot attach to a newly selected pane.
 	target := spec.Shell
 	options := "#{&&:#{==:#{window-size},latest},#{&&:#{==:#{destroy-unattached},off},#{==:#{detach-on-destroy},on}}}"
+	args := []string{"-E", "-t", spec.Shell.SessionID}
+	if spec.Direct {
+		// This client only renders. Bytes from the remote keyboard are sent
+		// to the exact pane below, outside tmux's current-client key table.
+		args = append([]string{"-f", "read-only"}, args...)
+	}
 	attach := commandText("if-shell", "-F", "-t", spec.Shell.SessionID, options,
-		commandText("attach-session", "-E", "-t", spec.Shell.SessionID), commandText("display-message", "-p", "-l", attachmentConfigurationMarker))
+		commandText("attach-session", args...), commandText("display-message", "-p", "-l", attachmentConfigurationMarker))
 	// Tmux renders through the terminal descriptor inherited as stdin. Ordinary
 	// command stdout carries only the closed startup failure marker, not the screen.
 	command := client.commandWithStderr(lifetimeCtx, &attachment.startupOutput, nil, "-T", "RGB", "if-shell", "-F", "-t", spec.Shell.SessionID,
@@ -90,6 +103,18 @@ func (attachment *Attachment) Read(contents []byte) (int, error) {
 	return attachment.pty.Read(contents)
 }
 func (attachment *Attachment) Write(contents []byte) (int, error) {
+	if attachment.spec.Direct {
+		ctx, cancel := context.WithTimeout(attachment.lifetime, 5*time.Second)
+		defer cancel()
+		target := attachment.spec.Shell
+		err := attachment.client.withPasteBuffer(ctx, target, string(contents), false, func(paste string) error {
+			return attachment.client.write(ctx, target, paste)
+		})
+		if err != nil {
+			return 0, err
+		}
+		return len(contents), nil
+	}
 	return attachment.pty.Write(contents)
 }
 
@@ -107,6 +132,15 @@ func (attachment *Attachment) Resize(columns, rows int) error {
 // tmux clients and viewers of any owned pane. Its internal anchors count zero.
 func (attachment *Attachment) AttachedClients(ctx context.Context) (int, error) {
 	target := attachment.spec.WorkspaceTarget
+	if attachment.spec.Direct {
+		count, err := attachment.client.Output(ctx, "check-direct-pane", "if-shell", "-F", "-t", target.SessionID, target.condition(),
+			commandText("display-message", "-p", "-t", target.SessionID, "#{session_attached}"),
+			commandText("display-message", "-p", "-l", identityMismatchMarker))
+		if err != nil || count == identityMismatchMarker {
+			return 0, ErrAttachmentIdentityMismatch
+		}
+		return strconv.Atoi(count)
+	}
 	owners, err := attachment.spec.Workspace.readRawPanes(ctx, target.Server, attachment)
 	if err != nil {
 		return 0, err
