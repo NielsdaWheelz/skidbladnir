@@ -37,8 +37,7 @@ internal class TerminalAttachment(
     private val notifications: NotificationOwner,
     private val accessFailure: (GatewayFailure) -> Boolean,
 ) : TerminalConnectionObserver {
-    private val binding = rawPane?.let { TerminalBinding(it.paneId, "Skidbladnir-Pane-Generation", it.generation) }
-        ?: target.session.takeIf { it.direct }?.let { TerminalBinding(it.activePaneId, "Skidbladnir-Pane-Process", requireNotNull(it.open.target?.root)) }
+    private val binding = target.session.terminalBinding(rawPane)
     var target by mutableStateOf(target)
         private set
     var status by mutableStateOf<TerminalUiStatus>(TerminalUiStatus.Preparing)

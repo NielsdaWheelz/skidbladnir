@@ -170,6 +170,11 @@ internal data class TerminalBinding(val paneId: String, val header: String, val 
             agent.provider != AgentProvider.Unsupported
     val direct: Boolean get() = open.kind == "direct" && agent == null && connection == null && rawPanes.isEmpty() &&
         open.target?.let { !it.root.isNullOrBlank() && it == BranchTarget(tmuxId, identityToken, activePaneId, it.root) } == true && open.paneId == null && open.generation == null
+    fun terminalBinding(pane: RawPane?): TerminalBinding? = when {
+        pane != null && permitsPane(pane) -> TerminalBinding(pane.paneId, "Skidbladnir-Pane-Generation", pane.generation)
+        pane == null && direct -> TerminalBinding(activePaneId, "Skidbladnir-Pane-Process", requireNotNull(open.target?.root))
+        else -> null
+    }
     val terminalPane: RawPane? get() = if (open.kind == "terminal") rawPanes.singleOrNull {
         it.paneId == open.paneId && it.generation == open.generation && it.generation.isNotBlank()
     } else null
