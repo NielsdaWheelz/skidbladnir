@@ -74,12 +74,12 @@ func (m *model) moreSaved() tea.Cmd {
 func (m *model) savedBrowserKeys() []key {
 	b := &m.savedBrowser
 	var keys []key
-	keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh catalog", rank: 3, act: func(m *model) tea.Cmd { return tea.Batch(m.invalidateSavedCatalog(), m.readSavedReminders()) }})
+	keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh catalog", group: "browser", rank: 3, act: func(m *model) tea.Cmd { return tea.Batch(m.invalidateSavedCatalog(), m.readSavedReminders()) }})
 	full := m.view.kind == viewResume
 	if full {
-		keys = append(keys, key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: (*model).leaveSavedBrowser},
-			key{keys: []string{"/"}, show: "/", label: "search", rank: 1, act: func(m *model) tea.Cmd { b.typing, b.focusing = true, false; m.rebuild(); return nil }},
-			key{keys: []string{"f"}, show: "f", label: "filters", rank: 2, act: func(m *model) tea.Cmd { m.openSavedDetail(m.selectedEntry(), "filters"); return nil }})
+		keys = append(keys, key{keys: []string{"esc"}, show: "esc", label: "back", group: "browser", keep: true, act: (*model).leaveSavedBrowser},
+			key{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 1, act: func(m *model) tea.Cmd { b.typing, b.focusing = true, false; m.rebuild(); return nil }},
+			key{keys: []string{"f"}, show: "f", label: "filters", group: "browser", rank: 2, act: func(m *model) tea.Cmd { m.openSavedDetail(m.selectedEntry(), "filters"); return nil }})
 	}
 	r := m.selectedEntry()
 	if r == nil {
@@ -95,11 +95,11 @@ func (m *model) savedBrowserKeys() []key {
 		if full && b.focusing && b.actionFocus == row.key {
 			choose = "row actions"
 		}
-		keys = append(keys, key{keys: []string{"space", " "}, show: "space", label: "preview", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, true) }},
-			key{keys: []string{"enter"}, show: "enter", label: choose, rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }},
-			key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "visibility", rank: 2, act: func(m *model) tea.Cmd { return m.savedVisibility(&row) }})
+		keys = append(keys, key{keys: []string{"space", " "}, show: "space", label: "preview", group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, true) }},
+			key{keys: []string{"enter"}, show: "enter", label: choose, group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }},
+			key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "visibility", group: "session", rank: 2, act: func(m *model) tea.Cmd { return m.savedVisibility(&row) }})
 		if full {
-			keys = append(keys, key{keys: []string{"tab"}, show: "tab", label: "row actions", rank: 1, act: func(m *model) tea.Cmd { return m.openSavedActions(row) }})
+			keys = append(keys, key{keys: []string{"tab"}, show: "tab", label: "row actions", group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.openSavedActions(row) }})
 		}
 	case browserPending, browserSource:
 		label := row.title
@@ -115,7 +115,7 @@ func (m *model) savedBrowserKeys() []key {
 				label = "check reminders"
 			}
 		}
-		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: label, rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }})
+		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: label, group: "browser", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }})
 	}
 	return keys
 }

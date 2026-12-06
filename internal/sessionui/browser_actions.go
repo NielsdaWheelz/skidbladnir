@@ -47,6 +47,12 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 	} else {
 		action = ""
 	}
+	// Keep project before source when both fit. In a tight row the
+	// distinguishing source retains the same reserved space as a work id.
+	if row.saved != nil && row.suffix != "" && ansi.StringWidth(row.title+" · "+row.detail+" · "+row.suffix) <= available {
+		row.detail += " · " + row.suffix
+		row.suffix = ""
+	}
 	title := ansi.Truncate(displaytext.SingleLine(row.title), available, "…")
 	if row.suffix != "" {
 		suffix := tail(displaytext.SingleLine(row.suffix), available)

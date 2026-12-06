@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -43,7 +44,7 @@ func (h *savedHistoryView) accept(r savedHistoryRead) {
 	}
 	h.page = r.page
 }
-func (h *savedHistoryView) lines(room, width int) []line {
+func (h *savedHistoryView) lines(source retainedSelection, room, width int) []line {
 	if room <= 0 {
 		return nil
 	}
@@ -67,6 +68,20 @@ func (h *savedHistoryView) lines(room, width int) []line {
 			body = fmt.Sprintf("linked file %d · %s\n\n", links[h.link].Index+1, displaytext.SingleLine(links[h.link].Label)) + body
 		}
 		rows = wrapped(body, width)
+	}
+	if h.file == nil {
+		if h.after == "" && h.row == 0 {
+			identity := []string{
+				"project " + source.project() + " · " + source.row.CWD,
+				"machine " + source.scope.machine + " · " + source.scope.provider + " / " + source.scope.profile,
+				"account " + source.scope.account,
+				"thread " + source.row.Conversation.Thread,
+			}
+			if at, err := time.Parse(time.RFC3339Nano, source.row.UpdatedAt); err == nil {
+				identity = append(identity, "last active "+at.Local().Format("2006-01-02 15:04 MST"))
+			}
+			rows = append(wrappedParagraphs(identity, width), append([]string{""}, rows...)...)
+		}
 		h.top = min(h.top, max(0, len(rows)-max(1, room-1)))
 		rows = rows[h.top:]
 	}

@@ -630,11 +630,35 @@ func queuedMove(direction int) func(*model) tea.Cmd {
 	}
 }
 
+// A key press takes the first binding, including its refusal. Rank and
+// visibility affect presentation only after that choice has been made.
+func visibleBindings(entries []key) []key {
+	claimed := make(map[string]bool)
+	visible := entries[:0]
+	for _, entry := range entries {
+		first := ""
+		for _, input := range entry.keys {
+			if !claimed[input] && first == "" {
+				first = input
+			}
+			claimed[input] = true
+		}
+		if first == "" || entry.show == "" {
+			continue
+		}
+		if first != entry.keys[0] {
+			entry.show = first
+		}
+		visible = append(visible, entry)
+	}
+	return visible
+}
+
 func (m *model) keyHints(width int) line {
 	if m.rail.state.StageKeys {
 		return appendHint(nil, key{show: "ctrl-]", label: "browse"})
 	}
-	entries := m.keys()
+	entries := visibleBindings(m.keys())
 	slices.SortStableFunc(entries, func(a, b key) int { return a.rank - b.rank })
 	var kept []key
 	reserved := 0
@@ -671,7 +695,7 @@ func appendHint(hints line, entry key) line {
 }
 
 func (m *model) keyMap(width, capacity int) []line {
-	entries := slices.DeleteFunc(slices.Concat(m.visitKeys(), m.tableKeys()), func(entry key) bool { return entry.show == "" })
+	entries := visibleBindings(append(m.tableKeys(), m.visitKeys()...))
 	entrySpan := func(entry key) span {
 		role := inkRole
 		if entry.refusal(m) != "" {

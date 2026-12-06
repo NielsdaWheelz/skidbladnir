@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -341,36 +342,85 @@ func (r retainedSelection) title() string {
 	return cmp.Or(displaytext.SingleLine(r.row.Name), "untitled")
 }
 
-// A title, project and activity time can all coincide in the same account.
-// Reserve space in the row for a distinguishing part of the recorded id.
-func distinguishSavedTitles(rows []browserRow) {
-	type label struct {
-		scope retainedScope
-		name  string
+func (r retainedSelection) project() string {
+	return displaytext.SingleLine(path.Base(cmp.Or(r.row.Project, r.row.CWD)))
+}
+
+// Add the source that separates the most equal labels. Only remaining ties
+// need another field. Two chats in the same source use their thread ids.
+func (m *model) distinguishSavedTitles(rows []browserRow) {
+	type candidate struct {
+		row    *browserRow
+		fields [4]string
 	}
-	byLabel := make(map[label][]int)
-	for i, row := range rows {
-		if r := row.saved; r != nil {
-			k := label{r.scope, r.title()}
-			byLabel[k] = append(byLabel[k], i)
-		}
-	}
-	for _, same := range byLabel {
-		if len(same) < 2 {
+	groups := make(map[[2]string][]candidate)
+	for i := range rows {
+		r := rows[i].saved
+		if r == nil {
 			continue
 		}
-		for width := 6; ; width++ {
-			seen := make(map[string]bool, len(same))
-			for _, i := range same {
-				id := []rune(rows[i].key.id)
-				suffix := string(id[max(0, len(id)-width):])
-				rows[i].suffix = "#" + suffix
-				seen[suffix] = true
+		machine := r.scope.machine
+		if j := m.peerIndex(machine); j >= 0 {
+			machine = cmp.Or(m.peers[j].Label, machine)
+			if slices.ContainsFunc(m.peers, func(p fleetclient.Peer) bool { return p.Label == machine && p.Machine != r.scope.machine }) {
+				machine += " (" + r.scope.machine + ")"
 			}
-			if len(seen) == len(same) {
+		}
+		id := [2]string{r.title(), r.project()}
+		groups[id] = append(groups[id], candidate{&rows[i], [4]string{machine, r.scope.provider, r.scope.profile, r.scope.account}})
+	}
+	var split func([]candidate)
+	split = func(same []candidate) {
+		if len(same) < 2 {
+			return
+		}
+		var best map[string][]candidate
+		var column int
+		for i := range same[0].fields {
+			parts := make(map[string][]candidate)
+			for _, c := range same {
+				value := c.fields[i]
+				parts[value] = append(parts[value], c)
+			}
+			if len(parts) > len(best) {
+				best, column = parts, i
+			}
+			if len(best) == len(same) {
 				break
 			}
 		}
+		if len(best) == 1 {
+			for _, c := range same {
+				id := []rune(c.row.key.id)
+				n := min(6, len(id))
+				for n < len(id) && slices.ContainsFunc(same, func(other candidate) bool {
+					return other.row != c.row && strings.HasSuffix(other.row.key.id, string(id[len(id)-n:]))
+				}) {
+					n++
+				}
+				c.row.suffix = strings.TrimSpace(c.row.suffix + " #" + string(id[len(id)-n:]))
+			}
+			return
+		}
+		for value, part := range best {
+			label := value
+			if column == 3 {
+				n := min(8, len(value))
+				for other := range best {
+					for n < len(value) && other != value && strings.HasPrefix(other, value[:n]) {
+						n++
+					}
+				}
+				label = value[:n]
+			}
+			for _, c := range part {
+				c.row.suffix = strings.TrimSpace(c.row.suffix + " " + label)
+			}
+			split(part)
+		}
+	}
+	for _, same := range groups {
+		split(same)
 	}
 }
 
@@ -408,28 +458,9 @@ func (m *model) savedBrowserRows() []browserRow {
 	}
 	for _, r := range visible {
 		name := r.title()
-		account := r.scope.account
-		// Use the shortest prefix that distinguishes enrolled accounts.
-		n := min(8, len(account))
-		for _, s := range b.catalog.sources {
-			other := s.scope.account
-			for n < len(account) && other != account && strings.HasPrefix(other, account[:n]) {
-				n++
-			}
-		}
-		machine := r.scope.machine
-		if i := m.peerIndex(machine); i >= 0 {
-			machine = cmp.Or(m.peers[i].Label, machine)
-			if slices.ContainsFunc(m.peers, func(peer fleetclient.Peer) bool { return peer.Label == machine && peer.Machine != r.scope.machine }) {
-				machine += " (" + r.scope.machine + ")"
-			}
-		}
-		detail := strings.Join([]string{machine, r.scope.provider + "/" + r.scope.profile, account[:n], cmp.Or(r.row.Project, r.row.CWD)}, " · ")
+		detail := r.project()
 		if r.row.Lifecycle != nil && r.row.Lifecycle.State != "active" {
 			detail += " · " + lifecycleLabel(r.row.Lifecycle)
-		}
-		if at, err := time.Parse(time.RFC3339Nano, r.row.UpdatedAt); err == nil {
-			detail += " · last active " + at.Local().Format("2006-01-02 15:04")
 		}
 		if r.row.Pinned != nil && *r.row.Pinned {
 			detail += " · pinned"
@@ -440,7 +471,7 @@ func (m *model) savedBrowserRows() []browserRow {
 		k := browserRowKey{kind: browserSaved, scope: r.scope, id: r.row.Conversation.Thread}
 		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail), section: section})
 	}
-	distinguishSavedTitles(rows)
+	m.distinguishSavedTitles(rows)
 	if !full {
 		source("resume", "resume", "", retainedScope{})
 	}
