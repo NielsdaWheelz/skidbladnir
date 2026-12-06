@@ -74,8 +74,20 @@ func (p *passageView) commands() []passageCommand {
 	chat := p.child == nil
 	main := p.candidatePage() && chat
 	editable := p.focus == passageEditor && chat && p.answer == nil
-	_, search := p.transcriptScope()
-	add("find", "find", search, p.openFind)
+	if scope, ok := p.transcriptScope(); ok {
+		add("find", "find in transcript", true, func() tea.Cmd { return p.openTranscript("find") })
+		copyName := "copy"
+		for range p.book.selected {
+			add("copy", "copy selected text", true, func() tea.Cmd { return p.copyTranscript(p.book.selectedText()) })
+			copyName = "copy-last"
+			break
+		}
+		// The last-response action keeps its identity if the selection changes.
+		list = append(list, passageCommand{id: "copy-last", name: copyName, label: "copy last response", owner: "skid",
+			run: func(string) tea.Cmd { return p.openTranscript(api.ReviewTranscriptLastResponse) }})
+		add("export", "export transcript", true, func() tea.Cmd { return p.openTranscript("export") })
+		add("save-feedback", "save Codex feedback zip", p.feedbackAvailable(scope, false), func() tea.Cmd { return p.openTranscript("feedback consent") })
+	}
 	add("model", "model and effort", main, p.openModel)
 	add("tasks", "tasks", main, p.openTasks)
 	add("tools", "tools and settings", main, p.openTools)
@@ -101,7 +113,6 @@ func (p *passageView) commands() []passageCommand {
 	add("queue", "queued inputs", main, p.openQueue)
 	add("waiting", "waiting for you", p.hasWaiting(), p.openWaiting)
 	add("history", "prompt history", main && !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability), p.openInputHistory)
-	add("transcript", "transcript search, copy and export", search, func() tea.Cmd { p.showTranscript(); return nil })
 	add("switch", "check provider switch", p.local.Switch != nil, p.openSwitch)
 	check := func(name, label, action string, run func() tea.Cmd) {
 		list = append(list, passageCommand{id: name + ":" + action, name: name, label: label, owner: "skid", run: func(string) tea.Cmd { return run() }})
@@ -118,8 +129,6 @@ func (p *passageView) commands() []passageCommand {
 	add("restore-edit", "reapply conflicting edit", p.local.Conflict && p.latest.Editor != nil, p.reapplyEditor)
 	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
 	add("detach", "detach", true, p.detach)
-	providerAt := len(list)
-	add("commands", "commands", true, p.openCommands)
 	if main {
 		native := p.providerCommands()
 		for i := range native {
@@ -131,7 +140,7 @@ func (p *passageView) commands() []passageCommand {
 				}
 			}
 		}
-		list = slices.Insert(list, providerAt, native...)
+		list = append(list, native...)
 	}
 	return list
 }
@@ -225,14 +234,14 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			p.commandsMenu = nil
 			return p.detach()
 		}
-		if p.answer != nil && (p.answerForm != nil || p.answerText != "" || p.answerFeedback != "") && c.id != "commands" {
+		if p.answer != nil && (p.answerForm != nil || p.answerText != "" || p.answerFeedback != "") {
 			p.notice = "answer still open · esc returns to it"
 			return nil
 		}
 		recovery := c.name == "check-control" || c.name == "check-delivery" || c.name == "check-side"
 		if p.local.Switch != nil && !recovery {
 			switch c.id {
-			case "commands", "switch", "model", "find", "transcript":
+			case "switch", "model", "find", "copy", "copy-last", "export", "save-feedback":
 			default:
 				p.notice = "provider switch pending · choose check provider switch"
 				return nil
@@ -247,10 +256,8 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			return nil
 		}
 		p.commandsMenu = nil
-		if c.id != "commands" {
-			p.answer = nil
-			p.answerForm = nil
-		}
+		p.answer = nil
+		p.answerForm = nil
 		cmd := c.run(arg)
 		if arg != "" && c.takesArgs && cmd == nil && (c.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *c.offer)) {
 			// A synchronous refusal retains the words the person just typed.
@@ -315,7 +322,7 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	case "ctrl+g":
 		return true, p.openCommands()
 	case "ctrl+f":
-		return true, p.openFind()
+		return true, p.openTranscript("find")
 	case "ctrl+l":
 		return true, p.openVisibility()
 	case "ctrl+s":
@@ -343,8 +350,9 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, p.openPullPicker(false, "")
 		}
 	case "alt+t":
-		p.showTranscript()
-		return true, nil
+		if _, ok := p.transcriptScope(); ok {
+			return true, p.openCommands()
+		}
 	case "alt+,", "alt+.":
 		if p.transcript != nil {
 			by := 1

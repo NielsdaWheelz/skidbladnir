@@ -47,8 +47,8 @@ func (p *passageView) feedbackAvailable(scope transcriptScope, logs bool) bool {
 	return p.workCurrent && scope.work == "" && scope.conversation.Provider == "Codex" &&
 		page.Conversation != nil && *page.Conversation == scope.conversation &&
 		page.Session == scope.session && page.Epoch == scope.epoch &&
-		slices.Contains(page.Capabilities, "review-feedback/1") &&
-		(!logs || slices.Contains(page.Capabilities, "review-feedback-logs/1"))
+		slices.Contains(page.Capabilities, api.ReviewFeedbackCapability) &&
+		(!logs || slices.Contains(page.Capabilities, api.ReviewFeedbackLogsCapability))
 }
 
 type passageTranscript struct {
@@ -82,10 +82,10 @@ type passageTranscriptResult struct {
 	err        error
 }
 
-func (p *passageView) showTranscript() {
+func (p *passageView) openTranscript(mode string) tea.Cmd {
 	scope, ok := p.transcriptScope()
 	if !ok {
-		return
+		return nil
 	}
 	if p.transcript == nil || p.transcript.scope != scope {
 		if p.transcript != nil && p.transcript.cancel != nil {
@@ -93,17 +93,21 @@ func (p *passageView) showTranscript() {
 		}
 		p.transcript = &passageTranscript{scope: scope, path: "skid-transcript.txt", index: -1}
 	}
-	if p.transcript.busy {
-		return
+	state := p.transcript
+	if state.busy {
+		return nil
 	}
-	p.transcript.mode = "menu"
-}
-
-func (p *passageView) openFind() tea.Cmd {
-	p.showTranscript()
-	if p.transcript != nil && p.transcript.mode == "menu" {
-		p.transcript.mode = "find"
+	switch mode {
+	case api.ReviewTranscriptLastResponse:
+		return p.fetchTranscript(mode)
+	case "feedback consent":
+		if !p.feedbackAvailable(scope, false) {
+			return nil
+		}
+		p.notice = ""
+		state.feedbackLogs, state.feedbackReport, state.feedbackPath = false, "", "skid-feedback.zip"
 	}
+	state.mode = mode
 	return nil
 }
 
@@ -111,14 +115,6 @@ func (p *passageView) paintTranscript(stage func(int, string)) {
 	state := p.transcript
 	stage(2, "transcript")
 	switch state.mode {
-	case "menu":
-		stage(4, "l  copy last response")
-		stage(5, "c  copy selected text")
-		stage(6, "f  find in transcript")
-		stage(7, "e  export transcript")
-		if p.feedbackAvailable(state.scope, false) {
-			stage(8, "s  save native Codex feedback")
-		}
 	case "feedback consent":
 		stage(4, "save native Codex feedback")
 		stage(5, "the zip contains the Codex report and manifest")
@@ -204,32 +200,6 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	switch state.mode {
-	case "menu":
-		switch key.String() {
-		case "l":
-			state.mode = ""
-			return p.fetchTranscript(api.ReviewTranscriptLastResponse)
-		case "c":
-			state.mode = ""
-			text := p.book.selectedText()
-			if text == "" {
-				p.notice = "select transcript text first"
-				return nil
-			}
-			return p.copyTranscript(text)
-		case "f":
-			state.mode = "find"
-		case "e":
-			state.mode = "export"
-		case "s":
-			if p.feedbackAvailable(state.scope, false) {
-				p.notice = ""
-				state.feedbackLogs = false
-				state.feedbackReport = ""
-				state.feedbackPath = "skid-feedback.zip"
-				state.mode = "feedback consent"
-			}
-		}
 	case "feedback consent":
 		switch key.String() {
 		case "i":
