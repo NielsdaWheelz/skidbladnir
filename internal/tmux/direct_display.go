@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// The read-only tmux client renders with the advertised xterm capabilities.
+// The output-only tmux client renders with the advertised xterm capabilities.
 // Its own terminal queries must not reach a keyboard connected to the pane.
 // The pane's application negotiates with the original tmux server as usual.
 type directDisplay struct {

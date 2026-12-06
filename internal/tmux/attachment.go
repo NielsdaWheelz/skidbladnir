@@ -69,17 +69,13 @@ func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, sp
 	// arriving after navigation cannot attach to a newly selected pane.
 	target := spec.Shell
 	options := "#{&&:#{==:#{window-size},latest},#{&&:#{==:#{destroy-unattached},off},#{==:#{detach-on-destroy},on}}}"
-	args := []string{"-E", "-t", spec.Shell.SessionID}
-	if spec.Direct {
-		if !target.originalProcess() {
-			return nil, ErrAttachmentIdentityMismatch
-		}
-		// This client only renders. Bytes from the remote keyboard are sent
-		// to the exact pane below, outside tmux's current-client key table.
-		args = append([]string{"-f", "read-only"}, args...)
+	if spec.Direct && !target.originalProcess() {
+		return nil, ErrAttachmentIdentityMismatch
 	}
+	// Direct connections only read the renderer PTY. Its tmux client must
+	// admit send-keys, which runs separately against the guarded pane.
 	attach := commandText("if-shell", "-F", "-t", spec.Shell.SessionID, options,
-		commandText("attach-session", args...), commandText("display-message", "-p", "-l", attachmentConfigurationMarker))
+		commandText("attach-session", "-E", "-t", spec.Shell.SessionID), commandText("display-message", "-p", "-l", attachmentConfigurationMarker))
 	// Tmux renders through the terminal descriptor inherited as stdin. Ordinary
 	// command stdout carries only the closed startup failure marker, not the screen.
 	command := client.commandWithStderr(lifetimeCtx, &attachment.startupOutput, nil, "-T", "RGB", "if-shell", "-F", "-t", spec.Shell.SessionID,
