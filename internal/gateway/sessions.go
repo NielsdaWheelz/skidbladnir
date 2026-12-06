@@ -219,7 +219,7 @@ func (gateway *Gateway) killSession(writer http.ResponseWriter, request *http.Re
 		writeError(writer, errorInvalidRequest)
 		return
 	}
-	closeID, err := gateway.sessions.BeginClose(ctx, tmuxID, input.IdentityToken, input.PaneID, mode, input.CloseID)
+	closeID, err := gateway.sessions.BeginClose(ctx, tmuxID, input.IdentityToken, input.PaneID, "", mode, input.CloseID)
 	if err != nil {
 		writeError(writer, terminalFailure(err))
 		return

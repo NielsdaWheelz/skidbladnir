@@ -1625,7 +1625,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				return report(fleetclient.Failed("TerminalTargetChanged", "not_sent"))
 			}
 			io.WriteString(stderr, "ctrl-] then d detaches\n")
-			result := terminalclient.Run(ctx, client, fleetclient.RawTerminalTarget{Reference: ref, Direct: true}, input, output)
+			result := terminalclient.Run(ctx, client, fleetclient.RawTerminalTarget{Reference: ref}, input, output)
 			if result.NotificationErr != nil {
 				fmt.Fprintln(stderr, "notifications unavailable")
 			}

@@ -45,6 +45,7 @@ type Attachment struct {
 	processDone   chan struct{}
 	startupOutput bytes.Buffer
 	clientTTY     string
+	display       directDisplay
 
 	ptyMutex  sync.Mutex
 	ptyClosed bool
@@ -100,6 +101,9 @@ func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, sp
 }
 
 func (attachment *Attachment) Read(contents []byte) (int, error) {
+	if attachment.spec.Direct {
+		return attachment.display.read(attachment.pty, contents)
+	}
 	return attachment.pty.Read(contents)
 }
 func (attachment *Attachment) Write(contents []byte) (int, error) {

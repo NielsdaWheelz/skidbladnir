@@ -152,7 +152,7 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 		return nil
 	}
 	if row.Session.Open.Kind == "direct" {
-		return m.openTerminalTarget(row, fleetclient.RawTerminalTarget{Reference: ref, Direct: true})
+		return m.openTerminalTarget(row, fleetclient.RawTerminalTarget{Reference: ref})
 	}
 	if row.Session.Open.Kind == "terminal" {
 		for _, pane := range row.Session.RawPanes {
@@ -209,7 +209,7 @@ func (m *model) openTerminalTarget(row *fleetclient.Row, target fleetclient.RawT
 	if m.rail.rawSelections == nil {
 		m.rail.rawSelections = make(map[api.SessionRef]fleetclient.RawTerminalTarget)
 	}
-	if !target.Direct {
+	if target.Root == "" {
 		m.rail.rawSelections[target.SessionRef()] = target
 	}
 	if m.rail.client == nil {

@@ -118,6 +118,7 @@ type Reference struct {
 	TmuxID        string `json:"tmuxId"`
 	IdentityToken string `json:"identityToken"`
 	PaneID        string `json:"paneId"`
+	Root          string `json:"root,omitempty"`
 }
 
 // DecodeReference admits exactly what Encode produced: a reference is valid when it re-encodes

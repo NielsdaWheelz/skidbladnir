@@ -143,9 +143,15 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	if unsupported {
 		open = api.SessionOpen{Kind: "unsupported"}
 	}
+	if open.Kind == "direct" && open.Target != nil {
+		ref.Root = open.Target.Root
+		if ref.Root == "" {
+			return Session{}, false
+		}
+	}
 	switch open.Kind {
 	case "direct", "managed":
-		if (open.Kind == "managed") != (wire.Agent != nil) || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != (api.Target{TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}) || open.PaneID != "" || open.Generation != "" {
+		if (open.Kind == "managed") != (wire.Agent != nil) || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != (api.Target{Root: ref.Root, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}) || open.PaneID != "" || open.Generation != "" {
 			return Session{}, false
 		}
 	case "terminal":

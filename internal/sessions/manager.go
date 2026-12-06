@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -214,8 +215,12 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		return branchChanged()
 	}
 	if input.Managed == nil {
-		if err := manager.requireCloseSurface(ctx, input.TmuxID, input.IdentityToken); err != nil {
+		surface, err := manager.closeSurface(ctx, input.TmuxID, input.IdentityToken)
+		if err != nil {
 			return err
+		}
+		if c.Fence.Root != surface.directStart {
+			return ErrTerminalTargetChanged
 		}
 	}
 	var held agentWriter
@@ -228,7 +233,7 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 			return err
 		}
 	}
-	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID)
+	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID, c.Fence.PanePID)
 	if errors.Is(err, tmuxclient.ErrDispatchUnknown) {
 		return ErrSessionDeleteUnknown
 	}
@@ -269,16 +274,16 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 	row, active := rawForeground(row, owners)
 	session := enrichSession(server, row, settings)
 	session.activeRawOwner = active
-	if active == nil && session.Agent == nil && session.Connection == nil && session.foreground != nil {
-		// A known ordinary shell or native codex/claude on this admitted tty
-		// can be addressed directly. Discovering any other process grants nothing.
-		fg := *session.foreground
-		native, recognized := agentruntime.Classify(fg)
-		switch {
-		case recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude):
-			session.directPID = row.PanePID
-		case processinfo.InteractiveRootShell(processinfo.PID(row.PanePID), fg, settings.shellPath):
-			session.directPID = row.PanePID
+	if len(owners) == 0 && session.Agent == nil && session.Connection == nil && session.foreground != nil {
+		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
+		foreground := *session.foreground
+		if err == nil && foreground.SessionID == root.SessionID && foreground.TerminalDevice == root.TerminalDevice {
+			native, recognized := agentruntime.Classify(foreground)
+			if (recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude)) ||
+				processinfo.InteractiveShellProcess(root, settings.shellPath) {
+				session.directPID = row.PanePID
+				session.directStart = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
+			}
 		}
 	}
 	for _, owner := range owners {

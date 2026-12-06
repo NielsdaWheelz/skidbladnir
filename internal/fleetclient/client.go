@@ -302,6 +302,9 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	case operation == "shell":
 	default: // operations on the exact selected pane
 		body["paneId"] = ref.PaneID
+		if ref.Root != "" {
+			body["root"] = ref.Root
+		}
 		operation = "terminal_" + operation
 		switch request.Operation {
 		case "read":
@@ -601,8 +604,8 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	headers.Set("Skidbladnir-Session-Identity", ref.IdentityToken)
 	headers.Set("Skidbladnir-Pane-Id", ref.PaneID)
 	bindingHeader, bindingValue := "Skidbladnir-Pane-Generation", target.Generation
-	if target.Direct {
-		bindingHeader, bindingValue = "Skidbladnir-Terminal-Surface", "direct"
+	if target.Root != "" {
+		bindingHeader, bindingValue = "Skidbladnir-Pane-Process", target.Root
 	}
 	headers.Set(bindingHeader, bindingValue)
 	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+"/v1/sessions/"+ref.TmuxID+"/terminal", &websocket.DialOptions{HTTPClient: client.http, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})

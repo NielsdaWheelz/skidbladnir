@@ -93,8 +93,13 @@ func (manager *Manager) inspectBranch(ctx context.Context, id, token string, sto
 	if err != nil {
 		return api.BranchNode{}, err
 	}
+	raw, err := manager.tmux.ReadRawPanes(ctx, server)
+	if err != nil {
+		return api.BranchNode{}, err
+	}
+	surface := enrichOwnedSession(server, row, manager.settings.Load(), raw[id])
 	claims := store.claims(token)
-	return api.BranchNode{Target: api.Target{TmuxID: row.ID, IdentityToken: token, PaneID: row.PaneID}, Name: row.Name,
+	return api.BranchNode{Target: api.Target{Root: surface.directStart, TmuxID: row.ID, IdentityToken: token, PaneID: row.PaneID}, Name: row.Name,
 		Relationship: relation, Previous: birth.Previous, BirthAdmission: birth.Admission,
 		Children: append([]api.BranchRegistration{}, claims.Children...), Pending: claims.pending()}, nil
 }
@@ -196,18 +201,19 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		claims.Reservations[request.ID] = reservation
 		return reservation, manager.saveBranches(store)
 	case "prepare":
-		if err := manager.requireCloseSurface(ctx, id, request.IdentityToken); err != nil {
+		surface, err := manager.closeSurface(ctx, id, request.IdentityToken)
+		if err != nil {
 			return nil, err
 		}
 		want := request.Expected
 		if slices.Contains(claims.Canceled, request.CloseID) {
 			return nil, branchChanged()
 		}
-		if node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || request.Mode != "terminal" && node.Target.PaneID != want.Target.PaneID {
+		if node.Target.Root != want.Target.Root || node.Target.Root != surface.directStart || node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || (request.Mode != "terminal" || surface.directPID != 0) && (node.Target.PaneID != want.Target.PaneID || node.Target.PaneID != surface.ActivePaneID) {
 			return nil, branchChanged()
 		}
-		fence := closeFence{ID: request.CloseID, Mode: request.Mode}
-		if request.Mode != "terminal" {
+		fence := closeFence{ID: request.CloseID, Mode: request.Mode, PanePID: surface.directPID, Root: surface.directStart}
+		if request.Mode != "terminal" || surface.directPID != 0 {
 			fence.PaneID = node.Target.PaneID
 		}
 		if claims.Fence != nil {
@@ -225,7 +231,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 // BeginClose reserves the session before interrupt or attachment cleanup.
 // Dispatching persists across a gateway crash so a lost write cannot be
 // replayed or raced by a new admission.
-func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, closeID string) (string, error) {
+func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, root, mode, closeID string) (string, error) {
 	if err := manager.acquire(ctx); err != nil {
 		return "", err
 	}
@@ -238,7 +244,8 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, c
 	if err != nil {
 		return "", err
 	}
-	if err := manager.requireCloseSurface(ctx, id, token); err != nil {
+	surface, err := manager.closeSurface(ctx, id, token)
+	if err != nil {
 		return "", err
 	}
 	claims := store.claims(token)
@@ -248,11 +255,18 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, c
 	if len(claims.Children) > 0 {
 		return "", newSessionError(ErrorBranchConfirmationRequired, "closing this branch requires confirmation.")
 	}
-	if pane != "" && pane != node.Target.PaneID {
+	if mode == "terminal" && closeID != "" && claims.Fence != nil && claims.Fence.ID == closeID && pane == "" {
+		// The confirmed fence is the authority for the second phase.
+		pane = claims.Fence.PaneID
+	}
+	if closeID != "" && root == "" && claims.Fence != nil {
+		root = claims.Fence.Root
+	}
+	if root != surface.directStart || root != node.Target.Root || surface.directPID != 0 && pane == "" || pane != "" && (pane != node.Target.PaneID || pane != surface.ActivePaneID) {
 		return "", ErrTerminalTargetChanged
 	}
 	if closeID != "" {
-		if claims.Fence == nil || claims.Fence.ID != closeID || claims.Fence.Mode != mode || claims.Fence.PaneID != pane || claims.Fence.Dispatching || claims.Fence.PreCut {
+		if claims.Fence == nil || claims.Fence.ID != closeID || claims.Fence.Mode != mode || claims.Fence.PaneID != pane || claims.Fence.Root != root || claims.Fence.Dispatching || claims.Fence.PreCut {
 			return "", branchChanged()
 		}
 	} else {
@@ -262,7 +276,7 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, c
 		var random [16]byte
 		rand.Read(random[:])
 		closeID = hex.EncodeToString(random[:])
-		claims.Fence = &closeFence{ID: closeID, Mode: mode, PaneID: pane}
+		claims.Fence = &closeFence{ID: closeID, Mode: mode, PaneID: pane, PanePID: surface.directPID, Root: root}
 	}
 	claims.Fence.Dispatching = true
 	if err := manager.saveBranches(store); err != nil {

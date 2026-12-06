@@ -22,7 +22,7 @@ func (manager *Manager) OpenTerminal(lifetimeCtx, startupCtx context.Context, in
 		if err != nil {
 			return nil, err
 		}
-		if current.Open().Kind != "direct" {
+		if current.Open().Kind != "direct" || current.directStart != input.Root {
 			return nil, ErrTerminalTargetChanged
 		}
 		pane := input.paneTarget()

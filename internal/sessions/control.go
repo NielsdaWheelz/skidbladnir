@@ -22,6 +22,7 @@ var (
 )
 
 type TerminalTarget struct {
+	Root          string `json:"root,omitempty"`
 	TmuxID        string `json:"-"`
 	IdentityToken string `json:"identityToken"`
 	PaneID        string `json:"paneId"`
@@ -55,6 +56,9 @@ func (manager *Manager) ResolveTerminal(ctx context.Context, target TerminalTarg
 		return Session{}, ErrTerminalUnavailable
 	}
 	session := enrichOwnedSession(server, row, manager.settings.Load(), raw[row.ID])
+	if target.Root != "" && session.directStart != target.Root {
+		return Session{}, ErrTerminalTargetChanged
+	}
 	err = manager.RequireServer(ctx, server)
 	// An expired ctx fails the identity read and degrades enrichment without
 	// saying anything about the target, so it outranks the read's failure.
@@ -146,6 +150,9 @@ func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTar
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
 		return Session{}, managedworker.ErrSessionProtocol
 	}
+	if target.Root != session.directStart {
+		return Session{}, ErrTerminalTargetChanged
+	}
 	if session.ForegroundFailed() || session.activeRawOwner == nil && session.Open().Kind != "direct" {
 		return Session{}, ErrTerminalUnavailable
 	}
@@ -153,20 +160,20 @@ func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTar
 }
 
 // Recheck before reserving close and again before the irreversible effect.
-func (manager *Manager) requireCloseSurface(ctx context.Context, id, token string) error {
+func (manager *Manager) closeSurface(ctx context.Context, id, token string) (Session, error) {
 	server, row, err := manager.resolve(ctx, id, token)
 	if err != nil {
-		return err
+		return Session{}, err
 	}
 	raw, err := manager.tmux.ReadRawPanes(ctx, server)
 	if err != nil {
-		return err
+		return Session{}, err
 	}
 	current := enrichOwnedSession(server, row, manager.settings.Load(), raw[id])
 	if current.Open().Kind == "external" {
-		return newSessionError(ErrorLaunchOptionsInvalid, "external terminal is observation only")
+		return Session{}, newSessionError(ErrorLaunchOptionsInvalid, "external terminal is observation only")
 	}
-	return nil
+	return current, nil
 }
 
 func sameForeground(left, right Session) bool {

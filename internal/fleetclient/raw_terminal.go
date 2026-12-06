@@ -15,7 +15,6 @@ import (
 type RawTerminalTarget struct {
 	Reference
 	Generation string `json:"generation,omitempty"`
-	Direct     bool   `json:"direct,omitempty"`
 }
 
 func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
@@ -25,7 +24,7 @@ func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
 }
 
 func (target RawTerminalTarget) valid() bool {
-	return target.Reference.valid() && (target.Direct && target.Generation == "" || !target.Direct && api.ValidUUID(target.Generation))
+	return target.Reference.valid() && (target.Root != "" && target.Generation == "" || target.Root == "" && api.ValidUUID(target.Generation))
 }
 
 func (target RawTerminalTarget) Encode() string {

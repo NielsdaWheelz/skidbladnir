@@ -37,8 +37,8 @@ internal class TerminalAttachment(
     private val notifications: NotificationOwner,
     private val accessFailure: (GatewayFailure) -> Boolean,
 ) : TerminalConnectionObserver {
-    private val binding = rawPane?.let { TerminalBinding(it.paneId, it.generation) }
-        ?: target.session.takeIf { it.direct }?.let { TerminalBinding(it.activePaneId, null) }
+    private val binding = rawPane?.let { TerminalBinding(it.paneId, "Skidbladnir-Pane-Generation", it.generation) }
+        ?: target.session.takeIf { it.direct }?.let { TerminalBinding(it.activePaneId, "Skidbladnir-Pane-Process", requireNotNull(it.open.target?.root)) }
     var target by mutableStateOf(target)
         private set
     var status by mutableStateOf<TerminalUiStatus>(TerminalUiStatus.Preparing)
@@ -52,7 +52,8 @@ internal class TerminalAttachment(
     val presented: Boolean get() = connection != null && unpresentedVisit == null
     val rawPaneAvailable: Boolean get() = rawPane?.let { pane ->
         target.session.permitsPane(pane)
-    } ?: (binding != null && binding.generation == null && target.session.activePaneId == binding.paneId)
+    } ?: (binding != null && target.session.activePaneId == binding.paneId &&
+        target.session.open.target?.root?.let { it == binding.value } != false)
     val rawInputAllowed: Boolean get() = !detached && rawPaneAvailable
 
     fun observe(session: TmuxSession) {

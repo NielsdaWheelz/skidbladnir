@@ -127,10 +127,7 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
 }
 
 /** A direct terminal has a real tmux pane but no Skid-owned raw generation. */
-internal data class TerminalBinding(val paneId: String, val generation: String?) {
-    val header get() = if (generation == null) "Skidbladnir-Terminal-Surface" else "Skidbladnir-Pane-Generation"
-    val value get() = generation ?: "direct"
-}
+internal data class TerminalBinding(val paneId: String, val header: String, val value: String)
 
 @Serializable internal data class SessionOpen(
     val kind: String,
@@ -172,7 +169,7 @@ internal data class TerminalBinding(val paneId: String, val generation: String?)
             agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL && agent.paneId == activePaneId &&
             agent.provider != AgentProvider.Unsupported
     val direct: Boolean get() = open.kind == "direct" && agent == null && connection == null && rawPanes.isEmpty() &&
-        open.target == BranchTarget(tmuxId, identityToken, activePaneId) && open.paneId == null && open.generation == null
+        open.target?.let { !it.root.isNullOrBlank() && it == BranchTarget(tmuxId, identityToken, activePaneId, it.root) } == true && open.paneId == null && open.generation == null
     val terminalPane: RawPane? get() = if (open.kind == "terminal") rawPanes.singleOrNull {
         it.paneId == open.paneId && it.generation == open.generation && it.generation.isNotBlank()
     } else null
