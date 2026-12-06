@@ -171,7 +171,7 @@ func (manager *Manager) closeSurface(ctx context.Context, id, token string) (Ses
 	}
 	current := enrichOwnedSession(server, row, manager.settings.Load(), raw[id])
 	if current.directPID != 0 && !row.SinglePane {
-		return Session{}, newSessionError(ErrorLaunchOptionsInvalid, "this session contains other panes or windows. close them individually in tmux.")
+		return Session{}, newSessionError(ErrorTerminalCloseRequiresSinglePane, "this session contains other panes or windows. close them individually in tmux.")
 	}
 	if current.Open().Kind == "external" {
 		return Session{}, newSessionError(ErrorLaunchOptionsInvalid, "external terminal is observation only")

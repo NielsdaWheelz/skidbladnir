@@ -183,7 +183,7 @@ func (client Client) write(ctx context.Context, target PaneTarget, branch string
 	if target.Root != "" {
 		// send-keys honors tmux copy mode and broadcasts when panes are synchronized.
 		// A pane control may only deliver these bytes to the selected running program.
-		condition = andFormatConditions([]string{condition, "#{==:#{pane_in_mode},0}", "#{==:#{pane_input_off},0}", "#{==:#{synchronize-panes},off}"})
+		condition = andFormatConditions([]string{condition, "#{==:#{pane_in_mode},0}", "#{==:#{pane_input_off},0}", "#{==:#{synchronize-panes},0}"})
 	}
 	var output strings.Builder
 	command := client.command(ctx, nil, "if-shell", "-F", "-t", target.SessionID, condition, branch+" ; display-message -p -l '"+inputWrittenMarker+"'", target.refusal(inputUnavailableMarker))

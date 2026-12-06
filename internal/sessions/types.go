@@ -174,17 +174,18 @@ func (created *ObservedSession) Target() *api.Target {
 type ErrorCode string
 
 const (
-	ErrorWorkingDirectoryInvalid     ErrorCode = "WorkingDirectoryInvalid"
-	ErrorWorkingDirectoryUnavailable ErrorCode = "WorkingDirectoryUnavailable"
-	ErrorProfileUnknown              ErrorCode = "ProfileUnknown"
-	ErrorLaunchOptionsInvalid        ErrorCode = "LaunchOptionsInvalid"
-	ErrorSessionNameInvalid          ErrorCode = "SessionNameInvalid"
-	ErrorObjectiveInvalid            ErrorCode = "ObjectiveInvalid"
-	ErrorSessionNameChanged          ErrorCode = "SessionNameChanged"
-	ErrorSessionNameConflict         ErrorCode = "SessionNameConflict"
-	ErrorSessionNotFound             ErrorCode = "SessionNotFound"
-	ErrorSessionIdentityMismatch     ErrorCode = "SessionIdentityMismatch"
-	ErrorTerminalServiceUnavailable  ErrorCode = "TerminalServiceUnavailable"
+	ErrorWorkingDirectoryInvalid         ErrorCode = "WorkingDirectoryInvalid"
+	ErrorWorkingDirectoryUnavailable     ErrorCode = "WorkingDirectoryUnavailable"
+	ErrorProfileUnknown                  ErrorCode = "ProfileUnknown"
+	ErrorLaunchOptionsInvalid            ErrorCode = "LaunchOptionsInvalid"
+	ErrorSessionNameInvalid              ErrorCode = "SessionNameInvalid"
+	ErrorObjectiveInvalid                ErrorCode = "ObjectiveInvalid"
+	ErrorSessionNameChanged              ErrorCode = "SessionNameChanged"
+	ErrorSessionNameConflict             ErrorCode = "SessionNameConflict"
+	ErrorSessionNotFound                 ErrorCode = "SessionNotFound"
+	ErrorSessionIdentityMismatch         ErrorCode = "SessionIdentityMismatch"
+	ErrorTerminalCloseRequiresSinglePane ErrorCode = "TerminalCloseRequiresSinglePane"
+	ErrorTerminalServiceUnavailable      ErrorCode = "TerminalServiceUnavailable"
 )
 
 type Error struct {
