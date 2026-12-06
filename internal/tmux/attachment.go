@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,13 +115,21 @@ func (attachment *Attachment) Write(contents []byte) (int, error) {
 		ctx, cancel := context.WithTimeout(attachment.lifetime, 5*time.Second)
 		defer cancel()
 		target := attachment.spec.Shell
-		err := attachment.client.withPasteBuffer(ctx, target, string(contents), false, func(paste string) error {
-			return attachment.client.write(ctx, target, paste)
-		})
-		if err != nil {
-			return 0, err
+		written := 0
+		// Literal hexadecimal keys preserve all bytes across tmux versions.
+		// A chunk stays below tmux's command-message size limit after encoding.
+		for chunk := range slices.Chunk(contents, 2048) {
+			var keys strings.Builder
+			keys.WriteString(commandText("send-keys", "-H", "-t", target.PaneID))
+			for _, key := range chunk {
+				fmt.Fprintf(&keys, " %02x", key)
+			}
+			if err := attachment.client.write(ctx, target, keys.String()); err != nil {
+				return written, err
+			}
+			written += len(chunk)
 		}
-		return len(contents), nil
+		return written, nil
 	}
 	return attachment.pty.Write(contents)
 }

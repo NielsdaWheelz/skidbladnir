@@ -117,7 +117,7 @@ func (client Client) CapturePane(ctx context.Context, target PaneTarget, maxByte
 // Both paste and submit are inside one successful lifetime/active-pane branch.
 // The gateway bounds text.
 func (client Client) Paste(ctx context.Context, target PaneTarget, text string, revalidate func() error) error {
-	return client.withPasteBuffer(ctx, target, text, true, func(paste string) error {
+	return client.withPasteBuffer(ctx, target, text, func(paste string) error {
 		if err := revalidate(); err != nil {
 			return err
 		}
@@ -125,7 +125,7 @@ func (client Client) Paste(ctx context.Context, target PaneTarget, text string, 
 	})
 }
 
-func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, text string, bracketed bool, send func(string) error) error {
+func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, text string, send func(string) error) error {
 	var entropy [16]byte
 	rand.Read(entropy[:]) // never fails since go 1.24
 	name := "skid-input-" + hex.EncodeToString(entropy[:])
@@ -139,15 +139,7 @@ func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, tex
 	if err := load.Run(); err != nil {
 		return ErrUnavailable
 	}
-	args := []string{"-r", "-d", "-b", name, "-t", target.PaneID}
-	if bracketed {
-		args = append([]string{"-p"}, args...)
-	} else {
-		// This is the authenticated terminal's keyboard stream. tmux 3.8
-		// otherwise renders controls as printable paste text (ESC becomes "^[").
-		args = append([]string{"-S"}, args...)
-	}
-	return send(commandText("paste-buffer", args...))
+	return send(commandText("paste-buffer", "-p", "-r", "-d", "-b", name, "-t", target.PaneID))
 }
 
 // KeyName gives the tmux spelling of a logical key, or "" for an unknown name.
@@ -188,6 +180,11 @@ func (client Client) write(ctx context.Context, target PaneTarget, branch string
 	}
 	// A dead pane is positively unavailable; a different active pane/lifetime is stale.
 	condition := andFormatConditions([]string{target.condition(), "#{==:#{pane_dead},0}"})
+	if target.Root != "" {
+		// send-keys honors tmux copy mode and broadcasts when panes are synchronized.
+		// A pane control may only deliver these bytes to the selected running program.
+		condition = andFormatConditions([]string{condition, "#{==:#{pane_in_mode},0}", "#{==:#{pane_input_off},0}", "#{==:#{synchronize-panes},off}"})
+	}
 	var output strings.Builder
 	command := client.command(ctx, nil, "if-shell", "-F", "-t", target.SessionID, condition, branch+" ; display-message -p -l '"+inputWrittenMarker+"'", target.refusal(inputUnavailableMarker))
 	command.Stdout = &output

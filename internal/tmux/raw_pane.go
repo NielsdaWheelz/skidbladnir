@@ -235,7 +235,7 @@ func (client Client) PasteAssignment(ctx context.Context, owner RawOwner, pid in
 	target.ProcessID = pid
 	target.InputHeld = true
 	raw := client.rawServer()
-	return raw.withPasteBuffer(ctx, target, brief, true, func(paste string) error {
+	return raw.withPasteBuffer(ctx, target, brief, func(paste string) error {
 		if err := verify(); err != nil {
 			return err
 		}
