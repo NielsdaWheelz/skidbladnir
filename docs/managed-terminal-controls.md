@@ -40,7 +40,7 @@ in **model**, left/right selects a model and up/down selects supported effort. e
 
 | user’s question | destination |
 | --- | --- |
-| “does this need me?” | an inline card at the request, with the exact command or question, scope and offered choices. a visible waiting marker reaches it from the newest message. receiving it while typing never steals keys or submits an answer. |
+| “does this need me?” | in the main chat, each pending approval has one row above the draft. click the row or press `option+i` to review the full operation, scope and choices. when several requests are waiting, `option+i` lets you choose one. optional questions stay with their messages. the draft keeps keyboard focus when a request arrives. |
 | “what did i queue?” | immediately above the draft. a queued row owns edit, recall, send-now or remove when offered. |
 | “what is still running?” | a **tasks running** entry when relevant and `/tasks`. select the exact child or workflow to inspect progress, output or stop it. use the same selection as its browser row. main-turn interrupt and named-child stop remain distinct. |
 | “what can this provider do?” | `/tools` for installed tools and settings. surface commands through the shared picker. goals, models, permissions and other qualified controls retain named destinations. put each uncertain operation’s **check result** beside the action that caused it. |
