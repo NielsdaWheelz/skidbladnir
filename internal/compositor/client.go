@@ -130,6 +130,7 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 		"new-pane -d -B none -E -t %0", "if -F '#{@skid_live}' 'skid-retire rail'",
 		";", "if-shell", "-F", "-t", "%0", "#{window_zoomed_flag}", "resize-pane -Z -t %0",
 		";", "set-option", "-s", "@skid_top", strconv.Itoa(top),
+		";", "set-option", "-s", "@skid_presented", "",
 		";", "skid-place",
 		";", selectPane,
 		";", "respawn-pane", "-k", "-t", "%1", "--",
@@ -153,7 +154,7 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 func PresentStage(outcome string, number int) error {
 	client := Client{directory: filepath.Dir(outcome), tmux: "tmux"}
 	visit := strconv.Itoa(number)
-	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; skid-wake")
+	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; if -F -t %1 '#{pane_active}' 'select-pane -e -t %1' ; skid-wake")
 }
 
 func (client *Client) Keys(visit string, stage bool) error {
@@ -162,6 +163,12 @@ func (client *Client) Keys(visit string, stage bool) error {
 		action = "skid-stage-keys"
 	}
 	return client.whileLive(visit, action+" ; skid-layout")
+}
+
+// ContinueStageInput returns a refused or redundant tab choice to its same
+// active pane. A newer visit or a user who moved to the list keeps its keys.
+func (client *Client) ContinueStageInput(visit string) error {
+	return client.whileLive(visit, "if -F -t %1 '#{pane_active}' 'select-pane -e -t %1'")
 }
 
 func (client *Client) Table(visit string) error {

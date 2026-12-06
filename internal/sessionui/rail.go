@@ -563,6 +563,14 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 			}
 		}
 		action = m.onKey(message)
+		// The tmux tab binding closed input before passing its choice here.
+		// A refused or redundant choice keeps the existing confirmed visit.
+		if v := m.rail.visit; v != nil && v.presented && m.rail.state.StageKeys && !m.rail.moving && m.rail.waitingReader == nil && m.optionKey(message) {
+			if err := m.rail.client.ContinueStageInput(v.id); err != nil {
+				m.rail.err = err
+				return tea.Quit
+			}
+		}
 	case tea.PasteMsg:
 		action = m.editText(message.Content, insertPaste)
 	case tea.MouseMsg:

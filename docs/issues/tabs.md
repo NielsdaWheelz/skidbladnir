@@ -32,8 +32,9 @@ the normal browser with private sessions and gateways.
 
 in ghostty and apple terminal, verify option+number and shift+enter, the
 bar, and escape then a digit. in ghostty, switch and immediately type a
-harmless word into a disposable session. the earlier rig observed a short
-interval in which trailing input could reach the session being left.
+harmless word into a disposable session. the joined pty check reproduced
+trailing input reaching the old shell. the repaired binding discards input
+typed during the switch and delivers fresh input to the selected pane.
 also look for the intermittent missing list rows reported in the earlier
 rig. the no-blank build has its own remote-host and handset checks.
 

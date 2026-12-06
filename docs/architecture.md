@@ -2227,8 +2227,9 @@ a refused or failed open retains the previous contents and active number.
 the terminal confirms its first output to the browser locally. a first
 managed-reader open needs a successful page read. while that read is pending,
 ordinary typing cannot run browser commands. escape cancels the open.
-a cached reader can
-reopen while its source is offline, subject to the existing row checks.
+a cached reader can reopen while its source is offline, subject to the existing row checks.
+when a numbered shortcut leaves a shell, its input stops immediately. type
+when the destination appears. keystrokes during the switch are discarded.
 
 option+1 through option+9 select a numbered tab from the list, a visit or an
 embedded reader. a click names the same slot and session that were under the
