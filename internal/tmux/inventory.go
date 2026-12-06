@@ -18,6 +18,7 @@ type InventoryRow struct {
 	ID, Name, PaneID         string
 	PanePID, AttachedClients int
 	Title, CWD, Command      string
+	SinglePane               bool
 	// Format holds the raw #{@skid_…} values as tmux format lookup, and so every
 	// guard, sees them; it is the sample and is never projected. LocalSession
 	// holds the session-local values admitted as [A-Za-z0-9_.-]+ tokens, else "".
@@ -29,9 +30,9 @@ var metadataOptions = [...]string{"@skid_character", AutoNameOption, GroupOption
 
 const FamilyOption = "@skid_family_b64"
 
-// rowFormat includes eight builtins and six metadata values.
+// Keep field order in sync with parseRow.
 var rowFormat = "S" + inventoryFields("session_id", "session_name", "pane_id", "pane_pid", "session_attached", "pane_title", "pane_current_path", "pane_current_command") +
-	inventoryFields(metadataOptions[:]...)
+	inventoryFields(metadataOptions[:]...) + inventoryFields("session_windows", "window_panes")
 
 // PaneProcess is a session's link to a live pane. Linked windows may yield
 // multiple rows for one pane. This observation also covers inactive windows.
@@ -289,7 +290,7 @@ func parseRow(input []byte) (InventoryRow, []byte, error) {
 	if len(input) == 0 || input[0] != 'S' {
 		return InventoryRow{}, nil, &ProtocolError{Record: "inventory_row", Reason: "unexpected_marker"}
 	}
-	fields, rest, err := parseInventoryFields(input[1:], 14, "inventory_row")
+	fields, rest, err := parseInventoryFields(input[1:], 16, "inventory_row")
 	if err != nil {
 		return InventoryRow{}, nil, err
 	}
@@ -314,7 +315,7 @@ func parseRow(input []byte) (InventoryRow, []byte, error) {
 	}
 	return InventoryRow{
 		ID: fields[0], Name: fields[1], PaneID: fields[2], PanePID: pid, AttachedClients: attached,
-		Title: fields[5], CWD: fields[6], Command: fields[7],
+		Title: fields[5], CWD: fields[6], Command: fields[7], SinglePane: fields[14] == "1" && fields[15] == "1",
 		Format: SessionMetadata{Character: fields[8], AutoName: fields[9], Group: fields[10], Profile: fields[11], Objective: fields[12], Family: fields[13]},
 	}, rest, nil
 }

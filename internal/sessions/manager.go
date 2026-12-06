@@ -219,7 +219,7 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		if err != nil {
 			return err
 		}
-		if c.Fence.Root != surface.directStart {
+		if c.Fence.Root != surface.directRoot {
 			return ErrTerminalTargetChanged
 		}
 	}
@@ -282,7 +282,7 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 			if (recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude)) ||
 				processinfo.InteractiveShellProcess(root, settings.shellPath) {
 				session.directPID = row.PanePID
-				session.directStart = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
+				session.directRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
 			}
 		}
 	}

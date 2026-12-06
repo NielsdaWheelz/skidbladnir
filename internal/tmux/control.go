@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
 var (
@@ -24,7 +26,10 @@ const (
 	inputUnavailableMarker = "SKIDBLADNIR_INPUT_UNAVAILABLE"
 )
 
+const soleSessionPane = "#{&&:#{==:#{session_windows},1},#{==:#{window_panes},1}}"
+
 type PaneTarget struct {
+	Root       string // selected ordinary process, including its start time
 	InputHeld  bool   // assignment birth reserved the first input for the verified subscriber
 	ProcessID  int    // exact root process for a native assignment input
 	Directory  string // when set, the command must still enter this checkout
@@ -40,6 +45,14 @@ type Capture struct {
 	Truncated bool
 }
 
+func (target PaneTarget) originalProcess() bool {
+	if target.Root == "" {
+		return true
+	}
+	process, err := processinfo.Observe(processinfo.PID(target.ProcessID))
+	return err == nil && target.Root == strconv.Itoa(target.ProcessID)+"."+string(process.StartIdentity)
+}
+
 func (target PaneTarget) condition() string {
 	conditions := append(sessionLifetimeConditions(target.SessionID, target.Server), "#{==:#{pane_id},"+formatLiteral(target.PaneID)+"}")
 	if target.InputHeld {
@@ -52,7 +65,7 @@ func (target PaneTarget) condition() string {
 		conditions = append(conditions, "#{==:#{pane_current_path},"+formatLiteral(target.Directory)+"}")
 	}
 	if target.Generation != "" {
-		conditions = append(conditions, "#{==:#{session_name},"+formatLiteral(target.Generation)+"}", "#{==:#{session_windows},1}", "#{==:#{window_panes},1}")
+		conditions = append(conditions, "#{==:#{session_name},"+formatLiteral(target.Generation)+"}", soleSessionPane)
 	}
 	return andFormatConditions(conditions)
 }
@@ -165,6 +178,9 @@ func (client Client) Keys(ctx context.Context, target PaneTarget, keys []string)
 func (client Client) write(ctx context.Context, target PaneTarget, branch string) error {
 	if ctx.Err() != nil {
 		return ErrUnavailable
+	}
+	if !target.originalProcess() {
+		return ErrTargetChanged
 	}
 	// A dead pane is positively unavailable; a different active pane/lifetime is stale.
 	condition := andFormatConditions([]string{target.condition(), "#{==:#{pane_dead},0}"})

@@ -70,6 +70,9 @@ func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, sp
 	options := "#{&&:#{==:#{window-size},latest},#{&&:#{==:#{destroy-unattached},off},#{==:#{detach-on-destroy},on}}}"
 	args := []string{"-E", "-t", spec.Shell.SessionID}
 	if spec.Direct {
+		if !target.originalProcess() {
+			return nil, ErrAttachmentIdentityMismatch
+		}
 		// This client only renders. Bytes from the remote keyboard are sent
 		// to the exact pane below, outside tmux's current-client key table.
 		args = append([]string{"-f", "read-only"}, args...)
@@ -137,6 +140,9 @@ func (attachment *Attachment) Resize(columns, rows int) error {
 func (attachment *Attachment) AttachedClients(ctx context.Context) (int, error) {
 	target := attachment.spec.WorkspaceTarget
 	if attachment.spec.Direct {
+		if !target.originalProcess() {
+			return 0, ErrAttachmentIdentityMismatch
+		}
 		count, err := attachment.client.Output(ctx, "check-direct-pane", "if-shell", "-F", "-t", target.SessionID, target.condition(),
 			commandText("display-message", "-p", "-t", target.SessionID, "#{session_attached}"),
 			commandText("display-message", "-p", "-l", identityMismatchMarker))

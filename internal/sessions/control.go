@@ -31,7 +31,7 @@ type TerminalTarget struct {
 // Called only after resolution has accepted this exact lifetime token.
 func (target TerminalTarget) paneTarget() tmuxclient.PaneTarget {
 	server, _ := parseLifetime(target.TmuxID, target.IdentityToken)
-	return tmuxclient.PaneTarget{SessionID: target.TmuxID, PaneID: target.PaneID, Server: server}
+	return tmuxclient.PaneTarget{Root: target.Root, SessionID: target.TmuxID, PaneID: target.PaneID, Server: server}
 }
 
 // Terminal observations/effects require no manager mutex: immutable configuration
@@ -56,7 +56,7 @@ func (manager *Manager) ResolveTerminal(ctx context.Context, target TerminalTarg
 		return Session{}, ErrTerminalUnavailable
 	}
 	session := enrichOwnedSession(server, row, manager.settings.Load(), raw[row.ID])
-	if target.Root != "" && session.directStart != target.Root {
+	if target.Root != "" && session.directRoot != target.Root {
 		return Session{}, ErrTerminalTargetChanged
 	}
 	err = manager.RequireServer(ctx, server)
@@ -150,7 +150,7 @@ func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTar
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
 		return Session{}, managedworker.ErrSessionProtocol
 	}
-	if target.Root != session.directStart {
+	if target.Root != session.directRoot {
 		return Session{}, ErrTerminalTargetChanged
 	}
 	if session.ForegroundFailed() || session.activeRawOwner == nil && session.Open().Kind != "direct" {
@@ -170,6 +170,9 @@ func (manager *Manager) closeSurface(ctx context.Context, id, token string) (Ses
 		return Session{}, err
 	}
 	current := enrichOwnedSession(server, row, manager.settings.Load(), raw[id])
+	if current.directPID != 0 && !row.SinglePane {
+		return Session{}, newSessionError(ErrorLaunchOptionsInvalid, "this session contains other panes or windows. close them individually in tmux.")
+	}
 	if current.Open().Kind == "external" {
 		return Session{}, newSessionError(ErrorLaunchOptionsInvalid, "external terminal is observation only")
 	}

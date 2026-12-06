@@ -158,7 +158,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "keys":
 		result, err = gateway.agents.Keys(ctx, target, input.Keys)
 	case "close":
-		// Admission is the session lifetime, not the current pane or foreground.
+		// BeginClose freezes the session and rechecks any direct pane before interruption.
 		deadline, _ := ctx.Deadline()
 		validationContext, cancelValidation := context.WithDeadline(ctx, deadline.Add(-2*time.Second))
 		closeID, validationErr := gateway.sessions.BeginClose(validationContext, id, target.IdentityToken, target.PaneID, target.Root, "interrupt", input.CloseID)

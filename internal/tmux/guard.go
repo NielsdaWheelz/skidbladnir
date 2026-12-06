@@ -64,7 +64,7 @@ func (client Client) KillSessionIfIdentity(ctx context.Context, id string, serve
 		conditions = []string{"#{==:#{pane_id}," + pane + "}"}
 	}
 	if rootPID > 0 {
-		conditions = append(conditions, "#{==:#{pane_pid},"+strconv.Itoa(rootPID)+"}")
+		conditions = append(conditions, "#{==:#{pane_pid},"+strconv.Itoa(rootPID)+"}", soleSessionPane)
 	}
 	return client.guarded(ctx, id, server, conditions, commandText("kill-session", "-t", id))
 }

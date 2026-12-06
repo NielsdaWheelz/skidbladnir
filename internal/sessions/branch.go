@@ -99,7 +99,7 @@ func (manager *Manager) inspectBranch(ctx context.Context, id, token string, sto
 	}
 	surface := enrichOwnedSession(server, row, manager.settings.Load(), raw[id])
 	claims := store.claims(token)
-	return api.BranchNode{Target: api.Target{Root: surface.directStart, TmuxID: row.ID, IdentityToken: token, PaneID: row.PaneID}, Name: row.Name,
+	return api.BranchNode{Target: api.Target{Root: surface.directRoot, TmuxID: row.ID, IdentityToken: token, PaneID: row.PaneID}, Name: row.Name,
 		Relationship: relation, Previous: birth.Previous, BirthAdmission: birth.Admission,
 		Children: append([]api.BranchRegistration{}, claims.Children...), Pending: claims.pending()}, nil
 }
@@ -209,10 +209,10 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		if slices.Contains(claims.Canceled, request.CloseID) {
 			return nil, branchChanged()
 		}
-		if node.Target.Root != want.Target.Root || node.Target.Root != surface.directStart || node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || (request.Mode != "terminal" || surface.directPID != 0) && (node.Target.PaneID != want.Target.PaneID || node.Target.PaneID != surface.ActivePaneID) {
+		if node.Target.Root != want.Target.Root || node.Target.Root != surface.directRoot || node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || (request.Mode != "terminal" || surface.directPID != 0) && (node.Target.PaneID != want.Target.PaneID || node.Target.PaneID != surface.ActivePaneID) {
 			return nil, branchChanged()
 		}
-		fence := closeFence{ID: request.CloseID, Mode: request.Mode, PanePID: surface.directPID, Root: surface.directStart}
+		fence := closeFence{ID: request.CloseID, Mode: request.Mode, PanePID: surface.directPID, Root: surface.directRoot}
 		if request.Mode != "terminal" || surface.directPID != 0 {
 			fence.PaneID = node.Target.PaneID
 		}
@@ -262,7 +262,7 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, root, m
 	if closeID != "" && root == "" && claims.Fence != nil {
 		root = claims.Fence.Root
 	}
-	if root != surface.directStart || root != node.Target.Root || surface.directPID != 0 && pane == "" || pane != "" && (pane != node.Target.PaneID || pane != surface.ActivePaneID) {
+	if root != surface.directRoot || root != node.Target.Root || surface.directPID != 0 && pane == "" || pane != "" && (pane != node.Target.PaneID || pane != surface.ActivePaneID) {
 		return "", ErrTerminalTargetChanged
 	}
 	if closeID != "" {
