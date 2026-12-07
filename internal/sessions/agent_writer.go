@@ -28,6 +28,7 @@ import (
 // happens to open the same thread. A surviving native daemon keeps the worker's
 // generation lock even after its foreground process exits.
 type agentWriter struct {
+	NativeThread     string                    `json:"nativeThread,omitempty"` // provider thread observed on this exact native process
 	Journal          *managedJournal           `json:"journal,omitempty"`
 	NativeGeneration string                    `json:"nativeGeneration,omitempty"`
 	Conversation     api.AgentConversation     `json:"conversation"`
@@ -88,7 +89,7 @@ func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error)
 		}
 	}
 	if held.NativeGeneration != "" {
-		if !api.ValidUUID(held.NativeGeneration) || held.Socket != "" {
+		if !api.ValidUUID(held.NativeGeneration) || held.Socket != "" || held.NativeThread != "" && !api.ValidUUID(held.NativeThread) {
 			return held, errors.New("invalid native writer")
 		}
 		return held, nil
@@ -611,24 +612,25 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 			continue
 		}
 		account, err := agentruntime.ObservedAccountScope(provider, env)
+		thread := ""
+		if socket == "" {
+			account, thread, err = manager.observedNativeConversation(ctx, provider, env, *foreground, server.SessionToken(pane.SessionID), pane.PaneID)
+		}
 		if err != nil {
-			return nil, errors.New("a live agent could hold this account; its home is unavailable")
+			return nil, errors.New("a live agent could hold this account; its identity is unavailable")
 		}
 		if account != c.Account {
 			continue
 		}
-		thread := ""
 		if socket == "" {
-			thread = agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID)
-			// Managed panes expose the app id. A native pane can only expose the
-			// provider id. Resolve the pair once, and only when a raw pane needs it.
 			if thread != "" && thread != c.Thread && nativeID == "" {
-				_, nativeID, err = manager.conversationIDs(ctx, c.Provider, c.Account, "", c.Thread, false)
+				_, nativeID, err = manager.nativeConversationIDs(ctx, c, "", false)
 				if err != nil {
 					return nil, errors.New("a native pane's conversation could not be verified")
 				}
 			}
-			stable := thread != "" && agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID) == thread
+			again, current, e := manager.observedNativeConversation(ctx, provider, env, *foreground, server.SessionToken(pane.SessionID), pane.PaneID)
+			stable := e == nil && again == account && thread != "" && current == thread
 			if mode == api.LaunchNative && stable && (thread == c.Thread || thread == nativeID) {
 				if found != nil {
 					return nil, errors.New("more than one writer may hold this conversation")

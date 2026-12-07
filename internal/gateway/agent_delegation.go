@@ -178,6 +178,20 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	if data, err := api.EncodeJSON(options); err != nil || len(data) > api.RequestBodyLimit {
 		return task, review.ErrOversize
 	}
+	mode := api.LaunchManaged
+	if in.Assignment != nil {
+		mode = api.LaunchNative
+	}
+	if g.peers == nil {
+		return task, delegationWorkspaceError{"machine_unknown", "the execution host is unavailable", http.StatusServiceUnavailable}
+	}
+	profile, failure := g.peers.CheckAgentLaunch(ctx, in.Machine, in.Profile, mode)
+	if failure != nil {
+		return task, delegationWorkspaceError{failure.Code, "the execution host could not confirm the requested launch interface", http.StatusConflict}
+	}
+	if in.Assignment != nil && (profile.Provider != "Antigravity" || !api.ValidSHA256(profile.AccountScope) || in.ExpectedAccount != profile.AccountScope) {
+		return task, delegationWorkspaceError{"native_profile_unavailable", "the execution host could not verify this native assignment account", http.StatusConflict}
+	}
 	socket, err := g.managedActor(ctx, in.Parent)
 	if err != nil {
 		return task, err

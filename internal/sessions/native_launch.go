@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,11 +14,72 @@ import (
 	"unicode"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
+
+// Only the managed catalog can resolve aliases, archived visits and workspace
+// moves. An account with no managed history uses the provider UUID itself.
+func (m *Manager) nativeConversationIDs(ctx context.Context, c api.AgentConversation, cwd string, requireOpen bool) (app, native string, err error) {
+	if !api.ValidUUID(c.Thread) || !api.ValidSHA256(c.Account) {
+		return "", "", ErrRetainedUnavailable
+	}
+	useCatalog := func() (string, string, error) {
+		return m.conversationIDs(ctx, c.Provider, c.Account, cwd, c.Thread, requireOpen)
+	}
+	writers, err := m.savedWriters()
+	if err != nil {
+		return "", "", err
+	}
+	for _, w := range writers {
+		if w.Conversation.MatchesAccount(c.Provider, c.Account) && (w.NativeGeneration == "" || w.Journal != nil) {
+			return useCatalog()
+		}
+	}
+	dir := managedworker.ResultDirectory(filepath.Dir(m.recovery.path))
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
+	}
+	for _, f := range files {
+		name := f.Name()
+		if !strings.HasSuffix(name, ".identity.json") || !strings.HasPrefix(name, "managed-") && !strings.HasPrefix(name, "saved-") {
+			continue
+		}
+		var header struct{ Environment, Provider, Account string }
+		data, err := privatefile.Read(filepath.Join(dir, name), 1<<20)
+		if err != nil || json.Unmarshal(data, &header) != nil || header.Environment == "" || header.Provider == "" || !api.ValidSHA256(header.Account) {
+			return "", "", ErrRetainedUnavailable
+		}
+		if header.Environment == m.recovery.machine.String() && strings.EqualFold(header.Provider, c.Provider) && header.Account == c.Account {
+			return useCatalog()
+		}
+	}
+	return c.Thread, c.Thread, nil
+}
+
+func (m *Manager) observedNativeConversation(ctx context.Context, provider agentruntime.Provider, env map[string]string, foreground processinfo.Observation, terminal, pane string) (string, string, error) {
+	if provider != agentruntime.ProviderAntigravity {
+		account, err := agentruntime.ObservedAccountScope(provider, env)
+		return account, agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID), err
+	}
+	sample, found := agynative.Read(terminal, pane, foreground.PID, foreground.StartIdentity)
+	if !found || sample.Login == "" {
+		return "", "", errWriterUnavailable
+	}
+	key := agentruntime.MatchProfile(m.Profiles(), provider, env)
+	profile, ok := m.Profile(key)
+	if !ok || !strings.EqualFold(profile.AccountEmail, sample.Login) {
+		return "", "", errWriterUnavailable
+	}
+	account, err := agentruntime.AccountScope(profile)
+	return account, sample.Status.ConversationID, err
+}
 
 // launchNative runs under the same host mutation gate as a managed birth.
 // The launch UUID is also the generation of the owned raw terminal, so a lost
@@ -69,7 +131,14 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		if !c.MatchesAccount(b.Provider, b.Account) {
 			return refuse("account_changed")
 		}
-		app, native, err := m.conversationIDs(ctx, c.Provider, c.Account, cwd, c.Thread, true)
+		// An app id already held by an exact managed peer is sufficient to
+		// refuse a native birth, even when the catalog executable is offline.
+		if prior, err := m.readWriter(*c); err == nil && prior.Target != nil && prior.Target.ConversationID == c.Thread {
+			if _, err := m.detachedWriter(ctx, prior, prior.LaunchID); err == nil {
+				return refuse("conversation is open in managed; reopen its original session")
+			}
+		}
+		app, native, err := m.nativeConversationIDs(ctx, *c, cwd, true)
 		if err != nil {
 			return refuse("conversation_unverified")
 		}
@@ -186,9 +255,19 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		if err != nil || f == nil || a.Provider.String() != c.Provider || a.WorkerSocket != "" {
 			return b.Receipt
 		}
-		account, err := agentruntime.ObservedAccountScope(a.Provider, env)
+		account, thread, err := m.observedNativeConversation(ctx, a.Provider, env, *f, target.IdentityToken, target.PaneID)
 		if err != nil || account != c.Account {
 			return b.Receipt
+		}
+		if thread == "" && (a.Provider == agentruntime.ProviderClaude || a.Provider == agentruntime.ProviderAntigravity) {
+			return b.Receipt
+		}
+		if thread != "" {
+			_, expected, err := m.nativeConversationIDs(ctx, c, b.Settings.CWD, true)
+			if err != nil || expected != thread {
+				return b.Receipt
+			}
+			held.NativeThread = thread
 		}
 		held.PID, held.Start, held.Target = f.PID, f.StartIdentity, target
 		if m.writeWriter(held) != nil {

@@ -177,6 +177,36 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 	return client.launchSelected(ctx, host, request.ID, request.AgentLaunch(), request.Observe)
 }
 
+// CheckAgentLaunch verifies the execution host before a caller claims a parent
+// or publishes a delegated task. An exact reopen has no caller-selected profile.
+func (client *Client) CheckAgentLaunch(ctx context.Context, machine, profile string, mode api.LaunchMode) (api.Profile, *Failure) {
+	var support api.PassageSupport
+	if err := client.Review(ctx, machine, http.MethodGet, "/v1/passage-protocol", nil, &support); err != nil {
+		f := reviewFailure(err).Error
+		f.Dispatch = "not_sent"
+		return api.Profile{}, f
+	}
+	if support.AgentLaunch != api.AgentLaunchProtocol {
+		return api.Profile{}, Failed("AgentLaunchProtocolMismatch", "not_sent").Error
+	}
+	if mode == api.LaunchManaged && (support.ManagedGateway != api.ManagedSessionProtocol || support.ManagedWorker != api.ManagedSessionProtocol) {
+		return api.Profile{}, Failed("ManagedSessionProtocolMismatch", "not_sent").Error
+	}
+	if profile == "" {
+		return api.Profile{}, nil
+	}
+	inventory := client.InventoryMachine(ctx, machine)
+	if !inventory.OK {
+		return api.Profile{}, inventory.Error
+	}
+	for _, p := range inventory.Value.(Peer).Profiles {
+		if p.Key == profile && p.Supports(mode) {
+			return p, nil
+		}
+	}
+	return api.Profile{}, Failed("unsupported_interface", "not_sent").Error
+}
+
 // LaunchSelected replays a saved draft's original launch id and full selection.
 func (client *Client) LaunchSelected(ctx context.Context, machine, id string, body api.AgentLaunchRequest) Result {
 	host, found := client.peerByMachine(machine)
@@ -206,28 +236,8 @@ func (client *Client) launchSelected(ctx context.Context, host peer, id string, 
 		if !body.ValidInterface() {
 			return Failed("invalid_launch_interface", "not_sent")
 		}
-		var support api.PassageSupport
-		if err := client.Review(ctx, host.Machine, http.MethodGet, "/v1/passage-protocol", nil, &support); err != nil {
-			f := reviewFailure(err)
-			f.Error.Dispatch = "not_sent"
-			return f
-		}
-		if support.AgentLaunch != api.AgentLaunchProtocol {
-			return Failed("AgentLaunchProtocolMismatch", "not_sent")
-		}
-		if body.Profile != "" {
-			result := client.InventoryMachine(ctx, host.Machine)
-			if !result.OK {
-				return result
-			}
-			if !slices.ContainsFunc(result.Value.(Peer).Profiles, func(p api.Profile) bool { return p.Key == body.Profile && p.Supports(body.Interface) }) {
-				return Failed("unsupported_interface", "not_sent")
-			}
-		}
-		if body.Interface == api.LaunchManaged {
-			if err := client.checkManagedSession(ctx, host.Machine); err != nil {
-				return reviewFailure(err)
-			}
+		if _, failure := client.CheckAgentLaunch(ctx, host.Machine, body.Profile, body.Interface); failure != nil {
+			return Result{Error: failure}
 		}
 		if parent != nil {
 			encoded, err := api.EncodeJSON(body)

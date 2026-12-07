@@ -257,22 +257,22 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 		}
 		return delegationResult(req, host, task)
 	}
-	// Normalize the task before transport. JSON can double the byte length
-	// of surrounding tabs even when the provider turn fits its text limit.
+	mode := api.LaunchManaged
+	if req.DelegatedAssignment != nil {
+		mode = api.LaunchNative
+	}
+	profile, failure := client.CheckAgentLaunch(ctx, host.Machine, req.Profile, mode)
+	if failure != nil {
+		return Result{Error: failure}
+	}
+	// Normalize before transport: JSON quoting can exceed the actual turn size.
 	if req.DelegatedAssignment == nil {
 		req.Text = api.TrimPromptText(req.Text)
 	} else {
-		inventory := client.InventoryMachine(ctx, host.Machine)
-		if !inventory.OK {
-			return inventory
+		if profile.Provider != "Antigravity" {
+			return Failed("native_profile_unavailable", "not_sent")
 		}
-		var scope string
-		for _, profile := range inventory.Value.(Peer).Profiles {
-			if profile.Key == req.Profile && profile.Provider == "Antigravity" && profile.Supports(api.LaunchNative) {
-				scope = profile.AccountScope
-				break
-			}
-		}
+		scope := profile.AccountScope
 		if !api.ValidSHA256(scope) {
 			return Failed("native_profile_unavailable", "not_sent")
 		}
