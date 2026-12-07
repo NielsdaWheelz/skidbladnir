@@ -94,6 +94,27 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	observe := r.Method == http.MethodPost
+	var uploadErr error
+	if in.Attach != nil || in.RemoveAttachment != nil {
+		if (in.Attach != nil && in.RemoveAttachment != nil) || in.Start != 0 || in.End != 0 || in.Caret != 0 ||
+			len(in.Segments) != 0 || len(in.ThreadReferences) != 0 || !api.ValidUUID(in.Target.Thread) {
+			reviewError(w, review.ErrInvalid)
+			return
+		}
+		if part := in.RemoveAttachment; part != nil && (!part.Valid() || part.Queue || part.Edit == "") {
+			reviewError(w, review.ErrInvalid)
+			return
+		}
+		if upload := in.Attach; upload != nil {
+			if !api.ValidUUID(upload.Upload) || upload.Upload == editID || len(upload.Files) == 0 {
+				reviewError(w, review.ErrInvalid)
+				return
+			}
+			if !observe {
+				uploadErr = g.reviews.VerifyAttachments(socket, upload.Upload, in.Target, in.Epoch, upload.Files)
+			}
+		}
+	}
 	if !observe && slices.ContainsFunc(in.Segments, func(s api.ReviewSegment) bool { return s.ReviewComment != nil }) {
 		version, err := managedworker.ReviewCompositionTarget(r.Context(), socket, in.Target.Thread, in.Epoch)
 		if err != nil || version.ComposerCodeQuotes != api.ReviewCodeQuoteCapability {
@@ -102,14 +123,14 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	op := "managed-editor"
-	if observe {
+	if observe || uploadErr != nil {
 		op = "managed-editor-receipt"
 	}
 	out, err := managedworker.Call(r.Context(), socket, managedworker.Request{
 		Op: op, Thread: in.Target.Thread, Epoch: in.Epoch, EditID: editID,
 		SessionProtocol: in.SessionProtocol,
 		Edit: &managedworker.EditorEdit{
-			Editor: in.Editor, ExpectedRevision: in.ExpectedRevision, RequireIdle: in.RequireIdle,
+			Attach: in.Attach, RemoveAttachment: in.RemoveAttachment, Editor: in.Editor, ExpectedRevision: in.ExpectedRevision, RequireIdle: in.RequireIdle,
 			Start: in.Start, End: in.End, Caret: in.Caret, Segments: in.Segments, ThreadReferences: in.ThreadReferences,
 		},
 	})
@@ -123,6 +144,10 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 	}
 	if observe && out.State == "applied" && out.AppliedRevision < 1 {
 		reviewError(w, review.ErrStale)
+		return
+	}
+	if uploadErr != nil && out.State == "absent" {
+		reviewError(w, uploadErr)
 		return
 	}
 	switch {

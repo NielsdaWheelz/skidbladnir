@@ -282,11 +282,13 @@ class ReviewInputs:
         account: str,
         native_thread: str,
         recover: bool = True,
+        keep_upload: Callable[[str, list[dict[str, Any]], list[dict[str, Any]]], None] | None = None,
     ) -> None:
         self.after_save: Callable[[], None] | None = None
         self.editing_prompt = False
         self.path, self.close = path, close
         self.account = account
+        self.keep_upload = keep_upload
         if path.exists():
             data = json.loads(path.read_bytes())
             if data["thread"] != thread or data.get("nativeThread") != native_thread:
@@ -449,13 +451,40 @@ class ReviewInputs:
             and (self.editor.get("pending") or self.editor.get("unknownAction"))
         ):
             return {"state": "pending", "editor": self.snapshot()}
-        caret = self.replace(
-            request["start"],
-            request["end"],
-            request["segments"],
-            request["caret"],
-            request.get("threadReferences"),
-        )
+        if "attach" in request or "removeAttachment" in request:
+            if request["start"] or request["end"] or request["caret"] or request["segments"] or request.get("threadReferences"):
+                raise ValueError("file edits cannot change text")
+            groups = list(self.editor.get("restoredFiles", []))
+            if upload := request.get("attach"):
+                if self.keep_upload is None or "removeAttachment" in request:
+                    raise ValueError("file upload unavailable")
+                ident, files = upload["upload"], upload["files"]
+                if str(UUID(ident)) != ident or ident == edit_id or not files or any(g["source"] == ident for g in groups):
+                    raise ValueError("invalid file upload")
+                parked = [f for g in groups for i, f in enumerate(g["files"]) if i not in g.get("removed", [])]
+                self.keep_upload(ident, files, parked)
+                groups.append({"edit": edit_id, "source": ident, "files": files})
+            else:
+                part = request["removeAttachment"]
+                group = next((g for g in groups if g["edit"] == part["edit"] and g["source"] == part["action"]), None)
+                index = part["index"]
+                if group is None or not 0 <= index < len(group["files"]) or index in group.get("removed", []):
+                    return {"state": "conflict", "editor": self.snapshot()}
+                removed = sorted([*group.get("removed", []), index])
+                if len(removed) == len(group["files"]):
+                    groups.remove(group)
+                else:
+                    groups[groups.index(group)] = {**group, "removed": removed}
+            self.editor["restoredFiles"] = groups
+            self.editor["revision"] += 1
+            self.editor.pop("unknownAction", None)
+            if pending := self.editor.get("pending"):
+                self._cancel(pending["id"])
+            caret = self.editor.get("caret", 0)
+        else:
+            caret = self.replace(
+                request["start"], request["end"], request["segments"], request["caret"], request.get("threadReferences"),
+            )
         outcome = {"state": "applied", "caret": caret, "applied_revision": self.editor["revision"]}
         self.data["edits"][edit_id] = {"digest": _digest([epoch, request]), **outcome}
         self.save()

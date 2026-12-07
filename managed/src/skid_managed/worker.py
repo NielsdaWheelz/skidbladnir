@@ -543,6 +543,7 @@ class Worker:
             self.closed.set,
             account=self.input_account,
             native_thread=provider.thread_id,
+            keep_upload=lambda upload, files, parked: _prompt_edit.keep_editor_upload(self, upload, files, parked),
         )
         self.editor = self.inputs
         self.session.review_epoch = self.editor.epoch

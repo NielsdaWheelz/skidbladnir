@@ -219,6 +219,8 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 }
 
 type EditorEdit struct {
+	Attach           *api.ReviewEditorUpload     `json:"attach,omitempty"`
+	RemoveAttachment *api.ReviewAttachmentSource `json:"removeAttachment,omitempty"`
 	ThreadReferences []api.ReviewThreadReference `json:"threadReferences,omitempty"`
 	RequireIdle      bool                        `json:"requireIdle,omitempty"`
 	Editor           string                      `json:"editor"`

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import _provider_controls as native_controls
 from . import _prompt_checkpoint
+from ._input_attachments import attachment_sizes_fit
 from ._worker_review import segment_units
 from .errors import LaunchRefused, UnsupportedCapability
 
@@ -40,6 +41,25 @@ def _keep_files(directory: Path, staging: Path, files: list[dict[str, Any]]) -> 
             except FileExistsError:
                 if not kept.samefile(source):
                     raise ValueError("the original attachment changed") from None
+
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def keep_editor_upload(worker: Worker, upload: str, files: list[dict[str, Any]], parked: list[dict[str, Any]]) -> None:
+    parts = parked + files
+    images = sum(f["length"] for f in parts if f["kind"] == "image")
+    inline = images + sum(f["length"] for f in parts if f["kind"] == "document")
+    if not attachment_sizes_fit(parts) or worker.provider.attachment_provider == "Claude" and inline > 32 << 20:
+        raise ValueError("shared draft attachment limit exceeded")
+    _keep_files(
+        files_dir(worker.results, worker.conversation.public, upload),
+        worker.results.parent / "review-passages" / "attachments" / worker.socket_name / upload,
+        files,
+    )
 
 
 async def capture(worker: Worker, action: str) -> None:
@@ -325,7 +345,7 @@ async def apply(worker: Worker, request: dict[str, Any]) -> None:
             action, "refused", reason="the restored prompt would exceed the draft limit"
         )
         return
-    parked = [file for group in editor.editor.get("restoredFiles", []) for file in group["files"]]
+    parked = [file for group in editor.editor.get("restoredFiles", []) for i, file in enumerate(group["files"]) if i not in group.get("removed", [])]
     files = draft["files"]
     count = args.get("attachmentCount", len(parked)) + len(files)
     has_file = args.get("containsFile", any(f["kind"] == "file" for f in parked)) or any(

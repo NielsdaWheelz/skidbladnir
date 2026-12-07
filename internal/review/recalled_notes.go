@@ -98,7 +98,7 @@ func (s *Store) retainedAttachmentPath(d *document, socket string, part Retained
 			return "", ErrInvalid
 		}
 		if part.Editor == nil || !slices.ContainsFunc(part.Editor.RestoredFiles, func(set api.ReviewRestoredFiles) bool {
-			return set.Edit == src.Edit && set.Source == src.Action && src.Index < len(set.Files) && set.Files[src.Index] == m.Attachment
+			return set.Edit == src.Edit && set.Source == src.Action && src.Index < len(set.Files) && !slices.Contains(set.Removed, src.Index) && set.Files[src.Index] == m.Attachment
 		}) {
 			return "", ErrStale
 		}

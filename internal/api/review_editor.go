@@ -8,10 +8,16 @@ type ReviewSegment struct {
 	Citation      *ReviewCitation     `json:"citation,omitempty"`
 }
 
-type ReviewRestoredFiles struct {
-	Edit   string             `json:"edit"`
-	Source string             `json:"source"`
+type ReviewEditorUpload struct {
+	Upload string             `json:"upload"`
 	Files  []ReviewAttachment `json:"files"`
+}
+
+type ReviewRestoredFiles struct {
+	Removed []int              `json:"removed,omitempty"`
+	Edit    string             `json:"edit"`
+	Source  string             `json:"source"`
+	Files   []ReviewAttachment `json:"files"`
 }
 
 type ReviewEditor struct {
@@ -37,6 +43,8 @@ type ReviewRecalledInput struct {
 }
 
 type ReviewEditorEdit struct {
+	Attach           *ReviewEditorUpload     `json:"attach,omitempty"`
+	RemoveAttachment *ReviewAttachmentSource `json:"removeAttachment,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
 	SessionProtocol  string                  `json:"sessionProtocol,omitempty"`
 	Target           ReviewTarget            `json:"target"`
