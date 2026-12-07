@@ -2,6 +2,10 @@
 
 skid now builds and packages its own codex and claude adapters. the installer selects them from the skid release. the t3 service and separately released worker are no longer dependencies. stable t3 v0.1.13 remains the behavior reference. [ownership and acceptance](../managed-session-parity.md#ownership-and-wire-contract)
 
+## open shared host gate
+
+at `3bfb1889` the worker requires a tty and closes the service when its renderer exits. android opens managed chat through a pane, profiles supply one launch surface, and the worker admits codex and claude. the native agy merge supplies the separate terminal route. close this gate on the assembled release after the [shared host acceptance journeys](../shared-session-host.md#acceptance-at-the-normal-entry-points), including a real managed agy permission and the predecessor upgrade. the receipts below cover earlier candidates.
+
 ## verified on the owned implementation
 
 - both release archives reproduced every worker file and mode at `bbe8dd4e`. the installed linux cli sent through both signed providers, answered an approval, retrieved the sealed result, reopened the same pane by either conversation id, forked at the selected turn, and ran a scheduled prompt once. the model endpoint and accounts were disposable. linux observations sha256 `2915f78fc08206d1e9614974f19f979bc619089b71f970364fa54609fb00e3b3`.

@@ -1,6 +1,6 @@
 # managed session ui qualification
 
-the desktop and android work views consume the candidate snapshot. some installed profile and operation combinations have live receipts. the remaining native equivalents still block the managed-only release.
+the desktop and android work views consume the candidate snapshot. some installed profile and operation combinations have live receipts. qualify the in-scope controls through the [shared session host](../shared-session-host.md) before releasing the new clients.
 
 the isolated ui journeys simulate the gateway. the mac tty exercises enter and the session browser. the phone baseline and green fixture isolate the installed app by package and adb route. the journeys test independently targeted work, a failed command, explicit unavailable text and the replay boundary. provider admission, retained history across host loss and the installed profiles' control surfaces still need matching live receipts.
 

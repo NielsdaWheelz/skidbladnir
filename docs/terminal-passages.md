@@ -110,7 +110,7 @@ linux desktop with `wl-paste` or `xclip`. on ssh and headless terminals,
 | quote and note | shared main draft or private note, with independently advertised start, steer and queue | offer literal insert only for verified prompt paste. an independent note requires a direct send capability that preserves the native draft. label literal text plainly. |
 | ask | managed child on an eligible profile/model, with optional history | captured excerpts can start a managed child. history requires identifiable source items and a finished endpoint. |
 
-new supported agent launches default to managed. native is an explicit choice. existing sessions keep their interface. shells stay terminals. keep native application mouse handling and copy. dual pane, a generic reader, a transcript database, and complete provider-app parity are outside this release. [native parity issue](issues/managed-session-parity.md)
+new agent launches require an explicit choice of native or managed. see the [shared host contract](shared-session-host.md). existing sessions keep their interface. shells stay terminals. keep native application mouse handling and copy. dual pane, a generic reader, a transcript database, and complete provider-app parity are outside this release. [native parity issue](issues/managed-session-parity.md)
 
 ## ownership
 
