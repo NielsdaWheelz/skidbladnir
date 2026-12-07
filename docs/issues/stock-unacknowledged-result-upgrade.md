@@ -10,4 +10,6 @@ the packaged linux rehearsal installed published v0.37 and upgraded to fixture-s
 
 the final candidate `9eef05f8` repeated the installed linux upgrade with jarvis `7a0aa2d4`. the installer held the old release until the original caller saved and acknowledged the result. interruption after checkpoint conversion left the original release selected. retry kept both original panes, the stock draft and the acknowledgement. without a proven predecessor, the gateway reported that the draft could not be mapped. on the physical galaxy, the isolated android upgrade showed the unmapped draft and pending edit under recover drafts. [candidate evidence](managed-t3-cutover.md#matched-candidate-rehearsal)
 
-a direct conversion of an unacknowledged stock seal requires caller and provider input evidence that v0.37 does not retain. the installed macos upgrade and the published release pair still need qualification.
+the installed macos rehearsal repeated the hold, acknowledgement and upgrade on launchd. both original panes reopened and the unmapped stock draft stayed in recovery. the archive used a fixture signature. the published release pair still needs qualification. [candidate evidence](managed-t3-cutover.md#matched-candidate-rehearsal)
+
+a direct conversion of an unacknowledged stock seal requires caller and provider input evidence that v0.37 does not retain.
