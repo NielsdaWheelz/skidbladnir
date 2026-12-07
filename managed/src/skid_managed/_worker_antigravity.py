@@ -250,6 +250,7 @@ class AntigravityWorker:
         if self._startup_config and self._startup_config[0] == native:
             self._set_config(self._startup_config[1])
         self._startup_config = None
+        selections: dict[str, tuple[str, str]] = {}
         for category, expected in (("model", model), ("thought_level", effort)):
             if not expected:
                 continue
@@ -257,6 +258,7 @@ class AntigravityWorker:
             config_id = option.get("configId" if self._version_two else "id")
             if not isinstance(config_id, str):
                 raise LaunchRefused("selection_unavailable")
+            selections[category] = config_id, expected
             if option.get("currentValue") == expected:
                 continue
             options = option.get("options")
@@ -275,8 +277,11 @@ class AntigravityWorker:
             _, selected = await self._acp.request("session/set_config_option", params)
             if self._config_revision == revision:
                 self._set_config(selected.get("configOptions", []))
-            if self._selection(category, config_id).get("currentValue") != expected:
-                raise LaunchRefused("selection_unverified")
+        if any(
+            self._selection(category, config_id).get("currentValue") != expected
+            for category, (config_id, expected) in selections.items()
+        ):
+            raise LaunchRefused("selection_unverified")
         self.model = self._selection("model").get("currentValue") or ""
         self.effort = self._selection("thought_level").get("currentValue") or ""
         self._ready = True
@@ -450,7 +455,8 @@ class AntigravityWorker:
                 stop = "end_turn"
             if not isinstance(stop, str):
                 raise ProtocolDefect("The ACP prompt did not report a completion reason")
-            outcome = await asyncio.to_thread(prompt_outcome, cursor, stop)
+            outcome = ("failed" if turn.idle is not None and reply.get("error") is not None
+                       else await asyncio.to_thread(prompt_outcome, cursor, stop))
             if outcome == "failed":
                 result = Outcome("failed", "provider_error")
             elif outcome == "answered" and turn.item and not turn.tools:
