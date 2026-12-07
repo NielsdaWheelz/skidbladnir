@@ -123,7 +123,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 			return refuse("provider_resume_unsupported")
 		}
 		command += quoteLaunchArgument(native)
-		claim = agentWriter{Conversation: owner, Boot: boot, LaunchID: id, NativeGeneration: id}
+		claim = agentWriter{Conversation: owner, Boot: boot, LaunchID: id, NativeGeneration: id, Journal: held.retainedJournal()}
 	}
 	b.Settings = &agentLaunchSettings{Profile: r.Profile, CWD: cwd, Model: r.Model, Effort: r.Effort, CommandDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(command)))}
 	if original != nil && !original.matches(*b.Settings) {

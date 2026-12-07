@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -172,5 +173,41 @@ func (manager *Manager) ResolveManaged(ctx context.Context, thread string) (Sess
 		ConversationID: thread, CWD: owner.CWD, TmuxName: label, NameMode: naming, LaunchProfile: profile.Key, AgentLabel: profile.Label,
 		Objective: settings.Objective, Group: workspace, family: settings.Family,
 		Agent: &agentruntime.Agent{Provider: profile.Provider, Profile: profile.Key, PID: live.PID, StartIdentity: live.Start, WorkerSocket: live.Socket},
+	}, nil
+}
+
+// ManagedPredecessor proves that one old pane and the current writer name the
+// same durable journal. It grants only migration of client-side draft custody.
+func (manager *Manager) ManagedPredecessor(ctx context.Context, thread string) (api.ManagedPredecessor, error) {
+	owner, err := manager.CurrentConversation(ctx, thread)
+	if err != nil {
+		return api.ManagedPredecessor{}, err
+	}
+	conversation := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: thread}
+	held, err := manager.readWriter(conversation)
+	if err != nil || held.Target == nil || held.Target.ConversationID != thread || held.Journal == nil || held.Journal.Socket != held.Socket {
+		return api.ManagedPredecessor{}, ErrRetainedUnavailable
+	}
+	birth, err := manager.readBirth(held.Journal.LaunchID)
+	if err != nil || birth.Receipt.State != "created" || birth.Receipt.Target == nil ||
+		birth.Receipt.Target.TmuxID == "" || birth.Receipt.Interface == api.LaunchNative || !birth.matchesConversation(conversation) {
+		return api.ManagedPredecessor{}, ErrRetainedUnavailable
+	}
+	// The upgraded worker uses the original socket key. Read only identity
+	// from its journal, leaving draft, attachment and result bytes in place.
+	path := filepath.Join(managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "managed-"+filepath.Base(held.Socket)+".json")
+	var identity struct {
+		Thread string `json:"thread"`
+		Native string `json:"nativeThread"`
+	}
+	if data, err := privatefile.ReadAll(path); err != nil || json.Unmarshal(data, &identity) != nil ||
+		identity.Thread != owner.Thread || identity.Native != owner.Native {
+		return api.ManagedPredecessor{}, ErrRetainedUnavailable
+	}
+	original := birth.Receipt.Target
+	return api.ManagedPredecessor{
+		State: "mapped", ConversationID: thread, Provider: owner.Provider, Account: owner.Account,
+		Session: api.SessionRef{Machine: manager.recovery.machine.String(), TmuxID: original.TmuxID, IdentityToken: original.IdentityToken},
+		PaneID:  original.PaneID,
 	}, nil
 }

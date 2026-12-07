@@ -28,6 +28,7 @@ import (
 // happens to open the same thread. A surviving native daemon keeps the worker's
 // generation lock even after its foreground process exits.
 type agentWriter struct {
+	Journal          *managedJournal           `json:"journal,omitempty"`
 	NativeGeneration string                    `json:"nativeGeneration,omitempty"`
 	Conversation     api.AgentConversation     `json:"conversation"`
 	LaunchID         string                    `json:"launchId"`
@@ -38,6 +39,21 @@ type agentWriter struct {
 	Start            processinfo.StartIdentity `json:"start,omitempty"`
 	Target           *api.Target               `json:"target,omitempty"`
 	NotStarted       bool                      `json:"notStarted,omitempty"`
+}
+
+type managedJournal struct {
+	Socket   string `json:"socket"`
+	LaunchID string `json:"launchId"`
+}
+
+func (held agentWriter) retainedJournal() *managedJournal {
+	if held.Journal != nil {
+		return held.Journal
+	}
+	if held.Socket != "" && held.Target != nil && !held.NotStarted {
+		return &managedJournal{Socket: held.Socket, LaunchID: held.birthID()}
+	}
+	return nil
 }
 
 func (held agentWriter) birthID() string {
@@ -64,6 +80,12 @@ func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error)
 	}
 	if strictjson.Decode(data, &held) != nil || held.Conversation != c || !api.ValidUUID(held.LaunchID) || held.Boot == "" || held.BirthID != "" && !api.ValidUUID(held.BirthID) {
 		return held, errors.New("the saved conversation writer could not be verified")
+	}
+	if journal := held.Journal; journal != nil {
+		if _, err := managedworker.SocketKey(filepath.Dir(manager.recovery.path), journal.Socket); err != nil ||
+			!api.ValidUUID(journal.LaunchID) || held.Socket != "" && held.Socket != journal.Socket {
+			return held, errors.New("invalid managed journal binding")
+		}
 	}
 	if held.NativeGeneration != "" {
 		if !api.ValidUUID(held.NativeGeneration) || held.Socket != "" {
@@ -431,7 +453,11 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	if held.Socket == "" && !api.ValidUUID(c.Thread) {
 		return agentWriter{}, errors.New("the provider has not confirmed this exact thread id")
 	}
+	journal := held.retainedJournal()
 	socket := held.Socket
+	if socket == "" && journal != nil {
+		socket = journal.Socket
+	}
 	if socket == "" {
 		socket = manager.AgentLaunchSocket(id)
 	} else {
@@ -463,13 +489,14 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 		// A visit before /clear may still have receipts in the old socket journal.
 		// A fresh native binding gets a new journal. The old one remains readable.
 		socket = manager.AgentLaunchSocket(id)
+		journal = nil
 	}
 	if beforeReserve != nil {
 		if err := beforeReserve(); err != nil {
 			return agentWriter{}, err
 		}
 	}
-	next := agentWriter{Conversation: c, LaunchID: id, Boot: boot, Socket: socket}
+	next := agentWriter{Conversation: c, LaunchID: id, Boot: boot, Socket: socket, Journal: journal}
 	if recoveryOf != "" {
 		next.BirthID = held.birthID()
 	}

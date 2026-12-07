@@ -121,6 +121,7 @@ func New(config Config) *Gateway {
 	mutation := func(pattern string, handler http.HandlerFunc) {
 		gateway.routes.Handle(pattern, endpoint{HandlerFunc: handler, notSent: true})
 	}
+	gateway.routes.HandleFunc("GET /v1/conversations/{conversationId}/predecessor", gateway.managedPredecessor)
 	gateway.routes.HandleFunc("GET /v1/sessions", gateway.listSessions)
 	mutation("PUT "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
 	gateway.routes.HandleFunc("GET "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)

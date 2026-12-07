@@ -109,3 +109,13 @@ type AgentLaunchReceipt struct {
 	Message     string                  `json:"message,omitempty"`
 	Attention   Attention               `json:"attention,omitzero"`
 }
+
+// ManagedPredecessor binds a retired pane to the same app thread's journal.
+type ManagedPredecessor struct {
+	State          string     `json:"state"`
+	Session        SessionRef `json:"session"`
+	PaneID         string     `json:"paneId"`
+	ConversationID string     `json:"conversationId"`
+	Provider       string     `json:"provider"`
+	Account        string     `json:"account"`
+}

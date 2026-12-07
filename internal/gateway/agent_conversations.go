@@ -171,3 +171,17 @@ func (g *Gateway) agentWorktreeRemoval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, failure)
 	}
 }
+
+func (g *Gateway) managedPredecessor(w http.ResponseWriter, r *http.Request) {
+	thread := r.PathValue("conversationId")
+	if !api.ValidUUID(thread) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	proof, err := g.sessions.ManagedPredecessor(r.Context(), thread)
+	if err != nil {
+		writeError(w, apiError{api.Error{Code: "ConversationPredecessorUnavailable", Message: "the previous draft address could not be verified"}, http.StatusNotFound})
+		return
+	}
+	writeJSON(w, http.StatusOK, proof, nil)
+}
