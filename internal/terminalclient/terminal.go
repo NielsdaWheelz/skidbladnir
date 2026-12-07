@@ -2,7 +2,6 @@
 package terminalclient
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,12 +21,6 @@ import (
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 )
-
-// ctrlBracket is ctrl-] as a terminal sends it, plain and in the csi-u and
-// xterm forms it switches to once the host's tmux asks for extended keys. A
-// form counts only whole within one read: holding a lone ESC for the rest
-// would delay it.
-var ctrlBracket = [][]byte{{0x1d}, []byte("\x1b[93;5u"), []byte("\x1b[27;5;93~")}
 
 var errDimensions = errors.New("terminal size must be 20–1024 columns and 5–512 rows; detached, work continues")
 var errDetached = errors.New("terminal detached")
@@ -56,7 +49,7 @@ func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	return run(ctx, client, target, input, output, false, 0, nil, nil)
 }
 
-// RunStage forwards input unchanged and sends later resizes only after the size settles and changes.
+// RunStage handles the shell detach chord and sends resizes after the size settles.
 func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, settle time.Duration, onReady, onPresent func() error) Result {
 	return run(ctx, client, target, input, output, true, settle, onReady, onPresent)
 }
@@ -251,7 +244,7 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 		settled = timer.C
 		defer timer.Stop()
 	}
-	var prefix []byte
+	var keys detachKeys
 	for {
 		select {
 		case <-ctx.Done():
@@ -337,35 +330,9 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			if event.err != nil && !errors.Is(event.err, io.EOF) {
 				inputErr = errors.New("terminal input unavailable")
 			}
-			forwarded := event.body
-			detach := false
-			if !stage {
-				forwarded = make([]byte, 0, len(event.body)+len(prefix))
-				for body := event.body; len(body) > 0; {
-					key, bracket := body[:1], false
-					for _, form := range ctrlBracket {
-						if bytes.HasPrefix(body, form) {
-							key, bracket = form, true
-							break
-						}
-					}
-					body = body[len(key):]
-					if prefix != nil {
-						if string(key) == "d" {
-							detach = true
-							break
-						}
-						if !bracket {
-							forwarded = append(forwarded, prefix...)
-						}
-						forwarded = append(forwarded, key...)
-						prefix = nil
-					} else if bracket {
-						prefix = key
-					} else {
-						forwarded = append(forwarded, key...)
-					}
-				}
+			forwarded, detach := keys.read(event.body, stage)
+			if event.err != nil {
+				forwarded = append(forwarded, keys.prefix.wire...)
 			}
 			if len(forwarded) > 0 {
 				if err := write(ctx, connection, websocket.MessageBinary, forwarded); err != nil {

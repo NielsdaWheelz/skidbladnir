@@ -188,6 +188,7 @@ func (client *Client) whileLive(visit, action string) error {
 
 const (
 	PostReadyDisconnect = "post_ready_disconnect"
+	StageDetached       = "detached"
 	StageOther          = "other"
 )
 
@@ -227,7 +228,7 @@ func (client *Client) Outcome(visit string) (StageOutcome, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return StageOutcome{}, errors.Join(err, removeErr)
 	}
-	if (out.Kind != PostReadyDisconnect && out.Kind != StageOther) || out.Summary == "" {
+	if (out.Kind != PostReadyDisconnect && out.Kind != StageDetached && out.Kind != StageOther) || out.Summary == "" {
 		return StageOutcome{}, errors.Join(errors.New("invalid stage outcome"), removeErr)
 	}
 	return out, removeErr

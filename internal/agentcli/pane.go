@@ -175,6 +175,7 @@ func stageOutcome(result terminalclient.Result) compositor.StageOutcome {
 	var failure *fleetclient.Failure
 	switch {
 	case result.Err == nil:
+		out.Kind = compositor.StageDetached
 		out.Summary = "terminal detached"
 	case errors.Is(result.Err, terminalclient.ErrDisconnected):
 		out.Kind = compositor.PostReadyDisconnect

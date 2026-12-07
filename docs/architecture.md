@@ -1694,8 +1694,11 @@ the frame budgets rows for the transcript, composer or request panel, and curren
   tab bar over a visit or the sidebar does nothing. The stage takes none
   without the keys, and of a drag only one
   begun on it: tmux ends a drag on the pane under the pointer, so the press
-  records whose gesture it is. Native terminal text
-  selection stays available through the terminal's mouse reporting override.
+  records whose gesture it is. a plain drag over a shell that leaves the mouse
+  to the viewer copies the selected stage text on release. in a local desktop
+  browser, ctrl+click opens a web link at the shell prompt. a program that
+  requests the mouse receives its own gestures. the viewing terminal's
+  mouse-reporting override remains available for selection and links.
   The injected outer PTY journey covers native event counts, focus, clipping,
   overlays, target replacement and stage isolation in a 110-column split.
 - The right sidebar's controls are part of the browser's frame and follow its
@@ -1759,15 +1762,16 @@ History owns the saved reading position and focus for each return.
   read at entry, and the hub ignores a stale capture
   ([notifications](#12-notifications)).
 - **Terminal WebSocket**: the client requires a 20–1024 × 5–512 TTY, sends `Resize`
-  before anything else and waits at most 15 s for `Hello` or `Error`. Binary frames
-  are PTY bytes both ways; `Presence` is ignored. In `skid enter`, `ctrl-] d` sends
-  `Detach`, `ctrl-] ctrl-]` sends the second `ctrl-]` alone, `ctrl-]` then another
-  key sends both, and SIGWINCH resends `Resize`. It reads `ctrl-]` as `0x1d`, or as
-  `CSI 27;5;93 ~` or `CSI 93;5 u`, which a terminal sends in its place once the
-  host's tmux has asked it for extended keys. A form cut across two reads is not
-  read as the chord and reaches the session.
-  Browser visits decode no chord and resend `Resize` when the size settles and
-  differs from the last send. Other bytes reach the remote program. SIGINT,
+  before anything else and waits at most 15 s for `Hello` or `Error`. binary frames
+  carry PTY bytes both ways. the client ignores `Presence`. the shell viewer consumes `ctrl+b d` and sends
+  `Detach` for just this connection. `skid enter` also accepts `ctrl-] d`.
+  doubling either prefix sends one literal prefix. any other second key
+  forwards both keys in their original encoding. bracketed pastes pass through.
+  the viewer accepts legacy keys and complete csi-u and xterm key encodings.
+  an encoded key split across reads passes through so a lone escape reaches
+  the program immediately.
+  `skid enter` resends `Resize` on SIGWINCH. browser visits resend it when
+  the size settles and differs from the last send. SIGINT,
   SIGTERM and SIGHUP end the visit. Each write has 5 s and is never repeated.
 - **Compositor**: `skid` requires tmux 3.8 and starts a private server attached to
   the terminal. `skid rail` runs the browser and `skid stage` runs each visit. The
