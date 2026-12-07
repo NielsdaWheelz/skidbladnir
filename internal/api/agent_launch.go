@@ -102,17 +102,18 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 }
 
 type AgentLaunchReceipt struct {
-	Interface   LaunchMode              `json:"interface,omitempty"`
-	Open        *SessionOpen            `json:"open,omitempty"`
-	NativeInput *NativeInputDisposition `json:"nativeInput,omitempty"`
-	Assignment  *AssignmentBinding      `json:"assignment,omitempty"`
-	LaunchID    string                  `json:"launchId"`
-	State       string                  `json:"state"`
-	Target      *Target                 `json:"target,omitempty"`
-	Terminal    *Target                 `json:"terminal,omitempty"` // a pre-contact refusal can leave an ordinary terminal open
-	Reason      string                  `json:"reason,omitempty"`
-	Message     string                  `json:"message,omitempty"`
-	Attention   Attention               `json:"attention,omitzero"`
+	NativeArchiveRestored bool                    `json:"nativeArchiveRestored,omitempty"`
+	Interface             LaunchMode              `json:"interface,omitempty"`
+	Open                  *SessionOpen            `json:"open,omitempty"`
+	NativeInput           *NativeInputDisposition `json:"nativeInput,omitempty"`
+	Assignment            *AssignmentBinding      `json:"assignment,omitempty"`
+	LaunchID              string                  `json:"launchId"`
+	State                 string                  `json:"state"`
+	Target                *Target                 `json:"target,omitempty"`
+	Terminal              *Target                 `json:"terminal,omitempty"` // a pre-contact refusal can leave an ordinary terminal open
+	Reason                string                  `json:"reason,omitempty"`
+	Message               string                  `json:"message,omitempty"`
+	Attention             Attention               `json:"attention,omitzero"`
 }
 
 // ManagedPredecessor binds a retired pane to the same app thread's journal.

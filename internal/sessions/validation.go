@@ -294,6 +294,14 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	if err != nil {
 		return "", "", err
 	}
+	if profile.Provider == agentruntime.ProviderCodex && request.Conversation != nil {
+		digest := manager.qualifiedCodexDigest(resolved[0], 0)
+		if digest == "" {
+			return "", "", errors.New("the installed codex image has no verified thread writer protocol")
+		}
+		options = append([]string{"--writer-image", digest}, options...)
+		reopenOptions += 2
+	}
 	arguments := []string{manager.launchRouter, "launch", profile.Command, provider, home, resolved[0], resolved[1]}
 	reopenEnd := len(arguments) + reopenOptions
 	arguments = append(arguments, options...)

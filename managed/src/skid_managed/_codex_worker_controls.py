@@ -24,6 +24,8 @@ from ._action_forms import form
 from ._question_history import QuestionFiles
 from ._review_items import display_json, visible_text
 from .codex_app_server import (
+    CODEX_RESUME_SOURCES,
+    CODEX_THREAD_SOURCES,
     CodexAppServerClient,
     CodexAppServerConfig,
     CodexAppServerResponseError,
@@ -2660,19 +2662,33 @@ async def thread_membership(
 
 
 async def read_before_resume(
-    client: CodexAppServerClient, thread_id: str, cwd: Path, *, restore: bool
+    client: CodexAppServerClient, thread_id: str, cwd: Path, *, restore: bool,
+    archive_progress: Callable[[str], None] | None = None,
 ) -> None:
-    archived = await thread_membership(client, thread_id, archived=True, current_account=restore)
+    archived = await thread_membership(
+        client, thread_id, archived=True, current_account=restore,
+        sources=CODEX_RESUME_SOURCES if restore else CODEX_THREAD_SOURCES,
+    )
     if not restore:
         if archived is not None:
             raise ArchiveSelectionUnavailable("archived_use_restore")
         return
-    if archived is None or archived.get("cwd") != str(cwd):
+    if (
+        archived is None
+        or archived.get("cwd") != str(cwd)
+        or await thread_membership(
+            client, thread_id, archived=False, current_account=True, sources=CODEX_RESUME_SOURCES
+        ) is not None
+    ):
         raise ArchiveSelectionUnavailable("archive_selection_changed")
-    restored = _object(
-        _object(await client.request("thread/unarchive", {"threadId": thread_id})).get("thread")
+    reply = await client.request(
+        "thread/unarchive", {"threadId": thread_id},
+        on_write=(lambda: archive_progress("requested")) if archive_progress else None,
     )
-    active = await thread_membership(client, thread_id, archived=False, current_account=True)
+    restored = _object(_object(reply).get("thread"))
+    active = await thread_membership(
+        client, thread_id, archived=False, current_account=True, sources=CODEX_RESUME_SOURCES
+    )
     observed = _object(
         _object(
             await client.request("thread/read", {"threadId": thread_id, "includeTurns": False})
@@ -2680,7 +2696,7 @@ async def read_before_resume(
     )
     if (
         active is None
-        or await thread_membership(client, thread_id, archived=True) is not None
+        or await thread_membership(client, thread_id, archived=True, sources=CODEX_RESUME_SOURCES) is not None
         or not isinstance(observed.get("path"), str)
         or observed["path"] == archived.get("path")
         or restored.get("path") != observed["path"]
@@ -2693,6 +2709,8 @@ async def read_before_resume(
         )
     ):
         raise ProtocolDefect("Codex did not confirm restoration of the original conversation")
+    if archive_progress:
+        archive_progress("restored")
 
 
 async def _thread_lifecycle(

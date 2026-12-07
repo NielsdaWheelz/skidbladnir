@@ -38,8 +38,58 @@ native_agy() {
   exec "$wrapper" "${options[@]}"
 }
 
+# The host owns this launch-specific file. Atomic publication lets a read
+# distinguish a dispatching process from a known rejection, even after exit.
+codex_route_progress() {
+  [[ -n "$route_file" ]] || return 0
+  (umask 077; printf '%s\n' "$1" > "$route_file.tmp" && mv -f "$route_file.tmp" "$route_file")
+}
+
+# Recheck the enrolled stock image and its two deployed forwarding scripts at
+# dispatch. Execute the original wrapper so memory and peer setup stay its job.
+codex_resume() {
+  (($# >= 10)) || return 64
+  local profile="$2" account="$3" native_digest="$4" wrapper_digest="$5" helper_digest="$6"
+  local resolved="$7" alias_text="$8" wrapper="$HOME/bin/$2" digest
+  shift 8
+  case "$profile" in codex|codex-work|codex-work2) ;; *) return 78 ;; esac
+  [[ "$resolved" == "$wrapper" && -x "$wrapper" && -d "$account" &&
+     "$(realpath "$HOME/.$profile")" == "$account" && -z "${SKID_MANAGED_SOCKET:-}" ]] || {
+    echo 'skid: selected codex profile no longer resolves to its enrolled native wrapper' >&2; return 78;
+  }
+  local flag
+  alias_text="${alias_text#alias }"
+  case "$alias_text" in
+    ""|"$profile='$profile'"|"$profile=$profile") flag='' ;;
+    "$profile='$profile --yolo'") flag=--yolo ;;
+    "$profile='$profile --dangerously-bypass-approvals-and-sandbox'") flag=--dangerously-bypass-approvals-and-sandbox ;;
+    *) echo 'skid: selected codex alias has unverified native launch settings' >&2; return 78 ;;
+  esac
+  if [[ "${SKIDBLADNIR_REQUIRE_CODEX_BYPASS:-}" == 1 && -z "$flag" ]]; then
+    native_refusal=original_native_permissions_changed
+    echo 'skid: the original native codex permission setting changed' >&2; return 78
+  fi
+  unset SKIDBLADNIR_REQUIRE_CODEX_BYPASS
+  digest="$(shasum -a 256 < "$wrapper")"; [[ "${digest%% *}" == "$wrapper_digest" ]] || return 78
+  digest="$(shasum -a 256 < "$HOME/.local/share/dev-server/skid-agent-launch")"; [[ "${digest%% *}" == "$helper_digest" ]] || return 78
+  digest="$(shasum -a 256 < "$HOME/.local/bin/codex")"; [[ "${digest%% *}" == "$native_digest" ]] || return 78
+  export CODEX_HOME="$account"
+  [[ -z "$flag" ]] || set -- "$flag" "$@"
+  codex_route_progress "$$" || return 78
+  exec "$wrapper" "$@"
+}
+
 main() {
   (($# >= 4)) || return 64
+  if [[ "$1" == launch-codex-resume ]]; then
+    local route_file="${SKIDBLADNIR_CODEX_ROUTE_FILE:-}" native_refusal=native_profile_unverified
+    unset SKIDBLADNIR_CODEX_ROUTE_FILE
+    # A successful exec replaces this router. Only a rejection before provider
+    # dispatch can reach this write for the original host reservation.
+    if codex_resume "$@"; then return; fi
+    codex_route_progress "$native_refusal"
+    return 78
+  fi
   local operation="$1" profile="$2" provider="$3" account="$4"
   if [[ "$operation" == check-native || "$operation" == launch-native ]]; then native_agy "$@"; return; fi
   shift 4
@@ -78,6 +128,13 @@ main() {
   local trust_additional_dirs=''
   while (($#)); do
     case "$1" in
+      --writer-image)
+        [[ "$provider" == codex && "$operation" == launch && "${2:-}" =~ ^[0-9a-f]{64}$ ]] || return 64
+        local image_digest
+        image_digest="$(shasum -a 256 < "$native")"
+        [[ "${image_digest%% *}" == "$2" ]] || return 78
+        shift 2
+        ;;
       --agy-account)
         [[ "$provider" == antigravity && "${2:-}" =~ ^[a-f0-9]{64}$ ]] || return 64
         options+=("$1" "$2")

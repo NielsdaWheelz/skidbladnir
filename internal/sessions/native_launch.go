@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -24,13 +26,16 @@ import (
 )
 
 // Only the managed catalog can resolve aliases, archived visits and workspace
-// moves. An account with no managed history uses the provider UUID itself.
+// moves. Codex always checks the current binding before it claims a selected visit.
 func (m *Manager) nativeConversationIDs(ctx context.Context, c api.AgentConversation, cwd string, requireOpen bool) (app, native string, err error) {
 	if !api.ValidUUID(c.Thread) || !api.ValidSHA256(c.Account) {
 		return "", "", ErrRetainedUnavailable
 	}
 	useCatalog := func() (string, string, error) {
 		return m.conversationIDs(ctx, c.Provider, c.Account, cwd, c.Thread, requireOpen)
+	}
+	if c.Provider == agentruntime.ProviderCodex.String() {
+		return useCatalog()
 	}
 	writers, err := m.savedWriters()
 	if err != nil {
@@ -168,6 +173,18 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		}
 		owner := api.AgentConversation{Provider: c.Provider, Account: c.Account, Thread: app}
 		b.Conversation = &owner
+		b.ResumeThread = native
+		if profile.Provider == agentruntime.ProviderCodex {
+			if _, err := m.writerHandoff(owner, ""); err != nil {
+				return refuse(err.Error())
+			}
+			selection := r
+			selection.Conversation, selection.ExpectedAccount, selection.CWD = &owner, owner.Account, cwd
+			row, err := m.retainedSelection(ctx, profile, cwd, selection)
+			if err != nil || row.AppOnly {
+				return refuse("conversation_unverified")
+			}
+		}
 		held, err := m.readWriter(owner)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return refuse("writer_unverified")
@@ -207,20 +224,33 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		}
 		switch profile.Provider {
 		case agentruntime.ProviderCodex:
-			command += " resume "
+			command, err = m.qualifiedCodexResume(ctx, profile, ti, native)
+			if err != nil {
+				return refuse(err.Error())
+			}
 		case agentruntime.ProviderClaude:
-			command += " --resume "
+			command += " --resume " + quoteLaunchArgument(native)
 		case agentruntime.ProviderAntigravity:
-			command += " --conversation "
+			command += " --conversation " + quoteLaunchArgument(native)
 		default:
 			return refuse("provider_resume_unsupported")
 		}
-		command += quoteLaunchArgument(native)
 		claim = agentWriter{Conversation: owner, Boot: boot, LaunchID: id, NativeGeneration: id, Journal: held.retainedJournal()}
 	}
 	b.Settings = &agentLaunchSettings{Profile: r.Profile, CWD: cwd, Model: r.Model, Effort: r.Effort, CommandDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(command)))}
 	if original != nil && !original.matches(*b.Settings) {
 		return refuse("original_launch_settings_changed")
+	}
+	if original != nil && profile.Provider == agentruntime.ProviderCodex {
+		if !original.NativeCodexExplicitBypass {
+			return refuse("the original native codex permissions were inherited or unverified")
+		}
+		// The baseline digest names the same qualified wrapper and arguments.
+		// Exact replay additionally checks the original effective permission mode.
+		command = "SKIDBLADNIR_REQUIRE_CODEX_BYPASS=1 " + command
+	}
+	if claim.LaunchID != "" && profile.Provider == agentruntime.ProviderCodex {
+		command = "SKIDBLADNIR_CODEX_ROUTE_FILE=" + quoteLaunchArgument(m.birthPath(id)+".native-route") + " " + command
 	}
 	if err := m.writeBirth(b); err != nil {
 		return b.Receipt, err
@@ -276,11 +306,59 @@ func (m *Manager) activeAntigravityWriter(ctx context.Context, account, thread s
 	return false, nil
 }
 
+// An exec-bound pid is evidence of the lifetime, independently of whether
+// the provider ever acquired the selected thread. A refusal precedes exec.
+func (m *Manager) nativeCodexRoute(generation string) (pid processinfo.PID, refusal string) {
+	data, err := privatefile.Read(m.birthPath(generation)+".native-route", 64)
+	if err != nil {
+		return 0, ""
+	}
+	value, ok := strings.CutSuffix(string(data), "\n")
+	if !ok {
+		return 0, ""
+	}
+	switch value {
+	case "native_profile_unverified", "original_native_permissions_changed":
+		return 0, value
+	}
+	n, e := strconv.Atoi(value)
+	if e != nil || n <= 0 {
+		return 0, ""
+	}
+	return processinfo.PID(n), ""
+}
+
 func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.AgentLaunchReceipt {
 	if b.Receipt.State != "unknown" {
 		return b.Receipt
 	}
 	id := b.Receipt.LaunchID
+	var dispatchPID processinfo.PID
+	if b.Conversation != nil && b.Provider == agentruntime.ProviderCodex.String() {
+		var reason string
+		dispatchPID, reason = m.nativeCodexRoute(id)
+		if reason != "" {
+			held, err := m.readWriter(*b.Conversation)
+			if err != nil {
+				return b.Receipt
+			}
+			if held.LaunchID == id {
+				if held.NativeGeneration != id || held.NativeThread != "" || held.Target != nil {
+					return b.Receipt
+				}
+				held.PID, held.Start, held.NotStarted = 0, "", true
+				if m.writeWriter(held) != nil {
+					return b.Receipt
+				}
+			}
+			done := b
+			done.Receipt.State, done.Receipt.Reason = "refused", reason
+			if m.writeBirth(done) != nil {
+				return b.Receipt
+			}
+			return done.Receipt
+		}
+	}
 	target, err := m.rawGenerationTarget(ctx, id)
 	if err != nil || target == nil {
 		return b.Receipt
@@ -305,6 +383,14 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		if i < 0 {
 			return b.Receipt
 		}
+		if b.Provider == agentruntime.ProviderCodex.String() && held.PID == 0 && held.Target == nil {
+			if shell, e := processinfo.Observe(processinfo.PID(rows[i].ShellPID)); e == nil {
+				held.PID, held.Start = shell.PID, shell.StartIdentity
+				if m.writeWriter(held) != nil {
+					return b.Receipt
+				}
+			}
+		}
 		f, a, env, err := paneWriter(processinfo.PID(rows[i].ShellPID))
 		if err != nil || f == nil || a.Provider.String() != c.Provider || a.WorkerSocket != "" {
 			return b.Receipt
@@ -313,16 +399,33 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		if err != nil || account != c.Account {
 			return b.Receipt
 		}
-		if thread == "" && (a.Provider == agentruntime.ProviderClaude || a.Provider == agentruntime.ProviderAntigravity) {
+		if b.Settings == nil || !api.ValidUUID(b.ResumeThread) {
 			return b.Receipt
 		}
-		if thread != "" {
-			_, expected, err := m.nativeConversationIDs(ctx, c, b.Settings.CWD, true)
-			if err != nil || expected != thread {
+		if a.Provider == agentruntime.ProviderCodex {
+			profile, ok := m.Profile(agentruntime.ProfileKey(b.Settings.Profile))
+			if !ok || f.PID != dispatchPID || f.PID != processinfo.PID(rows[i].ShellPID) || held.PID != f.PID || held.Start != f.StartIdentity {
 				return b.Receipt
 			}
-			held.NativeThread = thread
+			owned, bypass := m.codexResumeOwner(*f, cmp.Or(profile.AuthHome, profile.Home), b.ResumeThread)
+			if !owned {
+				return b.Receipt
+			}
+			b.Settings.NativeCodexExplicitBypass = bypass
+			thread = b.ResumeThread
 		}
+		if thread != b.ResumeThread {
+			return b.Receipt
+		}
+		app, current, err := m.nativeConversationIDs(ctx, c, b.Settings.CWD, true)
+		if err != nil || app != c.Thread || current != thread {
+			return b.Receipt
+		}
+		after, err := processinfo.ObserveForeground(processinfo.PID(rows[i].ShellPID))
+		if err != nil || after != *f {
+			return b.Receipt
+		}
+		held.NativeThread = thread
 		held.PID, held.Start, held.Target = f.PID, f.StartIdentity, target
 		if m.writeWriter(held) != nil {
 			return b.Receipt
@@ -331,6 +434,10 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 	done := b
 	done.Receipt.State, done.Receipt.Target = "created", target
 	done.Receipt.Open = &api.SessionOpen{Kind: "terminal", PaneID: target.PaneID, Generation: id}
+	if b.Conversation != nil && b.Provider == agentruntime.ProviderCodex.String() {
+		// Acquiring a thread proves the birth. This UI can subsequently focus a different thread.
+		done.Receipt.Open = &api.SessionOpen{Kind: "unsupported"}
+	}
 	if m.writeBirth(done) != nil {
 		return b.Receipt
 	}

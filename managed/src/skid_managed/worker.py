@@ -4235,6 +4235,14 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     ).encode(),
                 )
 
+            def record_archive_progress(state: str) -> None:
+                replace_file(
+                    options.results / f"launch-{generation}.native-archive",
+                    json.dumps({"launch": generation, "public": binding.public, "native": resume,
+                                "account": worker.input_account, "cwd": str(cwd), "profile": profile,
+                                "state": state}).encode(),
+                )
+
             if not resume and "permission" not in saved_modes:
                 # /clear opens a new native thread. Use the outgoing thread's observed
                 # preset through the same project and administrator checks as its birth.
@@ -4262,6 +4270,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     owner_fd=owner_fd,
                     output=worker.outputs,
                     on_native_start=record_native_owner,
+                    archive_progress=record_archive_progress if restore_native and initial else None,
                 ) as provider:
                     provider.check_input_owner = worker._check_input_owner
                     provider.has_thread_references = lambda action: bool(
