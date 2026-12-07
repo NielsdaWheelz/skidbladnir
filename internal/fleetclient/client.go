@@ -464,7 +464,8 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 		return resolved{}, result.Error
 	}
 	listed := result.Value.(Inventory)
-	if listed.Partial && request.Operation != "close" && request.Operation != "parent" && ref.ConversationID == "" {
+	needComplete := request.Operation != "close" && request.Operation != "parent" && ref.ConversationID == ""
+	if listed.Partial && needComplete && slices.ContainsFunc(listed.Peers, func(peer Peer) bool { return !peer.OK }) {
 		return resolved{}, Failed("inventory_incomplete", "not_sent").Error
 	}
 	matches := []ObservedSession{}
@@ -477,7 +478,7 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 		}
 	}
 	switch {
-	case len(matches) == 0 && listed.Partial && ref.ConversationID != "":
+	case len(matches) == 0 && listed.Partial && (needComplete || ref.ConversationID != ""):
 		return resolved{}, Failed("inventory_incomplete", "not_sent").Error
 	case len(matches) == 0 && !ref.IsZero():
 		return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
@@ -489,6 +490,11 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 		return resolved{}, Failed("handle_ambiguous", "not_sent").Error
 	}
 	observed := matches[0]
+	// An available gateway can identify its managed writer even when its
+	// terminal service cannot answer. Native rows still need complete inventory.
+	if listed.Partial && needComplete && observed.Session.Ref.Reference.ConversationID == "" {
+		return resolved{}, Failed("inventory_incomplete", "not_sent").Error
+	}
 	if ref.IsZero() {
 		ref = observed.Session.Ref.Reference
 	}
