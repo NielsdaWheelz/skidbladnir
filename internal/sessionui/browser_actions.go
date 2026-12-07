@@ -1,8 +1,10 @@
 package sessionui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
@@ -47,6 +49,24 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 	} else {
 		action = ""
 	}
+	age := ""
+	ageEnd := lineOut.width() + available
+	if r := row.saved; r != nil && r.row.Lifecycle != nil && r.row.Lifecycle.State == "settled" && available >= 8 {
+		if at, err := time.Parse(time.RFC3339Nano, r.row.CatalogTimestamp("settled")); err == nil {
+			d := m.now.Sub(at)
+			switch {
+			case d < time.Minute:
+				age = "now"
+			case d < time.Hour:
+				age = fmt.Sprintf("%dm", int(d/time.Minute))
+			case d < 24*time.Hour:
+				age = fmt.Sprintf("%dh", int(d/time.Hour))
+			default:
+				age = fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+			}
+			available -= len(age) + 1
+		}
+	}
 	// Keep project before source when both fit. In a tight row the
 	// distinguishing source retains the same reserved space as a work id.
 	if row.saved != nil && row.suffix != "" && ansi.StringWidth(row.title+" · "+row.detail+" · "+row.suffix) <= available {
@@ -68,6 +88,9 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 	room := available - ansi.StringWidth(title) - 3
 	if room > 3 && row.detail != "" {
 		lineOut = append(lineOut, span{text: " · " + ansi.Truncate(displaytext.SingleLine(row.detail), room, "…"), role: quietRole})
+	}
+	if age != "" {
+		lineOut = append(lineOut, span{text: strings.Repeat(" ", max(1, ageEnd-lineOut.width()-len(age))) + age, role: quietRole})
 	}
 	if action != "" {
 		tag := line{{text: action, role: goldRole, bold: m.savedBrowser.focusing && m.savedBrowser.actionFocus == row.key}}

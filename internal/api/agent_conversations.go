@@ -26,6 +26,8 @@ type AgentConversationsRequest struct {
 }
 
 type AgentConversationRow struct {
+	// A known empty group means unassigned. Older catalogs may have no group.
+	Group          *string           `json:"group,omitempty"`
 	CreatedAt      string            `json:"createdAt,omitempty"`
 	NativeArchived bool              `json:"nativeArchived,omitempty"`
 	AppOnly        bool              `json:"appOnly,omitempty"`
@@ -42,6 +44,14 @@ type AgentConversationRow struct {
 	PinOperation   string            `json:"pinOperation,omitempty"`
 	DeleteArchived bool              `json:"deleteArchived,omitempty"`
 	ReadRevision   string            `json:"readRevision,omitempty"`
+}
+
+// CatalogTimestamp is the key used to order and continue a closed-chat shelf.
+func (row AgentConversationRow) CatalogTimestamp(shelf string) string {
+	if shelf == "settled" && row.Lifecycle != nil && row.Lifecycle.SettledAt != "" {
+		return row.Lifecycle.SettledAt
+	}
+	return row.UpdatedAt
 }
 
 type AgentConversationAction struct {

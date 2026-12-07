@@ -376,6 +376,9 @@ func (m *model) openBrowserTab(row browserRow, number int) tea.Cmd {
 }
 
 func (m *model) rowDisclosed(row browserRow) bool {
+	if row.key.kind == browserSource && row.key.id == "settled" {
+		return m.savedBrowser.settledExpanded
+	}
 	if row.key.kind == browserSession {
 		id := row.key.ref.SessionRef()
 		return m.expanded[id] || m.view.kind == viewSearch && m.tree[id] != nil && m.tree[id].searchOpen && !m.searchCollapsed[id]

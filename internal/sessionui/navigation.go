@@ -418,6 +418,15 @@ func (m *model) toggleDisclosure() tea.Cmd {
 	if row == nil || !row.hasChildren {
 		return nil
 	}
+	if row.key.kind == browserSource && row.key.id == "settled" {
+		m.savedBrowser.settledExpanded = !m.savedBrowser.settledExpanded
+		m.rebuild()
+		if m.savedBrowser.settledExpanded {
+			m.scrollToFirstChild()
+			return m.fetchSavedPages()
+		}
+		return nil
+	}
 	if row.key.kind == browserTask {
 		if m.workExpanded == nil {
 			m.workExpanded = make(map[browserRowKey]bool)

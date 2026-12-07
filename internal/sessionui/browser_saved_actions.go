@@ -107,8 +107,13 @@ func (m *model) savedBrowserKeys() []key {
 			label = "check again"
 		} else {
 			switch row.key.id {
-			case "waiting", "group":
+			case "waiting":
 				return keys
+			case "settled":
+				label = "expand"
+				if b.settledExpanded {
+					label = "collapse"
+				}
 			case "unavailable", "empty":
 				label = "refresh catalog"
 			case "reminders":
@@ -162,8 +167,10 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 	}
 	if row.key.kind == browserSource {
 		switch row.key.id {
-		case "resume":
-			return m.openResumeBrowser()
+		case "settled":
+			return m.toggleDisclosure()
+		case "history":
+			return m.openAgentHistory("settled")
 		case "more":
 			return m.moreSaved()
 		case "filters":
@@ -213,7 +220,7 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 	var options []savedOption
 	switch p.screen {
 	case "filters":
-		for i, s := range []string{"recent", "snoozed", "archived"} {
+		for i, s := range []string{"recent", "snoozed", "archived", "settled"} {
 			options = append(options, option(fmt.Sprint(i+1), savedShelfLabel(s), func(m *model) tea.Cmd {
 				m.savedBrowser.shelf, m.savedBrowser.limit = s, savedPageSize
 				m.savedBrowser.landAfter = &browserRowKey{}

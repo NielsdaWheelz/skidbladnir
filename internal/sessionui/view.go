@@ -420,7 +420,10 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 // and its words over the names. The count gives way before the words' head.
 func (m *model) header(room int) line {
 	if m.view.kind == viewResume {
-		title := "resume"
+		title := "agent history"
+		if label, ok := m.savedGroup(); ok {
+			title += " · " + fleetview.GroupHeading(label)
+		}
 		if m.savedBrowser.typing || m.savedBrowser.query != "" {
 			title += "  / " + displaytext.SingleLine(m.savedBrowser.query)
 		}
