@@ -2,6 +2,7 @@ package fleetclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -33,6 +34,14 @@ type ManagedLaunch struct {
 	Ref              Ref      `json:"ref,omitzero"`
 	InspectionRef    Ref      `json:"inspectionRef,omitzero"`
 	AdmissionFailure *Failure `json:"admissionFailure,omitempty"`
+}
+
+func (birth ManagedLaunch) Refusal() *Failure {
+	dispatch := "not_sent"
+	if birth.NativeArchiveRestored {
+		dispatch = "partially_applied"
+	}
+	return &Failure{Code: "launch_refused", Dispatch: dispatch, Message: cmp.Or(birth.Message, birth.Reason)}
 }
 
 type ManagedProposedPlan struct {
@@ -327,6 +336,14 @@ func (client *Client) launchSelected(ctx context.Context, host peer, id string, 
 		ref.Root = out.Target.Root
 		if !ref.valid() {
 			return Failed("protocol_error", "unknown")
+		}
+		if out.Interface == api.LaunchNative && out.Open != nil && out.Open.Kind == "unsupported" {
+			// The native birth is real, but this process may display another thread.
+			// No routing reference can be derived from the receipt.
+			if parent != nil {
+				out.AdmissionFailure = Failed("native_target_unverified", "not_sent").Error
+			}
+			return success(out)
 		}
 		out.Ref, out.Handle = Ref{ref}, ref.Handle()
 		if parent != nil && out.State == "reattached" {

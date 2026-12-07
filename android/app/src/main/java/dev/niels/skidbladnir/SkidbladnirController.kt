@@ -1004,7 +1004,8 @@ internal class SkidbladnirController(
             val read = machines.request(request.scope.machine, { GatewayClient.agentConversations(it, request) }) { result ->
                 updateForge { forge ->
                     val currentScope = forge.form.conversationScope(machines[request.scope.machine])
-                    forge.completeConversations(request, if (currentScope == request.scope) result else GatewayResult.Failure(GatewayFailure.Transport))
+                    forge.completeConversations(request, if (currentScope == request.scope) result else
+                        GatewayResult.Failure(gatewayApiFailure("CatalogScopeChanged", "The conversation catalog scope changed.")))
                 }
             }
             if (read == null) {
@@ -1021,8 +1022,9 @@ internal class SkidbladnirController(
         val span = foreground ?: return
         val forge = activeForge() ?: return
         val picker = forge.surface as? ForgeSurface.Conversations ?: return
-        val rows = (picker.result as? GatewayResult.Success)?.value?.conversations ?: return
-        if (picker.request !== request || picker.ordering || reviewGateway.triage.busy || request.shelf != "active" ||
+        val page = (picker.result as? GatewayResult.Success)?.value ?: return
+        val rows = page.conversations
+        if (!page.canReorder || picker.request !== request || picker.ordering || reviewGateway.triage.busy || request.shelf != "active" ||
             forge.form.conversationScope(machines[request.scope.machine]) != request.scope || row.lifecycle?.state != "active") return
         val group = rows.filter { (it.pinned == true) == (row.pinned == true) }
         if (row !in group || neighbor !in group || kotlin.math.abs(group.indexOf(row) - group.indexOf(neighbor)) != 1) return
@@ -1575,7 +1577,14 @@ internal class SkidbladnirController(
             if (!active.pending || active.form !== forge.form) return@mutate
             when (result) {
                 is GatewayResult.Success -> {
-                    val target = SessionTarget(handle, result.value.session)
+                    val session = result.value.session
+                    if (session == null) {
+                        if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
+                        machines.settle(handle)
+                        publishDashboard(notice = result.value.warning, carry = ForgeCarry(null, null))
+                        return@mutate
+                    }
+                    val target = SessionTarget(handle, session)
                     result.value.refusal?.let { rejection ->
                         if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
@@ -1602,7 +1611,7 @@ internal class SkidbladnirController(
                 }
                 is GatewayResult.Failure -> {
                     val failure = result.failure
-                    if (failure is GatewayFailure.Api && gatewayRefusedBeforeDispatch(failure)) {
+                    if (failure is GatewayFailure.Api && (gatewayRefusedBeforeDispatch(failure) || failure.dispatch == MutationDispatch.PartiallyApplied)) {
                         if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
@@ -1610,7 +1619,8 @@ internal class SkidbladnirController(
                             failure = ForgeFailure.Definite(failure), surface = ForgeSurface.Form) }
                     } else if (launchId != null) {
                         updateForge { it.copy(pending = false,
-                            failure = ForgeFailure.Unresolved("Launch outcome unknown · check launch $launchId")) }
+                            failure = ForgeFailure.Unresolved((failure as? GatewayFailure.Api)?.takeIf { it.wireCode == "AgentLaunchUnresolved" }?.message
+                                ?: "Launch outcome unknown · check launch $launchId")) }
                     } else {
                         machines.fail(handle, failure)
                         val dashboard = state as? SkidbladnirUiState.Dashboard ?: return@mutate

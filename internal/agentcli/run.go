@@ -3,6 +3,7 @@ package agentcli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2047,7 +2048,11 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			case "readiness_timeout":
 				fmt.Fprintln(stderr, "initial input readiness was not observed within the remaining launch budget")
 			case "launch_refused":
-				fmt.Fprintln(stderr, value.LaunchReason)
+				fmt.Fprintln(stderr, cmp.Or(failure.Message, value.LaunchReason))
+			case "launch_unresolved":
+				if value.NativeArchiveRestored {
+					fmt.Fprintln(stderr, failure.Message)
+				}
 			default:
 				if message := fleetview.NamingErrorMessage(*failure); value.Creation == "not_sent" && message != "" {
 					fmt.Fprintln(stderr, message)

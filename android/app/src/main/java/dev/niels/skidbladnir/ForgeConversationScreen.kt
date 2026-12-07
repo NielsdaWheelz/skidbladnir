@@ -17,12 +17,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -40,6 +43,23 @@ internal fun ForgeConversationScreen(
         ForgeWorktreeScreen(picker, enabled, controller)
         return
     }
+    var opening by remember(request.pickerLease) { mutableStateOf(picker.result == null) }
+    if (opening && picker.result == null) {
+        // Commit the opening feedback before composing the search field and full picker.
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val ready = Runnable { opening = false }
+            if (view.isHardwareAccelerated) view.viewTreeObserver.registerFrameCommitCallback(ready)
+            else view.postOnAnimation(ready)
+            onDispose {
+                if (view.viewTreeObserver.isAlive) view.viewTreeObserver.unregisterFrameCommitCallback(ready)
+                view.removeCallbacks(ready)
+            }
+        }
+        Text("Loading conversations…", color = Muted, modifier = Modifier.padding(16.dp))
+        return
+    }
+    if (opening) SideEffect { opening = false }
     val triage=controller.reviewGateway.triage
     var selected by remember(request.scope) {mutableStateOf(emptyMap<String,RetainedConversation>())}
     val cached = remember(request.pickerLease) { androidx.compose.runtime.mutableStateMapOf<Triple<String?,String,String>, RetainedConversations>() }
@@ -48,7 +68,7 @@ internal fun ForgeConversationScreen(
     if (source != null) androidx.compose.runtime.SideEffect { cached[key] = source }
     val offline = (picker.result as? GatewayResult.Failure)?.failure == GatewayFailure.Transport && triageEnabled && cached.isNotEmpty()
     val local = triage.queued(request.scope.machine)
-    val page = source ?: cached[key] ?: RetainedConversations(emptyList())
+    val page = source ?: cached[key] ?: RetainedConversations(emptyList(), emptyList())
     val rows = buildList {
         for (row in page.conversations) {
             val queued = local[row.conversation.thread]?.pending()?.lifecycle
@@ -134,7 +154,8 @@ internal fun ForgeConversationScreen(
                     }
                 }
                 else -> {
-                    if (rows.isEmpty()) item { Text("No matching $shelf conversations.", color = Muted) }
+                    for (reason in page.partialReasons) item { Text(reason.notice, color = Muted) }
+                    if (rows.isEmpty() && page.partialReasons.isEmpty()) item { Text("No matching $shelf conversations.", color = Muted) }
                     if (page.truncated) item { Text("More conversations match. Refine the search.", color = Muted) }
                     items(rows, key = { it.conversation.thread }) { row ->
                         if (row.lifecycle!=null && !row.archived) {
@@ -143,7 +164,7 @@ internal fun ForgeConversationScreen(
                                 selected=if(id in selected) selected-id else selected+(id to row)
                             }, label={Text(if(id in selected) "Selected" else "Select ${row.title}")})
                         }
-                        if (shelf == "active" && row.lifecycle?.state == "active" && (row.pinned != true || row.lifecycle.pinnedAt != null)) {
+                        if (page.canReorder && shelf == "active" && row.lifecycle?.state == "active" && (row.pinned != true || row.lifecycle.pinnedAt != null)) {
                             val index = rows.indexOf(row)
                             Row {
                                 for ((delta, label) in listOf(-1 to "Move up", 1 to "Move down")) {
