@@ -40,6 +40,9 @@ function policy(options) {
       settings.sandboxProxy != null || settings.permissions != null || settings.allowNonWorkspaceAccess === true ||
       !options.expectedAccount || !/^[a-f0-9]{64}$/.test(options.expectedAccount))
     throw Error("subscriber_funding_unverified");
+  if (!Array.isArray(settings.trustedWorkspaces) || !settings.trustedWorkspaces.some(
+      workspace => path.isAbsolute(workspace) && path.resolve(workspace) === fs.realpathSync(options.cwd)))
+    throw Error("workspace_untrusted");
   // Narrow delegated starts need an externally enforced tool, filesystem and memory grant.
   if (options.grant !== "interactive-profile" || settings.enableTerminalSandbox !== true ||
       !["strict","request-review"].includes(settings.toolPermission)) throw Error("unsupported_grant");
@@ -150,7 +153,7 @@ function open(options) {
 function reason(error) {
   const text=String(error);
   const known=["account_unverified","tier_unverified","subscriber_funding_unverified","unsupported_grant",
-    "invalid_profile","unqualified_executable","wrong_conversation","selection_unavailable","selection_unverified"];
+    "workspace_untrusted","invalid_profile","unqualified_executable","wrong_conversation","selection_unavailable","selection_unverified"];
   return known.find(value=>text.includes(value)) ?? "provider_unavailable";
 }
 async function request(msg) {

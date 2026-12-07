@@ -91,6 +91,9 @@ class AntigravityWorker:
             return self._last_result[1]
         return Outcome("unknown", "provider_lost")
 
+    async def fork_point(self) -> dict[str, object]:
+        return {}
+
     async def unread_revision(self) -> str:
         return ""
 

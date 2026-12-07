@@ -7,7 +7,11 @@ const dirs=new Set();
 for(const name of inputs){
   if(!name.startsWith("node_modules/"))continue;
   let dir=path.dirname(name);
-  while(dir!=="."&&!fs.existsSync(path.join(dir,"package.json")))dir=path.dirname(dir);
+  while(dir!=="."){
+    const manifest=path.join(dir,"package.json");
+    if(fs.existsSync(manifest)&&JSON.parse(fs.readFileSync(manifest,"utf8")).name)break;
+    dir=path.dirname(dir);
+  }
   if(dir!==".")dirs.add(dir);
 }
 let notes="Skid workflow engine\nIncludes T3 Tools workflow, pull request checks and watch evaluation, document extraction and preview, HTML preview, and Antigravity ACP sources from v0.1.13, commit bc0f04da94f64b5e487c598761a43b4cf06b2ac9.\n\n"+fs.readFileSync(path.join(source,"../src/skid_managed/LICENSE.t3"),"utf8");
