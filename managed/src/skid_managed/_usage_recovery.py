@@ -29,7 +29,7 @@ def _receives(worker: Worker, attempt: str = "") -> bool:
     return (
         not worker.retiring and not worker.closed.is_set() and worker.provider.connected
         and not worker.provider.busy() and not worker.provider.input_blocked()
-        and not worker.terminal.pending_interactions and not worker.steering
+        and not worker.session.pending_interactions and not worker.steering
         and (worker.turn is None or bool(attempt) and worker.turn is asyncio.current_task())
     )
 

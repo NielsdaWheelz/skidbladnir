@@ -135,7 +135,7 @@ class Lineage:
                 await contain(worker, scope, interrupt=completion is None)
             except Exception:
                 worker.view.note_gap("stop_containment_unconfirmed")
-                worker.terminal.changed()
+                worker.session.changed()
 
         task = asyncio.create_task(finish())
         self.late_tasks.add(task)

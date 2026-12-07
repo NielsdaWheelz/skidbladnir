@@ -68,11 +68,11 @@ class ClaudeResumeDialogs:
         try:
             await write(json.dumps({"type": "control_response", "response": response}) + "\n")
             if choice and result["behavior"] == "completed":
-                worker.terminal.answer_submitted(identifier)
+                worker.session.answer_submitted(identifier)
                 if result["result"] == "never":
                     worker.dismiss_resume_compaction()
             elif choice:
-                worker.terminal.answer_closed(identifier)
+                worker.session.answer_closed(identifier)
         except Exception as error:
             # Native delivery may have succeeded. Neither retry nor terminate the shared reader.
             logging.getLogger(__name__).warning(
@@ -113,7 +113,7 @@ class ClaudeResumeDialogs:
                     "Don't ask again": "never",
                 }
                 try:
-                    choice, _ = await worker.terminal.ask(
+                    choice, _ = await worker.session.ask(
                         "question",
                         f"This session is {age} old and uses {count('estimatedTokens'):,} tokens. "
                         "Compact it before continuing?",
@@ -124,7 +124,7 @@ class ClaudeResumeDialogs:
                         choices=tuple(choices),
                     )
                 except asyncio.CancelledError:
-                    asyncio.get_running_loop().call_soon(worker.terminal.answer_closed, identifier)
+                    asyncio.get_running_loop().call_soon(worker.session.answer_closed, identifier)
                     raise
                 if (
                     worker.provider is provider

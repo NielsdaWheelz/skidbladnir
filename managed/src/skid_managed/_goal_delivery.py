@@ -113,7 +113,7 @@ async def enqueue(worker: Worker, request: dict[str, Any], offer: dict[str, Any]
         entry["goal_stop_root"] = offer["target"]
         entry["stopping_goal_turn"] = True
     worker.inputs.admit_queue(action, "/goal clear", first=bool(stop))
-    worker.terminal.changed()
+    worker.session.changed()
     if not stop:
         worker._wake_queue()
         return

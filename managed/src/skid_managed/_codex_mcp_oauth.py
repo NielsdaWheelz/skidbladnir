@@ -137,7 +137,7 @@ class Server:
     async def begin(
         self, worker: CodexWorker, name: str, environment: str | None, authorize: Callable[[], None]
     ) -> str:
-        thread, epoch = worker.thread_id, worker.terminal.review_epoch
+        thread, epoch = worker.thread_id, worker.session.review_epoch
         self.attempt = None
         self.start = str(uuid4())
         deadline = monotonic() + LIFETIME
@@ -201,7 +201,7 @@ class Server:
         if (
             not attempt
             or attempt.thread != worker.thread_id
-            or attempt.epoch != worker.terminal.review_epoch
+            or attempt.epoch != worker.session.review_epoch
             or monotonic() >= attempt.deadline
         ):
             raise UnsupportedCapability("Start sign-in again", reason="mcp_sign_in_expired")

@@ -75,7 +75,7 @@ class SignIns:
             if name != name.strip() or len(name) > 256:
                 continue
             if status == "connected":
-                worker.terminal.mcp_sign_in_notices.discard((thread, name))
+                worker.session.mcp_sign_in_notices.discard((thread, name))
             if scope == "claudeai" or names.count(name) != 1:
                 continue
             pending |= status == "pending"
@@ -124,9 +124,9 @@ class SignIns:
         if announce:
             for name, server in self.servers.items():
                 key = (worker.thread_id, name)
-                if server.status == "needs-auth" and key not in worker.terminal.mcp_sign_in_notices:
+                if server.status == "needs-auth" and key not in worker.session.mcp_sign_in_notices:
                     worker._show_output(f"MCP server {name} needs a sign-in.")
-                    worker.terminal.mcp_sign_in_notices.add(key)
+                    worker.session.mcp_sign_in_notices.add(key)
 
     def offers(self, thread: str) -> list[dict[str, Any]]:
         if self.thread != thread or not self.observed:

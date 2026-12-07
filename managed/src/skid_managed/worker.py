@@ -22,7 +22,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import Any, Literal, NotRequired, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
 from . import (
@@ -94,12 +94,16 @@ from .errors import (
     UnsupportedCapability,
 )
 
+if TYPE_CHECKING:
+    from ._worker_terminal import WorkerTerminal
+
 _WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WORKER_WIRE_LIMIT)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
 
 PERMISSION_LEVELS = ("Supervised", "Auto-accept edits", "Auto", "Full access")
 LAUNCH_ENVIRONMENT = (
+    "SKID_MANAGED_HEADLESS",
     "SKID_MANAGED_SOCKET",
     "SKID_MANAGED_RESULTS",
     "SKID_MANAGED_PROVIDER",
@@ -378,11 +382,12 @@ class Worker:
         self,
         results: Path,
         *,
+        headless: bool,
         requested_model: str = "",
         qualified_operations: frozenset[str] = frozenset(),
         additional_directories: tuple[str, ...] = (),
     ) -> None:
-        from ._worker_terminal import WorkerTerminal
+        from ._session_interaction import SessionInteraction
 
         self.outputs: WorkflowOutput | None = None
         self.results = results
@@ -397,7 +402,13 @@ class Worker:
         self.claude_dialogs: ClaudeResumeDialogs | None = None
         self.input_history: Path | None = None
         self.input_account = ""
-        self.terminal = WorkerTerminal(self.submit_main, self._tty_control, self._tty_answer)
+        self.session = SessionInteraction()
+        self.renderer = None
+        if not headless:
+            from ._worker_terminal import WorkerTerminal
+
+            self.renderer = WorkerTerminal(self.session, self.submit_main, self._tty_control, self._tty_answer)
+            self.session.observer = self.renderer
         self.tty_submission: asyncio.Task[None] | None = None
         self.provider: Provider
         self.turn: asyncio.Task[None] | None = None
@@ -415,7 +426,7 @@ class Worker:
         self.closed = asyncio.Event()
         self.parked_archive_inputs: set[str] = set()
         self.retiring: str | None = None
-        self.view = self.terminal.review_view
+        self.view = self.session.review_view
         self.compaction_changed = asyncio.Event()
         self.compaction_changed.set()
         self.latest_native_run: tuple[str, str, str] | None = None
@@ -571,7 +582,7 @@ class Worker:
             and op in self.qualified_operations
             and (op != "thread.recap.automatic" or not self.closed.is_set())
         )
-        self.terminal.answers_enabled = provider.permits
+        self.session.answers_enabled = provider.permits
         if self.claude_dialogs:
             self.claude_dialogs.ready.set()
 
@@ -587,7 +598,7 @@ class Worker:
             native_thread=provider.thread_id,
         )
         self.editor = self.inputs
-        self.terminal.review_epoch = self.editor.epoch
+        self.session.review_epoch = self.editor.epoch
         if self.conversation.switch and self.conversation.history:
             switch_id = self.conversation.launch_id
             draft = self.conversation.history.receive(switch_id)
@@ -614,13 +625,15 @@ class Worker:
             self.inputs.after_save()
             _app_lifecycle.restore(history.db, self)
             def requests_changed() -> None:
-                _app_lifecycle.prompts(history.db, self.terminal.pending_interactions, self.provider.root_id)
+                _app_lifecycle.prompts(history.db, self.session.pending_interactions, self.provider.root_id)
                 self.compaction_changed.set()
 
-            self.terminal.requests_changed = requests_changed
-            self.terminal.requests_changed()
+            self.session.requests_changed = requests_changed
+            self.session.requests_changed()
         self._wake_queue()
-        self.terminal.attach(self.editor)
+        self.session.bind_editor(self.editor)
+        if self.renderer:
+            self.renderer.attach(self.editor)
         key_file = os.getenv("SKID_MANAGED_INPUT_KEY_FILE")
         self.input_key = Path(key_file).read_text().strip() if key_file else ""
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -633,9 +646,10 @@ class Worker:
                     for action, entry in self.inputs.entries.items():
                         if entry.get("attachment_input"):
                             self._track_result(action)
-                    terminal = asyncio.create_task(self._run_terminal())
                     closed = asyncio.create_task(self.closed.wait())
-                    tasks = (terminal, closed)
+                    tasks: list[asyncio.Task[Any]] = [closed]
+                    if self.renderer:
+                        tasks.append(asyncio.create_task(self._run_terminal(self.renderer)))
                     timer = None
                     if self.conversation.scope["provider"] == "claude":
                         from ._before_cache_expiry import compact_before_expiry
@@ -643,8 +657,8 @@ class Worker:
                         timer = asyncio.create_task(compact_before_expiry(self))
                     try:
                         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                        if terminal in done:
-                            terminal.result()
+                        for task in done:
+                            task.result()
                     finally:
                         self.closed.set()
                         server.close()
@@ -671,7 +685,7 @@ class Worker:
             finally:
                 path.unlink(missing_ok=True)
 
-    async def _run_terminal(self) -> None:
+    async def _run_terminal(self, renderer: WorkerTerminal) -> None:
         from ._worker_terminal_focus import Focus
 
         epoch = self.editor.epoch
@@ -689,13 +703,13 @@ class Worker:
                 }
             )["state"]
 
-        await self.terminal.run(report if self.provider.permits("thread.recap.automatic") else None)
+        await renderer.run(report if self.provider.permits("thread.recap.automatic") else None)
 
     def submit_main(self, mode: str) -> None:
-        if self.tty_submission is not None or self.editor.claimed() or not self.terminal.draft:
+        if self.tty_submission is not None or self.editor.claimed() or not self.session.draft:
             return
         if self.editor.editor.get("unknownAction"):
-            self.terminal.show(
+            self.session.show(
                 "delivery unknown · inspect the conversation before writing a fresh draft"
             )
             return
@@ -710,7 +724,7 @@ class Worker:
         controls = self._review_controls()
         operation = "queue" if command == "compactCommand" else mode
         if (command != "goalCommand" or mode == "queue") and operation not in controls["available_modes"]:
-            self.terminal.show(
+            self.session.show(
                 "send unavailable · " + controls["unavailable_modes"][operation].replace("_", " ")
             )
             return
@@ -718,7 +732,7 @@ class Worker:
         pending = self.editor.editor.get("pending")
         if (
             pending is not None
-            and pending["revision"] == self.terminal.revision
+            and pending["revision"] == self.session.revision
             and pending["mode"] == mode
             and pending["root"] == root
         ):
@@ -731,7 +745,7 @@ class Worker:
     async def _submit_main(self, action: str, mode: str, root: str, command: str) -> None:
         try:
             if not self.input_key:
-                self.terminal.show("gateway offline · draft kept")
+                self.session.show("gateway offline · draft kept")
                 return
             pending = self.editor.pending(action)
             if pending is None:
@@ -748,18 +762,18 @@ class Worker:
             )
             if receipt["state"] == "refused":
                 self.editor.abandon_pending(action)
-                self.terminal.show(f"send refused · {receipt.get('reason', 'draft kept')}")
+                self.session.show(f"send refused · {receipt.get('reason', 'draft kept')}")
             elif receipt["state"] == "applied" and command == "goalCommand":
-                self.terminal.show(receipt.get("reason") or "goal command applied")
+                self.session.show(receipt.get("reason") or "goal command applied")
             elif receipt["state"] == "queued":
-                self.terminal.show("queued for next turn")
+                self.session.show("queued for next turn")
             elif receipt["state"] == "unknown":
-                self.terminal.show("delivery unknown · inspect the conversation")
+                self.session.show("delivery unknown · inspect the conversation")
         except (HTTPException, TimeoutError, OSError, ValueError, KeyError):
-            self.terminal.show("gateway unavailable · draft kept")
+            self.session.show("gateway unavailable · draft kept")
         finally:
             self.tty_submission = None
-            self.terminal.changed()
+            self.session.changed()
 
     def _gateway(self, action: str, fields: dict[str, Any]) -> dict[str, Any]:
         if not self.input_key:
@@ -814,7 +828,7 @@ class Worker:
         if command == "queue.recall":
             target = self._recall_target()
             if self.inputs.draft_occupied() and (not target or not self.inputs.queued_note(target)):
-                self.terminal.show("save or clear the current draft first")
+                self.session.show("save or clear the current draft first")
                 return
             if not target:
                 command = "draft.restore"
@@ -824,14 +838,14 @@ class Worker:
                     default="",
                 )
             if not target or (command, target) not in offered:
-                self.terminal.show("no queued message available to recall")
+                self.session.show("no queued message available to recall")
                 return
         elif ("session.interrupt", self.provider.thread_id) in offered:
             command, target = "session.interrupt", self.provider.thread_id
         elif (root := self.provider.root_id) and ("work.stop", root) in offered:
             command, target = "work.stop", root
         else:
-            self.terminal.show("interrupt unavailable for the current turn")
+            self.session.show("interrupt unavailable for the current turn")
             return
         await self._tty_request(
             {
@@ -846,15 +860,15 @@ class Worker:
         try:
             receipt = await asyncio.to_thread(self._gateway, str(uuid4()), fields)
             if receipt.get("reason") == "draft_kept":
-                self.terminal.show(
+                self.session.show(
                     "message recalled · clear the draft and use alt-up to restore it"
                 )
             elif receipt.get("reason") == "note_kept":
-                self.terminal.show("note recalled · restore it in the original composer")
+                self.session.show("note recalled · restore it in the original composer")
             elif receipt["state"] not in ("applied", "answered"):
-                self.terminal.show(f"control {receipt['state']} · inspect the conversation")
+                self.session.show(f"control {receipt['state']} · inspect the conversation")
         except (HTTPException, TimeoutError, OSError, ValueError):
-            self.terminal.show("control unconfirmed · inspect the conversation")
+            self.session.show("control unconfirmed · inspect the conversation")
 
     def _record(
         self, action: str, state: str, *, root: str = "", item: str = "", reason: str = ""
@@ -871,7 +885,7 @@ class Worker:
             staged = entry.get("attachment_input", {})
             files = [(i, part["name"]) for i, part in prompt_files(staged)]
             if files:
-                self.terminal.question_files.submitted(
+                self.session.question_files.submitted(
                     entry.get("files_native", self.provider.thread_id), root, staged["thread"], action, "", files
                 )
                 if history := self.conversation.history:
@@ -933,7 +947,7 @@ class Worker:
         )
         if self.inputs.entries[action].get("attachment_input"):
             self._track_result(action)
-        self.terminal.changed()
+        self.session.changed()
         if event := self.review_changed.get(action):
             event.set()
         self.compaction_changed.set()
@@ -1048,7 +1062,7 @@ class Worker:
         if event := self.review_changed.get(action):
             event.set()
         self._wake_queue()
-        self.terminal.changed()
+        self.session.changed()
 
     def _queue_waiting(self, entry: dict[str, Any]) -> bool:
         if (
@@ -1059,7 +1073,7 @@ class Worker:
         if not entry.get("fresh_context"):
             return False
         if (
-            self.terminal.interaction
+            self.session.interaction
             or self.tty_submission
             or self.pending_work
             or self.binding_reads
@@ -1109,7 +1123,7 @@ class Worker:
                     if entry["state"] == "unknown":
                         self.inputs.data["queue_paused"] = True
                         self.inputs.save()
-                    self.terminal.changed()
+                    self.session.changed()
                     continue
                 digest = entry["payload_sha256"]
                 revision = _queue_edit.revision(entry)
@@ -1146,7 +1160,7 @@ class Worker:
             self.provider.busy()
             or self.turn
             or self.steering
-            or self.terminal.interaction
+            or self.session.interaction
             or self.tty_submission
             or self.pending_work
             or self.editor.editor.get("pending")
@@ -1210,7 +1224,7 @@ class Worker:
         if any(prompt_files(staged)):
             try:
                 entry["files_native"] = self.provider.thread_id
-                self.terminal.question_files.prepare(entry["files_native"], staged["thread"], action)
+                self.session.question_files.prepare(entry["files_native"], staged["thread"], action)
                 retain_prompt_files(self.results, self.socket_name, staged)
             except (ValueError, OSError):
                 self._record(action, "refused", reason="sealed_attachments_invalid")
@@ -1220,7 +1234,7 @@ class Worker:
     def _discard_unsubmitted_files(self, entry: dict[str, Any]) -> None:
         staged = entry.get("attachment_input", {})
         if not entry.get("accepted_item") and any(prompt_files(staged)):
-            self.terminal.question_files.abandon(staged["thread"], staged["action_id"])
+            self.session.question_files.abandon(staged["thread"], staged["action_id"])
 
     def _track_result(self, action: str) -> None:
         entry = self.inputs.entries[action]
@@ -1328,7 +1342,7 @@ class Worker:
                 self._record(action, "refused", reason="turn_changed")
                 return
             if not self.provider.can_steer:
-                reason = "dialog" if self.terminal.interaction else "busy"
+                reason = "dialog" if self.session.interaction else "busy"
                 self._record(action, "refused", reason=reason)
                 return
             if not self.provider.connected:
@@ -1414,7 +1428,7 @@ class Worker:
             # Commit withdrawal and the control receipt together.
             self.inputs.entries[action].update(state="applied", native_id="skid-queue/" + target)
             self.inputs.settle(target, "interrupted", reason="queue_removed")
-            self.terminal.changed()
+            self.session.changed()
             return
         else:
             root = self.provider.root_id or ""
@@ -1460,7 +1474,7 @@ class Worker:
                 self.turn = asyncio.create_task(self._turn(prompt, target))
         self.inputs.entries[action]["native_id"] = "skid-queue/" + target
         self.inputs.settle(action, "applied")
-        self.terminal.changed()
+        self.session.changed()
         self._wake_queue()
 
     def _recall_target(self) -> str:
@@ -1536,17 +1550,17 @@ class Worker:
                 return
         self._discard_unsubmitted_files(original)
         restored = self.inputs.recall(action, target, revision, witness, note=note)
-        self.terminal.changed(restored_draft=restored)
+        self.session.changed(restored_draft=restored)
 
     def _review_controls(self) -> dict[str, Any]:
-        pending = self.terminal.pending_interactions
+        pending = self.session.pending_interactions
         interaction = pending[0] if pending else None
         root = self.provider.root_id or ""
         state = (
             "unavailable"
             if not self.can_receive
             else "needs-input"
-            if self.terminal.interaction
+            if self.session.interaction
             else "working"
             if self.turn is not None or self.steering or self.provider.busy()
             else "idle"
@@ -1722,7 +1736,7 @@ class Worker:
                 and self.inputs.entries[self.retiring].get("operation") == "session.restart"
             ) else {}),
             "state": state,
-            "draft": self.terminal.draft,
+            "draft": self.session.draft,
             "thread": self.provider.thread_id,
             "additional_directories": self.additional_directories,
             "current_root": root,
@@ -1742,7 +1756,7 @@ class Worker:
             **(
                 {"lifecycle": lifecycle, "issues": history.issues(history.db)} if history else {}
             ),
-            "editor_revision": self.terminal.revision,
+            "editor_revision": self.session.revision,
             "epoch": self.editor.epoch,
             "editor": self.editor.snapshot(),
             "pending_interaction": interaction,
@@ -1790,7 +1804,7 @@ class Worker:
                 else:
                     entry["queue_text"] = request["brief"]
                     self.inputs.admit_queue(action, request["brief"])
-                    self.terminal.changed()
+                    self.session.changed()
                     self._wake_queue()
                 return self.inputs.receipt(entry)
             self.inputs.save()
@@ -1858,7 +1872,7 @@ class Worker:
                 except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError, TimeoutError):
                     self.inputs.settle(action, "unknown", reason="restart_unconfirmed")
                 finally:
-                    self.terminal.changed()
+                    self.session.changed()
         elif operation == _plan_workspace.OPERATION:
             _plan_workspace.save(self, request, entry)
         elif operation == _idle_compaction.OPERATION:
@@ -1921,7 +1935,7 @@ class Worker:
             if request.get("arguments"):
                 self.inputs.settle(action, "invalid", reason="invalid_arguments")
             elif self.inputs.restore_recalled(action, target):
-                self.terminal.changed(restored_draft=True)
+                self.session.changed(restored_draft=True)
         elif (
             self.retiring is not None
             or not self.provider.connected
@@ -2647,7 +2661,7 @@ class Worker:
             ):
                 self._record(action, "refused", reason="control_unavailable")
                 return
-            self.terminal.show("working…")
+            self.session.show("working…")
             if compact:
                 self._compacting_input = action
                 compact_id = str(uuid5(UUID(action), "compact-before-send"))
@@ -2806,15 +2820,15 @@ class Worker:
             ] in ("accepted", "steered"):
                 self._finish_result(action, entry["actual_root"], outcome)
             if outcome.reason == "capacity_refused":
-                self.terminal.show("model refused the input · shorten the included chat")
+                self.session.show("model refused the input · shorten the included chat")
             elif outcome.state != "answered":
-                self.terminal.show(
+                self.session.show(
                     f"{outcome.state} · {outcome.reason}" if outcome.reason else outcome.state
                 )
         except Exception:
             if self.inputs.entries[action]["state"] == "claimed":
                 self._record(action, "unknown", reason="outcome_unconfirmed")
-            self.terminal.show("turn outcome unconfirmed · inspect the conversation")
+            self.session.show("turn outcome unconfirmed · inspect the conversation")
             if not self.provider.connected:
                 self.closed.set()
         finally:
@@ -3676,7 +3690,7 @@ class Worker:
                     else:
                         try:
                             response = self.editor.edit(edit_id, epoch, edit)
-                            self.terminal.changed()
+                            self.session.changed()
                         except EditorTooLarge:
                             response = {"state": "oversize"}
                         except ValueError:
@@ -3717,7 +3731,7 @@ class Worker:
                         response = {"state": "changed"}
                     else:
                         self.editor.abandon_pending(action)
-                        self.terminal.changed()
+                        self.session.changed()
                         response = {"state": "cancelled"}
                 case {
                     "op": "interaction-receipt", "action_id": str(action), "interaction_id": str(interaction),
@@ -3774,7 +3788,7 @@ class Worker:
                         prompt = next(
                             (
                                 item
-                                for item in self.terminal.pending_interactions
+                                for item in self.session.pending_interactions
                                 if item["id"] == interaction
                             ),
                             None,
@@ -3795,7 +3809,7 @@ class Worker:
                                     text = attached_answer(self.results, self.socket_name, bound)
                                 except (KeyError, OSError, TypeError, ValueError):
                                     return "invalid"
-                            state = self.terminal.answer(interaction, text, note)
+                            state = self.session.answer(interaction, text, note)
                             if state != "recorded" and "attachments" in bound:
                                 shutil.rmtree(
                                     self.results.parent / "review-passages" / "question-files"
@@ -3807,7 +3821,7 @@ class Worker:
                             bound,
                             prompt,
                             deliver_answer,
-                            file_source=self.terminal.question_file_source(interaction),
+                            file_source=self.session.question_file_source(interaction),
                         )
                 case {"op": "review-models", "thread": str(thread)} if request.keys() == {
                     "op",
@@ -4129,6 +4143,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             raise LaunchRefused("workspace_trust_required")
     worker = Worker(
         options.results,
+        headless=options.headless,
         requested_model=options.model or "",
         qualified_operations=qualified,
         additional_directories=tuple(map(str, options.add_dir)),
@@ -4140,7 +4155,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     profile_home = Path(os.environ.get(selector, str(Path.home() / ("." + options.provider))))
     try:
         worker.input_account = scope(options.provider.title(), profile_home)
-        worker.terminal.question_files = QuestionFiles(
+        worker.session.question_files = QuestionFiles(
             options.results, worker.input_account, options.socket.name
         )
     except (AgentRuntimeError, OSError):
@@ -4280,14 +4295,25 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             resume = ""
     worker.outputs = WorkflowOutput(options.socket, worker)
     worker.check_operations = check_operations
-    worker.view.bind_window(
-        options.results,
-        options.socket,
-        resumed=bool(resume),
-        recap_scope=(worker.input_account, resume)
-        if options.provider == "codex" and resume
-        else None,
-    )
+    if options.headless:
+        def bind_native_view(native: str) -> None:
+            worker.session.review_view.bind_session_window(
+                options.results, options.socket, environment, binding.public,
+                options.provider, worker.input_account, native, resumed=native == resume,
+            )
+
+        worker.session.bind_native_view = bind_native_view
+        if resume:
+            bind_native_view(resume)
+    else:
+        worker.view.bind_window(
+            options.results,
+            options.socket,
+            resumed=bool(resume),
+            recap_scope=(worker.input_account, resume)
+            if options.provider == "codex" and resume
+            else None,
+        )
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGHUP, signal.SIGTERM):
         loop.add_signal_handler(signum, worker.closed.set)
@@ -4400,7 +4426,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 async with CodexWorker.open(
                     executable,
                     cwd,
-                    worker.terminal,
+                    worker.session,
                     model,
                     effort,
                     options.approval_policy,
@@ -4456,7 +4482,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             async with ClaudeWorker.open(
                 executable,
                 cwd,
-                worker.terminal,
+                worker.session,
                 model,
                 effort,
                 permission,
@@ -4538,8 +4564,9 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         continue
                     fresh = kind == "fresh"
                     if fresh:
-                        worker.terminal.review_view = ReviewView()
-                        worker.terminal.review_view.bind_window(options.results, options.socket, resumed=False)
+                        worker.session.review_view = ReviewView()
+                        if not options.headless:
+                            worker.session.review_view.bind_window(options.results, options.socket, resumed=False)
                         resume = empty_claude = ""
                     replacement = await native.enter_async_context(open_provider(False, selection))
                     if replacement.review_workspace != str(cwd):
@@ -4568,7 +4595,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         worker.inputs.data["nativeThread"] = replacement.thread_id
                         worker.inputs.data["occupied"] = False
                         worker.inputs.save()
-                        worker.view = worker.terminal.review_view
+                        worker.view = worker.session.review_view
                         worker.view.history = binding.history
                         worker.work_views.clear()
                     elif replacement.thread_id != resume:
@@ -4730,7 +4757,8 @@ def main() -> None:
         return
     options.socket = options.socket.absolute()
     options.results = options.results.absolute()
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    options.headless = os.getenv("SKID_MANAGED_HEADLESS") == "1"
+    if not options.headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error("attach a terminal to start a worker")
     try:
         # The gateway owns conversations. This claim protects the socket and draft of

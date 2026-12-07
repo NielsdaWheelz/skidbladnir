@@ -13,6 +13,7 @@ from typing import Any
 from unicodedata import category
 from uuid import UUID, uuid5
 
+from ._protocol import SESSION_PROTOCOL
 from ._question_files import extracted_path, named_file, prompt_files, with_window_context
 from .errors import UnsupportedCapability
 
@@ -175,7 +176,7 @@ def require_input(
 def valid_attachment_request(request: dict[str, Any]) -> bool:
     attachments = request.get("attachments")
     if (
-        request.get("session_protocol") != "managed-session/2"
+        request.get("session_protocol") != SESSION_PROTOCOL
         or request.get("scope") not in ("main", "note")
         or "sealed_input" in request
         or not isinstance(attachments, list)

@@ -110,7 +110,7 @@ def ready(worker: Worker) -> bool:
             or worker.steering
             or worker.provider.busy()
             or worker.provider.input_blocked()
-            or worker.terminal.interaction
+            or worker.session.interaction
             or worker.inputs.editor.get("pending")
             or worker.inputs.queued()
             or worker.tty_submission
@@ -401,7 +401,7 @@ async def apply(worker: Worker, request: dict[str, Any]) -> None:
         worker.inputs.editor.clear()
         worker.inputs.editor.update(editor.editor)
         worker.inputs.save()
-        worker.terminal.changed(restored_draft=True)
+        worker.session.changed(restored_draft=True)
         if snapshot:
             try:
                 await asyncio.to_thread(
@@ -448,6 +448,6 @@ async def apply(worker: Worker, request: dict[str, Any]) -> None:
             lease.close()
         worker.inputs.editing_prompt = False
         worker.retiring = None
-        worker.terminal.changed()
+        worker.session.changed()
         if cut_saved:
             await discard_stale(worker, history)

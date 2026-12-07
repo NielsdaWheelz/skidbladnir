@@ -62,7 +62,7 @@ from ._review_items import (
     visible_text,
 )
 from ._review_steps import codex_step
-from ._worker_terminal import WorkerTerminal
+from ._session_interaction import SessionInteraction
 from ._workflow_output import HANDOFF, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
 from .codex_app_server import (
@@ -148,7 +148,7 @@ class CodexWorker:
             return False
         pending = self.client.pending_callbacks
         if not any(request.kind == "permission" for request in pending):
-            return self.terminal.interaction is None
+            return self.session.interaction is None
         if len(pending) != 1 or turn is None:
             return False
         request = pending[0]
@@ -203,16 +203,18 @@ class CodexWorker:
         self,
         client: CodexAppServerClient,
         thread: CodexThread,
-        terminal: WorkerTerminal,
+        session: SessionInteraction,
         effort: str | None,
     ) -> None:
         self.client = client
         self.launch_writable_roots: list[str] = []
         self.permits: Callable[[str], bool] = lambda _operation: False
         self.thread = thread
-        self.terminal = terminal
-        self.view = terminal.review_view
-        self.view.question_owner = (terminal.question_files, "codex", thread.id)
+        self.session = session
+        if session.bind_native_view:
+            session.bind_native_view(thread.id)
+        self.view = session.review_view
+        self.view.question_owner = (session.question_files, "codex", thread.id)
         self.effort = effort
         self.effective = dict(thread.settings)
         metadata = self.effective["thread"]
@@ -258,7 +260,7 @@ class CodexWorker:
         cls,
         executable: Path,
         cwd: Path,
-        terminal: WorkerTerminal,
+        session: SessionInteraction,
         model: str | None,
         effort: str | None,
         approval: str | None,
@@ -367,7 +369,7 @@ class CodexWorker:
                     if thread.id != resume:
                         raise SessionMismatch("Codex resumed a different conversation")
                 elif fork_from:
-                    files = terminal.question_files
+                    files = session.question_files
                     pin = files.begin_fork(fork_from)
                     thread = await client.thread_fork(
                         fork_from, **settings, deferGoalContinuation=True, excludeTurns=True
@@ -408,7 +410,7 @@ class CodexWorker:
                 raise
             if (additional_dirs or moving) and thread.settings.get("runtimeWorkspaceRoots") != workspace_roots:
                 raise ProtocolDefect("Codex did not confirm the selected workspace roots")
-            worker = cls(client, thread, terminal, effort)
+            worker = cls(client, thread, session, effort)
             worker.launch_writable_roots = workspace_roots[1:]
             worker.feedback_account = account
             if (home := environment.get("CODEX_HOME")) and Path(home).is_absolute():
@@ -668,7 +670,7 @@ class CodexWorker:
                 observe(item, turn_id if final else None)
         if turn_id in self._active and final:
             self._event("turn/completed", {"threadId": child, "turn": native}, archival=True)
-        self.terminal.changed()
+        self.session.changed()
 
     def live_blocks(self) -> list[dict[str, Any]]:
         rows = []
@@ -987,7 +989,7 @@ class CodexWorker:
                 on_native_reply(native)
 
             state.blocks_input = True
-            self.terminal.changed()
+            self.session.changed()
             try:
                 # This is the pinned TUI's /init asset and ordinary user-turn placement.
                 prompt = (
@@ -1006,7 +1008,7 @@ class CodexWorker:
                 return _project_init.readback(path, before, outcome, item)
             finally:
                 state.blocks_input = False
-                self.terminal.changed()
+                self.session.changed()
 
     async def compact_boundary(self, action: str) -> str | None:
         # The native compact request accepts a thread id only. Its archived turns cannot
@@ -1646,7 +1648,7 @@ class CodexWorker:
                         except CodexAppServerResponseError:
                             # A failed child-history read must not discard the root's input receipts.
                             self.view.note_gap("native_window_unavailable")
-                            self.terminal.changed()
+                            self.session.changed()
         except (
             AgentRuntimeError,
             AgentRuntimeDefect,
@@ -1700,7 +1702,7 @@ class CodexWorker:
         self, text: str, work_id: str = "", *, progress_kind: Literal["usage", "diff"] | None = None
     ) -> None:
         text = visible_text(text)
-        self.terminal.show(text)
+        self.session.show(text)
         self.view.observe_output("codex", self.thread_id, work_id, text, progress_kind=progress_kind)
 
     def _observe_hook(self, thread: str, params: dict[str, Any], *, completed: bool) -> None:
@@ -1739,7 +1741,7 @@ class CodexWorker:
                 self._show_output(
                     "\n".join([f"hook {run['status']} · {label}", *entries]), scope or thread
                 )
-        self.terminal.changed()
+        self.session.changed()
 
     def _event(self, method: str, params: dict[str, Any], *, archival: bool = False) -> None:
         if method == "mcpServer/startupStatus/updated" and params.get("threadId") == self.thread_id:
@@ -1773,7 +1775,7 @@ class CodexWorker:
             ident = params["requestId"]
             if task := self._requests.get(ident):
                 task.cancel()
-            self.terminal.answer_closed(display_json(ident))
+            self.session.answer_closed(display_json(ident))
             return
         if method == "thread/started":
             info = params["thread"]
@@ -1798,17 +1800,17 @@ class CodexWorker:
                     root = thread == self.thread_id
                     if root:
                         self.warnings.append((method, message))
-                    self.terminal.show(message)
+                    self.session.show(message)
                     self.view.observe_output(
                         "codex", self.thread_id, thread, message, warning=method if root else ""
                     )
-                    self.terminal.changed()
+                    self.session.changed()
             return
         if method in ("modelProvider/authRecoveryStarted", "modelProvider/authRecoveryCompleted"):
             self._show_output(
                 params["message"], params["turnId"] if thread == self.thread_id else thread
             )
-            self.terminal.changed()
+            self.session.changed()
             return
         if method in ("hook/started", "hook/completed"):
             self._observe_hook(thread, params, completed=method == "hook/completed")
@@ -1828,7 +1830,7 @@ class CodexWorker:
                 else "goal cleared",
                 thread,
             )
-            self.terminal.changed()
+            self.session.changed()
             return
         native = params.get("turn")
         if method in ("turn/started", "turn/completed"):
@@ -1872,7 +1874,7 @@ class CodexWorker:
                 # points to the review that owns the items and terminal event.
                 review.review_delegate = turn_id
                 self._stop_lineage.turns[(thread, turn_id)] = review.scope
-                self.terminal.changed()
+                self.session.changed()
                 return
             if turn_id in self._active:
                 if self._active[turn_id].thread != thread:
@@ -1889,7 +1891,7 @@ class CodexWorker:
                 self.root_id = turn_id
                 if not archival:
                     self.view.observe_run(thread, turn_id, "running")
-            self.terminal.changed()
+            self.session.changed()
             return
         if method in ("item/started", "item/completed") and isinstance(item, dict):
             self._observe_stop_item(thread, turn_id, item)
@@ -1899,7 +1901,7 @@ class CodexWorker:
         scope = turn_id if thread == self.thread_id else thread
         if method == "autoApprovalReview/strictReviewRequired":
             self._show_output("additional safety checks may delay this tool call", scope)
-            self.terminal.changed()
+            self.session.changed()
             return
         if method in ("item/autoApprovalReview/started", "item/autoApprovalReview/completed"):
             key = "review/" + params["reviewId"]
@@ -1920,7 +1922,7 @@ class CodexWorker:
                     )
                 elif state not in ("approved", "aborted"):
                     self.view.note_gap("provider_projection_unverified")
-            self.terminal.changed()
+            self.session.changed()
             return
         if method == "item/commandExecution/terminalInteraction":
             subject = f"background terminal {params['processId']}"
@@ -1929,7 +1931,7 @@ class CodexWorker:
                 turn.progress.pop("terminal", None)
             else:
                 turn.progress["terminal"] = "waiting for " + subject
-            self.terminal.changed()
+            self.session.changed()
             return
         if method == "turn/completed" and isinstance(native, dict):
             unfinished = turn.items.get(turn.final_item, {})
@@ -1989,7 +1991,7 @@ class CodexWorker:
             ):
                 error = native.get("error") or {}
                 self._show_output(str(error.get("message") or outcome.reason), scope)
-            self.terminal.changed()
+            self.session.changed()
             return
         if method in ("item/started", "item/completed") and isinstance(item, dict):
             item_id = item["id"]
@@ -1999,7 +2001,7 @@ class CodexWorker:
                 if message == "final":
                     turn.final_item = item_id
                 if item.get("type") == "commandExecution":
-                    self.terminal.show(visible_text(f"running · {item.get('command', '')}"))
+                    self.session.show(visible_text(f"running · {item.get('command', '')}"))
             else:
                 turn.items.pop(item_id, None)
                 if thread == self.thread.id and item.get("type") == "userMessage":
@@ -2057,7 +2059,7 @@ class CodexWorker:
             self._show_output(str(params["error"]["message"]), scope)
         elif method.startswith("turn/") and method != "turn/moderationMetadata":
             self.view.note_gap("provider_projection_unverified")
-        self.terminal.changed()
+        self.session.changed()
 
     def _observe_stop_item(
         self, thread: str, turn_id: str, item: dict[str, Any], *, legacy: bool = False
@@ -2081,7 +2083,7 @@ class CodexWorker:
         if row is not None:
             rendered = not live and item["type"] != "userMessage"
             if rendered:
-                self.terminal.show(row["visibleText"])
+                self.session.show(row["visibleText"])
             self.view.observe(
                 row,
                 retain=live
@@ -2521,7 +2523,7 @@ class CodexWorker:
             instructions = " · ".join(labels)
             if unavailable:
                 instructions += "\nunverified on this profile · " + " · ".join(unavailable)
-            selected, _ = await self.terminal.ask(
+            selected, _ = await self.session.ask(
                 "approval",
                 title,
                 instructions,
@@ -2557,7 +2559,7 @@ class CodexWorker:
                     instructions = "type an answer." if free_text else "choose an answer."
                     if params.get("isBlocking") is False:
                         instructions += " automatic timeout unverified. answer or skip manually."
-                    answer, note = await self.terminal.ask(
+                    answer, note = await self.session.ask(
                         "question",
                         text,
                         instructions,
@@ -2621,7 +2623,7 @@ class CodexWorker:
                     self._show_output(f"{params['serverName']} {reason}. request canceled.", work_id)
                     return
                 if not family:
-                    await self.terminal.ask(
+                    await self.session.ask(
                         "approval",
                         str(
                             params.get("message") or params.get("title") or "provider verification"
@@ -2660,7 +2662,7 @@ class CodexWorker:
                         ]
                         if len(active) == 1:
                             source += f" · running tool: {active[0]}"
-                    answer, _ = await self.terminal.ask(
+                    answer, _ = await self.session.ask(
                         "question",
                         str(params.get("message") or "provide the requested information"),
                         f"send answers to {server}, decline to provide them, or cancel the request.",
@@ -2746,7 +2748,7 @@ class CodexWorker:
                 return
             # The write guard rejected this response before contacting the provider.
             # Keep its native request visible until Codex withdraws it.
-            await self.terminal.ask(
+            await self.session.ask(
                 "question"
                 if family in ("question", "question-default", "mcp-form")
                 else "approval",
@@ -2761,7 +2763,7 @@ class CodexWorker:
         if selection is not None:
             selection.written = True
             standing.retain(selection)
-        self.terminal.answer_submitted(request_id)
+        self.session.answer_submitted(request_id)
 
 
 def _answer_family(request: CodexServerRequest) -> str:

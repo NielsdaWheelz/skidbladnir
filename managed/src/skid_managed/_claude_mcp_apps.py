@@ -114,7 +114,7 @@ async def observe(worker: ClaudeWorker, message: dict, turn: str, item: str, par
         or message.get("isReplay")
     ):
         return
-    history = worker.terminal.review_view.history
+    history = worker.session.review_view.history
     if history is None or history.native != worker.thread_id:
         return
     if message["type"] == "assistant":

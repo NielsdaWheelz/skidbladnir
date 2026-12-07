@@ -192,13 +192,15 @@ class PaneWindow:
         results: Path,
         socket: str,
         lifetime: list[str | int],
-        lines: int,
+        lines: int | None,
         resumed: bool,
         *,
         recap_scope: tuple[str, str] | None = None,
     ) -> None:
         lifetime_hash = hashlib.sha256("\0".join(map(str, lifetime)).encode()).hexdigest()
-        path = results / f"view-{lifetime_hash}.json"
+        # The gateway's pane sweeper owns only physical terminal lifetimes.
+        prefix = "view" if lines is not None else "session-view"
+        path = results / f"{prefix}-{lifetime_hash}.json"
         self.path = path
         self.socket = socket
         self.launch_id = os.getenv("SKID_LAUNCH_ID", "")
@@ -231,7 +233,7 @@ class PaneWindow:
                 raise ValueError("retained window has no account scope")
             recap = RecapCheckpoint.read(data["codex_recap"]) if "codex_recap" in data else None
             socket_changed = data.get("socket") != socket
-            if socket_changed and (
+            if lines is not None and socket_changed and (
                 recap is None or not account or recap_scope != (account, recap.thread)
             ):
                 self.gaps.add("native_window_unavailable")
@@ -353,7 +355,7 @@ class PaneWindow:
             return True
         if not oversized or len(position) != 4:
             self.items[position] = entry
-        if rendered:
+        if rendered and self.lines is not None:
             # Only complete prints give a lower bound on later terminal lines.
             # Start and completion can interleave with other native items.
             depth = self.rendered_lines - self.lines
@@ -667,6 +669,20 @@ class ReviewView:
             self.window = PaneWindow(results, socket.name, *proof, resumed, recap_scope=recap_scope)
         elif resumed:
             self.note_gap("native_window_unavailable")
+
+    def bind_session_window(
+        self, results: Path, socket: Path, environment: str, app: str, provider: str,
+        account: str, native: str, *, resumed: bool,
+    ) -> None:
+        # Native request and item ids are scoped to this particular provider visit.
+        # A replacement socket can read that visit; a different visit cannot.
+        lifetime: list[str | int] = [environment, app, provider, account, native]
+        if self.window_bound:
+            if self.window is None or self.window.lifetime != lifetime:
+                raise SessionMismatch("managed review window belongs to another visit")
+            return
+        self.window_bound = True
+        self.window = PaneWindow(results, socket.name, lifetime, None, resumed)
 
     @property
     def cut_pending(self) -> bool:

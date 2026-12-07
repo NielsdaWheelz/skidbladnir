@@ -67,7 +67,7 @@ from ._worker_qualification import (
     claude_requires_inference_route,
     enrolled_claude_inference_route,
 )
-from ._worker_terminal import WorkerTerminal
+from ._session_interaction import SessionInteraction
 from ._workflow_output import CLAUDE_SENT_MESSAGE, CLAUDE_TOOLS, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
 from .claude_sdk import ClaudePermissionRequests, ClaudeSdkAdapter, session_client
@@ -128,7 +128,7 @@ class ClaudeWorker:
 
     @property
     def can_steer(self) -> bool:
-        return self.terminal.interaction is None
+        return self.session.interaction is None
 
     blocking_question = False
     attachment_provider = "Claude"
@@ -139,7 +139,7 @@ class ClaudeWorker:
         _claude_controls.validate_input(prompt)
 
     def __init__(
-        self, sdk: ModuleType, client: Any, terminal: WorkerTerminal, thread: str, cwd: Path,
+        self, sdk: ModuleType, client: Any, session: SessionInteraction, thread: str, cwd: Path,
         flag_environment: dict[str, str],
     ) -> None:
         self.history = ClaudeSdkAdapter.session_history(thread, cwd)
@@ -158,8 +158,10 @@ class ClaudeWorker:
         self.checkpoints_wanted = False
         self.sdk = sdk
         self.client = client
-        self.terminal = terminal
-        terminal.review_view.question_owner = (terminal.question_files, "claude", thread)
+        self.session = session
+        if session.bind_native_view:
+            session.bind_native_view(thread)
+        session.review_view.question_owner = (session.question_files, "claude", thread)
         self.sent_calls: set[str] = set()
         self.figure_calls: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self.mcp_app_capabilities: set[str] = set()
@@ -238,7 +240,7 @@ class ClaudeWorker:
         cls,
         executable: Path,
         cwd: Path,
-        terminal: WorkerTerminal,
+        session: SessionInteraction,
         model: str | None,
         effort: str | None,
         permission: str | None,
@@ -260,19 +262,19 @@ class ClaudeWorker:
         fork_cwd: Path | None = None,
         move_from: Path | None = None,
     ) -> AsyncIterator[ClaudeWorker]:
-        if resume and terminal.review_view.cut_pending:
+        if resume and session.review_view.cut_pending:
             # The journal bookmark has no control request ID. A resumed process
             # could do work before the worker can reconcile its view.
             raise SessionMismatch("The pending Claude rewind has no exact control acknowledgement")
         sdk = ClaudeSdkAdapter._load_sdk()
         guidance = ClaudeApprovalGuidance(
-            lambda ident: terminal.answer_submitted(ident),
+            lambda ident: session.answer_submitted(ident),
             lambda text, work: worker._show_output(text, work),
         )
 
         def closed(ident: str) -> None:
             guidance.decision_closed(ident)
-            terminal.answer_closed(ident)
+            session.answer_closed(ident)
 
         checkout = cwd if fork_from or move_from is not None else None
         if move_from is not None:
@@ -284,7 +286,7 @@ class ClaudeWorker:
             # user turn. Only its newly allocated child acquires a native writer.
             source_history = ClaudeSdkAdapter.session_history(fork_from, fork_cwd)
             resume = await asyncio.to_thread(
-                _claude_controls.fork_saved, sdk, source_history, terminal.question_files
+                _claude_controls.fork_saved, sdk, source_history, session.question_files
             )
             cwd = fork_cwd
         if empty_session_id:
@@ -322,7 +324,7 @@ class ClaudeWorker:
                     raise asyncio.CancelledError
                 work_id = worker.tasks.agent_owners.get(child, "")
                 if not work_id or worker.tasks.child_for_work(work_id) != child:
-                    terminal.review_view.note_gap("provider_projection_unverified")
+                    session.review_view.note_gap("provider_projection_unverified")
                     return sdk.PermissionResultDeny(
                         message="Claude did not identify the work that requested permission"
                     )
@@ -340,7 +342,7 @@ class ClaudeWorker:
                 operation = f"request.answer.question.{scope}"
                 turn = work_id or await worker.tool_root(context.tool_use_id)
                 result = await _ask(
-                    terminal,
+                    session,
                     command,
                     work_id,
                     request_id,
@@ -400,7 +402,7 @@ class ClaudeWorker:
             choices = ("allow once", *session_rules, "deny", "cancel turn")
             if init_tool:
                 choices = ("allow once", "deny")
-            answer, note = await terminal.ask(
+            answer, note = await session.ask(
                 "approval",
                 "\n".join(
                     filter(
@@ -556,7 +558,7 @@ class ClaudeWorker:
             options, cwd if session_home else None, permissions=permissions, guidance=guidance,
             resume_dialogs=resume_dialogs, prompt_suggestions=prompt_suggestions,
         )
-        worker = cls(sdk, client, terminal, thread, cwd, flag_environment)
+        worker = cls(sdk, client, session, thread, cwd, flag_environment)
         worker.claude_controls.full_at_launch = allow_full
         worker.fresh_conversation = not (resume or fork_from)
         worker.session_home = session_home
@@ -1089,14 +1091,14 @@ class ClaudeWorker:
         self,
     ) -> tuple[dict[str, str], list[dict[str, Any]], bool]:
         children, packets, complete = await asyncio.to_thread(self.history.retained_work)
-        retained = self.terminal.review_view.child_scopes(self.thread_id)
+        retained = self.session.review_view.child_scopes(self.thread_id)
         for child, scope in children.items():
             if scope == f"agent:{child}":
                 children[child] = self.tasks.agent_owners.get(child) or retained.get(child) or scope
         return children, packets, complete
 
     async def rewind_view(self, removed: set[str]) -> None:
-        view = self.terminal.review_view
+        view = self.session.review_view
         children, complete = self.cut_children, True
         if removed:
             children, _, complete = await self._retained_work()
@@ -1179,15 +1181,15 @@ class ClaudeWorker:
             )
             children, packets, complete = await self._retained_work()
             if not complete:
-                self.terminal.review_view.note_gap("provider_projection_unverified")
+                self.session.review_view.note_gap("provider_projection_unverified")
             for packet in packets:
                 self.tasks.update_task(packet)
         except (OSError, ValueError):
-            self.terminal.review_view.note_gap("provider_projection_unverified")
+            self.session.review_view.note_gap("provider_projection_unverified")
             return
         for child, count in Counter(retained).items():
             if count != 1:
-                self.terminal.review_view.note_gap("provider_projection_unverified")
+                self.session.review_view.note_gap("provider_projection_unverified")
                 continue
             if self.cut_children is not None and child not in self.cut_children:
                 continue
@@ -1740,7 +1742,7 @@ class ClaudeWorker:
             observed=True,
         )
         self.pending[root_id] = self.root = root
-        self.terminal.review_view.observe_run(self.thread_id, root.id, "running")
+        self.session.review_view.observe_run(self.thread_id, root.id, "running")
         return root
 
     async def _bind_native_input(self, root: _Root) -> bool:
@@ -1759,8 +1761,8 @@ class ClaudeWorker:
             root.admitted(*position)
             root.bound = True
             if self.root is root:
-                self.terminal.review_view.observe_run(self.thread_id, root.id, "running")
-                self.terminal.changed()
+                self.session.review_view.observe_run(self.thread_id, root.id, "running")
+                self.session.changed()
         return True
 
     async def _await_native_root(self, item: str = "", pending: _Root | None = None) -> None:
@@ -1783,11 +1785,11 @@ class ClaudeWorker:
                         return
                     if active and active[0] not in self.completed:
                         self._observe_root(*active)
-                        self.terminal.changed()
+                        self.session.changed()
                         return
                 await asyncio.sleep(0.15)
         except _INIT_JOURNAL_ERRORS:
-            self.terminal.review_view.note_gap("provider_projection_unverified")
+            self.session.review_view.note_gap("provider_projection_unverified")
 
     def _finish(self, root: _Root, outcome: Outcome) -> None:
         self.completed[root.id] = outcome
@@ -1807,9 +1809,9 @@ class ClaudeWorker:
             await self._read_stream(guidance, permissions)
         except Exception:
             self._show_output("provider connection lost")
-            self.terminal.review_view.note_gap("provider_connection_lost")
+            self.session.review_view.note_gap("provider_connection_lost")
         else:
-            self.terminal.review_view.note_gap("provider_connection_lost")
+            self.session.review_view.note_gap("provider_connection_lost")
         finally:
             self.connected = False
             if self._root_observer is not None:
@@ -1822,7 +1824,7 @@ class ClaudeWorker:
             for root in self.pending.values():
                 if not root.result.done():
                     if root.bound and self.root is root:
-                        self.terminal.review_view.observe_run(self.thread_id, root.id, "disconnected")
+                        self.session.review_view.observe_run(self.thread_id, root.id, "disconnected")
                     if root.observed:
                         root.result.set_result(Outcome("unknown", "provider_lost"))
                     else:
@@ -1835,7 +1837,7 @@ class ClaudeWorker:
         try:
             await self._consume_stream(guidance, permissions, deferred)
         finally:
-            app = self.terminal.review_view.history
+            app = self.session.review_view.history
             if deferred and app is not None and app.native == self.thread_id:
                 try:
                     # The journal can flush between the final result and EOF.
@@ -1845,7 +1847,7 @@ class ClaudeWorker:
                     if orphaned:
                         for slot in orphaned:
                             del app.pending_reply_positions[slot]
-                        self.terminal.review_view.note_gap("provider_projection_unverified")
+                        self.session.review_view.note_gap("provider_projection_unverified")
 
     async def _consume_stream(
         self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests, deferred: _UnboundReplies
@@ -1873,7 +1875,7 @@ class ClaudeWorker:
                     and not message.get("agent_id") and text
                 ):
                     self.prompt_suggestion = (suggestion_root, text)
-                    self.terminal.changed()
+                    self.session.changed()
                 continue
             if kind == "user" and not message.get("isReplay"):
                 guidance.tool_result(message)
@@ -1989,9 +1991,9 @@ class ClaudeWorker:
             if key:
                 for child, work in self.tasks.agent_owners.items():
                     if work == key or work.startswith(key + "/agent/"):
-                        self.terminal.review_view.remember_child_scope(self.thread_id, child, work)
+                        self.session.review_view.remember_child_scope(self.thread_id, child, work)
             display_roots = echoes or ([automatic.id] if automatic else [])
-            app = self.terminal.review_view.history
+            app = self.session.review_view.history
             projected_final = None
             if not display_roots and not nested and kind in ("user", "assistant"):
                 if isinstance(item := message.get("uuid"), str):
@@ -2095,7 +2097,7 @@ class ClaudeWorker:
                 if outcome is not None:
                     if not root.observed and outcome.state == "answered":
                         suggestion_root = root.id
-                    self.terminal.review_view.observe_run(
+                    self.session.review_view.observe_run(
                         self.thread_id,
                         root.id,
                         outcome.state,
@@ -2115,7 +2117,7 @@ class ClaudeWorker:
             canonical = await asyncio.to_thread(self.history.observed_replies, tuple(app.pending_reply_positions))
         except _INIT_JOURNAL_ERRORS:
             canonical = []
-            self.terminal.review_view.note_gap("provider_projection_unverified")
+            self.session.review_view.note_gap("provider_projection_unverified")
         located: list[tuple[dict[str, Any], Literal["native", "live"]]] = [
             (row, "native") for row in canonical
         ]
@@ -2134,7 +2136,7 @@ class ClaudeWorker:
             if row["id"] in app.pending_reply_positions:
                 if isinstance(row, _reply_figures.ReplyMarkdown):
                     row.completed_here = True
-                self.terminal.review_view.observe(row, retain=True, history_origin=origin)
+                self.session.review_view.observe(row, retain=True, history_origin=origin)
                 if row["id"] not in app.pending_reply_positions:
                     retained[row["id"]] = row
         projected = None
@@ -2171,8 +2173,8 @@ class ClaudeWorker:
             self.history.goal_after_turn, error_item if failed else ""
         )
         if warning:
-            self.terminal.show(warning["visibleText"])
-            self.terminal.review_view.observe(warning, retain=True, rendered=True)
+            self.session.show(warning["visibleText"])
+            self.session.review_view.observe(warning, retain=True, rendered=True)
         if not self.goal or self.goal["state"] != "active":
             self.deferred_goal = self.failed_goal_turn = None
             return
@@ -2268,8 +2270,8 @@ class ClaudeWorker:
                     self.attention = {"kind": "work_failure", "reason": "provider_failed"}
 
     def _show_output(self, text: str, work_id: str = "") -> None:
-        self.terminal.show(text)
-        self.terminal.review_view.observe_output("claude", self.thread_id, work_id, text)
+        self.session.show(text)
+        self.session.review_view.observe_output("claude", self.thread_id, work_id, text)
 
     async def command_response(
         self, name: str, argument: str, operation: str, timeout: float = _STEER_CUSTODY_SECONDS,
@@ -2316,8 +2318,8 @@ class ClaudeWorker:
         if not turn:
             raise ProtocolDefect("Claude did not identify the report's conversation position")
         row = command_block(self.thread_id, turn, identifier, output)
-        self.terminal.show(row["visibleText"])
-        self.terminal.review_view.observe(row, retain=True, rendered=True)
+        self.session.show(row["visibleText"])
+        self.session.review_view.observe(row, retain=True, rendered=True)
         return identifier, row["visibleText"]
 
     async def mcp_app_request(self, source: dict, method: str, params: dict) -> dict:
@@ -2335,7 +2337,7 @@ class ClaudeWorker:
         else:
             turn = (echoes[0] if echoes else "") or message.get("run_id") or owner
         scope = owner or "main"
-        view = getattr(self.terminal, "review_view", None)
+        view = getattr(self.session, "review_view", None)
         if kind == "stream_event":
             event = message.get("event") or {}
             if event.get("type") == "message_start":
@@ -2399,7 +2401,7 @@ class ClaudeWorker:
                 if isinstance(row, _reply_figures.ReplyMarkdown) and row.files:
                     row.completed_here = rendered and not (owner or agent or message.get("parent_tool_use_id"))
                 if rendered:
-                    self.terminal.show(row["visibleText"])
+                    self.session.show(row["visibleText"])
                 if rendered and item_kind == "assistant":
                     texts.append(row["visibleText"])
                 if view:
@@ -2441,7 +2443,7 @@ class ClaudeWorker:
             previous = self.last_assistant.pop(scope, None)
             if isinstance(answer, str) and answer and answer != previous:
                 if answer == projected_final:
-                    self.terminal.show(answer)
+                    self.session.show(answer)
                 else:
                     self._show_output(answer, work_id)
             reason = message.get("terminal_reason")
@@ -2518,7 +2520,7 @@ class ClaudeWorker:
         if subtype == "compact_boundary":
             if not message.get("isReplay"):
                 row = compaction_block(self.thread_id, item)
-                self.terminal.show(row["visibleText"])
+                self.session.show(row["visibleText"])
                 view.observe(row, retain=True, rendered=True)
             return
         elif subtype in ("hook_started", "hook_progress", "hook_response"):
@@ -2663,7 +2665,7 @@ def _gateway_cooldown(result: object) -> int | None:
 
 
 async def _ask(
-    terminal: WorkerTerminal,
+    session: SessionInteraction,
     parameters: dict[str, Any],
     work_id: str,
     request_id: str | None,
@@ -2678,7 +2680,7 @@ async def _ask(
         )
         multiple = question.get("multiSelect") is True
 
-        answer, _ = await terminal.ask(
+        answer, _ = await session.ask(
             "question",
             f"{prompt}\n{options}",
             "type choices separated by commas, or your own answer."

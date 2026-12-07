@@ -256,7 +256,7 @@ def _idle(worker: ClaudeWorker) -> bool:
         or worker.queued_payloads
         or worker.tasks.background
         or worker.tasks.stoppable
-        or worker.terminal.interaction
+        or worker.session.interaction
     )
 
 
@@ -1014,8 +1014,8 @@ def observe(worker: ClaudeWorker, message: dict[str, Any]) -> None:
             and summary.strip()
         ):
             row = away_summary_block(worker.thread_id, identifier, summary)
-            worker.terminal.show(row["visibleText"])
-            worker.terminal.review_view.observe(row, retain=True, rendered=True)
+            worker.session.show(row["visibleText"])
+            worker.session.review_view.observe(row, retain=True, rendered=True)
         _observe_schedules(worker, message)
         if (
             message.get("type") == "result"
@@ -2284,7 +2284,7 @@ async def _change_hook(worker: ClaudeWorker, arguments: dict[str, Any]) -> str:
 
 async def _fork(worker: ClaudeWorker, last_turn: str = "") -> str:
     return await asyncio.to_thread(
-        fork_saved, worker.sdk, worker.history, worker.terminal.question_files, last_turn
+        fork_saved, worker.sdk, worker.history, worker.session.question_files, last_turn
     )
 
 
@@ -2647,7 +2647,7 @@ async def _rewind(worker: ClaudeWorker, operation: str, arguments: dict[str, Any
 
     # Claude restores files before attempting the cut, including when it
     # explicitly reports that a missing backup prevented the file restore.
-    view = worker.terminal.review_view
+    view = worker.session.review_view
     try:
         if not worker.connected or not worker.permits(operation) or not _idle(worker):
             raise UnsupportedCapability("The Claude conversation changed")

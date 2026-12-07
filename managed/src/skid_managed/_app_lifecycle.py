@@ -567,7 +567,7 @@ def _blocker(worker: Worker, operation: str) -> str:
         return "the conversation is closing or disconnected"
     if operation not in ("settle", "snooze"):
         return ""
-    pending = worker.terminal.pending_interactions
+    pending = worker.session.pending_interactions
     if any(row["kind"] != "question" for row in pending):
         return "answer the pending approval first"
     if pending and (
@@ -985,7 +985,7 @@ def change(
                 snoozedAt=now,
                 snoozedUntil=until,
                 questions=[
-                    p.get("request_id") or p["id"] for p in worker.terminal.pending_interactions
+                    p.get("request_id") or p["id"] for p in worker.session.pending_interactions
                 ]
                 if worker
                 else [],

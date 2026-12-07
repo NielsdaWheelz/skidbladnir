@@ -100,7 +100,7 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
                 ],
             }
         )
-    if dialog.sources and worker.terminal.review_view.window is not None and _editor():
+    if dialog.sources and worker.session.review_view.window is not None and _editor():
         actions.append(
             {
                 "operation": OPEN,
