@@ -159,7 +159,8 @@ var commandHelp = [...]struct{ name, text string }{
   space expands a live row. enter opens the selected chat, task or terminal.
   shift+r shows closed chats. / searches, space previews and enter resumes.
   shift+u shows usage and its history. click a changed file to read its diff.
-  e opens the folder in your editor. ctrl-d detaches. ? lists the keys.
+  e opens the folder in your editor. ctrl+b then d detaches from the terminal.
+  from the list, ctrl-d detaches the terminal. ? lists the keys.
 `},
 	{"list", `skid list [--machine HOST] [--group LABEL | --unassigned]
   sessions on every machine, or only on HOST: machine, session, terminal
@@ -238,7 +239,7 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   foreground interaction or asks to stop the current turn.
   ctrl+b then d detaches the whole visit and leaves the agent running.
   ctrl-] goes back from a quote or side chat, or leaves the main chat.
-  in a skid shell, ctrl-] then d detaches.
+  in a skid shell, ctrl+b then d detaches. ctrl-] then d also works.
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
@@ -1657,7 +1658,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			if parsed.shellPane != "" || row.Ref.Reference != ref {
 				return report(fleetclient.Failed("TerminalTargetChanged", "not_sent"))
 			}
-			io.WriteString(stderr, "ctrl-] then d detaches\n")
+			io.WriteString(stderr, "ctrl+b then d detaches\n")
 			result := terminalclient.Run(ctx, client, fleetclient.RawTerminalTarget{Reference: ref}, input, output)
 			if result.NotificationErr != nil {
 				fmt.Fprintln(stderr, "notifications unavailable")
@@ -1704,7 +1705,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				return 1
 			}
 		}
-		io.WriteString(stderr, "ctrl-] then d detaches\n")
+		io.WriteString(stderr, "ctrl+b then d detaches\n")
 		result := terminalclient.Run(ctx, client, row.RawTerminal(panes[selected-1]), input, output)
 		if result.NotificationErr != nil {
 			fmt.Fprintln(stderr, "notifications unavailable")

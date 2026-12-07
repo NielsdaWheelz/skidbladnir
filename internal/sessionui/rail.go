@@ -101,7 +101,12 @@ func (m *model) finishVisit(current *visit, outcome compositor.StageOutcome) {
 		parts = append([]string{summary}, parts...)
 	}
 	if len(parts) != 0 {
-		m.showVisitFailure(subject + strings.Join(parts, " · "))
+		message := subject + strings.Join(parts, " · ")
+		if outcome.Kind == compositor.StageDetached && len(outcome.Diagnostics) == 0 {
+			m.inform(message)
+		} else {
+			m.showVisitFailure(message)
+		}
 	}
 }
 
