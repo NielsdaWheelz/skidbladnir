@@ -162,7 +162,7 @@ private fun WorkActionButton(offer: ReviewAvailableAction, enabled: Boolean, ope
 
     fun stillOffered(page: ConversationPage?, pane: PaneRef): Boolean =
         page?.epoch == epoch && page.target == target && page.session == pane.lifetime &&
-            target.word("paneId") == pane.paneId &&
+            pane.matches(target) &&
             (offer.target == null || page.workWithTargets().count { it.id == offer.target } == 1) &&
             offer in page.offers(offer.target) && offer.reason == null
 }

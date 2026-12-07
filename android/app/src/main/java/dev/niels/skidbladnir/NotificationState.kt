@@ -26,9 +26,9 @@ import kotlinx.serialization.json.Json
 @Serializable internal data class ReceiverStatus(val status: String)
 
 /** The exact pane of one session lifetime; a ref is base64url(json(key)). */
-@Serializable internal data class NotificationKey(val machine: String, val tmuxId: String, val identityToken: String, val paneId: String) {
+@Serializable internal data class NotificationKey(val machine: String, val tmuxId: String = "", val identityToken: String = "", val paneId: String = "", val conversationId: String? = null) {
     constructor(target: SessionTarget) : this(
-        target.machineHandle.encoded, target.session.tmuxId, target.session.identityToken, target.session.activePaneId,
+        target.machineHandle.encoded, target.session.tmuxId, target.session.identityToken, target.session.activePaneId, target.session.conversationId,
     )
 }
 @Serializable internal data class NotificationForeground(val provider: AgentProvider, val pid: Long, val startIdentity: String) {

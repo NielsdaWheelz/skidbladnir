@@ -14,7 +14,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 
 internal fun draftFile(directory: File, pane: PaneRef) =
-    File(directory, "passages-${pane.lifetime.reviewHandle}-${reviewDigest(pane.paneId)}.json")
+    if (pane.lifetime.conversationId != null) File(directory, "conversation-${pane.lifetime.reviewHandle}.json")
+    else File(directory, "passages-${pane.lifetime.reviewHandle}-${reviewDigest(pane.paneId)}.json")
 
 internal fun draftAttachmentsDirectory(journal: File) =
     File(journal.parentFile, "${journal.nameWithoutExtension}-attachments")
@@ -26,6 +27,7 @@ internal data class RecoveredDraft(val file: File, val journal: DraftJournal?) {
 
 private val lifetimeJournal = Regex("""passages-t-[0-9a-f]{16}\.json""")
 private val paneJournal = Regex("""passages-t-[0-9a-f]{16}-[0-9a-f]{64}\.json""")
+private val conversationJournal = Regex("""conversation-t-[0-9a-f]{16}\.json""")
 private val paneId = Regex("""%[0-9]+""")
 
 /** Before opening any composer, publish the pane layout and set its private completion marker. */
@@ -56,6 +58,11 @@ internal fun prepareDraftLayout(directory: File): DraftRecovery {
         }
         val files = directory.listFiles() ?: throw IOException("could not list private drafts")
         for (source in files.filter { paneJournal.matches(it.name) && it.isFile }) {
+            // These files address retired tmux writers. Preserve exact bytes and attachments for explicit recovery.
+            Files.createDirectories(archive.toPath())
+            moveDraft(source, archive.resolve(source.name), draftAttachmentsDirectory(source))
+        }
+        for (source in files.filter { conversationJournal.matches(it.name) && it.isFile }) {
             val text = source.readText()
             if (!requiresReferenceDrain(text)) {
                 if ("\"queueContext\"" in text) {
@@ -72,7 +79,7 @@ internal fun prepareDraftLayout(directory: File): DraftRecovery {
         false
     } catch (_: IOException) { true }
     var unreadable = false
-    val retained = archive.listFiles().orEmpty().filter { it.isFile && (lifetimeJournal.matches(it.name) || paneJournal.matches(it.name)) }
+    val retained = archive.listFiles().orEmpty().filter { it.isFile && (lifetimeJournal.matches(it.name) || paneJournal.matches(it.name) || conversationJournal.matches(it.name)) }
         .sortedBy { it.name }.map { file ->
             val journal = try { file.readDraft() } catch (_: IOException) { unreadable = true; null }
             RecoveredDraft(file, journal)
@@ -106,6 +113,7 @@ private fun DraftJournal.recordedPane(): PaneRef? {
     val session = actor.objectAt("session") ?: return null
     val lifetime = try { productJson.decodeFromJsonElement<SessionLifetime>(session) }
         catch (_: IllegalArgumentException) { return null }
+    if (lifetime.conversationId != null) return PaneRef(lifetime, "").takeIf { it.matches(actor) }
     val pane = actor.word("paneId")?.takeIf(paneId::matches) ?: return null
 
     return PaneRef(lifetime, pane)

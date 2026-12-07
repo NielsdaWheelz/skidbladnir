@@ -109,7 +109,7 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
     }
 
     private fun selected(target: SessionTarget) =
-        (controller.state as? SkidbladnirUiState.Terminal)?.target?.pane == target.pane && controller.conversationShown
+        controller.conversationTarget?.pane == target.pane
 
     fun applyShare(share: ComposerShare, target: SessionTarget) {
         val pin = share.forge ?: return
@@ -124,7 +124,7 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
                 val location = locate(pin.machine, thread)
                 val pane = location.pane
                 if (!reader.workCurrent || location.conversation != page.conversation || location.launchId != pin.launchId ||
-                    pane.tmuxId != target.lifetime.tmuxId || pane.identityToken != target.lifetime.identityToken ||
+                    pane.lifetime(target.machineHandle) != target.lifetime ||
                     pane.paneId != target.pane.paneId || page.environmentId != pin.machine.encoded ||
                     page.conversation.account != pin.account || page.conversation.provider != pin.provider.name ||
                     page.target?.word("profile") != pin.profile.encoded || !selected(target)) {
@@ -181,7 +181,7 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
                     return@launch
                 }
                 val route = locate(pending.machine, pending.thread)
-                val ref = SessionLifetime(pending.machine, route.pane.tmuxId, route.pane.identityToken)
+                val ref = route.pane.lifetime(pending.machine)
                 val session = controller.awaitSession(ref) { it.managed && it.activePaneId == route.pane.paneId }
                     ?: throw ReviewCallFailure(null, "The linked conversation is no longer available")
                 val target = SessionTarget(pending.machine, session)
@@ -310,7 +310,7 @@ internal fun ComposerEntryDialogs(controller: SkidbladnirController) {
         return
     }
     val share = entry.inbox.find { it.id == entry.offer } ?: return
-    if (controller.state is SkidbladnirUiState.Dashboard || controller.state is SkidbladnirUiState.Terminal) {
+    if (controller.state is SkidbladnirUiState.Dashboard || controller.state is SkidbladnirUiState.Terminal || controller.conversationTarget != null) {
         AlertDialog(onDismissRequest = { entry.offer = null }, title = { Text("Shared content") },
             text = { Text((listOf(share.text) + share.fileLabels + share.warnings)
                 .filter { it.isNotEmpty() }.joinToString("\n"), maxLines = 12) },

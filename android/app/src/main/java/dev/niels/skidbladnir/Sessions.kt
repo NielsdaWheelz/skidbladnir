@@ -76,7 +76,11 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val connection: RemoteConnection? = null,
 )
 
-@Serializable internal data class SessionLifetime(val machine: MachineHandle, val tmuxId: String, val identityToken: String)
+@Serializable internal data class SessionLifetime(
+    val machine: MachineHandle, val tmuxId: String = "", val identityToken: String = "", val conversationId: String? = null,
+) {
+    val address get() = conversationId ?: tmuxId
+}
 
 @Serializable internal data class RawPane(
     val paneId: String,
@@ -123,11 +127,11 @@ internal data class TerminalBinding(val paneId: String, val header: String, val 
 
 /** An [agent] is always the local foreground: the host never reports one beside a [connection]. */
 @Serializable internal data class TmuxSession(
-    val tmuxId: String,
-    val activePaneId: String,
+    val tmuxId: String = "",
+    val activePaneId: String = "",
     val tmuxName: String,
     val nameMode: NameMode,
-    val identityToken: String,
+    val identityToken: String = "",
     val character: CharacterSummary,
     val objective: String? = null,
     val group: GroupLabel? = null,
@@ -150,8 +154,8 @@ internal data class TerminalBinding(val paneId: String, val header: String, val 
     val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
     /** A managed agent renders its conversation; other panes stay terminals. */
     val managed: Boolean get() =
-        open.kind == "managed" && open.target == BranchTarget(tmuxId, identityToken, activePaneId) &&
-            agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL && agent.paneId == activePaneId &&
+        open.kind == "managed" && open.target?.managed == true && tmuxId.isEmpty() && identityToken.isEmpty() && activePaneId.isEmpty() &&
+            agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL &&
             agent.provider != AgentProvider.Unsupported
     val direct: Boolean get() = open.kind == "direct" && agent == null && connection == null && rawPanes.isEmpty() &&
         open.target?.let { !it.root.isNullOrBlank() && it == BranchTarget(tmuxId, identityToken, activePaneId, it.root) } == true && open.paneId == null && open.generation == null
@@ -181,9 +185,12 @@ internal data class TerminalBinding(val paneId: String, val header: String, val 
 
     val isTopLevel: Boolean get() = !parentUnresolved && parent == null
 
+    val conversationId get() = open.target?.takeIf { open.kind == "managed" && it.managed }?.conversationId
+    fun lifetime(machine: MachineHandle) = SessionLifetime(machine, tmuxId, identityToken, conversationId)
+
     /** tmux reuses session ids, so one lifetime is the id plus the gateway's identity token. */
     fun sameLifetime(other: TmuxSession): Boolean =
-        tmuxId == other.tmuxId && identityToken == other.identityToken
+        conversationId == other.conversationId && tmuxId == other.tmuxId && identityToken == other.identityToken
 }
 
 /** The host's presentation for one observation, before the phone's ready and stale overlays. */
@@ -196,7 +203,7 @@ internal data class TerminalBinding(val paneId: String, val header: String, val 
 )
 
 internal data class SessionTarget(val machineHandle: MachineHandle, val session: TmuxSession) {
-    val lifetime: SessionLifetime get() = SessionLifetime(machineHandle, session.tmuxId, session.identityToken)
+    val lifetime: SessionLifetime get() = session.lifetime(machineHandle)
 
     fun sameLifetime(other: SessionTarget): Boolean =
         machineHandle == other.machineHandle && session.sameLifetime(other.session)
@@ -209,7 +216,8 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
     val profiles: List<ProfileChoice>,
     val sessions: List<TmuxSession>,
 ) {
-    val sessionsByTmuxId by lazy { sessions.sortedBy { it.tmuxId.substring(1).toBigInteger() } }
+    val sessionsByTmuxId by lazy { sessions.sortedWith(compareBy<TmuxSession> { it.conversationId != null }
+        .thenBy { it.tmuxId.removePrefix("$").toBigIntegerOrNull() }.thenBy { it.conversationId }) }
 }
 
 @Serializable internal enum class WorkspaceRecoveryState {
@@ -234,7 +242,7 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
 internal fun decodeSessionsResponse(encoded: String): SessionsResponse {
     val inventory = productJson.decodeFromString<SessionsResponse>(encoded)
     val ids = HashSet<String>(inventory.sessions.size)
-    require(inventory.sessions.all { ids.add(it.tmuxId) }) { "duplicate tmux session id" }
+    require(inventory.sessions.all { ids.add(it.conversationId ?: it.tmuxId) }) { "duplicate session address" }
     return inventory
 }
 

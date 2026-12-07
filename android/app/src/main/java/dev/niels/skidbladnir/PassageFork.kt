@@ -33,6 +33,8 @@ import kotlinx.serialization.json.put
             api.requireManagedSession(machine)
             if (claude) beforePut()
             val submitted = api.read<ForkLaunch>(machine, "PUT", path, buildJsonObject {
+                put("launchProtocol", AGENT_LAUNCH_PROTOCOL)
+                put("interface", LaunchMode.Managed.wire)
                 put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
                 put("profile", profile)
                 put("cwd", directory)
@@ -47,10 +49,10 @@ import kotlinx.serialization.json.put
         val target = launch.target
         if (launch.launchId != id) throw ReviewCallFailure(null, "Fork launch identity changed")
         if (launch.state in setOf("unknown", "claimed")) throw ReviewCallFailure(null, "Fork launch pending · open again to check")
-        if (launch.state !in setOf("created", "reattached") || target == null) {
+        if (launch.state !in setOf("created", "reattached") || target?.managed != true) {
             throw ReviewCallFailure(null, launch.reason ?: "Fork launch pending · open again to check")
         }
-        return PaneRef(SessionLifetime(machine, target.tmuxId, target.identityToken), target.paneId)
+        return PaneRef(target.lifetime(machine), target.paneId)
     }
 
     companion object {
@@ -87,7 +89,5 @@ import kotlinx.serialization.json.put
 }
 
 @Serializable private data class ForkLaunch(
-    val launchId: String, val state: String, val target: ForkTarget? = null, val reason: String? = null,
+    val launchId: String, val state: String, val target: BranchTarget? = null, val reason: String? = null,
 )
-
-@Serializable private data class ForkTarget(val tmuxId: String, val identityToken: String, val paneId: String)

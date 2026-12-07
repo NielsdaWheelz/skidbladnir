@@ -81,8 +81,6 @@ internal fun TerminalScreen(
     state: SkidbladnirUiState.Terminal,
     controller: SkidbladnirController,
     onDetach: () -> Unit,
-    onAttachmentPick: (ReviewAttachmentPick) -> Unit,
-    onTranscriptPick: (ConversationReader, LocalTranscript) -> Boolean,
 ) {
     var modifiers by remember(state.attempt) { mutableStateOf(TerminalModifiers()) }
     val sheet = remember(state.attempt) { NavigationSelection(false, controller::claimNavigation) }
@@ -92,8 +90,6 @@ internal fun TerminalScreen(
     val paneAvailable = state.attempt.rawPaneAvailable
     val openNotice = target.session.openNotice
     val inputAdmissible = state.attempt.rawInputAllowed && terminalInputAdmissible(state.attempt.status, state.attempt.viewport)
-    val managed = pane == null && target.session.managed
-    val conversation = managed && controller.conversationShown
     val textSizeSheet = terminalTextSizeSheet(state.textSize, state.attempt.status)
     val recovering = terminalPageLive(state.attempt.status) && state.attempt.viewport == TerminalViewport.TooSmall
     val inventory = state.machine.inventory
@@ -127,8 +123,7 @@ internal fun TerminalScreen(
             presence = presence,
             presenceColor = terminalPresenceColor(state.attempt.status),
             onDetach = onDetach,
-            conversation = if (managed) controller.conversationShown else if (state.excerptDestination != null) false else null,
-            onConversation = controller::showConversation,
+            onConversation = controller::returnToConversation.takeIf { state.excerptDestination != null },
             parentName = target.session.parent?.let { controller.sessionAt(it.machine, it)?.tmuxName },
             onParent = { controller.openParent(target) },
             onSession = { sessionSheet = true },
@@ -173,20 +168,10 @@ internal fun TerminalScreen(
                         }
                     }
 
-                    if (!conversation && openNotice == null && !paneAvailable) {
+                    if (openNotice == null && !paneAvailable) {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
                             if (pane != null) Text("Selected pane is no longer available.", color = Muted)
-                            if (managed && state.excerptDestination != null) {
-                                val shells = state.machine.inventory.lastSnapshot()?.sessions.orEmpty()
-                                Text("Host terminal", color = Muted)
-                                for (session in shells) {
-                                    for (shell in session.rawPanes.filter(session::permitsPane)) ActionRow(
-                                        session.tmuxName + " · " + shell.label, {}, state.machine.canMutate && !state.shellPending,
-                                    ) { controller.selectRawPane(shell, session) }
-                                }
-                                TextButton(onClick = { controller.newTerminalFrom(state.attempt, target.session, fromConversation = true) },
-                                    enabled = state.machine.canMutate && !state.shellPending) { Text("New terminal in project") }
-                            } else RawPaneRows(state, controller)
+                            RawPaneRows(state, controller)
                             TextButton(onClick = controller::refreshRawPanes) { Text("Refresh panes") }
                         }
                     } else if (paneAvailable && textSize == TerminalTextSizeState.Unavailable &&
@@ -214,15 +199,11 @@ internal fun TerminalScreen(
                 )
             }
 
-            if (recovering && !conversation) {
+            if (recovering) {
                 TerminalTooSmall(onTextSize = controller::openTextSize)
             }
             openNotice?.let { TerminalWaiting(it) }
-            if (conversation) key(target.pane) {
-                ConversationScreen(target, controller, onAttachmentPick, onTranscriptPick,
-                    covered = sessionSheet || state.close != null || state.rename != null || textSizeSheet != null ||
-                        controller.inspectingClose != null)
-            }
+
         }
         // The deck's ground continues under the navigation bar or keyboard.
         // A separate band, not deck padding, so the recovery overlay above
@@ -272,8 +253,7 @@ private fun TerminalRail(
     presence: String,
     presenceColor: Color,
     onDetach: () -> Unit,
-    conversation: Boolean?,
-    onConversation: (Boolean) -> Unit,
+    onConversation: (() -> Unit)?,
     parentName: String?,
     onParent: () -> Unit,
     onSession: () -> Unit,
@@ -298,8 +278,8 @@ private fun TerminalRail(
             ) {
                 Text("Detach", color = Gold, style = MaterialTheme.typography.labelLarge)
             }
-            if (conversation != null) TextButton(onClick = { onConversation(!conversation) }) {
-                Text(if (conversation) "Terminal" else "Conversation")
+            if (onConversation != null) TextButton(onClick = onConversation) {
+                Text("Conversation")
             }
             if (parentName != null) TextButton(onClick = onParent) { Text("↑ ${parentName.take(12)}", maxLines = 1) }
             CloseDetailsButton(controller)

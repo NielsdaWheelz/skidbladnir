@@ -30,7 +30,14 @@ private val branchJson = Json(productJson) { explicitNulls = true }
     val id: String, val child: SessionLifetime, val expected: Relationship, val parent: SessionLifetime?,
 )
 @Serializable private data class EditReceipt(val disposition: String, val edit: ParentEdit? = null)
-@Serializable internal data class BranchTarget(val tmuxId: String, val identityToken: String, val paneId: String, val root: String? = null)
+@Serializable internal data class BranchTarget(
+    val tmuxId: String = "", val identityToken: String = "", val paneId: String = "",
+    val root: String? = null, val conversationId: String? = null,
+) {
+    val managed get() = conversationId != null && runCatching { UUID.fromString(conversationId).toString() }.getOrNull() == conversationId &&
+        tmuxId.isEmpty() && identityToken.isEmpty() && paneId.isEmpty() && root == null
+    fun lifetime(machine: MachineHandle) = SessionLifetime(machine, tmuxId, identityToken, conversationId)
+}
 @Serializable internal data class BranchNode(
     val target: BranchTarget, val name: String,
     val relationship: Relationship, val children: List<Registration>,
@@ -142,7 +149,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
 
     private suspend inline fun <T> request(
         ref: SessionLifetime, body: BranchRequest, status: Int, crossinline decode: (String) -> T,
-    ): T = GatewayClient.call(credential(ref.machine), "POST", listOf("v1", "sessions", ref.tmuxId, "branch"),
+    ): T = GatewayClient.call(credential(ref.machine), "POST", listOf("v1", "sessions", ref.address, "branch"),
         branchJson.encodeToString(body), status, { decode(it) }).requireSuccess()
 
     private suspend fun change(ref: SessionLifetime, body: BranchRequest) =
@@ -155,8 +162,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         if (advertised.handle != machine) refuse("the machine identity changed.")
         if (advertised.branchProtocol != BRANCH_PROTOCOL) throw BranchFailure(GatewayFailure.Api(
             ApiErrorCode.BranchProtocolMismatch, "${host.machine.label.text} needs an upgrade for session branches.", MutationDispatch.NotSent))
-        if (subject != null && inventory.sessions.any { it.tmuxId == subject.tmuxId &&
-                it.identityToken == subject.identityToken && it.parentUnresolved }) refuse("parent relationship unresolved.")
+        if (subject != null && inventory.sessions.any { it.lifetime(machine) == subject && it.parentUnresolved }) refuse("parent relationship unresolved.")
     }
 
     // A restore can move bookkeeping to a replacement. A refused write plus a proven mapping
@@ -290,7 +296,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             return GatewayResult.Failure(refusal.copy(message = refusal.message + warning))
         }
         val target = receipt.target ?: receipt.terminal ?: return unknown()
-        val child = SessionLifetime(machine, target.tmuxId, target.identityToken)
+        val child = target.lifetime(machine)
         return try {
             if (parent != null) {
                 if (receipt.state == "reattached") return unknown()
@@ -304,7 +310,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             val inventory = GatewayClient.listSessions(destination).requireSuccess()
             if (inventory.machine.handle != machine) return unknown()
             val session = inventory.sessions.singleOrNull {
-                it.tmuxId == target.tmuxId && it.identityToken == target.identityToken &&
+                it.lifetime(machine) == child &&
                     it.activePaneId == target.paneId && it.managed == (choice.mode == LaunchMode.Managed && refusal == null)
             } ?: return unknown()
             GatewayResult.Success(CreatedChild(session, refusal = refusal))
@@ -355,7 +361,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         request(ref, BranchRequest("inspect", ref.identityToken), 200) { branchJson.decodeFromString<BranchNode>(it) }
 
     private fun BranchNode.resolve(ref: SessionLifetime): SessionLifetime {
-        val current = SessionLifetime(ref.machine, target.tmuxId, target.identityToken)
+        val current = target.lifetime(ref.machine)
         if (ref != current && ref !in previous) refuse("session identity unresolved. review the branch again.")
         return current
     }
@@ -398,7 +404,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             val ref = inbound?.registration?.child ?: target.lifetime
             if (checked.add(ref.machine)) checkWriter(ref.machine, ref)
             val node = if (inbound == null) inspect(ref) else inspectChild(inbound, previousParents) ?: return false
-            val current = SessionLifetime(ref.machine, node.target.tmuxId, node.target.identityToken)
+            val current = node.target.lifetime(ref.machine)
             if (inbound == null && current != ref) refuse("session replaced. review the branch again.")
             if (!seen.add(current)) refuse("the branch changed. review it again.")
             if (node.pending) refuse("${node.name} has an unresolved child creation. nothing closed.")

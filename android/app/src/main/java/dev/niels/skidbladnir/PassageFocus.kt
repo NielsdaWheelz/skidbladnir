@@ -47,8 +47,7 @@ internal fun ReportPassageFocus(
         // can be killed without a callback and cannot attest to a continuing blur.
         val reporting = lifecycle.coroutineScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                if ((controller.state as? SkidbladnirUiState.Terminal)?.target?.pane == pane &&
-                    controller.conversationShown) {
+                if (controller.conversationTarget?.pane == pane) {
                     controller.observeFocus(view, pane.lifetime.machine, target, epoch)
                 }
             }

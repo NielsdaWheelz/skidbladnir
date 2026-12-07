@@ -64,7 +64,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
 }
 
 /**
- * A managed session's live conversation over its held terminal: the window, the local shelf, the shared
+ * A managed session's live conversation: the window, the local shelf, the shared
  * main draft or a private note, and the child question. Touch saves a selection when it is released.
  */
 @OptIn(ExperimentalFoundationApi::class)

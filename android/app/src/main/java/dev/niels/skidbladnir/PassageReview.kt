@@ -245,8 +245,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             workCurrent = false
             throw failure
         }
-        workCurrent = page.session == pane.lifetime && page.target?.word("paneId") == pane.paneId &&
-            page.target.objectAt("session") == productJson.encodeToJsonElement(pane.lifetime) && !page.epoch.isNullOrEmpty()
+        workCurrent = page.session == pane.lifetime && pane.matches(page.target) && !page.epoch.isNullOrEmpty()
         val retainedPane = page.session == pane.lifetime && page.target == null && page.activity == "offline"
         if (!(workCurrent || retainedPane) || expected != null && page.conversation != expected) {
             workCurrent = false

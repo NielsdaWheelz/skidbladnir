@@ -21,6 +21,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import okio.utf8Size
 
@@ -43,6 +44,8 @@ internal sealed interface SkidbladnirUiState {
         val needsInputSettled: Boolean = true,
         val stop: TerminalStop? = null,
     ) : SkidbladnirUiState
+
+    data class Conversation(val target: SessionTarget, val shellPending: Boolean = false) : SkidbladnirUiState
 
     data class Terminal(
         val machine: MachineState,
@@ -188,6 +191,8 @@ internal class SkidbladnirController(
     val reviewGateway = ReviewGateway(machines::credential, applicationContext.noBackupFilesDir, app)
     val composerEntry = ComposerEntry(applicationContext, this, app)
 
+    val conversationTarget get() = (state as? SkidbladnirUiState.Conversation)?.target
+
     val entryReady get() = foreground != null && state != SkidbladnirUiState.Booting
 
     fun showEntryTarget(target: SessionTarget) {
@@ -196,10 +201,7 @@ internal class SkidbladnirController(
             throw ReviewCallFailure(null, "Finish the open form, then open the conversation link again")
         savedComposer = null
         inspectingClose = null
-        val shown = state as? SkidbladnirUiState.Terminal
-        if (shown?.target?.pane != target.pane || shown.attempt.rawPane != null) {
-            enterTerminal(target.machineHandle, target.session, rawPane = null)
-        } else showConversation(true)
+        if (conversationTarget?.pane != target.pane) enterTerminal(target.machineHandle, target.session, rawPane = null)
     }
     fun retryPassageFocusClose(report: PassageFocusReport) {
         app.launch { reviewGateway.retryPassageFocusClose(report) }
@@ -215,15 +217,11 @@ internal class SkidbladnirController(
         val machine = machines[pane.lifetime.machine]
         machine != null && draft.composerPage?.target != null && (!machine.canMutate || draft.outbox.isNotEmpty() ||
             draft.hasPrivateWordsOrFiles && machine.inventory.lastSnapshot()?.sessions.orEmpty().none {
-                it.tmuxId == pane.lifetime.tmuxId && it.identityToken == pane.lifetime.identityToken && it.activePaneId == pane.paneId
+                it.lifetime(pane.lifetime.machine) == pane.lifetime && it.activePaneId == pane.paneId
             })
     }
     private val freshContexts = mutableStateMapOf<Pair<String, String>, FreshThreadState>()
     private val keepFullHistory = mutableStateMapOf<Pair<String, String>, Boolean>()
-    /** Managed sessions show their conversation over a held terminal; native sessions stay terminals. */
-    var conversationShown by mutableStateOf(true)
-        private set
-
     init {
         // Hard cut: retired passage reviews, drafts and unfinished sends are abandoned, never replayed.
         val retiredDraft = Regex("""review-t-[0-9a-f]{16}\.json(?:\.new)?""")
@@ -241,10 +239,10 @@ internal class SkidbladnirController(
     suspend fun openClaimedFork(source: SessionTarget, fork: PassageFork) {
         val pane = drafts(source).claimFork(fork)
         reader(pane).poll(fork.expectedConversation())
-        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != source.pane) return
+        if (conversationTarget?.pane != source.pane) return
         val life = pane.lifetime
         claimNavigation()
-        openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
+        openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId, life.conversationId), managed = true)
     }
 
     suspend fun switchProvider(parent: SessionTarget, profile: ProfileChoice?) {
@@ -252,25 +250,25 @@ internal class SkidbladnirController(
         val (attempt, receipt) = old.switchProvider(profile)
         val result = receipt.target
         if (receipt.state != "created" || result == null) throw ReviewCallFailure(null, "Switch pending · check provider again")
-        val tmux = result.word("tmuxId") ?: throw ReviewCallFailure(null, "Receiving session unavailable")
-        val identity = result.word("identityToken") ?: throw ReviewCallFailure(null, "Receiving session changed")
-        val id = result.word("paneId") ?: throw ReviewCallFailure(null, "Receiving pane unavailable")
-        val lifetime = SessionLifetime(parent.machineHandle, tmux, identity)
-        val next = PaneRef(lifetime, id)
-        val session = awaitSession(lifetime) { it.activePaneId == id && it.managed && it.agent?.profile == attempt.profile.key }
+        val destination = productJson.decodeFromJsonElement<BranchTarget>(result)
+        if (!destination.managed || destination.conversationId != parent.lifetime.conversationId || receipt.thread != destination.conversationId) {
+            throw ReviewCallFailure(null, "Receiving conversation changed")
+        }
+        val lifetime = destination.lifetime(parent.machineHandle)
+        val next = PaneRef(lifetime, "")
+        val session = awaitSession(lifetime) { it.managed && it.agent?.profile == attempt.profile.key }
         val expected = ReviewConversation(attempt.profile.provider.name, attempt.profile.accountScope, receipt.thread)
         val reader = reader(next)
         reader.poll(expected, fullPage = true)
         val newPage = reader.latest
-        if (next == parent.pane || session?.activePaneId != id || !session.managed || !reader.workCurrent ||
+        if (session?.managed != true || !reader.workCurrent || newPage?.epoch == attempt.epoch ||
             newPage?.conversation != expected || newPage.target?.word("profile") != attempt.profile.key.encoded) {
             throw ReviewCallFailure(null, "Receiving session changed · check again")
         }
         val newDraft = drafts(next)
         newDraft.observe(newPage)
-        newDraft.receiveSwitch(attempt, old)
         old.switched(attempt.id)
-        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane == parent.pane) {
+        if (conversationTarget?.pane == parent.pane) {
             openTerminal(SessionTarget(parent.machineHandle, session))
         }
     }
@@ -279,38 +277,33 @@ internal class SkidbladnirController(
         val source = requireNotNull(receipt.sideChatFrom)
         val child = requireNotNull(receipt.child)
         val ready = requireNotNull(receipt.ready)
-        val id = child.word("tmuxId")
-        val identity = child.word("identityToken")
-        val paneId = child.word("paneId")
+        val address = productJson.decodeFromJsonElement<BranchTarget>(child)
         val thread = ready.word("thread")
         val provider = ready.objectAt("foreground")?.word("provider")
         val account = ready.word("account")
-        if (id.isNullOrEmpty() || identity.isNullOrEmpty() || paneId.isNullOrEmpty() || thread.isNullOrEmpty() ||
+        if (!address.managed || address.conversationId != thread || thread.isNullOrEmpty() ||
             provider.isNullOrEmpty() || account.isNullOrEmpty() || thread != receipt.asideId || thread == source.target.word("thread") ||
             ready.word("profile") != source.target.word("profile") || account != source.target.word("account") ||
             provider != source.target.objectAt("foreground")?.word("provider")) {
             throw ReviewCallFailure(null, "Side chat receipt changed · check again")
         }
-        val lifetime = SessionLifetime(parent.machineHandle, id, identity)
-        if (lifetime == parent.lifetime || ready.word("paneId") != paneId ||
-            ready["session"] != productJson.encodeToJsonElement(lifetime)) {
-            throw ReviewCallFailure(null, "Side chat target changed · check again")
-        }
-        val childPane = PaneRef(lifetime, paneId)
+        val lifetime = address.lifetime(parent.machineHandle)
+        val childPane = PaneRef(lifetime, address.paneId)
+        if (lifetime == parent.lifetime || !childPane.matches(ready)) throw ReviewCallFailure(null, "Side chat target changed · check again")
         val childReader = reader(childPane)
         childReader.poll(ReviewConversation(provider, account, thread), fullPage = true)
         val page = childReader.latest
         val session = awaitSession(lifetime)
         if (!childReader.workCurrent || page?.target != ready || page.epoch != receipt.readyEpoch ||
-            page.environmentId != source.environmentId || session?.activePaneId != paneId || !session.managed ||
-            (state as? SkidbladnirUiState.Terminal)?.target?.pane != parent.pane) {
+            page.environmentId != source.environmentId || session?.managed != true ||
+            conversationTarget?.pane != parent.pane) {
             throw ReviewCallFailure(null, "Side chat target unavailable · check again")
         }
         val parentDraft = drafts(parent)
         parentDraft.sendSideChatQuestion(receipt, drafts(childPane))
-        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != parent.pane) return
+        if (conversationTarget?.pane != parent.pane) return
         parentDraft.finishSideChat(receipt)
-        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane == parent.pane) {
+        if (conversationTarget?.pane == parent.pane) {
             openTerminal(SessionTarget(parent.machineHandle, session))
         }
     }
@@ -321,10 +314,10 @@ internal class SkidbladnirController(
         if (pick.question == null) reader.composer = if (pick.note) Composer.Note else Composer.Main
         if (pick.onPhone || pick.question == null && machines[pane.lifetime.machine]?.canMutate == false) {
             savedComposer = drafts(pane) to (if (pick.note) Composer.Note else Composer.Main)
-        } else if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != pane) {
+        } else if (conversationTarget?.pane != pane) {
             val life = pane.lifetime
             claimNavigation()
-            openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
+            openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId, life.conversationId), managed = true)
         }
         if (uris.isNotEmpty() || pick.question != null) app.launch {
             val draft = drafts(pane)
@@ -347,34 +340,22 @@ internal class SkidbladnirController(
     }
 
     fun returnFromTranscriptPicker(pane: PaneRef) {
-        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane == pane) return
+        if (conversationTarget?.pane == pane) return
         val life = pane.lifetime
         claimNavigation()
-        openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
+        openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId, life.conversationId), managed = true)
     }
 
-    fun showConversation(shown: Boolean) {
-        val current = state as? SkidbladnirUiState.Terminal
-        val destination = current?.excerptDestination
-        if (!shown && current != null && current.target.session.managed && current.attempt.rawPane == null) {
-            val origin = excerptDestination(current)
-            if (origin == null) {
-                notificationFailure("Wait for the conversation to load")
-                return
-            }
-            state = current.copy(excerptDestination = origin)
-        }
-        if (shown && destination != null && current.attempt.rawPane != null) {
-            val session = sessionAt(destination.pane.lifetime.machine, destination.pane.lifetime)
-            if (session == null || session.activePaneId != destination.pane.paneId || !session.managed) {
-                notificationFailure("Original conversation unavailable")
-                return
-            }
-            claimNavigation()
-            enterTerminal(destination.pane.lifetime.machine, session, null)
+    fun returnToConversation() {
+        val destination = (state as? SkidbladnirUiState.Terminal)?.excerptDestination ?: return
+        val ref = destination.pane.lifetime
+        val session = sessionAt(ref.machine, ref)
+        if (session?.managed != true) {
+            notificationFailure("Original conversation unavailable")
             return
         }
-        conversationShown = shown
+        claimNavigation()
+        enterTerminal(ref.machine, session, null)
     }
 
     /** Open a citation's own session and light up its original there; back returns to [from]. */
@@ -390,7 +371,6 @@ internal class SkidbladnirController(
             try {
                 reader(target).jump(citation, from)
                 openTerminal(target)
-                conversationShown = true
                 return
             } catch (failure: ReviewCallFailure) {
                 if (failure.wireCode in setOf("ReviewPositionUnavailable", "PassageWorkerMismatch", "PassageProtocolMismatch")) throw failure
@@ -478,7 +458,7 @@ internal class SkidbladnirController(
         val carry = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> forgeCarry(current).takeUnless { it == ForgeCarry(null, null) }
             SkidbladnirUiState.Booting -> retainedForgeCarry
-            is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Terminal -> null
+            is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Terminal, is SkidbladnirUiState.Conversation -> null
         }
         retainedForgeCarry = carry
         state = SkidbladnirUiState.Booting
@@ -573,7 +553,7 @@ internal class SkidbladnirController(
                     )
                 },
             )
-            is SkidbladnirUiState.Terminal -> publishDashboard()
+            is SkidbladnirUiState.Terminal, is SkidbladnirUiState.Conversation -> publishDashboard()
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> Unit
         }
     }
@@ -750,7 +730,7 @@ internal class SkidbladnirController(
             composerEntry.notice = "Finish the open form first · the share is saved"
             return
         }
-        if (state is SkidbladnirUiState.Terminal) detachToSessions()
+        if (state is SkidbladnirUiState.Terminal || conversationTarget != null) detachToSessions()
         val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
         if (dashboard.close != null || dashboard.groupEditor != null) return
         val pinned = share.forge
@@ -1668,13 +1648,11 @@ internal class SkidbladnirController(
         openSessionReference(NotificationKey(lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken, pane.paneId), managed = false)
     }
 
-    private fun excerptDestination(source: SkidbladnirUiState.Terminal): TerminalDraftTarget? {
-        source.excerptDestination?.let { return it }
-        if (!source.target.session.managed || !conversationShown || source.attempt.rawPane != null) return null
-        val reader = reader(source.target)
+    private fun excerptDestination(target: SessionTarget): TerminalDraftTarget? {
+        val reader = reader(target)
         val page = reader.latest?.takeIf { reader.workCurrent } ?: return null
         val editor = page.editor ?: return null
-        return TerminalDraftTarget(source.target.pane, page.conversation ?: return null, page.epoch ?: return null,
+        return TerminalDraftTarget(target.pane, page.conversation ?: return null, page.epoch ?: return null,
             editor.id, editor.revision)
     }
 
@@ -1721,17 +1699,13 @@ internal class SkidbladnirController(
         }
     }
 
-    fun newTerminalFrom(attempt: TerminalAttachment, shown: TmuxSession, fromConversation: Boolean = false) {
+    fun newTerminalFrom(attempt: TerminalAttachment, shown: TmuxSession) {
         val source = state as? SkidbladnirUiState.Terminal ?: return
         val remote = shown.connection != null
         if (source.attempt != attempt || source.target.session.activePaneId != shown.activePaneId ||
             remote != (source.target.session.connection != null) ||
             source.shellPending || source.close != null || source.rename != null || source.stop != null) return
-        if (fromConversation) {
-            val destination = source.excerptDestination ?: return
-            if (conversationShown || attempt.rawPane != null || !source.target.session.managed || remote ||
-                destination.pane != source.target.pane || !source.machine.canMutate) return
-        } else if (!terminalActionAdmissible(source.machine.canMutate, attempt.status)) return
+        if (!terminalActionAdmissible(source.machine.canMutate, attempt.status)) return
         val handle = source.target.machineHandle
         if (!machines.canMutate(handle)) return
         claimNavigation()
@@ -1754,14 +1728,14 @@ internal class SkidbladnirController(
     }
 
     fun runOutputCommand(target: SessionTarget, run: ReviewShellRun) {
-        val source = state as? SkidbladnirUiState.Terminal ?: return
+        val source = state as? SkidbladnirUiState.Conversation ?: return
         val reader = reader(target)
-        if (source.target.pane != target.pane || source.attempt.rawPane != null || !conversationShown ||
-            !reader.workCurrent || reader.latest?.epoch != run.epoch || reader.latest?.target != run.target ||
-            source.shellPending || source.close != null || source.rename != null || source.stop != null ||
-            !machines.canMutate(target.machineHandle)) return
+        if (source.target.pane != target.pane || !reader.workCurrent || reader.latest?.epoch != run.epoch ||
+            reader.latest?.target != run.target || source.shellPending || !machines.canMutate(target.machineHandle)) return
         claimNavigation()
-        createLocalTerminal(source) { credential ->
+        val pending = source.copy(shellPending = true)
+        state = pending
+        machines.mutate(target.machineHandle, Reservation.Inventory, { credential ->
             GatewayClient.call(credential, "POST", listOf("v1", "reviews", target.lifetime.reviewHandle, "shell-blocks"),
                 productJson.encodeToString(ReviewShellRun.serializer(), run), 201, { raw ->
                     decodeCreatedSession(raw).also { session ->
@@ -1770,6 +1744,18 @@ internal class SkidbladnirController(
                             pane.paneId == session.activePaneId && pane.generation.isNotBlank())
                     }
                 })
+        }) { _, result ->
+            machines.refresh(target.machineHandle)
+            val active = state as? SkidbladnirUiState.Conversation ?: return@mutate
+            if (active.target.lifetime != target.lifetime || !active.shellPending) return@mutate
+            state = active.copy(shellPending = false)
+            when (result) {
+                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(target.machineHandle, result.value), excerptDestination(target))
+                is GatewayResult.Failure -> {
+                    if (gatewayRefusedBeforeDispatch(result.failure)) machines.settle(target.machineHandle) else machines.fail(target.machineHandle, result.failure)
+                    notificationFailure(gatewayFailureMessage(result.failure))
+                }
+            }
         }
     }
 
@@ -1782,7 +1768,7 @@ internal class SkidbladnirController(
             val current = state as? SkidbladnirUiState.Terminal ?: return@mutate
             if (current.attempt != source.attempt || !current.shellPending) return@mutate
             when (result) {
-                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(handle, result.value), excerptDestination(source))
+                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(handle, result.value), source.excerptDestination)
                 is GatewayResult.Failure -> {
                     val definite = gatewayRefusedBeforeDispatch(result.failure)
                     if (definite) machines.settle(handle) else machines.fail(handle, result.failure)
@@ -1910,7 +1896,7 @@ internal class SkidbladnirController(
                         is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
                         is GatewayResult.Success -> {
                             val session = result.value.sessions.singleOrNull {
-                                it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken &&
+                                it.conversationId == open.key.conversationId && it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken &&
                                     it.activePaneId == open.key.paneId && (open.managed == null || it.managed == open.managed)
                             }
                             if (session == null) {
@@ -1982,8 +1968,11 @@ internal class SkidbladnirController(
         }
         attachment?.detach()
         textSize.sheet(open = false)
-        conversationShown = true
         val target = SessionTarget(handle, session)
+        if (session.managed && rawPane == null) {
+            state = SkidbladnirUiState.Conversation(target)
+            return
+        }
         state = SkidbladnirUiState.Terminal(
             machine = machine,
             machines = machines.all,
@@ -2106,7 +2095,7 @@ internal class SkidbladnirController(
         val selected = observed.rawPanes.singleOrNull(pane::sameBinding) ?: return
         if (current.attempt.rawPane?.sameBinding(selected) == true && current.attempt.status is TerminalUiStatus.Connected) return
         claimNavigation()
-        enterTerminal(current.target.machineHandle, observed, selected, excerptDestination(current))
+        enterTerminal(current.target.machineHandle, observed, selected, current.excerptDestination)
     }
 
     fun refreshRawPanes() {
@@ -2129,7 +2118,7 @@ internal class SkidbladnirController(
     }
 
     fun detachToSessions() {
-        if (state is SkidbladnirUiState.Terminal) claimNavigation()
+        if (state is SkidbladnirUiState.Terminal || conversationTarget != null) claimNavigation()
         val presented = attachment?.presented == true
         attachment?.detach()
         publishDashboard()
@@ -2157,13 +2146,13 @@ internal class SkidbladnirController(
                 attachment?.resetInputState()
                 current.copy(stop = stop)
             }
-            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> return
+            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Conversation -> return
         }
         machines.mutate(handle, Reservation.None, { GatewayClient.stopTerminal(it, target) }) { _, result ->
             state = when (val latest = state) {
                 is SkidbladnirUiState.Dashboard -> if (latest.stop === stop) latest.copy(stop = null) else latest
                 is SkidbladnirUiState.Terminal -> if (latest.stop === stop) latest.copy(stop = null) else latest
-                SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> latest
+                SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Conversation -> latest
             }
             val message = when (result) {
                 is GatewayResult.Success -> terminalStopMessage(result.value)
@@ -2213,7 +2202,7 @@ internal class SkidbladnirController(
                 } else {
                     return
                 }
-            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> return
+            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Conversation -> return
         }
         claimNavigation()
         foreground?.launch {
@@ -2235,7 +2224,7 @@ internal class SkidbladnirController(
         val next = when (current) {
             is SkidbladnirUiState.Dashboard -> if (current.close?.pending == true) current else current.copy(close = null)
             is SkidbladnirUiState.Terminal -> if (current.close?.pending == true) current else current.copy(close = null)
-            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> current
+            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Conversation -> current
         }
         if (next != current) {
             claimNavigation()
@@ -2248,7 +2237,7 @@ internal class SkidbladnirController(
         val close = when (current) {
             is SkidbladnirUiState.Dashboard -> current.close
             is SkidbladnirUiState.Terminal -> current.close
-            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> null
+            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Conversation -> null
         } ?: return
         val plan = close.plan ?: return
         if (closeActions.pending || close.pending || !machines.canMutate(close.target.machineHandle)) return
@@ -2334,6 +2323,10 @@ internal class SkidbladnirController(
                 state = current.copy(close = current.close?.afterAuthorityChange(setOf(handle)))
                 pendingDashboardNotice = message
             }
+            is SkidbladnirUiState.Conversation -> if (current.target.machineHandle == handle) {
+                dashboardEntry.resetViewportAfterAccessLoss()
+                publishDashboard(notice = message)
+            } else pendingDashboardNotice = message
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> pendingDashboardNotice = message
         }
     }
@@ -2355,22 +2348,17 @@ internal class SkidbladnirController(
                     } else recovery,
                 )
             }
+            is SkidbladnirUiState.Conversation -> {
+                val observed = machines[current.target.machineHandle]?.inventory?.observedSession(current.target.session)
+                if (observed?.managed == true) current.copy(target = SessionTarget(current.target.machineHandle, observed)) else current
+            }
             is SkidbladnirUiState.Terminal -> all.firstOrNull { it.machine.handle == current.target.machineHandle }?.let { machine ->
                 // The inventory can update the current foreground and retire a raw binding.
                 val session = (machine.inventory as? InventoryState.Fresh)?.observedSession(current.target.session)?.takeIf {
                     inventoryRead == machine.machine.handle || it.activePaneId == current.target.session.activePaneId
                 }
                 if (session != null) {
-                    // The old writer deliberately exits before its successor is ready.
-                    // Keep its managed reader and receipt until the switch resolves.
-                    // Settlement can also close the writer while its app-level dialog is open.
-                    val reader = readers[current.target.pane]
-                    val draft = drafts[current.target.pane]
-                    val heldQuestion = !session.managed && conversationShown && (reader?.messageQuestionOpen == true ||
-                        draft != null && draft.answerAttempts.any { it.decision != null && it.belongsTo(draft.composerPage?.target) })
-                    if (draft?.providerSwitch == null && reader?.visibilityOpen != true && !heldQuestion) {
-                        current.attempt.observe(session)
-                    }
+                    current.attempt.observe(session)
                 } else if (inventoryRead == machine.machine.handle && machine.inventory is InventoryState.Fresh &&
                     current.attempt.rawPane != null
                 ) {

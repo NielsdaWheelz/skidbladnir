@@ -317,7 +317,8 @@ internal data class VisibleSession(
 }
 
 internal fun dashboardCardKey(lifetime: SessionLifetime) = DashboardCardKey(
-    dashboardFingerprint("skidbladnir.dashboard-card.v1", lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken),
+    if (lifetime.conversationId != null) dashboardFingerprint("skidbladnir.conversation-card.v1", lifetime.machine.encoded, lifetime.conversationId)
+    else dashboardFingerprint("skidbladnir.dashboard-card.v1", lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken),
 )
 
 internal enum class ApiErrorCode {

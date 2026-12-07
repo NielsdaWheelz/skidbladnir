@@ -200,7 +200,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         return listOfNotNull(label, reason.replace('_', ' '), reset).joinToString(" · ")
     }
 }
-private const val AGENT_LAUNCH_PROTOCOL = "agent-launch/1"
+internal const val AGENT_LAUNCH_PROTOCOL = "agent-launch/1"
 
 @Serializable internal data class AgentLaunchSupport(
     val gateway: String, val agentLaunch: String? = null, val managedGateway: String? = null, val managedWorker: String? = null,
@@ -419,11 +419,12 @@ internal object GatewayClient {
         return call(credential, if (body == null) "GET" else "PUT", listOf("v1", "agent-sessions", id), body, 200, { encoded ->
             productJson.decodeFromString<AgentLaunchReceipt>(encoded).also { receipt ->
                 require(receipt.launchId == id)
-                fun BranchTarget.exact() = identityToken.isNotBlank() &&
+                fun BranchTarget.exact() = managed || conversationId == null && identityToken.isNotBlank() &&
                     tmuxId.matches(Regex("[$][0-9]+")) && paneId.matches(Regex("%[0-9]+"))
                 when (receipt.state) {
-                    "created", "reattached" -> require(receipt.target?.exact() == true && receipt.terminal == null)
-                    "refused" -> require(receipt.target == null && !receipt.reason.isNullOrBlank() && receipt.terminal?.exact() != false)
+                    "created", "reattached" -> require(receipt.target?.exact() == true &&
+                        receipt.target.managed == (receipt.mode == LaunchMode.Managed.wire) && receipt.terminal == null)
+                    "refused" -> require(receipt.target == null && !receipt.reason.isNullOrBlank() && receipt.terminal?.let { it.exact() && !it.managed } != false)
                     "claimed", "unknown" -> require(receipt.target?.exact() != false && receipt.terminal == null)
                     else -> throw IllegalArgumentException("invalid launch receipt")
                 }
@@ -452,7 +453,7 @@ internal object GatewayClient {
     )
 
     suspend fun closeTerminal(credential: MachineCredential, session: SessionLifetime, closeId: String): GatewayResult<Unit> = call(
-        credential, "DELETE", listOf("v1", "sessions", session.tmuxId),
+        credential, "DELETE", listOf("v1", "sessions", session.conversationId ?: session.tmuxId),
         productJson.encodeToString(CloseTerminalRequest(session.identityToken, closeId, BRANCH_PROTOCOL)), 204, {},
     )
 
@@ -462,13 +463,13 @@ internal object GatewayClient {
         expected: SessionNaming,
         naming: SessionNaming,
     ): GatewayResult<Unit> = call(
-        credential, "PATCH", listOf("v1", "sessions", target.session.tmuxId),
+        credential, "PATCH", listOf("v1", "sessions", target.lifetime.address),
         productJson.encodeToString(RenameSessionRequest(target.session.identityToken, expected.toWire(), naming.toWire())),
         204, {},
     )
 
     suspend fun setSessionGroup(credential: MachineCredential, target: SessionTarget, label: GroupLabel?): GatewayResult<Unit> = call(
-        credential, "PUT", listOf("v1", "sessions", target.session.tmuxId, "group"),
+        credential, "PUT", listOf("v1", "sessions", target.lifetime.address, "group"),
         productJson.encodeToString(GroupRequest(target.session.identityToken, label?.text.orEmpty())), 204, {},
     )
 

@@ -45,12 +45,24 @@ internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-2
 internal fun reviewDigest(value: String): String = sha256(value.encodeToByteArray())
 
 internal val SessionLifetime.reviewHandle: String
-    get() = "t-" + reviewDigest(productJson.encodeToString(listOf("skid-terminal-handle", machine.encoded, tmuxId, identityToken))).take(16)
+    get() = "t-" + reviewDigest(productJson.encodeToString(if (conversationId == null)
+        listOf("skid-terminal-handle", machine.encoded, tmuxId, identityToken) else listOf("skid-conversation-handle", machine.encoded, conversationId))).take(16)
 
 /** One pane of one session lifetime: the address every passage read and write names. */
 @Serializable internal data class PaneRef(val lifetime: SessionLifetime, val paneId: String) {
     fun wire() = buildJsonObject {
-        put("tmuxId", lifetime.tmuxId); put("identityToken", lifetime.identityToken); put("paneId", paneId)
+        if (lifetime.conversationId != null) put("conversationId", lifetime.conversationId)
+        else {
+            put("tmuxId", lifetime.tmuxId)
+            put("identityToken", lifetime.identityToken)
+            put("paneId", paneId)
+        }
+    }
+
+    fun matches(actor: JsonObject?): Boolean {
+        val session = actor?.objectAt("session") ?: return false
+        val ref = runCatching { productJson.decodeFromJsonElement<SessionLifetime>(session) }.getOrNull()
+        return ref == lifetime && actor.word("paneId").orEmpty() == paneId
     }
 }
 

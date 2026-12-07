@@ -9,12 +9,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -197,7 +201,7 @@ internal fun SkidbladnirApp(
     BackHandler(
         enabled = state is SkidbladnirUiState.FleetConnect && fleetReconnectCanCancel(state),
     ) { controller.cancelFleetReconnect() }
-    BackHandler(enabled = state is SkidbladnirUiState.Terminal, onBack = controller::detachToSessions)
+    BackHandler(enabled = state is SkidbladnirUiState.Terminal || state is SkidbladnirUiState.Conversation, onBack = controller::detachToSessions)
     if (state is SkidbladnirUiState.FleetConnect && state.phase == FleetConnectPhase.Scanning) {
         LaunchedEffect(state) {
             scanner.scan(
@@ -229,12 +233,19 @@ internal fun SkidbladnirApp(
             controller = controller,
             onNotificationSetup = onNotificationSetup,
         )
+        is SkidbladnirUiState.Conversation -> key(state.target.lifetime) {
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                TextButton(onClick = controller::detachToSessions) {
+                    Text("Sessions · ${state.target.session.tmuxName}")
+                }
+                ConversationScreen(state.target, controller, onAttachmentPick, onTranscriptPick,
+                    covered = controller.inspectingClose != null)
+            }
+        }
         is SkidbladnirUiState.Terminal -> TerminalScreen(
             state = state,
             controller = controller,
             onDetach = controller::detachToSessions,
-            onAttachmentPick = onAttachmentPick,
-            onTranscriptPick = onTranscriptPick,
         )
     }
 }

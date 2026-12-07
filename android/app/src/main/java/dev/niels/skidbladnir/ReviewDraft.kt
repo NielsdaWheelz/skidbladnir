@@ -464,8 +464,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (target != null && next.conversation != null && !next.epoch.isNullOrBlank() &&
             target.objectAt("foreground")?.word("provider") == next.conversation.provider &&
             target.word("account") == next.conversation.account && target.word("thread") == next.conversation.thread &&
-            target.word("paneId") == pane.paneId && next.session == pane.lifetime &&
-            target.objectAt("session") == productJson.encodeToJsonElement(pane.lifetime) &&
+            pane.matches(target) && next.session == pane.lifetime &&
             MANAGED_SESSION_PROTOCOL in next.capabilities) {
             // Keep only the facts needed to compose for this account and thread after a cold start.
             val context = ConversationPage(next.session, target = target, epoch = next.epoch,
@@ -653,8 +652,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (SIDE_CHAT_CAPABILITY !in live.capabilities || MANAGED_SESSION_PROTOCOL !in live.capabilities) return null
         val environment = live.environmentId?.takeIf { it.isNotBlank() } ?: return null
         val epoch = live.epoch?.takeIf { it.isNotBlank() } ?: return null
-        val target = live.target?.takeIf { live.session == pane.lifetime && it.word("paneId") == pane.paneId &&
-            it["session"] == productJson.encodeToJsonElement(pane.lifetime) } ?: return null
+        val target = live.target?.takeIf { live.session == pane.lifetime && pane.matches(it) } ?: return null
         return SideChatSource(target, epoch, environment)
     }
 
@@ -1192,8 +1190,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val provider = target.objectAt("foreground")?.word("provider") ?: return null
         return target.takeIf {
             MANAGED_SESSION_PROTOCOL in current.capabilities &&
-                !current.epoch.isNullOrEmpty() && current.session == pane.lifetime && it.word("paneId") == pane.paneId &&
-                it["session"] == productJson.encodeToJsonElement(pane.lifetime) &&
+                !current.epoch.isNullOrEmpty() && current.session == pane.lifetime && pane.matches(it) &&
                 !it.word("profile").isNullOrEmpty() && current.conversation == ReviewConversation(provider, account, threadId) &&
                 THREAD_REFERENCE_CAPABILITY in current.capabilities && !current.environmentId.isNullOrBlank()
         }
@@ -1563,7 +1560,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     }
 
     private suspend fun writeEditor(edit: PendingEdit) = api.read<ReviewEditorResult>(pane.lifetime.machine, "PUT",
-        listOf("sessions", pane.lifetime.tmuxId, "managed", "editor", edit.id),
+        listOf("sessions", pane.lifetime.address, "managed", "editor", edit.id),
         JsonObject((productJson.encodeToJsonElement(edit.request) as JsonObject) +
             ("sessionProtocol" to JsonPrimitive(MANAGED_SESSION_PROTOCOL))), conflictBody = true)
 
@@ -1634,7 +1631,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (submit && attempt.decision != null) submittingQuestion = attempt.id
         val receipt = try {
             api.read<InteractionAnswerReceipt>(pane.lifetime.machine, if (submit) "PUT" else "POST",
-                listOf("sessions", pane.lifetime.tmuxId, "managed", "interactions", attempt.id, "answer"), body)
+                listOf("sessions", pane.lifetime.address, "managed", "interactions", attempt.id, "answer"), body)
         } catch (failure: ReviewCallFailure) {
             if (submit && failure.notSent) {
                 val message = if (failure.wireCode == "ManagedSessionProtocolMismatch") {
