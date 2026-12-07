@@ -1,6 +1,6 @@
 ------------------------------- MODULE PaneRoute -------------------------------
 EXTENDS Naturals, Sequences
-CONSTANT None
+CONSTANTS None, RequireRetirement
 
 \* Decoder/UI boundary, independently scheduled. Each burst is one physical
 \* read. Visit 1 exercises prefix, traversal, same-binding Enter and cold
@@ -94,7 +94,7 @@ SettleOld ==
     /\ UNCHANGED <<visit,pos,gate,ui,req,reply,retired,byte,accepted,wire,ignored,held,releases>>
 
 Ready ==
-    /\ gate = "cold" /\ settled /\ ui = "opening" /\ ui' = "ready"
+    /\ gate = "cold" /\ (settled \/ ~RequireRetirement) /\ ui = "opening" /\ ui' = "ready"
     /\ UNCHANGED <<visit,pos,gate,req,reply,retired,byte,accepted,wire,ignored,held,releases,settled>>
 NewVisit ==
     /\ visit = 1 /\ pos > Len(Burst(visit))
