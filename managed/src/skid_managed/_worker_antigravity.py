@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ from typing import Any
 
 from ._acp import AcpConnection, AcpRequest, AcpResponseError
 from ._antigravity_history import begin_prompt, prompt_outcome
-from ._input_attachments import ComposedInput, Input
+from ._input_attachments import ANTIGRAVITY_IMAGE, ComposedInput, Input, require_input
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._process import ManagedProcess, ProcessLimits
 from ._review_items import block
@@ -24,6 +25,7 @@ from .errors import LaunchRefused, ProtocolDefect, UnsupportedCapability
 from .worker import Outcome
 
 MANAGED_SETTINGS_DIRECTORY = "skid-managed"
+_IMAGE_FRAME_LIMIT = 16 << 20
 
 
 def _object(value: object) -> dict[str, Any]:
@@ -88,7 +90,6 @@ class AntigravityWorker:
     """Keep the native visit and its pending decisions independent of any viewer."""
 
     attachment_provider = "Antigravity"
-    attachment_types: tuple[str, ...] = ()
     attention = None
     can_steer = False
     blocking_question = False
@@ -110,6 +111,7 @@ class AntigravityWorker:
         self.model = ""
         self.effort = ""
         self._version_two = False
+        self._image_input = False
         self._ready = False
         self._config: list[dict[str, Any]] = []
         self._startup_config: tuple[str, object] | None = None
@@ -129,8 +131,17 @@ class AntigravityWorker:
     def input_blocked(self) -> bool:
         return not self.connected
 
+    @property
+    def attachment_types(self) -> tuple[str, ...]:
+        return (ANTIGRAVITY_IMAGE,) if self._image_input else ()
+
     def qualification_settings(self) -> dict[str, object]:
-        return {"model": self.model, "effort": self.effort, "model_provider": "oauth-personal"}
+        return {
+            "model": self.model,
+            "effort": self.effort,
+            "model_provider": "oauth-personal",
+            "image_input": self._image_input,
+        }
 
     async def capture_settings(self) -> dict[str, object]:
         return self.qualification_settings()
@@ -153,8 +164,22 @@ class AntigravityWorker:
     def validate_input(self, prompt: Input, operation: str, /) -> None:
         if operation not in ("send", "start") or not self.permits("send"):
             raise UnsupportedCapability("Direct Antigravity input is unavailable")
-        if isinstance(prompt, ComposedInput) and (prompt.attachments or prompt.has_files or prompt.additional_context):
-            raise UnsupportedCapability("Antigravity attachment delivery is unqualified")
+        if isinstance(prompt, ComposedInput):
+            if prompt.has_files or prompt.additional_context:
+                raise UnsupportedCapability("Antigravity file and resource delivery is unqualified")
+            # Bound the ACP envelope, escaped text and base64 image parts before writing.
+            encoded = len(json.dumps(prompt.text).encode()) + 256
+            for attachment in prompt.attachments:
+                if (
+                    attachment.kind != "image"
+                    or attachment.media_type not in self.attachment_types
+                    or not attachment.data
+                ):
+                    raise UnsupportedCapability("Antigravity attachment delivery is unqualified")
+                encoded += 64 + 4 * ((len(attachment.data) + 2) // 3)
+            if prompt.attachments and encoded >= _IMAGE_FRAME_LIMIT:
+                raise UnsupportedCapability("Antigravity image input exceeds the transport limit")
+            require_input(self.permits, "send", prompt)
 
     async def page(self, cursor: str, direction: str = "asc", *, work_id: str = "") -> dict[str, Any]:
         # ACP resume returns the same provider conversation without replay. The app
@@ -216,6 +241,7 @@ class AntigravityWorker:
         else:
             capabilities = _object(initialized.get("agentCapabilities"))
             resume_supported = _object(capabilities.get("sessionCapabilities")).get("resume") is not None
+            self._image_input = _object(capabilities.get("promptCapabilities")).get("image") is True
         if resume and not resume_supported:
             raise LaunchRefused("provider_unavailable")
 
@@ -433,11 +459,19 @@ class AntigravityWorker:
         if self.busy() or not self.connected:
             return Outcome("failed", "busy" if self.busy() else "unavailable")
         self.validate_input(text, "send")
-        text = text.text if isinstance(text, ComposedInput) else text
         try:
             _check_policy(self._settings, self._cwd, self._grant)
         except (LaunchRefused, OSError):
             return Outcome("failed", "provider_refused")
+        prompt = [{"type": "text", "text": text.text if isinstance(text, ComposedInput) else text}]
+        if isinstance(text, ComposedInput):
+            for attachment in text.attachments:
+                assert attachment.data is not None
+                prompt.append({
+                    "type": "image",
+                    "mimeType": attachment.media_type,
+                    "data": base64.b64encode(attachment.data).decode("ascii"),
+                })
         turn = _Prompt(asyncio.get_running_loop().create_future() if self._version_two else None)
         self._prompt = turn
 
@@ -453,7 +487,7 @@ class AntigravityWorker:
             if not self.connected or self._acp.has_pending_requests:
                 return Outcome("failed", "busy" if self.connected else "unavailable")
             _, reply = await self._acp.request("session/prompt", {
-                "sessionId": self.thread_id, "prompt": [{"type": "text", "text": text}],
+                "sessionId": self.thread_id, "prompt": prompt,
             }, on_id=identify, on_reply=seal)
             if turn.idle is not None:
                 closed = asyncio.create_task(self._acp.closed.wait())

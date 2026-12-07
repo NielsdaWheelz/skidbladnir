@@ -16,7 +16,7 @@ from typing import Protocol, TypeGuard
 
 from ._action_forms import WORKFLOW_START_GRANTS
 from ._claude_diagnostics import SESSION_DIAGNOSTICS
-from ._input_attachments import CLAUDE_TYPES, IMAGE_TYPES, attachment_grant
+from ._input_attachments import ANTIGRAVITY_IMAGE, CLAUDE_TYPES, IMAGE_TYPES, attachment_grant
 
 _REGISTRY = "_worker_qualification.json"
 # Change a revision when the adapter's qualified launch or effect contract changes.
@@ -123,6 +123,8 @@ class AntigravityQualification:
         operations = frozenset({"session.start", "resume"})
         if effective and effective.get("model_provider") == "oauth-personal":
             operations |= {"send", "request.answer"}
+            if self.account is None and effective.get("image_input") is True:
+                operations |= {attachment_grant("send", ANTIGRAVITY_IMAGE)}
         return operations
 
 

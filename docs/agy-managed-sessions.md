@@ -12,4 +12,6 @@ the interactive worker reads `~/.gemini/antigravity-cli/skid-managed/settings.js
 
 an approval retains its original connection and native id. skid records it as submitted after writing the selected response. provider-side client filesystem and terminal callbacks are disabled.
 
-the qualified operations are direct text input, per-request approvals and opening skid-owned conversations. managed attachment drafts, queueing, steering, targeted stop and explicit worker close still need stock-provider qualification. [shared-host acceptance](shared-session-host.md#acceptance-at-the-normal-entry-points)
+the qualified operations are direct input, per-request approvals and opening skid-owned conversations. a signed-in interactive worker offers still png on direct send when stock acp advertises image input. the worker verifies the staged bytes against their digest and sends them inline. stock 1.5.25 identified both colors in a staged test image. [acp image content](https://agentclientprotocol.com/protocol/v1/content#image-content)
+
+the handset's parked antigravity draft with an attachment still needs a live check. queueing, steering, targeted stop and explicit worker close still need stock-provider qualification. [shared-host acceptance](shared-session-host.md#acceptance-at-the-normal-entry-points)

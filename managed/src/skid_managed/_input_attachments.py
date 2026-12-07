@@ -20,6 +20,7 @@ from .errors import UnsupportedCapability
 CAPABILITY = "review-attachments/2"
 CODEX_ROOT_QUESTION_STEER = "steer.question.root"
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+ANTIGRAVITY_IMAGE = "image/png"
 FILE_TYPE = "application/octet-stream"
 # T3 v0.1.13, packages/shared/src/composerContextReferences.ts (MIT, LICENSE.t3).
 ATTACHMENT_ONLY = (
@@ -27,7 +28,7 @@ ATTACHMENT_ONLY = (
     "Respond using the conversation context and the attached files.]"
 )
 CLAUDE_TYPES = (*IMAGE_TYPES, "application/pdf")
-_CLAUDE_LIMIT = 32 << 20
+_INLINE_MEDIA_LIMIT = 32 << 20
 _IMAGE_LIMIT = 10 << 20
 _IMAGES_TOTAL_LIMIT = 80 << 20
 _FILE_LIMIT = 50 << 20
@@ -232,7 +233,7 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
                 and media in IMAGE_TYPES
                 or kind == "document"
                 and media == "application/pdf"
-                and length <= _CLAUDE_LIMIT
+                and length <= _INLINE_MEDIA_LIMIT
                 or kind == "file" and media == FILE_TYPE and length <= _FILE_LIMIT
             )
         ):
@@ -294,10 +295,13 @@ def load_composed_input(
             if kind == "file" or staged_provider == "Codex" and kind == "image":
                 data = None
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            elif staged_provider == "Claude":
+            elif staged_provider == "Claude" or (
+                staged_provider == "Antigravity" and kind == "image"
+                and media == ANTIGRAVITY_IMAGE and not descriptor.get("animated")
+            ):
                 inline_total += length
-                if inline_total > _CLAUDE_LIMIT:
-                    raise ValueError("staged media exceeds Claude transport limit")
+                if inline_total > _INLINE_MEDIA_LIMIT:
+                    raise ValueError("staged media exceeds inline transport limit")
                 data = stream.read(length + 1)
                 if len(data) != length:
                     raise ValueError("staged attachment length changed")

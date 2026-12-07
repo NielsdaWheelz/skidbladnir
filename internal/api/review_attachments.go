@@ -118,6 +118,9 @@ func (a ReviewAttachment) Valid(provider string) bool {
 	}
 	switch a.Kind {
 	case "image":
+		if strings.EqualFold(provider, "Antigravity") {
+			return a.MediaType == "image/png" && !a.Animated && a.Length <= ReviewImageLimit
+		}
 		switch a.MediaType {
 		case "image/png", "image/jpeg", "image/gif", "image/webp":
 			return a.Length <= ReviewImageLimit && (strings.EqualFold(provider, "Codex") || strings.EqualFold(provider, "Claude"))
@@ -166,11 +169,13 @@ func ReviewAttachmentLimitError(provider string, parts []ReviewAttachment) strin
 	return ""
 }
 
-// Native queue receipts echo encoded images in Codex. Claude carries native
-// images and documents inline in its SDK input stream on every offered route.
+// Native queue receipts echo encoded images in Codex. Claude and Antigravity
+// carry their offered native image routes inline.
 func ReviewAttachmentFrameLimit(provider, operation string) int {
 	switch {
 	case strings.EqualFold(provider, "Claude"):
+		return 16 << 20
+	case strings.EqualFold(provider, "Antigravity") && operation == "send":
 		return 16 << 20
 	case strings.EqualFold(provider, "Codex") && operation == "queue":
 		return 4 << 20
