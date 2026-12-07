@@ -156,8 +156,8 @@ var commandHelp = [...]struct{ name, text string }{
   browses the fleet's sessions and opens their terminals inside a private
   tmux 3.8 or later. stdin and stdout need ttys. an open terminal needs
   20–1024 columns and 5–512 rows; from 110 columns it sits beside a
-  28-column list. ctrl-] moves the keys between them, and under 110 columns
-  detaches. from 162 columns the shown checkout has a right sidebar.
+  28-column list. ctrl+] then d returns to the list.
+  ctrl+] twice sends one literal ctrl+]. from 162 columns the shown checkout has a right sidebar.
   space expands a live row. enter opens the selected chat, task or terminal.
   expand settled for recent settlements. show more opens that group's agent history.
   shift+r opens saved agent history. f filters by lifecycle or closed only.
@@ -244,8 +244,9 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   foreground interaction or asks to stop the current turn.
   ctrl+b then d detaches the whole visit and leaves the agent running.
   ctrl-] goes back from a quote or side chat, or leaves the main chat.
-  in a skid shell, ctrl+b then d detaches. ctrl-] then d also works.
-  ctrl+b then x in a chat or shell asks to close the session and its descendants.
+  in a native terminal, ctrl+] then d leaves the visit.
+  ctrl+] twice sends one literal ctrl+].
+  ctrl+b then x in a managed chat asks to close the session and its descendants.
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},

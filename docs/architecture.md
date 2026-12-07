@@ -741,20 +741,9 @@ birth. direct ssh and mosh retain native navigation. a shell created outside ski
 is available through direct tmux. a custom tmux binding that reads the outer
 pane's cwd sees the anchor's directory after the shell changes directories.
 
-1. the authenticated `GET /v1/sessions/{tmuxId}/terminal` request carries the
-   inventory session identity, selected pane id and generation. the gateway
-   confirms both pane headers in the upgrade. the first frame is a valid resize
-   within five seconds. a failed opening creates no viewer pty.
-2. the gateway rechecks workspace membership, anchor, shell generation and the
-   single-pane layout before attaching a native client. the first server frame
-   is `Hello` with the current workspace client count. presence is sampled every
-   two seconds. each viewer owns one pty. disconnect releases only that viewer.
-3. input and resize follow the selected shell across outside focus changes.
-   viewers of the same shell share its application size. other panes retain
-   their dimensions. shell history and alternate-screen reads come from the
-   actual shell. removal or external replacement of the workspace anchor ends
-   that generation. cold recovery starts a new shell in its saved directory
-   with a fresh generation. reconnecting to a live generation retains its editor.
+1. the authenticated `GET /v1/sessions/{tmuxId}/terminal` request carries the workspace identity and one exact pane binding. skid-created shells use a generation. imported panes use the selected root process identity. the upgrade echoes that binding and the desktop or touch subprotocol. the viewer sends a bounded initial size.
+2. the manager resolves the actual pane and its spawn serial. the tmux server checks membership and incarnation when it binds the client. both kinds of visit use the same native pane client and binary pty. its private control stream reports readiness, desktop link gestures and rejected sizes. the gateway sends `Hello` after readiness. disconnect releases the viewer. pane replacement ends the visit and rejects its queued input.
+3. the latest explicit visit size sets the pane's geometry. fitting an imported pane can change sibling geometry. focus stays independent. the foreground program owns requested mouse events. native shell history uses tmux copy mode, shared with other viewers of that pane. `ctrl+]` then `d` leaves a desktop visit. doubled `ctrl+]` sends one literal. [control and release contract](native-terminal-controls.md)
 
 ### Naming
 

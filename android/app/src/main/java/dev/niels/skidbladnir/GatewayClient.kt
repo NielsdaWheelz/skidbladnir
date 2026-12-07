@@ -489,6 +489,7 @@ internal object GatewayClient {
         authorizedRequest(credential, listOf("v1", "sessions", target.session.tmuxId, "terminal"))
             .header("Skidbladnir-Session-Identity", target.session.identityToken)
             .header("Skidbladnir-Pane-Id", pane.paneId)
+            .header("Sec-WebSocket-Protocol", TERMINAL_TOUCH_PROTOCOL)
             .header(pane.header, pane.value)
             .build()
 

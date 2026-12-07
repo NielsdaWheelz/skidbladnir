@@ -6,7 +6,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -43,8 +42,9 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	// A shell drawer can be visiting a different session on the same host.
 	shell := fleetclient.Reference{Machine: ref.Machine, TmuxID: "$2", PaneID: "%3"}
 	p.terminalDrawer = &passageTerminal{mode: "live", choice: shellChoice{target: fleetclient.RawTerminalTarget{Reference: shell, Generation: api.NewUUID()}}}
-	m.updateReader(passageTerminalEvent{view: p, drawer: p.terminalDrawer, err: compositor.ErrCloseRequested})
-	if d := m.fold.branch; d == nil || d.request.Ref != shell || *d.terminal != p.terminalDrawer.choice.target {
+	m.updateReader(prefix)
+	m.updateReader(x)
+	if d := m.fold.branch; d == nil || d.request.Ref != shell || d.terminal == nil || *d.terminal != p.terminalDrawer.choice.target {
 		t.Fatal("closing the drawer targeted its containing conversation")
 	}
 }

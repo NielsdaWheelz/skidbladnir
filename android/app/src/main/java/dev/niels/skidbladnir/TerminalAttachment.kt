@@ -44,15 +44,15 @@ internal class TerminalAttachment(
         private set
     var viewport by mutableStateOf<TerminalViewport>(TerminalViewport.Pending)
         private set
+    var resizeRejected by mutableStateOf(false)
+        private set
     private var detached = false
     private var page: TerminalPage? = null
     private var connection: TerminalConnection? = null
     private var unpresentedVisit: Deferred<NotificationRow?>? = null
     val presented: Boolean get() = connection != null && unpresentedVisit == null
-    val rawPaneAvailable: Boolean get() = rawPane?.let { pane ->
-        target.session.permitsPane(pane)
-    } ?: (binding != null && target.session.activePaneId == binding.paneId &&
-        target.session.open.target?.root?.let { it == binding.value } != false)
+    val rawPaneAvailable: Boolean get() =
+        connection != null || binding != null && target.session.terminalBinding(rawPane) == binding
     val rawInputAllowed: Boolean get() = !detached && rawPaneAvailable
 
     fun observe(session: TmuxSession) {
@@ -70,6 +70,7 @@ internal class TerminalAttachment(
     fun resize(next: TerminalViewport) {
         if (detached) return
         viewport = next
+        resizeRejected = false
         if (next is TerminalViewport.Fitted) {
             val socket = connection
             if (socket == null) connectIfReady() else socket.resize(next.columns, next.rows)
@@ -87,6 +88,10 @@ internal class TerminalAttachment(
 
     override fun onConnected(attachedClients: Int) {
         if (!detached) status = TerminalUiStatus.Connected(attachedClients)
+    }
+
+    override fun onResizeRejected(columns: Int, rows: Int) {
+        if (!detached && viewport == TerminalViewport.Fitted(columns, rows)) resizeRejected = true
     }
 
     override fun onFailure(failure: GatewayFailure) {

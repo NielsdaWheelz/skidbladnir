@@ -329,7 +329,7 @@ internal enum class ApiErrorCode {
     SessionIdentityMismatch, BranchProtocolMismatch, BranchChanged,
     MachineIdentityMismatch, InternalError,
     ReconnectRequired,
-    TerminalConfigurationUnsupported,
+    TerminalCapabilityMissing, TerminalSizeUnsupported,
 }
 
 /** Declared in needs-input order: the first three queue. The host never sends Ready. */

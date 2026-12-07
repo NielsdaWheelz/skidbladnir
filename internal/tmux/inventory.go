@@ -114,7 +114,7 @@ func (client Client) ReadPaneProcesses(ctx context.Context, expected ServerIdent
 	if err != nil || len(panes) == 0 {
 		return panes, err
 	}
-	anchors, err := client.readRawAnchors(ctx, nil)
+	anchors, err := client.readRawAnchors(ctx)
 	if err != nil {
 		return nil, err
 	}

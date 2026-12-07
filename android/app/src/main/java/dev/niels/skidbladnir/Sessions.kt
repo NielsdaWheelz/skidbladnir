@@ -122,7 +122,24 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
 }
 
 /** A direct terminal has a real tmux pane but no Skid-owned raw generation. */
-internal data class TerminalBinding(val paneId: String, val header: String, val value: String)
+internal sealed interface TerminalBinding {
+    val paneId: String
+    val header: String
+    val otherHeader: String
+    val value: String
+
+    data class Owned(override val paneId: String, val generation: String) : TerminalBinding {
+        override val header get() = "Skidbladnir-Pane-Generation"
+        override val otherHeader get() = "Skidbladnir-Pane-Process"
+        override val value get() = generation
+    }
+
+    data class Imported(override val paneId: String, val rootPidStart: String) : TerminalBinding {
+        override val header get() = "Skidbladnir-Pane-Process"
+        override val otherHeader get() = "Skidbladnir-Pane-Generation"
+        override val value get() = rootPidStart
+    }
+}
 
 @Serializable internal data class SessionOpen(
     val kind: String,
@@ -166,8 +183,8 @@ internal data class TerminalBinding(val paneId: String, val header: String, val 
     val direct: Boolean get() = open.kind == "direct" && agent == null && connection == null && rawPanes.isEmpty() &&
         open.target?.let { !it.root.isNullOrBlank() && it == BranchTarget(tmuxId, identityToken, activePaneId, it.root) } == true && open.paneId == null && open.generation == null
     fun terminalBinding(pane: RawPane?): TerminalBinding? = when {
-        pane != null && permitsPane(pane) -> TerminalBinding(pane.paneId, "Skidbladnir-Pane-Generation", pane.generation)
-        pane == null && direct -> TerminalBinding(activePaneId, "Skidbladnir-Pane-Process", requireNotNull(open.target?.root))
+        pane != null && permitsPane(pane) -> TerminalBinding.Owned(pane.paneId, pane.generation)
+        pane == null && direct -> TerminalBinding.Imported(activePaneId, requireNotNull(open.target?.root))
         else -> null
     }
     val terminalPane: RawPane? get() = if (open.kind == "terminal") rawPanes.singleOrNull {

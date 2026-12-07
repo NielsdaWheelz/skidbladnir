@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -408,7 +409,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.
 	quiet := s.StageKeys && m.ground.raise != nil
-	for y := 0; y < len(lines)-2; y++ {
+	for y := range lines[:max(0, s.Rows-compositor.FooterRows)] {
 		var l line
 		if y < len(list.lines) {
 			for _, part := range list.lines[y] {

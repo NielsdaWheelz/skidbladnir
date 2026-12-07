@@ -58,27 +58,14 @@ func closeReviewedPlan(ctx context.Context, client *fleetclient.Client, parsed c
 }
 
 func enterRawTerminal(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stderr io.Writer) int {
-	fmt.Fprintln(stderr, "ctrl+b then d detaches · ctrl+b then x reviews closing the session and its descendants")
-	for {
-		result := terminalclient.Run(ctx, client, target, input, output)
-		if result.NotificationErr != nil {
-			fmt.Fprintln(stderr, "notifications unavailable")
-		}
-		if result.RestoreErr != nil || !errors.Is(result.Err, terminalclient.ErrCloseRequested) {
-			if err := errors.Join(result.Err, result.RestoreErr); err != nil {
-				fmt.Fprintln(stderr, err)
-				return 1
-			}
-			return 0
-		}
-		closeCommand := command{request: fleetclient.Request{Operation: "close", Ref: target.Reference}, machines: client.Machines()}
-		plan, failure := client.PreviewTerminalClose(ctx, target)
-		if failure != nil {
-			return render(closeCommand, fleetclient.Result{Error: failure}, output, stderr)
-		}
-		status, declined := closeReviewedPlan(ctx, client, closeCommand, plan, true, input, output, stderr)
-		if !declined {
-			return status
-		}
+	fmt.Fprintln(stderr, "ctrl+] then d · leave terminal")
+	result := terminalclient.Run(ctx, client, target, input, output)
+	if result.NotificationErr != nil {
+		fmt.Fprintln(stderr, "notifications unavailable")
 	}
+	if err := errors.Join(result.Err, result.RestoreErr); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
 }

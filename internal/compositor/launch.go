@@ -27,6 +27,7 @@ const (
 	SplitColumns = 110
 	SideColumns  = 32
 	WideColumns  = 162
+	FooterRows   = 2
 )
 
 //go:embed compositor.conf
@@ -80,6 +81,7 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 		"RAIL_COLUMNS", strconv.Itoa(RailColumns), "SPLIT_COLUMNS", strconv.Itoa(SplitColumns),
 		"SIDE_COLUMNS", strconv.Itoa(SideColumns), "WIDE_COLUMNS", strconv.Itoa(WideColumns),
 		"MINIMUM_ROWS", strconv.Itoa(terminal.MinimumRows), "MINIMUM_COLUMNS", strconv.Itoa(terminal.MinimumColumns),
+		"FOOTER_ROWS", strconv.Itoa(FooterRows),
 	).Replace(compositorConfig)
 	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
 		return 1, fmt.Errorf("private directory unavailable: %w", err)
@@ -89,6 +91,7 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	args = append(args, paneCommand(command, "rail", config, "--compositor", directory, "--tmux", tmux)...)
 	attach := tmuxCommand(ctx, tmux, args...)
 	attach.Env = append(attach.Env, "SKID_VIEWER_CLIPBOARD="+ViewerClipboard())
+
 	// A normal tmux shutdown restores the outer TTY before its client exits.
 	attach.Cancel = func() error { return attach.Process.Signal(syscall.SIGTERM) }
 	attach.WaitDelay = 250 * time.Millisecond
@@ -115,6 +118,9 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	}
 	if err == nil {
 		return 0, nil
+	}
+	if startup, readErr := os.ReadFile(filepath.Join(directory, "startup-error")); readErr == nil {
+		return 1, errors.New(string(startup))
 	}
 	if line := displaytext.SingleLine(strings.TrimSpace(stderr.String())); line != "" {
 		return 1, fmt.Errorf("tmux: %s", line)

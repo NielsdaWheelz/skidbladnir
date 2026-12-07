@@ -18,10 +18,9 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
 
-// StageSize leaves two rows for status and hints. A requested tab gets the
-// first row only while the terminal keeps at least five. skid-place mirrors it.
+// StageSize leaves status and hints below the visit. A tab is optional.
 func StageSize(columns, rows, top int) (left, first, width, height int) {
-	height = max(0, rows-2)
+	height = max(0, rows-FooterRows)
 	if height-top >= terminal.MinimumRows {
 		first = top
 		height -= top
@@ -43,6 +42,7 @@ type State struct {
 	Live          bool
 	Presented     bool
 	End           string
+	Notice        string
 	StageKeys     bool
 	Returns       int
 	Focused       bool
@@ -63,6 +63,12 @@ func Open(directory, tmux, command, config string) (*Client, error) {
 	// The rail rereads tmux state. One pending signal covers every change before that read.
 	client.woken = make(chan os.Signal, 1)
 	signal.Notify(client.woken, syscall.SIGUSR1)
+	if capture, err := client.run("show-options", "-gv", "mouse-capture"); err != nil || strings.TrimSpace(capture) != "on" {
+		client.Close()
+		issue := errors.New("skid needs its pane-client tmux build for desktop terminal input")
+		_ = WriteHandoff(filepath.Join(directory, "startup-error"), []byte(issue.Error()))
+		return nil, issue
+	}
 	if _, err := client.run("set-option", "-s", "@skid_ready", "1"); err != nil {
 		client.Close()
 		return nil, err
@@ -76,13 +82,13 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t#{@skid_top}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}"
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}\t#{@skid_notice}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 11 {
+	if len(fields) != 12 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -97,7 +103,7 @@ func (client *Client) State() (State, error) {
 		return State{}, errors.New("invalid compositor state")
 	}
 	switch fields[7] {
-	case "", "rail", "narrow", "size", "exit":
+	case "", "rail", "size", "exit":
 	default:
 		return State{}, errors.New("invalid compositor state")
 	}
@@ -106,7 +112,7 @@ func (client *Client) State() (State, error) {
 		return State{}, errors.New("invalid compositor state")
 	}
 	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
-	state.Visit, state.End = fields[6], fields[7]
+	state.Visit, state.End, state.Notice = fields[6], fields[7], fields[11]
 	state.Presented = state.Visit != "" && fields[9] == state.Visit
 	return state, nil
 }
@@ -130,6 +136,7 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 		";", "if-shell", "-F", "-t", "%0", "#{window_zoomed_flag}", "resize-pane -Z -t %0",
 		";", "set-option", "-s", "@skid_top", strconv.Itoa(top),
 		";", "set-option", "-s", "@skid_presented", "",
+		";", "set-option", "-s", "@skid_notice", "",
 		";", "skid-place",
 		";", selectPane,
 		";", "respawn-pane", "-k", "-t", "%1", "--",
@@ -153,7 +160,7 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 func PresentStage(outcome string, number int) error {
 	client := Client{directory: filepath.Dir(outcome), tmux: "tmux"}
 	visit := strconv.Itoa(number)
-	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; if -F -t %1 '#{pane_active}' 'select-pane -e -t %1' ; skid-wake")
+	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; select-pane -e -t %1 ; skid-wake")
 }
 
 func (client *Client) Keys(visit string, stage bool) error {
@@ -164,10 +171,14 @@ func (client *Client) Keys(visit string, stage bool) error {
 	return client.whileLive(visit, action+" ; skid-layout")
 }
 
-// ContinueStageInput returns a refused or redundant tab choice to its same
-// active pane. A newer visit or a user who moved to the list keeps its keys.
-func (client *Client) ContinueStageInput(visit string) error {
-	return client.whileLive(visit, "if -F -t %1 '#{pane_active}' 'select-pane -e -t %1'")
+// ReportStageSize shows or clears the size notice outside the app cells.
+func ReportStageSize(outcome string, number int, rejected bool) error {
+	client := Client{directory: filepath.Dir(outcome), tmux: "tmux"}
+	message := "''"
+	if rejected {
+		message = "'enlarge to fit the terminal'"
+	}
+	return client.whileLive(strconv.Itoa(number), "set-option -s @skid_notice "+message+" ; skid-wake")
 }
 
 func (client *Client) Table(visit string) error {
@@ -188,7 +199,6 @@ func (client *Client) whileLive(visit, action string) error {
 const (
 	PostReadyDisconnect = "post_ready_disconnect"
 	StageDetached       = "detached"
-	StageCloseRequested = "close_requested"
 	StageOther          = "other"
 )
 
@@ -231,7 +241,7 @@ func readStageOutcome(path string) (StageOutcome, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return StageOutcome{}, errors.Join(err, removeErr)
 	}
-	if (out.Kind != PostReadyDisconnect && out.Kind != StageDetached && out.Kind != StageCloseRequested && out.Kind != StageOther) || out.Summary == "" {
+	if (out.Kind != PostReadyDisconnect && out.Kind != StageDetached && out.Kind != StageOther) || out.Summary == "" {
 		return StageOutcome{}, errors.Join(errors.New("invalid stage outcome"), removeErr)
 	}
 	return out, removeErr

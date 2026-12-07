@@ -70,7 +70,6 @@ func (t *readerTerminal) restore() error {
 
 type readerTerminalEnded struct {
 	terminalclient.Result
-	target fleetclient.RawTerminalTarget
 }
 
 func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, row *fleetclient.Session, input, output *os.File) error {
@@ -137,7 +136,7 @@ func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
 	}
 	done := make(chan readerTerminalEnded, 1)
 	tty.done.Go(func() {
-		done <- readerTerminalEnded{terminalclient.Run(m.ctx, m.client, target, tty.input, tty.output), target}
+		done <- readerTerminalEnded{terminalclient.Run(m.ctx, m.client, target, tty.input, tty.output)}
 	})
 	return func() tea.Msg { return <-done }
 }
@@ -150,12 +149,6 @@ func (m *model) restoreReaderTerminal(result readerTerminalEnded) tea.Cmd {
 	}
 	p := m.managed
 	m.terminalLent = false
-	if errors.Is(result.Err, terminalclient.ErrCloseRequested) && result.RestoreErr == nil {
-		if d := p.closeViewedSession(&result.target); d != nil {
-			d.onCancel = func() tea.Cmd { return m.directTerminal(result.target) }
-		}
-		return nil
-	}
 	if err := errors.Join(result.Err, result.RestoreErr); err != nil {
 		p.fail(reviewError(err))
 	} else if result.NotificationErr != nil {

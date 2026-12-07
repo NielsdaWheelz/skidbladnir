@@ -84,86 +84,41 @@ func TailscalePath() (string, error) {
 }
 
 func (i *installer) dependencies(ctx context.Context) error {
-	missing := []string{}
-	for _, name := range []string{"tmux", "tailscale"} {
-		var e error
-		if name == "tailscale" {
-			_, e = TailscalePath()
-		} else {
-			_, e = exec.LookPath(name)
-		}
-		if e != nil {
-			missing = append(missing, name)
-		}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		return errors.New("stage and activate the fleet's pinned tmux before installing skid")
 	}
-	if len(missing) == 0 {
+	if _, err := TailscalePath(); err == nil {
 		return nil
 	}
-	fmt.Fprintln(i.stdout, "installing missing shared dependencies; native package tools may request administrator permission")
+	fmt.Fprintln(i.stdout, "installing tailscale. native package tools may request administrator permission")
 	if runtime.GOOS == "darwin" {
-		if _, e := exec.LookPath("brew"); e != nil {
-			return errors.New("homebrew is required to install tmux; install it from https://brew.sh, then rerun the installer")
+		if err := command(ctx, i.stdout, i.stderr, "brew", "install", "--cask", "tailscale-app"); err != nil {
+			return err
 		}
-		for _, name := range missing {
-			if name == "tmux" {
-				if e := command(ctx, i.stdout, i.stderr, "brew", "install", "tmux"); e != nil {
-					return e
-				}
-			} else {
-				if e := command(ctx, i.stdout, i.stderr, "brew", "install", "--cask", "tailscale-app"); e != nil {
-					return e
-				}
-				fmt.Fprintln(i.stdout, "tailscale installed; approve its system extension and sign in when remote access is needed")
-			}
-		}
-	} else {
-		values, e := linuxRelease()
-		if e != nil {
-			return e
-		}
-		if linuxFamily(values) == "arch" {
-			// pacman reads its confirmation from stdin, which under curl | bash is
-			// the spent script, so it asks on the terminal instead.
-			args := append([]string{"pacman", "-S", "--needed"}, missing...)
-			tty, e := os.Open("/dev/tty")
-			if e != nil {
-				return errors.New("pacman needs a terminal to confirm; run: sudo " + strings.Join(args, " ") + ", then rerun the installer")
-			}
-			pacman := exec.CommandContext(ctx, "sudo", args...)
-			pacman.Stdin, pacman.Stdout, pacman.Stderr = tty, i.stdout, i.stderr
-			if e = errors.Join(pacman.Run(), tty.Close()); e != nil {
-				return e
-			}
-		} else {
-			for _, name := range missing {
-				if name == "tailscale" {
-					// The official installer configures the distribution-specific signed apt repository.
-					scratch, e := os.MkdirTemp("", "skid-tailscale-")
-					if e != nil {
-						return e
-					}
-					path := filepath.Join(scratch, "install.sh")
-					e = download(ctx, "https://tailscale.com/install.sh", path)
-					if e == nil {
-						e = command(ctx, i.stdout, i.stderr, "sh", path)
-					}
-					removeErr := os.RemoveAll(scratch)
-					if e = errors.Join(e, removeErr); e != nil {
-						return e
-					}
-				} else {
-					if e = command(ctx, i.stdout, i.stderr, "sudo", "apt-get", "update"); e != nil {
-						return e
-					}
-					if e = command(ctx, i.stdout, i.stderr, "sudo", "apt-get", "install", "-y", "tmux"); e != nil {
-						return e
-					}
-				}
-			}
-		}
+		fmt.Fprintln(i.stdout, "approve the tailscale system extension and sign in when remote access is needed")
+		return nil
 	}
-	if _, e := exec.LookPath("tmux"); e != nil {
-		return errors.New("tmux installed but absent from PATH; reopen your login shell and rerun the installer")
+	values, err := linuxRelease()
+	if err != nil {
+		return err
 	}
-	return nil
+	if linuxFamily(values) == "arch" {
+		tty, err := os.Open("/dev/tty")
+		if err != nil {
+			return errors.New("pacman needs a terminal to confirm. run sudo pacman -S --needed tailscale, then rerun the installer")
+		}
+		pacman := exec.CommandContext(ctx, "sudo", "pacman", "-S", "--needed", "tailscale")
+		pacman.Stdin, pacman.Stdout, pacman.Stderr = tty, i.stdout, i.stderr
+		return errors.Join(pacman.Run(), tty.Close())
+	}
+	// The official installer configures the distribution-specific signed apt repository.
+	scratch, err := os.MkdirTemp("", "skid-tailscale-")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(scratch, "install.sh")
+	if err = download(ctx, "https://tailscale.com/install.sh", path); err == nil {
+		err = command(ctx, i.stdout, i.stderr, "sh", path)
+	}
+	return errors.Join(err, os.RemoveAll(scratch))
 }

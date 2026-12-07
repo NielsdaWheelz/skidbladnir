@@ -2,19 +2,14 @@ package sessionui
 
 import (
 	"context"
-	"os/exec"
-	"runtime"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 )
 
 func openDesktopURL(ctx context.Context, url string) error {
-	opener := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		opener = "open"
-	}
-	return exec.CommandContext(ctx, opener, url).Run()
+	return terminalclient.OpenDesktopURL(ctx, url)
 }
 
 type reviewHandoffMsg struct {

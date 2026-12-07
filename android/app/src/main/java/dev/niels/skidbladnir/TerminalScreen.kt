@@ -181,7 +181,7 @@ internal fun TerminalScreen(
                     } else if (paneAvailable) when (val connection = state.attempt.status) {
                         TerminalUiStatus.Preparing -> TerminalWaiting("Preparing terminal…")
                         TerminalUiStatus.Connecting -> if (!recovering) TerminalWaiting("Connecting…")
-                        is TerminalUiStatus.Connected -> Unit
+                        is TerminalUiStatus.Connected -> if (state.attempt.resizeRejected) TerminalWaiting("Enlarge to fit the terminal.")
                         is TerminalUiStatus.ReconnectRequired -> ReconnectPanel(
                             machineLabel = state.machine.machine.label,
                             message = connection.message,

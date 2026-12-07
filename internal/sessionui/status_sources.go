@@ -71,6 +71,10 @@ func (m *model) statusConditions() []statusCondition {
 			conditions = append(conditions, statusInfo{"recovery", text})
 		}
 	}
+	if v, stage := m.rail.visit, m.rail.state; v != nil && stage.Live && v.id == stage.Visit && stage.Notice != "" {
+		conditions = append(conditions, statusIssue{"resize", v.ref.Machine, "terminal", v.ref.Encode(), stage.Notice})
+	}
+
 	if m.usageFailed {
 		conditions = append(conditions, statusIssue{kind: "read", source: "usage", text: "usage unavailable"})
 	} else if m.usageLane.flight != 0 && m.usage == nil {

@@ -59,9 +59,8 @@ var help = map[string]string{
 
 install a signed skid release on this computer: the latest stable release, the
 --version given, or a local --archive with its detached --signature. --source-sha
-requires an exact source commit in the signed release. missing tmux and tailscale
-are installed with homebrew (required on macos), apt and
-tailscale's installer, or pacman. skid links ~/.local/bin/skid, adds its marked
+requires an exact source commit in the signed release. activate the fleet-pinned
+tmux first. the installer can install missing tailscale. skid links ~/.local/bin/skid, adds its marked
 blocks to your shell startup files, which put ~/.local/bin on PATH, and starts
 its services. settings and private state are kept; a release older than the
 installed one is refused. terminal runtime replacement requires closed tmux
@@ -73,6 +72,7 @@ for every recognized agent. shells are rebuilt; running processes are stopped.
 `,
 	"update": `usage: skid update [--version vX.Y.Z] [--source-sha SHA] [--archive PATH --signature PATH] [--restart-terminals]
        skid update --check-terminals
+       skid update --retire-empty-tmux /absolute/path/to/outgoing-client
 
 replace the installed release with the latest stable release or the one given,
 as skid install does. --source-sha requires an exact source commit in the signed
@@ -82,6 +82,8 @@ which checkpoints and stops the selected default server before recovery.
 finish work and pause session creation; provider resume requests do not prove
 successful resume, and shell process state is not preserved.
 --check-terminals lists retirement blockers and outstanding predecessor admissions.
+--retire-empty-tmux belongs to the fleet quiet window. publish the pinned tmux first,
+then retire empty old servers using the retained outgoing client.
 `,
 	"uninstall": `usage: skid uninstall
 
@@ -114,6 +116,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	flags.SetOutput(io.Discard)
 	version, sourceSHA, archive, signature := new(string), new(string), new(string), new(string)
 	restartTerminals, checkTerminals := new(bool), new(bool)
+	retireTmux := new(string)
 	if action != "uninstall" {
 		version = flags.String("version", "", "")
 		sourceSHA = flags.String("source-sha", "", "")
@@ -121,6 +124,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		signature = flags.String("signature", "", "")
 		restartTerminals = flags.Bool("restart-terminals", false, "")
 		checkTerminals = flags.Bool("check-terminals", false, "")
+	}
+	if action == "update" {
+		retireTmux = flags.String("retire-empty-tmux", "", "")
 	}
 	err := flags.Parse(args[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -177,6 +183,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	defer func() { result = cleanupError(result, lock.Close(), "installation lock close failed") }()
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.New("another skid installation operation is running")
+	}
+	if *retireTmux != "" {
+		if flags.NFlag() != 1 {
+			return errors.New("--retire-empty-tmux must run alone")
+		}
+		return i.retireEmptyTerminals(ctx, *retireTmux)
 	}
 	if err := i.checkGatewayBinding(ctx); err != nil {
 		return err

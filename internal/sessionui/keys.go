@@ -766,7 +766,7 @@ func visibleBindings(entries []key) []key {
 
 func (m *model) keyHints(width int) line {
 	if m.rail.state.StageKeys {
-		return appendHint(nil, key{show: "ctrl-]", label: "browse"})
+		return appendHint(nil, key{show: "ctrl+] then d", label: "return to sessions"})
 	}
 	entries := visibleBindings(m.keys())
 	slices.SortStableFunc(entries, func(a, b key) int { return a.rank - b.rank })

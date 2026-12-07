@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	"github.com/coder/websocket"
 )
 
@@ -585,13 +586,15 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	headers.Set("Authorization", "Bearer "+selected.Bearer)
 	headers.Set("Skidbladnir-Machine", selected.Machine)
 	headers.Set("Skidbladnir-Session-Identity", ref.IdentityToken)
-	headers.Set("Skidbladnir-Pane-Id", ref.PaneID)
-	bindingHeader, bindingValue := "Skidbladnir-Pane-Generation", target.Generation
+	headers.Set(terminal.PaneHeader, ref.PaneID)
+	var binding terminal.Binding = terminal.OwnedBinding(target.Generation)
 	if target.Root != "" {
-		bindingHeader, bindingValue = "Skidbladnir-Pane-Process", target.Root
+		binding = terminal.ImportedBinding(target.Root)
 	}
-	headers.Set(bindingHeader, bindingValue)
-	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+"/v1/sessions/"+ref.TmuxID+"/terminal", &websocket.DialOptions{HTTPClient: client.http, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
+	terminal.SetBinding(headers, binding)
+	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+"/v1/sessions/"+ref.TmuxID+"/terminal", &websocket.DialOptions{
+		HTTPClient: client.http, HTTPHeader: headers, Subprotocols: []string{terminal.PaneProtocol}, CompressionMode: websocket.CompressionDisabled,
+	})
 	if err != nil {
 		if response != nil && response.Body != nil {
 			defer response.Body.Close()
@@ -605,8 +608,8 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 		}
 		return nil, &Failure{Code: "terminal_unavailable", Dispatch: "not_sent"}
 	}
-	if !slices.Equal(response.Header.Values("Skidbladnir-Pane-Id"), []string{ref.PaneID}) ||
-		!slices.Equal(response.Header.Values(bindingHeader), []string{bindingValue}) {
+	if !slices.Equal(response.Header.Values("Sec-WebSocket-Protocol"), []string{terminal.PaneProtocol}) ||
+		!terminal.ConfirmsBinding(response.Header, ref.PaneID, binding) {
 		connection.CloseNow()
 		return nil, Failed("TerminalTargetChanged", "not_sent").Error
 	}

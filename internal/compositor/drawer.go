@@ -18,12 +18,11 @@ import (
 // ShellDrawer lends an existing Skid stage its own tmux PTY. Tmux renders
 // terminal control sequences and encodes input in the application's key mode.
 type ShellDrawer struct {
-	admitted       bool
-	dir, tmux      string
-	input          io.WriteCloser
-	done           chan struct{}
-	dirty          chan struct{}
-	closeRequested bool // published when done closes
+	admitted  bool
+	dir, tmux string
+	input     io.WriteCloser
+	done      chan struct{}
+	dirty     chan struct{}
 }
 
 func OpenShellDrawer(ctx context.Context, config, target string, width, height int) (*ShellDrawer, error) {
@@ -76,8 +75,6 @@ func OpenShellDrawer(ctx context.Context, config, target string, width, height i
 			}
 		}
 		_ = cmd.Wait()
-		outcome, err := readStageOutcome(filepath.Join(dir, "outcome"))
-		d.closeRequested = err == nil && outcome.Kind == StageCloseRequested
 		close(d.done)
 		_ = os.RemoveAll(dir)
 	}()
@@ -85,8 +82,6 @@ func OpenShellDrawer(ctx context.Context, config, target string, width, height i
 }
 
 func (d *ShellDrawer) Close() { _ = d.input.Close() }
-
-var ErrCloseRequested = errors.New("the drawer requested session closure")
 
 // Coalesce output bursts. An idle drawer runs no capture commands.
 func (d *ShellDrawer) WaitOutput(ctx context.Context) error {
@@ -98,9 +93,6 @@ func (d *ShellDrawer) WaitOutput(ctx context.Context) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-d.done:
-				if d.closeRequested {
-					return ErrCloseRequested
-				}
 				return errors.New("selected shell did not connect")
 			case <-ticker.C:
 			}
@@ -112,9 +104,6 @@ func (d *ShellDrawer) WaitOutput(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-d.done:
-			if d.closeRequested {
-				return ErrCloseRequested
-			}
 			return errors.New("shell disconnected · reopen the host terminal")
 		case <-d.dirty:
 		}
