@@ -97,6 +97,11 @@ func (p *passageView) pruneAttachmentCache() {
 			retained[file.CacheID] = true
 		}
 	}
+	if edit := p.local.Edit; edit != nil {
+		for _, file := range edit.Files {
+			retained[file.CacheID] = true
+		}
+	}
 	for _, draft := range p.local.Questions {
 		for _, file := range draft.allFiles() {
 			retained[file.CacheID] = true
@@ -402,6 +407,9 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 				if localIndex < 0 {
 					picker.queue.form.values[fmt.Sprintf("keep%d", selected[index].Source.Index)] = "Remove"
 				} else {
+					if source := files[localIndex].Source; picker.queue == nil && picker.question == nil && !picker.note && source.Edit != "" {
+						return p.saveDraftFiles(nil, &source, nil)
+					}
 					remaining := slices.Delete(slices.Clone(files), localIndex, localIndex+1)
 					if !p.setPickerFiles(picker, remaining) {
 						return nil
@@ -550,6 +558,21 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 			p.notice = "draft changed · files kept out of draft"
 			return nil
 		}
+	}
+	if picker.queue == nil && picker.question == nil && !picker.note && p.child == nil && p.candidatePage() {
+		var change *passageEditRange
+		if offer != nil {
+			change = &offer.change
+		}
+		cmd := p.saveDraftFiles(files[len(files)-len(event.files):], nil, change)
+		if cmd == nil {
+			discard()
+			return nil
+		}
+		p.pastedFiles, p.attachmentPicker = nil, nil
+		return cmd
+	}
+	if offer != nil {
 		if change := offer.change; change.start != change.end || len(change.segments) > 0 {
 			// Journal the prepared files and removal of their literal paths together.
 			dest := p.composerAttachments(picker.note)
@@ -576,6 +599,43 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 		p.pastedFiles, p.attachmentPicker = nil, nil
 	}
 	return nil
+}
+
+func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.ReviewAttachmentSource, change *passageEditRange) tea.Cmd {
+	local, page := &p.local, p.latest
+	if page.Editor == nil || page.Target == nil || page.Epoch == "" || page.Editor.Pending != "" ||
+		page.Editor.ID != local.ID || page.Editor.Revision != local.Revision ||
+		local.Edit != nil || local.Conflict || local.Delivery != nil || p.sending || p.editing {
+		p.notice = "finish the current draft edit or send before changing files"
+		return nil
+	}
+	previous := *local
+	if change != nil {
+		left, _ := passageSplit(local.Draft, change.start)
+		_, right := passageSplit(local.Draft, change.end)
+		left = passageJoin(append(left, change.segments...))
+		next := passageJoin(append(slices.Clone(left), right...))
+		if problem := composerProblem(next); problem != "" {
+			p.notice = problem
+			return nil
+		}
+		local.Draft, local.Caret = next, passageDraftSize(left)
+	}
+	edit := p.newLocalEdit(false)
+	edit.Files, edit.Request.RemoveAttachment = files, remove
+	if !local.Dirty && change == nil {
+		edit.Request.Start, edit.Request.End, edit.Request.Caret = 0, 0, 0
+	}
+	if len(files) != 0 {
+		edit.Request.Attach = &api.ReviewEditorUpload{Upload: newUUID(), Files: attachmentDescriptors(files)}
+	}
+	local.Edit, local.Dirty = edit, true
+	if !p.persist() {
+		*local = previous
+		return nil
+	}
+	p.notice = "saving draft files…"
+	return p.flushLocalEdit(true)
 }
 
 func (p *passageView) paintAttachments(stage func(int, string)) {
@@ -659,43 +719,45 @@ func (p *passageView) stageAttachments(id string, req *api.ReviewDeliveryRequest
 	p.sending = true
 	p.notice = "uploading attachments…"
 	return func() tea.Msg {
-		event := passageAttachmentsStaged{view: p, id: id, req: req, files: files, staged: slices.Clone(files)}
-		for i, source := range files {
-			if source.Source.Action != "" {
-				if err := p.client.StageRecalledAttachment(p.ctx, req.Target, req.Epoch, id, i, source.Descriptor, source.Source); err != nil {
-					event.err = fmt.Errorf("could not restore %s · %s", source.Descriptor.Name, reviewError(err))
-					break
-				}
-				continue
+		staged, err := p.uploadAttachments(req.Target, req.Epoch, id, files, req.Mode == "queue")
+		return passageAttachmentsStaged{view: p, id: id, req: req, files: files, staged: staged, err: err}
+	}
+}
+
+func (p *passageView) uploadAttachments(target api.ReviewTarget, epoch, id string, files []passageAttachment, queue bool) ([]passageAttachment, error) {
+	staged := slices.Clone(files)
+	for i, source := range files {
+		if source.Source.Action != "" {
+			if err := p.client.StageRecalledAttachment(p.ctx, target, epoch, id, i, source.Descriptor, source.Source); err != nil {
+				return staged, fmt.Errorf("could not restore %s · %s", source.Descriptor.Name, reviewError(err))
 			}
-			file, err := fleetclient.OpenReviewAttachment(p.attachmentPath(source), source.Descriptor.Kind)
-			if err != nil || !file.MatchDraft(source.Descriptor, source.CacheID != "") {
-				if file != nil {
-					_ = file.Close()
-				}
-				event.err = fmt.Errorf("attachment changed or unavailable · select %s again", source.Descriptor.Name)
-				break
-			}
-			if req.Mode == "queue" && source.CacheID == "" {
-				copy := passageAttachment{CacheID: newUUID(), Descriptor: source.Descriptor, SourceName: source.SourceName, FileOnly: source.FileOnly}
-				event.staged[i] = copy
-				sealed, err := file.Snapshot(p.attachmentPath(copy))
+			continue
+		}
+		file, err := fleetclient.OpenReviewAttachment(p.attachmentPath(source), source.Descriptor.Kind)
+		if err != nil || !file.MatchDraft(source.Descriptor, source.CacheID != "") {
+			if file != nil {
 				_ = file.Close()
-				if err != nil {
-					event.err = fmt.Errorf("could not preserve %s for queue recovery", source.Descriptor.Name)
-					break
-				}
-				file = sealed
 			}
-			err = p.client.UploadReviewAttachment(p.ctx, req.Target, req.Epoch, id, i, file)
+			return staged, fmt.Errorf("attachment changed or unavailable · select %s again", source.Descriptor.Name)
+		}
+		if queue && source.CacheID == "" {
+			copy := source
+			copy.CacheID = newUUID()
+			staged[i] = copy
+			sealed, err := file.Snapshot(p.attachmentPath(copy))
 			_ = file.Close()
 			if err != nil {
-				event.err = fmt.Errorf("could not upload %s · %s", source.Descriptor.Name, reviewError(err))
-				break
+				return staged, fmt.Errorf("could not preserve %s for queue recovery", source.Descriptor.Name)
 			}
+			file = sealed
 		}
-		return event
+		err = p.client.UploadReviewAttachment(p.ctx, target, epoch, id, i, file)
+		_ = file.Close()
+		if err != nil {
+			return staged, fmt.Errorf("could not upload %s · %s", source.Descriptor.Name, reviewError(err))
+		}
 	}
+	return staged, nil
 }
 
 func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) tea.Cmd {

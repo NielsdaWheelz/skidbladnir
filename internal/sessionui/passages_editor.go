@@ -50,6 +50,7 @@ func composerProblem(segments []api.ReviewSegment) string {
 }
 
 type passageLocalEdit struct {
+	Files   []passageAttachment         `json:"files,omitempty"`
 	StashID string                      `json:"stashId,omitempty"`
 	Threads []api.ReviewThreadReference `json:"threads,omitempty"`
 	Draft   []api.ReviewSegment         `json:"draft"`
@@ -91,7 +92,6 @@ type passageEditorState struct {
 	Delivery             *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
 	MainAttachments      []passageAttachment        `json:"mainAttachments,omitempty"`
 	NoteAttachments      []passageAttachment        `json:"noteAttachments,omitempty"`
-	HandledPromptEdits   []string                   `json:"handledPromptEdits,omitempty"`
 	HandledRecalledNotes []string                   `json:"handledRecalledNotes,omitempty"`
 	QueuedAttachments    []passageQueuedAttachments `json:"queuedAttachments,omitempty"`
 }
@@ -557,7 +557,7 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 
 func (p *passageView) flushEditor() tea.Cmd { return p.flushLocalEdit(false) }
 
-func (p *passageView) flushLocalEdit(firstRestore bool) tea.Cmd {
+func (p *passageView) flushLocalEdit(firstPrepared bool) tea.Cmd {
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return nil
 	}
@@ -566,11 +566,12 @@ func (p *passageView) flushLocalEdit(firstRestore bool) tea.Cmd {
 		page.Target == nil || page.Epoch == "" {
 		return nil
 	}
-	observingRestore := !firstRestore && local.Edit != nil && local.Edit.StashID != ""
-	if page.Editor.Pending != "" && !observingRestore {
+	observing := !firstPrepared && local.Edit != nil &&
+		(local.Edit.StashID != "" || local.Edit.Request.Attach != nil || local.Edit.Request.RemoveAttachment != nil)
+	if page.Editor.Pending != "" && !observing {
 		return nil
 	}
-	first := local.Edit == nil || firstRestore
+	first := local.Edit == nil || firstPrepared
 	if local.Edit == nil {
 		if problem := composerProblem(local.Draft); problem != "" {
 			p.notice = problem
@@ -622,12 +623,17 @@ func (p *passageView) flushLocalEdit(firstRestore bool) tea.Cmd {
 			if !owned {
 				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "taken"}, nil, false}
 			}
-			if observingRestore {
-				result, err := p.client.ObserveManagedEdit(p.ctx, edit.ID, routed)
-				if err == nil && result.State == "conflict" {
-					err = errors.New("original stash receipt does not match")
-				}
-				return passageEditResponse{p, edit, result, err, false}
+		}
+		if observing {
+			result, err := p.client.ObserveManagedEdit(p.ctx, edit.ID, routed)
+			if edit.StashID != "" && err == nil && result.State == "conflict" {
+				err = errors.New("original stash receipt does not match")
+			}
+			return passageEditResponse{p, edit, result, err, false}
+		}
+		if routed.Attach != nil {
+			if _, err := p.uploadAttachments(target, routed.Epoch, routed.Attach.Upload, edit.Files, false); err != nil {
+				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "unsubmitted"}, err, first}
 			}
 		}
 		result, err := p.client.EditManaged(p.ctx, edit.ID, routed)
@@ -640,8 +646,18 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	}
 	p.editing = false
+	fileEdit := msg.edit.Request.Attach != nil || msg.edit.Request.RemoveAttachment != nil
 	if msg.err != nil {
 		var failure *fleetclient.Failure
+		if fileEdit && msg.first && (msg.result.State == "unsubmitted" ||
+			errors.As(msg.err, &failure) && failure.Dispatch == "not_sent") {
+			p.local.Edit = nil
+			p.local.MainAttachments = append(p.local.MainAttachments, msg.edit.Files...)
+			p.sendAfterEdit = nil
+			p.notice = "draft files kept on this device · " + reviewError(msg.err)
+			p.persist()
+			return nil
+		}
 		if errors.As(msg.err, &failure) && failure.Code == "RequestTooLarge" && failure.Dispatch == "not_sent" {
 			if !msg.first {
 				p.notice = "earlier edit outcome unconfirmed · checking the original request"
@@ -663,6 +679,11 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	}
 	result := msg.result
+	if fileEdit && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
+		result.Editor.Revision == msg.edit.Request.ExpectedRevision && p.latest.Epoch == msg.edit.Request.Epoch {
+		p.notice = "no file edit receipt yet · edit this draft in a second reader to settle it"
+		return nil
+	}
 	if msg.edit.StashID != "" && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
 		result.Editor.Revision == msg.edit.Request.ExpectedRevision && p.latest.Epoch == msg.edit.Request.Epoch {
 		// The original request can still arrive while its compare-and-swap
@@ -707,6 +728,9 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	}
 	switch result.State {
 	case "applied", "same":
+		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
+			result.Editor = *latest
+		}
 		if (result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
 			!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) {
 			p.local.Conflict = true
@@ -727,9 +751,12 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.notice = "draft changed elsewhere · use /restore-edit to reapply your edit"
 		}
 	case "pending":
-		p.notice = "sending · new words saved here"
-		return nil
-	case "conflict":
+		if !fileEdit {
+			p.notice = "sending · new words saved here"
+			return nil
+		}
+		p.notice = "send in progress · draft file change stopped"
+	case "conflict", "absent":
 		p.local.Conflict = true
 		p.sendAfterEdit = nil
 		p.notice = "draft changed elsewhere · use /restore-edit to reapply your edit"
@@ -738,10 +765,17 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.sendAfterEdit = nil
 		p.local.Conflict = true
 	}
+	if fileEdit && result.State != "applied" && result.State != "same" {
+		p.local.MainAttachments = append(p.local.MainAttachments, msg.edit.Files...)
+	}
 	p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
 	p.local.Edit = nil
 	if !p.persist() || p.local.Conflict {
 		return nil
+	}
+	if fileEdit {
+		p.observeRestoredFiles(&result.Editor)
+		p.pruneAttachmentCache()
 	}
 	if p.local.Dirty {
 		return p.flushEditor()

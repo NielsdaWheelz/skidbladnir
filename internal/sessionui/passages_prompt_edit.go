@@ -81,26 +81,20 @@ func (p *passageView) confirmPromptEdit(key string) tea.Cmd {
 }
 
 func (p *passageView) observeRestoredFiles(editor *api.ReviewEditor) {
-	if len(editor.RestoredFiles) == 0 && len(p.local.HandledPromptEdits) == 0 {
-		return
-	}
-	var offered []string
 	files := slices.Clone(p.local.MainAttachments)
+	files = slices.DeleteFunc(files, func(f passageAttachment) bool { return f.Source.Edit != "" })
 	for _, group := range editor.RestoredFiles {
 		if !api.ValidUUID(group.Edit) || !api.ValidUUID(group.Source) {
 			continue
 		}
-		offered = append(offered, group.Edit)
-		if slices.Contains(p.local.HandledPromptEdits, group.Edit) {
-			continue
-		}
 		for i, file := range group.Files {
-			files = append(files, passageAttachment{Descriptor: file, Source: api.ReviewAttachmentSource{Edit: group.Edit, Action: group.Source, Index: i}})
+			if !slices.Contains(group.Removed, i) {
+				files = append(files, passageAttachment{Descriptor: file, Source: api.ReviewAttachmentSource{Edit: group.Edit, Action: group.Source, Index: i}})
+			}
 		}
 	}
-	files = slices.DeleteFunc(files, func(f passageAttachment) bool { return f.Source.Edit != "" && !slices.Contains(offered, f.Source.Edit) })
-	if !slices.Equal(files, p.local.MainAttachments) || !slices.Equal(offered, p.local.HandledPromptEdits) {
-		p.local.MainAttachments, p.local.HandledPromptEdits = files, offered
+	if !slices.Equal(files, p.local.MainAttachments) {
+		p.local.MainAttachments = files
 		p.persist()
 	}
 }

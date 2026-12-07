@@ -451,9 +451,11 @@ class ReviewInputs:
             and (self.editor.get("pending") or self.editor.get("unknownAction"))
         ):
             return {"state": "pending", "editor": self.snapshot()}
+        revision = self.editor["revision"]
+        groups = None
         if "attach" in request or "removeAttachment" in request:
-            if request["start"] or request["end"] or request["caret"] or request["segments"] or request.get("threadReferences"):
-                raise ValueError("file edits cannot change text")
+            if self.editing_prompt:
+                raise ValueError("an earlier prompt is being restored")
             groups = list(self.editor.get("restoredFiles", []))
             if upload := request.get("attach"):
                 if self.keep_upload is None or "removeAttachment" in request:
@@ -475,16 +477,17 @@ class ReviewInputs:
                     groups.remove(group)
                 else:
                     groups[groups.index(group)] = {**group, "removed": removed}
-            self.editor["restoredFiles"] = groups
-            self.editor["revision"] += 1
-            self.editor.pop("unknownAction", None)
-            if pending := self.editor.get("pending"):
-                self._cancel(pending["id"])
-            caret = self.editor.get("caret", 0)
-        else:
+        caret = self.editor.get("caret", 0)
+        if groups is None or request["start"] or request["end"] or request["segments"] or request.get("threadReferences"):
             caret = self.replace(
                 request["start"], request["end"], request["segments"], request["caret"], request.get("threadReferences"),
             )
+        if groups is not None:
+            self.editor["restoredFiles"] = groups
+            self.editor["revision"] = revision + 1
+            self.editor.pop("unknownAction", None)
+            if pending := self.editor.get("pending"):
+                self._cancel(pending["id"])
         outcome = {"state": "applied", "caret": caret, "applied_revision": self.editor["revision"]}
         self.data["edits"][edit_id] = {"digest": _digest([epoch, request]), **outcome}
         self.save()

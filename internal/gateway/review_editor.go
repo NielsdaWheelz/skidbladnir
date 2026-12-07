@@ -96,8 +96,7 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 	observe := r.Method == http.MethodPost
 	var uploadErr error
 	if in.Attach != nil || in.RemoveAttachment != nil {
-		if (in.Attach != nil && in.RemoveAttachment != nil) || in.Start != 0 || in.End != 0 || in.Caret != 0 ||
-			len(in.Segments) != 0 || len(in.ThreadReferences) != 0 || !api.ValidUUID(in.Target.Thread) {
+		if (in.Attach != nil && in.RemoveAttachment != nil) || !api.ValidUUID(in.Target.Thread) {
 			reviewError(w, review.ErrInvalid)
 			return
 		}
