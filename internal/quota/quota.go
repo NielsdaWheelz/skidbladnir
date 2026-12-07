@@ -3,14 +3,18 @@ package quota
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"golang.org/x/sync/singleflight"
@@ -44,6 +48,7 @@ type Usage struct {
 	Profile      agentruntime.Profile
 	Scope        string
 	Report       *api.QuotaReport
+	Antigravity  agynative.HomeUsage
 	Claude       ClaudeSample
 	BindingState BindingState
 	BindingAt    time.Time
@@ -131,6 +136,22 @@ func (observer *Observer) observe(parent context.Context, key agentruntime.Profi
 	observer.mu.Lock()
 	for index := range observed.Profiles {
 		usage := &observed.Profiles[index]
+		if usage.Profile.Provider == agentruntime.ProviderAntigravity && usage.Scope != "" {
+			sample, err := agynative.Usage(usage.Profile.Home)
+			if err == nil && sample.Reading.Valid() {
+				if sample.Login != "" {
+					usage.Principal = fmt.Sprintf("%x", sha256.Sum256([]byte("antigravity-account\x00"+strings.ToLower(sample.Login))))
+				}
+				usage.BindingAt = sample.Reading.SnapshotAt
+				if usage.Principal != "" && strings.EqualFold(sample.Login, usage.Profile.AccountEmail) {
+					usage.Antigravity, usage.BindingState = sample, BindingVerified
+				} else if sample.Login == "" {
+					usage.BindingState = BindingSignedOut
+				} else {
+					usage.BindingState = BindingChanged
+				}
+			}
+		}
 		if usage.Profile.Provider == agentruntime.ProviderClaude && usage.Scope != "" {
 			usage.Claude = ReadClaudeProfile(usage.Profile)
 			usage.BindingAt = time.Now().UTC()

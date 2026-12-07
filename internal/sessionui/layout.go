@@ -225,6 +225,9 @@ func (m *model) measureExtent() columnExtent {
 			extent.profile = max(extent.profile, width)
 		}
 		for _, session := range peer.Sessions {
+			if session.Agent != nil && session.Agent.Provider == "Antigravity" && session.Agent.Profile == "" {
+				extent.profile = max(extent.profile, ansi.StringWidth("agy · account unverified"))
+			}
 			node := m.tree[session.Ref.SessionRef()]
 			extent.name = max(extent.name, node.depth*2+ansi.StringWidth(displaytext.SingleLine(node.name())))
 			width := ansi.StringWidth(displaytext.SingleLine(fleetview.GroupHeading(session.Group)))
@@ -293,6 +296,9 @@ func (m *model) rowCells(row fleetclient.Row) [placeColumn]string {
 		cells[profileColumn] = displaytext.SingleLine(agent.Profile)
 		if cells[profileColumn] == "" {
 			cells[profileColumn] = "unknown"
+			if agent.Provider == "Antigravity" {
+				cells[profileColumn] = "agy · account unverified"
+			}
 		}
 	}
 	return cells

@@ -127,6 +127,8 @@ func New(config Config) *Gateway {
 	mutation("PUT "+api.AgentDelegationsPath+"{id}/interrupt", gateway.interruptDelegatedInput)
 	mutation("PUT /v1/agent-sessions/{launchId}", gateway.putAgentLaunch)
 	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}", gateway.getAgentLaunch)
+	mutation("PUT /v1/agent-sessions/{launchId}/stops/{stopId}", gateway.putAssignmentStop)
+	gateway.routes.Handle("GET /v1/agent-assignments/{input}/attention", endpoint{HandlerFunc: gateway.assignmentAttention, query: true})
 	mutation("PUT "+agentSwitchRoute, gateway.agentSwitch)
 	gateway.routes.HandleFunc("GET "+agentSwitchRoute, gateway.agentSwitch)
 	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
@@ -272,6 +274,10 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	switch route {
+	case "/v1/agent-sessions/{launchId}":
+		if request.Method == http.MethodPut {
+			tracked.requestLimit = api.PromptWireLimit
+		}
 	case questionAnswerRoute:
 		tracked.requestLimit = api.QuestionAnswerWireLimit
 	case "/v1/review-input/{a}", api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
@@ -413,7 +419,7 @@ func sessionFailure(err error) apiError {
 		return errorInternal
 	}
 	switch sessionError.Code {
-	case sessions.ErrorBranchChanged, sessions.ErrorBranchConfirmationRequired, sessions.ErrorBranchUnresolved:
+	case sessions.ErrorTerminalCloseRequiresSinglePane, sessions.ErrorBranchChanged, sessions.ErrorBranchConfirmationRequired, sessions.ErrorBranchUnresolved:
 		return apiError{api.Error{Code: string(sessionError.Code), Message: sessionError.Message}, http.StatusConflict}
 	case sessions.ErrorTerminalServiceUnavailable:
 		return apiError{api.Error{Code: string(sessionError.Code), Message: sessionError.Message}, http.StatusServiceUnavailable}

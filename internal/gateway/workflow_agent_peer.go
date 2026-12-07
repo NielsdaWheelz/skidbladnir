@@ -126,13 +126,13 @@ func (g *Gateway) workflowPeerResponse(ctx context.Context, target fleet.Target,
 		key := body.Source + "\x00" + request.Key
 		expected := request.Thread
 		if expected == "" {
-			expected = workflowID("birth", key)
+			expected = api.WorkflowID("birth", key)
 		}
 		if turn.Failed != "" {
 			if turn.ThreadID != "" || turn.TurnID != "" {
 				return nil, review.ErrStale
 			}
-		} else if turn.ThreadID != expected || turn.TurnID != workflowID("input", key) {
+		} else if turn.ThreadID != expected || turn.TurnID != api.WorkflowID("input", key) {
 			return nil, review.ErrStale
 		}
 		return turn, nil

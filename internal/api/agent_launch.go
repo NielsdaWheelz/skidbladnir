@@ -58,6 +58,8 @@ type AgentLaunchRequest struct {
 
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	TrustAdditionalDirs   bool     `json:"trustAdditionalDirs,omitempty"`
+
+	Assignment *NativeAssignment `json:"assignment,omitempty"`
 }
 
 // Fan-out starts fresh writers at an explicitly selected git base.
@@ -76,11 +78,13 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 }
 
 type AgentLaunchReceipt struct {
-	LaunchID  string    `json:"launchId"`
-	State     string    `json:"state"`
-	Target    *Target   `json:"target,omitempty"`
-	Terminal  *Target   `json:"terminal,omitempty"` // a pre-contact refusal can leave an ordinary terminal open
-	Reason    string    `json:"reason,omitempty"`
-	Message   string    `json:"message,omitempty"`
-	Attention Attention `json:"attention,omitzero"`
+	NativeInput *NativeInputDisposition `json:"nativeInput,omitempty"`
+	Assignment  *AssignmentBinding      `json:"assignment,omitempty"`
+	LaunchID    string                  `json:"launchId"`
+	State       string                  `json:"state"`
+	Target      *Target                 `json:"target,omitempty"`
+	Terminal    *Target                 `json:"terminal,omitempty"` // a pre-contact refusal can leave an ordinary terminal open
+	Reason      string                  `json:"reason,omitempty"`
+	Message     string                  `json:"message,omitempty"`
+	Attention   Attention               `json:"attention,omitzero"`
 }

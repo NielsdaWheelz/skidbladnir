@@ -109,6 +109,8 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
 
 @Serializable private data class CreateTerminalRequest(
     @kotlinx.serialization.Required val kind: String = "terminal",
+    val profile: String? = null,
+    val expectedAccount: String? = null,
     val cwd: String,
     val optionalTmuxName: String? = null,
     val group: String? = null,
@@ -216,7 +218,7 @@ private fun SessionNaming.toWire(): WireSessionNaming = when (this) {
 @Serializable private data class GroupRequest(val identityToken: String, val group: String)
 @Serializable private data class SessionIdentityRequest(val identityToken: String)
 @Serializable private data class WireDirectorySearchRequest(val terms: List<String>)
-@Serializable private data class TerminalControlRequest(val identityToken: String, val paneId: String, val closeId: String? = null, val protocol: Int? = null, val keys: List<String>? = null)
+@Serializable private data class TerminalControlRequest(val identityToken: String, val paneId: String, val closeId: String? = null, val protocol: Int? = null, val keys: List<String>? = null, val root: String? = null)
 
 internal object GatewayClient {
     /**
@@ -332,6 +334,7 @@ internal object GatewayClient {
     suspend fun createTerminal(credential: MachineCredential, draft: ForgeDraft, admission: String? = null): GatewayResult<TmuxSession> = call(
         credential, "POST", listOf("v1", "sessions"),
         productJson.encodeToString(CreateTerminalRequest(
+            profile = (draft.launch as LaunchChoice.Terminal).profile?.encoded, expectedAccount = draft.expectedAccount,
             cwd = draft.cwd, optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, group = draft.group?.text,
             parent = draft.parent?.lifetime, admission = admission, protocol = BRANCH_PROTOCOL.takeIf { draft.parent != null },
         )),
@@ -429,13 +432,13 @@ internal object GatewayClient {
 
     suspend fun stopTerminal(credential: MachineCredential, target: SessionTarget): GatewayResult<TerminalWriteResult> = call(
         credential, "POST", listOf("v1", "sessions", target.session.tmuxId, "terminal", "keys"),
-        productJson.encodeToString(TerminalControlRequest(target.session.identityToken, target.session.activePaneId, keys = listOf("ctrl-c"))),
+        productJson.encodeToString(TerminalControlRequest(target.session.identityToken, target.session.activePaneId, keys = listOf("ctrl-c"), root = target.session.open.target?.root)),
         200, { productJson.decodeFromString<TerminalWriteResult>(it) }, AGENT_CALL_TIMEOUT_MILLIS,
     )
 
-    suspend fun interruptAndCloseTerminal(credential: MachineCredential, session: SessionLifetime, paneId: String, closeId: String): GatewayResult<TerminalCloseResult> = call(
+    suspend fun interruptAndCloseTerminal(credential: MachineCredential, session: SessionLifetime, pane: BranchTarget, closeId: String): GatewayResult<TerminalCloseResult> = call(
         credential, "POST", listOf("v1", "sessions", session.tmuxId, "terminal", "close"),
-        productJson.encodeToString(TerminalControlRequest(session.identityToken, paneId, closeId, BRANCH_PROTOCOL)),
+        productJson.encodeToString(TerminalControlRequest(session.identityToken, pane.paneId, closeId, BRANCH_PROTOCOL, root = pane.root)),
         200, { productJson.decodeFromString<TerminalCloseResult>(it) }, AGENT_CALL_TIMEOUT_MILLIS,
     )
 
@@ -460,11 +463,11 @@ internal object GatewayClient {
         productJson.encodeToString(GroupRequest(target.session.identityToken, label?.text.orEmpty())), 204, {},
     )
 
-    internal fun terminalRequest(credential: MachineCredential, target: SessionTarget, pane: RawPane): Request =
+    internal fun terminalRequest(credential: MachineCredential, target: SessionTarget, pane: TerminalBinding): Request =
         authorizedRequest(credential, listOf("v1", "sessions", target.session.tmuxId, "terminal"))
             .header("Skidbladnir-Session-Identity", target.session.identityToken)
             .header("Skidbladnir-Pane-Id", pane.paneId)
-            .header("Skidbladnir-Pane-Generation", pane.generation)
+            .header(pane.header, pane.value)
             .build()
 
     /**

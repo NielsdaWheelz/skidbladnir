@@ -1,6 +1,9 @@
 package api
 
-import "slices"
+import (
+	"encoding/json"
+	"slices"
+)
 
 const AgentDelegationsPath = "/v1/agent-delegations/"
 
@@ -65,6 +68,14 @@ type AgentDelegationRequest struct {
 	TrustAdditionalDirs   bool         `json:"trustAdditionalDirs,omitempty"`
 	Scratch               bool         `json:"scratch,omitempty"`
 	NewWorktree           bool         `json:"newWorktree,omitempty"`
+	// An agy profile runs the task as a native assignment over this corpus.
+	Assignment *DelegatedAssignment `json:"assignment,omitempty"`
+}
+
+type DelegatedAssignment struct {
+	OwnConversationTaskControl bool             `json:"ownConversationTaskControl"`
+	Files                      []AssignmentFile `json:"files"`
+	Billing                    string           `json:"billing"`
 }
 
 // DelegatedWorktree records the local parent checkout selection at task admission.
@@ -93,4 +104,7 @@ type AgentDelegation struct {
 	StoppedAt      string                 `json:"stoppedAt,omitempty"`
 	StopID         string                 `json:"stopId,omitempty"`
 	Wake           *ReviewDeliveryRequest `json:"wake,omitempty"`
+	// Seal is the verified assignment result whose complete answer the wake
+	// carries. It is retired at the child once the wake is delivered.
+	Seal json.RawMessage `json:"seal,omitempty"`
 }

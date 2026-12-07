@@ -25,6 +25,7 @@ var (
 
 type terminalRequest struct {
 	Listener      string              `json:"listener,omitempty"`
+	Root          string              `json:"root,omitempty"`
 	Generation    string              `json:"generation,omitempty"`
 	Review        *bool               `json:"review"`
 	IdentityToken string              `json:"identityToken"`
@@ -99,7 +100,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		writeError(writer, terminalFailure(ctx.Err()))
 		return
 	}
-	target := sessions.TerminalTarget{TmuxID: id, IdentityToken: input.IdentityToken, PaneID: input.PaneID}
+	target := sessions.TerminalTarget{Root: input.Root, TmuxID: id, IdentityToken: input.IdentityToken, PaneID: input.PaneID}
 	var result any
 	var err error
 	switch operation {
@@ -157,10 +158,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "keys":
 		result, err = gateway.agents.Keys(ctx, target, input.Keys)
 	case "close":
-		// Admission is the session lifetime, not the current pane or foreground.
+		// BeginClose freezes the session and rechecks any direct pane before interruption.
 		deadline, _ := ctx.Deadline()
 		validationContext, cancelValidation := context.WithDeadline(ctx, deadline.Add(-2*time.Second))
-		closeID, validationErr := gateway.sessions.BeginClose(validationContext, id, target.IdentityToken, target.PaneID, "interrupt", input.CloseID)
+		closeID, validationErr := gateway.sessions.BeginClose(validationContext, id, target.IdentityToken, target.PaneID, target.Root, "interrupt", input.CloseID)
 
 		cancelValidation()
 		if validationErr != nil {

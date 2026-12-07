@@ -12,11 +12,12 @@ import (
 // foreground sample, plus the profile sessions attributes from its environment
 // ("" until attributed; Classify never sets it).
 type Agent struct {
-	Provider      Provider
-	PID           processinfo.PID
-	StartIdentity processinfo.StartIdentity
-	Profile       ProfileKey
-	WorkerSocket  string
+	Provider         Provider
+	PID              processinfo.PID
+	StartIdentity    processinfo.StartIdentity
+	CandidateProfile ProfileKey // home match awaiting native account evidence
+	Profile          ProfileKey
+	WorkerSocket     string
 }
 
 // ManagedForeground recognizes the provider worker's own process environment.
@@ -31,12 +32,16 @@ func ManagedForeground(foreground processinfo.Observation, environment map[strin
 }
 
 // Classify recognizes a provider from one foreground sample: an executable
-// named codex or claude, or one directly inside claude's canonical versions
+// at the stock agy path, named codex or claude, or directly inside claude's canonical versions
 // directory, which outranks the name. The directory is resolved per call, so
 // one created after start is recognized.
 func Classify(observation processinfo.Observation) (Agent, bool) {
 	var provider Provider
 	switch observation.ExecutableBase() {
+	case "agy":
+		if home, err := os.UserHomeDir(); err == nil && observation.Executable == canonicalHome(filepath.Join(home, ".local", "bin", "agy")) {
+			provider = ProviderAntigravity
+		}
 	case "codex":
 		provider = ProviderCodex
 	case "claude":

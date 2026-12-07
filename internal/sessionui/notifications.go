@@ -62,5 +62,5 @@ func (m *model) statusView(row fleetclient.Row) fleetview.StatusView {
 			ready = m.inventoryLanes[index].ready[session.Ref.SessionRef()]
 		}
 	}
-	return fleetview.ProjectStatus(row.Session, m.rowAttachable(row), ready)
+	return fleetview.ProjectStatus(row.Session, m.rowAttachable(row), ready, m.now)
 }

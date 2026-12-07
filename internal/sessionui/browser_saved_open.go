@@ -74,13 +74,13 @@ func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
 			peer := observed.Value.(fleetclient.Peer)
 			for _, session := range peer.Sessions {
 				ref := session.Ref.Reference
-				if ref.TmuxID != live.Pane.TmuxID || ref.IdentityToken != live.Pane.IdentityToken || ref.PaneID != live.Pane.PaneID || session.Agent == nil {
+				if ref.TmuxID != live.Pane.TmuxID || ref.IdentityToken != live.Pane.IdentityToken || ref.PaneID != live.Pane.PaneID || !managedSession(session) {
 					continue
 				}
 				result := client.Execute(ctx, fleetclient.Request{Operation: "info", Ref: ref})
 				if result.OK {
 					info := result.Value.(fleetclient.ObservedSession)
-					if view := info.Managed; info.Session.Ref.Reference == ref && info.Session.Agent != nil && view != nil && view.Target != nil && boundSavedWriter(info.Session, view.Target) && view.Target.Thread == s.row.Conversation.Thread && s.row.Conversation.MatchesAccount(view.Target.Foreground.Provider, view.Target.Account) {
+					if view := info.Managed; info.Session.Ref.Reference == ref && view != nil && boundSavedWriter(info.Session, view.Target) && view.Target.Thread == s.row.Conversation.Thread && s.row.Conversation.MatchesAccount(view.Target.Foreground.Provider, view.Target.Account) {
 						row := peer.Row(info.Session)
 						msg.writer = &row
 						return msg
@@ -105,7 +105,7 @@ func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
 
 func boundSavedWriter(s fleetclient.Session, t *api.ReviewTarget) bool {
 	a := s.Agent
-	return t != nil && a != nil && t.Session == s.Ref.SessionRef() && t.PaneID == s.Ref.PaneID && t.Profile == a.Profile &&
+	return t != nil && managedSession(s) && t.Session == s.Ref.SessionRef() && t.PaneID == s.Ref.PaneID && t.Profile == a.Profile &&
 		t.Foreground == (api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}) &&
 		api.ValidSHA256(t.Account) && api.ValidAgentThread(t.Thread)
 }
@@ -159,7 +159,7 @@ func (m *model) savedVisibility(row *browserRow) tea.Cmd {
 	if row.saved != nil {
 		return m.openSavedVisibility(m.openSavedDetail(row, "visibility"))
 	}
-	if row.owner == nil || !row.owner.Available || row.owner.Session.Agent == nil {
+	if row.owner == nil || !row.owner.Available || !managedSession(row.owner.Session) {
 		m.inform("visibility needs a verified conversation")
 		return nil
 	}

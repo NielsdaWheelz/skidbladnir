@@ -40,8 +40,8 @@ type StatusView struct {
 
 // ProjectStatus adds inventory freshness and the hub's pending ready to the
 // host's projection. A stale view keeps its last observed words.
-func ProjectStatus(session fleetclient.Session, fresh, ready bool) StatusView {
-	host := api.PresentStatus(session.TerminalStatus, session.Agent != nil && session.Connection == nil)
+func ProjectStatus(session fleetclient.Session, fresh, ready bool, now time.Time) StatusView {
+	host := api.PresentStatus(session.TerminalStatus, session.Agent != nil && session.Connection == nil, now)
 	view := StatusView{
 		Sign: host.Sign, WorkContinues: host.WorkContinues,
 		Label: host.Label, Detail: host.Detail, Reason: host.Reason,
@@ -50,7 +50,7 @@ func ProjectStatus(session fleetclient.Session, fresh, ready bool) StatusView {
 	case !fresh:
 		view.Sign, view.WorkContinues, view.Label = api.SignUnknown, false, host.Label+" · stale"
 	case host.Sign == api.SignIdle && ready:
-		view.Sign, view.Label, view.Detail = api.SignReady, "ready", ""
+		view.Sign, view.Label = api.SignReady, "ready"
 	}
 	view.State = view.Label
 	for _, fact := range []string{view.Detail, host.Evidence} {

@@ -34,7 +34,25 @@ type agentBirth struct {
 	Account      string                 `json:"account,omitempty"`
 	Conversation *api.AgentConversation `json:"conversation,omitempty"`
 	Settings     *agentLaunchSettings   `json:"settings,omitempty"`
+	Assignment   *assignmentClaim       `json:"assignment,omitempty"`
 	Receipt      api.AgentLaunchReceipt `json:"receipt"`
+}
+
+// The digest binds the whole request; the claim keeps what later reads check.
+type assignmentClaim struct {
+	Profile                    string               `json:"profile"`
+	ExpectedAccount            string               `json:"expectedAccount"`
+	BriefSHA256                string               `json:"briefSha256"`
+	OwnConversationTaskControl bool                 `json:"ownConversationTaskControl"`
+	EffectiveGrant             *api.DelegationModes `json:"effectiveGrant,omitempty"`
+	CWD                        string               `json:"cwd,omitempty"`
+	Model                      *string              `json:"model,omitempty"`
+	Effort                     *string              `json:"effort,omitempty"`
+	Parent                     *api.AssignmentTask  `json:"parent,omitempty"`
+	Grant                      api.DelegationModes  `json:"grant"`
+	Billing                    string               `json:"billing"`
+	InputID                    string               `json:"inputId"`
+	Caller                     string               `json:"caller"`
 }
 
 // Settings belong to the birth, independent of the mutable writer lease.
@@ -194,6 +212,9 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 	if birth.Receipt.Terminal != nil && birth.Receipt.State != "refused" {
 		return birth, errors.New("invalid refused agent terminal")
 	}
+	if a := birth.Assignment; a != nil && (api.AssignmentLaunchID(a.InputID) != id || a.Caller == "" || birth.Receipt.State == "reattached" || birth.Settings != nil || birth.Conversation != nil) {
+		return birth, errors.New("invalid native assignment claim")
+	}
 	switch birth.Receipt.State {
 	case "created", "reattached":
 		if target == nil || birth.Receipt.Reason != "" {
@@ -220,8 +241,14 @@ func (manager *Manager) writeBirth(birth agentBirth) error {
 
 func (manager *Manager) AgentLaunch(ctx context.Context, id string) (api.AgentLaunchReceipt, error) {
 	birth, err := manager.readBirth(id)
-	if err != nil || birth.Receipt.State != "unknown" {
+	if err != nil {
 		return birth.Receipt, err
+	}
+	if birth.Assignment != nil {
+		return manager.observeAssignmentBirth(ctx, birth)
+	}
+	if birth.Receipt.State != "unknown" {
+		return birth.Receipt, nil
 	}
 	if err := manager.acquire(ctx); err != nil {
 		return api.AgentLaunchReceipt{}, err

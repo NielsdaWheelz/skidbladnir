@@ -42,7 +42,8 @@ type browserRow struct {
 
 func sessionBrowserRow(row *fleetclient.Row) browserRow {
 	key := browserRowKey{kind: browserSession, ref: row.Session.Ref.Reference}
-	if a := row.Session.Agent; a != nil {
+	if managedSession(row.Session) {
+		a := row.Session.Agent
 		key.actor = api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}
 	} else {
 		for _, pane := range row.Session.RawPanes {
@@ -53,6 +54,16 @@ func sessionBrowserRow(row *fleetclient.Row) browserRow {
 		}
 	}
 	return browserRow{key: key, owner: row}
+}
+
+func sessionSurfaceRefusal(row *fleetclient.Row) string {
+	switch row.Session.Open.Kind {
+	case "external":
+		return "external terminal · open on " + row.Label
+	case "unsupported":
+		return "unsupported session"
+	}
+	return ""
 }
 
 func (m *model) browserOpenLabel() string {

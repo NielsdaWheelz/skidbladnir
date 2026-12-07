@@ -18,6 +18,10 @@ import (
 // Request members decode null as absent. A pointer marks a member whose
 // absence answers differently from its empty value.
 type createSessionRequest struct {
+	Profile          string          `json:"profile"`
+	ExpectedAccount  string          `json:"expectedAccount"`
+	Model            *string         `json:"model"`
+	Effort           *string         `json:"effort"`
 	Kind             string          `json:"kind"`
 	CWD              *string         `json:"cwd"`
 	OptionalTmuxName *string         `json:"optionalTmuxName"`
@@ -130,7 +134,7 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		writeError(writer, errorGroupInvalid)
 		return
 	}
-	create := sessions.TerminalInput{
+	create := sessions.TerminalInput{NativeProfile: input.Profile, ExpectedAccount: input.ExpectedAccount, Model: input.Model, Effort: input.Effort,
 		Parent: input.Parent, Admission: input.Admission,
 		CWD:              *input.CWD,
 		OptionalTmuxName: valueOf(input.OptionalTmuxName),
@@ -215,7 +219,7 @@ func (gateway *Gateway) killSession(writer http.ResponseWriter, request *http.Re
 		writeError(writer, errorInvalidRequest)
 		return
 	}
-	closeID, err := gateway.sessions.BeginClose(ctx, tmuxID, input.IdentityToken, input.PaneID, mode, input.CloseID)
+	closeID, err := gateway.sessions.BeginClose(ctx, tmuxID, input.IdentityToken, input.PaneID, "", mode, input.CloseID)
 	if err != nil {
 		writeError(writer, terminalFailure(err))
 		return
@@ -281,7 +285,7 @@ func (gateway *Gateway) setSessionGroup(writer http.ResponseWriter, request *htt
 }
 
 func apiProfile(profile agentruntime.Profile) api.Profile {
-	wire := api.Profile{Managed: profile.Provider != "", Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
+	wire := api.Profile{Surface: profile.Surface(), Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
 	// An absent account home omits this profile's quota scope without hiding its terminal launch.
 	if scope, err := agentruntime.AccountScope(profile); err == nil {
 		wire.AccountScope = scope
@@ -290,7 +294,8 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 }
 
 func apiSession(session sessions.Session) api.Session {
-	wire := api.Session{RawPanes: session.RawPanes, Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
+	open := session.Open()
+	wire := api.Session{Open: open, RawPanes: session.RawPanes, Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
 		TerminalStatus:  session.TerminalStatus,
 		Connection:      session.Connection,
 		TmuxID:          session.TmuxID,
@@ -305,10 +310,13 @@ func apiSession(session sessions.Session) api.Session {
 		CWD:             session.CWD,
 		ActiveCommand:   session.ActiveCommand,
 		AttachedClients: session.AttachedClients,
-		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil),
+		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil, time.Time{}),
 	}
 	if agent := session.Agent; agent != nil {
-		wire.Agent = &api.Agent{SessionProtocol: api.ManagedSessionProtocol, PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
+		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
+		if open.Kind == "managed" {
+			wire.Agent.SessionProtocol = api.ManagedSessionProtocol
+		}
 	}
 	return wire
 }

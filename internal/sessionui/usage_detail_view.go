@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
 func quotaAccount(account, workspace, plan string) string {
@@ -30,7 +31,7 @@ func quotaAge(age time.Duration) string {
 	if age < time.Minute {
 		return "<1m old"
 	}
-	return countdown(age, time.Time{}) + " old"
+	return displaytext.Countdown(age, time.Time{}) + " old"
 }
 
 func quotaDeadline(reset *time.Time, reference time.Time) string {
@@ -41,7 +42,7 @@ func quotaDeadline(reset *time.Time, reference time.Time) string {
 	if !reset.After(reference) {
 		return "refill passed · " + when
 	}
-	return "refills " + when + " · in " + countdown(reset.Sub(reference), reference)
+	return "refills " + when + " · in " + displaytext.Countdown(reset.Sub(reference), reference)
 }
 
 func quotaDuration(minutes int) string {
@@ -101,6 +102,27 @@ func (m *model) quotaText() []string {
 		lines = append(lines, state)
 	} else {
 		lines = append(lines, quotaAccount(view.AccountLabel, view.WorkspaceLabel, view.Plan))
+	}
+	if view.Provider == "Antigravity" {
+		if reading := view.AntigravityUsage; reading != nil && view.State == api.QuotaReady {
+			for _, bucket := range reading.Buckets {
+				balance := "amount unavailable"
+				switch {
+				case bucket.Disabled != nil && *bucket.Disabled:
+					balance = "disabled"
+				case bucket.RemainingFraction != nil:
+					balance = fmt.Sprintf("%.1f%% remaining", 100**bucket.RemainingFraction)
+				case bucket.RemainingAmount != nil:
+					balance = fmt.Sprintf("%g remaining", *bucket.RemainingAmount)
+				}
+				label := fmt.Sprintf("%s · %s · %s", bucket.ID, balance, quotaAge(m.now.Sub(bucket.ObservedAt)))
+				if bucket.ResetsAt != nil {
+					label += " · resets " + bucket.ResetsAt.Local().Format("Jan 2 15:04 MST")
+				}
+				lines = append(lines, label)
+			}
+		}
+		return lines
 	}
 	if view.Provider == "Claude" {
 		lines = append(lines, "open claude usage settings", claudeUsageSettings)

@@ -21,20 +21,21 @@ const (
 // QuotaProfileView is the source-free projection of one declared profile.
 type QuotaProfileView struct {
 	QuotaProfile
-	State          string           `json:"state"`
-	AccountLabel   string           `json:"accountLabel,omitempty"`
-	WorkspaceLabel string           `json:"workspaceLabel,omitempty"`
-	Plan           string           `json:"plan,omitempty"`
-	FiveHour       *QuotaWindow     `json:"fiveHour,omitempty"`
-	SevenDay       *QuotaWindow     `json:"sevenDay,omitempty"`
-	WindowsAt      time.Time        `json:"windowsAt,omitzero"`
-	Meters         []QuotaMeter     `json:"meters,omitempty"`
-	BankedCount    *int             `json:"bankedCount,omitempty"`
-	CountAt        time.Time        `json:"countAt,omitzero"`
-	ExpiryKnown    bool             `json:"expiryKnown,omitempty"`
-	NextExpiry     *time.Time       `json:"nextExpiry,omitempty"`
-	ExpiryAt       time.Time        `json:"expiryAt,omitzero"`
-	ClaudeUsage    *QuotaClaudeView `json:"claudeUsage,omitempty"`
+	State            string            `json:"state"`
+	AccountLabel     string            `json:"accountLabel,omitempty"`
+	WorkspaceLabel   string            `json:"workspaceLabel,omitempty"`
+	Plan             string            `json:"plan,omitempty"`
+	FiveHour         *QuotaWindow      `json:"fiveHour,omitempty"`
+	SevenDay         *QuotaWindow      `json:"sevenDay,omitempty"`
+	WindowsAt        time.Time         `json:"windowsAt,omitzero"`
+	Meters           []QuotaMeter      `json:"meters,omitempty"`
+	BankedCount      *int              `json:"bankedCount,omitempty"`
+	CountAt          time.Time         `json:"countAt,omitzero"`
+	ExpiryKnown      bool              `json:"expiryKnown,omitempty"`
+	NextExpiry       *time.Time        `json:"nextExpiry,omitempty"`
+	ExpiryAt         time.Time         `json:"expiryAt,omitzero"`
+	AntigravityUsage *AntigravityUsage `json:"antigravityUsage,omitempty"`
+	ClaudeUsage      *QuotaClaudeView  `json:"claudeUsage,omitempty"`
 }
 
 type QuotaClaudeView struct {
@@ -67,9 +68,10 @@ type QuotaSnapshot struct {
 }
 
 type QuotaEvidence struct {
-	Binding QuotaSnapshot            `json:"binding"`
-	Codex   map[string]CodexEvidence `json:"codex"`
-	Claude  []ClaudeUsage            `json:"claude"`
+	Binding     QuotaSnapshot               `json:"binding"`
+	Antigravity map[string]AntigravityUsage `json:"antigravity,omitempty"`
+	Codex       map[string]CodexEvidence    `json:"codex"`
+	Claude      []ClaudeUsage               `json:"claude"`
 }
 
 // QuotaOrder names the original measurement and breaks ties independently of

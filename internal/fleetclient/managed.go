@@ -99,6 +99,20 @@ func (client *Client) checkManagedSession(ctx context.Context, machine string) e
 	return nil
 }
 
+// An assignment stop is answered by its execution host; no terminal is touched here.
+func (client *Client) stopAssignment(ctx context.Context, request Request) Result {
+	host, found := client.managedPeer(request)
+	if !found {
+		return Failed("machine_unknown", "not_sent")
+	}
+	var receipt json.RawMessage
+	if err := client.Review(ctx, host.Machine, http.MethodPut, "/v1/agent-sessions/"+request.ID+"/stops/"+request.StopID, struct{}{}, &receipt); err != nil {
+		return reviewFailure(err)
+	}
+	// No host qualifies an assignment stop yet. Any success is unexpected.
+	return Failed("protocol_error", "unknown")
+}
+
 func reviewFailure(err error) Result {
 	var failure *Failure
 	if errors.As(err, &failure) {
@@ -109,6 +123,9 @@ func reviewFailure(err error) Result {
 
 // AgentLaunch describes the exact wire selection for an identified managed birth.
 func (request Request) AgentLaunch() api.AgentLaunchRequest {
+	if request.Assignment != nil {
+		return api.AgentLaunchRequest{Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, Assignment: request.Assignment}
+	}
 	cwd := request.CWD
 	if cwd == "" && request.ResumeFrom == "" && !request.Scratch {
 		cwd = "~"
@@ -183,8 +200,10 @@ func (client *Client) launchSelected(ctx context.Context, host peer, id string, 
 	if observe {
 		receipt, err = read(ctx)
 	} else {
-		if err := client.checkManagedSession(ctx, host.Machine); err != nil {
-			return reviewFailure(err)
+		if body.Assignment == nil {
+			if err := client.checkManagedSession(ctx, host.Machine); err != nil {
+				return reviewFailure(err)
+			}
 		}
 		if parent != nil {
 			encoded, err := api.EncodeJSON(body)
@@ -731,17 +750,28 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 }
 
 type ManagedResult struct {
-	ActionID   string                `json:"actionId"`
-	ActualRoot string                `json:"actualRoot"`
-	State      api.ReviewResultState `json:"state"`
-	Reason     string                `json:"reason,omitempty"`
-	Length     int                   `json:"length" required:"true"`
-	SHA256     string                `json:"sha256"`
-	Answer     string                `json:"answer" required:"true"`
+	FinalItem   string                 `json:"finalItem,omitempty"`
+	NoticeCount *int                   `json:"noticeCount,omitempty"`
+	Assignment  *api.AssignmentBinding `json:"assignment,omitempty"`
+	ActionID    string                 `json:"actionId"`
+	ActualRoot  string                 `json:"actualRoot"`
+	State       api.ReviewResultState  `json:"state"`
+	Reason      string                 `json:"reason,omitempty"`
+	Length      int                    `json:"length" required:"true"`
+	SHA256      string                 `json:"sha256"`
+	Answer      string                 `json:"answer" required:"true"`
 }
 
 // Verify the seal against the same bytes Jarvis will retain before ack.
 func (result ManagedResult) valid(id string) bool {
+	if result.Assignment != nil {
+		binding := result.Assignment
+		if (result.State == api.ReviewResultAnswered) != (result.FinalItem != "") || len(result.FinalItem) > 256 || result.NoticeCount == nil || *result.NoticeCount < 0 || binding.InputID != id || !api.ValidSHA256(binding.BriefSHA256) || !api.ValidUUID(binding.ConversationID) || binding.AcceptedItem == "" || binding.ActualRoot == "" || binding.ActualRoot != result.ActualRoot {
+			return false
+		}
+	} else if result.NoticeCount != nil || result.FinalItem != "" {
+		return false
+	}
 	return result.ActionID == id && result.State.Terminal() && (result.ActualRoot != "" || result.State == api.ReviewResultInterrupted && api.CancelledBeforeDispatch(result.Reason) && result.Length == 0) &&
 		result.Length == len(result.Answer) && result.Length <= api.ReviewResultLimit &&
 		(result.State != api.ReviewResultAnswered || result.Length != 0) && utf8.ValidString(result.Answer) &&
@@ -756,6 +786,9 @@ func (result ManagedResult) digestMatches() bool {
 // ReadManagedResult checks every page and the complete seal for one machine and input.
 func (client *Client) ReadManagedResult(ctx context.Context, host fleet.Target, id string) (ManagedResult, error) {
 	var seal api.ReviewAsideResult
+	var binding *api.AssignmentBinding
+	var noticeCount *int
+	var finalItem string
 	path := managedInputPath(id) + "/result?offset="
 	var answer bytes.Buffer
 	for {
@@ -767,10 +800,10 @@ func (client *Client) ReadManagedResult(ctx context.Context, host fleet.Target, 
 			return ManagedResult{}, err
 		}
 		if answer.Len() == 0 {
-			seal = page.Result()
+			seal, binding, noticeCount, finalItem = page.Result(), page.Assignment, page.NoticeCount, page.FinalItem
 		}
 		content, err := base64.StdEncoding.Strict().DecodeString(page.Page)
-		if err != nil || page.ActionID != id || page.Offset != answer.Len() || page.Result() != seal ||
+		if err != nil || page.ActionID != id || page.Offset != answer.Len() || page.Result() != seal || !reflect.DeepEqual(page.Assignment, binding) || page.FinalItem != finalItem || !reflect.DeepEqual(page.NoticeCount, noticeCount) || (binding != nil && page.Binding != nil) ||
 			page.Length < page.Offset || page.Length > api.ReviewResultLimit ||
 			len(content) != min(api.ReviewPageSize, page.Length-page.Offset) {
 			return ManagedResult{}, Failed("result_invalid", "not_sent").Error
@@ -781,13 +814,33 @@ func (client *Client) ReadManagedResult(ctx context.Context, host fleet.Target, 
 		}
 	}
 	result := ManagedResult{
-		ActionID: id, ActualRoot: seal.ActualRoot, State: seal.State, Reason: seal.Reason,
+		Assignment: binding, NoticeCount: noticeCount, FinalItem: finalItem, ActionID: id, ActualRoot: seal.ActualRoot, State: seal.State, Reason: seal.Reason,
 		Length: seal.Length, SHA256: seal.SHA256, Answer: answer.String(),
 	}
 	if !result.valid(id) {
 		return ManagedResult{}, Failed("result_invalid", "not_sent").Error
 	}
 	return result, nil
+}
+
+func (client *Client) assignmentAttention(ctx context.Context, host peer, id string, after int) (api.AssignmentProgress, error) {
+	var p api.AssignmentProgress
+	path := "/v1/agent-assignments/" + id + "/attention?after=" + strconv.Itoa(after)
+	if err := client.reviewAt(ctx, host, http.MethodGet, path, nil, &p); err != nil {
+		return p, err
+	}
+	if p.State != "progress" || p.Notices == nil || len(p.Notices) > api.AssignmentNoticePage || p.Next < after || len(p.Notices) != p.Next-after {
+		return p, Failed("result_invalid", "not_sent").Error
+	}
+	seen := map[string]bool{}
+	for i, n := range p.Notices {
+		ref, err := DecodeReference(n.PaneRef)
+		if err != nil || ref.Machine != host.Machine || ref.PaneID == "" || n.Seq != after+i+1 || n.ID == "" || len(n.ID) > 256 || seen[n.ID] {
+			return p, Failed("result_invalid", "not_sent").Error
+		}
+		seen[n.ID] = true
+	}
+	return p, nil
 }
 
 func (client *Client) managedResult(ctx context.Context, request Request) Result {
@@ -803,10 +856,39 @@ func (client *Client) managedResult(ctx context.Context, request Request) Result
 			return Failed("result_invalid", "not_sent")
 		}
 	} else {
+		if request.AfterAttention != nil {
+			progress, err := client.assignmentAttention(ctx, host, request.ID, *request.AfterAttention)
+			if err != nil {
+				return reviewFailure(err)
+			}
+			if len(progress.Notices) != 0 {
+				return success(progress)
+			}
+		}
 		var err error
 		result, err = client.ReadManagedResult(ctx, host.Target, request.ID)
+		var failure *Failure
+		if request.AfterAttention != nil && errors.As(err, &failure) && failure.Code == "JobPending" {
+			// Empty progress means the assignment is still pending.
+			return success(api.AssignmentProgress{State: "progress", Notices: []api.AssignmentNotice{}, Next: *request.AfterAttention})
+		}
 		if err != nil {
 			return reviewFailure(err)
+		}
+		if after := request.AfterAttention; after != nil {
+			if (result.State == api.ReviewResultAnswered) != (result.FinalItem != "") || len(result.FinalItem) > 256 || result.NoticeCount == nil || *result.NoticeCount < *after {
+				return Failed("result_invalid", "not_sent")
+			}
+			if *result.NoticeCount > *after {
+				progress, err := client.assignmentAttention(ctx, host, request.ID, *after)
+				if err != nil {
+					return reviewFailure(err)
+				}
+				if len(progress.Notices) == 0 || progress.Next > *result.NoticeCount {
+					return Failed("result_invalid", "not_sent")
+				}
+				return success(progress)
+			}
 		}
 	}
 	if request.Operation == "result" {
@@ -816,7 +898,7 @@ func (client *Client) managedResult(ctx context.Context, request Request) Result
 		ActualRoot: result.ActualRoot, State: result.State, Reason: result.Reason,
 		Length: result.Length, SHA256: result.SHA256,
 	}
-	ack := api.ReviewInputResultAck{SessionProtocol: api.ManagedSessionProtocol, ReviewAsideResult: seal}
+	ack := api.ReviewInputResultAck{SessionProtocol: api.ManagedSessionProtocol, ReviewAsideResult: seal, Assignment: result.Assignment, NoticeCount: result.NoticeCount, FinalItem: result.FinalItem}
 	if err := client.Review(ctx, host.Machine, http.MethodDelete, managedInputPath(request.ID)+"/result", ack, nil); err != nil {
 		return reviewFailure(err)
 	}

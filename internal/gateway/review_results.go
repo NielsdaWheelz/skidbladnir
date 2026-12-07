@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -65,6 +66,10 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 		if !ok || !requireManagedReviewProtocol(w, ack.SessionProtocol) {
 			return
 		}
+	}
+	if _, _, err := g.sessions.AssignmentClaim(id); !errors.Is(err, os.ErrNotExist) {
+		g.assignmentResult(w, r, id, offset, ack)
+		return
 	}
 	receipt, err := g.currentReviewInput(r.Context(), id, true)
 	if err != nil {

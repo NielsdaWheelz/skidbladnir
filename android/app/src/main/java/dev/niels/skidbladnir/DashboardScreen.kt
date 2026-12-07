@@ -192,6 +192,9 @@ internal fun DashboardScreen(
                     if (row == null) Text("session unavailable") else {
                         Text(row.owner.machine.label.text)
                         Text(listOfNotNull(row.status.label, row.status.detail, row.status.evidence).joinToString(" · "))
+                        val session = row.target.session
+                        session.openNotice?.let { Text(it) }
+                        session.nativeStatus?.details()?.forEach { Text(it) }
                         tree.parentDescription(row.target)?.let { Text(it) }
                         val count = tree.sessions.count { tree.parentOf(it.target)?.target?.lifetime == captured.lifetime }
                         if (tree.hasUnresolvedParents) Text("observed children: $count")
@@ -201,7 +204,7 @@ internal fun DashboardScreen(
             },
             confirmButton = { TextButton(onClick = { inspecting = null }) { Text("dismiss") } },
             dismissButton = {
-                if (row?.target?.session?.parent != null) TextButton(
+                if (row?.target?.session?.parent != null && row.target.session.openNotice == null) TextButton(
                     enabled = row.owner.canMutate,
                     onClick = { inspecting = null; controller.clearParent(row.target) },
                 ) { Text("make top-level") }
@@ -357,10 +360,16 @@ private fun DwarfCollection(
                                     },
                                     actions = { dismiss ->
                                         ActionRow("session details", dismiss) { onInspect(target) }
-                                        ActionRow("change group", dismiss, machine.canMutate) { controller.openGroupEditor(target) }
-                                        SessionControlRows(target, machine.canMutate, machine.canMutate && state.stop == null, controller, dismiss)
+                                        if (target.session.nativeStatus?.toolConfirmationPending == true && target.session.terminalPane != null &&
+                                            target.session.openNotice == null && machine.canMutate) {
+                                            ActionRow("open permission prompt", dismiss) { controller.openNativePrompt(target) }
+                                        }
+                                        if (target.session.openNotice == null) {
+                                            ActionRow("change group", dismiss, machine.canMutate) { controller.openGroupEditor(target) }
+                                            SessionControlRows(target, machine.canMutate, machine.canMutate && state.stop == null, controller, dismiss)
+                                        }
                                     },
-                                    onOpen = { controller.openTerminal(target) },
+                                    onOpen = { if (target.session.openNotice == null) controller.openTerminal(target) else onInspect(target) },
                                 )
                             }
                         }

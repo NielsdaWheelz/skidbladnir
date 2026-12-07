@@ -28,6 +28,7 @@ type ExecutionContext struct {
 }
 type Session struct {
 	unqualifiedAgent bool
+	Open             api.SessionOpen    `json:"open"`
 	TerminalStatus   api.TerminalStatus `json:"terminalStatus"`
 	ActivePaneID     string             `json:"activePaneId"`
 	RawPanes         []api.RawPane      `json:"rawPanes,omitempty"`
@@ -103,6 +104,8 @@ type StartResult struct {
 	Machine              string             `json:"machine"`
 	Creation             string             `json:"creation"`
 	Prompt               string             `json:"prompt"`
+	Task                 string             `json:"task,omitempty"`               // a delegated task's state at the parent gateway
+	NativeTaskAdmitted   bool               `json:"nativeTaskAdmitted,omitempty"` // durable native task and confirmed child birth
 	ReplyAddressIncluded *bool              `json:"replyAddressIncluded,omitempty"`
 	Target               Ref                `json:"target,omitzero"`
 	Handle               string             `json:"handle,omitempty"`
@@ -122,7 +125,7 @@ type WaitResult struct {
 }
 
 func knownProfileProvider(provider string) bool {
-	return provider == "" || provider == "Codex" || provider == "Claude"
+	return provider == "" || provider == "Codex" || provider == "Claude" || provider == "Antigravity"
 }
 
 // clientSession projects one gateway session. It keeps only what the client depends on: ids that
@@ -135,14 +138,51 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	if !ref.valid() || err != nil || !wire.TerminalStatus.Valid() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
 		return Session{}, false
 	}
-	row := Session{TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	open := wire.Open
+	unsupported := wire.Agent != nil && !knownProfileProvider(wire.Agent.Provider)
+	if unsupported {
+		open = api.SessionOpen{Kind: "unsupported"}
+	}
+	if open.Kind == "direct" && open.Target != nil {
+		ref.Root = open.Target.Root
+		if ref.Root == "" {
+			return Session{}, false
+		}
+	}
+	switch open.Kind {
+	case "direct", "managed":
+		if (open.Kind == "managed") != (wire.Agent != nil) || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != (api.Target{Root: ref.Root, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}) || open.PaneID != "" || open.Generation != "" {
+			return Session{}, false
+		}
+	case "terminal":
+		if open.Target != nil || !api.ValidUUID(open.Generation) || !slices.ContainsFunc(wire.RawPanes, func(p api.RawPane) bool { return p.PaneID == open.PaneID && p.Generation == open.Generation }) {
+			return Session{}, false
+		}
+	case "choosePane", "external":
+		if open.Target != nil || open.PaneID != "" || open.Generation != "" || open.Kind == "choosePane" && len(wire.RawPanes) < 2 {
+			return Session{}, false
+		}
+	case "":
+		return Session{}, false
+	default:
+		open = api.SessionOpen{Kind: "unsupported"}
+		unsupported = true
+	}
+	row := Session{Open: open, TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	if unsupported {
+		return row, true
+	}
 	if agent := wire.Agent; agent != nil {
-		if agent.SessionProtocol != api.ManagedSessionProtocol {
+		if open.Kind == "managed" && agent.SessionProtocol != api.ManagedSessionProtocol {
 			row.unqualifiedAgent = true
 			return row, true
 		}
 		foreground := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
-		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || agent.Profile == "" || !api.ValidPeerForeground(foreground) {
+		valid := api.ValidPeerForeground(foreground) && agent.Profile != "" && open.Kind == "managed"
+		if agent.Provider == "Antigravity" {
+			valid = open.Kind != "managed" && agent.SessionProtocol == "" && foreground.ValidProcess()
+		}
+		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || !valid {
 			return Session{}, false
 		}
 		row.Agent = &Agent{Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
@@ -163,9 +203,12 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || !value.Recovery.Known() {
 			return nil, false
 		}
-		for _, profile := range value.Profiles {
-			if !knownProfileProvider(profile.Provider) {
+		for i, profile := range value.Profiles {
+			if profile.Surface == "" {
 				return nil, false
+			}
+			if !knownProfileProvider(profile.Provider) || profile.Surface != api.SurfaceTerminal && profile.Surface != api.SurfaceManaged {
+				value.Profiles[i].Surface = "unsupported"
 			}
 		}
 		if value.Profiles == nil {

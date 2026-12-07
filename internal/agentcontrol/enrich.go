@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -68,6 +71,18 @@ func (service *Service) EnrichCreated(parent context.Context, created sessions.S
 }
 
 func (service *Service) enrichInventoryRow(ctx context.Context, row sessions.Session) sessions.Session {
+	if a := row.Agent; a != nil && a.Provider == agentruntime.ProviderAntigravity {
+		row.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
+		sample, found := agynative.Read(row.IdentityToken, row.ActivePaneID, a.PID, a.StartIdentity)
+		if found {
+			row.TerminalStatus = sample.Status.TerminalStatus()
+			if profile, ok := service.sessions.Profile(a.CandidateProfile); ok && profile.AccountEmail != "" && strings.EqualFold(profile.AccountEmail, sample.Login) {
+				a.Profile = profile.Key
+				row.AgentLabel = profile.Label
+			}
+		}
+		return row
+	}
 	var actor *api.ReviewTarget
 	if row.Agent != nil {
 		target, err := service.ReviewTarget("", row)

@@ -38,19 +38,24 @@ func (client Client) ProjectTerminalHost(server ServerIdentity) map[string]strin
 }
 
 // RawTerminalCommand is used only for a new shell explicitly created through Skid.
-func (client Client) RawTerminalCommand(directory, generation string) ([]string, error) {
+func (client Client) RawTerminalCommand(directory, generation, launch string, holdInput bool) ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	return []string{"--", exe, "terminal-own", client.path, client.rawServer().socketName, generation,
-		base64.RawURLEncoding.EncodeToString([]byte(directory)), base64.RawURLEncoding.EncodeToString([]byte(client.shellPath))}, nil
+	args := []string{"--", exe, "terminal-own", client.path, client.rawServer().socketName, generation,
+		base64.RawURLEncoding.EncodeToString([]byte(directory)), base64.RawURLEncoding.EncodeToString([]byte(client.shellPath)), base64.RawURLEncoding.EncodeToString([]byte(launch))}
+	if holdInput {
+		args = append(args, "hold-input")
+	}
+	return args, nil
 }
 
 // OwnRawTerminal becomes the permanent tmux client in the outer pane. The shell
 // executes the normal login startup with its outer workspace's TMUX and TMUX_PANE.
 func OwnRawTerminal(args []string) error {
-	if (len(args) != 5 && len(args) != 6) || !filepath.IsAbs(args[0]) || !socketNamePattern.MatchString(args[1]) || !api.ValidUUID(args[2]) {
+	holdInput := len(args) == 7 && args[6] == "hold-input"
+	if (len(args) != 5 && len(args) != 6 && !holdInput) || !filepath.IsAbs(args[0]) || !socketNamePattern.MatchString(args[1]) || !api.ValidUUID(args[2]) {
 		return errors.New("invalid owned terminal invocation")
 	}
 	outer, pane := os.Getenv("TMUX"), os.Getenv("TMUX_PANE")
@@ -103,7 +108,7 @@ func OwnRawTerminal(args []string) error {
 	}
 	allowed := base64.RawURLEncoding.EncodeToString([]byte(strings.Join(names, "\x00")))
 	launch := ""
-	if len(args) == 6 {
+	if len(args) >= 6 {
 		launch = args[5]
 	}
 	argv := []string{args[0], "-u", "-S", filepath.Join(directory, args[1]), "-f", config,
@@ -111,6 +116,9 @@ func OwnRawTerminal(args []string) error {
 		"-e", "SKID_RAW_ANCHOR=" + parts[2], "-e", "SKID_RAW_PANE=" + pane, "-c", formatLiteral(string(cwd)), "--",
 		"/usr/bin/env", "TMUX=" + outer, "TMUX_PANE=" + pane, exe, "terminal-exec", args[3], launch, args[4], allowed,
 		";", "set-option", "-t", "=" + args[2] + ":", "history-limit", parts[3]}
+	if holdInput {
+		argv = append(argv, ";", "select-pane", "-d", "-t", "="+args[2]+":")
+	}
 	return syscall.Exec(args[0], argv, environment)
 }
 
@@ -215,6 +223,50 @@ func (client Client) RunShellCommand(ctx context.Context, owner RawOwner, comman
 	target := owner.shellTarget()
 	target.Directory = owner.CWD
 	return client.rawServer().Paste(ctx, target, command, revalidate)
+}
+
+// PasteAssignment sends only to the admitted stock process. Its pane runs
+// through exec, so a terminated agent leaves no login shell to receive input.
+func (client Client) PasteAssignment(ctx context.Context, owner RawOwner, pid int, brief string, verify func() error) error {
+	if owner.ShellPID != pid {
+		return ErrTargetChanged
+	}
+	target := owner.shellTarget()
+	target.ProcessID = pid
+	target.InputHeld = true
+	raw := client.rawServer()
+	return raw.withPasteBuffer(ctx, target, brief, func(paste string) error {
+		if err := verify(); err != nil {
+			return err
+		}
+		return raw.write(ctx, target, commandText("select-pane", "-e", "-t", target.PaneID)+" ; "+paste+" ; "+commandText("send-keys", "-t", target.PaneID, "Enter"))
+	})
+}
+
+// RawGenerationPresent also finds a session whose outer anchor has detached.
+func (client Client) RawGenerationPresent(ctx context.Context, generation string) (bool, error) {
+	filter := "#{==:#{session_name}," + formatLiteral(generation) + "}"
+	_, data, err := client.rawServer().batch(ctx, commandText("list-sessions", "-f", filter, "-F", "#{session_id}"))
+	return len(data) != 0, err
+}
+
+// Terminate the exact process while it still owns the guarded pane. Killing
+// the tmux pane alone can leave stock agy running after its terminal vanishes.
+func (client Client) RetireAssignment(ctx context.Context, owner RawOwner, pid int, inputHeld, force bool) error {
+	if owner.ShellPID != pid {
+		return ErrTargetChanged
+	}
+	target := owner.shellTarget()
+	target.ProcessID, target.InputHeld = pid, inputHeld
+	signal := "TERM"
+	if force {
+		signal = "KILL"
+	}
+	return client.rawServer().write(ctx, target, commandText("run-shell", "kill -"+signal+" "+strconv.Itoa(pid)))
+}
+
+func (client Client) RawKeys(ctx context.Context, owner RawOwner, keys []string) error {
+	return client.rawServer().Keys(ctx, owner.shellTarget(), keys)
 }
 
 // CaptureRawPane reads the real shell history or the real alternate screen.

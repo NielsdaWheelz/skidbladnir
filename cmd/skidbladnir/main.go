@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentcli"
-	"github.com/NielsdaWheelz/skidbladnir/internal/install"
-	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"io"
 	"os"
 	"slices"
 	"strconv"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentcli"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
+	"github.com/NielsdaWheelz/skidbladnir/internal/install"
+	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 const (
@@ -33,6 +36,24 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 		arguments = []string{arguments[1], "-h"}
 	}
 	switch arguments[0] {
+	case "agy-observe":
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var err error
+		switch {
+		case len(arguments) == 2 && arguments[1] == "statusline":
+			err = agynative.Observe(ctx, stdin, "")
+		case len(arguments) == 3 && arguments[1] == "statusline":
+			err = agynative.Observe(ctx, stdin, arguments[2])
+		case len(arguments) == 3 && arguments[1] == "assignment":
+			err = agynative.RecordAssignment(ctx, arguments[2], stdin, stdout)
+		default:
+			return exitUsage
+		}
+		if err != nil {
+			return exitFailure
+		}
+		return 0
 	case "rail", "stage", "checkout-diff":
 		return agentcli.RunPane(context.Background(), arguments[0], arguments[1:], stdin, stdout)
 	case "terminal-context":

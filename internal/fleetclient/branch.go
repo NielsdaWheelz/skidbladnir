@@ -161,10 +161,10 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 			return -1, result.Error
 		}
 		node := result.Value.(api.BranchNode)
-		ref := Reference{Machine: edge.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
+		ref := Reference{Root: node.Target.Root, Machine: edge.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
 		lifetime := ref.SessionRef()
 		if parent == nil {
-			if !ref.SessionEqual(root.ref) || !request.TerminalOnly && ref.PaneID != root.ref.PaneID {
+			if !ref.SessionEqual(root.ref) || ref.Root != root.ref.Root || (!request.TerminalOnly || ref.Root != "") && ref.PaneID != root.ref.PaneID {
 				return -1, Failed("BranchChanged", "not_sent").Error
 			}
 		} else {
@@ -201,12 +201,13 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 		}
 		host, _ := client.peerByMachine(ref.Machine)
 		target := CloseTarget{Ref: ref, Name: node.Name, Label: host.Label}
-		if !plan.TerminalOnly {
-			var failure *Failure
-			target.Managed, failure = client.managedTerminal(ctx, resolved{ref: ref})
-			if failure != nil {
-				return -1, failure
-			}
+		selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
+		if failure != nil {
+			return -1, failure
+		}
+		target.Managed, failure = client.controlForeground(ctx, selected, plan.TerminalOnly)
+		if failure != nil {
+			return -1, failure
 		}
 		plan.Targets = append(plan.Targets, target)
 		plan.observations = append(plan.observations, observation)
@@ -240,16 +241,14 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			}
 			machines[target.Ref.Machine] = true
 		}
-		if !plan.TerminalOnly {
-			managed, failure := client.managedTerminal(ctx, resolved{ref: target.Ref})
-			if failure != nil {
-				report.Failure = failure
-				return report
-			}
-			if managed != target.Managed {
-				report.Failure = Failed("BranchChanged", "not_sent").Error
-				return report
-			}
+		managed, failure := client.controlForeground(ctx, resolved{ref: target.Ref}, plan.TerminalOnly)
+		if failure != nil {
+			report.Failure = failure
+			return report
+		}
+		if managed != target.Managed {
+			report.Failure = Failed("BranchChanged", "not_sent").Error
+			return report
 		}
 	}
 	id := NewBranchID()
@@ -344,6 +343,9 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		} else if interrupt {
 			operation = "close"
 			body["paneId"] = ref.PaneID
+			if ref.Root != "" {
+				body["root"] = ref.Root
+			}
 		}
 		data, _ := json.Marshal(body)
 		outcome.Attempt = ""

@@ -279,6 +279,34 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   omitted options preserve its configured command; provider acceptance is separate.
   start --stdin waits for the captured worker, then reserves one prompt under
   a separate input id. the receipt reports creation and prompt disposition.
+skid start --machine-id HANDLE --profile PROFILE --expected-account ID [--cwd '~'] --assignment-id UUID --stdin
+skid start --machine-id HANDLE --assignment-id UUID --observe
+  send one whole research assignment. stdin includes a brief, a grant such
+  as {"permission":"Supervised","interaction":"default"}, billing "included",
+  ownConversationTaskControl true, and files. each file supplies one name,
+  sha256 and contentsBase64. use [] for a brief with no files.
+  the complete assignment on stdin is limited to 65,536 bytes, including
+  json syntax, encoded file contents and any trailing newline.
+  the host copies the corpus and records the caller's cwd as provenance.
+  skid opens an empty native terminal and checks its signed-in subscriber before
+  submitting the brief. select the stock default model and effort. leading slash
+  or bang, surrounding whitespace and terminal controls are refused. embedded
+  line feeds and quotes are preserved.
+  the same id and request observes the existing assignment.
+skid start --delegate --native-assignment --machine LABEL --profile PROFILE --id UUID --stdin
+skid start --delegate --machine LABEL --id UUID --observe
+  run from the managed parent. stdin supplies the same brief, files, billing
+  and ownConversationTaskControl. the parent supplies the permission grant.
+  choose a fresh task --id and keep it before sending. in the same turn the
+  same id and request observe the original task. after a lost answer, read
+  it with --observe, which starts nothing and reports the task state; if it
+  is not found, send the same request with the same id. an id already used
+  for a different request, including one from an earlier turn, is refused
+  with DelegationIdConflict. nativeTaskAdmitted confirms the parent task
+  and child birth. exit zero at admission leaves prompt acceptance unknown.
+  completion returns to the parent once. a
+  complete answer retires the child's result; a longer one names the skid
+  result and skid ack commands for the parent.
 `},
 	{"workspace-trust", `skid workspace-trust inspect (--machine LABEL | --machine-id HANDLE) --profile PROFILE (--cwd DIRECTORY [--launch-id UUID] | --scratch --launch-id UUID)
 skid workspace-trust grant (--machine LABEL | --machine-id HANDLE) --id UUID --stdin
@@ -389,12 +417,16 @@ skid send HANDLE (TEXT | --stdin)
   for a native callback use {"answer":"choice","note":"optional"}. an empty answer without files requests an offered skip.
   include --stdin with --observe to check the original payload using staged descriptors.
 `},
-	{"result", `skid result UUID (--machine HOST | --machine-id HANDLE)
-  reads and verifies the full saved result before printing it.
+	{"result", `skid result UUID (--machine HOST | --machine-id HANDLE) [--after-attention N] [--json]
+  reads and verifies the full saved result. for a native assignment, start
+  at cursor 0. save its notices and next cursor together. an empty progress
+  page means pending. once the cursor reaches the final notice count, this
+  command returns the sealed answer and its native occurrence.
 `},
 	{"ack", `skid ack UUID (--machine HOST | --machine-id HANDLE) [--stdin]
   verifies the result before acknowledging it. --stdin accepts the result
-  object from skid result --json, including the answer bytes.
+  object from skid result --json, including the answer bytes. only the native
+  assignment's original claimant can retire its matching seal.
 `},
 	{"text", `skid text HANDLE (TEXT | --stdin)
   pastes TEXT or stdin into an ordinary terminal and presses enter.
@@ -410,6 +442,9 @@ skid send HANDLE (TEXT | --stdin)
 `},
 	{"stop", `skid stop HANDLE
   sends ctrl-c once to the selected ordinary terminal.
+skid stop --machine-id HANDLE --assignment-id UUID --id UUID
+  agy's interrupt can reach a later turn. this scoped request therefore
+  returns AssignmentStopUnsupported and leaves the terminal running.
 `},
 	{"connect", `skid connect
   points tailscale serve https:8443 at this computer's gateway, replacing
@@ -547,11 +582,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--confirm", "--comment-history", "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos":
+		case "--confirm", "--comment-history", "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -698,6 +733,53 @@ func parse(args []string) (command, error) {
 	}
 	result.request.Operation = operands[0]
 	operands = operands[1:]
+	if input, ok := values["--assignment-id"]; ok {
+		request := &result.request
+		request.ExpectedAccount = values["--expected-account"]
+		allowed := []string{"--config", "--json", "--machine-id", "--assignment-id"}
+		switch {
+		case request.Operation == "start" && request.Observe:
+			allowed = append(allowed, "--observe")
+		case request.Operation == "start":
+			allowed = append(allowed, "--profile", "--expected-account", "--cwd", "--model", "--effort", "--stdin")
+		case request.Operation == "stop":
+			allowed = append(allowed, "--id")
+		default:
+			return result, errors.New("--assignment-id is a start or stop option")
+		}
+		for key := range values {
+			if !slices.Contains(allowed, key) {
+				return result, errors.New("option not supported by an assignment")
+			}
+		}
+		if len(operands) != 0 || request.MachineID.String() == "" || !api.ValidUUID(input) || len(result.attachments) != 0 ||
+			len(request.AdditionalDirectories) != 0 || request.WorktreeRepositories != nil || len(request.PullRequests) != 0 || len(request.ThreadReferences) != 0 ||
+			request.Operation == "start" && !request.Observe && (request.Profile == "" || !api.ValidSHA256(request.ExpectedAccount) || !result.stdin) ||
+			request.Operation == "stop" && !api.ValidUUID(request.ID) {
+			return result, errors.New("an assignment needs its machine id, assignment uuid and the documented options")
+		}
+		request.StopID = ""
+		if request.Operation == "stop" {
+			request.StopID = request.ID
+		}
+		request.ID, request.Kind = api.AssignmentLaunchID(input), fleetclient.LaunchAgent
+		request.Assignment = &api.NativeAssignment{InputID: input}
+		return result, nil
+	}
+	if values.has("--native-assignment") {
+		if result.request.Operation != "start" || !result.delegate || !result.stdin || result.request.Profile == "" || !values.has("--id") || len(operands) != 0 ||
+			len(result.request.AdditionalDirectories) != 0 || result.request.WorktreeRepositories != nil || len(result.attachments) != 0 || len(result.request.PullRequests) != 0 || len(result.request.ThreadReferences) != 0 {
+			return result, errors.New("--native-assignment requires start --delegate --profile PROFILE --id UUID --stdin")
+		}
+		for key := range values {
+			switch key {
+			case "--config", "--json", "--machine", "--machine-id", "--profile", "--delegate", "--native-assignment", "--stdin", "--cwd", "--model", "--effort", "--expected-account", "--id":
+			default:
+				return result, errors.New("option not supported by a native research assignment")
+			}
+		}
+		result.request.DelegatedAssignment = &api.DelegatedAssignment{}
+	}
 	if pane := values["--pane"]; pane != "" {
 		if result.request.Operation != "enter" || values.has("--ref") || !tmux.ValidID(pane, '%') {
 			return result, errors.New("--pane requires an enter handle and a pane id")
@@ -925,6 +1007,13 @@ func parse(args []string) (command, error) {
 			return result, errors.New("result and ack require a uuid and machine")
 		}
 		result.request.ID = operands[0]
+		if text, ok := values["--after-attention"]; ok {
+			n, err := strconv.Atoi(text)
+			if err != nil || n < 0 || strconv.Itoa(n) != text || result.request.Operation != "result" {
+				return result, errors.New("--after-attention takes a result's committed notice cursor")
+			}
+			result.request.AfterAttention = &n
+		}
 	case "info", "enter", "read", "export", "diff", "feedback", "side-chat", "switch", "send", "action", "answer", "keys", "text", "wait", "stop", "close", "group", "shell", "input-history", "workspace-reference", "draft-edit", "conversations", "pull-requests", "worktrees":
 		if !values.has("--ref") {
 			if len(operands) == 0 {
@@ -1033,7 +1122,7 @@ func parse(args []string) (command, error) {
 	}
 	request.ExpectedAccount = values["--expected-account"]
 	request.ResumeFrom = values["--resume-from"]
-	if request.ExpectedAccount != "" && (operation != "start" && operation != "switch" || request.ID == "" ||
+	if request.ExpectedAccount != "" && (operation != "start" && operation != "switch" || request.ID == "" && request.DelegatedAssignment == nil ||
 		request.Observe || values.has("--terminal") || !api.ValidSHA256(request.ExpectedAccount)) {
 		return result, invalid
 	}
@@ -1256,12 +1345,12 @@ func parse(args []string) (command, error) {
 		} else if request.Observe {
 			if request.Kind != fleetclient.LaunchAgent || request.Profile != "" || request.CWD != "" ||
 				request.Model != nil || request.Effort != nil || request.Name != "" ||
-				!request.Group.IsUnassigned() || request.ParentHandle != "" || result.delegate {
+				!request.Group.IsUnassigned() || request.ParentHandle != "" {
 				return result, invalid
 			}
 		} else if request.Kind == fleetclient.LaunchTerminal && request.Profile != "" ||
 			request.Profile == "" && (result.delegate || request.Conversation != nil || request.ForkFrom != nil) ||
-			request.ID != "" && (request.Kind != fleetclient.LaunchAgent || result.stdin) {
+			request.ID != "" && (request.Kind != fleetclient.LaunchAgent || result.stdin && request.DelegatedAssignment == nil) {
 			return result, invalid
 		}
 	case "send", "text":
@@ -1343,6 +1432,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.help != "" {
 		return parsed.help.Print(stdout)
 	}
+	if (parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil) && (parsed.request.Model != nil || parsed.request.Effort != nil) {
+		return render(parsed, fleetclient.Failed("selection_unqualified", "not_sent"), stdout, stderr)
+	}
 	if parsed.request.Operation == "" || parsed.request.Operation == "enter" {
 		if terminalFile(stdin) == nil || terminalFile(stdout) == nil {
 			io.WriteString(stderr, "skid browser and enter require stdin and stdout ttys; use skid list\nuse skid --help for commands and examples\n")
@@ -1362,6 +1454,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = fleetclient.MaximumInputBytes
 		case "input-history":
 			limit = api.ReviewInputHistoryQueryLimit
+		}
+		if parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil {
+			limit = api.AssignmentInputLimit
 		}
 		text, err := io.ReadAll(io.LimitReader(stdin, int64(limit)+1))
 		if err != nil {
@@ -1393,6 +1488,40 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if !valid {
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
 		}
+	}
+	if a := parsed.request.Assignment; a != nil && parsed.stdin {
+		var in struct {
+			Brief                      string               `json:"brief"`
+			Grant                      api.DelegationModes  `json:"grant"`
+			OwnConversationTaskControl bool                 `json:"ownConversationTaskControl"`
+			Files                      []api.AssignmentFile `json:"files"`
+			Billing                    string               `json:"billing"`
+		}
+		if strictjson.Decode([]byte(parsed.request.Text), &in) != nil {
+			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
+		}
+		a.Brief, a.Grant, a.OwnConversationTaskControl, a.Files, a.Billing = in.Brief, in.Grant, in.OwnConversationTaskControl, in.Files, in.Billing
+		parsed.request.Text = ""
+		if body := parsed.request.AgentLaunch(); !body.ValidAssignment(parsed.request.ID) {
+			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
+		}
+	}
+	if parsed.request.DelegatedAssignment != nil {
+		// A delegated agy task inherits the parent's grant; stdin names the rest.
+		var in struct {
+			Brief                      string               `json:"brief"`
+			OwnConversationTaskControl bool                 `json:"ownConversationTaskControl"`
+			Files                      []api.AssignmentFile `json:"files"`
+			Billing                    string               `json:"billing"`
+		}
+		if strictjson.Decode([]byte(parsed.request.Text), &in) != nil || api.TrimPromptText(in.Brief) == "" || !api.ValidPromptText(in.Brief) || !in.OwnConversationTaskControl || in.Files == nil || in.Billing != "included" {
+			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
+		}
+		if reason := api.NativeBriefRefusal(in.Brief); reason != "" {
+			return render(parsed, fleetclient.Failed(reason, "not_sent"), stdout, stderr)
+		}
+		parsed.request.Text = in.Brief
+		parsed.request.DelegatedAssignment = &api.DelegatedAssignment{OwnConversationTaskControl: in.OwnConversationTaskControl, Files: in.Files, Billing: in.Billing}
 	}
 	messageQuestion := false
 	if parsed.request.Operation == "answer" && len(parsed.attachments) > 0 {
@@ -1491,15 +1620,42 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
 		}
 		row := sessions[index]
-		if parsed.shellPane == "" && row.Ref.Reference == ref && row.Agent != nil {
+		if parsed.shellPane == "" && row.Ref.Reference == ref && row.Open.Kind == "managed" {
 			if err := sessionui.RunManaged(ctx, client, ref, &row, input, output); err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
 			}
 			return 0
 		}
+		if row.Open.Kind == "direct" {
+			if parsed.shellPane != "" || row.Ref.Reference != ref {
+				return report(fleetclient.Failed("TerminalTargetChanged", "not_sent"))
+			}
+			io.WriteString(stderr, "ctrl-] then d detaches\n")
+			result := terminalclient.Run(ctx, client, fleetclient.RawTerminalTarget{Reference: ref}, input, output)
+			if result.NotificationErr != nil {
+				fmt.Fprintln(stderr, "notifications unavailable")
+			}
+			if err := errors.Join(result.Err, result.RestoreErr); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return 0
+		}
+		if row.Open.Kind == "unsupported" {
+			fmt.Fprintln(stderr, "unsupported session")
+			return 1
+		}
+		if row.Open.Kind == "external" {
+			fmt.Fprintln(stderr, "external terminal · open on its host")
+			return 1
+		}
 		panes := row.RawPanes
 		paneID := parsed.shellPane
+		if paneID == "" && row.Open.Kind == "terminal" {
+			paneID = row.Open.PaneID
+			panes = slices.DeleteFunc(slices.Clone(panes), func(p api.RawPane) bool { return p.Generation != row.Open.Generation })
+		}
 		if !parsed.request.Ref.IsZero() {
 			paneID = ref.PaneID
 		}
@@ -1539,7 +1695,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return report(fleetclient.Failed("ParentUnavailable", "not_sent"))
 		}
 		parsed.request.Parent = &ref
-		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && parsed.request.Text != ""
+		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && (parsed.request.Text != "" || parsed.request.Observe)
 	}
 	if parsed.request.Operation == "close" && !parsed.json {
 		input, output := terminalFile(stdin), terminalFile(stdout)
@@ -1632,6 +1788,10 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 	output := stdout
 	stdout = &human
 	_, managedReceipt := result.Value.(api.ReviewReceipt)
+	if value, ok := result.Value.(fleetclient.StartResult); ok && value.NativeTaskAdmitted {
+		fmt.Fprintf(output, "native task admitted: %s (%s)\ninput id: %s\nprompt: %s\n", value.LaunchID, value.Task, value.InputID, value.Prompt)
+		return result.ExitCode(operation)
+	}
 	if command.request.ID != "" || managedReceipt {
 		switch value := result.Value.(type) {
 		case fleetclient.ManagedSideChat:
@@ -1790,13 +1950,15 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 						provider = current.Agent.Provider
 						if current.Agent.Profile != "" {
 							provider += "/" + current.Agent.Profile
+						} else if provider == "Antigravity" {
+							provider = "agy · account unverified"
 						} else {
 							provider += "/profile unknown"
 						}
 					}
 				}
 				// The cli keeps no notification store, so no row is ready.
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, row.TerminalHandle, provider, fleetview.ProjectStatus(row, true, false).State, fleetview.GroupHeading(label), current.CWD)
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, row.TerminalHandle, provider, fleetview.ProjectStatus(row, true, false, time.Now()).State, fleetview.GroupHeading(label), current.CWD)
 			}
 		}
 		if list.Partial {
@@ -1920,13 +2082,16 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 					profile := current.Agent.Profile
 					if profile == "" {
 						profile = "profile unknown"
+						if current.Agent.Provider == "Antigravity" {
+							profile = "account unverified"
+						}
 					}
 					fmt.Fprintf(stdout, "provider: %s\nprofile: %s\n", current.Agent.Provider, profile)
 				}
 			}
 			// info resolves a complete inventory, so its status is fresh; the cli
 			// keeps no notification store, so it is never ready.
-			view := fleetview.ProjectStatus(row, true, false)
+			view := fleetview.ProjectStatus(row, true, false, time.Now())
 			fmt.Fprintln(stdout, "state: "+view.State)
 			if value.Diagnostics == nil {
 				fmt.Fprintln(stdout, "status reason: "+view.Reason)

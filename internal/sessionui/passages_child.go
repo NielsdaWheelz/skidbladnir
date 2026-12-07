@@ -130,7 +130,7 @@ func (p *passageView) ask(citation api.ReviewCitation) tea.Cmd {
 		if inventory.OK {
 			for _, peer := range inventory.Value.(fleetclient.Inventory).Peers {
 				for _, profile := range peer.Profiles {
-					if peer.OK && profile.Managed && profile.AccountScope != "" {
+					if peer.OK && profile.Surface == api.SurfaceManaged && profile.AccountScope != "" {
 						profiles = append(profiles, passageChildProfile{peer.Machine, peer.Label, profile})
 					}
 				}

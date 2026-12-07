@@ -14,7 +14,7 @@ import (
 // process. Session control references continue to identify a pane separately.
 type RawTerminalTarget struct {
 	Reference
-	Generation string `json:"generation"`
+	Generation string `json:"generation,omitempty"`
 }
 
 func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
@@ -24,7 +24,7 @@ func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
 }
 
 func (target RawTerminalTarget) valid() bool {
-	return target.Reference.valid() && api.ValidUUID(target.Generation)
+	return target.Reference.valid() && (target.Root != "" && target.Generation == "" || target.Root == "" && api.ValidUUID(target.Generation))
 }
 
 func (target RawTerminalTarget) Encode() string {
