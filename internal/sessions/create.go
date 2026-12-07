@@ -27,6 +27,20 @@ func (manager *Manager) CreateTerminal(ctx context.Context, input TerminalInput)
 	return manager.create(ctx, createInput{TerminalInput: input}, nil)
 }
 
+// OpenEditorTerminal sends the selected path as one argument to the host's editor
+// in a new ordinary shell. The caller rechecks its source immediately before dispatch.
+func (manager *Manager) OpenEditorTerminal(ctx context.Context, id, editor, workspace, selected string, confirm func() error) (ObservedSession, error) {
+	if !api.ValidUUID(id) || editor == "" || !validWorkspacePath(selected) {
+		return ObservedSession{}, errors.New("invalid editor selection")
+	}
+	terminal, err := manager.CreateTerminal(ctx, TerminalInput{CWD: workspace, OptionalTmuxName: "instructions-" + id})
+	if err != nil {
+		return terminal, err
+	}
+	command := "/bin/sh -c " + quoteLaunchArgument(editor) + " sh " + quoteLaunchArgument(selected)
+	return terminal, manager.RunCreatedShell(ctx, terminal, workspace, command, confirm)
+}
+
 // CreateShell starts a terminal at the selected-pane directory and in its group.
 // The same create queue rechecks the source lifetime before dispatch.
 func (manager *Manager) CreateShell(ctx context.Context, source ShellInput) (ObservedSession, error) {

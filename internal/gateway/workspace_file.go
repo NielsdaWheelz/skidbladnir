@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
@@ -114,6 +118,70 @@ func (g *Gateway) openWorkspaceEditor(ctx context.Context, socket string, input 
 			_, _ = g.reviews.FinishInput(outcome)
 		}()
 		return saved, err
+	}
+	return g.reviews.FinishInput(receipt)
+}
+
+// Only a live Claude memory dialog can name a source outside its working directory.
+func (g *Gateway) openClaudeMemoryEditor(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt) (api.ReviewReceipt, error) {
+	target := receipt.Target
+	action := input.Action
+	if target.Foreground.Provider != "Claude" || action == nil || action.TargetID != target.Thread {
+		receipt.State, receipt.Reason = "conflict", "the selected Claude visit changed"
+		return g.reviews.FinishInput(receipt)
+	}
+	selection := managedworker.Request{
+		Op: "claude-memory-source", SessionProtocol: api.ManagedSessionProtocol, Thread: target.Thread, Epoch: input.Epoch,
+		Account: target.Account, TargetID: action.TargetID, Arguments: action.Arguments,
+	}
+	source, err := managedworker.Call(ctx, socket, selection)
+	if err != nil {
+		receipt.State, receipt.Reason = "unknown", "the worker did not confirm memory source preparation"
+		return g.reviews.FinishInput(receipt)
+	}
+	if source.State != "ready" || source.Thread != target.Thread || source.Epoch != input.Epoch || !api.ValidUUID(source.NativeID) ||
+		source.ClaudeMemorySource == nil || !filepath.IsAbs(source.ClaudeMemorySource.Path) || !validDiffWorkspace(source.Workspace) {
+		receipt.State, receipt.Reason = "conflict", "inspect the current memory sources again"
+		return g.reviews.FinishInput(receipt)
+	}
+	receipt.NativeID = source.NativeID
+	editor := g.hostEditor()
+	if editor == "" {
+		// Like the host editor setting, VISUAL and EDITOR are operator-owned commands.
+		program := os.Getenv("VISUAL")
+		if program == "" {
+			program = os.Getenv("EDITOR")
+		}
+		if program == "" {
+			program = "vi"
+		}
+		editor = program + ` "$1"`
+	}
+	confirm := func() error {
+		current, err := g.managedActor(ctx, target)
+		if err != nil || current != socket {
+			return review.ErrStale
+		}
+		checked, err := managedworker.Call(ctx, socket, selection)
+		if err != nil || checked.State != "ready" || checked.Thread != target.Thread || checked.Epoch != input.Epoch ||
+			checked.Workspace != source.Workspace || checked.ClaudeMemorySource == nil || checked.ClaudeMemorySource.Path != source.ClaudeMemorySource.Path {
+			return review.ErrStale
+		}
+		return nil
+	}
+	terminal, err := g.sessions.OpenEditorTerminal(ctx, receipt.ActionID, editor, source.Workspace, source.ClaudeMemorySource.Path, confirm)
+	switch {
+	case err == nil:
+		receipt.State, receipt.Reason = "applied", fmt.Sprintf("editor command sent to %s (%s)", terminal.Session.TmuxName, terminal.Session.TmuxID)
+	case errors.Is(err, review.ErrStale):
+		receipt.State, receipt.Reason = "conflict", "the verified memory source changed before editor dispatch"
+	case errors.Is(err, sessions.ErrCreateDispatchUnknown) || terminal.Target() != nil:
+		receipt.State, receipt.Reason = "unknown", "editor command dispatch could not be confirmed"
+	default:
+		receipt.State, receipt.Reason = "failed", "editor terminal could not start"
+	}
+	if source.ClaudeMemorySource.Created {
+		receipt.Reason += " · memory source created"
 	}
 	return g.reviews.FinishInput(receipt)
 }

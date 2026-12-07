@@ -80,7 +80,13 @@ type Request struct {
 	Brief                    string                      `json:"brief,omitempty"`
 }
 
+type ClaudeMemorySource struct {
+	Path    string `json:"path"`
+	Created bool   `json:"created"`
+}
+
 type Response struct {
+	ClaudeMemorySource      *ClaudeMemorySource      `json:"claude_memory_source,omitempty"`
 	MCPAppResult            json.RawMessage          `json:"mcp_app_result"`
 	ShellBlock              *api.ReviewShellCommand  `json:"shell_block,omitempty"`
 	Prompt                  *api.ReviewBindingItem   `json:"prompt,omitempty"`

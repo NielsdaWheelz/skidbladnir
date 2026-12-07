@@ -3351,6 +3351,19 @@ class Worker:
                             "environment_id": self.conversation.environment,
                             "threads": self.conversation.catalog(query),
                         }
+                case {"op": "claude-memory-source", "session_protocol": protocol, "thread": str(thread),
+                      "epoch": str(epoch), "account": str(account), "target_id": str(target), "arguments": dict(args)} if (
+                    request.keys() == {"op", "session_protocol", "thread", "epoch", "account", "target_id", "arguments"}
+                    and protocol == _SESSION_PROTOCOL
+                ):
+                    from . import _claude_memory
+                    from ._worker_claude import ClaudeWorker
+
+                    response = {"state": "changed"}
+                    if (thread == target == native and self.editor.epoch == epoch and self.input_account == account
+                        and not self.retiring and isinstance(self.provider, ClaudeWorker)):
+                        response = await _claude_memory.prepare_editor_source(self.provider, args)
+                    response.update(thread=app, epoch=self.editor.epoch)
                 case {"op": "shell-block"}:
                     response = _shell_blocks.confirm(self, request)
                 case {"op": "prompt-offer", "thread": str(thread), "epoch": str(epoch), "work_id": str(turn), "target_id": str(item)}:

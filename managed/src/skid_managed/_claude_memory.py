@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 INSPECT = "claude.memory.inspect"
 SET = "claude.memory.set"
+OPEN = "claude.memory.open"
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,26 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
                             "boolean",
                             required=True,
                             mustBeTrue=True,
+                        ),
+                    )
+                ],
+            }
+        )
+    if dialog.sources:
+        actions.append(
+            {
+                "operation": OPEN,
+                "label": "Open a memory source in the host editor",
+                "target": thread,
+                "forms": [
+                    form(
+                        reviewed,
+                        field(
+                            "path",
+                            "Instruction file or memory folder",
+                            "choice",
+                            required=True,
+                            choices=list(dict.fromkeys(s.path for s in dialog.sources)),
                         ),
                     )
                 ],
@@ -143,6 +164,52 @@ def _show(worker: ClaudeWorker, dialog: Dialog) -> None:
         if source.description:
             lines.append(source.description)
     worker._show_output(visible_text("\n".join(lines)))
+
+
+async def prepare_editor_source(worker: ClaudeWorker, args: dict[str, Any]) -> dict[str, Any]:
+    """Re-observe the selected native source before handing it to the host editor."""
+    from ._claude_controls import _idle
+
+    controls = worker.claude_controls
+    async with controls.lock:
+        saved = controls.memory
+        if (
+            not saved or set(args) != {"review_id", "path"} or saved.id != args["review_id"]
+            or saved.workspace != worker.review_workspace or saved.account != account_paths(worker)[0]
+            or not _idle(worker) or not worker.connected or not worker.permits(OPEN)
+        ):
+            return {"state": "changed"}
+        selected = next((source for source in saved.sources if source.path == args["path"]), None)
+        if selected is None:
+            return {"state": "changed"}
+        current = await _read(worker)
+        if (
+            (saved.workspace, saved.account) != (current.workspace, current.account)
+            or selected not in current.sources or worker.review_workspace != current.workspace
+            or account_paths(worker)[0] != current.account
+            or not _idle(worker) or not worker.connected or not worker.permits(OPEN)
+        ):
+            return {"state": "changed"}
+        path = Path(selected.path)
+        created = False
+        if selected.exists is False:
+            try:
+                with path.open("xb"):
+                    pass
+            except FileExistsError:
+                return {"state": "changed"}
+            created = True
+            controls.memory = replace(saved, sources=tuple(
+                replace(source, exists=True) if source == selected else source for source in saved.sources
+            ))
+        elif selected.exists is True:
+            if not path.is_file():
+                return {"state": "changed"}
+        elif not path.is_dir():
+            path.mkdir(parents=True, exist_ok=True)
+            created = True
+        return {"state": "ready", "native_id": current.id, "workspace": current.workspace,
+                "claude_memory_source": {"path": str(path), "created": created}}
 
 
 async def apply(
