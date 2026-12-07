@@ -34,17 +34,30 @@ func (r passageRecipient) valid(ref fleetclient.Reference) bool {
 		api.ValidSHA256(r.Conversation.Account) && api.ValidConversationID(r.Conversation.Thread)
 }
 
+func (p *passageView) peerProfiles() []api.Profile {
+	if p.browser != nil {
+		i := p.browser.peerIndex(p.ref.Machine)
+		if i >= 0 && p.browser.peers[i].OK {
+			return p.browser.peers[i].Profiles
+		}
+	}
+	return nil
+}
+
 func (p *passageView) currentRecipient() (passageRecipient, bool) {
-	c, t := p.latest.Conversation, p.latest.Target
-	if !p.workCurrent || p.browser == nil || c == nil || t == nil || t.Session != p.ref.SessionRef() ||
+	if !p.workCurrent {
+		return passageRecipient{}, false
+	}
+	return p.recipientFor(p.latest)
+}
+
+func (p *passageView) recipientFor(page api.ReviewPage) (passageRecipient, bool) {
+	c, t := page.Conversation, page.Target
+	if c == nil || t == nil || t.Session != p.ref.SessionRef() ||
 		t.PaneID != p.ref.PaneID || t.Thread != c.Thread || !c.MatchesAccount(t.Foreground.Provider, t.Account) {
 		return passageRecipient{}, false
 	}
-	i := p.browser.peerIndex(p.ref.Machine)
-	if i < 0 || !p.browser.peers[i].OK {
-		return passageRecipient{}, false
-	}
-	profiles := p.browser.peers[i].Profiles
+	profiles := p.peerProfiles()
 	for _, profile := range profiles {
 		if !profile.Supports(api.LaunchManaged) || profile.Key != t.Profile || !c.MatchesAccount(profile.Provider, profile.AccountScope) {
 			continue

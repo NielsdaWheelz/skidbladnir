@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,21 +27,18 @@ type passageSwitch struct {
 }
 
 type passageSwitchResult struct {
-	source *passageView
-	id     string
-	result fleetclient.Result
+	source   *passageView
+	id       string
+	result   fleetclient.Result
+	receiver *api.ReviewPage
 }
 
 func (p *passageView) switchOptions() []api.Profile {
-	if p.browser == nil || !p.workCurrent || p.latest.Target == nil || !api.ValidUUID(p.latest.Epoch) {
-		return nil
-	}
-	peer := p.browser.peerIndex(p.ref.Machine)
-	if peer < 0 || !p.browser.peers[peer].OK {
+	if !p.workCurrent || p.latest.Target == nil || !api.ValidUUID(p.latest.Epoch) {
 		return nil
 	}
 	var result []api.Profile
-	for _, profile := range p.browser.peers[peer].Profiles {
+	for _, profile := range p.peerProfiles() {
 		if profile.Supports(api.LaunchManaged) && profile.Key != p.latest.Target.Profile && api.ValidSHA256(profile.AccountScope) {
 			result = append(result, profile)
 		}
@@ -96,6 +94,13 @@ func (p *passageView) checkSwitch() tea.Cmd {
 	if pending == nil || p.switchBusy {
 		return nil
 	}
+	expected := api.ReviewConversation{Account: pending.Account, Thread: pending.Source.Thread}
+	for _, profile := range p.peerProfiles() {
+		if profile.Key == pending.Profile && profile.Supports(api.LaunchManaged) && profile.AccountScope == pending.Account {
+			expected.Provider = profile.Provider
+			break
+		}
+	}
 	p.switchBusy, p.notice = true, "switching provider…"
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 45*time.Second)
@@ -104,12 +109,21 @@ func (p *passageView) checkSwitch() tea.Cmd {
 		for {
 			result := p.client.Execute(ctx, request)
 			receipt, ok := result.Value.(api.AgentSwitchReceipt)
+			event := passageSwitchResult{source: p, id: pending.ID, result: result}
+			if expected.Provider != "" && result.OK && ok && receipt.State == "created" && receipt.Target != nil && *receipt.Target == p.ref.Target() {
+				request := pageRequest(p.ref, "conversation", nil, "")
+				request.Latest, request.Conversation = true, &expected
+				var page api.ReviewPage
+				if p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page) == nil {
+					event.receiver = &page
+				}
+			}
 			if !result.OK || !ok || receipt.State != "unknown" || ctx.Err() != nil {
-				return passageSwitchResult{p, pending.ID, result}
+				return event
 			}
 			select {
 			case <-ctx.Done():
-				return passageSwitchResult{p, pending.ID, result}
+				return event
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
@@ -117,7 +131,10 @@ func (p *passageView) checkSwitch() tea.Cmd {
 }
 
 func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
-	p := event.source
+	p := m.managedViews[event.source.ref]
+	if p == nil || p.journal != event.source.journal {
+		return nil
+	}
 	attempt := p.local.Switch
 	if attempt == nil || event.id != attempt.ID {
 		return nil
@@ -146,24 +163,37 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 		p.persist()
 		return nil
 	}
-	target := receipt.Target
-	ref := fleetclient.Reference{Machine: p.ref.Machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
-	next := m.reader(ref, p.name, p.cwd, attempt.Profile)
-	if row := m.rowForReference(ref); row != nil && row.Session.Ref.Reference == ref && managedSession(row.Session) && row.Session.Agent.Profile == attempt.Profile {
-		next = m.readerForSession(row)
-	}
-	if err := next.receiveSwitch(attempt.ID, p); err != nil {
-		p.notice = "provider ready · " + err.Error()
+	page := event.receiver
+	if p.ref.ConversationID == "" || *receipt.Target != p.ref.Target() || receipt.Thread != p.ref.ConversationID ||
+		page == nil || page.Target == nil || page.Conversation == nil || page.Session != p.ref.SessionRef() ||
+		page.Target.Address() != *receipt.Target || page.Target.Thread != receipt.Thread ||
+		page.Target.Profile != attempt.Profile || page.Target.Account != attempt.Account || !api.ValidPeerForeground(page.Target.Foreground) ||
+		!api.ValidUUID(page.Epoch) || page.Epoch == attempt.Epoch || !slices.Contains(page.Capabilities, api.ManagedSessionProtocol) ||
+		page.Unchanged || page.RetainBlocks != nil || page.BaseRevision != "" || page.WorkID != "" {
+		p.notice = "provider ready · receiving visit unverified · /switch checks again"
 		return nil
 	}
-	p.local.Switch = nil
-	p.persist()
-	if !p.visible() {
-		p.notice = "provider ready · open the new session"
+	recipient, ok := p.recipientFor(*page)
+	if !ok {
+		p.notice = "provider ready · receiving profile unverified · /switch checks again"
 		return nil
 	}
-	next.previous = p.previous
-	return m.requestReader(readerOpen{reader: next, tab: m.currentTab(), created: true, keepBack: true})
+	// This reader still owns the same journal and attachment cache. Commit its
+	// new recipient together with the receipt before any subsequent read.
+	prior := p.local
+	p.local.Switch, p.local.ReceivedSwitch, p.local.Recipient = nil, attempt.ID, &recipient
+	if !p.persist() {
+		p.local = prior
+		return nil
+	}
+	p.profile, p.tabWriter = attempt.Profile, page.Target.Foreground
+	p.work, p.reveal, p.follow, p.reading = nil, nil, true, false
+	p.windowGeneration++
+	p.notice = "provider switched"
+	if p.visible() && m.rail.client != nil {
+		m.setTab(m.currentTab(), p.tabTarget())
+	}
+	return tea.Batch(p.cancelSeek(), p.accept(passageRead{view: p, kind: passageLatest, page: *page, receivedSwitch: attempt.ID}))
 }
 
 // The host restores the shared editor. Files and the note belong to this

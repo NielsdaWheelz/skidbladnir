@@ -39,12 +39,13 @@ const (
 type passageRendered struct{ view *passageView }
 
 type passageRead struct {
-	view   *passageView
-	kind   passageReadKind
-	req    api.ReviewPageRequest
-	page   api.ReviewPage
-	window uint64
-	err    error
+	receivedSwitch string
+	view           *passageView
+	kind           passageReadKind
+	req            api.ReviewPageRequest
+	page           api.ReviewPage
+	window         uint64
+	err            error
 }
 
 type passageTick struct {
@@ -351,11 +352,11 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 		ctx, p.seekCancel = context.WithCancel(ctx)
 		p.seekRequest = &request
 	}
-	generation := p.windowGeneration
+	generation, receivedSwitch := p.windowGeneration, p.local.ReceivedSwitch
 	return func() tea.Msg {
 		var page api.ReviewPage
 		err := p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
-		return passageRead{view: p, kind: kind, req: request, page: page, window: generation, err: err}
+		return passageRead{view: p, kind: kind, req: request, page: page, window: generation, receivedSwitch: receivedSwitch, err: err}
 	}
 }
 

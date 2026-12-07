@@ -18,7 +18,7 @@ import (
 )
 
 func (p *passageView) accept(r passageRead) tea.Cmd {
-	if r.view != p {
+	if r.view != p || r.receivedSwitch != p.local.ReceivedSwitch {
 		return nil
 	}
 	if r.kind == passageLatest {
