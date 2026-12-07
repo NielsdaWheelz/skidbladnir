@@ -1147,7 +1147,7 @@ func parse(args []string) (command, error) {
 		if !managedWrite && !scopedRead ||
 			operation == "start" && request.Observe || len(argument) > 4096 ||
 			strictjson.Decode([]byte(argument), &conversation) != nil ||
-			(conversation.Provider != "Codex" && conversation.Provider != "Claude") ||
+			(conversation.Provider != "Codex" && conversation.Provider != "Claude" && conversation.Provider != "Antigravity") ||
 			!api.ValidSHA256(conversation.Account) || conversation.Thread == "" ||
 			operation == "start" && !api.ValidAgentThread(conversation.Thread) {
 			return result, invalid
