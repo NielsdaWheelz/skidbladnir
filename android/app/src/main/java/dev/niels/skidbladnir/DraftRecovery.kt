@@ -122,6 +122,9 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery) {
                     val pending = listOfNotNull(journal.edit?.let { "Editor change ${it.id}" },
                         journal.mainSend?.let { "Message ${it.id}" }, journal.noteSend?.let { "Note ${it.id}" },
                         journal.work?.let { "Control ${it.id}" },
+                        journal.providerSwitch?.let { "Provider switch ${it.id}" },
+                        journal.sideChat?.let { "Side chat ${it.id}" },
+                        journal.sideChat?.delivery?.let { "Side chat delivery ${it.id}" },
                         journal.fork?.let { "Fork result ${it.id}" },
                         journal.child?.takeIf { it.confirmed }?.let { "Child question ${it.aside} · ${it.action}" }) +
                         journal.queuedAttachments.filter { !it.recoverable }.map { "Queued delivery ${it.action}" } +

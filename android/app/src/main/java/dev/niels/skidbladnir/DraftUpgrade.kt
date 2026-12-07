@@ -159,7 +159,8 @@ private fun DraftJournal.canOpenOnRecordedPane(): Boolean {
 }
 
 internal val DraftJournal.savedAttachments: List<PickedAttachment>
-    get() = (mainAttachments + noteAttachments + queuedAttachments.flatMap { it.files } + outbox.flatMap { it.files }).distinctBy { it.id }
+    get() = (mainAttachments + noteAttachments + queuedAttachments.flatMap { it.files } +
+        outbox.flatMap { it.files } + questions.values.flatMap { it.allFiles }).distinctBy { it.id }
 
 private fun DraftJournal.canPublish(source: File, target: File): Boolean {
     if (target.exists()) return false
