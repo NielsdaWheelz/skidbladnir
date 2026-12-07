@@ -214,6 +214,7 @@ internal data class InteractionAnswerFeedback(val id: String, val target: JsonOb
 @Serializable internal data class DraftJournal(
     val providerSwitch: ProviderSwitch? = null,
     val receivedSwitch: String? = null,
+    val predecessorAdopted: Boolean = false,
     val epoch: String? = null,
     val target: JsonObject? = null, // the actor that owned [base], so a revived draft can flush before its first read
     val base: ReviewEditor? = null,
@@ -719,6 +720,31 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         return attempt to receipt
     }
 
+    private var predecessorCheckedFor: String? = null
+
+    suspend fun receivePredecessor(recovery: DraftRecovery) {
+        val current = page ?: return
+        val thread = pane.lifetime.conversationId ?: return
+        val epoch = current.epoch ?: return
+        if (referenceDrainRequired || journal.predecessorAdopted || predecessorCheckedFor == epoch ||
+            recovery.drafts.none { it.journal?.target?.word("thread") == thread }) return
+        val proof = try {
+            api.read<ManagedPredecessor>(pane.lifetime.machine, "GET", listOf("conversations", thread, "predecessor"))
+        } catch (failure: ReviewCallFailure) {
+            if (failure.status == 404 && failure.wireCode == "ConversationPredecessorUnavailable") {
+                predecessorCheckedFor = epoch
+                return
+            }
+            throw failure
+        }
+        val source = recovery.mappedDraft(proof, current)
+        if (source != null && page?.target == current.target && page?.epoch == epoch) {
+            val previous = requireNotNull(source.journal)
+            receiveDraft(previous, draftAttachmentsDirectory(source.file), switch = null) { true }
+        }
+        predecessorCheckedFor = epoch
+    }
+
     suspend fun receiveWorktreeHandoff() {
         val next = page ?: return
         if (referenceDrainRequired) return
@@ -755,39 +781,44 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     private suspend fun receiveSwitch(id: String, source: SessionDrafts) {
         if (journal.receivedSwitch == id) return
+        val previous = source.journal
+        receiveDraft(previous, source.attachmentDir, id) { source.journal == previous }
+    }
+
+    private suspend fun receiveDraft(previous: DraftJournal, sourceDir: File, switch: String?, sourceCurrent: () -> Boolean) {
         val current = requireNotNull(page)
         val actor = requireNotNull(current.target)
+        val localFiles = journal.mainAttachments.any { switch != null || it.source?.edit == null }
         if (mainPending || notePending || journal.edit != null || journal.base?.segments != main.segments ||
-            note.segments.isNotEmpty() || journal.mainAttachments.isNotEmpty() ||
-            journal.noteAttachments.isNotEmpty()) throw ReviewCallFailure(null, "Existing local drafts kept in both sessions")
-        val previous = source.journal
-        val dirtyMain = previous.base != null && previous.base.segments != source.main.segments
-        if (previous.edit != null || source.mainPending || source.notePending ||
+            note.segments.isNotEmpty() || localFiles || journal.noteAttachments.isNotEmpty())
+            throw ReviewCallFailure(null, "Existing local drafts kept in both sessions")
+        val dirtyMain = previous.base != null && previous.base.segments != previous.main.segments
+        if (previous.edit != null || previous.mainSend != null || previous.noteSend != null || previous.outbox.isNotEmpty() ||
             dirtyMain && previous.base?.segments != current.editor?.segments) {
             throw ReviewCallFailure(null, "Unresolved draft kept in the original pane")
         }
         val receiving = journal
         val files = (previous.mainAttachments + previous.noteAttachments).filter { it.source == null }.distinctBy { it.id }
         if (files.isNotEmpty()) withContext(Dispatchers.IO) {
-            for (part in files) {
-                val original = File(source.attachmentDir, part.id)
-                copyOwnedAttachment(original, part)
-            }
+            for (part in files) copyOwnedAttachment(File(sourceDir, part.id), part)
         }
-        if (journal.receivedSwitch == id) return
-        if (journal != receiving || source.journal != previous || page?.target != actor || page?.epoch != current.epoch) {
+        if (if (switch == null) journal.predecessorAdopted else journal.receivedSwitch == switch) return
+        if (journal != receiving || !sourceCurrent() || page?.target != actor || page?.epoch != current.epoch) {
             throw ReviewCallFailure(null, "Draft changed during the move · check again")
         }
         val oldMain = main.saved()
         val oldNote = note.saved()
-        if (dirtyMain || source.main.segments == main.segments) main.restore(source.main.saved(), null)
-        note.restore(source.note.saved(), null)
+        if (dirtyMain || previous.main.segments == main.segments) main.restore(previous.main, null)
+        note.restore(previous.note, null)
         val refs = previous.noteThreadReferences?.copy(
             target = actor, epoch = requireNotNull(current.epoch), environmentId = current.environmentId, recalledFrom = null,
         )
+        val mainRefs = (previous.base?.threadReferences.orEmpty() + previous.mainThreadReferences).usedIn(previous.main.segments.fieldText())
+        val restored = if (switch != null) previous.mainAttachments else editorFiles(requireNotNull(current.editor),
+            previous.mainAttachments.map { if (it.source == null) it.copy(shareWith = actor) else it })
         try {
-            persist { copy(receivedSwitch = id, mainThreadReferences = source.threadReferences(false),
-                noteThreadReferences = refs, mainAttachments = previous.mainAttachments, noteAttachments = previous.noteAttachments) }
+            persist { copy(receivedSwitch = switch ?: receivedSwitch, predecessorAdopted = switch == null || predecessorAdopted,
+                mainThreadReferences = mainRefs, noteThreadReferences = refs, mainAttachments = restored, noteAttachments = previous.noteAttachments) }
         } catch (failure: IOException) {
             main.restore(oldMain, null)
             note.restore(oldNote, null)

@@ -8,6 +8,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -23,6 +24,32 @@ internal fun draftAttachmentsDirectory(journal: File) =
 internal data class DraftRecovery(val drafts: List<RecoveredDraft>, val incomplete: Boolean, val savedComposers: List<PaneRef> = emptyList())
 internal data class RecoveredDraft(val file: File, val journal: DraftJournal?) {
     val name get() = file.nameWithoutExtension.removePrefix("passages-")
+}
+
+@Serializable
+internal data class ManagedPredecessor(val state: String, val session: SessionLifetime, val paneId: String,
+    val conversationId: String, val provider: String, val account: String)
+
+internal fun DraftRecovery.mappedDraft(proof: ManagedPredecessor, page: ConversationPage): RecoveredDraft? {
+    val live = page.conversation ?: return null
+    val destination = page.session
+    val archived = PaneRef(proof.session, proof.paneId)
+    if (proof.state != "mapped" || proof.session.conversationId != null || proof.session.machine != destination.machine ||
+        proof.conversationId != destination.conversationId || proof.conversationId != live.thread ||
+        proof.provider != live.provider || proof.account != live.account) return null
+    return drafts.singleOrNull { source ->
+        val draft = source.journal ?: return@singleOrNull false
+        val actor = draft.target ?: return@singleOrNull false
+        archived.matches(actor) && source.file.name == draftFile(source.file.parentFile!!, archived).name &&
+            actor.word("thread") == live.thread && actor.word("account") == live.account &&
+            actor.objectAt("foreground")?.word("provider") == live.provider &&
+            actor.word("profile") == page.target?.word("profile") &&
+            draft.base?.id != null && draft.base.id == page.editor?.id &&
+            draft.mainSend == null && draft.noteSend == null && draft.edit == null && draft.outbox.isEmpty() &&
+            draft.work == null && draft.answers.isEmpty() && draft.queuedAttachments.isEmpty() && draft.questions.isEmpty() &&
+            draft.fork == null && draft.child == null && draft.sideChat == null && draft.providerSwitch == null &&
+            !requiresReferenceDrain(source.file.readText())
+    }
 }
 
 private val lifetimeJournal = Regex("""passages-t-[0-9a-f]{16}\.json""")
