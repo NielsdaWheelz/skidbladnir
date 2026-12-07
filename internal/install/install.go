@@ -386,15 +386,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err = gatewayAddressFree(); err != nil {
 			return err
 		}
-		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, true); err != nil {
+	}
+	if reopenGateway || predecessor || *restartTerminals {
+		// Check again with intake stopped, including when only tmux will restart.
+		if retained, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor); err != nil {
 			return err
 		}
 	}
-	if !predecessor && !*restartTerminals && reopenGateway {
-		// The old gateway could admit a writer between inspection and shutdown.
-		if retained, err = i.preflightWorkers(ctx, restartConfig, false, false); err != nil {
-			return err
-		}
+	if !*restartTerminals && (reopenGateway || predecessor) {
 		// An admitted shell can still need its original router even across
 		// several updates before a worker becomes visible.
 		after, _, err := i.inspectTerminal(ctx, false)
@@ -418,14 +417,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 				}
 			}
 		}
-		if retained[final] || retained[""] {
-			if _, err := os.Lstat(final); err == nil {
-				return &ActionRequired{errors.New("close the managed sessions and launch panes using this release before reinstalling its files")}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
+	}
+	if retained[final] || retained[""] {
+		if _, err := os.Lstat(final); err == nil {
+			return &ActionRequired{errors.New("close the managed sessions and launch panes using this release before reinstalling its files")}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
+
 	if runtimeChange || *restartTerminals {
 		if *restartTerminals {
 			capture, cancel := context.WithTimeout(ctx, 10*time.Second)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -22,9 +23,11 @@ import (
 // RetirementInventory only observes. In particular, it neither adopts an
 // unstamped server nor asks a provider to stop. Call it before pausing clients.
 type RetirementEntry struct {
+	Server                                                           tmux.ServerIdentity
+	NativeProcess                                                    process.Observation
 	PaneID, Profile, Provider, Account, Thread, Epoch, State, Reason string
 	Executable                                                       string
-	Managed, Compatible, Native, ForegroundUnknown                   bool
+	Detached, Managed, Compatible, Native, ForegroundUnknown         bool
 	writer                                                           agentWriter
 	autoWindow                                                       string
 }
@@ -53,7 +56,7 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 			continue
 		}
 		seenPanes[pane.PaneID] = true
-		row := RetirementEntry{PaneID: pane.PaneID, State: "blocked"}
+		row := RetirementEntry{Server: server.Identity, PaneID: pane.PaneID, State: "blocked"}
 		agent, fg, err := observeAgent(process.PID(pane.PID), settings.profiles, true)
 		switch {
 		case err != nil || fg == nil:
@@ -68,6 +71,12 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 			row.Reason = "finish foreground work in this terminal"
 		case agent.WorkerSocket == "":
 			row.Native = true
+			after, err := process.ObserveForeground(process.PID(pane.PID))
+			if err != nil || after != *fg {
+				row.ForegroundUnknown, row.Reason = true, "the native foreground changed during retirement inspection"
+				break
+			}
+			row.NativeProcess = after
 			row.Profile, row.Provider = string(agent.Profile), agent.Provider.String()
 			row.Reason = "close the native agent when its work is settled"
 		default:
@@ -145,7 +154,47 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 		if saved.Target != nil {
 			row.PaneID = saved.Target.PaneID
 		}
+		if saved.NativeGeneration != "" {
+			// A saved native claim still needs its same live foreground and generation.
+			target, err := manager.rawGenerationTarget(ctx, saved.NativeGeneration)
+			found := err == nil && target != nil && saved.Target != nil && *target == *saved.Target && slices.ContainsFunc(entries, func(e RetirementEntry) bool {
+				return e.PaneID == target.PaneID && e.NativeProcess.PID == saved.PID && e.NativeProcess.StartIdentity == saved.Start
+			})
+			if found {
+				continue
+			}
+			row.Reason = "the saved native writer could not be bound to its terminal"
+		} else if saved.Target != nil && saved.Target.ConversationID == saved.Conversation.Thread && saved.PID > 0 {
+			live, err := manager.detachedWriter(ctx, saved, saved.LaunchID)
+			if err == nil {
+				p, err := process.Observe(live.PID)
+				if err == nil && p.StartIdentity == saved.Start && p.Executable != "" {
+					row.Detached, row.Compatible, row.Executable = true, true, p.Executable
+					row.State, row.Reason = "preserved", "the managed conversation runs independently of the terminal service"
+				}
+			}
+		}
 		entries = append(entries, row)
+	}
+	// Fresh births have no conversation writer until the provider identifies its
+	// thread. A stopped gateway alone cannot settle that prior dispatch.
+	dir := filepath.Dir(manager.birthPath(""))
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, file := range files {
+		if filepath.Ext(file.Name()) != ".json" {
+			continue
+		}
+		id := strings.TrimSuffix(file.Name(), ".json")
+		b, err := manager.readBirth(id)
+		if err != nil {
+			return nil, err
+		}
+		if b.Receipt.State == "claimed" || b.Receipt.State == "unknown" {
+			entries = append(entries, RetirementEntry{Managed: true, State: "blocked", Reason: "observe the unresolved launch by its original id " + id})
+		}
 	}
 	return entries, nil
 }
@@ -333,6 +382,7 @@ func (restart *RuntimeRestart) Retire(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	entries = slices.DeleteFunc(entries, func(row RetirementEntry) bool { return row.Detached && row.Compatible })
 	for _, row := range entries {
 		a := restart.recipe.Agents[row.PaneID]
 		if row.State != "ready" {
@@ -368,7 +418,7 @@ func (restart *RuntimeRestart) Retire(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(remaining) != 0 {
+	if slices.ContainsFunc(remaining, func(row RetirementEntry) bool { return !row.Detached || !row.Compatible }) {
 		return errors.New("new or unresolved foreground work remains after retirement")
 	}
 	ids := make([]string, 0, len(restart.recipe.Sessions))

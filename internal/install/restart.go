@@ -101,7 +101,6 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	if predecessor {
 		err := errors.Join(fleet.CheckPredecessorAdmissions(i.dirs.State),
 			checkPredecessorWorkers(ctx, i.dirs.State),
-			checkPredecessorStarts(ctx),
 			manager.CheckPredecessorAdmissions(),
 			review.New(i.dirs.State, settings.config.Machine.String(), "").CheckPredecessorAdmissions())
 		if err != nil {
@@ -112,13 +111,15 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	if err != nil {
 		return nil, err
 	}
+	if predecessor {
+		if err := checkPredecessorStarts(ctx, rows); err != nil {
+			return nil, &ActionRequired{err}
+		}
+	}
 	var blockers []error
 	retained := make(map[string]bool)
 	for _, row := range rows {
-		if predecessor && (row.Managed || row.Native || row.ForegroundUnknown) {
-			if row.Native {
-				row.Reason = "close the native agent when its work is settled"
-			}
+		if predecessor && (row.Managed || row.Native && (retire || row.NativeProcess.PID == 0) || row.ForegroundUnknown) {
 			where := "detached writer"
 			if row.PaneID != "" {
 				where = "pane " + row.PaneID
@@ -129,7 +130,7 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		if !retire && !row.Managed {
 			continue
 		}
-		if !retire && row.Compatible {
+		if (!retire || row.Detached) && row.Compatible {
 			// The worker imports code by its resolved interpreter path after the gateway exits.
 			dir := filepath.Dir(filepath.Dir(filepath.Dir(row.Executable)))
 			if filepath.Dir(dir) != filepath.Join(i.dirs.Data, "releases") || filepath.Join(dir, "managed", "bin", "python3.12") != row.Executable {

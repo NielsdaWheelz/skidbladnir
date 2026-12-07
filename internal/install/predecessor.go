@@ -15,11 +15,13 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 // A launch accepted into a tmux pane can still be in shell startup when the
 // service exits. Inspect the original argv before trusting its foreground.
-func checkPredecessorStarts(ctx context.Context) error {
+func checkPredecessorStarts(ctx context.Context, rows []sessions.RetirementEntry) error {
 	client, err := terminalClient()
 	if err != nil {
 		return err
@@ -32,8 +34,18 @@ func checkPredecessorStarts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(starts) != 0 {
-		return fmt.Errorf("settle and close predecessor agent-start pane %s", starts[0].PaneID)
+	for _, start := range starts {
+		verified := false
+		for _, row := range rows {
+			if row.Native && !row.ForegroundUnknown && row.PaneID == start.PaneID && row.Server == server.Identity && row.NativeProcess.PID > 0 {
+				live, err := process.Observe(row.NativeProcess.PID)
+				verified = err == nil && live == row.NativeProcess
+				break
+			}
+		}
+		if !verified {
+			return fmt.Errorf("settle the unverified predecessor agent-start pane %s", start.PaneID)
+		}
 	}
 	return nil
 }
