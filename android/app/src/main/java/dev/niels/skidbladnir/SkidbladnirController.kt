@@ -1515,10 +1515,10 @@ internal class SkidbladnirController(
         if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
         val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == forge.form.profileKey }
         if (forge.launchId == null && draft.launch != LaunchChoice.Terminal() &&
-            (profile?.launch != draft.launch || !profile.launchable)) return
+            draft.launch !in profile?.launches.orEmpty()) return
         if (share != null && forge.launchId == null &&
-            (profile?.managed != true || profile.provider == null || profile.accountScope.isNullOrBlank())) return
-        if (forge.launchId == null && draft.retained == null && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
+            (!forge.form.managed || profile?.managed != true || profile.provider == null || profile.accountScope.isNullOrBlank())) return
+        if (forge.launchId == null && draft.retained == null && forge.form.managed && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
         if (forge.launchId == null && draft.retained == null && draft.expectedAccount != null && draft.expectedAccount != profile?.accountScope) {
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account changed. Choose the profile again.")) }
             return
@@ -1527,7 +1527,7 @@ internal class SkidbladnirController(
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account is unavailable.")) }
             return
         }
-        if (forge.launchId == null && (profile?.managed == true && profile.provider == AgentProvider.Claude || shownTrust != null)) {
+        if (forge.launchId == null && (forge.form.managed && profile?.managed == true && profile.provider == AgentProvider.Claude || shownTrust != null)) {
             val account = profile?.accountScope
             if (profile?.provider != AgentProvider.Claude || account.isNullOrBlank()) {
                 updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected Claude profile account is unavailable.")) }

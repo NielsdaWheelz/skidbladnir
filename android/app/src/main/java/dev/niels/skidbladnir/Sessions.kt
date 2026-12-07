@@ -25,33 +25,18 @@ internal object AgentProviderSerializer : KSerializer<AgentProvider> {
     override fun serialize(encoder: Encoder, value: AgentProvider) = encoder.encodeString(value.name)
 }
 
-/** A surface this phone does not know decodes as [Unsupported] so one new profile cannot hide the host's inventory. */
-@Serializable(with = ProfileSurfaceSerializer::class)
-internal enum class ProfileSurface(val wire: String) { Terminal("terminal"), Managed("managed"), Unsupported("") }
-
-internal object ProfileSurfaceSerializer : KSerializer<ProfileSurface> {
-    override val descriptor = PrimitiveSerialDescriptor("ProfileSurface", PrimitiveKind.STRING)
-    override fun deserialize(decoder: Decoder): ProfileSurface {
-        val wire = decoder.decodeString()
-        return ProfileSurface.entries.firstOrNull { it.wire == wire && it != ProfileSurface.Unsupported } ?: ProfileSurface.Unsupported
-    }
-    override fun serialize(encoder: Encoder, value: ProfileSurface) = encoder.encodeString(value.wire)
-}
+internal enum class LaunchMode(val wire: String) { Native("native"), Managed("managed") }
 
 @Serializable internal data class ProfileChoice(
     val key: ProfileKey,
     val label: String,
     val provider: AgentProvider? = null,
-    val surface: ProfileSurface,
+    val interfaces: List<String> = emptyList(),
     val accountScope: String? = null,
 ) {
-    /** An unknown provider or surface is listed but cannot be launched from this phone. */
-    val launchable get() = provider != AgentProvider.Unsupported && surface != ProfileSurface.Unsupported
-    val managed get() = surface == ProfileSurface.Managed && launchable
-    val launch get() = when (surface) {
-        ProfileSurface.Managed -> LaunchChoice.Agent(key)
-        ProfileSurface.Terminal, ProfileSurface.Unsupported -> LaunchChoice.Terminal(key, accountScope?.takeIf(String::isNotBlank))
-    }
+    val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
+        LaunchMode.entries.filter { it.wire in interfaces }.map { LaunchChoice.Agent(key, it) }
+    val managed get() = LaunchMode.Managed.wire in interfaces && provider != AgentProvider.Unsupported
 }
 @Serializable internal data class CharacterSummary(val key: String, val displayName: String)
 @Serializable internal data class MachineSummary(val handle: MachineHandle, val branchProtocol: Int = 0)

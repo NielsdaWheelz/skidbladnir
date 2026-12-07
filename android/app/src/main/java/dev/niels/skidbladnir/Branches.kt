@@ -224,6 +224,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
     ): GatewayResult<CreatedChild> {
         val parent = draft.parent?.lifetime
         val machine = destination.machine.handle
+        val choice = draft.launch as LaunchChoice.Agent
         val admission = launchId.replace("-", "")
         var observing = observe
         fun unknown() = GatewayResult.Failure(gatewayApiFailure("AgentLaunchUnresolved",
@@ -238,9 +239,13 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         if (!observe) {
             var reserving = false
             try {
-                GatewayClient.checkAgentLaunch(destination).requireSuccess()
+                GatewayClient.checkAgentLaunch(destination, choice.mode).requireSuccess()
+                val inventory = GatewayClient.listSessions(destination).requireSuccess()
+                if (inventory.machine.handle != machine || inventory.profiles.none { choice in it.launches }) {
+                    refuse("The execution host no longer offers this interface for the selected profile.")
+                }
                 if (parent != null) {
-                    if (parent.machine != machine) GatewayClient.checkAgentLaunch(credential(parent.machine)).requireSuccess()
+                    if (parent.machine != machine) GatewayClient.checkAgentLaunch(credential(parent.machine), LaunchMode.Managed).requireSuccess()
                     checkWriter(parent.machine, parent)
                     if (parent.machine != machine) checkWriter(machine)
                     reserving = true
@@ -277,6 +282,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             }
         }
         val receipt = (result as? GatewayResult.Success)?.value ?: return unknown()
+        if (receipt.mode != choice.mode.wire) return unknown()
         val refusal = receipt.refusal()
         if (refusal != null && receipt.terminal == null) {
             val warning = try { if (!observing) complete(null); "" }
@@ -299,7 +305,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             if (inventory.machine.handle != machine) return unknown()
             val session = inventory.sessions.singleOrNull {
                 it.tmuxId == target.tmuxId && it.identityToken == target.identityToken &&
-                    it.activePaneId == target.paneId && it.managed == (refusal == null)
+                    it.activePaneId == target.paneId && it.managed == (choice.mode == LaunchMode.Managed && refusal == null)
             } ?: return unknown()
             GatewayResult.Success(CreatedChild(session, refusal = refusal))
         } catch (_: BranchFailure) {

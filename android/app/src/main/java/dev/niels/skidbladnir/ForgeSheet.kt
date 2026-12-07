@@ -160,7 +160,7 @@ private fun ForgeFormContent(
     val inventory = selected?.inventory?.lastSnapshot()
     val trust = forge.workspaceTrust
     val profile = inventory?.profiles?.singleOrNull { it.key == forge.form.profileKey }
-    val trustAction = if (forge.launchId == null && (profile?.managed == true && profile.provider == AgentProvider.Claude || trust != null)) {
+    val trustAction = if (forge.launchId == null && (forge.form.managed && profile?.managed == true && profile.provider == AgentProvider.Claude || trust != null)) {
         workspaceTrustAction(trust)
     } else null
     val editable = !forge.pending && forge.launchId == null && trust?.phase != WorkspaceTrustPhase.AwaitingReceipt
@@ -177,17 +177,17 @@ private fun ForgeFormContent(
         val original = pickingFor
         pickingFor = null
         val provider = profile?.provider
-        if (uris.isNotEmpty() && original == forge.form && fieldsEnabled && shareId == null && profile?.managed == true && provider != null) {
+        if (uris.isNotEmpty() && original == forge.form && fieldsEnabled && shareId == null && forge.form.managed && profile?.managed == true && provider != null) {
             controller.composerEntry.pickInitial(uris, provider, forge.form)
         } else if (uris.isNotEmpty()) controller.composerEntry.notice = "destination changed · select the files again"
     }
     val canUseShare = shareId == null || share != null && (forge.launchId != null ||
-        profile?.managed == true && profile.provider != null && !profile.accountScope.isNullOrBlank())
+        forge.form.managed && profile?.managed == true && profile.provider != null && !profile.accountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.resolvedLaunch == LaunchChoice.Terminal() ||
-        profile != null && profile.launchable && profile.launch == forge.form.resolvedLaunch &&
-        (retained != null || !profile.managed || forge.form.defaults?.effective?.selection?.matches(profile) == true)
+        profile != null && forge.form.resolvedLaunch in profile.launches &&
+        (retained != null || !forge.form.managed || forge.form.defaults?.effective?.selection?.matches(profile) == true)
 
     SheetForm(actions = {
         WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), trust) {
@@ -240,7 +240,7 @@ private fun ForgeFormContent(
         } else if (shareId != null) {
             Text("Shared draft unavailable", color = Muted)
         } else if (editable) {
-            if (profile?.managed == true && retained == null && profile.provider != null) {
+            if (forge.form.managed && profile?.managed == true && retained == null && profile.provider != null) {
                 TextButton(enabled = fieldsEnabled && !pickingFiles, onClick = {
                     pickingFor = forge.form
                     pick.launch(arrayOf("*/*"))
@@ -266,7 +266,7 @@ private fun ForgeFormContent(
         }
         val quota = forge.quota
         if (forge.launchId == null && quota != null && quota.declared != false &&
-            (forge.form.resolvedLaunch !is LaunchChoice.Terminal || profile?.launch == forge.form.resolvedLaunch) &&
+            forge.form.resolvedLaunch is LaunchChoice.Agent &&
             (quota.view != null || profile?.provider != null)) {
             ForgeQuotaDisclosure(quota, controller::openForgeQuota)
         }
@@ -281,16 +281,20 @@ private fun ForgeFormContent(
                 buildList<SessionFormChoice<LaunchChoice?>> {
                     add(SessionFormChoice(null, "Use new-thread defaults", fieldsEnabled))
                     for (choice in inventory?.profiles.orEmpty()) {
-                        if (shareId == null || choice.managed) add(SessionFormChoice(choice.launch, choice.label, fieldsEnabled && choice.launchable))
+                        for (launch in choice.launches) {
+                            if (shareId == null || launch.mode == LaunchMode.Managed) {
+                                add(SessionFormChoice(launch, "${choice.label} · ${launch.mode.wire}", fieldsEnabled))
+                            }
+                        }
                     }
                     if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal(), "Terminal", fieldsEnabled))
                 },
                 forge.form.launch, wrap = true,
             ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
-            if (retained == null && forge.form.launch !is LaunchChoice.Terminal && editable) {
+            if (retained == null && (forge.form.launch == null || forge.form.managed) && editable) {
                 NewThreadSettings(forge.form, selected, fieldsEnabled, controller)
             }
-            if (profile?.managed == true && profile.provider != null && (retained == null || !retained.archived)) {
+            if (forge.form.managed && profile?.managed == true && profile.provider != null && (retained == null || !retained.archived)) {
                 SessionChoiceField(
                     "Checkout",
                     buildList {
@@ -301,7 +305,7 @@ private fun ForgeFormContent(
                     if (forge.form.scratch) "scratch" else if (forge.form.newWorktree) "worktree" else "folder",
                 ) { checkout -> controller.updateForgeDraft { it.copy(newWorktree = checkout == "worktree", scratch = checkout == "scratch") } }
             }
-            if (profile?.managed == true && profile.provider != null && forge.launchId == null) {
+            if (forge.form.managed && profile?.managed == true && profile.provider != null && forge.launchId == null) {
                 OutlinedTextField(
                     value = forge.form.additionalDirectoryText,
                     onValueChange = { value ->

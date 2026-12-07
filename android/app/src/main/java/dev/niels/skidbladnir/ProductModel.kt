@@ -19,7 +19,7 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey) : LaunchChoice
+    data class Agent(val profile: ProfileKey, val mode: LaunchMode = LaunchMode.Managed) : LaunchChoice
     data class Terminal(val profile: ProfileKey? = null, val expectedAccount: String? = null) : LaunchChoice
 }
 
@@ -94,6 +94,8 @@ internal data class ForgeForm(
 
     val resolvedLaunch: LaunchChoice?
         get() = launch ?: defaults?.effective?.selection?.let { LaunchChoice.Agent(ProfileKey(it.profile)) }
+
+    val managed get() = (resolvedLaunch as? LaunchChoice.Agent)?.mode == LaunchMode.Managed
 
     val profileKey get() = when (val selected = resolvedLaunch) {
         is LaunchChoice.Agent -> selected.profile

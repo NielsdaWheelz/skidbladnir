@@ -119,7 +119,9 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
     val protocol: Int? = null,
 )
 @Serializable private data class AgentLaunchRequest(
-    @kotlinx.serialization.Required val sessionProtocol: String = MANAGED_SESSION_PROTOCOL,
+    @kotlinx.serialization.Required val launchProtocol: String = AGENT_LAUNCH_PROTOCOL,
+    @kotlinx.serialization.SerialName("interface") val mode: String,
+    val sessionProtocol: String,
     val profile: String? = null,
     val cwd: String,
     val model: String? = null,
@@ -142,10 +144,12 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
     val trustAdditionalDirs: Boolean = false,
 )
 internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): String {
+    val choice = draft.launch as LaunchChoice.Agent
     val selected = draft.retained
     val fork = selected?.takeIf { draft.newWorktree }
     return productJson.encodeToString(AgentLaunchRequest(
-        profile = (draft.launch as LaunchChoice.Agent).profile.encoded.takeUnless { draft.implicitProfile }, cwd = draft.cwd,
+        mode = choice.mode.wire, sessionProtocol = if (choice.mode == LaunchMode.Managed) MANAGED_SESSION_PROTOCOL else "",
+        profile = choice.profile.encoded.takeUnless { draft.implicitProfile }, cwd = draft.cwd,
         model = draft.options?.model, effort = draft.options?.effort, defaultsRevision = draft.scopedDefaults?.report?.defaultsRevision,
         optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, objective = draft.objective.ifEmpty { null },
         group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
@@ -161,6 +165,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
 
 @Serializable private data class AgentConversationsRequest(val profile: String, val cwd: String?, val query: String?, val shelf: String, val move: ConversationMove? = null)
 @Serializable internal data class AgentLaunchReceipt(
+    @kotlinx.serialization.SerialName("interface") val mode: String? = null,
     val launchId: String, val state: String, val target: BranchTarget? = null, val reason: String? = null,
     val terminal: BranchTarget? = null,
     val attention: AgentLaunchAttention? = null,
@@ -195,8 +200,10 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         return listOfNotNull(label, reason.replace('_', ' '), reset).joinToString(" · ")
     }
 }
-@Serializable private data class AgentLaunchSupport(
-    val gateway: String, val managedGateway: String? = null, val managedWorker: String? = null,
+private const val AGENT_LAUNCH_PROTOCOL = "agent-launch/1"
+
+@Serializable internal data class AgentLaunchSupport(
+    val gateway: String, val agentLaunch: String? = null, val managedGateway: String? = null, val managedWorker: String? = null,
 )
 
 internal fun agentLaunchUpgrade(label: String) = "Update Skid on the execution host ($label) before starting an agent."
@@ -341,14 +348,16 @@ internal object GatewayClient {
         201, ::decodeCreatedSession,
     )
 
-    suspend fun checkAgentLaunch(credential: MachineCredential): GatewayResult<Unit> {
+    suspend fun checkAgentLaunch(credential: MachineCredential, mode: LaunchMode): GatewayResult<Unit> {
         val result = call(credential, "GET", listOf("v1", "passage-protocol"), null, 200,
             { productJson.decodeFromString<AgentLaunchSupport>(it).also { support -> require(support.gateway.isNotBlank()) } })
         val label = credential.machine.label.text
         when (result) {
             is GatewayResult.Success -> {
-                if (result.value.managedGateway == MANAGED_SESSION_PROTOCOL &&
-                    result.value.managedWorker == MANAGED_SESSION_PROTOCOL) return GatewayResult.Success(Unit)
+                if (result.value.agentLaunch != AGENT_LAUNCH_PROTOCOL) return GatewayResult.Failure(gatewayApiFailure(
+                    "AgentLaunchProtocolMismatch", agentLaunchUpgrade(label), MutationDispatch.NotSent))
+                if (mode == LaunchMode.Native || (result.value.managedGateway == MANAGED_SESSION_PROTOCOL &&
+                    result.value.managedWorker == MANAGED_SESSION_PROTOCOL)) return GatewayResult.Success(Unit)
             }
             is GatewayResult.Failure -> when (val failure = result.failure) {
                 GatewayFailure.Transport -> return GatewayResult.Failure(GatewayFailure.Api(
