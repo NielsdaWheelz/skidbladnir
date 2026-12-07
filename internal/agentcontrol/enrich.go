@@ -81,7 +81,8 @@ func (service *Service) enrichInventoryRow(ctx context.Context, row sessions.Ses
 		sample, found := agynative.Read(row.IdentityToken, row.ActivePaneID, a.PID, a.StartIdentity)
 		if found {
 			row.TerminalStatus = sample.Status.TerminalStatus()
-			if profile, ok := service.sessions.Profile(a.CandidateProfile); ok && profile.AccountEmail != "" && strings.EqualFold(profile.AccountEmail, sample.Login) {
+			if profile, ok := service.sessions.Profile(a.CandidateProfile); ok && profile.Supports(api.LaunchNative) &&
+				profile.AccountEmail != "" && strings.EqualFold(profile.AccountEmail, sample.Login) {
 				a.Profile = profile.Key
 				row.AgentLabel = profile.Label
 			}

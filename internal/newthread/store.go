@@ -171,6 +171,9 @@ func (s *Store) View(cwd, explicitProfile string, profiles []agentruntime.Profil
 	// An obsolete sticky instance can fall back to another enrolled profile.
 	var first *api.NewThreadSelection
 	for _, profile := range profiles {
+		if !profile.Supports(api.LaunchManaged) {
+			continue
+		}
 		account, err := agentruntime.AccountScope(profile)
 		if err != nil {
 			continue

@@ -167,7 +167,7 @@ func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request
 	}
 	helper, helperErr := researchHelper()
 	switch {
-	case !found || profile.Provider != agentruntime.ProviderAntigravity:
+	case !found || profile.Provider != agentruntime.ProviderAntigravity || !profile.Supports(api.LaunchNative):
 		return refuse("profile_unavailable", "this host has no enrolled agy profile with that key.")
 	case accountErr != nil || account != request.ExpectedAccount || profile.AccountEmail == "":
 		return refuse("account_changed", "the selected agy account changed.")

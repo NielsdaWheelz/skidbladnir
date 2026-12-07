@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -25,6 +26,7 @@ type ProfileKey string
 
 type Profile struct {
 	ManagedAntigravity bool // the release router qualified the active personal login path
+	NativeAntigravity  bool // applied native status observer enrollment
 	AccountEmail       string
 	Key                ProfileKey
 	Label              string
@@ -37,15 +39,25 @@ type Profile struct {
 
 // Interfaces describes the launch paths defined for this configured profile.
 func (p Profile) Interfaces() []api.LaunchMode {
-	if p.Provider == ProviderAntigravity && p.ManagedAntigravity {
-		return []api.LaunchMode{api.LaunchNative, api.LaunchManaged}
-	}
 	switch p.Provider {
+	case ProviderAntigravity:
+		modes := make([]api.LaunchMode, 0, 2)
+		if p.NativeAntigravity {
+			modes = append(modes, api.LaunchNative)
+		}
+		if p.ManagedAntigravity {
+			modes = append(modes, api.LaunchManaged)
+		}
+		return modes
 	case ProviderClaude, ProviderCodex:
 		return []api.LaunchMode{api.LaunchNative, api.LaunchManaged}
 	default:
 		return []api.LaunchMode{api.LaunchNative}
 	}
+}
+
+func (p Profile) Supports(mode api.LaunchMode) bool {
+	return slices.Contains(p.Interfaces(), mode)
 }
 
 // ConfiguredProvider maps an admitted configuration spelling to its public identity.
@@ -69,6 +81,9 @@ func ResolveProfiles(settings hostconfig.Settings, home string) []Profile {
 	for _, item := range settings.Profiles {
 		profile := Profile{Key: ProfileKey(item.Name), Label: item.Label, Command: item.Command, AccountEmail: item.AccountEmail}
 		profile.Provider = ConfiguredProvider(item.Provider)
+		if profile.Provider == ProviderAntigravity {
+			profile.NativeAntigravity = settings.NativeAntigravity
+		}
 		if profile.Provider == "" && item.Provider != "" {
 			panic("unadmitted profile provider")
 		}

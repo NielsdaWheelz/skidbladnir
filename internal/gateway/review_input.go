@@ -219,7 +219,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 	request := managedworker.Request{
 		MessageQuestionID: input.MessageQuestionID, MCPAppSource: input.MCPAppSource,
 		OutputSchema: input.OutputSchema, Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: refs,
-		Interactive: input.Interactive,
+		Interactive: input.Interactive && input.Target.Foreground.Provider == "Antigravity",
 		WantResult:  input.WantResult, FreshContext: input.FreshContext, CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand, GoalCommand: input.GoalCommand, Op: "review-input", ActionID: id, Thread: thread,
 		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,

@@ -105,6 +105,7 @@ type Settings struct {
 	Terminal                  string              `json:"terminal"`
 	DefaultMachine            string              `json:"defaultMachine"`
 	Editor                    string              `json:"editor"`
+	NativeAntigravity         bool                `json:"nativeAntigravity,omitempty"`
 	Profiles                  []Profile           `json:"profiles"`
 }
 

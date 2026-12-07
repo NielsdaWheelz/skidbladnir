@@ -196,11 +196,11 @@ func (s *Service) resolve(d *document) {
 	if attempt.enrolled == s.observerWanted {
 		status.Reason = attempt.reason
 	}
-	if s.observerWanted && (attempt.revision == 0 || !attempt.enrolled || attempt.reason != "") {
-		settings.Profiles = slices.DeleteFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
-		if status.Reason == "" {
-			status.Reason = "agy setup pending"
-		}
+	// A native pane needs the status observer. The managed router qualifies
+	// ACP using its own setup and can work while the native observer is down.
+	settings.NativeAntigravity = s.observerWanted && attempt.revision != 0 && attempt.enrolled && attempt.reason == ""
+	if s.observerWanted && !settings.NativeAntigravity && status.Reason == "" {
+		status.Reason = "native agy setup pending"
 	}
 	d.Applied = applied{settings, status}
 }

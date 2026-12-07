@@ -108,7 +108,7 @@ func (manager *Manager) validateCreate(input createInput) (string, agentruntime.
 		}
 	}
 	if input.Worker == nil {
-		if !slices.Contains(profile.Interfaces(), api.LaunchNative) {
+		if !profile.Supports(api.LaunchNative) {
 			return "", profile, newSessionError(ErrorProfileUnknown, "choose a native terminal profile")
 		}
 		if input.ExpectedAccount != "" {
