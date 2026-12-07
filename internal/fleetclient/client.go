@@ -647,7 +647,10 @@ func (client *Client) controlForeground(ctx context.Context, target resolved, te
 		}
 		target = observed
 	}
-	row := target.observed.Session
+	return target.observed.Session.controlForeground(terminalOnly)
+}
+
+func (row Session) controlForeground(terminalOnly bool) (api.PeerForeground, *Failure) {
 	if row.Open.Kind == "unsupported" || row.Open.Kind == "external" {
 		return api.PeerForeground{}, Failed("TerminalSurfaceUnavailable", "not_sent").Error
 	}

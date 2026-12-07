@@ -132,7 +132,10 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	}
 	// Any other key closes a question, so stray typing cannot hold it open for a
 	// later enter or y.
-	if m.fold.kind == foldConfirm || m.fold.kind == foldBranch {
+	if m.fold.kind == foldBranch {
+		return m.cancelBranch()
+	}
+	if m.fold.kind == foldConfirm {
 		m.closeFold()
 		return nil
 	}
@@ -164,6 +167,11 @@ func (m *model) press(entry key) tea.Cmd {
 // retires what it owns.
 func (m *model) closeFold() {
 	for m.fold.kind != foldNone {
+		if d := m.fold.branch; d != nil {
+			d.cancel()
+			m.fold = fold{}
+			return
+		}
 		entries := m.keys()
 		escape := slices.IndexFunc(entries, func(entry key) bool { return slices.Contains(entry.keys, "esc") })
 		entries[escape].act(m)

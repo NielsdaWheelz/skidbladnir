@@ -17,6 +17,8 @@ type branchDialog struct {
 	plan        *fleetclient.ClosePlan
 	offset      int
 	cancel      context.CancelFunc
+	onCancel    func() tea.Cmd
+	reader      *passageView
 }
 
 type branchPreviewMsg struct {
@@ -32,13 +34,24 @@ type branchClosedMsg struct {
 
 func (m *model) openClose() tea.Cmd {
 	row := m.selectedRow()
+	return m.openCloseTarget(row.Session.Ref.Reference, row.Session.Name, row.Label, nil)
+}
+
+func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, terminal *fleetclient.RawTerminalTarget) tea.Cmd {
+	if m.busy || m.fold.branch != nil {
+		return nil
+	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	d := &branchDialog{request: fleetclient.Request{Operation: "close", Ref: row.Session.Ref.Reference}, name: row.Session.Name, label: row.Label, cancel: cancel}
+	d := &branchDialog{request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, cancel: cancel, reader: m.managed}
 	m.fold = fold{kind: foldBranch, branch: d}
 	m.inform("")
 	client := m.client
 	return func() tea.Msg {
 		defer cancel()
+		if terminal != nil {
+			plan, failure := client.PreviewTerminalClose(ctx, *terminal)
+			return branchPreviewMsg{d, plan, failure}
+		}
 		plan, failure := client.PreviewClose(ctx, d.request)
 		return branchPreviewMsg{d, plan, failure}
 	}
@@ -54,6 +67,9 @@ func (m *model) onPreview(msg branchPreviewMsg) {
 		m.rememberDetail(actionDetail{name: d.name, host: d.label, request: d.request, previewFailure: msg.failure})
 		m.rebuild()
 		m.feedback = actionCaption{text: "couldn’t check " + d.name + " on " + d.label + " · nothing sent", role: emberRole}
+		if d.reader != nil {
+			d.reader.notice = d.name + " · " + reviewError(msg.failure)
+		}
 		return
 	}
 	root := msg.plan.Targets[len(msg.plan.Targets)-1]
@@ -108,18 +124,26 @@ func (d *branchDialog) lines(capacity, width int) []line {
 
 func (m *model) scrollBranch(delta int) {
 	d := m.fold.branch
-	f := m.chrome()
-	_, rows, room, _ := d.page(m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart))
+	capacity, width := m.branchSpace(d)
+	_, rows, room, _ := d.page(capacity, width)
 	if room > 0 {
 		last := max(0, len(rows)-room)
 		d.offset = min(max(0, min(d.offset, last)+delta), last)
 	}
 }
 
+func (m *model) branchSpace(d *branchDialog) (capacity, width int) {
+	if p := d.reader; p != nil {
+		return max(0, p.height-2), max(1, p.width-1)
+	}
+	f := m.chrome()
+	return m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart)
+}
+
 func (m *model) branchKeys() []key {
 	d := m.fold.branch
 	keys := []key{
-		{keys: []string{"esc", "n", "q"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd { d.cancel(); m.fold = fold{}; return nil }},
+		{keys: []string{"esc", "n", "q"}, show: "esc", label: "cancel", keep: true, act: (*model).cancelBranch},
 		{keys: []string{"up", "k"}, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
 		{keys: []string{"down", "j"}, act: func(m *model) tea.Cmd { m.scrollBranch(1); return nil }},
 	}
@@ -128,10 +152,9 @@ func (m *model) branchKeys() []key {
 	}
 	return append(keys, key{keys: []string{"enter", "y"}, show: "enter", label: "close", rank: 1,
 		can: func(m *model) string {
-			f := m.chrome()
-			width := f.rowWidth - rowNameStart
+			capacity, width := m.branchSpace(d)
 			header, _ := d.text(width)
-			if width < 8 || len(header)+1 > m.fold.capacity(f.body) {
+			if width < 8 || len(header)+1 > capacity {
 				return "window too small to confirm this close."
 			}
 			return ""
@@ -146,6 +169,16 @@ func (m *model) branchKeys() []key {
 			return func() tea.Msg { return branchClosedMsg{d, client.ConfirmClose(ctx, plan)} }
 		},
 	})
+}
+
+func (m *model) cancelBranch() tea.Cmd {
+	d := m.fold.branch
+	d.cancel()
+	m.fold = fold{}
+	if d.onCancel != nil {
+		return d.onCancel()
+	}
+	return nil
 }
 
 func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
@@ -180,6 +213,17 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	}
 	m.rebuild()
 	var reads []tea.Cmd
+	if p := d.reader; p != nil {
+		if msg.report.Complete() {
+			if slices.ContainsFunc(msg.report.Targets, func(t fleetclient.CloseOutcome) bool { return t.Ref.SessionEqual(p.ref) }) && p == m.managed {
+				reads = append(reads, p.detach())
+			} else {
+				p.notice = d.name + " closed"
+			}
+		} else {
+			p.notice = m.feedback.text
+		}
+	}
 	for index := range affected {
 		reads = append(reads, m.refreshMutation(index))
 	}

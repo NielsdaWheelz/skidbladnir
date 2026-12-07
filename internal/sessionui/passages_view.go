@@ -423,8 +423,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if p.detachPending {
 				p.detachPending = false
 				p.notice = ""
-				if k.String() == "d" && p.detachEpoch == p.latest.Epoch {
-					return p, p.detach()
+				if p.detachEpoch == p.latest.Epoch {
+					switch k.String() {
+					case "d":
+						return p, p.detach()
+					case "x":
+						if p.terminalDrawer == nil {
+							return p, p.closeViewedSession(nil)
+						}
+					}
 				}
 				return p, nil
 			}
@@ -432,6 +439,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.detachPending = true
 				p.detachEpoch = p.latest.Epoch
 				p.notice = "d detach · any other key cancels"
+				if p.terminalDrawer == nil {
+					p.notice = "d detach · x close session"
+				}
 				return p, nil
 			}
 		}

@@ -16,20 +16,21 @@ type terminalKey struct {
 
 // As in the terminal stream, an extended key counts only when read whole.
 // This lets an editor receive a lone escape immediately.
-var detachEncodings = [...]terminalKey{
+var chordEncodings = [...]terminalKey{
 	{"\x1b[98;5u", ctrlB}, {"\x1b[27;5;98~", ctrlB},
 	{"\x1b[93;5u", ctrlBracket}, {"\x1b[27;5;93~", ctrlBracket},
 	{"\x1b[100u", 'd'}, {"\x1b[100;1u", 'd'}, {"\x1b[27;1;100~", 'd'},
+	{"\x1b[120u", 'x'}, {"\x1b[120;1u", 'x'}, {"\x1b[27;1;120~", 'x'},
 }
 
-type detachKeys struct {
+type visitKeys struct {
 	prefix  terminalKey
 	pasting bool
 	matched int
 }
 
 // Paste markers pass through as they arrive, even when split across reads.
-func (k *detachKeys) observePaste(b byte) {
+func (k *visitKeys) observePaste(b byte) {
 	marker := pasteStart
 	if k.pasting {
 		marker = pasteEnd
@@ -48,15 +49,16 @@ func (k *detachKeys) observePaste(b byte) {
 	}
 }
 
-func (k *detachKeys) read(input []byte, stage bool) (out []byte, detach bool) {
+// A completed chord ends the visit at its suffix ('d' or 'x').
+func (k *visitKeys) read(input []byte, stage bool) (out []byte, command byte) {
 	if k.prefix.code == 0 && k.matched == 0 && bytes.IndexAny(input, "\x1b\x02\x1d") < 0 {
-		return input, false
+		return input, 0
 	}
 	for len(input) > 0 {
 		wire, code := input[:1], input[0]
 		pasting := k.pasting
 		if !pasting && code == '\x1b' {
-			for _, key := range detachEncodings {
+			for _, key := range chordEncodings {
 				if bytes.HasPrefix(input, []byte(key.wire)) {
 					wire, code = input[:len(key.wire)], key.code
 					break
@@ -72,9 +74,9 @@ func (k *detachKeys) read(input []byte, stage bool) (out []byte, detach bool) {
 		if !pasting {
 			switch {
 			case k.prefix.code != 0:
-				if code == 'd' {
+				if code == 'd' || k.prefix.code == ctrlB && code == 'x' {
 					k.prefix = terminalKey{}
-					return out, true
+					return out, code
 				}
 				if code != k.prefix.code {
 					out = append(out, k.prefix.wire...)
@@ -87,5 +89,5 @@ func (k *detachKeys) read(input []byte, stage bool) (out []byte, detach bool) {
 		}
 		out = append(out, wire...)
 	}
-	return out, false
+	return out, 0
 }

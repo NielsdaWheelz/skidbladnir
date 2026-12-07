@@ -31,6 +31,9 @@ var ErrClientEnded = errors.New("the host ended the terminal connection")
 // ErrDisconnected is a lost stream after its terminal greeting.
 var ErrDisconnected = errors.New("terminal connection ended; work may continue")
 
+// ErrCloseRequested asks the caller to confirm closing the pane just visited.
+var ErrCloseRequested = errors.New("close pane requested")
+
 type clientEnded struct{ frame terminal.ErrorFrame }
 
 func (err clientEnded) Error() string { return err.frame.Message }
@@ -49,7 +52,7 @@ func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	return run(ctx, client, target, input, output, false, 0, nil, nil)
 }
 
-// RunStage handles the shell detach chord and sends resizes after the size settles.
+// RunStage handles the shell visit chords and sends resizes after the size settles.
 func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, settle time.Duration, onReady, onPresent func() error) Result {
 	return run(ctx, client, target, input, output, true, settle, onReady, onPresent)
 }
@@ -244,7 +247,7 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 		settled = timer.C
 		defer timer.Stop()
 	}
-	var keys detachKeys
+	var keys visitKeys
 	for {
 		select {
 		case <-ctx.Done():
@@ -330,7 +333,7 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			if event.err != nil && !errors.Is(event.err, io.EOF) {
 				inputErr = errors.New("terminal input unavailable")
 			}
-			forwarded, detach := keys.read(event.body, stage)
+			forwarded, command := keys.read(event.body, stage)
 			if event.err != nil {
 				forwarded = append(forwarded, keys.prefix.wire...)
 			}
@@ -339,8 +342,12 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 					return errors.Join(inputErr, err)
 				}
 			}
-			if detach || event.err != nil {
-				return errors.Join(inputErr, write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
+			if command != 0 || event.err != nil {
+				err := errors.Join(inputErr, write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
+				if err == nil && command == 'x' {
+					return ErrCloseRequested
+				}
+				return err
 			}
 		}
 	}
