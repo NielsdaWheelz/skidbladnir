@@ -132,10 +132,10 @@ func (p *passageView) statusConditions() []statusCondition {
 	if p.appViewer != nil {
 		add("app viewer", "app viewer open", false)
 	}
-	if chord := p.detachKey; chord != nil {
-		hint := "d detach · x close session"
-		if chord.drawer != nil && chord.drawer.mode != "live" {
-			hint = "d detach · any other key cancels"
+	if key := p.detachKey; key != nil {
+		hint := "d detach"
+		if key.drawer == nil || key.live {
+			hint += " · x close session"
 		}
 		add("session keys", hint, false)
 	}

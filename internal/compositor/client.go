@@ -56,6 +56,8 @@ type Client struct {
 	config    string
 	woken     chan os.Signal
 	nextVisit int
+	navEvents chan NavEvent
+	stopNav   func()
 }
 
 func Open(directory, tmux, command, config string) (*Client, error) {
@@ -69,6 +71,10 @@ func Open(directory, tmux, command, config string) (*Client, error) {
 		_ = WriteHandoff(filepath.Join(directory, "startup-error"), []byte(issue.Error()))
 		return nil, issue
 	}
+	if err := client.listenNavigation(); err != nil {
+		client.Close()
+		return nil, err
+	}
 	if _, err := client.run("set-option", "-s", "@skid_ready", "1"); err != nil {
 		client.Close()
 		return nil, err
@@ -76,7 +82,12 @@ func Open(directory, tmux, command, config string) (*Client, error) {
 	return client, nil
 }
 
-func (client *Client) Close() { signal.Stop(client.woken) }
+func (client *Client) Close() {
+	signal.Stop(client.woken)
+	if client.stopNav != nil {
+		client.stopNav()
+	}
+}
 
 func (client *Client) Woken() <-chan os.Signal { return client.woken }
 
@@ -122,7 +133,7 @@ func (client *Client) State() (State, error) {
 // each one places it from row top before spawning, so the session starts at
 // its final size. skid-place waits for tmux, which then runs hooks queued so
 // far: it precedes the selection, whose layout hook must find the visit live.
-func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error) {
+func (client *Client) Visit(ref string, top int, stageKeys, opening bool) (string, error) {
 	client.nextVisit++
 	visit := strconv.Itoa(client.nextVisit)
 	outcome := filepath.Join(client.directory, "outcome-"+visit)
@@ -141,7 +152,11 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 		";", selectPane,
 		";", "respawn-pane", "-k", "-t", "%1", "--",
 	}
-	args = append(args, paneCommand(client.command, "stage", client.config, "--outcome", outcome, "--ref", ref, "--visit", visit)...)
+	flags := []string{"--outcome", outcome, "--ref", ref, "--visit", visit}
+	if opening {
+		flags = append(flags, "--opening", "1")
+	}
+	args = append(args, paneCommand(client.command, "stage", client.config, flags...)...)
 	args = append(args, ";", "set-option", "-s", "@skid_visit", visit,
 		";", "set-option", "-s", "@skid_live", "1",
 		";", "set-option", "-s", "@skid_end", "",
@@ -160,7 +175,7 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 func PresentStage(outcome string, number int) error {
 	client := Client{directory: filepath.Dir(outcome), tmux: "tmux"}
 	visit := strconv.Itoa(number)
-	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; select-pane -e -t %1 ; skid-wake")
+	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; skid-wake")
 }
 
 func (client *Client) Keys(visit string, stage bool) error {
@@ -179,6 +194,11 @@ func ReportStageSize(outcome string, number int, rejected bool) error {
 		message = "'enlarge to fit the terminal'"
 	}
 	return client.whileLive(strconv.Itoa(number), "set-option -s @skid_notice "+message+" ; skid-wake")
+}
+
+// FocusStage restores physical input without changing the browser's selection.
+func (client *Client) FocusStage(visit string) error {
+	return client.whileLive(visit, "skid-select-stage ; skid-layout")
 }
 
 func (client *Client) Table(visit string) error {

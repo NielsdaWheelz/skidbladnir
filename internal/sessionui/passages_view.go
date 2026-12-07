@@ -76,6 +76,8 @@ type passageChip struct {
 type passageDetach struct {
 	epoch  string
 	drawer *passageTerminal
+	live   bool
+	shell  *compositor.ShellDrawer
 }
 
 type passageView struct {
@@ -487,21 +489,25 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.lastEscape = time.Time{}
 		}
 		drawer := p.terminalDrawer
-		liveShell := drawer != nil && drawer.mode == "live"
+		live := drawer != nil && drawer.mode == "live"
+		var shell *compositor.ShellDrawer
+		if live {
+			shell = drawer.stage
+		}
 		if pending := p.detachKey; pending != nil {
 			p.detachKey = nil
-			if pending.epoch != p.latest.Epoch || pending.drawer != drawer {
+			if pending.drawer != drawer || pending.live != live || pending.shell != shell || drawer == nil && pending.epoch != p.latest.Epoch {
 				return p, nil
 			}
 			switch k.String() {
 			case "d":
-				if liveShell {
-					p.closeHostTerminal()
-					return p, nil
+				if drawer == nil {
+					return p, p.detach()
 				}
-				return p, p.detach()
+				p.closeHostTerminal()
+				return p, nil
 			case "x":
-				if liveShell {
+				if live {
 					p.closeDrawerShell(drawer)
 					return p, nil
 				}
@@ -510,7 +516,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return p, nil
 				}
 			}
-			if !liveShell {
+			if shell == nil {
 				return p, nil
 			}
 			_ = drawer.stage.Key("C-b", "")
@@ -518,7 +524,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return p, nil
 			}
 		} else if k.String() == "ctrl+b" {
-			p.detachKey = &passageDetach{epoch: p.latest.Epoch, drawer: drawer}
+			p.detachKey = &passageDetach{epoch: p.latest.Epoch, drawer: drawer, live: live, shell: shell}
 			return p, nil
 		}
 	case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
@@ -547,13 +553,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.diff != nil {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
-			if value.String() == "ctrl+c" {
-				value = tea.KeyPressMsg{Code: tea.KeyEscape}
-				msg = value
-			}
-			if value.String() == "ctrl+]" {
+			if value.String() == "ctrl+]" && p.browser.nav == nil {
 				p.diff = nil
 				return p, p.key(value)
+			}
+			if value.String() == "ctrl+c" || value.String() == "ctrl+]" {
+				value = tea.KeyPressMsg{Code: tea.KeyEscape}
+				msg = value
 			}
 			if p.diff.basePicker != nil {
 				return p, p.diff.basePicker.key(p.diff, value)
@@ -1046,12 +1052,18 @@ func (p *passageView) takePlainPaste() bool {
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	previousEscape := p.lastEscape
 	p.lastEscape = time.Time{}
-	if key.String() == "ctrl+]" && p.terminalDrawer == nil {
-		p.sendAfterEdit = nil
-		if p.previous != nil {
-			return p.back()
+	if key.String() == "ctrl+]" {
+		if p.terminalDrawer != nil {
+			return p.terminalKey(key)
 		}
-		return p.leave
+		if p.browser.nav == nil {
+			p.sendAfterEdit = nil
+			if p.previous != nil {
+				return p.back()
+			}
+			return p.leave
+		}
+		key = tea.KeyPressMsg{Code: tea.KeyEscape}
 	}
 
 	if p.commandsMenu != nil {
@@ -1069,7 +1081,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 
 	if v := p.linkedFile; v != nil {
 		switch key.String() {
-		case "esc", "ctrl+]":
+		case "esc":
 			v.cancel()
 			p.linkedFile = nil
 		case "left":
@@ -1089,7 +1101,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if v := p.attachmentPreview; v != nil {
-		if key.String() == "esc" || key.String() == "ctrl+]" {
+		if key.String() == "esc" {
 			v.cancel()
 			p.attachmentPreview = nil
 		} else {
@@ -1110,7 +1122,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.terminalDrawer != nil {
 		return p.terminalKey(key)
 	}
-	if p.lifecycle != nil && key.String() != "ctrl+]" {
+	if p.lifecycle != nil {
 		cmd, back := p.lifecycle.key(key, p.browser.statusWidth())
 		if back {
 			p.lifecycle = nil
@@ -1118,23 +1130,20 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return cmd
 	}
 	if p.stashPicker != nil {
-		if key.String() != "ctrl+]" {
-			return p.stashKey(key.String())
-		}
-		p.stashPicker = nil
+		return p.stashKey(key.String())
 	}
 
 	if detail := p.detail; detail != nil {
 		if handled, cmd := p.figureKey(key.String()); handled {
 			return cmd
 		}
-		if detail.plan != nil && key.String() != "ctrl+]" {
+		if detail.plan != nil {
 			if handled, cmd := p.planKey(key); handled {
 				return cmd
 			}
 		}
 		switch key.String() {
-		case "esc", "ctrl+]":
+		case "esc":
 			p.detail = nil
 		case "up":
 			detail.top = max(0, detail.top-1)
@@ -1145,33 +1154,31 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		case "pgdown":
 			detail.top += max(1, p.height-7)
 		}
-		if key.String() != "ctrl+]" {
-			return nil
-		}
+		return nil
 	}
-	if p.local.Switch != nil && key.String() != "ctrl+]" && key.String() != "ctrl+g" && key.String() != "ctrl+f" {
+	if p.local.Switch != nil && key.String() != "ctrl+g" && key.String() != "ctrl+f" {
 		if key.Text == "/" && p.focus == passageEditor && !p.note && p.child == nil && p.answer == nil && len(p.switchChoices) == 0 && passageDraftSize(p.local.Draft) == 0 && len(p.local.MainThreads) == 0 {
 			return p.openCommands()
 		}
 		p.inform("provider switch pending · /switch checks it")
 		return nil
 	}
-	if len(p.switchChoices) > 0 && key.String() != "ctrl+]" {
+	if len(p.switchChoices) > 0 {
 		return p.switchKey(key.String())
 	}
-	if p.threadPicker != nil && key.String() != "ctrl+]" {
+	if p.threadPicker != nil {
 		return p.threadPickerKey(key)
 	}
-	if p.inputHistory != nil && key.String() != "ctrl+]" {
+	if p.inputHistory != nil {
 		return p.inputHistoryKey(key)
 	}
-	if p.workspacePicker != nil && key.String() != "ctrl+]" {
+	if p.workspacePicker != nil {
 		return p.workspaceKey(key)
 	}
-	if p.transcript != nil && p.transcript.mode != "" && key.String() != "ctrl+]" {
+	if p.transcript != nil && p.transcript.mode != "" {
 		return p.transcriptKey(key)
 	}
-	if p.attachmentPicker != nil && key.String() != "ctrl+]" {
+	if p.attachmentPicker != nil {
 		return p.attachmentKey(key)
 	}
 	if p.answer != nil && p.answerForm == nil && key.String() == "esc" {
@@ -1180,7 +1187,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.answer != nil && (key.String() != "esc" || p.answerForm != nil) && key.String() != "ctrl+g" && key.String() != "ctrl+c" {
 		return p.answerKey(key)
 	}
-	if p.work != nil && p.answer == nil && key.String() != "ctrl+]" {
+	if p.work != nil && p.answer == nil {
 		return p.workKey(key)
 	}
 	if p.familyShelf.tree != nil {

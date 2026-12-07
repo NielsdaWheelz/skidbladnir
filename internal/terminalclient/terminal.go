@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	"github.com/charmbracelet/x/ansi"
@@ -46,20 +48,39 @@ type Result struct {
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
 func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
-	return run(ctx, client, target, input, output, nil, nil, nil, true)
+	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true})
 }
 
 // RunStage reports stage presentation and a rejected resize to the compositor.
-func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, onReady, onPresent func() error, onResizeRejected func(bool) error) Result {
-	return run(ctx, client, target, input, output, onReady, onPresent, onResizeRejected, true)
+func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, navigation *compositor.NavWire, opening bool, onPresent func() error, onResizeRejected func(bool) error) Result {
+	return run(ctx, client, target, input, output, stageOptions{navigation: navigation, opening: opening, onPresent: onPresent, onResizeRejected: onResizeRejected, reservePrefix: true})
 }
 
 // RunReaderStage transports keys already interpreted by the managed reader.
 func RunReaderStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, onReady func() error) Result {
-	return run(ctx, client, target, input, output, onReady, nil, nil, false)
+	return run(ctx, client, target, input, output, stageOptions{onReady: onReady})
 }
 
-func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, onReady, onPresent func() error, onResizeRejected func(bool) error, reservePrefix bool) (result Result) {
+type stageOptions struct {
+	navigation       *compositor.NavWire
+	opening          bool
+	reservePrefix    bool
+	onReady          func() error
+	onPresent        func() error
+	onResizeRejected func(bool) error
+}
+
+const (
+	inputIgnored uint32 = 1 << iota
+	inputLive
+)
+
+type inputRead struct {
+	body []byte
+	err  error
+}
+
+func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stage stageOptions) (result Result) {
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
 	defer signal.Stop(resized)
@@ -85,18 +106,6 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		}
 		result.NotificationErr = <-acknowledged
 	}()
-	connection, failure := client.OpenTerminal(ctx, target)
-	if failure != nil {
-		return Result{Err: failure}
-	}
-	defer connection.CloseNow()
-	columns, rows, err = term.GetSize(int(output.Fd()))
-	if err != nil {
-		return Result{Err: errors.New("cannot measure terminal")}
-	}
-	if !terminal.ValidSize(columns, rows) {
-		return Result{Err: errDimensions}
-	}
 	original, err := term.MakeRaw(int(input.Fd()))
 	if err != nil {
 		return Result{Err: errors.New("cannot enter raw terminal mode")}
@@ -112,13 +121,56 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			result.RestoreErr = errors.New("terminal restoration failed")
 		}
 	}()
-	result.Err = stream(ctx, connection, input, output, columns, rows, resized, onReady, func() error {
+	reader, err := cancelreader.NewReader(input)
+	if err != nil {
+		return Result{Err: errors.New("cannot acquire cancellable terminal input")}
+	}
+	var admission atomic.Uint32
+	if stage.navigation == nil {
+		admission.Store(inputLive)
+	}
+	reads := make(chan inputRead)
+	reading := make(chan struct{})
+	inputCtx, stopInput := context.WithCancel(ctx)
+	go func() {
+		defer close(reading)
+		for {
+			buffer := make([]byte, 32*1024)
+			n, err := reader.Read(buffer)
+			if n > 0 && (admission.Or(inputIgnored)&inputLive == 0) {
+				n = 0
+			}
+			if n != 0 || err != nil {
+				select {
+				case reads <- inputRead{buffer[:n], err}:
+				case <-inputCtx.Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	defer func() { stopInput(); reader.Cancel(); <-reading; reader.Close() }()
+	connection, failure := client.OpenTerminal(ctx, target)
+	if failure != nil {
+		return Result{Err: failure}
+	}
+	defer connection.CloseNow()
+	columns, rows, err = term.GetSize(int(output.Fd()))
+	if err != nil || !terminal.ValidSize(columns, rows) {
+		return Result{Err: errDimensions}
+	}
+	onPresent := stage.onPresent
+	stage.onPresent = func() error {
 		close(presented)
 		if onPresent != nil {
 			return onPresent()
 		}
 		return nil
-	}, onResizeRejected, reservePrefix)
+	}
+	result.Err = stream(ctx, connection, output, columns, rows, resized, reads, &admission, stage)
 	return result
 }
 
@@ -152,7 +204,7 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 
 // stream cancels and joins both readers before returning ownership of stdin.
 // It reports presentation after the first nonempty output is written.
-func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, onReady, onPresent func() error, onResizeRejected func(bool) error, reservePrefix bool) error {
+func stream(ctx context.Context, connection *websocket.Conn, output *os.File, columns, rows int, resized <-chan os.Signal, reads <-chan inputRead, admission *atomic.Uint32, stage stageOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	connection.SetReadLimit(terminal.MaximumFrameBytes)
@@ -170,8 +222,8 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 	}
 	switch frame := terminal.ParseServerText(body).(type) {
 	case terminal.Hello:
-		if onReady != nil {
-			if err := onReady(); err != nil {
+		if stage.onReady != nil {
+			if err := stage.onReady(); err != nil {
 				return err
 			}
 		}
@@ -180,35 +232,14 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 	default:
 		return errors.New("invalid terminal greeting")
 	}
-	reader, err := cancelreader.NewReader(input)
-	if err != nil {
-		return errors.New("cannot acquire cancellable terminal input")
-	}
 	type event struct {
 		kind websocket.MessageType
 		body []byte
 		err  error
 	}
-	inputs := make(chan event)
 	outputs := make(chan event)
 	var workers sync.WaitGroup
-	workers.Add(2)
-	go func() {
-		defer workers.Done()
-		for {
-			buffer := make([]byte, 32*1024)
-			n, err := reader.Read(buffer)
-			select {
-			case inputs <- event{body: buffer[:n], err: err}:
-			case <-ctx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
+	workers.Add(1)
 	go func() {
 		defer workers.Done()
 		for {
@@ -223,7 +254,7 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			}
 		}
 	}()
-	defer func() { cancel(); reader.Cancel(); connection.CloseNow(); workers.Wait(); reader.Close() }()
+	defer func() { cancel(); connection.CloseNow(); workers.Wait() }()
 	rejected := false
 	size := func() (int, int, error) { return term.GetSize(int(output.Fd())) }
 	resize := func(width, height int, err error) error {
@@ -240,26 +271,112 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			return err
 		}
 		columns, rows = width, height
-		if rejected && onResizeRejected != nil {
+		if rejected && stage.onResizeRejected != nil {
 			rejected = false
-			return onResizeRejected(false)
+			return stage.onResizeRejected(false)
 		}
 		return nil
 	}
 	var keys visitKeys
+	route := stageNavigation{wire: stage.navigation}
+	type verdict struct {
+		compositor.NavDecision
+		err error
+	}
+	var decisions <-chan verdict
+	if stage.navigation != nil {
+		incoming := make(chan verdict)
+		decisions = incoming
+		workers.Go(func() {
+			for {
+				decision, err := stage.navigation.Receive()
+				select {
+				case incoming <- verdict{decision, err}:
+				case <-ctx.Done():
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		})
+		defer stage.navigation.Close()
+	}
+	forward := func(body []byte) error {
+		if len(body) == 0 {
+			return nil
+		}
+		return write(ctx, connection, websocket.MessageBinary, body)
+	}
+	detach := func(err error) error {
+		return errors.Join(err, forward(route.releaseHeld()), write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
+	}
+	present := func(body []byte) error {
+		// There is no input dispatch between arming the gate and writing the
+		// first guest frame. A failed write ends the route in this turn.
+		before := admission.Swap(inputLive)
+		if _, err := output.Write(body); err != nil {
+			admission.Store(0)
+			return errors.New("terminal output unavailable")
+		}
+		if before == inputIgnored {
+			if err := route.ignored(); err != nil {
+				return err
+			}
+		}
+		if stage.onPresent != nil {
+			err := stage.onPresent()
+			stage.onPresent = nil
+			return err
+		}
+		return nil
+	}
+	var openingFrame []byte
 	framing := time.NewTimer(time.Hour)
 	framing.Stop()
 	defer framing.Stop()
 	var frameTimeout <-chan time.Time
+	inputClosed := false
 	for {
+		input, incomingOutput := reads, (<-chan event)(outputs)
+		if route.pending != nil || inputClosed {
+			input = nil
+		}
+		if openingFrame != nil {
+			incomingOutput = nil
+		}
+		if keys.deadline.IsZero() {
+			frameTimeout = nil
+		} else {
+			framing.Reset(time.Until(keys.deadline))
+			frameTimeout = framing.C
+		}
 		select {
+		case decision := <-decisions:
+			if decision.err != nil {
+				return errors.New("desktop keyboard connection ended")
+			}
+			if openingFrame != nil && decision.Lifetime == 0 {
+				if decision.Verdict != compositor.NavResume {
+					return detach(nil)
+				}
+				if err := present(openingFrame); err != nil {
+					return err
+				}
+				openingFrame, route.pending = nil, nil
+				continue
+			}
+			leaving, err := route.decide(&keys, decision.NavDecision, forward)
+			if leaving || err != nil || inputClosed && route.pending == nil {
+				return detach(err)
+			}
 		case <-ctx.Done():
 			return errDetached
 		case <-resized:
 			if err := resize(size()); err != nil {
 				return err
 			}
-		case event := <-outputs:
+		case event := <-incomingOutput:
 			if event.err != nil {
 				if ctx.Err() != nil {
 					return errDetached
@@ -281,23 +398,23 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 				}
 			}
 			if event.kind == websocket.MessageBinary {
-				if len(event.body) > 0 {
-					if _, err := output.Write(event.body); err != nil {
-						return errors.New("terminal output unavailable")
+				if len(event.body) == 0 {
+					continue
+				}
+				if stage.opening && stage.onPresent != nil {
+					openingFrame = event.body
+					if err := route.request(compositor.NavReady, inputToken{}); err != nil {
+						return err
 					}
-					if onPresent != nil {
-						if err := onPresent(); err != nil {
-							return err
-						}
-						onPresent = nil
-					}
+				} else if err := present(event.body); err != nil {
+					return err
 				}
 				continue
 			}
 			switch frame := terminal.ParseServerText(event.body).(type) {
 			case terminal.Presence:
 			case terminal.OpenLink:
-				if onPresent == nil {
+				if stage.onPresent == nil {
 					command := applicationLink(ctx, frame.URL)
 					if command != nil && command.Start() == nil {
 						go func() { _ = command.Wait() }()
@@ -308,8 +425,8 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 					continue
 				}
 				rejected = true
-				if onResizeRejected != nil {
-					if err := onResizeRejected(true); err != nil {
+				if stage.onResizeRejected != nil {
+					if err := stage.onResizeRejected(true); err != nil {
 						return err
 					}
 				}
@@ -323,38 +440,40 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			default:
 				return errors.New("invalid terminal response")
 			}
-		case event := <-inputs:
+		case event := <-input:
 			var inputErr error
-			if event.err != nil && !errors.Is(event.err, io.EOF) {
+			inputClosed = event.err != nil
+			if inputClosed && !errors.Is(event.err, io.EOF) {
 				inputErr = errors.New("terminal input unavailable")
 			}
-			forwarded, detach := event.body, false
-			if reservePrefix {
-				forwarded, detach = keys.read(event.body, time.Now())
-				if event.err != nil && !detach {
+			if stage.navigation != nil {
+				leaving, err := route.read(&keys, event.body, false, forward)
+				if leaving || err != nil || inputClosed && route.pending == nil {
+					return detach(errors.Join(inputErr, err))
+				}
+				continue
+			}
+			forwarded, leaving := event.body, false
+			if stage.reservePrefix {
+				forwarded, leaving = keys.read(event.body, time.Now())
+				if inputClosed && !leaving {
 					forwarded = append(forwarded, keys.finish()...)
 				}
 			}
-			if len(forwarded) != 0 {
-				if err := write(ctx, connection, websocket.MessageBinary, forwarded); err != nil {
-					return errors.Join(inputErr, err)
-				}
+			if err := forward(forwarded); err != nil {
+				return errors.Join(inputErr, err)
 			}
-			if detach || event.err != nil {
-				return errors.Join(inputErr, write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
-			}
-			if keys.deadline.IsZero() {
-				frameTimeout = nil
-			} else {
-				framing.Reset(time.Until(keys.deadline))
-				frameTimeout = framing.C
+			if leaving || inputClosed {
+				return detach(inputErr)
 			}
 		case <-frameTimeout:
-			frameTimeout = nil
-			if bytes := keys.expire(); len(bytes) != 0 {
-				if err := write(ctx, connection, websocket.MessageBinary, bytes); err != nil {
-					return err
+			if stage.navigation != nil {
+				leaving, err := route.read(&keys, nil, true, forward)
+				if leaving || err != nil {
+					return detach(err)
 				}
+			} else if err := forward(keys.expire()); err != nil {
+				return err
 			}
 		}
 	}

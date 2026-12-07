@@ -156,15 +156,18 @@ var commandHelp = [...]struct{ name, text string }{
   browses the fleet's sessions and opens their terminals inside a private
   tmux 3.8 or later. stdin and stdout need ttys. an open terminal needs
   20–1024 columns and 5–512 rows; from 110 columns it sits beside a
-  28-column list. ctrl+] then d returns to the list.
-  ctrl+] twice sends one literal ctrl+]. from 162 columns the shown checkout has a right sidebar.
+  28-column list. from 162 columns the shown checkout has a right sidebar.
+  ctrl+] selects work when other regions are visible. tab and shift+tab cycle
+  through browser, work, sidebar and tabs. enter activates the marked item.
+  esc returns to the pane that yielded. ctrl+] then d detaches a native visit.
+  press ctrl+] twice in immediate succession to send one literal ctrl+].
   space expands a live row. enter opens the selected chat, task or terminal.
   expand settled for recent settlements. show more opens that group's agent history.
   shift+r opens saved agent history. f filters by lifecycle or closed only.
   / searches, space previews and enter revalidates and opens the selection.
   shift+u shows usage and its history. click a changed file to read its diff.
-  e opens the folder in your editor. ctrl+b then d detaches from the terminal.
-  ctrl+b then x reviews closing the viewed session and its descendants.
+  e opens the folder in your editor. in managed chat, ctrl+b then d detaches
+  and ctrl+b then x reviews closing the viewed session and its descendants.
   from the list, ctrl-d detaches the terminal. ? lists the keys.
 `},
 	{"list", `skid list [--machine HOST] [--group LABEL | --unassigned]
@@ -243,7 +246,9 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   has no text or references, even with files attached. ctrl+c dismisses the
   foreground interaction or asks to stop the current turn.
   ctrl+b then d detaches the whole visit and leaves the agent running.
-  ctrl-] goes back from a quote or side chat, or leaves the main chat.
+  ctrl+] selects work when the managed sidebar is visible. tab and shift+tab
+  cycle, enter activates the marked item, and esc resumes the reader.
+  with work alone, ctrl+] goes back from a quote or side chat or leaves chat.
   in a native terminal, ctrl+] then d leaves the visit.
   ctrl+] twice sends one literal ctrl+].
   ctrl+b then x in a managed chat asks to close the session and its descendants.

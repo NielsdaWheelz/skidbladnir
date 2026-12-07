@@ -100,7 +100,8 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient
 		return err
 	}
 	m.recapFocus = startDesktopReviewFocus(ctx, client)
-	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(tty), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile))
+	m.navOutput = &paneOutput{File: output}
+	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(tty), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
 	_, err := tty.program.Run()
 	m.recapFocus.close()
 	cancel()

@@ -124,6 +124,9 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		case current != press.pressed || m.currentPointer(mouse.X, mouse.Y).target != press.pressed:
 			return nil
 		}
+		if cmd, handled := m.clickPane(navSidebar, press.pressed); handled {
+			return cmd
+		}
 		return m.sideClick(press.pressed)
 	}
 	target := painted.target
@@ -142,6 +145,9 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	if !release {
 		m.touch = touch{pressed: target, x: mouse.X, y: mouse.Y}
 		return nil
+	}
+	if cmd, handled := m.clickPane(navBrowser, target); handled {
+		return cmd
 	}
 	return m.click(target)
 }

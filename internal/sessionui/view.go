@@ -274,7 +274,11 @@ func (m *model) paint() paintedBrowser {
 		painted = m.window(painted)
 	}
 	conditions := m.statusConditions()
-	status := presentStatus(m.statusForeground(), m.status.result, conditions, m.statusWidth())
+	foreground := m.statusForeground()
+	status := presentStatus(foreground, m.status.result, conditions, m.statusWidth())
+	if notice := m.rail.state.Notice; notice != "" && foreground == nil && m.status.result == nil {
+		status.row = statusLine(notice, emberRole, m.statusWidth())
+	}
 	hintWidth := painted.width
 	if !m.rail.state.StageKeys && hintWidth >= len("f2 issues") {
 		hintWidth = max(0, hintWidth-11)
@@ -308,11 +312,17 @@ func (m *model) View() tea.View {
 	painted := m.paint()
 	if p := m.managed; p != nil {
 		view := p.View()
+		m.updatePaneFrame(m.paintPaneFrame(painted))
+		if region, choice, active := m.paneFocus(); active {
+			m.markPaneFrame(painted, region, choice)
+			hint, _ := m.paneHint(p.width)
+			view.Content = p.markManagedPane(view.Content, region, choice, m.render([]line{hint}))
+		}
 		if !m.terminalLent && !m.rail.state.StageKeys {
 			scope = p.displayedFocusTarget()
 		}
 		if len(painted.lines) == 0 {
-			return view
+			return m.panePaint(view)
 		}
 		// The bar over the reader underlines no tab: the reader asks for the
 		// pointer only while a button is held.
@@ -327,7 +337,21 @@ func (m *model) View() tea.View {
 			}
 			return nil
 		}
-		return view
+		return m.panePaint(view)
+	}
+	frame := m.paintPaneFrame(painted)
+	m.updatePaneFrame(frame)
+	if region, choice, active := m.paneFocus(); active {
+		m.markPaneFrame(painted, region, choice)
+		if hint, ok := m.paneHint(painted.width); ok && len(painted.lines) != 0 {
+			painted.lines[len(painted.lines)-1] = hint
+		}
+	} else if m.rail.state.StageKeys && len(painted.lines) != 0 && frame.canBegin(m.currentPaneBinding()) {
+		hint := appendHint(nil, key{show: "ctrl+]", label: "panes"})
+		if hint.width()+len("  ctrl+] d detach") <= painted.width {
+			hint = appendHint(hint, key{show: "ctrl+] d", label: "detach"})
+		}
+		painted.lines[len(painted.lines)-1] = hint
 	}
 	// A listing that moved under a still pointer underlines and fills nothing.
 	// A cell with an underline of its own keeps it. The others take the ink
@@ -382,9 +406,10 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	left, top, width, _ := m.stage()
 	lines := make([]line, s.Rows)
 	framed := paintedBrowser{lines: lines, width: s.Columns, rowWidth: list.rowWidth}
+	region, _, navigating := m.paneFocus()
 	var bar line
 	if top > 0 {
-		bar = m.tabBar(width, s.StageKeys)
+		bar = m.tabBar(width, s.StageKeys && !navigating)
 	}
 	if left == 0 {
 		if len(lines) > 2 {
@@ -396,7 +421,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	divider := span{text: "│"}
 	switch {
 	case m.ground.note == "":
-	case s.StageKeys:
+	case s.StageKeys && !navigating:
 		divider.role = goldRole
 	case m.ground.raise != nil:
 		divider.role = quietRole
@@ -408,7 +433,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	}
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.
-	quiet := s.StageKeys && m.ground.raise != nil
+	quiet := s.StageKeys && m.ground.raise != nil && (!navigating || region != navBrowser)
 	for y := range lines[:max(0, s.Rows-compositor.FooterRows)] {
 		var l line
 		if y < len(list.lines) {

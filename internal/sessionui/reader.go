@@ -83,6 +83,9 @@ func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWo
 		tab = m.currentTab()
 	}
 	if p == m.managed {
+		if m.nav != nil {
+			_ = m.resumePane(m.nav.origin)
+		}
 		m.cancelReaderOpen()
 		if m.rail.client != nil {
 			m.setTab(tab, p.tabTarget())
@@ -263,26 +266,38 @@ func (m *model) cancelReaderOpen() {
 
 func (m *model) requestReader(request readerOpen) tea.Cmd {
 	m.cancelReaderOpen()
-	open, p := &request, request.reader
-	if m.readerTTY != nil || p.window.Conversation != nil {
+	open := &request
+	opening := m.beginPaneOpening(paneManagedOpening{open})
+	return m.schedulePaneOpening(func() tea.Cmd { return m.attachReader(open, opening) })
+}
+
+func (m *model) attachReader(open *readerOpen, opening bool) tea.Cmd {
+	p := open.reader
+	ready := m.readerTTY != nil || p.window.Conversation != nil
+	if ready && !opening {
 		return m.showReader(open)
 	}
 	var retired tea.Cmd
 	if v := m.rail.visit; v != nil {
-		open.previous, open.stageKeys = v, m.rail.state.StageKeys
-		if !v.presented {
-			open.previous, open.stageKeys = v.previous, v.previousStageKeys
+		if !opening {
+			open.previous, open.stageKeys = v, m.rail.state.StageKeys
+			if !v.presented {
+				open.previous, open.stageKeys = v.previous, v.previousStageKeys
+			}
 		}
 		// Only the list can accept input while the new reader is loading.
 		// Save the source for recovery, including its original Back target.
 		if err := m.rail.client.Table(v.id); err != nil {
-			m.refuse("could not detach from " + v.subject() + ".")
+			m.failPaneReader(open, "could not detach from "+v.subject()+".")
 			return nil
 		}
 		savedReturn := v.returnTo
 		v.returnTo = nil
 		retired = m.readRail(nil)
 		v.returnTo = savedReturn
+	}
+	if ready {
+		return tea.Batch(retired, m.showReader(open))
 	}
 	m.rail.waitingReader = open
 	return tea.Batch(retired, p.read(passageLatest, "", nil))
@@ -326,6 +341,9 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	p.searching = false
 	p.seekCancel()
 	p.seekCancel = nil
+	if result.panes != nil && result.panes != m.nav {
+		return nil
+	}
 	if result.err != nil {
 		p.fail(reviewError(result.err))
 		return nil
@@ -354,16 +372,18 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	}
 	p.sendAfterEdit = nil
 	next.follow, next.focus, next.jumpBack, next.reveal = false, passageConversation, true, nil
+	if result.panes != nil {
+		m.beginPaneOpening(paneManagedOpening{&readerOpen{reader: next}})
+	}
 	return tea.Batch(m.resumeReader(next), next.readBindings())
 }
 
-func (m *model) visitReaderFamily(event passageFamilyVisit) tea.Cmd {
-	p := event.from
-	if !p.admitsFamilyVisit(event) {
+func (m *model) visitReaderFamily(p *passageView, target pointerTarget) tea.Cmd {
+	if !p.visible() || m.rail.moving || !p.admitsFamilyVisit(target) {
 		p.fail(listingChanged)
 		return nil
 	}
-	row, reason := m.sessionLinkRow(event.target)
+	row, reason := m.sessionLinkRow(target)
 	if reason == "" {
 		if m.readerTTY == nil {
 			reason = m.attachGuard(*row)
@@ -379,7 +399,7 @@ func (m *model) visitReaderFamily(event passageFamilyVisit) tea.Cmd {
 		m.selectLinkedRow(row)
 	}
 	p.familyShelf.tree = nil
-	return m.enter(event.target.ref)
+	return m.enter(target.ref)
 }
 
 func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
@@ -457,10 +477,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	switch event := message.(type) {
 	case passageTerminalEvent:
 		return event.view.receiveTerminal(event), true
-	case passageFamilyVisit:
-		if p == event.from && !m.terminalLent && !m.rail.moving {
-			return m.visitReaderFamily(event), true
-		}
 	case passageBack:
 		if p == event.from && p.previous == event.history && event.history != nil && !m.terminalLent {
 			h := p.previous
@@ -598,7 +614,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			}
 			if failure != "" {
 				event.view.latestReading = false
-				m.refuse("could not open " + event.view.name + " · " + failure)
+				m.failPaneReader(open, "could not open "+event.view.name+" · "+failure)
 				return m.restoreVisit(open.previous, open.stageKeys), true
 			}
 			event.view.tabWriter = event.page.Target.Foreground

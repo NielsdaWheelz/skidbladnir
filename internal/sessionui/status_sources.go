@@ -23,6 +23,9 @@ func (m *model) statusForeground() statusForeground {
 	if phase := m.actionStatus(); phase != nil {
 		return phase
 	}
+	if phase := m.paneForeground(); phase != nil {
+		return phase
+	}
 	if m.managed != nil {
 		return m.managed.statusForeground()
 	}

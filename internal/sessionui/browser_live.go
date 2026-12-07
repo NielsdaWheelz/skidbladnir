@@ -183,7 +183,10 @@ func browserTasks(page api.ReviewPage) (roots []*browserTaskNode, unscoped []api
 }
 
 func (m *model) browserAttachGuard() string {
-	row := m.selectedEntry()
+	return m.browserEntryGuard(m.selectedEntry())
+}
+
+func (m *model) browserEntryGuard(row *browserRow) string {
 	if row == nil {
 		return "choose a row to open"
 	}

@@ -27,18 +27,20 @@ type rail struct {
 	err       error
 	// tabs[n] is the session of tab n+1, zero while that number is free.
 	tabs              [9]browserRowKey
+	tabRevision       [9]uint64
 	waitingReader     *readerOpen
 	unlistedReaderTab int // a newly created child may appear in the inventory after its reader opens
 	activeTab         int // 1-based, retained when the list has the keys; zero when empty.
 }
 
 type visit struct {
-	ref            fleetclient.Reference
-	generation     string
-	id, name, host string
-	returnTo       *passageView
-	tab            int
-	presented      bool
+	ref              fleetclient.Reference
+	generation       string
+	id, name, host   string
+	returnTo         *passageView
+	tab              int
+	presented        bool
+	ignoredPaneInput bool
 	// Until the first output, a rejected replacement can return to its source.
 	previous          *visit
 	previousReader    *passageView
@@ -97,6 +99,9 @@ func (m *model) finishVisit(current *visit, outcome compositor.StageOutcome) {
 		}
 	}
 	parts := outcome.Diagnostics
+	if current.ignoredPaneInput {
+		parts = append(parts, "early input ignored")
+	}
 	if summary != "" {
 		parts = append([]string{summary}, parts...)
 	}
@@ -174,7 +179,16 @@ func (m *model) selectRemainingTab() {
 
 func (m *model) setTab(number int, key browserRowKey) {
 	if number != 0 && m.tabRow(key) != nil {
-		m.rail.tabs[number-1], m.rail.activeTab = key, number
+		m.writeTab(number, key)
+		m.rail.activeTab = number
+	}
+}
+
+func (m *model) writeTab(number int, occupant browserRowKey) {
+	slot := &m.rail.tabs[number-1]
+	if *slot != occupant {
+		*slot = occupant
+		m.rail.tabRevision[number-1]++
 	}
 }
 
@@ -238,7 +252,7 @@ func (m *model) closeTab(n int) tea.Cmd {
 		return nil
 	}
 	if n != m.rail.activeTab {
-		m.rail.tabs[n-1] = browserRowKey{}
+		m.writeTab(n, browserRowKey{})
 		return nil
 	}
 	m.cancelReaderOpen()
@@ -251,7 +265,7 @@ func (m *model) closeTab(n int) tea.Cmd {
 		v.returnTo, v.previous, v.previousReader, v.tab = nil, nil, nil, 0
 	}
 	m.hideReader()
-	m.rail.tabs[n-1] = browserRowKey{}
+	m.writeTab(n, browserRowKey{})
 	m.selectRemainingTab()
 	if m.rail.visit != nil {
 		return m.readRail(nil)
@@ -320,6 +334,9 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 		if v.presented {
 			m.setTab(tab, rawTabKey(target))
 		}
+		if m.nav != nil && m.nav.origin == (navNative{v}) {
+			return m.resumePane(m.nav.origin)
+		}
 		if m.rail.state.StageKeys {
 			return nil
 		}
@@ -354,13 +371,18 @@ func (m *model) prepareOpen(row *fleetclient.Row, number int) {
 }
 
 func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
+	opening := m.beginPaneOpening(paneNativeOpening{candidate})
+	if opening {
+		candidate.previous, candidate.previousReader = nil, nil
+	}
 	client := m.rail.client
 	target := fleetclient.RawTerminalTarget{Reference: candidate.ref, Generation: candidate.generation}
-	return m.moveKeys(func() movementResult {
-		// Reserve the bar row for the first visit too. Its slot is recorded
-		// only once the stage presents output.
-		candidate.id, _ = client.Visit(target.Encode(), 1, stageKeys)
-		return movementResult{attempt: candidate}
+	return m.schedulePaneOpening(func() tea.Cmd {
+		return m.moveKeys(func() movementResult {
+			// Record the tab only after the native stage has presented output.
+			candidate.id, _ = client.Visit(target.Encode(), 1, stageKeys, opening)
+			return movementResult{attempt: candidate}
+		})
 	})
 }
 
@@ -432,7 +454,11 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.managed.leaveStatusQuestion()
 		}
 	}
+	previous := m.rail.state
 	m.rail.state = state
+	if previous.Focused && (!state.Focused || previous.FocusEvents != state.FocusEvents) {
+		m.revokePaneOpening()
+	}
 	m.width, m.height = state.Columns, state.Rows
 	if state.Live {
 		m.width = compositor.RailColumns
@@ -443,6 +469,11 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.rail.closing = nil
 		}
 		m.rail.visit = attempt
+		if o := m.navOpening; o != nil && o.destination == (paneNativeOpening{attempt}) && o.ready != nil {
+			ready := *o.ready
+			o.ready = nil
+			m.readyPaneNative(ready)
+		}
 	}
 	current := m.rail.visit
 	if current != nil && state.Visit != current.id {
@@ -453,6 +484,13 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		current.presented = true
 		m.setTab(current.tab, rawTabKey(fleetclient.RawTerminalTarget{Reference: current.ref, Generation: current.generation}))
 		current.previous, current.previousReader = nil, nil
+	}
+	if o := m.navOpening; o != nil && o.revoked && current != nil && state.Live &&
+		o.destination == (paneNativeOpening{current}) && !m.rail.moving {
+		m.failPaneNative(current)
+		return tea.Batch(resized, m.moveKeys(func() movementResult {
+			return movementResult{err: m.rail.client.Table(current.id)}
+		}))
 	}
 	// A fold with a write in flight stays open for its result.
 	if returned && current != nil && !m.busy && m.quotaDetails.pending == nil {
@@ -465,7 +503,11 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	}
 	if current == nil || state.Live {
 		if attempt != nil && state.Visit != attempt.id {
+			m.failPaneNative(attempt)
 			text := "attach failed for " + attempt.subject() + "."
+			if attempt.ignoredPaneInput {
+				text += " · early input ignored"
+			}
 			if attempt.restoreNotice != "" {
 				text = attempt.restoreNotice + " · " + text
 			}
@@ -480,6 +522,8 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		return resized
 	}
 	m.rail.visit = nil
+	m.losePaneVisit(current)
+	m.failPaneNative(current)
 	switch state.End {
 	case "rail":
 	case "size":
@@ -610,7 +654,7 @@ func (m *model) revealFamily(ref fleetclient.Reference) tea.Cmd {
 		return nil
 	}
 	m.scrollToFirstChild()
-	if !m.rail.state.StageKeys {
+	if m.nav != nil || !m.rail.state.StageKeys {
 		return nil
 	}
 	client := m.rail.client
