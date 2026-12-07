@@ -42,8 +42,8 @@ func (m *model) reader(ref fleetclient.Reference, name, cwd, profile string) *pa
 	p := m.managedViews[ref]
 	if p == nil {
 		p = openPassageView(m.ctx, m.client, ref, name)
-		p.readLocal(m.readerTTY != nil && m.readerTTY.savedOnly)
 		p.browser, p.ground, p.triage = m, &m.ground, &m.triage
+		p.readLocal(m.readerTTY != nil && m.readerTTY.savedOnly)
 		p.cwd, p.inventoryCWD = cwd, cwd
 		m.managedViews[ref] = p
 		if m.readerTTY == nil {
@@ -99,22 +99,23 @@ func (p *passageView) visible() bool {
 	return p.browser != nil && p.browser.managed == p && !p.browser.terminalLent
 }
 
-func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget) tea.Cmd {
+func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget) *branchDialog {
 	if !p.visible() {
 		return nil
 	}
-	ref, name := p.ref, p.name
+	ref, name, actor := p.ref, p.name, p.tabWriter
 	if terminal != nil {
-		ref, name = terminal.Reference, terminal.Handle()
+		ref, name, actor = terminal.Reference, terminal.Handle(), api.PeerForeground{}
 		if row := p.browser.rowForReference(ref); row != nil {
 			name = row.Session.Name
+			actor = sessionBrowserRow(row).key.actor
 		}
 	}
 	label := ref.Machine
 	if index := p.browser.peerIndex(ref.Machine); index >= 0 {
 		label = p.browser.peers[index].Label
 	}
-	return p.browser.openCloseTarget(ref, name, label, terminal)
+	return p.browser.openCloseTarget(ref, name, label, actor, terminal)
 }
 
 func (m *model) closeReaders() {
@@ -130,8 +131,9 @@ func (m *model) hideReader() {
 	m.cancelReaderOpen()
 	m.rail.unlistedReaderTab = 0
 	if p := m.managed; p != nil {
-		if d := m.fold.branch; d != nil && d.reader == p && m.closing != d {
-			m.closeFold()
+		p.leaveStatusQuestion()
+		if d := m.fold.branch; d != nil && d.reader == p {
+			m.leaveClose()
 		}
 		p.lastEscape = time.Time{}
 		p.sendAfterEdit, p.drag = nil, false
@@ -251,17 +253,11 @@ type readerOpen struct {
 	previous    *visit
 	work        *passageWorkVisit
 	stageKeys   bool
-	notice      string
 }
 
 func (m *model) cancelReaderOpen() {
 	if open := m.rail.waitingReader; open != nil {
 		m.rail.waitingReader = nil
-		if m.managed != nil && m.managed.notice == open.notice {
-			m.managed.notice = ""
-		} else if m.notice == open.notice {
-			m.inform("")
-		}
 	}
 }
 
@@ -287,12 +283,6 @@ func (m *model) requestReader(request readerOpen) tea.Cmd {
 		v.returnTo = nil
 		retired = m.readRail(nil)
 		v.returnTo = savedReturn
-	}
-	open.notice = "opening " + p.name + "… · esc cancel"
-	if m.managed != nil {
-		m.managed.notice = open.notice
-	} else {
-		m.inform(open.notice)
 	}
 	m.rail.waitingReader = open
 	return tea.Batch(retired, p.read(passageLatest, "", nil))
@@ -337,16 +327,16 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	p.seekCancel()
 	p.seekCancel = nil
 	if result.err != nil {
-		p.notice = reviewError(result.err)
+		p.fail(reviewError(result.err))
 		return nil
 	}
 	observed := fleetclient.Row{Session: result.session}
 	if current := m.rowForReference(result.ref); current != nil && sessionBrowserRow(current).key != sessionBrowserRow(&observed).key {
-		p.notice = "the original writer changed"
+		p.fail("the original writer changed")
 		return nil
 	}
 	if t := result.page.Target; t != nil && !boundSavedWriter(result.session, t) {
-		p.notice = "the original writer changed"
+		p.fail("the original writer changed")
 		return nil
 	}
 	next := m.readerForSession(&observed)
@@ -355,7 +345,7 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	next.showPage(result.page, false)
 	if !next.highlight(result.citation.Parts) {
 		next.window, next.book = window, book
-		p.notice = "original position unavailable"
+		p.fail("original position unavailable")
 		return nil
 	}
 	next.previous = history
@@ -364,14 +354,13 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	}
 	p.sendAfterEdit = nil
 	next.follow, next.focus, next.jumpBack, next.reveal = false, passageConversation, true, nil
-	p.notice = ""
 	return tea.Batch(m.resumeReader(next), next.readBindings())
 }
 
 func (m *model) visitReaderFamily(event passageFamilyVisit) tea.Cmd {
 	p := event.from
 	if !p.admitsFamilyVisit(event) {
-		p.notice = listingChanged
+		p.fail(listingChanged)
 		return nil
 	}
 	row, reason := m.sessionLinkRow(event.target)
@@ -383,7 +372,7 @@ func (m *model) visitReaderFamily(event passageFamilyVisit) tea.Cmd {
 		}
 	}
 	if reason != "" {
-		p.notice = reason
+		p.fail(reason)
 		return nil
 	}
 	if m.readerTTY == nil {
@@ -398,8 +387,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	switch event := message.(type) {
 	case branchPreviewMsg:
 		if event.dialog.reader != nil {
-			m.onPreview(event)
-			return nil, true
+			return m.onPreview(event), true
 		}
 	case branchClosedMsg:
 		if event.dialog.reader != nil {
@@ -459,7 +447,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		switch message.(type) {
 		case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
 			if from := m.detachFrom; from != nil {
-				from.detachPending, from.notice = false, ""
+				from.detachPending = false
 				m.detachFrom = nil
 			}
 		}
@@ -498,15 +486,15 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 					source.local.Fork.Opening = false
 					if !source.persist() {
 						source.local.Fork.Opening = true
-						source.workNotice = source.notice
+						source.workNotice, source.workNoticeFailed = source.resultText()
 						return nil, true
 					}
 				}
-				source.workNotice = reviewError(event.err)
+				source.workNotice, source.workNoticeFailed = reviewError(event.err), true
 				return nil, true
 			}
 			if !source.visible() {
-				source.workNotice = "conversation ready · open result to visit"
+				source.workNotice, source.workNoticeFailed = "conversation ready · open result to visit", false
 				return nil, true
 			}
 			source.work, source.workNotice = nil, ""
@@ -544,7 +532,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			event.from.searching = false
 			event.from.seekCancel()
 			event.from.seekCancel = nil
-			event.from.notice = ""
 		}
 	case passageLeave:
 		if p == event.from && !m.terminalLent {

@@ -18,9 +18,10 @@ func openDesktopURL(ctx context.Context, url string) error {
 }
 
 type reviewHandoffMsg struct {
-	visit  *visit
-	target pointerTarget
-	err    error
+	operation statusOperation
+	visit     *visit
+	target    pointerTarget
+	err       error
 }
 
 const (
@@ -60,7 +61,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		case tea.MouseWheelUp, tea.MouseWheelDown:
 			switch m.fold.kind {
 			case foldNone:
-				m.feedback = actionCaption{}
+				m.leaveClose()
 				m.move(delta)
 			case foldBranch:
 				if painted.preview == m.fold.branch && m.currentPointer(mouse.X, mouse.Y).preview == painted.preview {
@@ -69,7 +70,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 			}
 		case tea.MouseWheelLeft, tea.MouseWheelRight:
 			if m.fold.kind == foldNone {
-				m.feedback = actionCaption{}
+				m.leaveClose()
 				m.step(delta)
 			}
 		}
@@ -123,7 +124,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		current := m.currentPointer(press.x, press.y).target
 		switch {
 		case current != press.pressed && (current.kind != 0 || painted.target == press.pressed):
-			m.answerSide(listingChanged)
+			m.fail(listingChanged)
 			return tea.ClearScreen
 		case current != press.pressed || m.currentPointer(mouse.X, mouse.Y).target != press.pressed:
 			return nil
@@ -136,7 +137,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	}
 	if m.currentPointer(mouse.X, mouse.Y).target != target {
 		if side {
-			m.answerSide(listingChanged)
+			m.fail(listingChanged)
 		} else {
 			m.refuse(listingChanged)
 		}
@@ -171,7 +172,7 @@ func (m *model) admitsClick(target pointerTarget) bool {
 		return admitted
 	}
 	if m.busy && m.fold.lost == nil {
-		return m.fold.kind == foldNone && target.kind == pointerAttach && target.browser.kind == browserReport && m.parkedWrite != nil
+		return m.fold.kind == foldNone && target.kind == pointerAttach && target.browser.kind == browserDraft && m.parkedWrite != nil
 	}
 	return m.foldClick(target) || m.fold.kind == foldNone || m.fold.lost != nil
 }
@@ -192,7 +193,8 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		}
 		m.parkLostDraft()
 	}
-	m.feedback = actionCaption{}
+	m.status.begin()
+	m.leaveClose()
 	m.activationDisarmed = false
 	switch target.kind {
 	case pointerEditor:
@@ -200,23 +202,23 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	case pointerFile:
 		return m.openFileDiff(target.ref, target.folder, target.file)
 	case pointerCopyBranch:
-		m.answerSide("copied branch")
+		m.inform("copied branch")
 		return tea.SetClipboard(target.value)
 	case pointerVisitReview:
-		visit, ctx := m.side.visit, m.ctx
-		return func() tea.Msg { return reviewHandoffMsg{visit, target, openDesktopURL(ctx, target.value)} }
+		visit, ctx, operation := m.side.visit, m.ctx, m.status.operation
+		return func() tea.Msg { return reviewHandoffMsg{operation, visit, target, openDesktopURL(ctx, target.value)} }
 	case pointerCopyReview:
-		copyURL := viewerCopy(m.ctx, target.value)
+		copyURL := viewerCopy(m.ctx, target.value, m.status.operation)
 		if copyURL == nil {
-			m.answerSide("clipboard unavailable")
+			m.fail("clipboard unavailable")
 			return nil
 		}
 		m.side.copyReview = pointerTarget{}
-		visit := m.side.visit
+		visit, operation := m.side.visit, m.status.operation
 		return func() tea.Msg {
 			result := copyURL()
 			if copied, ok := result.(passageClipboardError); ok {
-				return reviewHandoffMsg{visit, target, copied.err}
+				return reviewHandoffMsg{operation, visit, target, copied.err}
 			}
 			return result
 		}
@@ -241,7 +243,7 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		}
 		m.navigateRow(index)
 		entry := *m.selectedEntry()
-		if m.busy && entry.key.kind != browserReport {
+		if m.busy && entry.key.kind != browserDraft {
 			return nil
 		}
 		switch target.kind {

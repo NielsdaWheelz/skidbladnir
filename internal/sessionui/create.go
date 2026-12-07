@@ -177,7 +177,6 @@ func (m *model) openDraft(form createDraft, field int, seeded bool) tea.Cmd {
 	m.form, m.field = form, field
 	m.defaultDirectories()
 	m.startCandidate()
-	m.inform("")
 	return m.loadNewThreadDefaults()
 }
 
@@ -440,7 +439,6 @@ func (m *model) advanceForm() tea.Cmd {
 	case formGroup:
 		m.form.group, _ = m.advanceChoice()
 	}
-	m.inform("")
 	return tea.Batch(m.stepForm(1), m.refreshChangedDefaults())
 }
 
@@ -578,7 +576,6 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 				}
 			}
 			m.defaultDirectories()
-			m.inform("")
 			m.form.options = nil
 			return m.loadNewThreadDefaults()
 		}
@@ -661,11 +658,11 @@ func (m *model) draftKeys() []key {
 		}
 	}
 
-	advance := key{keys: []string{"tab", "enter"}, show: "tab", label: "next", rank: 1,
+	advance := key{keys: []string{"tab", "enter"}, keepsResult: true, show: "tab", label: "next", rank: 1,
 		can: func(m *model) string { _, refusal := m.advanceChoice(); return refusal },
 		act: (*model).advanceForm}
 	keys := []key{advance,
-		{keys: []string{"shift+tab"}, show: "shift-tab", label: "back", rank: 3,
+		{keys: []string{"shift+tab"}, keepsResult: true, show: "shift-tab", label: "back", rank: 3,
 			act: func(m *model) tea.Cmd { return m.stepForm(-1) }},
 		{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 			act: func(m *model) tea.Cmd {
@@ -806,13 +803,13 @@ func (m *model) draftKeys() []key {
 			}})
 	case formMachine, formProfile, formInterface, formDirectory, formGroup, formParent:
 		keys = append(keys,
-			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2,
+			key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "choose", rank: 2,
 				act: func(m *model) tea.Cmd { return m.chooseForm(-1) }},
-			key{keys: []string{"right"}, act: func(m *model) tea.Cmd { return m.chooseForm(1) }},
+			key{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.chooseForm(1) }},
 		)
 	}
 	if m.field >= formName && m.field < formCreate {
-		keys = append(keys, key{keys: []string{"backspace"}, act: (*model).backspace})
+		keys = append(keys, key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace})
 	}
 	switch m.field {
 	case formDirectory, formGroup, formParent:
@@ -841,9 +838,9 @@ func (m *model) terminalKeys() []key {
 				m.fold = fold{}
 				return m.execute(request, m.form.machine.Label)
 			}},
-		{keys: []string{"left"}, show: "←→", label: "machine", rank: 2,
+		{keys: []string{"left"}, keepsResult: true, show: "←→", label: "machine", rank: 2,
 			act: func(m *model) tea.Cmd { m.cycleMachine(-1); return nil }},
-		{keys: []string{"right"},
+		{keys: []string{"right"}, keepsResult: true,
 			act: func(m *model) tea.Cmd { m.cycleMachine(1); return nil }},
 		{keys: []string{"esc", "q"}, show: "esc", label: "cancel", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},

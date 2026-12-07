@@ -141,11 +141,11 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 	h := p.historyCycle
 	if !h.current(p) || p.latest.Editor.Revision != p.local.Revision {
 		p.endPromptHistory()
-		p.notice = "draft changed · review the current draft"
+		p.fail("draft changed · review the current draft")
 		return false
 	}
 	if h.sealed != nil && p.local.Edit != nil {
-		p.notice = "finish the current file edit before replacing this draft"
+		p.fail("finish the current file edit before replacing this draft")
 		return false
 	}
 	if len(h.parked)+len(h.files)+len(h.refs) != 0 {
@@ -241,9 +241,9 @@ func (p *passageView) stepPromptHistory(step int) {
 		h.row = i
 		h.draft = []api.ReviewSegment{{Text: &entry.Text}}
 		h.caret = passageDraftSize(h.draft)
-		p.selection, p.notice = nil, ""
+		p.selection = nil
 		if len(h.parked)+len(h.files)+len(h.refs) != 0 {
-			p.notice = "from history · editing or sending stashes the parked draft"
+			p.inform("from history · editing or sending stashes the parked draft")
 		}
 		return
 	}
@@ -253,12 +253,12 @@ func (p *passageView) stepPromptHistory(step int) {
 	}
 	if h.row < 0 {
 		p.endPromptHistory()
-		p.notice = "no earlier inputs"
+		p.inform("no earlier inputs")
 		if len(h.list.Entries) != 0 {
-			p.notice = h.list.Entries[0].Unavailable
+			p.fail(h.list.Entries[0].Unavailable)
 		}
 	}
 	if h.list.More {
-		p.notice = "earlier inputs limited · ctrl+r to search"
+		p.inform("earlier inputs limited · ctrl+r to search")
 	}
 }

@@ -15,7 +15,7 @@ const (
 	browserSaved
 	browserPending
 	browserSource
-	browserReport
+	browserDraft
 )
 
 // The same displayed name can belong to another account, writer, work item or shell.
@@ -73,7 +73,7 @@ func (m *model) browserOpenLabel() string {
 			return "review request"
 		case browserTask:
 			return "inspect"
-		case browserReport:
+		case browserDraft:
 			return r.title
 		case browserSession:
 			if r.key.actor.PID != 0 {

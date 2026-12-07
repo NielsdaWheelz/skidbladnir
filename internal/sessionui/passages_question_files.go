@@ -198,7 +198,7 @@ func (p *passageView) finishQuestionUpload(result passageQuestionStaged) tea.Cmd
 	}
 	p.answerBusy = ""
 	if result.err != nil {
-		p.notice = result.err.Error()
+		p.fail(result.err.Error())
 		return nil
 	}
 	writable := p.questionAllowsFiles()
@@ -206,7 +206,7 @@ func (p *passageView) finishQuestionUpload(result passageQuestionStaged) tea.Cmd
 		writable = p.messageQuestionWritable()
 	}
 	if p.answer != result.prompt || !writable || !reflect.DeepEqual(result.draft, p.questionDraft()) {
-		p.notice = "question or draft changed during upload · review it again"
+		p.fail("question or draft changed during upload · review it again")
 		return nil
 	}
 	return p.sendAnswer(result.attempt)

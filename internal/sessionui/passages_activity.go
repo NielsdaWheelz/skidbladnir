@@ -133,7 +133,7 @@ func (p *passageView) openWaiting() tea.Cmd {
 	}
 	switch len(rows) {
 	case 0:
-		p.notice = "nothing waiting"
+		p.inform("nothing waiting")
 	case 1:
 		return p.openActivity(rows[0])
 	default:
@@ -208,7 +208,7 @@ func (p *passageView) openActivity(row passageActivity) tea.Cmd {
 			return p.openWaiting()
 		}
 	}
-	p.notice = "this entry changed · choose it again"
+	p.fail("this entry changed · choose it again")
 	return nil
 }
 

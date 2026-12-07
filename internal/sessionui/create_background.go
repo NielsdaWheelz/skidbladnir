@@ -316,7 +316,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 		}
 		launch := c.LaunchSelected(ctx, d.Machine, row.LaunchID, choice.Request)
 		if !launch.OK {
-			return pending(cmp.Or(launch.Error.Message, launch.Error.Code))
+			return pending(reviewError(launch.Error))
 		}
 		birth := launch.Value.(fleetclient.ManagedLaunch)
 		if birth.AdmissionFailure != nil {
@@ -358,7 +358,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 		}
 		r := c.SendDraftInput(ctx, row.Ref, fleetclient.Request{Operation: "send", ID: row.InputID, Mode: "direct", ReviewTarget: &row.Target, Epoch: row.Epoch, Text: d.Prompt, Attachments: uploads, Interactive: choice.Request.Interactive})
 		if !r.OK {
-			reason := cmp.Or(r.Error.Message, r.Error.Code)
+			reason := reviewError(r.Error)
 			if r.Error.Dispatch == "not_sent" && (r.Error.Code == "ReviewAttachmentsUnavailable" || r.Error.Code == "invalid_attachment") {
 				return save("refused", reason)
 			}

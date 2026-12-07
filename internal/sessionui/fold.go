@@ -42,7 +42,6 @@ type fold struct {
 	browser       browserRowKey
 	actionIndex   int
 	lost          *lostDraft
-	ownsNotice    bool // a deliberate save supersedes this opening's previous verdict
 }
 
 func (f fold) savedConversationPicker() bool {
@@ -55,10 +54,16 @@ func (f fold) metadata() bool {
 
 // A lost opening never acquires the successor row, even if its subject returns.
 func (m *model) reconcileRowLoss(lostMachine string) {
+	if d := m.fold.branch; d != nil && d.source != (browserRowKey{}) {
+		row := m.rowForReference(d.request.Ref)
+		if row == nil || sessionBrowserRow(row).key != d.source {
+			m.leaveClose()
+		}
+	}
 	if lostMachine != "" {
 		switch m.fold.kind {
 		case foldConfirm:
-			m.feedback = actionCaption{text: m.fold.name + " on " + m.fold.machine + " is no longer listed · interrupt not sent"}
+			m.fail(m.fold.name + " on " + m.fold.machine + " is no longer listed · interrupt not sent")
 			m.fold = fold{}
 			m.activationDisarmed = true
 		case foldRename, foldGroup, foldParent:
@@ -78,11 +83,6 @@ func (m *model) reconcileRowLoss(lostMachine string) {
 			m.metadata = nil
 		}
 	}
-}
-
-func (f fold) confirmationText() (question, effect string) {
-	return displaytext.SingleLine("interrupt " + f.name + " on " + f.machine + "?"),
-		"send one interrupt to the selected pane; retain this session. stopping is unconfirmed."
 }
 
 func (f fold) capacity(body int) int {
@@ -107,9 +107,7 @@ func (m *model) foldRoom(f fold) string {
 	var action string
 	switch f.kind {
 	case foldConfirm:
-		question, effect := f.confirmationText()
-		count = len(wrapped(question, width)) + len(wrapped(effect, width))
-		action = "to confirm interruption of " + subject
+		return "" // The status row owns confirmation fit, including after resize.
 	case foldParent:
 		count, cells, action = 2, 12, "to edit parent of "+subject
 	case foldRename:
@@ -139,10 +137,16 @@ func (m *model) foldRoom(f fold) string {
 func (m *model) confirmRefusal() string {
 	f := m.fold
 	current := m.rowForReference(f.request.Ref)
+	if current == nil {
+		return "the selected session changed"
+	}
 	if !current.Available {
 		return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
 	}
-	return m.foldRoom(f)
+	if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+		return "enlarge to confirm"
+	}
+	return ""
 }
 
 func (f *frame) composeInline(cursor int, lines []line) {
@@ -214,6 +218,78 @@ func (w textWindow) appendTo(header []line, offset int) []line {
 	return header
 }
 
+func (m *model) formCondition() statusCondition {
+	problem := func(text string) statusCondition {
+		if text == "" {
+			return nil
+		}
+		return statusIssue{kind: "form", source: "browser", text: text}
+	}
+	switch m.fold.kind {
+	case foldConversations:
+		p := m.fold.conversations
+		if p.worktrees != nil {
+			if cmds := p.layoutCommands; cmds != nil {
+				return problem(cmp.Or(cmds.problem, cmds.layout.Problem))
+			}
+			if attempt := m.worktreeRemoval; attempt != nil && !attempt.running {
+				return problem("worktree removal unconfirmed · " + attempt.input.Root)
+			}
+			return problem(cmp.Or(m.conversationScopeProblem(), p.problem))
+		}
+		if h := p.history; h != nil {
+			if reason := m.savedScopeProblem(p.scope); reason != "" {
+				return problem("saved history unavailable · " + reason)
+			}
+			if h.file != nil {
+				return problem(h.file.problem)
+			}
+			return problem(h.problem)
+		}
+		if v := p.lifecycle; v != nil {
+			return problem(v.problemText())
+		}
+		if p.bulk && m.triage.problem != "" {
+			return problem(m.triage.problem)
+		}
+		if v := p.changes; v != nil && v.problem != "" {
+			return problem(v.problem)
+		}
+		if r := p.changeResult; r != nil && r.failed && !r.terminal {
+			return problem(savedChangeLabel(r.change) + " · " + r.status)
+		}
+		return problem(p.problem)
+	case foldDraft:
+		v := m.form.defaults
+		if v != nil && v.editor != nil {
+			if v.problem != "" {
+				return problem(v.problem)
+			}
+			return statusInfo{"defaults", v.status}
+		}
+		if p := m.form.send; p != nil && p.open {
+			if p.preview != nil {
+				return problem(p.preview.problem)
+			}
+			if p.waiting || p.plainPaste {
+				return statusInfo{"draft", p.notice}
+			}
+			return problem(p.notice)
+		}
+		if m.field == formDirectory && m.searchState == directorySearchFailed {
+			return problem(m.searchProblem)
+		}
+		if v != nil {
+			return problem(v.problem)
+		}
+	case foldUsageHistory:
+		if v := m.fold.usageHistory; v.priceScreen == "edit" && v.draft != nil {
+			return problem(v.draft.error)
+		}
+	}
+	return nil
+}
+
 func (m *model) foldLines(capacity, columns int) []line {
 	if capacity == 0 {
 		return nil
@@ -248,18 +324,12 @@ func (m *model) foldLines(capacity, columns int) []line {
 	case m.fold.kind == foldBranch:
 		lines = m.fold.branch.lines(capacity, width)
 	case m.fold.kind == foldConfirm:
-		question, effect := m.fold.confirmationText()
-		for _, part := range wrapped(question, width) {
-			lines = append(lines, line{{text: part, bold: true, role: emberRole}})
-		}
-		for _, part := range wrapped(effect, width) {
-			lines = append(lines, line{{text: part}})
-		}
+		return nil
 	case m.fold.kind == foldParent:
 		lines = m.parentLines(width)
 	case m.fold.metadata():
 		editor := m.metadata
-		notice := m.notice
+		notice := ""
 		if editor.checking {
 			notice = "checking inventory"
 		}
@@ -268,7 +338,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 		if m.fold.kind == foldRename {
 			value := trimField(draft, width-6, editing)
 			lines = append(lines, line{{text: "name  ", role: quietRole}, {text: value, bold: editing}})
-			if notice == "" {
+			if notice == "" && m.status.result == nil {
 				_, notice, _ = m.metadataRequest(false)
 			}
 		} else {
@@ -541,18 +611,11 @@ func (m *model) draftLines(capacity, width int) []line {
 		focus = len(lines)
 	}
 	lines = append(lines, line{{text: button, bold: m.field == formCreate}})
-	switch {
-	case m.busy && m.pending.Observe:
-		note = "checking launch…"
-	case m.busy:
-		note, noteRole = "creating session…", quietRole
-	case m.noticeFailure:
-		note, noteRole = m.notice, quietRole
-	case m.field == formCreate:
+	if !m.busy && m.field == formCreate && m.status.result == nil {
 		_, note, _ = m.draftRequest()
 	}
 	// A note may use spare space but cannot displace a field when all fit.
-	if note != "" && len(lines) != capacity {
+	if note != "" && note != m.searchProblem && len(lines) != capacity {
 		lines = append(lines, line{{text: note, role: noteRole}})
 		if m.field == formCreate && capacity > 1 {
 			focus++

@@ -49,11 +49,12 @@ type passageHistorySaved struct {
 }
 
 func (p *passageView) openInputHistory() tea.Cmd {
+	p.browser.status.begin()
 	if p.note || p.child != nil || !p.workCurrent || p.latest.Target == nil || p.latest.Editor == nil ||
 		!slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability) {
 		return nil
 	}
-	p.notice = ""
+
 	p.inputHistory = &passageInputHistory{
 		target: *p.latest.Target, epoch: p.latest.Epoch, cwd: p.cwd, initial: slices.Clone(p.local.Draft),
 	}
@@ -66,12 +67,12 @@ func (p *passageView) readInputHistory() tea.Cmd {
 	if h.scope == "project" && h.cwd != p.cwd {
 		h.loading = false
 		h.list = api.ReviewInputHistory{}
-		p.notice = "active workspace changed · reopen input history"
+		p.fail("active workspace changed · reopen input history")
 		return nil
 	}
 	h.loading = true
 	search := h.search
-	p.notice = ""
+
 	in := api.ReviewInputHistoryQuery{Target: h.target, Epoch: h.epoch, Query: h.query, Scope: h.scope}
 	return p.queryInputHistory(in, passageHistoryRead{view: p, picker: h, search: search})
 }
@@ -116,7 +117,7 @@ func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 		if !cycle.current(p) || event.err != nil {
 			p.endPromptHistory()
 			if event.err != nil {
-				p.notice = reviewError(event.err)
+				p.fail(reviewError(event.err))
 			}
 			return
 		}
@@ -129,7 +130,7 @@ func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 		h.loading = false
 		h.row, h.list = 0, event.list
 		if event.err != nil {
-			p.notice = reviewError(event.err)
+			p.fail(reviewError(event.err))
 		} else if h.scope == "" && h.query == "" {
 			p.rememberInputHistory(h.target, h.epoch, event.list)
 		}
@@ -152,7 +153,7 @@ func (p *passageView) inputHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	switch key.String() {
 	case "esc":
-		p.inputHistory, p.notice = nil, ""
+		p.inputHistory = nil
 	case "backspace":
 		_, n := utf8.DecodeLastRuneInString(h.query)
 		h.query = h.query[:len(h.query)-n]
@@ -188,7 +189,7 @@ func (p *passageView) inputHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 func (p *passageView) restoreInputHistory(h *passageInputHistory) tea.Cmd {
 	entry := h.list.Entries[h.row]
 	if entry.Unavailable != "" {
-		p.notice = entry.Unavailable
+		p.fail(entry.Unavailable)
 		return nil
 	}
 	editor := p.latest.Editor
@@ -196,12 +197,12 @@ func (p *passageView) restoreInputHistory(h *passageInputHistory) tea.Cmd {
 		h.scope == "project" && h.cwd != p.cwd ||
 		editor == nil || editor.ID != p.local.ID || editor.Revision != p.local.Revision ||
 		!slices.EqualFunc(p.local.Draft, h.initial, passageSameSegment) {
-		p.notice = "draft or conversation changed · reopen input history"
+		p.fail("draft or conversation changed · reopen input history")
 		return nil
 	}
 	if p.local.Dirty || p.local.Edit != nil || p.local.Delivery != nil || p.local.WaitRevision != 0 ||
 		p.sendAfterEdit != nil || editor.Pending != "" || editor.UnknownAction != "" {
-		p.notice = "wait for the current draft edit or send to settle"
+		p.fail("wait for the current draft edit or send to settle")
 		return nil
 	}
 	parts := []api.ReviewSegment{{Text: &entry.Text}}
@@ -235,7 +236,7 @@ func (p *passageView) paintInputHistory(line func(int, string)) {
 	line(1, "search  "+displaytext.SingleLine(h.query))
 	if h.loading {
 		line(3, "Searching…")
-	} else if len(h.list.Entries) == 0 && p.notice == "" {
+	} else if len(h.list.Entries) == 0 && p.browser.status.result == nil {
 		line(3, "No matching inputs")
 	} else {
 		count := max(1, p.height-5)
@@ -255,12 +256,5 @@ func (p *passageView) paintInputHistory(line func(int, string)) {
 	if h.list.More {
 		hint += " · results limited"
 	}
-	line(p.height-2, hint)
-	if h.saving {
-		line(p.height-1, "Restoring draft…")
-	} else if p.notice != "" {
-		line(p.height-1, displaytext.SingleLine(p.notice))
-	} else if len(h.list.Entries) != 0 {
-		line(p.height-1, h.list.Entries[h.row].Unavailable)
-	}
+	p.paintModalFooter(line, hint)
 }

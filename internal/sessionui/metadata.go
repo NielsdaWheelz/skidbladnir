@@ -55,10 +55,8 @@ func (m *model) openMetadata(operation string) {
 		subject := row.Session.Name + " on " + row.Label + ": "
 		if editor.acknowledged {
 			m.fail(subject + "metadata changed after saving. review and save again.")
-			m.fold.ownsNotice = true
 		} else if editor.failure != nil {
 			m.fail(subject + editor.failureText())
-			m.fold.ownsNotice = true
 		}
 		return
 	}
@@ -71,7 +69,6 @@ func (m *model) openMetadata(operation string) {
 		editor.selection.prefill(editor.draft, m.groupChoices(editor.draft))
 	}
 	m.metadata = editor
-	m.inform("")
 }
 
 func (m *model) metadataKeys() []key {
@@ -113,7 +110,7 @@ func (m *model) metadataKeys() []key {
 		entries = append(entries, commit, automatic,
 			key{keys: []string{"ctrl+u"}, act: func(m *model) tea.Cmd { m.editMetadataText(""); return nil }})
 	} else {
-		toggle := key{keys: []string{"shift+tab"}, show: "shift-tab", label: "back", rank: 4,
+		toggle := key{keys: []string{"shift+tab"}, keepsResult: true, show: "shift-tab", label: "back", rank: 4,
 			act: func(m *model) tea.Cmd {
 				editor.saveFocused = !editor.saveFocused
 				if !editor.saveFocused {
@@ -129,7 +126,7 @@ func (m *model) metadataKeys() []key {
 		choices := m.groupChoices(editor.draft)
 		draft, err := editor.selection.accept(editor.draft, choices)
 		entries = append(entries, toggle, commit,
-			key{keys: []string{"tab", "enter"}, show: "enter", label: "next", rank: 2,
+			key{keys: []string{"tab", "enter"}, keepsResult: true, show: "enter", label: "next", rank: 2,
 				can: func(*model) string {
 					if err != nil {
 						return group.ErrInvalid.Error()
@@ -141,14 +138,14 @@ func (m *model) metadataKeys() []key {
 					editor.selection.prefill(draft, choices)
 					return nil
 				}},
-			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 3,
+			key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "choose", rank: 3,
 				act: func(*model) tea.Cmd { editor.selection.cycle(choices, true); return nil }},
-			key{keys: []string{"right"}, act: func(*model) tea.Cmd { editor.selection.cycle(choices, false); return nil }},
+			key{keys: []string{"right"}, keepsResult: true, act: func(*model) tea.Cmd { editor.selection.cycle(choices, false); return nil }},
 			key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 5,
 				act: func(m *model) tea.Cmd { m.editMetadataText(""); return nil }})
 	}
 	return append(entries,
-		key{keys: []string{"backspace"}, act: (*model).backspace})
+		key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace})
 }
 
 func (m *model) editMetadataText(draft string) {
@@ -198,7 +195,7 @@ func (m *model) metadataRequest(automatic bool) (request fleetclient.Request, re
 	return request, "", false
 }
 
-func (m *model) completeMetadata(subject string, failure *fleetclient.Failure) {
+func (m *model) completeMetadata(operation statusOperation, subject string, failure *fleetclient.Failure) {
 	editor := m.metadata
 	editor.failure = failure
 	editor.acknowledged = failure == nil
@@ -206,7 +203,7 @@ func (m *model) completeMetadata(subject string, failure *fleetclient.Failure) {
 		failure.Code == "SessionNotFound" || failure.Code == "SessionIdentityMismatch" || failure.Code == "InternalError" ||
 		failure.Code == "SessionNameConflict" || failure.Code == "SessionNameChanged"
 	if failure != nil {
-		m.fail(subject + ": " + editor.failureText())
+		m.status.finish(operation, statusFailure{subject + ": " + editor.failureText()})
 	}
 }
 
@@ -267,7 +264,6 @@ func (m *model) reconcileMetadata(machine string, observed []group.Label) {
 		}
 		if editor.acknowledged && visible {
 			m.fail(row.Session.Name + " on " + row.Label + ": metadata changed after saving. review and save again.")
-			m.fold.ownsNotice = true
 		}
 	}
 	if editor.request.Operation == "rename" {
@@ -276,7 +272,6 @@ func (m *model) reconcileMetadata(machine string, observed []group.Label) {
 			editor.request.ExpectedNaming = &naming
 			if editor.failure == nil && visible {
 				m.fail(row.Session.Name + " on " + row.Label + ": the session name or naming mode changed. review and save again.")
-				m.fold.ownsNotice = true
 			}
 		}
 	}

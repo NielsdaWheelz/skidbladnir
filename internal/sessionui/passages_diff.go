@@ -30,6 +30,7 @@ func hasWorkEdits(work api.ReviewWork) bool {
 }
 
 func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.Cmd {
+	p.browser.status.begin()
 	if !p.canReadDiff(kind) {
 		return nil
 	}
@@ -49,7 +50,7 @@ func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.
 			req.WorkID = selected.ID
 		}
 	}
-	p.diff = &checkoutDiff{ground: p.ground,
+	p.diff = &checkoutDiff{owner: p, ground: p.ground,
 		ctx: p.ctx, client: p.client, ref: p.ref, request: req, width: p.width, height: p.height, workspace: p.latest.WorkspaceCWD,
 		book: capturedPage(api.ReviewPage{TabLabel: p.latest.TabLabel}),
 	}
@@ -66,7 +67,7 @@ func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.
 func (p *passageView) recheckDiff() {
 	if p.diff != nil && p.diff.fileEpoch != "" && (p.diff.fileEpoch != p.latest.Epoch || !p.workCurrent || p.diff.workspace != p.latest.WorkspaceCWD) {
 		p.diff = nil
-		p.notice = "diff scope changed · reopen"
+		p.fail("diff scope changed · reopen")
 	}
 	if p.diff == nil || p.diff.request.Epoch == "" {
 		return
@@ -81,10 +82,10 @@ func (p *passageView) recheckDiff() {
 		if p.diff.visualCancel != nil {
 			p.diff.visualCancel()
 		}
-		p.notice = "diff scope changed · reopen"
+		p.fail("diff scope changed · reopen")
 		if q := p.diff.quote; q != nil && q.text != "" {
 			p.keptCodeNote = q.text
-			p.notice += " · note kept for the next lines"
+			p.appendResult(" · note kept for the next lines")
 		}
 		p.diff = nil
 	}
@@ -153,11 +154,12 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 }
 
 func (p *passageView) openWorkspaceFile(path, tree string, parent *checkoutDiff) tea.Cmd {
+	p.browser.status.begin()
 	page := p.latest
 	request := pageRequest(p.ref, "workspace-file", &api.ReviewFile{Path: path}, "")
 	request.Epoch, request.Conversation = page.Epoch, page.Conversation
 	request.WorkspaceCWD, request.Worktree = page.WorkspaceCWD, tree
-	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, ref: p.ref, client: p.client, request: request,
+	p.diff = &checkoutDiff{owner: p, ground: p.ground, ctx: p.ctx, ref: p.ref, client: p.client, request: request,
 		book: capturedPage(api.ReviewPage{}), width: p.width, height: p.height, parent: parent,
 		workspace: page.WorkspaceCWD}
 	return p.diff.fetch("")
@@ -204,7 +206,7 @@ func (p *passageView) editorStatus() string {
 		if p.workBusy {
 			return "checking host editor · " + editorLabel(r)
 		}
-		if p.editorResult != nil && p.editorResult.ID == r.ID {
+		if p.editorResult != nil && p.editorResult.ID == r.ID && p.editorResultText != "" {
 			return "r check result · " + p.editorResultText
 		}
 		return "r check host editor result · " + editorLabel(r)
@@ -228,9 +230,9 @@ func (p *passageView) launchHostEditor(source api.ReviewSource) tea.Cmd {
 	}
 	command := p.startWorkControl(*p.latest.Target, p.latest.Epoch, api.ReviewAction{Operation: api.ReviewWorkspaceEditorOperation, Arguments: args})
 	if p.diff != nil && command == nil {
-		p.diff.notice = p.workNotice
+		p.fail(p.workNotice)
 	} else if p.diff == nil {
-		p.notice = p.workNotice
+		p.result(p.workNotice, p.workNoticeFailed)
 	}
 	return command
 }

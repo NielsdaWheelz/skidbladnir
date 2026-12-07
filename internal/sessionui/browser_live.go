@@ -262,10 +262,10 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 		}
 	}
 	m.rows = append(m.rows, row)
-	for _, report := range m.browserReportRows(row.key.ref.SessionRef()) {
-		report.depth = depth + 1
-		report.section = fleetview.GroupHeading(node.heading)
-		m.rows = append(m.rows, report)
+	for _, draft := range m.browserDraftRows(row.key.ref.SessionRef()) {
+		draft.depth = depth + 1
+		draft.section = fleetview.GroupHeading(node.heading)
+		m.rows = append(m.rows, draft)
 	}
 	if !disclosed {
 		return

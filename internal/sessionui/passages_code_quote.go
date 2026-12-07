@@ -63,7 +63,7 @@ func (p *passageView) paintCodeQuotes() {
 func (p *passageView) startCodeQuote() {
 	m := p.diff
 	if problem := p.codeQuoteProblem(); problem != "" {
-		m.notice = problem
+		m.windowStatus().fail(problem)
 		return
 	}
 	m.startQuote(p.codeComposer(), p.keptCodeNote)
@@ -103,30 +103,31 @@ func (p *passageView) acceptCodeQuote(r codeQuoteResult) tea.Cmd {
 		q.noting = false
 		return m.fetch(m.cursor)
 	case r.err != nil:
-		m.notice = reviewError(r.err) + kept
+		p.fail(reviewError(r.err) + kept)
 		return nil
 	case chip == nil || !m.verifiedQuote(*chip, r.request):
-		m.notice = "the source did not verify these lines" + kept
+		p.fail("the source did not verify these lines" + kept)
 		return nil
 	}
 	if problem := p.codeQuoteProblem(); problem != "" {
-		m.notice = problem + kept
+		p.fail(problem + kept)
 		return nil
 	}
 	draft, caret := p.editorText()
 	if p.codeComposer() != q.composer || !slices.EqualFunc(*draft, q.draft, passageSameSegment) {
 		// Another draft is open now. Only a new, explicit start may choose it.
 		p.keptCodeNote, m.quote = q.text, nil
-		m.notice = "the message draft changed · a adds lines to the open " + p.codeComposer().name() + kept
+		p.fail("the message draft changed · a adds lines to the open " + p.codeComposer().name() + kept)
 		return nil
 	}
 	edit, inserted := p.replaceEditor(*caret, *caret, []api.ReviewSegment{{ReviewComment: chip}})
 	if !inserted {
-		m.notice = cmp.Or(p.notice, "the draft refused these lines") + kept
+		refusal, _ := p.resultText()
+		p.fail(cmp.Or(refusal, "the draft refused these lines") + kept)
 		return nil
 	}
 	m.quote = nil
-	m.notice = "added to " + q.composer.name() + " · " + displaytext.SingleLine(chip.Label())
+	p.inform("added to " + q.composer.name() + " · " + displaytext.SingleLine(chip.Label()))
 	return edit
 }
 
@@ -148,7 +149,7 @@ func (p *passageView) quoteNearCaret() *api.ReviewComment {
 // its lines, so a changed, renamed or deleted file shows the same excerpt.
 func (p *passageView) openCodeQuote(chip api.ReviewComment) {
 	last, _ := codeLine(chip.Excerpt, len(chip.Excerpt))
-	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: api.ReviewPageRequest{Kind: "code-quote"},
+	p.diff = &checkoutDiff{owner: p, ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: api.ReviewPageRequest{Kind: "code-quote"},
 		book:  capturedPage(api.ReviewPage{Blocks: []api.ReviewBlock{{ID: chip.ID, Source: chip.Source, VisibleText: chip.Excerpt}}}),
 		width: p.width, height: p.height, saved: &chip,
 		marks: []codeMark{{id: chip.ID, end: bookPos{0, last}, label: "note", note: chip.Comment}}}
@@ -166,12 +167,13 @@ func (p *passageView) openCurrentLines() tea.Cmd {
 	}
 	capability := map[string]string{"workspace-file": api.ReviewWorkspaceFileCapability, "workspace-diff": "workspace-diff", "edits": "edits"}[origin.Reader]
 	if capability != "" && (!p.canReadDiff(capability) || origin.WorkspaceCWD != "" && origin.WorkspaceCWD != p.latest.WorkspaceCWD) {
-		m.notice = "its source is not open in this conversation · this is the saved copy"
+		m.windowStatus().fail("its source is not open in this conversation · this is the saved copy")
 		return nil
 	}
 	request := origin.Request(pageRequest(p.ref, "", nil, "").Target, p.latest.Epoch, p.latest.Conversation)
 	request.CodeQuote = &api.ReviewCodeQuote{ID: chip.ID, Revision: chip.Revision, Start: origin.Start, End: origin.End, Comment: chip.Comment, Open: true}
-	m.loading, m.notice = true, "reading current lines…"
+	m.loading = true
+	m.windowStatus().begin()
 	return m.ask(request)
 }
 
@@ -182,7 +184,7 @@ func (p *passageView) showCurrentLines(r codeQuoteResult) {
 	saved := r.view
 	request := r.request
 	request.CodeQuote = nil
-	live := &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: request, cursor: request.Cursor,
+	live := &checkoutDiff{owner: p, ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: request, cursor: request.Cursor,
 		book: capturedPage(r.page), width: p.width, height: p.height, parent: saved}
 	if r.err == nil && reflect.DeepEqual(r.page.ReviewComment, saved.saved) {
 		live.mark(saved.saved, "")
@@ -190,17 +192,17 @@ func (p *passageView) showCurrentLines(r codeQuoteResult) {
 	saved.loading = false
 	switch {
 	case staleSource(r.err):
-		saved.notice = "the source changed after these lines were saved"
+		p.fail("the source changed after these lines were saved" + " · this is the saved copy")
 	case r.err != nil:
-		saved.notice = reviewError(r.err)
+		p.fail(reviewError(r.err) + " · this is the saved copy")
 	case len(live.marks) == 0:
-		saved.notice = "the source did not verify the saved lines"
+		p.fail("the source did not verify the saved lines" + " · this is the saved copy")
 	default:
 		if request.Epoch != "" {
 			live.workspace = p.latest.WorkspaceCWD
 		}
-		p.diff, saved.notice = live, ""
+		p.diff = live
 		return
 	}
-	saved.notice += " · this is the saved copy"
+
 }

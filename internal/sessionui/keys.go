@@ -98,7 +98,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
-		action, back := p.lifecycle.key(message)
+		action, back := p.lifecycle.key(message, m.statusWidth())
 		if back {
 			p.lifecycle = nil
 			return m.searchConversations(p.query)
@@ -128,6 +128,8 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if pressed == "ctrl+r" {
+		m.status.begin()
+		m.leaveClose()
 		return m.refreshManually()
 	}
 	// Any other key closes a question, so stray typing cannot hold it open for a
@@ -145,20 +147,16 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 // press is an admitted key's entry pressed, by its key or by a click on a
 // tab: its refusal said, or its action.
 func (m *model) press(entry key) tea.Cmd {
+	if _, asking := m.actionStatus().(statusQuestion); !asking && !entry.keepsResult {
+		m.status.begin()
+		m.leaveClose()
+	}
 	if refusal := entry.refusal(m); refusal != "" {
 		if entry.onRefusal != nil {
 			entry.onRefusal(m)
 		}
 		m.refuse(refusal)
 		return nil
-	}
-	// A key typed at the list answers its notice and caption. An option key
-	// from inside a session or a reader leaves them to what it opens.
-	if !m.rail.state.StageKeys && m.managed == nil {
-		if m.notice != "" && len(m.chrome().notices) == 0 {
-			m.inform("")
-		}
-		m.feedback = actionCaption{}
 	}
 	return entry.act(m)
 }
@@ -167,8 +165,7 @@ func (m *model) press(entry key) tea.Cmd {
 // retires what it owns.
 func (m *model) closeFold() {
 	for m.fold.kind != foldNone {
-		if d := m.fold.branch; d != nil {
-			d.cancel()
+		if m.fold.branch != nil {
 			m.fold = fold{}
 			return
 		}
@@ -184,6 +181,7 @@ type key struct {
 	group       string
 	rank        int
 	keep        bool
+	keepsResult bool
 	can         func(*model) string
 	onRefusal   func(*model)
 	act         func(*model) tea.Cmd
@@ -206,7 +204,7 @@ func (m *model) keys() []key {
 		case m.parkedWrite != nil && m.fold.kind == foldDetails:
 			return m.detailKeys()
 		case m.parkedWrite != nil && m.fold.kind == foldNone && len(m.history) > 0:
-			return m.parkedReportKeys()
+			return m.parkedDraftKeys()
 		default:
 			return nil
 		}
@@ -231,8 +229,13 @@ func (m *model) keys() []key {
 		entries = m.branchKeys()
 	case m.fold.kind == foldConfirm:
 		entries = []key{
-			{keys: []string{"enter", "y"}, show: "enter", label: "send", rank: 1,
-				can: (*model).confirmRefusal,
+			{keys: []string{"y"}, show: "y", label: "send", rank: 1,
+				can: func(m *model) string {
+					if !m.statusPresentation().questionFits {
+						return "enlarge to confirm"
+					}
+					return m.confirmRefusal()
+				},
 				act: func(m *model) tea.Cmd {
 					question := m.fold
 					m.fold = fold{}
@@ -276,10 +279,10 @@ func (m *model) keys() []key {
 			m.newTabKey(),
 			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
 				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
-			{keys: []string{"up"}, show: "↑↓", label: "move", rank: 3,
+			{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "move", rank: 3,
 				act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(-1); return nil }},
-			{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(1); return nil }},
-			{keys: []string{"backspace"}, act: (*model).backspace},
+			{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(1); return nil }},
+			{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 				act: func(m *model) tea.Cmd { m.endSearch(); return nil }},
 		}
@@ -373,7 +376,6 @@ func (m *model) tableKeys() []key {
 			act: func(m *model) tea.Cmd {
 				m.form = draft
 				m.fold = fold{kind: foldTerminal}
-				m.inform("")
 				return nil
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
@@ -414,16 +416,16 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
 		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: func(m *model) tea.Cmd { m.openParent(); return nil }},
 
-		{keys: []string{"tab"}, show: "tab", label: "next needing input", group: "session", rank: 4,
+		{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "next needing input", group: "session", rank: 4,
 			can: queuedGuard(1), act: queuedMove(1)},
-		{keys: []string{"shift+tab"}, show: "shift-tab", label: "previous", group: "session",
+		{keys: []string{"shift+tab"}, keepsResult: true, show: "shift-tab", label: "previous", group: "session",
 			can: queuedGuard(-1), act: queuedMove(-1)},
-		{keys: []string{"up", "k"}, show: "↑↓ jk", label: "move", group: "browser",
+		{keys: []string{"up", "k"}, keepsResult: true, show: "↑↓ jk", label: "move", group: "browser",
 			act: func(m *model) tea.Cmd { m.move(-1); return nil }},
-		{keys: []string{"down", "j"}, act: func(m *model) tea.Cmd { m.move(1); return nil }},
-		{keys: []string{"left", "h"}, show: "←→ hl", label: "step view", group: "browser",
+		{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.move(1); return nil }},
+		{keys: []string{"left", "h"}, keepsResult: true, show: "←→ hl", label: "step view", group: "browser",
 			act: func(m *model) tea.Cmd { m.step(-1); return nil }},
-		{keys: []string{"right", "l"}, act: func(m *model) tea.Cmd { m.step(1); return nil }},
+		{keys: []string{"right", "l"}, keepsResult: true, act: func(m *model) tea.Cmd { m.step(1); return nil }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", group: "browser",
 			act: (*model).refreshManually},
 		{keys: []string{"e"}, show: "e", label: "open in editor", group: "session",
@@ -443,7 +445,7 @@ func (m *model) tableKeys() []key {
 		for _, k := range entries {
 			switch k.keys[0] {
 			case "enter":
-				if row := m.selectedEntry(); row != nil && row.key.kind == browserReport {
+				if row := m.selectedEntry(); row != nil && row.key.kind == browserDraft {
 					navigation = append(navigation, k)
 				}
 			case "up", "down", "ctrl+r", "?", "q", "U", "u", "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
@@ -496,7 +498,11 @@ func (m *model) visitKeys() []key {
 func (m *model) refreshManually() tea.Cmd {
 	m.usageLane.trailing = true
 	m.quotaDetails.next = time.Time{}
-	return m.refresh(true)
+	inventory := m.refresh(true)
+	if m.fold.kind == foldNone && (len(m.savedBrowser.problems) > 0 || m.savedBrowser.pendingProblem != "") {
+		return tea.Batch(inventory, m.invalidateSavedCatalog(), m.readSavedReminders())
+	}
+	return inventory
 }
 
 func (m *model) usageKey(rank int) key {
@@ -534,7 +540,7 @@ func rowGuard(action string) func(*model) string {
 	return func(m *model) string {
 		row := m.selectedRow()
 		if row == nil {
-			return "no session selected; nothing was sent."
+			return "no session selected"
 		}
 		if row.Available && (row.Session.Open.Kind == "unsupported" || action == "interrupt" || action == "close") {
 			if reason := sessionSurfaceRefusal(row); reason != "" {
@@ -570,8 +576,8 @@ func (m *model) attach() tea.Cmd {
 	switch row.key.kind {
 	case browserSession, browserRaw, browserTask, browserDecision:
 		return m.openBrowserEntry(*row)
-	case browserReport:
-		return m.openBrowserReport(*row)
+	case browserDraft:
+		return m.openBrowserDraft(*row)
 	case browserPending, browserSaved, browserSource:
 		return m.actSavedBrowser(*row, false)
 	}
@@ -643,11 +649,11 @@ func (m *model) interruption() fold {
 	}
 }
 
-const attachSize = "attach refused: the window must be 20–1024 columns and 5–512 rows"
+const attachSize = "enlarge to attach"
 
 func (m *model) attachRefusal() string {
 	if !m.stageFits() {
-		return attachSize + "; nothing was sent."
+		return attachSize
 	}
 	return ""
 }

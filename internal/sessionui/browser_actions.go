@@ -155,8 +155,8 @@ func (m *model) liveActionKeys() []key {
 		return nil
 	}
 	return []key{
-		{keys: []string{"up"}, show: "↑↓", label: "choose", act: func(*model) tea.Cmd { return move(-1) }},
-		{keys: []string{"down", "tab"}, act: func(*model) tea.Cmd { return move(1) }},
+		{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "choose", act: func(*model) tea.Cmd { return move(-1) }},
+		{keys: []string{"down", "tab"}, keepsResult: true, act: func(*model) tea.Cmd { return move(1) }},
 		{keys: []string{"enter"}, show: "enter", label: "open", rank: 1, act: func(*model) tea.Cmd { return m.runBrowserAction(m.fold.browser, m.liveActions()[m.fold.actionIndex]) }},
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { m.fold = fold{}; return nil }},
 	}

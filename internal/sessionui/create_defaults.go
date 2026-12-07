@@ -20,7 +20,7 @@ import (
 type draftDefaults struct {
 	host, cwd, profile string
 	page               api.NewThreadDefaults
-	problem            string
+	problem, status    string
 	editor             *newThreadEditor
 }
 
@@ -136,7 +136,7 @@ func (m *model) newThreadLabel() string {
 	v := m.defaultsCurrent()
 	if v == nil || v.page.DefaultsRevision == "" {
 		if v != nil && v.problem != "" {
-			return "defaults unavailable · ctrl-e to retry"
+			return "ctrl-e to retry defaults"
 		}
 		return "reading new-thread defaults…"
 	}
@@ -179,7 +179,7 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 		}
 		r.editor.waiting = false
 		if r.err != nil {
-			v.problem = r.err.Error()
+			v.problem = reviewError(r.err)
 			return nil
 		}
 		if r.saved {
@@ -194,7 +194,7 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 	}
 	v.page = r.page
 	if r.err != nil {
-		v.problem = r.err.Error()
+		v.problem = reviewError(r.err)
 	}
 	return nil
 }
@@ -415,6 +415,7 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 		v.problem = "machine returned a different setting. reload to check."
 		return
 	}
+	v.status = ""
 	previous := w.text
 	w.saved, w.text = r.window, ""
 	if n := r.window.AutoCompactWindow; n != nil {
@@ -429,20 +430,20 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 	}
 	v.problem = ""
 	if w.check {
-		v.problem = "saved window · " + value
+		v.status = "saved window · " + value
 		attempted := "profile default"
 		if n, err := strconv.Atoi(strings.TrimSpace(previous)); err == nil {
 			attempted = groupedWindow(n)
 		}
 		if attempted != value {
 			w.text = previous
-			v.problem += ". your edit · " + attempted + ". enter replaces it."
+			v.status += ". your edit · " + attempted + ". enter replaces it."
 		}
 		w.check = false
 	}
 	if r.saved {
 		w.open = false
-		v.problem = "saved · new conversations use " + value
+		v.status = "saved · new conversations use " + value
 	}
 }
 
@@ -548,7 +549,7 @@ func (m *model) newThreadEditorKeys() []key {
 		keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "reload", rank: 2, act: func(*model) tea.Cmd { return m.compactionWindow(false) }})
 		if w.saved != nil {
 			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "save", keep: true, act: func(*model) tea.Cmd { return m.compactionWindow(true) }},
-				key{keys: []string{"backspace"}, act: (*model).backspace},
+				key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 				key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 1, act: func(*model) tea.Cmd { m.editDefaultsText(func(string) string { return "" }); return nil }})
 		}
 		return keys
@@ -576,15 +577,15 @@ func (m *model) newThreadEditorKeys() []key {
 	}
 	keys := []key{
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.editor = nil; return nil }},
-		{keys: []string{"tab", "down"}, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
-		{keys: []string{"shift+tab", "up"}, act: func(*model) tea.Cmd { return step(-1) }},
+		{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
+		{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return step(-1) }},
 		apply,
-		{keys: []string{"backspace"}, act: (*model).backspace},
+		{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 	}
 	if e.field == 0 || e.field == 1 || e.field == 4 || e.field == 5 || (e.field == 2 && len(e.models) > 0) {
 		keys = append(keys,
-			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2, act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
-			key{keys: []string{"right"}, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
+			key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "choose", rank: 2, act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
+			key{keys: []string{"right"}, keepsResult: true, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
 		)
 	}
 	if e.field == 2 || e.field == 3 {
@@ -625,9 +626,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 		rows := []line{{{text: "summary window · " + m.newThreadProfileLabel(e.profile), bold: true}}, {{text: "new conversations only", role: quietRole}},
 			sessionFormField("tokens", value, width, true, false, true)}
 		info := "100,000–1,000,000 tokens. blank uses the profile default. claude sets the actual threshold. it may be lower."
-		if v.problem != "" {
-			info = v.problem
-		} else if w.loading {
+		if w.loading {
 			info = "waiting for machine…"
 		}
 		for _, text := range wrapped(info, width) {
@@ -686,11 +685,6 @@ func (m *model) newThreadEditorLines(width int) []line {
 	}
 	if e.field == 5 {
 		rows = append(rows, line{{text: "uses an extra provider request · claude applies changes on restart", role: quietRole}})
-	}
-	if v.problem != "" {
-		for _, text := range wrapped(displaytext.SingleLine(v.problem), width) {
-			rows = append(rows, line{{text: text, role: quietRole}})
-		}
 	}
 	if e.waiting {
 		rows = append(rows, line{{text: "waiting for machine…", role: quietRole}})

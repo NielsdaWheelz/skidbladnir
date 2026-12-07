@@ -119,7 +119,7 @@ func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
 		return tea.Quit
 	}
 	if err := tty.program.ReleaseTerminal(); err != nil {
-		p.notice = "could not release the reader terminal"
+		p.fail("could not release the reader terminal")
 		if err := tty.restore(); err != nil {
 			tty.err = err
 			return tea.Quit
@@ -129,6 +129,7 @@ func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
 	p.sendAfterEdit = nil
 	p.drag = false
 	p.retireCheckout()
+	m.leaveClose()
 	m.terminalLent = true
 	if r := m.recapFocus; r != nil {
 		r.event, r.focused = 0, false
@@ -150,16 +151,15 @@ func (m *model) restoreReaderTerminal(result readerTerminalEnded) tea.Cmd {
 	p := m.managed
 	m.terminalLent = false
 	if errors.Is(result.Err, terminalclient.ErrCloseRequested) && result.RestoreErr == nil {
-		cmd := p.closeViewedSession(&result.target)
-		if cmd != nil {
-			m.fold.branch.onCancel = func() tea.Cmd { return m.directTerminal(result.target) }
+		if d := p.closeViewedSession(&result.target); d != nil {
+			d.onCancel = func() tea.Cmd { return m.directTerminal(result.target) }
 		}
-		return cmd
+		return nil
 	}
 	if err := errors.Join(result.Err, result.RestoreErr); err != nil {
-		p.notice = reviewError(err)
+		p.fail(reviewError(err))
 	} else if result.NotificationErr != nil {
-		p.notice = "notifications unavailable"
+		p.fail("notifications unavailable")
 	}
 	return m.resumeReader(p)
 }

@@ -58,7 +58,7 @@ func (h *savedHistoryView) lines(source retainedSelection, room, width int) []li
 	case h.loading:
 		rows = []string{"reading saved messages…"}
 	case h.problem != "":
-		rows = wrapped(h.problem, width)
+		// The browser reports the failed read above its footer.
 	case len(h.page.Messages) == 0:
 		rows = []string{"no saved messages"}
 	default:
@@ -117,10 +117,10 @@ func (m *model) savedHistoryKeys(p *conversationPicker) []key {
 		}
 		return nil
 	}
-	keys = append(keys, key{keys: []string{"up"}, show: "↑↓", label: "read", act: func(*model) tea.Cmd { return scroll(-1) }}, key{keys: []string{"down"}, act: func(*model) tea.Cmd { return scroll(1) }})
+	keys = append(keys, key{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "read", act: func(*model) tea.Cmd { return scroll(-1) }}, key{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { return scroll(1) }})
 	if f := h.file; f != nil {
 		if f.pagedText() {
-			keys = append(keys, key{keys: []string{"left"}, show: "←→", label: "page", rank: 2, act: func(*model) tea.Cmd { f.showText(-1); return nil }}, key{keys: []string{"right"}, act: func(*model) tea.Cmd { f.showText(1); return nil }})
+			keys = append(keys, key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "page", rank: 2, act: func(*model) tea.Cmd { f.showText(-1); return nil }}, key{keys: []string{"right"}, keepsResult: true, act: func(*model) tea.Cmd { f.showText(1); return nil }})
 		}
 		if f.pin != nil {
 			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "open file", rank: 1, act: func(*model) tea.Cmd { return f.open() }})
@@ -147,7 +147,7 @@ func (m *model) savedHistoryKeys(p *conversationPicker) []key {
 		}
 		return nil
 	}
-	keys = append(keys, key{keys: []string{"left"}, show: "←→", label: "message", rank: 2, act: func(*model) tea.Cmd { return move(-1) }}, key{keys: []string{"right"}, act: func(*model) tea.Cmd { return move(1) }})
+	keys = append(keys, key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "message", rank: 2, act: func(*model) tea.Cmd { return move(-1) }}, key{keys: []string{"right"}, keepsResult: true, act: func(*model) tea.Cmd { return move(1) }})
 	if h.row >= len(h.page.Messages) {
 		return keys
 	}
@@ -159,7 +159,7 @@ func (m *model) savedHistoryKeys(p *conversationPicker) []key {
 			return cmd
 		}})
 		if len(msg.LinkedFiles) > 1 {
-			keys = append(keys, key{keys: []string{"tab"}, show: "tab", label: "choose file", rank: 2, act: func(*model) tea.Cmd { h.link = (h.link + 1) % len(msg.LinkedFiles); h.top = 0; return nil }})
+			keys = append(keys, key{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "choose file", rank: 2, act: func(*model) tea.Cmd { h.link = (h.link + 1) % len(msg.LinkedFiles); h.top = 0; return nil }})
 		}
 	}
 	return keys

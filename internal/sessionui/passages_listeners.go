@@ -20,11 +20,11 @@ func (p *passageView) requestListeners(selection string) tea.Cmd {
 		input["listener"] = selection
 	}
 	d.mode = "listener-wait"
-	p.notice = ""
+	operation := p.browser.status.begin()
 	return func() tea.Msg {
 		var result api.TerminalListeners
 		err := p.client.Review(d.ctx, target.Machine, http.MethodPost, "/v1/sessions/"+target.TmuxID+"/terminal/"+op, input, &result)
-		return passageTerminalEvent{view: p, drawer: d, servers: &result, err: err}
+		return passageTerminalEvent{view: p, drawer: d, listenerOperation: operation, servers: &result, err: err}
 	}
 }
 
@@ -34,8 +34,11 @@ func (p *passageView) listenerKey(k string) tea.Cmd {
 		return nil
 	}
 	switch k {
-	case "esc":
-		p.notice = ""
+	case "n", "esc":
+		if k == "n" && d.mode != "listener-confirm" {
+			return nil
+		}
+
 		if d.mode == "listener-confirm" {
 			d.mode = "listeners"
 		} else {
@@ -54,14 +57,14 @@ func (p *passageView) listenerKey(k string) tea.Cmd {
 	case "enter":
 		if d.mode == "listeners" && len(d.servers) > 0 {
 			if reason := d.servers[d.row].Refusal; reason != "" {
-				p.notice = reason
+				p.fail(reason)
 				return nil
 			}
 			d.mode = "listener-confirm"
-			p.notice = ""
+
 		}
 	case "y":
-		if d.mode == "listener-confirm" {
+		if d.mode == "listener-confirm" && p.browser.statusPresentation().questionFits {
 			return p.requestListeners(d.servers[d.row].Identity)
 		}
 	}
@@ -72,14 +75,12 @@ func (p *passageView) paintListeners(line func(int, string)) {
 	d := p.terminalDrawer
 	line(1, "local listeners · "+d.choice.label)
 	if d.mode == "listener-wait" {
-		line(3, "checking selected terminal…")
 		return
 	}
 	if d.mode == "listener-confirm" {
 		row := d.servers[d.row]
-		line(3, fmt.Sprintf("stop %s · pid %d?", row.Command, row.PID))
+		line(3, row.Command)
 		line(4, net.JoinHostPort(row.Address, strconv.Itoa(row.Port)))
-		line(p.height-2, "y send TERM · esc cancel")
 		return
 	}
 	room := max(1, p.height-6)
@@ -92,8 +93,8 @@ func (p *passageView) paintListeners(line func(int, string)) {
 		}
 		line(3+i-top, fmt.Sprintf("%s%s · %s · pid %d", marker, net.JoinHostPort(row.Address, strconv.Itoa(row.Port)), row.Command, row.PID))
 	}
-	if len(d.servers) == 0 && p.notice == "" {
+	if len(d.servers) == 0 && p.browser.status.result == nil {
 		line(3, "no local TCP listeners in this shell")
 	}
-	line(p.height-2, "↑↓ choose · enter review stop · r refresh · esc back")
+	line(p.height-1, "↑↓ choose · enter review stop · r refresh · esc back")
 }

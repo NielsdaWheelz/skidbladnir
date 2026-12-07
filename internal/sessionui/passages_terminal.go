@@ -56,6 +56,7 @@ type passageTerminal struct {
 // Each result belongs to one drawer visit. A delayed frame cannot be adopted
 // by a reopened drawer or change the snapshot a user is selecting from.
 type passageTerminalEvent struct {
+	listenerOperation statusOperation
 	servers           *api.TerminalListeners
 	project           *api.ProjectActions
 	projectError      string
@@ -69,8 +70,9 @@ type passageTerminalEvent struct {
 }
 
 func (p *passageView) openHostTerminal() tea.Cmd {
+	p.browser.status.begin()
 	if p.latest.Conversation == nil || p.latest.Target == nil || !p.workCurrent || p.child != nil || p.note {
-		p.notice = "open a live main conversation to choose its host terminal"
+		p.fail("open a live main conversation to choose its host terminal")
 		return nil
 	}
 	d := p.newTerminalDrawer()
@@ -99,7 +101,7 @@ func (p *passageView) newTerminalDrawer() *passageTerminal {
 	d := &passageTerminal{ctx: ctx, cancel: cancel, origin: *p.latest.Conversation, epoch: p.latest.Epoch, mode: "loading", anchor: -1}
 	p.terminalDrawer = d
 	p.sendAfterEdit = nil
-	p.notice = ""
+
 	return d
 }
 
@@ -122,12 +124,12 @@ func (p *passageView) visitShell(choice shellChoice) tea.Cmd {
 	width, height := p.shellDimensions()
 	stage, err := compositor.OpenShellDrawer(d.ctx, p.stateDir, choice.target.Encode(), width, height)
 	if err != nil {
-		p.notice = err.Error()
+		p.fail(err.Error())
 		d.mode = "choose"
 		return nil
 	}
 	d.stage, d.choice, d.mode = stage, choice, "starting"
-	p.notice = ""
+
 	return p.nextShellFrame()
 }
 
@@ -169,9 +171,10 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 		d.servers = event.servers.Rows
 		d.row = 0
 		d.mode = "listeners"
-		p.notice = event.servers.Notice
 		if event.err != nil {
-			p.notice = "listener request unconfirmed · refresh on the local host"
+			p.browser.status.finish(event.listenerOperation, statusFailure{"listener request unconfirmed · refresh on the local host"})
+		} else if event.servers.Notice != "" {
+			p.browser.status.finish(event.listenerOperation, statusSuccess{event.servers.Notice})
 		}
 		return nil
 	}
@@ -182,18 +185,17 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 				d.stage.Close()
 			}
 			d.stage, d.mode = nil, "choose"
-			cmd := p.closeViewedSession(&choice.target)
-			if cmd != nil {
-				p.browser.fold.branch.onCancel = func() tea.Cmd {
+			if dialog := p.closeViewedSession(&choice.target); dialog != nil {
+				dialog.onCancel = func() tea.Cmd {
 					if p.visible() && p.terminalDrawer == d {
 						return p.visitShell(choice)
 					}
 					return nil
 				}
 			}
-			return cmd
+			return nil
 		}
-		p.notice = "host terminal unavailable · " + displaytext.SingleLine(event.err.Error())
+		p.fail("host terminal unavailable · " + displaytext.SingleLine(event.err.Error()))
 		p.closeHostTerminal()
 		return nil
 	}
@@ -216,7 +218,7 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 	k := key.String()
 	if k == "ctrl+]" || k == "esc" && d.mode == "running-command" {
 		if d.mode == "running-command" {
-			p.notice = "command outcome unknown · inspect the host terminals before running again"
+			p.fail("command outcome unknown · inspect the host terminals before running again")
 		}
 		p.closeHostTerminal()
 		return nil
@@ -275,7 +277,7 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 				d.frozen = d.frozen[:len(d.frozen)-1]
 			}
 			if len(d.frozen) == 0 {
-				p.notice = "no terminal output to select"
+				p.fail("no terminal output to select")
 				return nil
 			}
 			d.row = len(d.frozen) - 1
@@ -313,7 +315,7 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 			d.anchor = d.row
 		case "esc":
 			d.mode = "live"
-			p.notice = ""
+
 		case "enter":
 			return p.attachTerminalSelection()
 		}
@@ -325,7 +327,7 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 		named, text := shellKey(key)
 		if named != "" || text != "" {
 			if err := d.stage.Key(named, text); err != nil {
-				p.notice = "shell input unavailable"
+				p.fail("shell input unavailable")
 			}
 		}
 	}
@@ -364,11 +366,11 @@ func shellKey(key tea.KeyPressMsg) (string, string) {
 func (p *passageView) attachTerminalSelection() tea.Cmd {
 	d := p.terminalDrawer
 	if d.mode == "select" && d.anchor < 0 {
-		p.notice = "press space on the first line, then enter to attach"
+		p.inform("press space on the first line, then enter to attach")
 		return nil
 	}
 	if !p.workCurrent || p.latest.Conversation == nil || *p.latest.Conversation != d.origin || p.latest.Epoch != d.epoch || p.localUnavailable || p.note || p.child != nil || p.editorPending() || p.local.Edit != nil || p.local.Delivery != nil || p.local.WaitRevision != 0 || p.sending || p.local.Conflict || p.local.ID != d.editor || p.local.Revision != d.revision || !slices.EqualFunc(d.draft, p.local.Draft, passageSameSegment) {
-		p.notice = "draft or conversation changed · review it before attaching"
+		p.fail("draft or conversation changed · review it before attaching")
 		return nil
 	}
 	var first, last bookPos
@@ -399,7 +401,7 @@ func (p *passageView) attachTerminalSelection() tea.Cmd {
 	start, end := offset(first), offset(last)
 	selected := window[start:end]
 	if strings.TrimSpace(selected) == "" || len(selected) > api.ReviewTextLimit {
-		p.notice = "select a nonempty excerpt of at most 32 kib"
+		p.fail("select a nonempty excerpt of at most 32 kib")
 		return nil
 	}
 	prefix := window[:end]
@@ -409,14 +411,14 @@ func (p *passageView) attachTerminalSelection() tea.Cmd {
 	left, right := passageSplit(p.local.Draft, caret)
 	chip := api.ReviewSegment{Citation: &citation}
 	if _, err := review.RenderSegments(append(append(left, chip), right...)); err != nil {
-		p.notice = "excerpt and draft exceed the composer limit or contain unsupported text · select less"
+		p.fail("excerpt and draft exceed the composer limit or contain unsupported text · select less")
 		return nil
 	}
 	p.focus = passageEditor
 	cmd := p.changeEditor(caret, caret, []api.ReviewSegment{chip})
 	if cmd != nil {
 		p.closeHostTerminal()
-		p.notice = "terminal excerpt attached · enter sends the draft"
+		p.inform("terminal excerpt attached · enter sends the draft")
 	}
 	return cmd
 }
@@ -494,7 +496,7 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 			}
 			line(3+i-top, prefix+word)
 		}
-		line(p.height-2, "↑↓ choose · enter open · a project actions · esc close")
+		line(p.height-1, "↑↓ choose · enter open · a project actions · esc close")
 	default:
 		line(1, d.choice.label)
 		rows, wraps := d.frame, d.wraps
@@ -550,7 +552,6 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		if d.mode == "select" {
 			hint = "↑↓ line · space anchor · enter attach · esc cancel"
 		}
-		line(p.height-2, hint)
+		line(p.height-1, hint)
 	}
-	line(p.height-1, p.notice)
 }

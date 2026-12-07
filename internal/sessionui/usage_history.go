@@ -136,7 +136,6 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 		}
 		if msg.err != nil {
 			coverage.missing = true
-			text = append(text, label+" · usage history unavailable · "+reviewError(msg.err))
 			continue
 		}
 		p := msg.page
@@ -287,7 +286,7 @@ func (m *model) usageHistoryKeys() []key {
 			m.fold = fold{}
 			return nil
 		}},
-		{keys: []string{"tab"}, show: "tab", label: "model/time", rank: 1, act: func(*model) tea.Cmd { v.byTime = !v.byTime; v.offset = 0; return nil }},
+		{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "model/time", rank: 1, act: func(*model) tea.Cmd { v.byTime = !v.byTime; v.offset = 0; return nil }},
 		{keys: []string{"p"}, show: "p", label: "provider", rank: 2, act: func(m *model) tea.Cmd {
 			providers := []string{"", "Codex", "Claude"}
 			v.provider = providers[(slices.Index(providers, v.provider)+1)%len(providers)]
@@ -299,10 +298,10 @@ func (m *model) usageHistoryKeys() []key {
 			v.account = accounts[(slices.Index(accounts, v.account)+1)%len(accounts)]
 			return m.loadUsageHistory()
 		}},
-		{keys: []string{"up", "k"}, show: "↑↓", label: "scroll", act: func(*model) tea.Cmd { return scroll(-1) }},
-		{keys: []string{"down", "j"}, act: func(*model) tea.Cmd { return scroll(1) }},
-		{keys: []string{"pgup"}, act: func(*model) tea.Cmd { return scroll(-max(1, m.height/2)) }},
-		{keys: []string{"pgdown"}, act: func(*model) tea.Cmd { return scroll(max(1, m.height/2)) }},
+		{keys: []string{"up", "k"}, keepsResult: true, show: "↑↓", label: "scroll", act: func(*model) tea.Cmd { return scroll(-1) }},
+		{keys: []string{"down", "j"}, keepsResult: true, act: func(*model) tea.Cmd { return scroll(1) }},
+		{keys: []string{"pgup"}, keepsResult: true, act: func(*model) tea.Cmd { return scroll(-max(1, m.height/2)) }},
+		{keys: []string{"pgdown"}, keepsResult: true, act: func(*model) tea.Cmd { return scroll(max(1, m.height/2)) }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", act: (*model).loadUsageHistory},
 	}
 	for i, days := range []int{1, 7, 30, 90} {
@@ -337,8 +336,8 @@ func (m *model) usageMachineKeys() []key {
 	v := m.fold.usageHistory
 	return []key{
 		{keys: []string{"esc", "q"}, show: "esc", label: "cancel", act: func(*model) tea.Cmd { v.picking = nil; v.offset = 0; return nil }},
-		{keys: []string{"up", "k"}, act: func(*model) tea.Cmd { v.cursor = max(0, v.cursor-1); v.offset = max(0, v.cursor-3); return nil }},
-		{keys: []string{"down", "j"}, act: func(*model) tea.Cmd {
+		{keys: []string{"up", "k"}, keepsResult: true, act: func(*model) tea.Cmd { v.cursor = max(0, v.cursor-1); v.offset = max(0, v.cursor-3); return nil }},
+		{keys: []string{"down", "j"}, keepsResult: true, act: func(*model) tea.Cmd {
 			v.cursor = min(len(v.machines)-1, v.cursor+1)
 			v.offset = max(0, v.cursor-3)
 			return nil

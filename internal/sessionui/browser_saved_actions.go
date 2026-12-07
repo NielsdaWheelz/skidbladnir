@@ -99,7 +99,7 @@ func (m *model) savedBrowserKeys() []key {
 			key{keys: []string{"enter"}, show: "enter", label: choose, group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }},
 			key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "visibility", group: "session", rank: 2, act: func(m *model) tea.Cmd { return m.savedVisibility(&row) }})
 		if full {
-			keys = append(keys, key{keys: []string{"tab"}, show: "tab", label: "row actions", group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.openSavedActions(row) }})
+			keys = append(keys, key{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "row actions", group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.openSavedActions(row) }})
 		}
 	case browserPending, browserSource:
 		label := row.title
@@ -116,10 +116,8 @@ func (m *model) savedBrowserKeys() []key {
 				if b.settledExpanded {
 					label = "collapse"
 				}
-			case "unavailable", "empty":
+			case "empty":
 				label = "refresh catalog"
-			case "reminders":
-				label = "check reminders"
 			}
 		}
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: label, group: "browser", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }})
@@ -184,9 +182,7 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 			m.openSavedDetail(&row, "filters")
 		case "search":
 			m.savedBrowser.typing = true
-		case "reminders":
-			return m.readSavedReminders()
-		case "unavailable", "empty":
+		case "empty":
 			return m.invalidateSavedCatalog()
 		}
 		return nil
@@ -239,13 +235,6 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 		}
 	case "restore":
 		options = append(options, option("r", "restore and resume", func(m *model) tea.Cmd { return m.checkSavedWriter(p) }))
-	case "delete":
-		options = append(options, option("d", "delete permanently", func(m *model) tea.Cmd {
-			if p.target == nil || p.confirmDelete == nil {
-				return nil
-			}
-			return m.changeSavedConversation(*p.confirmDelete, "thread.delete_archived", true)
-		}))
 	case "bulk":
 		for _, k := range m.bulkConversationKeys(p) {
 			if !slices.Contains(k.keys, "esc") {
@@ -324,14 +313,30 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 		}
 		return m.closeSavedDetail(p)
 	}}
+	if p.screen == "delete" && p.confirmDelete != nil || p.bulkConfirm {
+		if p.sendingChange || m.triage.busy {
+			return nil
+		}
+		back.keys = []string{"n", "esc"}
+		back.show, back.label = "n", "cancel"
+		return []key{back, {keys: []string{"enter"}, show: "enter", label: "delete", act: func(m *model) tea.Cmd {
+			if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+				return nil
+			}
+			if p.bulkConfirm {
+				return m.runSelected(p, "delete", "")
+			}
+			return m.changeSavedConversation(*p.confirmDelete, "thread.delete_archived", true)
+		}}}
+	}
 	options := m.savedOptions(p)
 	keys := []key{back}
 	if p.sendingChange || p.planning || p.search != nil || p.lifecycle != nil || len(options) == 0 {
 		return keys
 	}
 	pick := p.savedChoice(options)
-	keys = append(keys, key{keys: []string{"up"}, show: "↑↓", label: "choose", rank: 2, act: func(*model) tea.Cmd { p.choice = options[max(0, pick-1)].id; return nil }},
-		key{keys: []string{"down"}, act: func(*model) tea.Cmd { p.choice = options[min(len(options)-1, pick+1)].id; return nil }})
+	keys = append(keys, key{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "choose", rank: 2, act: func(*model) tea.Cmd { p.choice = options[max(0, pick-1)].id; return nil }},
+		key{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { p.choice = options[min(len(options)-1, pick+1)].id; return nil }})
 	if pick >= 0 {
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: options[pick].label, rank: 1, can: options[pick].can, act: options[pick].act})
 	}
@@ -344,20 +349,17 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 }
 
 func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
-	title := map[string]string{"filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "checking for an existing writer…", "order": "reorder in this profile", "delete": "permanently delete native history?", "bulk": "selected chats"}[p.screen]
+	title := map[string]string{"filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "checking for an existing writer…", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
 	var out []line
-	if p.changeResult != nil {
-		out = append(out, p.changeResult.line())
-	}
-	if p.problem != "" {
-		out = append(out, line{{text: p.problem, role: goldRole}})
-	}
 	if p.bulk {
 		if text := m.triage.status(); text != "" {
 			out = append(out, line{{text: text}})
 		}
 		if p.bulkConfirm {
-			title = fmt.Sprintf("permanently delete %d selected app histories?", len(p.selected))
+			for _, selected := range p.selected {
+				out = append(out, line{{text: selected.title() + " on " + selected.scope.machine}})
+			}
+			return out[:min(capacity, len(out))]
 		}
 		if p.bulkCustom {
 			title = "wake at · local yyyy-mm-dd hh:mm  " + p.bulkWake

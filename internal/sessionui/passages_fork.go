@@ -71,7 +71,7 @@ func (p *passageView) openFork() tea.Cmd {
 	}
 	host, err := machine.Parse(p.ref.Machine)
 	if err != nil {
-		p.workNotice = "fork host unavailable"
+		p.workNotice, p.workNoticeFailed = "fork host unavailable", true
 		return nil
 	}
 	observe := fork.Opening
@@ -86,13 +86,13 @@ func (p *passageView) openFork() tea.Cmd {
 		fork.Opening = true
 		if !p.persist() {
 			fork.Opening = false
-			p.workNotice = p.notice
+			p.workNotice, p.workNoticeFailed = p.resultText()
 			return nil
 		}
 		cwd = fork.Trust.Target.CWD
 	}
 	p.workBusy = true
-	p.workNotice = "opening conversation result…"
+	p.workNotice, p.workNoticeFailed = "opening conversation result…", false
 	var conversation *api.ReviewConversation
 	if fork.Conversation.Thread != "" {
 		conversation = &fork.Conversation
@@ -141,7 +141,7 @@ func (p *passageView) checkForkWorkspace(fork *passageForkResult, grant bool) te
 	}
 	client, ctx := p.client, p.ctx
 	if fork.Trust == nil {
-		p.workBusy, p.workNotice = true, "checking the selected workspace…"
+		p.workBusy, p.workNotice, p.workNoticeFailed = true, "checking the selected workspace…", false
 		profile, account, cwd, id := fork.Profile, fork.Conversation.Account, fork.CWD, fork.ID
 		return func() tea.Msg {
 			trust, problem := inspectWorkspace(ctx, client, host, profile, account, cwd, id, true, false)
@@ -156,10 +156,10 @@ func (p *passageView) checkForkWorkspace(fork *passageForkResult, grant bool) te
 	fork.Trust.State = "unknown"
 	if !p.persist() {
 		fork.Trust.State = approval.State
-		p.workNotice = p.notice
+		p.workNotice, p.workNoticeFailed = p.resultText()
 		return nil
 	}
-	p.workBusy, p.workNotice = true, "checking the workspace decision…"
+	p.workBusy, p.workNotice, p.workNoticeFailed = true, "checking the workspace decision…", false
 	return func() tea.Msg {
 		outcome := approval.observe(ctx, client, host, grant)
 		return forkTrustResponse{view: p, fork: fork, result: &outcome}

@@ -308,17 +308,18 @@ func preparationLabel(a api.ReviewAttachment, source string, fileOnly bool) stri
 }
 
 func (p *passageView) openAttachmentPicker() {
+	p.browser.status.begin()
 	if p.local.Delivery != nil || p.sending {
-		p.notice = "check pending delivery before changing attachments"
+		p.fail("check pending delivery before changing attachments")
 		return
 	}
 	types := p.composerAttachmentTypes()
 	if len(types) == 0 && len(*p.composerAttachments(p.note)) == 0 && len(p.attachmentRecoveries(p.note)) == 0 {
-		p.notice = "attachments unavailable in this conversation"
+		p.fail("attachments unavailable in this conversation")
 		return
 	}
 	p.sendAfterEdit = nil
-	p.notice = ""
+
 	p.attachmentPicker = &passageAttachmentPicker{note: p.note}
 	if len(types) > 0 {
 		p.attachmentPicker.choices = []string{"attach"}
@@ -345,7 +346,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if key.String() == "alt+f" || key.String() == "ctrl+c" {
 		p.attachmentPicker = nil
-		p.notice = ""
+
 		return nil
 	}
 	if key.String() == "esc" {
@@ -354,14 +355,14 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 		} else {
 			p.attachmentPicker = nil
 		}
-		p.notice = ""
+
 		return nil
 	}
 	if picker.loading {
 		return nil
 	}
 	if picker.question != nil && (p.answer != picker.question || !p.questionAllowsFiles()) {
-		p.notice = "question changed · review it again"
+		p.fail("question changed · review it again")
 		return nil
 	}
 	files := p.pickerFiles(picker)
@@ -384,11 +385,11 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 				}
 				if picker.choices[picker.row] == "clipboard" {
 					if p.latest.Target == nil {
-						p.notice = "attachment destination unavailable"
+						p.fail("attachment destination unavailable")
 						return nil
 					}
 					picker.loading = true
-					p.notice = "reading clipboard image…"
+					p.inform("reading clipboard image…")
 					routes, prior := p.pickerAttachmentRoutes(picker), p.pickerPrevious(picker)
 					target, epoch := *p.latest.Target, p.latest.Epoch
 					return func() tea.Msg { return p.pickClipboardImages(picker, target, epoch, routes, prior) }
@@ -444,17 +445,17 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 func (p *passageView) preparePaths(picker *passageAttachmentPicker, paths []string) tea.Cmd {
 	prior := p.pickerPrevious(picker)
 	if len(paths) == 0 || len(prior)+len(paths) > api.ReviewAttachmentCount {
-		p.notice = "up to 100 attachments per message"
+		p.fail("up to 100 attachments per message")
 		return nil
 	}
 	routes := p.pickerAttachmentRoutes(picker)
 	if len(routes) == 0 {
-		p.notice = "attachments unavailable in this conversation"
+		p.fail("attachments unavailable in this conversation")
 		return nil
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
 	picker.loading, picker.cancelCapture = true, cancel
-	p.notice = "preparing " + filepath.Base(paths[0]) + "…"
+	p.inform("preparing " + filepath.Base(paths[0]) + "…")
 	target, epoch, cache := *p.latest.Target, p.latest.Epoch, p.attachmentCache()
 	return func() tea.Msg {
 		defer cancel()
@@ -500,34 +501,34 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 	picker.cancelCapture = nil
 	if event.captureTarget != nil && (p.latest.Target == nil || *p.latest.Target != *event.captureTarget || p.latest.Epoch != event.epoch) {
 		discard()
-		p.notice = "conversation changed during attachment selection"
+		p.fail("conversation changed during attachment selection")
 		return nil
 	}
 	if event.err != nil {
 		discard()
-		p.notice = event.err.Error()
+		p.fail(event.err.Error())
 		return nil
 	}
 	if picker.question != nil {
 		if p.answer != picker.question || !p.questionAllowsFiles() {
 			discard()
-			p.notice = "question changed · review it again"
+			p.fail("question changed · review it again")
 			return nil
 		}
 		if !p.questionFilesFit(event.files) {
 			discard()
-			p.notice = "question file limit reached"
+			p.fail("question file limit reached")
 			return nil
 		}
 	} else if picker.queue != nil {
 		if !p.queueFormCurrent(picker.queue) || !p.attachmentsFit("queue", picker.queue.queueFiles(append(slices.Clone(picker.queue.queue.added), event.files...))) {
 			discard()
-			p.notice = "these files do not fit this queued message"
+			p.fail("these files do not fit this queued message")
 			return nil
 		}
 	} else if p.latest.Target == nil || !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType) {
 		discard()
-		p.notice = "attachment type became unavailable"
+		p.fail("attachment type became unavailable")
 		return nil
 	}
 	files := slices.Clone(p.pickerFiles(picker))
@@ -547,7 +548,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 		}
 		if problem != "" {
 			discard()
-			p.notice = problem
+			p.fail(problem)
 			return nil
 		}
 	}
@@ -555,7 +556,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 		if !p.visible() || p.currentPastedFiles() != offer {
 			discard()
 			p.attachmentPicker = nil
-			p.notice = "draft changed · files kept out of draft"
+			p.fail("draft changed · files kept out of draft")
 			return nil
 		}
 	}
@@ -584,7 +585,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 				discard()
 				return nil
 			}
-			p.pastedFiles, p.attachmentPicker, p.notice = nil, nil, ""
+			p.pastedFiles, p.attachmentPicker = nil, nil
 			return cmd
 		}
 	}
@@ -594,7 +595,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) tea.Cmd {
 	}
 	picker.mime, picker.path = "", ""
 	picker.row = len(picker.choices) + len(p.selectedPickerFiles(picker)) - 1
-	p.notice = ""
+
 	if offer != nil {
 		p.pastedFiles, p.attachmentPicker = nil, nil
 	}
@@ -606,7 +607,7 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 	if page.Editor == nil || page.Target == nil || page.Epoch == "" || page.Editor.Pending != "" ||
 		page.Editor.ID != local.ID || page.Editor.Revision != local.Revision ||
 		local.Edit != nil || local.Conflict || local.Delivery != nil || p.sending || p.editing {
-		p.notice = "finish the current draft edit or send before changing files"
+		p.fail("finish the current draft edit or send before changing files")
 		return nil
 	}
 	previous := *local
@@ -616,7 +617,7 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 		left = passageJoin(append(left, change.segments...))
 		next := passageJoin(append(slices.Clone(left), right...))
 		if problem := composerProblem(next); problem != "" {
-			p.notice = problem
+			p.fail(problem)
 			return nil
 		}
 		local.Draft, local.Caret = next, passageDraftSize(left)
@@ -634,7 +635,7 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 		*local = previous
 		return nil
 	}
-	p.notice = "saving draft files…"
+	p.inform("saving draft files…")
 	return p.flushEditor()
 }
 
@@ -652,7 +653,7 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 			path = ansi.TruncateLeft(path, width-p.textW+3, "…")
 		}
 		stage(4, "> "+path)
-		stage(p.height-2, "enter attach · esc back")
+		p.paintModalFooter(stage, "enter attach · esc back")
 	} else {
 		var rows []string
 		for _, mime := range picker.choices {
@@ -708,16 +709,13 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 			}
 			stage(3+i, marker+displaytext.SingleLine(row))
 		}
-		for i, hint := range hints {
-			stage(p.height-1-len(hints)+i, hint)
-		}
+		p.paintModalFooter(stage, hints...)
 	}
-	stage(p.height-1, displaytext.SingleLine(p.notice))
 }
 
 func (p *passageView) stageAttachments(id string, req *api.ReviewDeliveryRequest, files []passageAttachment) tea.Cmd {
 	p.sending = true
-	p.notice = "uploading attachments…"
+	p.inform("uploading attachments…")
 	return func() tea.Msg {
 		staged, err := p.uploadAttachments(req.Target, req.Epoch, id, files, req.Mode == "queue")
 		return passageAttachmentsStaged{view: p, id: id, req: req, files: files, staged: staged, err: err}
@@ -773,7 +771,7 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 		}
 	}
 	if event.err != nil {
-		p.notice = event.err.Error()
+		p.fail(event.err.Error())
 		discardCopies()
 		return nil
 	}
@@ -787,13 +785,13 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 			!slices.Equal(matchingThreadReferences(p.local.Note, p.local.NoteThreads), req.ThreadReferences)) ||
 		!note && (p.local.Dirty || p.local.Edit != nil || p.local.Revision != req.EditorRevision ||
 			p.latest.Editor == nil || p.latest.Editor.Pending != "" || p.latest.Editor.Revision != req.EditorRevision) {
-		p.notice = "conversation or draft changed during upload · send again"
+		p.fail("conversation or draft changed during upload · send again")
 		discardCopies()
 		return nil
 	}
 	for _, file := range event.files {
 		if err := file.stashUsable(p.latest.EnvironmentID, time.Now()); err != nil {
-			p.notice = err.Error()
+			p.fail(err.Error())
 			discardCopies()
 			return nil
 		}

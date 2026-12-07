@@ -79,7 +79,6 @@ type passageView struct {
 	clockTicking  bool
 	stoppedRoot   string
 	stopID        string
-	stopReceipt   actionCaption
 	requestSeen   map[string]requestAnchor
 	waiting       []passageActivity
 	waitingRow    int
@@ -88,153 +87,199 @@ type passageView struct {
 	clickedAnswer answerHit
 	clickedWork   func() tea.Cmd
 
-	keptCodeNote      string // note of a quote whose reader closed under it
-	clickedFigure     *passageFigureButton
-	figureButton      passageFigureButton
-	promptHit         promptHint
-	promptClick       promptHint
-	triage            *triageNotice
-	pasteTarget       string
-	pasteSequence     int
-	selection         *composerSelection
-	plainPaste        bool
-	outputActions     *passageOutputActions
-	linkedFile        *linkedFileView
-	promptEdit        *selectedPrompt
-	shellHit          shellViewport
-	terminalDrawer    *passageTerminal
-	lifecycle         *lifecycleMenu
-	commandsMenu      *passageCommandMenu
-	modelPicker       *passageModelPicker
-	historyCycle      *passageHistoryCycle
-	historyHint       *passageHistoryHint
-	detachPending     bool
-	detachEpoch       string
-	lastEscape        time.Time
-	stashPicker       *passageStashPicker
-	stashing          bool
-	rootPainted       bool
-	appPainted        string
-	appRun            string
-	appAttempted      string
-	appReadID         string
-	appReadFlight     string
-	parkedEpoch       string
-	pollGeneration    uint64
-	lastMaintenance   time.Time
-	readPainted       string
-	readAttempted     string
-	blurred           bool
-	transcript        *passageTranscript
-	work              *passageWorkPanel
-	wantedWork        *passageWorkVisit
-	detail            *passageDetail
-	workCurrent       bool
-	workBusy          bool
-	sideChatBusy      bool
-	switchBusy        bool
-	switchChoices     []api.Profile
-	switchRow         int
-	workNotice        string
-	editorResult      *passageWorkReceipt
-	editorResultText  string
-	windowGeneration  uint64
-	checkout          *checkout.Report
-	diff              *checkoutDiff
-	ground            *ground
-	gitError          string
-	gitReadAt         time.Time
-	gitLane           lane
-	gitReview         uint64
-	gitTargetMissing  bool
-	gitCopyReview     pointerTarget
-	seekGeneration    uint64
-	journal           string
-	journalSaved      bool
-	answer            *api.ReviewInteraction
-	answerTarget      api.ReviewTarget
-	answerEpoch       string
-	answerManaged     bool
-	answerForm        *passageActionForm
-	answerText        string
-	answerField       int
-	answerChoice      int
-	answerTop         int
-	answerBusy        string
-	answerFeedback    string
-	bindings          map[api.ReviewBindingItem]api.ReviewBinding
-	searching         bool
-	jumpBack          bool
-	chips             []passageChip
-	shelfFirst        int
-	shelfRows         int
-	composerY         int
-	browser           *model
-	familyShelf       passageFamilyShelf
-	appViewer         context.CancelFunc
-	ctx               context.Context
-	cancel            context.CancelFunc
-	client            *fleetclient.Client
-	ref               fleetclient.Reference
-	tabWriter         api.PeerForeground
-	name              string
-	profile           string
-	cwd               string
-	inventoryCWD      string
-	previous          *passageHistory
-	leave             func() tea.Msg
-	stateDir          string
-	local             passageEditorState
-	localUnavailable  bool
-	note              bool
-	editGeneration    uint64
-	editing           bool
-	sending           bool
-	queueReadInFlight bool
-	sendAfterEdit     *passageSendIntent
-	deliveryArm       freshContextArm
-	attachmentPicker  *passageAttachmentPicker
-	pastedFiles       *pastedFileOffer
-	attachmentPreview *attachmentPreview
-	workspacePicker   *passageWorkspacePicker
-	threadPicker      *passageThreadPicker
-	inputHistory      *passageInputHistory
-	child             *passageChild
-	width             int
-	height            int
-	focus             passageFocus
-	follow            bool
-	book              transcriptBook
-	window            api.ReviewPage
-	latest            api.ReviewPage
-	shelf             []api.ReviewCitation
-	row               int
-	notice            string
-	rows              []transcriptRow
-	startX            int
-	startY            int
-	textW             int
-	shelfX            int
-	shelfY            int
-	readButtons       []readingButton
-	clickedRead       readingButton
-	pressedRead       readingButton
-	revealMessage     bool
-	dragStart         transcriptPos
-	quoteDraft        *readingDraft
-	drag              bool
-	save              bool
-	copy              string
-	reading           bool
-	latestReading     bool
-	latestFailure     string
-	reveal            *passageReturn
-	seekCancel        context.CancelFunc
-	seekRequest       *api.ReviewPageRequest
-	inspectionTop     int
-	inspectionHeight  int
+	keptCodeNote                     string // note of a quote whose reader closed under it
+	clickedFigure                    *passageFigureButton
+	figureButton                     passageFigureButton
+	promptHit                        promptHint
+	promptClick                      promptHint
+	triage                           *triageNotice
+	pasteTarget                      string
+	pasteSequence                    int
+	selection                        *composerSelection
+	plainPaste                       bool
+	outputActions                    *passageOutputActions
+	linkedFile                       *linkedFileView
+	promptEdit                       *selectedPrompt
+	shellHit                         shellViewport
+	terminalDrawer                   *passageTerminal
+	lifecycle                        *lifecycleMenu
+	commandsMenu                     *passageCommandMenu
+	modelPicker                      *passageModelPicker
+	historyCycle                     *passageHistoryCycle
+	historyHint                      *passageHistoryHint
+	detachPending                    bool
+	detachEpoch                      string
+	lastEscape                       time.Time
+	stashPicker                      *passageStashPicker
+	stashing                         bool
+	rootPainted                      bool
+	appPainted                       string
+	appRun                           string
+	appAttempted                     string
+	appReadID                        string
+	appReadFlight                    string
+	parkedEpoch                      string
+	pollGeneration                   uint64
+	lastMaintenance                  time.Time
+	readPainted                      string
+	readAttempted                    string
+	blurred                          bool
+	transcript                       *passageTranscript
+	work                             *passageWorkPanel
+	wantedWork                       *passageWorkVisit
+	detail                           *passageDetail
+	workCurrent                      bool
+	workBusy                         bool
+	sideChatBusy                     bool
+	switchBusy                       bool
+	switchChoices                    []api.Profile
+	switchRow                        int
+	workNotice                       string
+	workNoticeFailed                 bool
+	editorResult                     *passageWorkReceipt
+	editorResultText                 string
+	windowGeneration                 uint64
+	checkout                         *checkout.Report
+	diff                             *checkoutDiff
+	ground                           *ground
+	gitError                         string
+	gitReadAt                        time.Time
+	gitLane                          lane
+	gitReview                        uint64
+	gitTargetMissing                 bool
+	gitCopyReview                    pointerTarget
+	seekGeneration                   uint64
+	journal                          string
+	journalSaved                     bool
+	answer                           *api.ReviewInteraction
+	answerTarget                     api.ReviewTarget
+	answerEpoch                      string
+	answerManaged                    bool
+	answerForm                       *passageActionForm
+	answerText                       string
+	answerField                      int
+	answerChoice                     int
+	answerTop                        int
+	answerBusy                       string
+	answerFeedback                   string
+	answerFailed                     bool
+	bindings                         map[api.ReviewBindingItem]api.ReviewBinding
+	searching                        bool
+	jumpBack                         bool
+	chips                            []passageChip
+	shelfFirst                       int
+	shelfRows                        int
+	composerY                        int
+	browser                          *model
+	sourceProblem                    string
+	workOperation, deliveryOperation statusOperation
+	receiptResult                    *statusResult // written while applying one operation’s reply on the UI thread
+	familyShelf                      passageFamilyShelf
+	appViewer                        context.CancelFunc
+	ctx                              context.Context
+	cancel                           context.CancelFunc
+	client                           *fleetclient.Client
+	ref                              fleetclient.Reference
+	tabWriter                        api.PeerForeground
+	name                             string
+	profile                          string
+	cwd                              string
+	inventoryCWD                     string
+	previous                         *passageHistory
+	leave                            func() tea.Msg
+	stateDir                         string
+	local                            passageEditorState
+	localUnavailable                 bool
+	note                             bool
+	editGeneration                   uint64
+	editing                          bool
+	sending                          bool
+	queueReadInFlight                bool
+	sendAfterEdit                    *passageSendIntent
+	deliveryArm                      freshContextArm
+	attachmentPicker                 *passageAttachmentPicker
+	pastedFiles                      *pastedFileOffer
+	attachmentPreview                *attachmentPreview
+	workspacePicker                  *passageWorkspacePicker
+	threadPicker                     *passageThreadPicker
+	inputHistory                     *passageInputHistory
+	child                            *passageChild
+	width                            int
+	height                           int
+	focus                            passageFocus
+	follow                           bool
+	book                             transcriptBook
+	window                           api.ReviewPage
+	latest                           api.ReviewPage
+	shelf                            []api.ReviewCitation
+	row                              int
+	rows                             []transcriptRow
+	startX                           int
+	startY                           int
+	textW                            int
+	shelfX                           int
+	shelfY                           int
+	readButtons                      []readingButton
+	clickedRead                      readingButton
+	pressedRead                      readingButton
+	revealMessage                    bool
+	dragStart                        transcriptPos
+	quoteDraft                       *readingDraft
+	drag                             bool
+	save                             bool
+	copy                             string
+	reading                          bool
+	latestReading                    bool
+	latestFailure                    string
+	reveal                           *passageReturn
+	seekCancel                       context.CancelFunc
+	seekRequest                      *api.ReviewPageRequest
+	inspectionTop                    int
+	inspectionHeight                 int
 }
 
+func (p *passageView) publish(r statusResult) {
+	if p.receiptResult != nil {
+		*p.receiptResult = r
+	} else if p.visible() {
+		p.browser.status.result = r
+	}
+}
+
+func (p *passageView) fail(text string) { p.publish(statusFailure{text}) }
+
+func (p *passageView) inform(text string) {
+	if text != "" {
+		p.publish(statusSuccess{text})
+	}
+}
+
+func (p *passageView) resultText() (string, bool) {
+	r := p.browser.status.result
+	if p.receiptResult != nil {
+		r = *p.receiptResult
+	}
+	switch v := r.(type) {
+	case statusFailure:
+		return v.text, true
+	case statusSuccess:
+		return v.text, false
+	}
+	return "", false
+}
+
+func (p *passageView) appendResult(suffix string) {
+	text, failed := p.resultText()
+	p.result(text+suffix, failed)
+}
+
+func (p *passageView) result(message string, failed bool) {
+	if failed {
+		p.fail(message)
+	} else {
+		p.inform(message)
+	}
+}
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &passageView{now: time.Now, triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
@@ -385,17 +430,35 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 	}
 }
 
-type passageClipboardError struct{ err error }
+type passageClipboardError struct {
+	statusOperation
+	err error
+}
 
 func (p *passageView) copyText() tea.Cmd {
-	if command := viewerCopy(p.ctx, p.copy); command != nil {
+	if command := viewerCopy(p.ctx, p.copy, p.browser.status.begin()); command != nil {
 		return command
 	}
-	p.notice = "clipboard unavailable in this terminal"
+	p.fail("clipboard unavailable in this terminal")
 	return nil
 }
 
 func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// A late reply still settles its domain state. The original operation alone
+	// can publish the result into the window shared by the reader and checkout.
+	if r, ok := msg.(interface{ receiptOperation() statusOperation }); ok {
+		var result statusResult
+		p.receiptResult = &result
+		defer func() {
+			p.receiptResult = nil
+			if result != nil {
+				p.browser.status.finish(r.receiptOperation(), result)
+			}
+		}()
+	}
+	if _, blurred := msg.(tea.BlurMsg); blurred {
+		p.leaveStatusQuestion()
+	}
 	priorEdit := p.local.Edit
 	if p.historyCycle != nil {
 		if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "esc" || k.String() == "ctrl+c") {
@@ -422,14 +485,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.terminalDrawer == nil || p.terminalDrawer.mode != "live" {
 			if p.detachPending {
 				p.detachPending = false
-				p.notice = ""
+
 				if p.detachEpoch == p.latest.Epoch {
 					switch k.String() {
 					case "d":
 						return p, p.detach()
 					case "x":
 						if p.terminalDrawer == nil {
-							return p, p.closeViewedSession(nil)
+							p.closeViewedSession(nil)
+							return p, nil
 						}
 					}
 				}
@@ -438,10 +502,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if k.String() == "ctrl+b" {
 				p.detachPending = true
 				p.detachEpoch = p.latest.Epoch
-				p.notice = "d detach · any other key cancels"
-				if p.terminalDrawer == nil {
-					p.notice = "d detach · x close session"
-				}
 				return p, nil
 			}
 		}
@@ -449,14 +509,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.lastEscape = time.Time{}
 		if p.detachPending {
 			p.detachPending = false
-			p.notice = ""
+
 		}
 	}
 
 	switch msg.(type) {
 	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg:
 		p.wantedWork = nil
-		p.stopReceipt = actionCaption{}
 	}
 
 	// The keystroke that adopts a history entry can also submit it. Later
@@ -465,7 +524,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch input := msg.(type) {
 		case tea.KeyPressMsg:
 			if input.String() != "ctrl+]" {
-				p.notice = "finishing stash edit · ctrl+] closes the reader"
+				p.inform("finishing stash edit · ctrl+] closes the reader")
 				return p, p.flushEditor()
 			}
 		case tea.PasteMsg, tea.MouseMsg:
@@ -525,9 +584,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.MouseMsg:
 			if picker := p.diff.basePicker; picker != nil {
 				click, ok := value.(tea.MouseClickMsg)
-				if ok && click.Button == tea.MouseLeft && !p.diff.loading && click.Y >= 2 && click.Y < p.diff.height-1 {
+				if ok && click.Button == tea.MouseLeft && !p.diff.loading && click.Y >= 2 && click.Y < p.diff.height-2 {
 					matches := picker.matches()
-					at := max(0, picker.at-p.diff.height+4) + click.Y - 2
+					at := max(0, picker.at-p.diff.height+5) + click.Y - 2
 					if at < len(matches) {
 						return p, p.diff.fetchBase(matches[at], "")
 					}
@@ -570,6 +629,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case triageBatch:
 		event.notice.accept(event)
+		if event.notice.problem != "" && p.lifecycle == nil {
+			p.fail(event.notice.problem)
+		}
 		if p.lifecycle != nil {
 			return p, p.lifecycle.send(nil, true)
 		}
@@ -589,7 +651,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.gitCopyReview.kind = pointerVisitReview
 			p.gitCopyReview.source = fleetclient.Reference{}
 			if event.target.kind == pointerCopyReview {
-				p.notice = "could not copy pr url"
+				p.fail("could not copy pr url")
 			}
 		}
 	case readingMessageResult:
@@ -607,9 +669,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passagePlanDownloaded:
 		if p.detail == event.detail {
 			if event.err != nil {
-				p.notice = "could not download plan · " + event.err.Error()
+				p.fail("could not download plan · " + event.err.Error())
 			} else {
-				p.notice = "downloaded " + event.path
+				p.inform("downloaded " + event.path)
 			}
 		}
 	case linkedFileRead:
@@ -694,16 +756,16 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, nil
 	case passageWorkResult:
 		pending := p.local.WorkReceipt
-		receipt := p.selectedPlanReceipt()
-		planSave := receipt != nil && receipt.ID == event.id
 		cmd := p.settleWork(event)
 		p.observeModelResult(event)
-		if planSave && event.view == p {
-			p.notice = p.workNotice
-		}
 		if event.view == p && pending != nil && pending.ID == event.id && pending.Action.Operation == api.ReviewWorkspaceEditorOperation {
 			p.editorResult, p.editorResultText = pending, editorLabel(pending)+" · "+p.workNotice
-			p.notice = p.editorResultText
+			if p.workNoticeFailed {
+				p.fail(p.editorResultText)
+				p.editorResultText = "" // The feedback row holds the failure.
+			} else {
+				p.inform(p.editorResultText)
+			}
 		}
 		return p, cmd
 	case passageQuestionStaged:
@@ -716,9 +778,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case passageControlAnswer:
 		if event.view == p && event.err != nil {
-			p.notice = reviewError(event.err)
+			p.fail(reviewError(event.err))
 			if p.work != nil {
-				p.workNotice = p.notice
+				p.workNotice, p.workNoticeFailed = p.resultText()
 			}
 		}
 	case passageBindings:
@@ -733,14 +795,14 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passageAppClosed:
 		if event.view == p {
 			p.appViewer = nil
-			p.notice = ""
+
 			if event.err != nil {
-				p.notice = reviewError(event.err)
+				p.fail(reviewError(event.err))
 			}
 		}
 	case passageClipboardError:
 		if event.err != nil {
-			p.notice = "could not copy passage"
+			p.fail("could not copy passage")
 		}
 	case passageFlush:
 		if event.view == p && event.generation == p.editGeneration {
@@ -766,9 +828,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			h.saving = false
 			switch {
 			case event.err != nil:
-				p.notice = reviewError(event.err)
+				p.fail(reviewError(event.err))
 			case event.result.State != "applied":
-				p.notice = "draft changed · reopen input history"
+				p.fail("draft changed · reopen input history")
 			case p.latest.Target == nil || *p.latest.Target != h.target || p.latest.Epoch != h.epoch:
 				p.inputHistory = nil
 			default:
@@ -778,7 +840,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					p.observeEditor(&event.result.Editor)
 					p.local.Caret = event.result.Caret
 				}
-				p.notice = "previous input restored · edit or send"
+				p.inform("previous input restored · edit or send")
 			}
 		}
 	case passageThreadResponse:
@@ -793,13 +855,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case forkTrustResponse:
 		if p.local.Fork == event.fork {
 			p.workBusy = false
-			p.workNotice = event.problem
+			p.workNotice, p.workNoticeFailed = event.problem, true
 			if event.result != nil {
 				previous := event.fork.Trust
 				event.fork.Trust = event.result
 				if !p.persist() {
 					event.fork.Trust = previous
-					p.workNotice = p.notice
+					p.workNotice, p.workNoticeFailed = p.resultText()
 				}
 			}
 		}
@@ -871,7 +933,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, p.pointer(event)
 	case tea.PasteMsg:
 		if p.local.Switch != nil {
-			p.notice = "provider switch pending"
+			p.inform("provider switch pending")
 			return p, nil
 		}
 		if m := p.commandsMenu; m != nil {
@@ -898,7 +960,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			} else if d.mode == "live" {
 				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
-					p.notice = "shell paste unavailable"
+					p.fail("shell paste unavailable")
 				}
 			}
 			return p, nil
@@ -964,9 +1026,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (p *passageView) takePlainPaste() bool {
 	plain := p.plainPaste
-	if plain && p.notice == "next paste stays inline" {
-		p.notice = ""
-	}
 	p.plainPaste = false
 	return plain
 }
@@ -1039,7 +1098,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.terminalKey(key)
 	}
 	if p.lifecycle != nil && key.String() != "ctrl+]" {
-		cmd, back := p.lifecycle.key(key)
+		cmd, back := p.lifecycle.key(key, p.browser.statusWidth())
 		if back {
 			p.lifecycle = nil
 		}
@@ -1081,7 +1140,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		if key.Text == "/" && p.focus == passageEditor && !p.note && p.child == nil && p.answer == nil && len(p.switchChoices) == 0 && passageDraftSize(p.local.Draft) == 0 && len(p.local.MainThreads) == 0 {
 			return p.openCommands()
 		}
-		p.notice = "provider switch pending · /switch checks it"
+		p.inform("provider switch pending · /switch checks it")
 		return nil
 	}
 	if len(p.switchChoices) > 0 && key.String() != "ctrl+]" {
@@ -1135,7 +1194,7 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 		p.sendAfterEdit = nil
 		if p.seekCancel != nil {
 			p.windowGeneration++
-			p.notice = ""
+
 			return p.cancelSeek()
 		}
 		if p.jumpBack {
@@ -1148,7 +1207,7 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 			if p.follow {
 				p.showPage(p.latest, true)
 			}
-			p.notice = ""
+
 			return nil
 		}
 		if cmd, handled := p.takePrompt(true); handled {

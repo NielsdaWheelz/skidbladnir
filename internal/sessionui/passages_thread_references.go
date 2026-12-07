@@ -84,11 +84,12 @@ func (p *passageView) recalledMainInput(note bool) *api.ReviewRecalledInput {
 }
 
 func (p *passageView) openThreadPicker() tea.Cmd {
+	p.browser.status.begin()
 	if !p.canReferenceThreads() {
 		return nil
 	}
 	if p.localUnavailable || p.local.Delivery != nil || p.sending || !p.note && (p.editorPending() || p.local.WaitRevision != 0) {
-		p.notice = "thread references unavailable for this draft"
+		p.fail("thread references unavailable for this draft")
 		return nil
 	}
 	p.sendAfterEdit = nil
@@ -103,7 +104,7 @@ func (p *passageView) searchThreadPicker() tea.Cmd {
 	picker := p.threadPicker
 	query := picker.query
 	picker.loading = true
-	p.notice = ""
+
 	if picker.pulls != nil {
 		return p.queryPullPicker(picker, "", "", "")
 	}
@@ -138,7 +139,7 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	}
 	if !p.threadPickerCurrent() {
 		p.threadPicker = nil
-		p.notice = "conversation changed · reopen thread references"
+		p.fail("conversation changed · reopen thread references")
 		return
 	}
 	if event.history != nil {
@@ -149,20 +150,20 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	}
 	picker.loading = false
 	if event.err != nil {
-		p.notice = reviewError(event.err)
+		p.fail(reviewError(event.err))
 		return
 	}
 	if event.pulls != nil {
 		picker.pulls, picker.row, picker.loaded = event.pulls, 0, event.query
-		p.notice = ""
+
 		if event.pulls.Unavailable {
-			p.notice = "some pull requests could not be refreshed"
+			p.fail("some pull requests could not be refreshed")
 		}
 		return
 	}
 	picker.threads, picker.row, picker.loaded = event.threads.Threads, 0, event.query
 	if n := len(event.threads.UnavailableEnvironmentIDs); n != 0 {
-		p.notice = fmt.Sprintf("%d linked environments unavailable", n)
+		p.fail(fmt.Sprintf("%d linked environments unavailable", n))
 	}
 }
 
@@ -181,7 +182,7 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "esc", "ctrl+c":
 		p.threadPicker = nil
-		p.notice = ""
+
 	case "up":
 		picker.row = max(0, picker.row-1)
 	case "down":
@@ -192,7 +193,7 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		if !p.threadPickerCurrent() {
 			p.threadPicker = nil
-			p.notice = "conversation changed · reopen thread references"
+			p.fail("conversation changed · reopen thread references")
 			return nil
 		}
 		if picker.loading {
@@ -213,7 +214,7 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 				slices.ContainsFunc(used, func(ref api.ReviewThreadReference) bool {
 					return ref.EnvironmentID == row.EnvironmentID && ref.ThreadID == row.ThreadID
 				}) {
-				p.notice = "thread reference unavailable or limit reached"
+				p.fail("thread reference unavailable or limit reached")
 				return nil
 			}
 			confirm.form.field = 0
@@ -229,7 +230,7 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		slot := p.threadReferences(picker.note)
 		current := matchingThreadReferences(*segments, *slot)
 		if len(current) >= 64 || row.EnvironmentID == picker.environment && row.ThreadID == picker.target.Thread {
-			p.notice = "thread reference unavailable or limit reached"
+			p.fail("thread reference unavailable or limit reached")
 			return nil
 		}
 		previous := *slot
@@ -244,7 +245,7 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		p.threadPicker = nil
-		p.notice = ""
+
 		return cmd
 	default:
 		p.threadPickerText(key.Key().Text)
@@ -270,10 +271,5 @@ func (p *passageView) paintThreadPicker(stage func(int, string)) {
 		stage(4+i, fmt.Sprintf("%s %s · %s · %s", focus, displaytext.SingleLine(row.Title),
 			displaytext.SingleLine(row.EnvironmentID), displaytext.SingleLine(row.ThreadID)))
 	}
-	stage(p.height-2, "enter searches or selects · esc closes")
-	if picker.loading {
-		stage(p.height-1, "reading threads…")
-	} else {
-		stage(p.height-1, p.notice)
-	}
+	p.paintModalFooter(stage, "enter searches or selects · esc closes")
 }

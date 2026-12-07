@@ -51,6 +51,7 @@ func (p *passageView) selectedDetailBlock() *api.ReviewBlock {
 }
 
 func (p *passageView) openDetail() tea.Cmd {
+	p.browser.status.begin()
 	block := p.selectedDetailBlock()
 	if block == nil {
 		return nil
@@ -62,7 +63,7 @@ func (p *passageView) openDetail() tea.Cmd {
 	p.detail = detail
 	if block.IsProposedPlan() {
 		detail.plan = &passagePlan{selected: selected}
-		p.notice = ""
+
 		return func() tea.Msg {
 			export, err := p.client.ReviewPlanExport(p.ctx, ref, detail.conversation, detail.epoch, selected)
 			return passageDetailRead{view: p, detail: detail, export: &export, err: err}
@@ -86,6 +87,21 @@ func (p *passageView) openDetail() tea.Cmd {
 	}
 }
 
+func (p *passageView) detailProblem() string {
+	d := p.detail
+	if d.figure != nil && d.figure.problem != "" {
+		return d.figure.problem
+	}
+	if d.problem != "" {
+		return d.problem
+	}
+	if p.latest.Conversation == nil || *p.latest.Conversation != d.conversation || p.latest.Epoch != d.epoch ||
+		(d.plan != nil || d.figure != nil) && !p.workCurrent {
+		return "conversation changed"
+	}
+	return ""
+}
+
 func (p *passageView) paintDetail(stage func(int, string)) {
 	detail := p.detail
 	if detail.plan != nil {
@@ -101,20 +117,17 @@ func (p *passageView) paintDetail(stage func(int, string)) {
 	} else {
 		stage(2, "item details")
 	}
-	switch {
-	case p.latest.Conversation == nil || *p.latest.Conversation != detail.conversation || p.latest.Epoch != detail.epoch:
-		stage(4, "conversation changed")
-	case detail.problem != "":
-		stage(4, displaytext.SingleLine(detail.problem))
-	case detail.block == nil:
-		stage(4, "opening item details…")
-	default:
-		p.paintDetailText(detail.block.VisibleText, stage)
+	if p.detailProblem() == "" {
+		if detail.block == nil {
+			stage(4, "opening item details…")
+		} else {
+			p.paintDetailText(detail.block.VisibleText, stage)
+		}
 	}
 	if detail.block != nil && len(detail.block.Figures) > 0 && p.planCurrent() {
 		p.paintFigureChoice(stage)
 	} else {
-		stage(p.height-2, "↑↓/pgup/pgdn read · esc back")
+		p.paintModalFooter(stage, "↑↓/pgup/pgdn read · esc back")
 	}
 }
 

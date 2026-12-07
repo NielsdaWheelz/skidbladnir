@@ -29,12 +29,10 @@ type quotaConfirmation struct {
 	id                        quotaReceiptKey
 	profile, machine, account string
 	input                     api.QuotaRedeem
-	useFocused                bool
+	operation                 statusOperation
 }
 
 type quotaReceiptKey struct{ fleet, profile string }
-type quotaReceipt struct{ account, message string }
-
 type quotaPrepareMsg struct {
 	generation uint64
 	value      api.QuotaPreparation
@@ -216,7 +214,7 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 	}
 	route, view := d.preparation.Route, d.preparation.View
 	count := route.Count
-	d.confirmation = &quotaConfirmation{
+	d.confirmation = &quotaConfirmation{operation: m.status.begin(),
 		id: quotaReceiptKey{m.usageFleet, d.key}, profile: m.quotaName(view), machine: route.Machine,
 		account: quotaAccount(view.AccountLabel, view.WorkspaceLabel, view.Plan),
 		input:   api.QuotaRedeem{AccountScope: route.AccountScope, Seat: route.Seat, Count: &count, Order: route.Order, Grant: *d.grant, RequestID: newUUID()},
@@ -227,16 +225,11 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 
 func (m *model) submitQuotaConfirmation() tea.Cmd {
 	d := &m.quotaDetails
-	frame := m.chrome()
-	if d.confirmation.useFocused && len(m.quotaDetailsHeader(max(0, frame.rowWidth-rowNameStart))) >= m.fold.capacity(frame.body) {
-		m.fail("grow the window to see this confirmation")
+	if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
 		return nil
 	}
 	confirmation := *d.confirmation
 	d.confirmation, d.offset = nil, 0
-	if !confirmation.useFocused {
-		return nil
-	}
 	route := d.preparation.Route
 	if confirmation.id != (quotaReceiptKey{m.usageFleet, d.key}) || route == nil || route.Order.Compare(confirmation.input.Order) != 0 ||
 		route.Machine != confirmation.machine || route.AccountScope != confirmation.input.AccountScope || route.Seat != confirmation.input.Seat ||
@@ -244,6 +237,7 @@ func (m *model) submitQuotaConfirmation() tea.Cmd {
 		!slices.ContainsFunc(m.selectableQuotaGrants(), confirmation.input.Grant.Equal) {
 		d.next = time.Time{}
 		d.preparation, d.grant = api.QuotaPreparation{}, nil
+		m.status.finish(confirmation.operation, statusFailure{"reset offer changed"})
 		return nil
 	}
 	d.pending = &confirmation
@@ -257,8 +251,8 @@ func (m *model) submitQuotaConfirmation() tea.Cmd {
 
 func (m *model) acceptQuotaRedemption(message quotaRedeemMsg) {
 	confirmation := message.confirm
-	if m.quotaReceipts == nil {
-		m.quotaReceipts = make(map[quotaReceiptKey]quotaReceipt)
+	if q := m.quotaDetails.pending; q == nil || q.input.RequestID != confirmation.input.RequestID {
+		return
 	}
 	text := "reset outcome unknown"
 	if failure := message.failure; failure != nil {
@@ -275,7 +269,11 @@ func (m *model) acceptQuotaRedemption(message quotaRedeemMsg) {
 			text = "no allowance eligible for reset"
 		}
 	}
-	m.quotaReceipts[confirmation.id] = quotaReceipt{account: confirmation.account, message: text}
+	if message.failure != nil {
+		m.status.finish(confirmation.operation, statusFailure{text + " · " + confirmation.account})
+	} else {
+		m.status.finish(confirmation.operation, statusSuccess{text + " · " + confirmation.account})
+	}
 	m.quotaDetails.pending = nil
 	m.quotaDetails.next = time.Time{}
 	m.usageLane.trailing = true
@@ -289,22 +287,20 @@ func (m *model) quotaDetailKeys() []key {
 	}
 	if d.confirmation != nil {
 		return []key{
-			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd { d.confirmation = nil; d.offset = 0; return nil }},
-			{keys: []string{"left", "shift+tab"}, show: "←", label: "cancel", act: func(m *model) tea.Cmd { d.confirmation.useFocused = false; return nil }},
-			{keys: []string{"right", "tab"}, show: "→", label: "use this reset", act: func(m *model) tea.Cmd { d.confirmation.useFocused = true; return nil }},
-			{keys: []string{"enter"}, show: "enter", label: "activate", keep: true, act: (*model).submitQuotaConfirmation},
-			{keys: []string{"up"}, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(-1); return nil }},
-			{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
+			{keys: []string{"n", "esc"}, show: "n", label: "cancel", keep: true, act: func(m *model) tea.Cmd { d.confirmation = nil; d.offset = 0; return nil }},
+			{keys: []string{"y"}, show: "y", label: "use reset", keep: true, act: (*model).submitQuotaConfirmation},
+			{keys: []string{"up"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(-1); return nil }},
+			{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
 			{keys: []string{"ctrl+r"}, act: (*model).refreshManually},
 		}
 	}
 	keys := []key{
 		{keys: []string{"h"}, show: "h", label: "history", rank: 1, act: func(m *model) tea.Cmd { return m.openUsageTab("history") }},
 		{keys: []string{"esc", "U"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { m.leaveQuotaDetails(); return nil }},
-		{keys: []string{"left"}, show: "←→", label: "profile", keep: true, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(-1) }},
-		{keys: []string{"right"}, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(1) }},
-		{keys: []string{"up"}, show: "↑↓", label: "scroll", rank: 2, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(-1); return nil }},
-		{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
+		{keys: []string{"left"}, keepsResult: true, show: "←→", label: "profile", keep: true, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(-1) }},
+		{keys: []string{"right"}, keepsResult: true, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(1) }},
+		{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "scroll", rank: 2, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(-1); return nil }},
+		{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 3, act: (*model).refreshManually},
 	}
 	keys = append(keys, key{keys: []string{"h"}, show: "h", label: "usage history", rank: 1, act: (*model).openUsageHistory})
@@ -315,7 +311,7 @@ func (m *model) quotaDetailKeys() []key {
 			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "review reset", keep: true, act: (*model).activateQuotaDetail})
 		}
 		if len(grants) > 1 || selected < 0 {
-			keys = append(keys, key{keys: []string{"tab"}, show: "tab", label: "next reset", rank: 4, act: func(m *model) tea.Cmd {
+			keys = append(keys, key{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "next reset", rank: 4, act: func(m *model) tea.Cmd {
 				d.grant = &grants[(selected+1)%len(grants)]
 				d.offset = 0
 				return nil

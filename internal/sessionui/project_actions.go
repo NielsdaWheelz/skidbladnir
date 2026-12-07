@@ -56,10 +56,7 @@ func (p *passageView) requestProjectAction(op string, row api.ProjectAction) tea
 		ev := passageTerminalEvent{view: p, drawer: d}
 		res := p.client.ProjectActions(d.ctx, machine, thread, op, req)
 		if !res.OK {
-			ev.projectError = res.Error.Message
-			if ev.projectError == "" {
-				ev.projectError = res.Error.Code
-			}
+			ev.projectError = reviewError(res.Error)
 			ev.projectSaveFailed = op == "save"
 			return ev
 		}
@@ -188,7 +185,6 @@ func (p *passageView) paintProjectActions(line func(int, string), width int) {
 		return
 	}
 	line(2, menu.view.Project)
-	line(3, menu.problem)
 	if d.mode == "project-edit" {
 		labels := []string{"name", "command", "on worktree create", "async setup", "on settle", "stop on settle"}
 		values := []string{menu.draft.Name, strconv.QuoteToASCII(menu.draft.Command)}
@@ -204,9 +200,6 @@ func (p *passageView) paintProjectActions(line func(int, string), width int) {
 		}
 		line(p.height-2, "tab field · space toggle · ctrl+s save · esc back")
 		return
-	}
-	if menu.problem == "" && menu.view.Problem != "" {
-		line(3, menu.view.Problem)
 	}
 	row, active := menu.choice()
 	if row.ID != "" {

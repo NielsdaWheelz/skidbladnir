@@ -46,14 +46,14 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 		r.page.Conversation == nil || *r.page.Conversation != scope.conversation || r.page.Epoch != scope.epoch ||
 		r.page.Session != scope.session || c == nil || c.Route != scope.session || c.WorkID != scope.work ||
 		review.ValidateSegments([]api.ReviewSegment{{Citation: c}}) != nil || len(c.Parts) != len(r.req.Seek.Parts) {
-		p.notice = "original selection unavailable"
+		p.fail("original selection unavailable")
 		return nil
 	}
 	var text strings.Builder
 	for i, wanted := range r.req.Seek.Parts {
 		actual := c.Parts[i]
 		if actual.Source != wanted.Source || actual.StartByte != wanted.StartByte || actual.EndByte != wanted.EndByte {
-			p.notice = "original selection changed"
+			p.fail("original selection changed")
 			return nil
 		}
 		if i > 0 && wanted.Source != c.Parts[i-1].Source {
@@ -62,10 +62,10 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 		text.WriteString(wanted.Text)
 	}
 	if c.Text != text.String() {
-		p.notice = "original selection changed"
+		p.fail("original selection changed")
 		return nil
 	}
-	p.notice = ""
+
 	if destination != nil {
 		editor, caret := p.editorText()
 		current := editor == destination.editor && *caret == destination.caret && slices.EqualFunc(*editor, destination.segments, passageSameSegment) &&
@@ -77,7 +77,7 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 				return cmd
 			}
 		}
-		p.notice = "draft changed or unavailable · quote kept in selections"
+		p.fail("draft changed or unavailable · quote kept in selections")
 	} else {
 		p.focus = passageShelf
 	}
@@ -393,7 +393,7 @@ func (p *passageView) receiveMessage(result readingMessageResult) tea.Cmd {
 		return nil
 	}
 	if result.err != nil {
-		p.notice = reviewError(result.err)
+		p.fail(reviewError(result.err))
 		return nil
 	}
 	if result.index >= 0 {

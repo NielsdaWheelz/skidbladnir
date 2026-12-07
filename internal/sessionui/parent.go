@@ -54,7 +54,6 @@ func (m *model) openParent() {
 	}
 	switch {
 	case editor == nil:
-		m.inform("")
 		return
 	case editor.retry != nil:
 		m.inform("parent change unconfirmed; reconcile or leave for later")
@@ -63,7 +62,6 @@ func (m *model) openParent() {
 	default:
 		m.inform("previous parent change pending · ctrl-e review")
 	}
-	m.fold.ownsNotice = true
 }
 
 // A parked draft belongs to its exact subject; it must not block independent
@@ -204,7 +202,7 @@ func (m *model) parentKeys() []key {
 		save.show = "enter"
 		entries = append(entries, save)
 		if e.review {
-			entries = append(entries, key{keys: []string{"shift+tab", "tab"}, show: "shift-tab", label: "back", rank: 2, act: func(*model) tea.Cmd { e.review = false; return nil }})
+			entries = append(entries, key{keys: []string{"shift+tab", "tab"}, keepsResult: true, show: "shift-tab", label: "back", rank: 2, act: func(*model) tea.Cmd { e.review = false; return nil }})
 		}
 		return entries
 	}
@@ -235,16 +233,15 @@ func (m *model) parentKeys() []key {
 				if !current.Equal(e.expected) {
 					e.expected = current
 					m.inform("parent changed; review choice")
-					m.fold.ownsNotice = true
 				}
 			}
 			e.review = true
 			return nil
 		}},
-		key{keys: []string{"left"}, show: "←→", label: "choose", rank: 3, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), true); return nil }},
-		key{keys: []string{"right"}, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), false); return nil }},
+		key{keys: []string{"left"}, keepsResult: true, show: "←→", label: "choose", rank: 3, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), true); return nil }},
+		key{keys: []string{"right"}, keepsResult: true, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), false); return nil }},
 		key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 4, act: func(*model) tea.Cmd { m.editParentQuery(""); return nil }},
-		key{keys: []string{"backspace"}, act: (*model).backspace},
+		key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 	)
 	return entries
 }
@@ -258,36 +255,32 @@ func (e *parentEditor) saveLabel() string {
 
 // The browser holds this opening until its request lands, even if the user
 // has parked the lost draft and moved on to another row or details.
-func (m *model) completeParent(subject string, result fleetclient.Result) {
+func (m *model) completeParent(operation statusOperation, subject string, result fleetclient.Result) {
 	e := m.parentEditor
 	closeLive := false
 	if m.pending.Operation == "settle-parent" {
 		e.settling = false
 		if !result.OK {
-			m.fail("previous parent change could not be settled")
-			m.fold.ownsNotice = m.fold.kind == foldParent
+			m.status.finish(operation, statusFailure{"previous parent change could not be settled"})
 			return
 		}
 		report := result.Value.(fleetclient.ParentEditResult)
 		if report.SettlementFailure != nil {
-			m.fail("previous parent change settlement pending; use ctrl-e to review")
-			m.fold.ownsNotice = true
+			m.status.finish(operation, statusFailure{"previous parent change settlement pending; use ctrl-e to review"})
 			return
 		}
 		closeLive = e.committed()
 		e.pending = nil
 		switch {
 		case closeLive && report.CleanupFailure != nil:
-			m.inform("parent changed · former parent cleanup pending")
+			m.status.finish(operation, statusSuccess{"parent changed · former parent cleanup pending"})
 		case !closeLive && report.CleanupFailure != nil:
-			m.inform("previous parent change settled · former parent cleanup pending; review and save")
+			m.status.finish(operation, statusSuccess{"previous parent change settled · former parent cleanup pending; review and save"})
 		case !closeLive:
-			m.inform("previous parent change settled; review and save")
-			m.fold.ownsNotice = true
+			m.status.finish(operation, statusSuccess{"previous parent change settled; review and save"})
 		}
 	} else if !result.OK {
-		m.fail(subject + ": " + e.saveFailure(m.pending, *result.Error))
-		m.fold.ownsNotice = m.fold.kind == foldParent
+		m.status.finish(operation, statusFailure{subject + ": " + e.saveFailure(m.pending, *result.Error)})
 	} else {
 		report := result.Value.(fleetclient.ParentEditResult)
 		e.applied, e.retry, e.review = m.pending.ParentEdit, nil, false
@@ -301,8 +294,7 @@ func (m *model) completeParent(subject string, result fleetclient.Result) {
 			text += "; settlement pending · ctrl-e review"
 		}
 		if report.CleanupFailure != nil || !closeLive {
-			m.inform(text)
-			m.fold.ownsNotice = m.fold.kind == foldParent
+			m.status.finish(operation, statusSuccess{text})
 		}
 	}
 	if closeLive && m.fold.lost == nil && m.parkedWrite == nil {

@@ -5,7 +5,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
@@ -25,7 +24,7 @@ type sideSection struct {
 // them absorb changes in the checkout while the rule and button stay put.
 func (m *model) sideLines() []line {
 	const panelEdge = compositor.SideColumns - 1
-	height := m.rail.state.Rows
+	height := m.rail.state.Rows - 2
 	if height < 3 {
 		return nil
 	}
@@ -46,10 +45,7 @@ func (m *model) sideLines() []line {
 	var sections [3]sideSection
 	var files []checkout.SizedFile
 	if report == nil {
-		if reason == "" {
-			reason = s.reason
-		}
-		if reason != "" {
+		if reason != "" && reason != sideUnavailable {
 			rule = sideRule(reason, quietRole)
 		}
 		if cwd != "" {
@@ -145,12 +141,6 @@ func (m *model) sideLines() []line {
 		}
 	}
 	button, review := m.sideFooter(report), m.sideReview(report)
-	notice, committed := m.sideReceipt(report)
-	hasSubject := false
-	if committed && report.Repository != nil && len(sections[1].rows) > 0 {
-		repo := report.Repository
-		hasSubject = len(repo.Committed.OIDs) > 0 && repo.Head != "" && strings.HasPrefix(repo.Committed.OIDs[0], repo.Head)
-	}
 	parent, children, childSummary := m.familyLines(current.ref)
 	separateFamily := true
 	shown := [3]int{min(len(files), 12), len(sections[1].rows), len(sections[2].rows)}
@@ -223,33 +213,15 @@ func (m *model) sideLines() []line {
 			}
 		}
 		var notes []line
-		receipt := notice
-		if committed && (!hasSubject || shown[1] == 0) {
-			receipt = "committed"
-		}
 		base := rule
 		if pushFact != "" {
-			if height == 3 || height == 4 && receipt != "" {
+			if height == 3 {
 				base = sideRule(pushFact, quietRole)
 			} else {
 				notes = append(notes, sideWords(pushFact, quietRole))
 			}
 		}
-		if receipt != "" {
-			note := sideWords(receipt, quietRole)
-			switch {
-			case height > 3:
-				if committed && hasSubject {
-					note = sections[1].rows[0]
-				}
-				notes = append(notes, note)
-			case pushFact != "":
-				head[0] = note
-			default:
-				base = sideRule(receipt, quietRole)
-			}
-		}
-		if review != nil && !(height == 3 && pushFact != "" && receipt != "") {
+		if review != nil {
 			notes = append(notes, review)
 			if len(notes)+2 == height {
 				head = nil
@@ -307,8 +279,6 @@ func (m *model) sideLines() []line {
 			parent = nil
 		case sections[2].heading != nil:
 			sections[2].heading = nil
-		case committed && hasSubject && sections[1].heading != nil && sections[0].heading != nil:
-			sections[0].heading = nil
 		case sections[1].heading != nil:
 			sections[1].heading = nil
 		default:
@@ -459,13 +429,6 @@ func sideRule(label string, ink role) line {
 	row := line{{text: " "}, {text: "─", role: quietRole}, {text: " "}}
 	row = append(row, span{text: ansi.Truncate(displaytext.SingleLine(label), edge-row.width()-2, "…"), role: ink})
 	return append(row, span{text: " " + strings.Repeat("─", edge-row.width()-1), role: quietRole})
-}
-
-func sideTime(at, observed time.Time) string {
-	if at.Local().Format(time.DateOnly) == observed.Local().Format(time.DateOnly) {
-		return at.Local().Format("15:04")
-	}
-	return at.Local().Format(time.DateOnly)
 }
 
 func sideRight(row line, value string, ink role, bold bool, edge int) line {

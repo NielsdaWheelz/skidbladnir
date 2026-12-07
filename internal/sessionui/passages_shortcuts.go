@@ -31,6 +31,7 @@ type passageCommandMenu struct {
 }
 
 func (p *passageView) openCommands() tea.Cmd {
+	p.browser.status.begin()
 	menu := &passageCommandMenu{epoch: p.latest.Epoch, root: p.latest.CurrentRoot}
 	if p.latest.Target != nil {
 		target := *p.latest.Target
@@ -46,14 +47,16 @@ func (p *passageView) composerEmpty() bool {
 }
 
 func (p *passageView) openVisibility() tea.Cmd {
+	p.browser.status.begin()
 	if p.latest.Conversation == nil || p.latest.Lifecycle == nil {
 		return nil
 	}
-	p.lifecycle = &lifecycleMenu{undo: p.triage, ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
+	p.lifecycle = &lifecycleMenu{window: &p.browser.status, undo: p.triage, ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
 	return p.lifecycle.send(nil, true)
 }
 
 func (p *passageView) openUsage() tea.Cmd {
+	p.browser.status.begin()
 	if p.latest.Conversation == nil {
 		return nil
 	}
@@ -235,7 +238,7 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			return p.detach()
 		}
 		if p.answer != nil && (p.answerForm != nil || p.answerText != "" || p.answerFeedback != "") {
-			p.notice = "answer still open · esc returns to it"
+			p.fail("answer still open · esc returns to it")
 			return nil
 		}
 		recovery := c.name == "check-control" || c.name == "check-delivery" || c.name == "check-side"
@@ -243,16 +246,16 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			switch c.id {
 			case "switch", "model", "find", "copy", "copy-last", "export", "save-feedback":
 			default:
-				p.notice = "provider switch pending · choose check provider switch"
+				p.inform("provider switch pending · choose check provider switch")
 				return nil
 			}
 		}
 		if c.reason != "" {
-			p.notice = c.reason
+			p.fail(c.reason)
 			return nil
 		}
 		if !reflect.DeepEqual(c.offer, painted) || !recovery && (!reflect.DeepEqual(p.latest.Target, menu.target) || menu.epoch != p.latest.Epoch || c.takesArgs && menu.root != p.latest.CurrentRoot) {
-			p.notice = "conversation or command changed · reopen commands"
+			p.fail("conversation or command changed · reopen commands")
 			return nil
 		}
 		p.commandsMenu = nil
@@ -265,19 +268,20 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 		}
 		return cmd
 	}
-	p.notice = "command changed · choose it again"
+	p.fail("command changed · choose it again")
 	return nil
 }
 
 // A palette command has no editor draft of its own. Preserve the person's
 // words on a definitive refusal before retiring the original action ID.
 func (p *passageView) keepRejectedCommand(id string, words []api.ReviewSegment) bool {
-	status := p.notice
+	status, _ := p.resultText()
 	if !p.keepDraft(id, words, nil, nil) {
-		p.notice = status + " · " + p.notice
+		reason, _ := p.resultText()
+		p.fail(status + " · " + reason)
 		return false
 	}
-	p.notice = status + " · words in draft stash"
+	p.fail(status + " · words in draft stash")
 	return true
 }
 
@@ -292,7 +296,7 @@ func (p *passageView) actionPanelKey(key tea.KeyPressMsg) tea.Cmd {
 		if i >= 0 {
 			return p.runCommand(m.choice, m.selectedOffer)
 		}
-		p.notice = "command changed · choose it again"
+		p.fail("command changed · choose it again")
 	case "up", "down":
 		if len(rows) > 0 {
 			step := 1
@@ -384,7 +388,7 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		if arm := p.freshArm(); arm.id != "" && !p.sending && p.local.Delivery == nil {
 			p.disarmFresh(arm)
 			p.sendAfterEdit = nil
-			p.notice = "fresh context canceled"
+			p.inform("fresh context canceled")
 			return true, nil
 		}
 	}

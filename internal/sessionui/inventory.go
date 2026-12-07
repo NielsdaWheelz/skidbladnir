@@ -91,6 +91,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 				}
 			}
 			m.checkoutAfterInventory(previous, received)
+			m.reconcileCloses(received)
 			m.peers[index] = received
 		} else {
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error

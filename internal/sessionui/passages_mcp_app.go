@@ -19,6 +19,7 @@ import (
 )
 
 type passageAppClosed struct {
+	statusOperation
 	view *passageView
 	err  error
 }
@@ -53,13 +54,13 @@ func (p *passageView) openMCPApp() tea.Cmd {
 		return nil
 	}
 	if !localAppViewerAvailable() {
-		p.notice = "this terminal has no supported app viewer"
+		p.fail("this terminal has no supported app viewer")
 		return nil
 	}
 	offer, machine := *app, p.ref.Machine
 	ctx, cancel := context.WithCancel(p.ctx)
 	p.appViewer = cancel
-	p.notice = "opening app…"
+	operation := p.browser.status.begin()
 	return func() tea.Msg {
 		defer cancel()
 		err := viewMCPApp(ctx, p.client, machine, offer)
@@ -69,7 +70,7 @@ func (p *passageView) openMCPApp() tea.Cmd {
 		if err != nil {
 			err = fmt.Errorf("%s · %s · %s", machine, displaytext.SingleLine(offer.Title), reviewError(err))
 		}
-		return passageAppClosed{p, err}
+		return passageAppClosed{operation, p, err}
 	}
 }
 

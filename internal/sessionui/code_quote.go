@@ -57,6 +57,7 @@ type codeMark struct {
 // codeQuoteResult is a source's answer to a quote request: the chip of a
 // capture, or the current lines of a saved one.
 type codeQuoteResult struct {
+	statusOperation
 	view    *checkoutDiff
 	request api.ReviewPageRequest
 	page    api.ReviewPage
@@ -161,9 +162,10 @@ func (m *checkoutDiff) source() api.ReviewPageRequest {
 
 // ask sends a quote request to a source. The host receives the answer.
 func (m *checkoutDiff) ask(request api.ReviewPageRequest) tea.Cmd {
+	operation := m.windowStatus().begin()
 	return func() tea.Msg {
 		page, err := m.read(request)
-		return codeQuoteResult{view: m, request: request, page: page, err: err}
+		return codeQuoteResult{statusOperation: operation, view: m, request: request, page: page, err: err}
 	}
 }
 
@@ -200,7 +202,7 @@ func (m *checkoutDiff) startQuote(composer codeComposer, note string) {
 		return
 	}
 	if !m.canQuote() {
-		m.notice = "this source cannot anchor quoted lines"
+		m.windowStatus().fail("this source cannot anchor quoted lines")
 		return
 	}
 	first := m.book.top
@@ -224,14 +226,15 @@ func (m *checkoutDiff) startQuote(composer codeComposer, note string) {
 	}
 	switch {
 	case !found:
-		m.notice = "no source lines here to add"
+		m.windowStatus().fail("no source lines here to add")
 		return
 	case !sameCodeFile(blocks[lo.block].Source, blocks[hi.block].Source):
-		m.notice = "a quote covers one file · select lines of one file"
+		m.windowStatus().fail("a quote covers one file · select lines of one file")
 		return
 	}
 	m.quote = &codeQuote{composer: composer, anchor: lo, caret: hi, text: note}
-	m.copied, m.drag, m.notice = "", false, ""
+	m.copied, m.drag = "", false
+	m.windowStatus().begin()
 	m.reveal()
 }
 
@@ -247,18 +250,18 @@ func (m *checkoutDiff) requote() {
 		q.anchor = line
 	}
 	q.caret = q.anchor
-	m.notice = "the source changed · select the lines again"
+	m.windowStatus().fail("the source changed · select the lines again")
 }
 
 func (m *checkoutDiff) quoteKey(key tea.KeyPressMsg) tea.Cmd {
 	q := m.quote
 	if q.sent != nil {
 		if key.String() == "esc" {
-			q.sent, m.notice = nil, ""
+			q.sent = nil
 		}
 		return nil
 	}
-	m.notice = ""
+
 	if q.noting {
 		switch key.String() {
 		case "esc":
@@ -305,7 +308,7 @@ func (m *checkoutDiff) quoteKey(key tea.KeyPressMsg) tea.Cmd {
 				return m.fetch(m.book.page.NewerCursor)
 			}
 		case extend && !sameCodeFile(blocks[q.anchor.block].Source, blocks[next.block].Source):
-			m.notice = "a quote covers one file"
+			m.windowStatus().fail("a quote covers one file")
 		default:
 			q.caret = next
 			if !extend {
@@ -331,7 +334,7 @@ func (m *checkoutDiff) quotePointer(message tea.MouseMsg) {
 	case tea.MouseClickMsg:
 		if event.Button == tea.MouseLeft && exact && source {
 			q.anchor, q.caret, q.drag = line, line, true
-			m.notice = ""
+
 		}
 	case tea.MouseMotionMsg:
 		if q.drag && source && sameCodeFile(blocks[q.anchor.block].Source, blocks[line.block].Source) {
@@ -351,7 +354,8 @@ func (m *checkoutDiff) sendQuote() tea.Cmd {
 	_, first := slices.BinarySearch(m.codeLines(lo.block), lo.offset)
 	_, last := slices.BinarySearch(m.codeLines(hi.block), hi.offset)
 	if !first || !last || !sameCodeFile(blocks[lo.block].Source, blocks[hi.block].Source) {
-		q.noting, m.notice = false, "select whole source lines of one file"
+		q.noting = false
+		m.windowStatus().fail("select whole source lines of one file")
 		return nil
 	}
 	a, z := blocks[lo.block], blocks[hi.block]
@@ -370,10 +374,11 @@ func (m *checkoutDiff) sendQuote() tea.Cmd {
 	note := strings.TrimSpace(q.text)
 	switch {
 	case size-1 > 32000: // the source's bound on an excerpt
-		q.noting, m.notice = false, "select fewer lines · a quote holds at most 32,000 characters"
+		q.noting = false
+		m.windowStatus().fail("select fewer lines · a quote holds at most 32,000 characters")
 		return nil
 	case note == "":
-		m.notice = "write a note for these lines"
+		m.windowStatus().fail("write a note for these lines")
 		return nil
 	}
 	q.sent = &api.ReviewCodeQuote{ID: newUUID(), Revision: m.book.page.CodeRevision, Comment: note,
@@ -408,7 +413,7 @@ func (m *checkoutDiff) screen() []screenLine {
 	if len(m.book.page.Blocks) == 0 {
 		return nil
 	}
-	width, room := max(1, m.width-2), max(1, m.height-3)
+	width, room := max(1, m.width-2), max(1, m.height-4)
 	window := m.book.window(width, m.book.top, room)
 	var out []screenLine
 	note := func(row blockSpan, label, text string, field bool) {
@@ -523,7 +528,7 @@ func (m *checkoutDiff) quoteFooter() string {
 	hint := "↑↓ line · shift+↑↓ extend · enter comment · esc cancel"
 	switch {
 	case q.sent != nil:
-		hint = "verifying lines… · esc stop waiting"
+		hint = "esc stop waiting"
 	case q.noting:
 		hint = "enter add to " + q.composer.name() + " · shift+enter new line · esc back to lines"
 	case q.caret.block < 0:
@@ -531,9 +536,6 @@ func (m *checkoutDiff) quoteFooter() string {
 		if q.text != "" {
 			hint = "note kept · " + displaytext.SingleLine(q.text) + " · " + hint
 		}
-	}
-	if m.notice != "" {
-		return displaytext.SingleLine(m.notice) + "  ·  " + hint
 	}
 	return hint
 }

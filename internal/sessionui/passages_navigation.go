@@ -70,7 +70,7 @@ func (p *passageView) resolveCitation(citation api.ReviewCitation) tea.Cmd {
 	}
 	source := citation.Parts[0].Source
 	expected := &api.ReviewConversation{Provider: source.Provider, Account: source.Account, Thread: source.Thread}
-	p.notice = "finding original…"
+	p.inform("finding original…")
 	ctx, cancel := context.WithCancel(p.ctx)
 	p.seekCancel = cancel
 	p.searching = true

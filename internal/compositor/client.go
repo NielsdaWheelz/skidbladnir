@@ -18,23 +18,22 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
 
-// StageSize gives the session's pane in a window of this size: its first
-// column and row, its width and its height. Under SplitColumns it is the whole
-// window; from there the list and a divider are left of it, and from
-// WideColumns a divider and the sidebar right of it. Its first row is top, 1
-// under the browser's tab bar, where the session keeps its least height under
-// it, else 0. compositor.conf's skid-place says the same.
+// StageSize leaves two rows for status and hints. A requested tab gets the
+// first row only while the terminal keeps at least five. skid-place mirrors it.
 func StageSize(columns, rows, top int) (left, first, width, height int) {
-	if rows-top >= terminal.MinimumRows {
+	height = max(0, rows-2)
+	if height-top >= terminal.MinimumRows {
 		first = top
+		height -= top
 	}
-	switch {
-	case columns < SplitColumns:
-		return 0, first, columns, rows - first
-	case columns < WideColumns:
-		return RailColumns + 1, first, columns - RailColumns - 1, rows - first
+	if columns >= SplitColumns {
+		left = RailColumns + 1
 	}
-	return RailColumns + 1, first, columns - RailColumns - 1 - SideColumns - 1, rows - first
+	width = columns - left
+	if columns >= WideColumns {
+		width -= SideColumns + 1
+	}
+	return
 }
 
 type State struct {
@@ -98,7 +97,7 @@ func (client *Client) State() (State, error) {
 		return State{}, errors.New("invalid compositor state")
 	}
 	switch fields[7] {
-	case "", "rail", "narrow", "exit":
+	case "", "rail", "narrow", "size", "exit":
 	default:
 		return State{}, errors.New("invalid compositor state")
 	}
@@ -139,7 +138,7 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 	args = append(args, ";", "set-option", "-s", "@skid_visit", visit,
 		";", "set-option", "-s", "@skid_live", "1",
 		";", "set-option", "-s", "@skid_end", "",
-		";", "skid-mark-return")
+		";", "skid-mark-return", ";", "skid-layout")
 	if _, err := client.run(args...); err != nil {
 		// A failed spawn can leave the empty stage selected at its proposed size.
 		// Layout reads the recorded visit, so it also preserves a successful spawn.

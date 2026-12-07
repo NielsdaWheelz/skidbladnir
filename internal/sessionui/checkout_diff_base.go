@@ -6,7 +6,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/charmbracelet/x/ansi"
 )
 
 type diffBasePicker struct {
@@ -45,13 +44,14 @@ func (p *diffBasePicker) key(m *checkoutDiff, key tea.KeyPressMsg) tea.Cmd {
 	matches := p.matches()
 	switch key.String() {
 	case "esc", "ctrl+c":
-		m.basePicker, m.notice = nil, ""
+		m.basePicker = nil
 	case "up":
 		p.at = max(0, p.at-1)
 	case "down":
 		p.at = max(0, min(len(matches)-1, p.at+1))
 	case "enter":
 		if len(matches) > 0 {
+			m.windowStatus().begin()
 			return m.fetchBase(matches[p.at], "")
 		}
 	case "backspace":
@@ -65,28 +65,22 @@ func (p *diffBasePicker) key(m *checkoutDiff, key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (p *diffBasePicker) view(width, height int, notice string) tea.View {
-	rows := []string{" compare against · enter select · esc back", " search refs  " + p.query}
+func (p *diffBasePicker) paint(rows []string) {
+	height := len(rows)
+	rows[0], rows[1] = " compare against", " search refs  "+p.query
+	rows[height-1] = " enter select · esc back"
+	limit := height - 2
 	found := p.matches()
-	start := max(0, p.at-height+4)
-	for i := start; i < len(found) && len(rows) < height-1; i++ {
+	start := max(0, p.at-(limit-2)+1)
+	for y := 2; y < limit && start+y-2 < len(found); y++ {
+		i := start + y - 2
 		mark := "   "
 		if i == p.at {
 			mark = " > "
 		}
-		rows = append(rows, mark+displaytext.SingleLine(diffBaseLabel(found[i])))
+		rows[y] = mark + displaytext.SingleLine(diffBaseLabel(found[i]))
 	}
 	if len(found) == 0 {
-		rows = append(rows, " no matching branches")
+		rows[2] = " no matching branches"
 	}
-	if notice != "" {
-		rows = append(rows, " "+displaytext.SingleLine(notice))
-	}
-	for i, line := range rows {
-		rows[i] = ansi.Truncate(line, width, "")
-	}
-	view := tea.NewView(strings.Join(rows, "\n"))
-	view.AltScreen = true
-	view.MouseMode = tea.MouseModeCellMotion
-	return view
 }

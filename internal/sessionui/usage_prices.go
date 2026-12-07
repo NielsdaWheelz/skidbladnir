@@ -268,6 +268,23 @@ func (m *model) acceptUsagePrice(msg usagePriceMsg) tea.Cmd {
 	return nil
 }
 
+func (s *usagePriceSave) failure(machine fleetclient.Machine) string {
+	err := s.results[machine.Handle]
+	if err == nil {
+		return ""
+	}
+	status := "price change unconfirmed"
+	var f *fleetclient.Failure
+	_, prepared := s.prepared[machine.Handle]
+	switch {
+	case errors.As(err, &f) && f.Dispatch == "not_sent" && f.HTTPStatus >= 400:
+		status = "price change rejected"
+	case !prepared || f != nil && f.Dispatch == "not_sent":
+		status = "price change not sent"
+	}
+	return machine.Label + " · " + status + " · " + reviewError(err)
+}
+
 func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow) {
 	title := "custom model prices"
 	var text []string
@@ -305,9 +322,6 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 			}
 			text = append(text, cursor+label+"  "+displaytext.SingleLine(value))
 		}
-		if v.draft.error != "" {
-			text = append(text, v.draft.error)
-		}
 	case "results":
 		title = "saving custom price · " + displaytext.SingleLine(v.save.draft.fields[0])
 		text = append(text, "r retry remaining machines · esc back")
@@ -316,16 +330,7 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 			if err, done := v.save.results[m.Handle]; done {
 				status = "saved"
 				if err != nil {
-					status = "unconfirmed · " + reviewError(err)
-					var failure *fleetclient.Failure
-					if _, sent := v.save.prepared[m.Handle]; !sent {
-						status = "not sent · " + reviewError(err)
-					} else if errors.As(err, &failure) && failure.Dispatch == "not_sent" {
-						status = "not sent · " + reviewError(err)
-						if failure.HTTPStatus >= 400 {
-							status = "rejected · " + reviewError(err)
-						}
-					}
+					continue // Display the failed write above the footer.
 				}
 			}
 			text = append(text, displaytext.SingleLine(m.Label)+" · "+status)
@@ -408,9 +413,9 @@ func (m *model) usagePriceKeys() []key {
 			return nil
 		}
 		return []key{back,
-			{keys: []string{"tab", "down"}, show: "tab", label: "next field", act: func(*model) tea.Cmd { return move(1) }},
-			{keys: []string{"shift+tab", "up"}, act: func(*model) tea.Cmd { return move(-1) }},
-			{keys: []string{"backspace"}, act: (*model).backspace},
+			{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next field", act: func(*model) tea.Cmd { return move(1) }},
+			{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return move(-1) }},
+			{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear field", act: func(*model) tea.Cmd { d.fields[d.field] = ""; d.touched[d.field] = true; d.error = ""; return nil }},
 			{keys: []string{"ctrl+s"}, show: "ctrl-s", label: "save", keep: true, act: func(m *model) tea.Cmd {
 				return m.saveUsagePrice(d)

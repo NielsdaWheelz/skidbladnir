@@ -66,7 +66,7 @@ func (p *passageView) paintOutputActions(stage func(int, string)) {
 	if len(lines) > room {
 		hint += " · pgup/pgdn read"
 	}
-	stage(p.height-2, hint)
+	p.paintModalFooter(stage, hint)
 }
 
 func (p *passageView) outputActionKey(key string) tea.Cmd {
@@ -114,7 +114,7 @@ func (p *passageView) outputActionKey(key string) tea.Cmd {
 				}
 			}
 		}
-		p.notice = "this output changed · select it again"
+		p.fail("this output changed · select it again")
 	}
 	return nil
 }
