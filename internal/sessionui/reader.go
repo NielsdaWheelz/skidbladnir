@@ -600,6 +600,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	case passageFlush:
 		owner = event.view
+	case passageStashFiles:
+		owner = event.view
 	case passageEditResponse:
 		owner = event.view
 	case passageSendResponse:

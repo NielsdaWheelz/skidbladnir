@@ -649,8 +649,16 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	fileEdit := msg.edit.Request.Attach != nil || msg.edit.Request.RemoveAttachment != nil
 	if msg.err != nil {
 		var failure *fleetclient.Failure
+		if msg.edit.Request.ClearAttachments && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
+			p.stopStashEdit(msg.edit, api.ReviewEditor{})
+			return nil
+		}
 		if fileEdit && msg.first && (msg.result.State == "unsubmitted" ||
 			errors.As(msg.err, &failure) && failure.Dispatch == "not_sent") {
+			if msg.edit.StashID != "" {
+				p.stopStashEdit(msg.edit, api.ReviewEditor{})
+				return nil
+			}
 			p.local.Edit = nil
 			p.local.MainAttachments = append(p.local.MainAttachments, msg.edit.Files...)
 			p.sendAfterEdit = nil
@@ -693,8 +701,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	}
 	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {
 		// The receipt settles this transfer even if someone edited the draft
-		// afterwards. Files belong to this recipient journal; a remote text
-		// edit cannot remove them, including while this reader was closed.
+		// afterwards. Use its current attachment projection when opening the draft.
 		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
 			result.Editor = *latest
 		}

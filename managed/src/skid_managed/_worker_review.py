@@ -453,11 +453,15 @@ class ReviewInputs:
             return {"state": "pending", "editor": self.snapshot()}
         revision = self.editor["revision"]
         groups = None
-        if "attach" in request or "removeAttachment" in request:
+        if "attach" in request or "removeAttachment" in request or request.get("clearAttachments") is True:
             if self.editing_prompt:
                 raise ValueError("an earlier prompt is being restored")
             groups = list(self.editor.get("restoredFiles", []))
-            if upload := request.get("attach"):
+            if request.get("clearAttachments") is True:
+                if request.get("requireIdle") is not True or "attach" in request or "removeAttachment" in request:
+                    raise ValueError("invalid editor file clear")
+                groups = []
+            elif upload := request.get("attach"):
                 if self.keep_upload is None or "removeAttachment" in request:
                     raise ValueError("file upload unavailable")
                 ident, files = upload["upload"], upload["files"]

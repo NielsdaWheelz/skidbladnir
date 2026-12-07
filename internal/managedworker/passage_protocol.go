@@ -20,6 +20,16 @@ func CheckSessionProtocol(ctx context.Context, socket string) error {
 	return err
 }
 
+// CheckEditorFileClear proves an older worker cannot silently apply the text
+// half of a stash clear while leaving shared files behind.
+func CheckEditorFileClear(ctx context.Context, socket string) error {
+	version, err := sessionHandshake(ctx, socket)
+	if err == nil && !version.EditorFileClear {
+		return ErrSessionProtocol
+	}
+	return err
+}
+
 // SessionProtocolUnanswered distinguishes transport loss from a reply that
 // identified an incompatible worker. Neither permits a provider effect.
 func SessionProtocolUnanswered(err error) bool {

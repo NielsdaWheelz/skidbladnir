@@ -109,6 +109,7 @@ type passageView struct {
 	detachEpoch       string
 	lastEscape        time.Time
 	stashPicker       *passageStashPicker
+	stashing          bool
 	rootPainted       bool
 	appPainted        string
 	appRun            string
@@ -369,6 +370,7 @@ func (p *passageView) copyText() tea.Cmd {
 }
 
 func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	priorEdit := p.local.Edit
 	if p.historyCycle != nil {
 		if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "esc" || k.String() == "ctrl+c") {
 			p.endPromptHistory()
@@ -421,7 +423,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.stopReceipt = actionCaption{}
 	}
 
-	if edit := p.local.Edit; edit != nil && edit.Request.RequireIdle {
+	// The keystroke that adopts a history entry can also submit it. Later
+	// input waits for its pending transfer to settle.
+	if edit := p.local.Edit; edit != nil && edit == priorEdit && edit.Request.RequireIdle {
 		switch input := msg.(type) {
 		case tea.KeyPressMsg:
 			if input.String() != "ctrl+]" {
@@ -706,6 +710,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if event.view == p && event.generation == p.editGeneration {
 			return p, p.flushEditor()
 		}
+	case passageStashFiles:
+		return p, p.acceptStashFiles(event)
 	case passageEditResponse:
 		return p, p.settleEdit(event)
 	case passageSendResponse:

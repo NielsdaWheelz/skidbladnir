@@ -23,6 +23,7 @@ func ReviewAttachmentTarget(ctx context.Context, socket, thread, epoch string) (
 }
 
 type ReviewComposition struct {
+	EditorFileClear      bool                `json:"editor_file_clear"`
 	LinkedFile           string              `json:"linked_file"`
 	ComposerCodeQuotes   string              `json:"composer_code_quotes"`
 	ComposerGoal         string              `json:"composer_goal"`

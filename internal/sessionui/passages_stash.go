@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -162,7 +163,7 @@ func (p *passageView) stashReady() bool {
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return false
 	}
-	if !p.candidatePage() || !p.workCurrent || p.localUnavailable || p.journal == "" || p.child != nil || p.note || p.latest.Target == nil || p.editorPending() || p.latest.Editor.UnknownAction != "" || p.local.Conflict || p.local.Delivery != nil || p.local.Edit != nil || p.sending || p.editing || p.sendAfterEdit != nil || p.local.WaitRevision != 0 || p.latest.Editor.ID != p.local.ID || p.latest.Editor.Revision != p.local.Revision {
+	if !p.candidatePage() || !p.workCurrent || p.localUnavailable || p.journal == "" || p.child != nil || p.note || p.latest.Target == nil || p.latest.Editor == nil || p.editorPending() || p.latest.Editor.UnknownAction != "" || p.local.Conflict || p.local.Delivery != nil || p.local.Edit != nil || p.sending || p.editing || p.sendAfterEdit != nil || p.local.WaitRevision != 0 || p.latest.Editor.ID != p.local.ID || p.latest.Editor.Revision != p.local.Revision {
 		p.notice = "prompt stash needs a current main draft · finish the pending edit or delivery"
 		return false
 	}
@@ -172,6 +173,19 @@ func (p *passageView) stashReady() bool {
 func (p *passageView) promptStash(browse bool) tea.Cmd {
 	if !p.stashReady() {
 		return nil
+	}
+	if !browse && hasSharedStashFiles(p.local.MainAttachments) {
+		if p.stashing {
+			return nil
+		}
+		p.stashing = true
+		p.notice = "saving draft files…"
+		edit := p.newLocalEdit(true)
+		files := slices.Clone(p.local.MainAttachments)
+		return func() tea.Msg {
+			sealed, discard, err := p.sealStashFiles(p.ctx, edit.Request.Target, edit.Request.Epoch, files)
+			return passageStashFiles{view: p, edit: edit, originals: files, sealed: sealed, discard: discard, err: err}
+		}
 	}
 	s, err := p.openStash()
 	if err != nil {
@@ -183,12 +197,7 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 		if !p.appendStash(s, newUUID(), p.local.Draft, p.local.MainThreads, p.local.MainAttachments) {
 			return nil
 		}
-		if !p.installStashDraft(nil, nil, nil, "") {
-			return nil
-		}
-		p.pruneAttachmentCache()
-		p.notice = "prompt stashed"
-		return p.flushEditor()
+		return p.clearStashedDraft()
 	}
 	p.stashPicker = &passageStashPicker{entries: s.entries}
 	p.notice = ""
@@ -196,6 +205,83 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 		return p.restoreStash(s, 0)
 	}
 	return nil
+}
+
+func hasSharedStashFiles(files []passageAttachment) bool {
+	return slices.ContainsFunc(files, func(file passageAttachment) bool { return file.Source.Action != "" })
+}
+
+// Read host-owned parts before taking the device stash lock. A revision check
+// after this asynchronous read decides whether the original draft may move.
+func (p *passageView) sealStashFiles(ctx context.Context, target api.ReviewTarget, epoch string, files []passageAttachment) ([]passageAttachment, func(), error) {
+	dir, err := os.MkdirTemp("", "skid-stash-")
+	if err != nil {
+		return nil, nil, err
+	}
+	discard := func() { _ = os.RemoveAll(dir) }
+	staged := slices.Clone(files)
+	for i, file := range staged {
+		if file.Source.Action == "" {
+			continue
+		}
+		if !file.Descriptor.ValidQuestionFile() && !file.Descriptor.Valid(target.Foreground.Provider) {
+			discard()
+			return nil, nil, errors.New("invalid draft file")
+		}
+		path := filepath.Join(dir, newUUID(), file.Descriptor.Name)
+		err := privatefile.WriteStream(path, func(w io.Writer) error {
+			return p.client.ReadAttachmentPreview(ctx, p.ref, target, epoch, file.Source, file.Descriptor, w)
+		})
+		if err != nil {
+			discard()
+			return nil, nil, err
+		}
+		staged[i].Path, staged[i].CacheID, staged[i].Source = path, "", api.ReviewAttachmentSource{}
+	}
+	stop := context.AfterFunc(ctx, discard)
+	return staged, func() { stop(); discard() }, nil
+}
+
+type passageStashFiles struct {
+	view              *passageView
+	edit              *passageLocalEdit
+	originals, sealed []passageAttachment
+	discard           func()
+	err               error
+}
+
+func (p *passageView) acceptStashFiles(e passageStashFiles) tea.Cmd {
+	if e.discard != nil {
+		defer e.discard()
+	}
+	if p != e.view {
+		return nil
+	}
+	p.stashing = false
+	if e.err != nil {
+		p.notice = "could not read draft files · " + reviewError(e.err)
+		return nil
+	}
+	req := e.edit.Request
+	if !p.stashReady() || *p.latest.Target != req.Target || p.latest.Epoch != req.Epoch || p.local.ID != req.Editor ||
+		p.local.Revision != req.ExpectedRevision || !slices.Equal(p.local.MainAttachments, e.originals) ||
+		!slices.EqualFunc(p.local.Draft, e.edit.Draft, passageSameSegment) || !slices.Equal(p.local.MainThreads, e.edit.Threads) {
+		p.notice = "draft changed while reading files · stash again"
+		return nil
+	}
+	if !p.keepDraft(e.edit.ID, e.edit.Draft, e.edit.Threads, e.sealed) {
+		return nil
+	}
+	return p.clearStashedDraft()
+}
+
+func (p *passageView) clearStashedDraft() tea.Cmd {
+	if !p.installStashDraft(nil, nil, nil, "") {
+		return nil
+	}
+	p.pruneAttachmentCache()
+	p.notice = "prompt stashed"
+	return p.flushLocalEdit(true)
 }
 
 func (p *passageView) keepDraft(id string, draft []api.ReviewSegment, refs []api.ReviewThreadReference, files []passageAttachment) bool {
@@ -229,7 +315,7 @@ func (p *passageView) appendStash(s *passageStashStore, id string, draft []api.R
 			return false
 		}
 		if entry.Origin.Environment == "" || file.Source.Action != "" {
-			p.notice = "cannot stash this file here · remove it or select a local copy"
+			p.notice = "file snapshot unavailable · draft kept"
 			return false
 		}
 		copy := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor, SourceName: file.SourceName, FileOnly: file.FileOnly, StashEnvironment: entry.Origin.Environment, StashExpires: file.StashExpires}
@@ -255,6 +341,23 @@ func (p *passageView) installStashDraft(draft []api.ReviewSegment, threads []api
 	// Journal the exact target, epoch and idempotent edit with the transferred bytes.
 	p.local.Edit = p.newLocalEdit(true)
 	p.local.Edit.StashID = stashID
+	if stashID == "" {
+		p.local.Edit.Request.ClearAttachments = hasSharedStashFiles(old.MainAttachments)
+	} else {
+		// Only expired placeholders stay on this device. The edit transfers
+		// all usable files and text in one revision before the stash is taken.
+		p.local.MainAttachments = nil
+		for _, file := range files {
+			if file.CacheID == "" {
+				p.local.MainAttachments = append(p.local.MainAttachments, file)
+			} else {
+				p.local.Edit.Files = append(p.local.Edit.Files, file)
+			}
+		}
+		if len(p.local.Edit.Files) != 0 {
+			p.local.Edit.Request.Attach = &api.ReviewEditorUpload{Upload: newUUID(), Files: attachmentDescriptors(p.local.Edit.Files)}
+		}
+	}
 	if !p.persist() {
 		p.local = old
 		return false
@@ -325,7 +428,7 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 		return nil
 	}
 	p.stashPicker = nil
-	p.notice = "prompt restored"
+	p.notice = "restoring prompt…"
 	if missing {
 		p.notice = "file expired or unavailable · remove or replace it with option+f before sending"
 	}

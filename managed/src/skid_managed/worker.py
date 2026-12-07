@@ -3263,6 +3263,7 @@ class Worker:
                         self.closed.set()
                 case {"op": "session-protocol"} if request.keys() == {"op"}:
                     response = {
+                        "editor_file_clear": True,
                         "session_protocol": _SESSION_PROTOCOL,
                         "execution_backend": _EXECUTION_BACKEND,
                     }

@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -31,6 +32,7 @@ type passageHistoryHint struct {
 }
 
 type passageHistoryRead struct {
+	sealed []passageAttachment
 	view   *passageView
 	picker *passageInputHistory
 	cycle  *passageHistoryCycle
@@ -75,7 +77,20 @@ func (p *passageView) readInputHistory() tea.Cmd {
 }
 
 func (p *passageView) queryInputHistory(in api.ReviewInputHistoryQuery, result passageHistoryRead) tea.Cmd {
-	return func() tea.Msg { result.list, result.err = p.client.ReviewInputHistory(p.ctx, in); return result }
+	ctx := p.ctx
+	h := result.cycle
+	shared := h != nil && hasSharedStashFiles(h.files)
+	if shared {
+		ctx, h.cancel = context.WithCancel(ctx)
+	}
+	return func() tea.Msg {
+		result.list, result.err = p.client.ReviewInputHistory(ctx, in)
+		if shared && result.err == nil && len(result.list.Entries) != 0 {
+			// The cycle owns the temporary copies until adoption or cancellation.
+			result.sealed, _, result.err = p.sealStashFiles(ctx, h.target, h.epoch, h.files)
+		}
+		return result
+	}
 }
 
 func (p *passageView) rememberInputHistory(target api.ReviewTarget, epoch string, list api.ReviewInputHistory) {
@@ -106,7 +121,7 @@ func (p *passageView) acceptInputHistory(event passageHistoryRead) {
 			return
 		}
 		p.rememberInputHistory(cycle.target, cycle.epoch, event.list)
-		cycle.list = event.list
+		cycle.list, cycle.sealed = event.list, event.sealed
 		p.stepPromptHistory(1)
 		return
 	}

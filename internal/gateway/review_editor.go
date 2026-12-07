@@ -95,6 +95,10 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 	}
 	observe := r.Method == http.MethodPost
 	var uploadErr error
+	if in.ClearAttachments && (!in.RequireIdle || in.Attach != nil || in.RemoveAttachment != nil) {
+		reviewError(w, review.ErrInvalid)
+		return
+	}
 	if in.Attach != nil || in.RemoveAttachment != nil {
 		if (in.Attach != nil && in.RemoveAttachment != nil) || !api.ValidUUID(in.Target.Thread) {
 			reviewError(w, review.ErrInvalid)
@@ -122,6 +126,12 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	op := "managed-editor"
+	if in.ClearAttachments && !observe {
+		if err := managedworker.CheckEditorFileClear(r.Context(), socket); err != nil {
+			reviewError(w, err)
+			return
+		}
+	}
 	if observe || uploadErr != nil {
 		op = "managed-editor-receipt"
 	}
@@ -129,7 +139,7 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 		Op: op, Thread: in.Target.Thread, Epoch: in.Epoch, EditID: editID,
 		SessionProtocol: in.SessionProtocol,
 		Edit: &managedworker.EditorEdit{
-			Attach: in.Attach, RemoveAttachment: in.RemoveAttachment, Editor: in.Editor, ExpectedRevision: in.ExpectedRevision, RequireIdle: in.RequireIdle,
+			ClearAttachments: in.ClearAttachments, Attach: in.Attach, RemoveAttachment: in.RemoveAttachment, Editor: in.Editor, ExpectedRevision: in.ExpectedRevision, RequireIdle: in.RequireIdle,
 			Start: in.Start, End: in.End, Caret: in.Caret, Segments: in.Segments, ThreadReferences: in.ThreadReferences,
 		},
 	})

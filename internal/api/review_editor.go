@@ -43,6 +43,7 @@ type ReviewRecalledInput struct {
 }
 
 type ReviewEditorEdit struct {
+	ClearAttachments bool                    `json:"clearAttachments,omitempty"`
 	Attach           *ReviewEditorUpload     `json:"attach,omitempty"`
 	RemoveAttachment *ReviewAttachmentSource `json:"removeAttachment,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`

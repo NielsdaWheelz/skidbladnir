@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -11,6 +12,8 @@ import (
 // A history entry is a private view over the parked main editor. Polling and
 // journaling continue to use the parked draft, including its staged files.
 type passageHistoryCycle struct {
+	sealed     []passageAttachment
+	cancel     context.CancelFunc
 	target     api.ReviewTarget
 	epoch      string
 	stashID    string
@@ -60,6 +63,9 @@ func (h *passageHistoryCycle) current(p *passageView) bool {
 func (p *passageView) endPromptHistory() {
 	h := p.historyCycle
 	p.historyCycle = nil
+	if h != nil && h.cancel != nil {
+		h.cancel()
+	}
 	if h != nil && h.draft != nil {
 		p.selection = h.selection
 		p.editorRange() // An edit by another client can have expired the old selection.
@@ -138,22 +144,37 @@ func (p *passageView) adoptPromptHistory(draft []api.ReviewSegment, caret int) b
 		p.notice = "draft changed · review the current draft"
 		return false
 	}
+	if h.sealed != nil && p.local.Edit != nil {
+		p.notice = "finish the current file edit before replacing this draft"
+		return false
+	}
 	if len(h.parked)+len(h.files)+len(h.refs) != 0 {
 		if h.stashID == "" {
 			h.stashID = newUUID()
 		}
-		if !p.keepDraft(h.stashID, h.parked, h.refs, h.files) {
+		files := h.files
+		if h.sealed != nil {
+			files = h.sealed
+		}
+		if !p.keepDraft(h.stashID, h.parked, h.refs, files) {
 			return false
 		}
 	}
 	prior := p.local
 	p.local.Draft, p.local.Caret, p.local.Dirty = draft, caret, true
 	p.local.MainAttachments, p.local.MainThreads = nil, nil
+	if h.sealed != nil {
+		p.local.Edit = p.newLocalEdit(true)
+		p.local.Edit.Request.ClearAttachments = true
+	}
 	if !p.persist() {
 		p.local = prior
 		return false
 	}
 	p.historyCycle = nil
+	if h.cancel != nil {
+		h.cancel()
+	}
 	for _, file := range h.files {
 		p.releaseAttachment(file)
 	}
