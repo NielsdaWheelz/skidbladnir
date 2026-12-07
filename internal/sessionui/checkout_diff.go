@@ -33,7 +33,7 @@ type diffOpening struct {
 }
 
 func pageRequest(ref fleetclient.Reference, kind string, file *api.ReviewFile, cursor string) api.ReviewPageRequest {
-	return api.ReviewPageRequest{Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}, Kind: kind, File: file, Cursor: cursor}
+	return api.ReviewPageRequest{Target: ref.Target(), Kind: kind, File: file, Cursor: cursor}
 }
 
 func checkoutRequest(ref fleetclient.Reference, folder string, file *api.ReviewFile, section, oid string) api.ReviewPageRequest {

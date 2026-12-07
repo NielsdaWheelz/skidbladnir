@@ -115,11 +115,12 @@ type Request struct {
 }
 
 type Reference struct {
-	Machine       string `json:"machine"`
-	TmuxID        string `json:"tmuxId"`
-	IdentityToken string `json:"identityToken"`
-	PaneID        string `json:"paneId"`
-	Root          string `json:"root,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
+	Machine        string `json:"machine"`
+	TmuxID         string `json:"tmuxId"`
+	IdentityToken  string `json:"identityToken"`
+	PaneID         string `json:"paneId"`
+	Root           string `json:"root,omitempty"`
 }
 
 // DecodeReference admits exactly what Encode produced: a reference is valid when it re-encodes
@@ -142,18 +143,26 @@ func (ref Reference) Encode() string {
 // address, for cli input and gateway documents alike.
 func (ref Reference) valid() bool {
 	_, err := machine.Parse(ref.Machine)
+	if ref.ConversationID != "" {
+		return err == nil && api.ValidUUID(ref.ConversationID) &&
+			ref.TmuxID == "" && ref.IdentityToken == "" && ref.PaneID == "" && ref.Root == ""
+	}
 	return err == nil && tmux.ValidID(ref.TmuxID, '$') && ref.IdentityToken != "" && tmux.ValidID(ref.PaneID, '%')
+}
+
+func (ref Reference) Target() api.Target {
+	return api.Target{ConversationID: ref.ConversationID, TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Root: ref.Root}
 }
 
 func (ref Reference) Handle() string { return ref.SessionRef().Handle() }
 
 func (ref Reference) SessionRef() api.SessionRef {
-	return api.SessionRef{Machine: ref.Machine, TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken}
+	return api.SessionRef{Machine: ref.Machine, ConversationID: ref.ConversationID, TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken}
 }
 
 // SessionEqual compares session lifetime, independently of pane selection and name.
 func (ref Reference) SessionEqual(other Reference) bool {
-	return ref.TmuxID != "" && ref.Machine == other.Machine && ref.TmuxID == other.TmuxID && ref.IdentityToken == other.IdentityToken
+	return (ref.TmuxID != "" || ref.ConversationID != "") && ref.SessionRef() == other.SessionRef()
 }
 
 func (ref Reference) IsZero() bool { return ref == Reference{} }

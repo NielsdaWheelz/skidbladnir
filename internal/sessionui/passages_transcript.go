@@ -251,7 +251,7 @@ func (p *passageView) copyTranscript(text string) tea.Cmd {
 func (p *passageView) transcriptRequest(scope transcriptScope) api.ReviewPageRequest {
 	return api.ReviewPageRequest{
 		Kind: "conversation", Conversation: &scope.conversation, WorkID: scope.work, Epoch: scope.epoch,
-		Target: api.Target{TmuxID: p.ref.TmuxID, IdentityToken: p.ref.IdentityToken, PaneID: p.ref.PaneID},
+		Target: p.ref.Target(),
 	}
 }
 

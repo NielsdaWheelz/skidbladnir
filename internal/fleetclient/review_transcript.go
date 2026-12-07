@@ -26,7 +26,7 @@ func (client *Client) ExportTranscriptAtEpoch(ctx context.Context, ref Reference
 		return false, Failed("machine_unknown", "not_sent").Error
 	}
 	in := api.ReviewTranscriptRequest{
-		Target:       api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID},
+		Target:       ref.Target(),
 		Conversation: conversation, WorkID: workID, Epoch: epoch,
 	}
 	if lastResponse {

@@ -432,7 +432,7 @@ type resolved struct {
 func (client *Client) resolve(ctx context.Context, request Request) (resolved, *Failure) {
 	ref := request.Ref
 	if target := request.ReviewTarget; request.Operation == "answer" && target != nil && ref.IsZero() {
-		ref = Reference{Machine: target.Session.Machine, TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID}
+		ref = Reference{Machine: target.Session.Machine, ConversationID: target.Session.ConversationID, TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID}
 		if !ref.valid() || request.Handle != ref.Handle() {
 			return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
 		}
@@ -528,7 +528,7 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 				in := api.ReviewPageRequest{
 					Kind: "conversation", Latest: true, UsageLimits: true, Epoch: view.Epoch,
 					Conversation: &api.ReviewConversation{Provider: target.Foreground.Provider, Account: target.Account, Thread: target.Thread},
-					Target:       api.Target{TmuxID: resolved.ref.TmuxID, IdentityToken: resolved.ref.IdentityToken, PaneID: resolved.ref.PaneID},
+					Target:       resolved.ref.Target(),
 				}
 				var response ManagedView
 				if err := client.Review(ctx, resolved.ref.Machine, http.MethodPost, "/v1/review-pages", in, &response); err != nil {
@@ -836,7 +836,7 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 		failure.ReviewEditor = &editor
 	}
 	if target := envelope.Target; target != nil && (operation == "start" || operation == "shell") {
-		ref := Reference{Machine: machine, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
+		ref := Reference{Machine: machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 		if !ref.valid() {
 			return nil
 		}

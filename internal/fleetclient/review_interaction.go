@@ -162,7 +162,7 @@ func (client *Client) answerInteraction(ctx context.Context, ref Reference, requ
 	if err != nil {
 		return selectionFailure(err)
 	}
-	path := "/v1/sessions/" + ref.TmuxID + "/managed/interactions/" + request.ID + "/answer"
+	path := "/v1/sessions/" + ref.SessionRef().Address() + "/managed/interactions/" + request.ID + "/answer"
 	method, dispatch := http.MethodPost, "not_sent"
 	if !request.Observe {
 		if err := client.checkManagedSession(ctx, ref.Machine); err != nil {

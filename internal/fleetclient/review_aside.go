@@ -234,7 +234,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 			pane = child.Child // a confirmed birth can later refuse readiness
 		}
 		if pane != nil {
-			ref := Reference{Machine: setup.Machine, TmuxID: pane.TmuxID, IdentityToken: pane.IdentityToken, PaneID: pane.PaneID}
+			ref := Reference{Machine: setup.Machine, ConversationID: pane.ConversationID, TmuxID: pane.TmuxID, IdentityToken: pane.IdentityToken, PaneID: pane.PaneID}
 			if !ref.valid() {
 				return t, Failed("protocol_error", "unknown").Error
 			}

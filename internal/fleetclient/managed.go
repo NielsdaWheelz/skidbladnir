@@ -309,7 +309,7 @@ func (client *Client) launchSelected(ctx context.Context, host peer, id string, 
 		if out.Target == nil {
 			return Failed("protocol_error", "unknown")
 		}
-		ref := Reference{Machine: host.Machine, TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken, PaneID: out.Target.PaneID}
+		ref := Reference{Machine: host.Machine, ConversationID: out.Target.ConversationID, TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken, PaneID: out.Target.PaneID}
 		if !ref.valid() {
 			return Failed("protocol_error", "unknown")
 		}
@@ -399,7 +399,7 @@ type managedPage struct {
 func (client *Client) managedPage(ctx context.Context, ref Reference, expected *api.ReviewConversation, epoch string) (managedPage, error) {
 	in := api.ReviewPageRequest{
 		Kind: "conversation", Latest: true, Conversation: expected, Epoch: epoch,
-		Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID},
+		Target: ref.Target(),
 	}
 	var out managedPage
 	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", in, &out); err != nil {
@@ -414,7 +414,7 @@ func (client *Client) managedPage(ctx context.Context, ref Reference, expected *
 
 func (client *Client) managedPrompt(ctx context.Context, ref Reference, request Request) Result {
 	in := api.ReviewPageRequest{Kind: "conversation", Conversation: request.Conversation, Epoch: request.Epoch, Prompt: request.Prompt,
-		Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}}
+		Target: ref.Target()}
 	var out api.ReviewPromptOffer
 	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", in, &out); err != nil {
 		return reviewFailure(err)
@@ -428,7 +428,7 @@ func (client *Client) managedPrompt(ctx context.Context, ref Reference, request 
 func (client *Client) managedWorkPage(ctx context.Context, ref Reference, request Request) Result {
 	in := api.ReviewPageRequest{
 		Kind: "conversation", Latest: true, Conversation: request.Conversation, WorkID: request.WorkID, Epoch: request.Epoch,
-		Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID},
+		Target: ref.Target(),
 	}
 	var out api.ReviewPage
 	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", in, &out); err != nil {

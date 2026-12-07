@@ -25,7 +25,7 @@ func (client *Client) ReviewFigure(ctx context.Context, ref Reference, conversat
 	for {
 		selection.Offset = contents.Len()
 		request := api.ReviewPageRequest{
-			Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID},
+			Target: ref.Target(),
 			Kind:   "conversation", Conversation: &conversation, Epoch: epoch, Detail: &detail, Figure: &selection,
 		}
 		var page api.ReviewPage

@@ -20,7 +20,7 @@ func (client *Client) ObserveManagedEdit(ctx context.Context, id string, in api.
 
 func (client *Client) managedEdit(ctx context.Context, id string, in api.ReviewEditorEdit, observe bool) (api.ReviewEditorResult, error) {
 	var out api.ReviewEditorResult
-	path := "/v1/sessions/" + url.PathEscape(in.Target.Session.TmuxID) + "/managed/editor/" + url.PathEscape(id)
+	path := "/v1/sessions/" + url.PathEscape(in.Target.Session.Address()) + "/managed/editor/" + url.PathEscape(id)
 	method := http.MethodPut
 	if observe {
 		method = http.MethodPost

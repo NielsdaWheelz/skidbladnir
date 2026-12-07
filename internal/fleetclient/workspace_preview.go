@@ -30,7 +30,7 @@ func (c *Client) ReadWorkspacePreview(ctx context.Context, ref Reference, in api
 	if in.Kind != "workspace-file" || in.File == nil || !api.ValidSHA256(preview.Revision) || preview.Length < 0 {
 		return "", Failed("invalid_input", "not_sent").Error
 	}
-	in.Target = api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}
+	in.Target = ref.Target()
 	in.FileRevision = preview.Revision
 	in.FileAssets = preview.Assets
 	in.Cursor = ""

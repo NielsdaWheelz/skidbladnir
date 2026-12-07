@@ -417,7 +417,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		return nil
 	}
 	destination, target := child.Manifest.Destination, *turn.Child
-	ref := fleetclient.Reference{Machine: destination.Machine, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
+	ref := fleetclient.Reference{Machine: destination.Machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 	if turn.Result == nil {
 		p.local.LastChild = child.passageChildDraft
 	}

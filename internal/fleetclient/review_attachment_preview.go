@@ -18,7 +18,7 @@ func (client *Client) ReadAttachmentPreview(ctx context.Context, ref Reference, 
 		return Failed("invalid_attachment", "not_sent").Error
 	}
 	request := api.ReviewPageRequest{
-		Kind: "attachment-preview", Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID},
+		Kind: "attachment-preview", Target: ref.Target(),
 		Epoch: epoch, AttachmentPreview: &part,
 	}
 	var contents []byte

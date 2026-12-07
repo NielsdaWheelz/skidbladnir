@@ -9,7 +9,7 @@ import (
 
 // ReviewDiff reads one page under the caller's frozen checkout or edit scope.
 func (client *Client) ReviewDiff(ctx context.Context, ref Reference, in api.ReviewPageRequest) (api.ReviewPage, error) {
-	in.Target = api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}
+	in.Target = ref.Target()
 	var out api.ReviewPage
 	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", in, &out); err != nil {
 		return api.ReviewPage{}, err

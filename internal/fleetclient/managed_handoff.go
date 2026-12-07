@@ -59,7 +59,7 @@ func (client *Client) switchProvider(ctx context.Context, ref Reference, request
 		return Failed("protocol_error", "unknown")
 	}
 	if out.Target != nil {
-		next := Reference{Machine: ref.Machine, TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken, PaneID: out.Target.PaneID}
+		next := Reference{Machine: ref.Machine, ConversationID: out.Target.ConversationID, TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken, PaneID: out.Target.PaneID}
 		if !next.valid() || out.State != "created" {
 			return Failed("protocol_error", "unknown")
 		}

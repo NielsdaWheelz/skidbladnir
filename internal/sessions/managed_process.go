@@ -124,8 +124,9 @@ func (manager *Manager) observeManagedBirth(ctx context.Context, birth agentBirt
 	}
 	birth.Conversation = &live.Conversation
 	birth.Receipt.State, birth.Receipt.Target, birth.Receipt.Reason = "created", live.Target, ""
+	birth.Receipt.Open = &api.SessionOpen{Kind: "managed", Target: live.Target}
 	if manager.writeBirth(birth) != nil {
-		birth.Receipt.State, birth.Receipt.Target = "unknown", nil
+		birth.Receipt.State, birth.Receipt.Target, birth.Receipt.Open = "unknown", nil, nil
 	}
 	return birth.Receipt
 }

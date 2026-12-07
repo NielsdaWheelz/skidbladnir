@@ -134,6 +134,9 @@ func knownProfileProvider(provider string) bool {
 // The host's status copy is the phone's; go clients render api.PresentStatus.
 func clientSession(wire api.Session, machine string) (Session, bool) {
 	ref := Reference{Machine: machine, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}
+	if wire.Open.Kind == "managed" && wire.Open.Target != nil {
+		ref.ConversationID = wire.Open.Target.ConversationID
+	}
 	label, err := group.Parse(wire.Group)
 	if !ref.valid() || err != nil || !wire.TerminalStatus.Valid() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
 		return Session{}, false
@@ -151,7 +154,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	}
 	switch open.Kind {
 	case "direct", "managed":
-		if (open.Kind == "managed") != (wire.Agent != nil) || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != (api.Target{Root: ref.Root, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}) || open.PaneID != "" || open.Generation != "" {
+		if (open.Kind == "managed") != (wire.Agent != nil) || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != ref.Target() || open.PaneID != "" || open.Generation != "" {
 			return Session{}, false
 		}
 	case "terminal":
@@ -179,7 +182,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 		}
 		foreground := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
 		valid := api.ValidPeerForeground(foreground) && agent.Profile != "" && open.Kind == "managed"
-		if agent.Provider == "Antigravity" {
+		if agent.Provider == "Antigravity" && open.Kind != "managed" {
 			valid = open.Kind != "managed" && agent.SessionProtocol == "" && foreground.ValidProcess()
 		}
 		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || !valid {

@@ -19,7 +19,7 @@ func (client *Client) ReviewPlanExport(ctx context.Context, ref Reference, conve
 	for {
 		offset := contents.Len()
 		request := api.ReviewPageRequest{
-			Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID},
+			Target: ref.Target(),
 			Kind:   "conversation", Conversation: &conversation, Epoch: epoch, Detail: &detail, PlanOffset: &offset,
 		}
 		var page api.ReviewPage

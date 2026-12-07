@@ -147,7 +147,7 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 		return nil
 	}
 	target := receipt.Target
-	ref := fleetclient.Reference{Machine: p.ref.Machine, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
+	ref := fleetclient.Reference{Machine: p.ref.Machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 	next := m.reader(ref, p.name, p.cwd, attempt.Profile)
 	if row := m.rowForReference(ref); row != nil && row.Session.Ref.Reference == ref && managedSession(row.Session) && row.Session.Agent.Profile == attempt.Profile {
 		next = m.readerForSession(row)
@@ -236,7 +236,7 @@ func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
 		move.From.Foreground.Provider != target.Foreground.Provider || move.From.Session.Machine != p.ref.Machine {
 		return
 	}
-	ref := fleetclient.Reference{Machine: p.ref.Machine, TmuxID: move.From.Session.TmuxID, IdentityToken: move.From.Session.IdentityToken, PaneID: move.From.PaneID}
+	ref := fleetclient.Reference{Machine: p.ref.Machine, ConversationID: move.From.Session.ConversationID, TmuxID: move.From.Session.TmuxID, IdentityToken: move.From.Session.IdentityToken, PaneID: move.From.PaneID}
 	if ref == p.ref {
 		return
 	}
