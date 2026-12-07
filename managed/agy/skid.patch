@@ -29,10 +29,12 @@
 @@ -276,7 +276,7 @@
      : reusable(failure);
  }
- 
+-
 -const conversationSegments = ["antigravity-acp", "conversations"];
+-
++
 +const conversationSegments = ["antigravity-cli", "conversations"];
- 
++
  /**
   * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its
 @@ -289,7 +289,9 @@
