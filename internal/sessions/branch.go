@@ -75,6 +75,9 @@ func (manager *Manager) inspectBranch(ctx context.Context, id, token string, sto
 	if api.ValidUUID(id) && token == "" {
 		session, err := manager.ResolveManaged(ctx, id)
 		if err != nil {
+			if manager.closedManagedOccupant(ctx, id, store.claims(id)) {
+				return api.BranchNode{}, sessionNotFound()
+			}
 			return api.BranchNode{}, branchUnresolved()
 		}
 		relation, birth, err := store.project(id, encodeFamily(session.family))
@@ -244,7 +247,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 			}
 		}
 		want := request.Expected
-		if slices.Contains(claims.Canceled, request.CloseID) {
+		if _, settled := claims.ManagedCloses[request.CloseID]; settled || slices.Contains(claims.Canceled, request.CloseID) {
 			return nil, branchChanged()
 		}
 		if node.Target.Root != want.Target.Root || node.Target.Root != surface.directRoot || node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.ConversationID != want.Target.ConversationID || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || (request.Mode != "terminal" || surface.directPID != 0) && (node.Target.PaneID != want.Target.PaneID || node.Target.PaneID != surface.ActivePaneID) {

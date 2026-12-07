@@ -61,24 +61,32 @@ func decodeFamily(encoded string) (sessionFamily, error) {
 }
 
 type closeFence struct {
-	Root        string `json:"root,omitempty"`
-	PanePID     int    `json:"panePid,omitempty"` // direct terminal root observed when confirmed
-	ID          string `json:"id"`
-	Mode        string `json:"mode"`
-	PaneID      string `json:"paneId,omitempty"`
-	Dispatching bool   `json:"dispatching,omitempty"`
-	PreCut      bool   `json:"preCut,omitempty"`
+	RetirementID string `json:"retirementId,omitempty"`
+	Root         string `json:"root,omitempty"`
+	PanePID      int    `json:"panePid,omitempty"` // direct terminal root observed when confirmed
+	ID           string `json:"id"`
+	Mode         string `json:"mode"`
+	PaneID       string `json:"paneId,omitempty"`
+	Dispatching  bool   `json:"dispatching,omitempty"`
+	PreCut       bool   `json:"preCut,omitempty"`
+}
+
+type managedCloseReceipt struct {
+	WriterID string             `json:"writerId"`
+	Expected api.PeerForeground `json:"expected"`
+	Closed   bool               `json:"closed"`
 }
 
 type branchClaims struct {
-	Canceled     []string                         `json:"canceled,omitempty"`
-	Children     []api.BranchRegistration         `json:"children,omitempty"`
-	Retiring     []api.BranchRegistration         `json:"retiring,omitempty"`
-	Reservations map[string]api.BranchReservation `json:"reservations,omitempty"`
-	Fence        *closeFence                      `json:"fence,omitempty"`
-	Relationship *api.Relationship                `json:"relationship,omitempty"`
-	Edits        map[string]api.ParentEditReceipt `json:"edits,omitempty"`
-	Unresolved   bool                             `json:"unresolved,omitempty"`
+	ManagedCloses map[string]managedCloseReceipt   `json:"managedCloses,omitempty"`
+	Canceled      []string                         `json:"canceled,omitempty"`
+	Children      []api.BranchRegistration         `json:"children,omitempty"`
+	Retiring      []api.BranchRegistration         `json:"retiring,omitempty"`
+	Reservations  map[string]api.BranchReservation `json:"reservations,omitempty"`
+	Fence         *closeFence                      `json:"fence,omitempty"`
+	Relationship  *api.Relationship                `json:"relationship,omitempty"`
+	Edits         map[string]api.ParentEditReceipt `json:"edits,omitempty"`
+	Unresolved    bool                             `json:"unresolved,omitempty"`
 }
 
 func (node *branchClaims) pending() bool {
@@ -243,7 +251,12 @@ func (manager *Manager) decodeBranchStore(data []byte) (branchStore, error) {
 		if node.Relationship != nil && !ValidBranchRelationship(*node.Relationship) {
 			return branchStore{}, branchUnresolved()
 		}
-		if fence := node.Fence; fence != nil && (!ValidBranchID(fence.ID) || fence.Mode != "terminal" && fence.Mode != "interrupt" && fence.Mode != "managed") {
+		for id, receipt := range node.ManagedCloses {
+			if !api.ValidUUID(token) || !ValidBranchID(id) || !api.ValidUUID(receipt.WriterID) || !api.ValidPeerForeground(receipt.Expected) {
+				return branchStore{}, branchUnresolved()
+			}
+		}
+		if fence := node.Fence; fence != nil && (fence.RetirementID != "" && (!fence.Dispatching || fence.Mode != "managed" || !api.ValidUUID(fence.RetirementID)) || !ValidBranchID(fence.ID) || fence.Mode != "terminal" && fence.Mode != "interrupt" && fence.Mode != "managed") {
 			return branchStore{}, branchUnresolved()
 		}
 	}
@@ -286,7 +299,7 @@ func (manager *Manager) saveBranches(store branchStore) error {
 func saveBranchStore(path string, store branchStore) error {
 	for key, n := range store.Nodes {
 		if len(n.Canceled) == 0 && n.Fence == nil && len(n.Reservations) == 0 && len(n.Children) == 0 && len(n.Retiring) == 0 &&
-			n.Relationship == nil && len(n.Edits) == 0 && !n.Unresolved {
+			n.Relationship == nil && len(n.ManagedCloses) == 0 && len(n.Edits) == 0 && !n.Unresolved {
 			delete(store.Nodes, key)
 		}
 	}

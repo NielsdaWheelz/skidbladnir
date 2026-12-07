@@ -477,6 +477,18 @@ func ObserveWriter(ctx context.Context, path string) (Response, process.Observat
 	return controls, worker, err
 }
 
+// CallWriter addresses one kernel-proven generation even if a successor has
+// already rebound the same socket.
+func CallWriter(ctx context.Context, path string, pid process.PID, start process.StartIdentity, request Request) (Response, error) {
+	var response Response
+	if pid <= 0 || start == "" {
+		return response, process.ErrForegroundMismatch
+	}
+	expected := process.Observation{PID: pid, StartIdentity: start}
+	err := exchange(ctx, path, request, &response, 4096, &expected)
+	return response, err
+}
+
 func call(ctx context.Context, path string, request, result any, limit int64) error {
 	return exchange(ctx, path, request, result, limit, nil)
 }
@@ -501,9 +513,13 @@ func exchange(ctx context.Context, path string, request, result any, limit int64
 		if peerErr != nil {
 			return peerErr
 		}
+		expected := *worker
 		*worker, err = process.Observe(process.PID(pid))
 		if err != nil {
 			return err
+		}
+		if expected.PID != 0 && (worker.PID != expected.PID || worker.StartIdentity != expected.StartIdentity) {
+			return process.ErrForegroundMismatch
 		}
 	}
 	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })

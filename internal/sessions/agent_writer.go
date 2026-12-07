@@ -582,8 +582,20 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 		live, err := manager.detachedWriter(ctx, held, held.LaunchID)
 		if err == nil {
 			found = &live
-		} else if boot, bootErr := processinfo.BootIdentity(); bootErr != nil || !manager.previousWriterExited(held, boot) {
-			return nil, errWriterUnavailable
+		} else {
+			boot, bootErr := processinfo.BootIdentity()
+			if bootErr != nil || !manager.previousWriterExited(held, boot) {
+				return nil, errWriterUnavailable
+			}
+			// A close can have retired its worker before settling the branch.
+			// Both launch modes must leave its generation available for replay.
+			branches, err := manager.readBranches()
+			if err != nil {
+				return nil, err
+			}
+			if claims := branches.claims(c.Thread); claims.Unresolved || claims.Fence != nil {
+				return nil, branchUnresolved()
+			}
 		}
 	}
 	var nativePanes []string

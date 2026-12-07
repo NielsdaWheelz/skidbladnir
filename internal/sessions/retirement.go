@@ -242,11 +242,11 @@ func (m *Manager) retirementObservation(a retirementAttempt) (string, error) {
 		return "", err
 	}
 	var r retirementReceipt
-	if strictjson.Decode(data, &r) != nil || !api.ValidUUID(r.ID) || !api.ValidUUID(r.Epoch) || !api.ValidAgentThread(r.Thread) || (r.State != "retired" && r.State != "draining" && r.State != "blocked") {
+	if strictjson.Decode(data, &r) != nil || !api.ValidUUID(r.ID) || !api.ValidUUID(r.Epoch) || !api.ValidAgentThread(r.Thread) || (r.State != "retired" && r.State != "draining" && r.State != "blocked" && r.State != "unknown") {
 		return "", errors.New("invalid native retirement receipt")
 	}
 	if r.ID != a.Receipt.ID {
-		if r.State == "draining" {
+		if r.State == "draining" || r.State == "unknown" {
 			return "", errors.New("another native retirement is unresolved")
 		}
 		return "", nil
@@ -291,55 +291,78 @@ func (m *Manager) settledRetirements(recipe *checkpoint) map[string]retirementAt
 // effects fenced. An unknown native attempt is observed. A lost dispatch may
 // rejoin only its original worker using that worker's durable idempotent id.
 func (manager *Manager) retireWorker(ctx context.Context, row RetirementEntry) error {
-	w := row.writer
-	path := manager.retirementPath(w.LaunchID)
-	attempt, err := manager.readRetirement(w.LaunchID)
-	if err == nil {
-		same := attempt.Receipt.Thread == row.Thread && attempt.Receipt.Epoch == row.Epoch && attempt.Writer.PID == w.PID && attempt.Writer.Start == w.Start
-		if attempt.Receipt.State != "blocked" && !same {
-			return errors.New("the prior retirement has a different target")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	attempt, err := manager.prepareRetirement(row)
+	if err != nil {
 		return err
 	}
-	save := func() error {
-		b, err := json.Marshal(attempt)
-		if err != nil {
-			return err
+	return manager.driveRetirement(ctx, attempt)
+}
+
+// Persist the worker's idempotent request before its enclosing operation can dispatch.
+func (manager *Manager) prepareRetirement(row RetirementEntry) (retirementAttempt, error) {
+	w := row.writer
+	attempt, err := manager.readRetirement(w.LaunchID)
+	if err == nil && attempt.Receipt.State != "blocked" {
+		if attempt.Receipt.Thread != row.Thread || attempt.Receipt.Epoch != row.Epoch || !attempt.targets(w) {
+			return retirementAttempt{}, errors.New("the prior retirement has a different target")
 		}
-		return privatefile.WriteFile(path, b)
+		return attempt, nil
 	}
-	if attempt.Receipt.ID == "" || attempt.Receipt.State == "blocked" {
-		id := localLaunchID("retire", w.LaunchID+"\x00"+row.Epoch+"\x00"+attempt.Receipt.ID)
-		attempt = retirementAttempt{Writer: w, AutoWindow: row.autoWindow, Receipt: retirementReceipt{ID: id, Thread: row.Thread, Epoch: row.Epoch, State: "pending"}}
-		if err := save(); err != nil {
-			return err
-		}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return retirementAttempt{}, err
+	}
+	id := localLaunchID("retire", w.LaunchID+"\x00"+row.Epoch+"\x00"+attempt.Receipt.ID)
+	attempt = retirementAttempt{Writer: w, AutoWindow: row.autoWindow, Receipt: retirementReceipt{ID: id, Thread: row.Thread, Epoch: row.Epoch, State: "pending"}}
+	return attempt, manager.saveRetirement(attempt)
+}
+
+func (a retirementAttempt) targets(w agentWriter) bool {
+	return a.Writer.Conversation == w.Conversation && a.Writer.LaunchID == w.LaunchID && a.Writer.Boot == w.Boot &&
+		a.Writer.PID == w.PID && a.Writer.Start == w.Start && a.Writer.Socket == w.Socket
+}
+
+func (manager *Manager) saveRetirement(attempt retirementAttempt) error {
+	b, err := json.Marshal(attempt)
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteFile(manager.retirementPath(attempt.Writer.LaunchID), b)
+}
+
+var errRetireRefused = errors.New("the native provider refused retirement")
+
+func (manager *Manager) driveRetirement(ctx context.Context, attempt retirementAttempt) error {
+	w := attempt.Writer
+	if attempt.Receipt.State == "blocked" {
+		return errRetireRefused
 	}
 	observation, err := manager.retirementObservation(attempt)
 	if err != nil {
 		return err
 	}
+	if observation == "unknown" {
+		return errors.New("the native retirement outcome is unknown")
+	}
 	if observation == "" && attempt.Receipt.State == "pending" {
 		// The worker pins the first native effect for this id before its first
 		// native call. A duplicate reads that record without signaling again.
-		// Only redeliver to the same still-live, still-ready original generation.
-		p, err := process.Observe(w.PID)
-		if err != nil || p.StartIdentity != w.Start {
-			return errors.New("original retirement worker exited")
-		}
+		// Only the original live generation may rejoin this conditional request.
 		data, err := privatefile.Read(manager.workerLockPath(w.Socket), 37)
 		if err != nil || string(data) != w.LaunchID+"\n" {
 			return errors.New("original retirement generation changed")
 		}
-		status, err := managedworker.Call(ctx, w.Socket, managedworker.Request{Op: "session-retire-status"})
-		if err != nil || status.State != "ready" || status.Thread != attempt.Receipt.Thread || status.Epoch != attempt.Receipt.Epoch {
-			return errors.New("original retirement target is unavailable or no longer ready")
+		status, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status"})
+		if err != nil || status.State != "ready" && status.State != "blocked" || status.Thread != attempt.Receipt.Thread || status.Epoch != attempt.Receipt.Epoch {
+			return errors.New("original retirement target is unavailable or changed")
 		}
-		event, err := managedworker.Call(ctx, w.Socket, managedworker.Request{Op: "session-retire", SessionProtocol: api.ManagedSessionProtocol, ID: attempt.Receipt.ID, Thread: attempt.Receipt.Thread, Epoch: attempt.Receipt.Epoch})
-		if err == nil && event.State == "blocked" {
+		event, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire", SessionProtocol: api.ManagedSessionProtocol, ID: attempt.Receipt.ID, Thread: attempt.Receipt.Thread, Epoch: attempt.Receipt.Epoch})
+		if err == nil && event.State == "blocked" && (event.ID == "" && event.Reason != "" && event.Reason != "target_changed" && event.Reason != "draining" ||
+			event.ID == attempt.Receipt.ID && event.Thread == attempt.Receipt.Thread && event.Epoch == attempt.Receipt.Epoch) {
 			attempt.Receipt.State = "blocked"
-			return errors.Join(fmt.Errorf("worker in pane %s refused retirement: %s", row.PaneID, event.Reason), save())
+			if err := manager.saveRetirement(attempt); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: %s", errRetireRefused, event.Reason)
 		}
 	}
 	poll, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -353,16 +376,21 @@ func (manager *Manager) retireWorker(ctx context.Context, row RetirementEntry) e
 			case "retired":
 				if manager.previousWriterExited(w, w.Boot) {
 					attempt.Receipt.State = "retired"
-					return save()
+					return manager.saveRetirement(attempt)
 				}
 			case "blocked":
 				attempt.Receipt.State = "blocked"
-				return errors.Join(errors.New("the native provider refused retirement"), save())
+				if err := manager.saveRetirement(attempt); err != nil {
+					return err
+				}
+				return errRetireRefused
+			case "unknown":
+				return errors.New("the native retirement outcome is unknown")
 			}
 		}
 		select {
 		case <-poll.Done():
-			return fmt.Errorf("retirement of pane %s is unresolved; observe operation %s", row.PaneID, attempt.Receipt.ID)
+			return fmt.Errorf("retirement is unresolved; observe operation %s", attempt.Receipt.ID)
 		case <-tick.C:
 		}
 	}

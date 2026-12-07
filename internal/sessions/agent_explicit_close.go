@@ -73,6 +73,15 @@ func (manager *Manager) CloseManaged(ctx context.Context, thread, closeID string
 		return err
 	}
 	claims := branches.claims(thread)
+	if receipt, ok := claims.ManagedCloses[closeID]; ok {
+		if receipt.Expected != expected {
+			return ErrTerminalTargetChanged
+		}
+		if receipt.Closed {
+			return nil
+		}
+		return ErrManagedCloseBlocked
+	}
 	if claims.Unresolved || claims.pending() || len(claims.Children) != 0 || claims.Fence == nil ||
 		claims.Fence.Mode != "managed" || claims.Fence.ID != closeID || claims.Fence.PreCut {
 		return branchChanged()
@@ -88,43 +97,96 @@ func (manager *Manager) CloseManaged(ctx context.Context, thread, closeID string
 		expected.PID != int64(held.PID) || expected.StartIdentity != string(held.Start) {
 		return ErrTerminalTargetChanged
 	}
+	// Upgrade an interrupted prior gateway's fence. That gateway also wrote
+	// the retirement attempt before it could signal a provider.
+	var attempt retirementAttempt
 	if claims.Fence.Dispatching {
-		attempt, err := manager.readRetirement(held.LaunchID)
-		if err != nil {
+		attempt, err = manager.readRetirement(held.LaunchID)
+		switch {
+		case err == nil:
+			if !attempt.targets(held) || claims.Fence.RetirementID != "" && claims.Fence.RetirementID != attempt.Receipt.ID {
+				return ErrSessionDeleteUnknown
+			}
+		case !errors.Is(err, os.ErrNotExist), claims.Fence.RetirementID != "":
 			return ErrSessionDeleteUnknown
 		}
-		state, err := manager.retirementObservation(attempt)
-		if err != nil || state != "retired" || !manager.previousWriterExited(held, held.Boot) {
-			return ErrSessionDeleteUnknown
-		}
-	} else {
-		live, err := manager.inspectConversation(ctx, conversation, held.Target, "", api.LaunchManaged)
-		if err != nil || live == nil || live.Start != held.Start || live.Socket != held.Socket {
+	}
+	if attempt.Receipt.ID == "" {
+		if _, err := manager.detachedWriter(ctx, held, held.LaunchID); err != nil {
 			return ErrTerminalTargetChanged
 		}
-		status, err := managedworker.Call(ctx, held.Socket, managedworker.Request{Op: "session-retire-status"})
-		if err != nil || status.State != "ready" || status.Thread != thread || !api.ValidUUID(status.Epoch) {
-			return ErrManagedCloseBlocked
+		status, err := managedworker.CallWriter(ctx, held.Socket, held.PID, held.Start, managedworker.Request{Op: "session-retire-status"})
+		if err != nil || status.Thread != thread || !api.ValidUUID(status.Epoch) {
+			return ErrManagedCloseUnconfirmed
 		}
-		claims.Fence.Dispatching = true
+		if status.State == "blocked" {
+			return manager.finishManagedClose(branches, claims, held, expected, false)
+		}
+		if status.State != "ready" {
+			return ErrManagedCloseUnconfirmed
+		}
+		attempt, err = manager.prepareRetirement(RetirementEntry{Thread: thread, Epoch: status.Epoch, writer: held})
+		if err != nil {
+			return errors.Join(ErrSessionDeleteUnknown, err)
+		}
+	}
+	if claims.Fence.RetirementID == "" {
+		claims.Fence.RetirementID, claims.Fence.Dispatching = attempt.Receipt.ID, true
 		if err := manager.saveBranches(branches); err != nil {
 			return err
 		}
-		row := RetirementEntry{Thread: thread, Epoch: status.Epoch, writer: held}
-		dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := manager.retireWorker(dispatch, row); err != nil {
-			return errors.Join(ErrSessionDeleteUnknown, err)
+	}
+	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := manager.driveRetirement(dispatch, attempt); err != nil {
+		if errors.Is(err, errRetireRefused) {
+			return manager.finishManagedClose(branches, claims, held, expected, false)
 		}
+		return errors.Join(ErrSessionDeleteUnknown, err)
 	}
 	if err := manager.writeClosedWriter(held); err != nil {
 		return errors.Join(ErrSessionDeleteUnknown, err)
 	}
-	claims.Fence, claims.Canceled = nil, nil
-	if err := manager.saveBranches(branches); err != nil {
+	return manager.finishManagedClose(branches, claims, held, expected, true)
+}
+
+func (manager *Manager) finishManagedClose(store branchStore, claims *branchClaims, held agentWriter, expected api.PeerForeground, closed bool) error {
+	if claims.ManagedCloses == nil {
+		claims.ManagedCloses = make(map[string]managedCloseReceipt)
+	}
+	claims.ManagedCloses[claims.Fence.ID] = managedCloseReceipt{WriterID: held.LaunchID, Expected: expected, Closed: closed}
+	claims.Fence = nil
+	if err := manager.saveBranches(store); err != nil {
 		return errors.Join(ErrSessionDeleteUnknown, err)
 	}
+	if !closed {
+		return ErrManagedCloseBlocked
+	}
 	return nil
+}
+
+// A parent may remove its registration only while this visit's last writer
+// is still the exact generation that completed a confirmed close.
+func (manager *Manager) closedManagedOccupant(ctx context.Context, thread string, claims *branchClaims) bool {
+	if len(claims.ManagedCloses) == 0 || claims.Fence != nil || claims.pending() || claims.Unresolved || len(claims.Children) != 0 {
+		return false
+	}
+	owner, err := manager.CurrentConversation(ctx, thread)
+	if err != nil {
+		return false
+	}
+	held, err := manager.readWriter(api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: thread})
+	if err != nil || held.Target == nil || held.Target.ConversationID != thread {
+		return false
+	}
+	expected := api.PeerForeground{Provider: owner.Provider, PID: int64(held.PID), StartIdentity: string(held.Start)}
+	for _, receipt := range claims.ManagedCloses {
+		if receipt.Closed && receipt.WriterID == held.LaunchID && receipt.Expected == expected {
+			boot, err := processinfo.BootIdentity()
+			return err == nil && manager.previousWriterExited(held, boot)
+		}
+	}
+	return false
 }
 
 // Stop the exact writer while the confirmed branch fence and its pane still exist.
