@@ -900,7 +900,7 @@ class Worker:
         finally:
             self.queue_task = None
 
-    def _retirement_blocker(self, action: str = "") -> str:
+    def _retirement_blocker(self, action: str = "", *, allow_sealed_results: bool = False) -> str:
         if not action and "session.retire" not in self.qualified_operations:
             return "native_drain_unverified"
         if (
@@ -919,7 +919,9 @@ class Worker:
                 return "unsettled_input"
             if entry.get("want_result") and entry["state"] in ("accepted", "steered"):
                 path = self.results / f"review-{ident}.result"
-                if not path.exists() or path.stat().st_size:
+                if not path.is_file():
+                    return "result_pending"
+                if not allow_sealed_results and path.stat().st_size:
                     return "unacknowledged_result"
         return ""
 
@@ -933,7 +935,7 @@ class Worker:
             return previous
         if self.retiring:
             return {"state": "blocked", "reason": "draining"}
-        if reason := self._retirement_blocker():
+        if reason := self._retirement_blocker(allow_sealed_results=True):
             return {"state": "blocked", "reason": reason}
         receipt = {
             "id": ident,
@@ -2682,15 +2684,7 @@ class Worker:
                     # writer and report uncertainty instead of sending a second stop.
                     return {"state": "blocked", "reason": "native_interrupt_unconfirmed"}
             return {"state": "waiting"}
-        reason = self._retirement_blocker(ident)
-        if reason == "unacknowledged_result" and all(
-            not entry.get("want_result")
-            or entry["state"] not in ("accepted", "steered")
-            or (self.results / f"review-{action}.result").is_file()
-            for action, entry in self.inputs.entries.items()
-        ):
-            # A sealed return stays independently readable after its writer closes.
-            reason = ""
+        reason = self._retirement_blocker(ident, allow_sealed_results=True)
         if self.provider.input_blocked() or self.session_background_work():
             reason = "work_pending"
         if reason:
@@ -3239,7 +3233,7 @@ class Worker:
                     if response["state"] == "stopping":
                         self.closed.set()
                 case {"op": "session-retire-status"} if request.keys() == {"op"}:
-                    reason = "draining" if self.retiring else self._retirement_blocker()
+                    reason = "draining" if self.retiring else self._retirement_blocker(allow_sealed_results=True)
                     response = {
                         "state": "blocked" if reason else "ready",
                         "thread": self.provider.thread_id,
