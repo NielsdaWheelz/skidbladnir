@@ -28,7 +28,7 @@ func terminalStatus(session sessions.Session) (api.TerminalStatus, bool) {
 		return api.UnknownStatus(api.ReasonProcessFailed), true
 	case session.Connection != nil:
 		return api.UnknownStatus(api.ReasonRemoteContext), true
-	case session.Agent != nil && session.Agent.Provider == agentruntime.ProviderAntigravity:
+	case session.Agent != nil && session.Agent.Provider == agentruntime.ProviderAntigravity && session.Agent.WorkerSocket == "":
 		if sample, found := agynative.Read(session.IdentityToken, session.ActivePaneID, session.Agent.PID, session.Agent.StartIdentity); found {
 			return sample.Status.TerminalStatus(), true
 		}
@@ -121,7 +121,10 @@ func workerObservationFailure(ctx context.Context, err error) api.TerminalStatus
 // ReviewTarget binds a resolved pane to the configured provider account. A
 // provider without a matching profile has no review write authority.
 func (service *Service) ReviewTarget(machine string, session sessions.Session) (api.ReviewTarget, error) {
-	target := api.ReviewTarget{Session: api.SessionRef{Machine: machine, TmuxID: session.TmuxID, IdentityToken: session.IdentityToken}, PaneID: session.ActivePaneID}
+	target := api.ReviewTarget{
+		Session: api.SessionRef{Machine: machine, ConversationID: session.ConversationID, TmuxID: session.TmuxID, IdentityToken: session.IdentityToken},
+		PaneID:  session.ActivePaneID, Thread: session.ConversationID,
+	}
 	a := session.Agent
 	if a == nil || a.WorkerSocket == "" {
 		return target, nil

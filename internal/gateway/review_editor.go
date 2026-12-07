@@ -34,6 +34,19 @@ func (g *Gateway) resolveManagedActor(ctx context.Context, target api.ReviewTarg
 	if target.Session.Machine != g.machine.String() || target.Thread == "" {
 		return "", review.ErrInvalid
 	}
+	if target.Session.ConversationID != "" {
+		session, actual, err := g.conversationActor(ctx, target.Session.ConversationID)
+		if errors.Is(err, managedworker.ErrSessionProtocol) {
+			return "", err
+		}
+		if err != nil {
+			return "", review.ErrStale
+		}
+		if actual != target {
+			return "", errManagedDestinationChanged
+		}
+		return session.Agent.WorkerSocket, nil
+	}
 	session, actual, err := g.reviewActor(ctx, sessions.TerminalTarget{
 		TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID,
 	})
@@ -60,7 +73,7 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 	}
 	if !api.ValidUUID(editID) || !api.ValidUUID(in.Epoch) || !api.ValidUUID(in.Editor) ||
 		in.ExpectedRevision < 1 || in.Start < 0 || in.End < in.Start || in.Caret < 0 ||
-		in.Target.Session.TmuxID != r.PathValue("session") || in.Segments == nil {
+		in.Target.Session.Address() != r.PathValue("session") || in.Segments == nil {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -156,7 +169,7 @@ func (g *Gateway) cancelManagedPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !api.ValidUUID(id) || !api.ValidUUID(in.Epoch) || in.EditorRevision < 1 ||
-		in.Target.Session.TmuxID != r.PathValue("session") {
+		in.Target.Session.Address() != r.PathValue("session") {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -191,7 +204,7 @@ func (g *Gateway) reviewInteraction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	if in.Target.Session.TmuxID != r.PathValue("session") {
+	if in.Target.Session.Address() != r.PathValue("session") {
 		reviewError(w, review.ErrInvalid)
 		return
 	}

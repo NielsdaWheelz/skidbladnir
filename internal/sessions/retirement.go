@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -130,21 +129,11 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 	}
 	// A native daemon can retain its generation lease after its pane disappears.
 	// Never authorize a workspace shutdown from the absence of a tmux row.
-	dir := filepath.Join(filepath.Dir(manager.recovery.path), "agent-writers")
-	files, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	writers, err := manager.savedWriters()
+	if err != nil {
 		return nil, err
 	}
-	for _, f := range files {
-		if !strings.HasSuffix(f.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(dir, f.Name())
-		data, err := privatefile.Read(path, 1<<16)
-		var saved agentWriter
-		if err != nil || strictjson.Decode(data, &saved) != nil || manager.writerPath(saved.Conversation) != path {
-			return nil, errors.New("a saved conversation writer cannot be inspected")
-		}
+	for _, saved := range writers {
 		saved, err = manager.readWriter(saved.Conversation)
 		if err != nil {
 			return nil, err

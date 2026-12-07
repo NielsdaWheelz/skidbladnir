@@ -186,6 +186,20 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 	if err != nil {
 		return Inventory{}, err
 	}
+	writers, err := manager.savedWriters()
+	if err != nil {
+		return Inventory{}, err
+	}
+	for _, writer := range writers {
+		if writer.Target == nil || writer.Target.ConversationID == "" || writer.NotStarted {
+			continue
+		}
+		session, err := manager.ResolveManaged(ctx, writer.Target.ConversationID)
+		if err != nil || session.Agent.WorkerSocket != writer.Socket {
+			continue
+		}
+		sessions = append(sessions, session)
+	}
 	return Inventory{ObservedAt: observedAt, Sessions: sessions, Profiles: settings.profiles, Recovery: recovery, Server: capture.Server}, nil
 }
 

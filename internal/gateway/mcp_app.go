@@ -81,7 +81,7 @@ func (g *Gateway) mcpAppMessage(ctx context.Context, thread, app, action, text s
 		if !live {
 			return api.ReviewReceipt{}, review.ErrStale
 		}
-		session, selected, err := g.reviewActor(ctx, sessions.TerminalTarget(pane))
+		session, selected, err := g.reviewDestination(ctx, pane)
 		if err != nil || session.Agent == nil || selected.Account != owner.Account || selected.Foreground.Provider != owner.Provider {
 			return api.ReviewReceipt{}, review.ErrStale
 		}

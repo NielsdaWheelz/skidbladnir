@@ -30,7 +30,12 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 		return false
 	}
 	t := in.Target
-	if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
+	if t.ConversationID != "" {
+		if !api.ValidUUID(t.ConversationID) || t != (api.Target{ConversationID: t.ConversationID}) ||
+			in.Kind != "conversation" && in.Kind != "edits" && in.Kind != "attachment-preview" {
+			return false
+		}
+	} else if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
 		return false
 	}
 	if q := in.LinkedFile; q != nil {
@@ -41,7 +46,8 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if p := in.AttachmentPreview; p != nil || in.Kind == "attachment-preview" {
 		return p != nil && in == (api.ReviewPageRequest{Kind: "attachment-preview", Target: t, Epoch: in.Epoch, AttachmentPreview: p}) &&
 			api.ValidUUID(in.Epoch) && p.Valid() && t.TmuxID == p.Target.Session.TmuxID &&
-			t.IdentityToken == p.Target.Session.IdentityToken && t.PaneID == p.Target.PaneID
+			t.IdentityToken == p.Target.Session.IdentityToken && t.PaneID == p.Target.PaneID &&
+			t.ConversationID == p.Target.Session.ConversationID
 	}
 	if in.Prompt != nil {
 		return in == (api.ReviewPageRequest{Kind: "conversation", Target: t, Conversation: in.Conversation, Epoch: in.Epoch, Prompt: in.Prompt}) &&
@@ -178,10 +184,29 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	session, actor, err := g.reviewActor(ctx, target)
-	if err != nil {
-		writeError(w, terminalFailure(err))
-		return
+	var session sessions.Session
+	var actor api.ReviewTarget
+	var err error
+	if in.Target.ConversationID != "" {
+		session, actor, err = g.conversationActor(ctx, in.Target.ConversationID)
+		if errors.Is(err, managedworker.ErrSessionProtocol) {
+			writeError(w, errorManagedSessionProtocol)
+			return
+		}
+		if err != nil {
+			writeError(w, errorReviewSourceOffline)
+			return
+		}
+		if in.Conversation != nil && in.Conversation.Thread != actor.Thread {
+			reviewError(w, review.ErrStale)
+			return
+		}
+	} else {
+		session, actor, err = g.reviewActor(ctx, target)
+		if err != nil {
+			writeError(w, terminalFailure(err))
+			return
+		}
 	}
 	if session.Agent == nil || session.Agent.WorkerSocket == "" || actor.Account == "" {
 		if in.Detail != nil || in.Prompt != nil || in.UsageLimits {
@@ -222,7 +247,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	case errors.Is(err, managedworker.ErrReviewUpstreamOffline):
 		writeError(w, errorReviewSourceOffline)
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, managedworker.ErrReviewViewOffline):
-		if in.Detail != nil || in.UsageLimits {
+		if in.Target.ConversationID != "" || in.Detail != nil || in.UsageLimits {
 			writeError(w, errorReviewSourceOffline)
 			return
 		}
@@ -260,6 +285,10 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		return
 	}
 	if in.Epoch != "" && in.Epoch != view.Epoch {
+		reviewError(w, review.ErrStale)
+		return
+	}
+	if in.Target.ConversationID != "" && view.Thread != actor.Thread {
 		reviewError(w, review.ErrStale)
 		return
 	}

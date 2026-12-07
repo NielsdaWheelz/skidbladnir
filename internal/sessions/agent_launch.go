@@ -205,6 +205,13 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 		if target == nil {
 			continue
 		}
+		if target.ConversationID != "" {
+			if !api.ValidUUID(target.ConversationID) || birth.Conversation == nil || birth.Conversation.Thread != target.ConversationID ||
+				*target != (api.Target{ConversationID: target.ConversationID}) {
+				return birth, errors.New("invalid managed launch target")
+			}
+			continue
+		}
 		if _, err := parseLifetime(target.TmuxID, target.IdentityToken); err != nil || !tmux.ValidID(target.PaneID, '%') {
 			return birth, errors.New("invalid agent launch target")
 		}
@@ -295,6 +302,9 @@ func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.
 			return birth.Receipt
 		}
 		return done.Receipt
+	}
+	if birth.Receipt.Target == nil || birth.Receipt.Target.ConversationID != "" {
+		return manager.observeManagedBirth(ctx, birth, held, socket)
 	}
 	freshSocket := ""
 	if birth.Conversation == nil {
@@ -858,14 +868,11 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	if birth.Receipt.State == "unknown" {
 		// The durable birth now owns this dispatch, even if its caller disconnects.
-		dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if transfer != nil && transfer.Request.Worktree == nil {
-			birth.Receipt.Target, err = manager.createProviderWindow(dispatch, transfer.Request.From, cwd, profile.Key, input.Worker, &confirmed)
-		} else {
-			var created ObservedSession
-			created, err = manager.createLocked(dispatch, input, nil, &confirmed)
-			birth.Receipt.Target = created.Target()
+		if input.Parent != nil {
+			err = manager.checkManagedBirthParent(input)
+		}
+		if err == nil {
+			err = manager.startManagedProcess(cwd, profile.Key, input.Worker)
 		}
 		switch {
 		case err == nil:
@@ -895,4 +902,22 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		return api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}, nil
 	}
 	return manager.observeBirth(ctx, birth), nil
+}
+
+func (manager *Manager) checkManagedBirthParent(input createInput) error {
+	if input.Parent.Machine != manager.recovery.machine.String() {
+		return nil // The remote parent is pinned by its owner's reservation.
+	}
+	branches, err := manager.readBranches()
+	if err != nil {
+		return err
+	}
+	claims := branches.claims(input.Parent.IdentityToken)
+	reservation := claims.Reservations[input.Admission]
+	if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved ||
+		reservation.BirthRevision != "" || reservation.Grant != nil ||
+		reservation.Machine != input.Parent.Machine || reservation.Parent != *input.Parent {
+		return branchChanged()
+	}
+	return nil
 }

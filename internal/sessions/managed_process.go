@@ -1,0 +1,157 @@
+package sessions
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+)
+
+func (manager *Manager) startManagedProcess(cwd string, profile agentruntime.ProfileKey, launch *workerLaunch) error {
+	command, err := launch.command(filepath.Dir(manager.recovery.path), manager.recovery.machine.String(), profile, launch.ProfileCommand)
+	if err != nil {
+		return err
+	}
+
+	// The gateway owns admission. The worker belongs to a separate OS session
+	// on macOS and a separate user scope on systemd hosts.
+	shell := "/bin/sh"
+	args := []string{"-c", command}
+	if runtime.GOOS == "linux" {
+		args = append([]string{"--user", "--scope", "--quiet", "--unit=skid-managed-" + launch.LaunchID + ".scope", shell}, args...)
+		shell = "systemd-run"
+	}
+	child := exec.Command(shell, args...)
+	child.Dir = cwd
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	child.Env = append(os.Environ(), "TMUX=", "TMUX_PANE=", "SKID_MANAGED_HEADLESS=1")
+	if err := child.Start(); err != nil {
+		return err
+	}
+	// Wait releases the child process resources if this gateway outlives it.
+	// Cancelling an HTTP request or stopping the gateway cannot cancel the worker.
+	go func() { _ = child.Wait() }()
+	return nil
+}
+
+func (manager *Manager) detachedWriter(ctx context.Context, held agentWriter, id string) (agentWriter, error) {
+	path := manager.workerLockPath(held.Socket)
+	marker, err := privatefile.Read(path, 37)
+	if err != nil || string(marker) != id+"\n" {
+		return agentWriter{}, errWorkerNotReady
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	controls, worker, err := managedworker.ObserveWriter(ctx, held.Socket)
+	if err != nil {
+		return agentWriter{}, err
+	}
+	if controls.SessionProtocol != api.ManagedSessionProtocol {
+		return agentWriter{}, managedworker.ErrSessionProtocol
+	}
+	if !api.ValidUUID(controls.Thread) ||
+		controls.State != "idle" && controls.State != "working" && controls.State != "needs-input" {
+		return agentWriter{}, errWorkerNotReady
+	}
+	if held.Conversation.Thread != "" && held.Conversation.Thread != controls.Thread ||
+		held.PID != 0 && (held.PID != worker.PID || held.Start != worker.StartIdentity) || worker.TerminalDevice != 0 {
+		return agentWriter{}, errWriterUnavailable
+	}
+	after, err := privatefile.Read(path, 37)
+	if err != nil || string(after) != string(marker) {
+		return agentWriter{}, errWriterUnavailable
+	}
+	boot, err := process.BootIdentity()
+	if err != nil {
+		return agentWriter{}, err
+	}
+	if held.Boot != "" && held.Boot != boot {
+		return agentWriter{}, errWriterUnavailable
+	}
+	held.Boot = boot
+	held.LaunchID = id
+	held.Conversation.Thread = controls.Thread
+	held.PID, held.Start = worker.PID, worker.StartIdentity
+	held.Target = &api.Target{ConversationID: controls.Thread}
+	return held, nil
+}
+
+func (manager *Manager) observeManagedBirth(ctx context.Context, birth agentBirth, held agentWriter, socket string) api.AgentLaunchReceipt {
+	id := birth.Receipt.LaunchID
+	if birth.Settings == nil || !api.ValidSHA256(birth.Account) {
+		return birth.Receipt
+	}
+	if held.Socket == "" {
+		held.Socket = socket
+		held.Conversation = api.AgentConversation{Provider: birth.Provider, Account: birth.Account}
+	}
+	live, err := manager.detachedWriter(ctx, held, id)
+	if err != nil {
+		if progress := manager.worktreeLaunchProgress(id, socket); progress != "" {
+			birth.Receipt.Reason = progress
+		}
+		return birth.Receipt
+	}
+
+	other, err := manager.readWriter(live.Conversation)
+	if err != nil && !errors.Is(err, os.ErrNotExist) ||
+		err == nil && other.LaunchID != id && !manager.previousWriterExited(other, live.Boot) {
+		return birth.Receipt
+	}
+	if manager.writeWriter(live) != nil {
+		return birth.Receipt
+	}
+	if settings := birth.Settings; settings.PendingCheckout {
+		checkout, err := readCheckoutProgress(manager.checkoutProgressPath(id), id)
+		if err != nil || checkout.State != "bound" || checkout.Socket != filepath.Base(socket) ||
+			checkout.Thread != live.Conversation.Thread || checkout.Source != settings.CWD ||
+			checkout.Account != birth.Account || checkout.Provider != strings.ToLower(birth.Provider) {
+			return birth.Receipt
+		}
+		settings.CWD, settings.PendingCheckout = checkout.CWD, false
+	}
+	birth.Conversation = &live.Conversation
+	birth.Receipt.State, birth.Receipt.Target, birth.Receipt.Reason = "created", live.Target, ""
+	if manager.writeBirth(birth) != nil {
+		birth.Receipt.State, birth.Receipt.Target = "unknown", nil
+	}
+	return birth.Receipt
+}
+
+// ResolveManaged resolves the current app conversation visit and its live writer.
+// The caller can bind a mutation to this result without addressing a terminal.
+func (manager *Manager) ResolveManaged(ctx context.Context, thread string) (Session, error) {
+	owner, err := manager.CurrentConversation(ctx, thread)
+	if err != nil {
+		return Session{}, err
+	}
+	conversation := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: owner.Thread}
+	held, err := manager.readWriter(conversation)
+	if err != nil || held.Target == nil || held.Target.ConversationID != thread || held.NotStarted || held.PID == 0 {
+		return Session{}, errWriterUnavailable
+	}
+	live, err := manager.detachedWriter(ctx, held, held.LaunchID)
+	if err != nil {
+		return Session{}, err
+	}
+	profile, ok := manager.Profile(agentruntime.ProfileKey(owner.Profile))
+	if !ok {
+		return Session{}, errWriterUnavailable
+	}
+	return Session{
+		ConversationID: thread, CWD: owner.CWD, TmuxName: profile.Label, LaunchProfile: profile.Key, AgentLabel: profile.Label,
+		Agent: &agentruntime.Agent{Provider: profile.Provider, Profile: profile.Key, PID: live.PID, StartIdentity: live.Start, WorkerSocket: live.Socket},
+	}, nil
+}

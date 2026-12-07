@@ -76,7 +76,7 @@ func (g *Gateway) applySchedule(ctx context.Context, socket string, input api.Re
 // a closed or repurposed pane can only lead to the bound saved conversation.
 func (g *Gateway) scheduledTarget(ctx context.Context, t api.Target, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
 	var empty managedworker.Response
-	session, target, err := g.reviewActor(ctx, sessions.TerminalTarget(t))
+	session, target, err := g.reviewDestination(ctx, t)
 	if err != nil || session.Agent == nil || session.Agent.WorkerSocket == "" || target.Foreground.Provider != scope.Provider || target.Profile != scope.Profile || target.Account != scope.Account {
 		return api.ReviewTarget{}, empty, review.ErrStale
 	}

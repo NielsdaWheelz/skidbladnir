@@ -20,7 +20,9 @@ var (
 )
 
 func validTarget(t api.ReviewTarget) bool {
-	return sessions.ValidSessionRef(t.Session) && tmux.ValidID(t.PaneID, '%') &&
+	paneBound := t.Session.ConversationID == "" && tmux.ValidID(t.PaneID, '%')
+	conversationBound := t.Session.ConversationID != "" && t.Thread == t.Session.ConversationID && t.PaneID == ""
+	return sessions.ValidSessionRef(t.Session) && (paneBound || conversationBound) &&
 		api.ValidPeerForeground(t.Foreground) && t.Profile != "" && t.Account != "" &&
 		len(t.Profile) <= 32 && len(t.Account) <= 256 && len(t.Thread) <= 256
 }

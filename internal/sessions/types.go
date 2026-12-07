@@ -92,6 +92,7 @@ type RenameInput struct {
 }
 
 type Session struct {
+	ConversationID   string
 	directRoot       string
 	directPID        int // observed root of an ordinary pane on the admitted tmux server
 	activeRawOwner   *tmuxclient.RawOwner
@@ -125,6 +126,8 @@ type Session struct {
 func (session Session) Open() api.SessionOpen {
 	open := api.SessionOpen{Kind: "external"}
 	switch {
+	case session.ConversationID != "":
+		open = api.SessionOpen{Kind: "managed", Target: &api.Target{ConversationID: session.ConversationID}}
 	case session.Agent != nil && session.Agent.WorkerSocket != "":
 		open = api.SessionOpen{Kind: "managed", Target: &api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
 	case session.Agent != nil:

@@ -253,8 +253,9 @@ type Error struct {
 }
 
 type Target struct {
-	TmuxID        string `json:"tmuxId"`
-	IdentityToken string `json:"identityToken"`
-	PaneID        string `json:"paneId"`
-	Root          string `json:"root,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
+	TmuxID         string `json:"tmuxId"`
+	IdentityToken  string `json:"identityToken"`
+	PaneID         string `json:"paneId"`
+	Root           string `json:"root,omitempty"`
 }

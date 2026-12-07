@@ -28,6 +28,24 @@ func (g *Gateway) reviewActor(ctx context.Context, t sessions.TerminalTarget) (s
 	return session, target, err
 }
 
+func (g *Gateway) conversationActor(ctx context.Context, thread string) (sessions.Session, api.ReviewTarget, error) {
+	session, err := g.sessions.ResolveManaged(ctx, thread)
+	if err != nil {
+		return session, api.ReviewTarget{}, err
+	}
+	target, err := g.agents.ReviewTarget(g.machine.String(), session)
+	return session, target, err
+}
+
+func (g *Gateway) reviewDestination(ctx context.Context, target api.Target) (sessions.Session, api.ReviewTarget, error) {
+	if target.ConversationID != "" {
+		return g.conversationActor(ctx, target.ConversationID)
+	}
+	return g.reviewActor(ctx, sessions.TerminalTarget{
+		TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID, Root: target.Root,
+	})
+}
+
 func readPromptOffer(ctx context.Context, socket, thread, epoch string, item api.ReviewBindingItem) (managedworker.Response, error) {
 	selected, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "prompt-offer", Thread: thread, Epoch: epoch, WorkID: item.Turn, TargetID: item.Item})
 	if err != nil {

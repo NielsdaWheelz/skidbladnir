@@ -122,7 +122,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		if !ok {
 			return settle("refused", "the source writer has no live claim")
 		}
-		session, target, err := g.reviewActor(ctx, sessions.TerminalTarget(pane))
+		session, target, err := g.reviewDestination(ctx, pane)
 		if err != nil {
 			return err
 		}
@@ -218,7 +218,7 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 			if g.sessions.WorktreeReceiverExited(id) {
 				return finish(api.ReviewReceipt{ActionID: out.ContinuationID, State: "refused", Reason: "the receiving writer exited before delivery"})
 			}
-			session, live, err := g.reviewActor(ctx, sessions.TerminalTarget(*out.Target))
+			session, live, err := g.reviewDestination(ctx, *out.Target)
 			var sessionErr *sessions.Error
 			if errors.Is(err, sessions.ErrTerminalTargetChanged) || errors.As(err, &sessionErr) &&
 				(sessionErr.Code == sessions.ErrorSessionNotFound || sessionErr.Code == sessions.ErrorSessionIdentityMismatch) {

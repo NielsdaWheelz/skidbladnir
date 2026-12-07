@@ -30,6 +30,9 @@ func branchUnresolved() error {
 
 func ValidSessionRef(ref api.SessionRef) bool {
 	_, err := machine.Parse(ref.Machine)
+	if ref.ConversationID != "" {
+		return err == nil && ref.TmuxID == "" && ref.IdentityToken == "" && api.ValidUUID(ref.ConversationID)
+	}
 	_, lifetimeErr := parseLifetime(ref.TmuxID, ref.IdentityToken)
 	return err == nil && lifetimeErr == nil
 }

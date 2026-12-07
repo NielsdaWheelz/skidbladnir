@@ -50,8 +50,13 @@ func (service *Service) Inventory(parent context.Context) (sessions.Inventory, [
 			panic(defect) // propagate on the request goroutine with the worker stack
 		}
 	}
-	if err := service.sessions.RequireServer(parent, inventory.Server); err != nil {
-		return sessions.Inventory{}, nil, err
+	for _, row := range observed {
+		if row.TmuxID != "" {
+			if err := service.sessions.RequireServer(parent, inventory.Server); err != nil {
+				return sessions.Inventory{}, nil, err
+			}
+			break
+		}
 	}
 	var failures []ObservationFailure
 	for index, session := range observed {
@@ -71,7 +76,7 @@ func (service *Service) EnrichCreated(parent context.Context, created sessions.S
 }
 
 func (service *Service) enrichInventoryRow(ctx context.Context, row sessions.Session) sessions.Session {
-	if a := row.Agent; a != nil && a.Provider == agentruntime.ProviderAntigravity {
+	if a := row.Agent; a != nil && a.Provider == agentruntime.ProviderAntigravity && a.WorkerSocket == "" {
 		row.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 		sample, found := agynative.Read(row.IdentityToken, row.ActivePaneID, a.PID, a.StartIdentity)
 		if found {

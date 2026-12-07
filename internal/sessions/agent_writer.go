@@ -48,7 +48,11 @@ func (held agentWriter) birthID() string {
 
 func (manager *Manager) writerPath(c api.AgentConversation) string {
 	key := sha256.Sum256([]byte(c.Provider + "\x00" + c.Account + "\x00" + c.Thread))
-	return filepath.Join(filepath.Dir(manager.recovery.path), "agent-writers", fmt.Sprintf("%x.json", key))
+	return filepath.Join(manager.writerDirectory(), fmt.Sprintf("%x.json", key))
+}
+
+func (manager *Manager) writerDirectory() string {
+	return filepath.Join(filepath.Dir(manager.recovery.path), "agent-writers")
 }
 
 func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error) {
@@ -93,6 +97,31 @@ func (manager *Manager) ExactReopenBirth(ctx context.Context, owner Conversation
 		return "", ErrRetainedUnavailable
 	}
 	return source, nil
+}
+
+func (manager *Manager) savedWriters() ([]agentWriter, error) {
+	dir := manager.writerDirectory()
+	files, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var writers []agentWriter
+	for _, file := range files {
+		if filepath.Ext(file.Name()) != ".json" {
+			continue
+		}
+		path := filepath.Join(dir, file.Name())
+		data, err := privatefile.Read(path, 1<<16)
+		var writer agentWriter
+		if err != nil || strictjson.Decode(data, &writer) != nil || manager.writerPath(writer.Conversation) != path {
+			return nil, errors.New("a saved conversation writer cannot be inspected")
+		}
+		writers = append(writers, writer)
+	}
+	return writers, nil
 }
 
 func (manager *Manager) writeWriter(held agentWriter) error {
@@ -281,6 +310,26 @@ func localLaunchID(purpose, identity string) string {
 // CheckConversationWriter admits a new provider effect only for the exact
 // account, thread, pane and process. Reading an existing receipt has no effect.
 func (manager *Manager) CheckConversationWriter(ctx context.Context, target api.ReviewTarget) error {
+	if target.Session.ConversationID != "" {
+		if target.Session.Machine != manager.recovery.machine.String() ||
+			!ValidSessionRef(target.Session) || target.Thread != target.Session.ConversationID || target.PaneID != "" {
+			return errors.New("the requested writer identity is incomplete")
+		}
+		session, err := manager.ResolveManaged(ctx, target.Thread)
+		if err != nil {
+			return err
+		}
+		agent := session.Agent
+		if string(agent.Profile) != target.Profile || agent.Provider.String() != target.Foreground.Provider ||
+			int64(agent.PID) != target.Foreground.PID || string(agent.StartIdentity) != target.Foreground.StartIdentity {
+			return errors.New("the requested process no longer holds this conversation")
+		}
+		held, err := manager.readWriter(api.AgentConversation{Provider: target.Foreground.Provider, Account: target.Account, Thread: target.Thread})
+		if err != nil || held.Socket != agent.WorkerSocket || held.PID != agent.PID || held.Start != agent.StartIdentity {
+			return errWriterUnavailable
+		}
+		return nil
+	}
 	if target.Session.Machine != manager.recovery.machine.String() || !ValidSessionRef(target.Session) ||
 		!api.ValidPeerForeground(target.Foreground) || !tmux.ValidID(target.PaneID, '%') || !api.ValidSHA256(target.Account) || target.Thread == "" {
 		return errors.New("the requested writer identity is incomplete")
@@ -395,11 +444,13 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 		if err != nil {
 			return agentWriter{}, inspectionError(err)
 		}
-		if !present || server.Identity.Epoch == "" {
-			return agentWriter{}, errors.New("the terminal server changed before reopening the conversation")
-		}
-		if err = manager.sweepPaneWindows(ctx, server.Identity); err != nil {
-			return agentWriter{}, inspectionError(err)
+		if present {
+			if server.Identity.Epoch == "" {
+				return agentWriter{}, errors.New("the terminal server changed before reopening the conversation")
+			}
+			if err = manager.sweepPaneWindows(ctx, server.Identity); err != nil {
+				return agentWriter{}, inspectionError(err)
+			}
 		}
 		path := filepath.Join(managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "managed-"+filepath.Base(socket)+".retired.json")
 		data, err := privatefile.Read(path, 4096)
@@ -493,6 +544,18 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 		return nil, err
 	}
 	var found *agentWriter
+	held, readErr := manager.readWriter(c)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, readErr
+	}
+	if held.Target != nil && held.Target.ConversationID == c.Thread && !held.NotStarted {
+		live, err := manager.detachedWriter(ctx, held, held.LaunchID)
+		if err == nil {
+			found = &live
+		} else if boot, bootErr := processinfo.BootIdentity(); bootErr != nil || !manager.previousWriterExited(held, boot) {
+			return nil, errWriterUnavailable
+		}
+	}
 	var nativePanes []string
 	var nativeID string
 	seen := make(map[string]bool)
@@ -605,7 +668,7 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 	if len(nativePanes) > 0 {
 		names := strings.Join(nativePanes, ", ")
 		if found != nil {
-			return nil, fmt.Errorf("managed pane %s and native pane %s may both hold this conversation", found.Target.PaneID, names)
+			return nil, fmt.Errorf("a managed worker and native pane %s may both hold this conversation", names)
 		}
 		return nil, fmt.Errorf("native pane %s may hold this conversation; close it before resuming", names)
 	}

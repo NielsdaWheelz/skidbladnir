@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
 type ArchiveSide struct {
@@ -466,13 +467,43 @@ func ReviewPage(ctx context.Context, path, cursor, expectedThread string) (Page,
 	return result.Page, nil
 }
 
+// ObserveWriter takes the kernel's identity of the process that served controls.
+func ObserveWriter(ctx context.Context, path string) (Response, process.Observation, error) {
+	var controls Response
+	var worker process.Observation
+	err := exchange(ctx, path, Request{Op: "review-controls"}, &controls, api.PromptResponseLimit, &worker)
+	return controls, worker, err
+}
+
 func call(ctx context.Context, path string, request, result any, limit int64) error {
+	return exchange(ctx, path, request, result, limit, nil)
+}
+
+func exchange(ctx context.Context, path string, request, result any, limit int64, worker *process.Observation) error {
 	dialer := net.Dialer{Timeout: time.Second}
 	connection, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
+	if worker != nil {
+		raw, err := connection.(*net.UnixConn).SyscallConn()
+		if err != nil {
+			return err
+		}
+		var pid int
+		var peerErr error
+		if err := raw.Control(func(fd uintptr) { pid, peerErr = peerPID(int(fd)) }); err != nil {
+			return err
+		}
+		if peerErr != nil {
+			return peerErr
+		}
+		*worker, err = process.Observe(process.PID(pid))
+		if err != nil {
+			return err
+		}
+	}
 	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
 	defer stop()
 	// Marshal once, checking the encoded bound before the worker receives any bytes.
@@ -499,5 +530,14 @@ func call(ctx context.Context, path string, request, result any, limit int64) er
 	if _, err := connection.Write(encoded); err != nil {
 		return err
 	}
-	return json.NewDecoder(io.LimitReader(connection, limit)).Decode(result)
+	if err := json.NewDecoder(io.LimitReader(connection, limit)).Decode(result); err != nil {
+		return err
+	}
+	if worker != nil {
+		after, err := process.Observe(worker.PID)
+		if err != nil || after != *worker {
+			return process.ErrForegroundMismatch
+		}
+	}
+	return nil
 }
