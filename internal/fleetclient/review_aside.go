@@ -234,7 +234,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 			pane = child.Child // a confirmed birth can later refuse readiness
 		}
 		if pane != nil {
-			ref := Reference{Machine: setup.Machine, ConversationID: pane.ConversationID, TmuxID: pane.TmuxID, IdentityToken: pane.IdentityToken, PaneID: pane.PaneID}
+			ref := ReferenceFromTarget(setup.Machine, *pane)
 			if !ref.valid() {
 				return t, Failed("protocol_error", "unknown").Error
 			}
@@ -251,8 +251,11 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		if child.Child == nil {
 			return t, Failed("protocol_error", "unknown").Error
 		}
-		ref := api.SessionRef{Machine: setup.Machine, TmuxID: child.Child.TmuxID, IdentityToken: child.Child.IdentityToken}
-		if f := client.completeAdmission(ctx, setup.Supervisor, admission, &ref); f != nil {
+		ref := ReferenceFromTarget(setup.Machine, *child.Child)
+		if !ref.valid() || ref.ConversationID != "" && ref.ConversationID != t.AsideID {
+			return t, Failed("protocol_error", "unknown").Error
+		}
+		if f := client.completeAdmission(ctx, setup.Supervisor, admission, new(ref.SessionRef())); f != nil {
 			return t, f
 		}
 	default:

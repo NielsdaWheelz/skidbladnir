@@ -177,8 +177,7 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 		p.notice = "side chat question unconfirmed · choose check side chat"
 		return nil
 	}
-	ref := fleetclient.Reference{Machine: child.Session.Machine, TmuxID: child.Session.TmuxID,
-		IdentityToken: child.Session.IdentityToken, PaneID: child.PaneID}
+	ref := fleetclient.ReferenceFromTarget(child.Session.Machine, child.Address())
 	if pending.Question != "" && out.receipt == nil {
 		observe := pending.Sent
 		pending.Sent = true

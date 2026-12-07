@@ -17,7 +17,7 @@ type ManagedSideChat struct {
 // SideChat opens or observes the saved chat from the exact displayed source.
 func (client *Client) SideChat(ctx context.Context, id string, source api.ReviewSideChatFrom, create bool) (api.ReviewAsideChild, error) {
 	target := source.Target
-	ref := Reference{Machine: target.Session.Machine, ConversationID: target.Session.ConversationID, TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID}
+	ref := ReferenceFromTarget(target.Session.Machine, target.Address())
 	if !api.ValidUUID(source.Epoch) || !api.ValidConversationID(source.EnvironmentID) || !ref.valid() {
 		return api.ReviewAsideChild{}, Failed("invalid_input", "not_sent").Error
 	}
@@ -107,7 +107,7 @@ func sideChatResult(ref Reference, request Request, child api.ReviewAsideChild, 
 	}
 	var pane Reference
 	if child.Child != nil {
-		pane = Reference{Machine: ref.Machine, ConversationID: child.Child.ConversationID, TmuxID: child.Child.TmuxID, IdentityToken: child.Child.IdentityToken, PaneID: child.Child.PaneID}
+		pane = ReferenceFromTarget(ref.Machine, *child.Child)
 		if !pane.valid() || pane.SessionEqual(ref) {
 			return failure
 		}

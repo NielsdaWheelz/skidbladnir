@@ -28,6 +28,11 @@ type SessionRef struct {
 	IdentityToken  string `json:"identityToken"`
 }
 
+// SessionRef identifies the lifetime that owns this target, independently of pane selection.
+func (target Target) SessionRef(machine string) SessionRef {
+	return SessionRef{Machine: machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken}
+}
+
 // Address is the route segment for this reference's session operations.
 func (ref SessionRef) Address() string {
 	if ref.ConversationID != "" {

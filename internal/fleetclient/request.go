@@ -151,6 +151,11 @@ func (ref Reference) valid() bool {
 	return err == nil && (ref.Generation == "" || api.ValidUUID(ref.Generation) && ref.Root == "") && tmux.ValidID(ref.TmuxID, '$') && ref.IdentityToken != "" && tmux.ValidID(ref.PaneID, '%')
 }
 
+func ReferenceFromTarget(machine string, target api.Target) Reference {
+	return Reference{Machine: machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID,
+		IdentityToken: target.IdentityToken, PaneID: target.PaneID, Root: target.Root}
+}
+
 func (ref Reference) Target() api.Target {
 	return api.Target{ConversationID: ref.ConversationID, TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Root: ref.Root}
 }
@@ -158,7 +163,7 @@ func (ref Reference) Target() api.Target {
 func (ref Reference) Handle() string { return ref.SessionRef().Handle() }
 
 func (ref Reference) SessionRef() api.SessionRef {
-	return api.SessionRef{Machine: ref.Machine, ConversationID: ref.ConversationID, TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken}
+	return ref.Target().SessionRef(ref.Machine)
 }
 
 // SessionEqual compares session lifetime, independently of pane selection and name.

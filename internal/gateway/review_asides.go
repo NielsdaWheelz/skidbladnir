@@ -119,12 +119,16 @@ func (g *Gateway) recoverAsideChild(ctx context.Context, child api.ReviewAsideCh
 		return child, err
 	}
 	if birth.State == "created" {
-		node, err := g.sessions.InspectBranch(ctx, birth.Target.TmuxID, birth.Target.IdentityToken)
+		if birth.Target == nil || child.Supervisor == nil {
+			return child, review.ErrStale
+		}
+		ref := birth.Target.SessionRef(g.machine.String())
+		node, err := g.sessions.InspectBranch(ctx, ref.Address(), ref.IdentityToken)
 		if err != nil {
 			return child, err
 		}
 		admission := strings.ReplaceAll(child.AsideID, "-", "")
-		if node.BirthAdmission != admission || node.Relationship.Revision != admission || child.Supervisor == nil || !api.SameParent(node.Relationship.Parent, child.Supervisor) || node.Target != *birth.Target {
+		if node.BirthAdmission != admission || node.Relationship.Revision != admission || !api.SameParent(node.Relationship.Parent, child.Supervisor) || node.Target != *birth.Target {
 			return child, nil
 		}
 	}
@@ -135,7 +139,7 @@ func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideCh
 	if l.SideChatFrom != nil {
 		parent := l.Setup.Supervisor
 		admission := strings.ReplaceAll(child.AsideID, "-", "")
-		reservation, err := g.sessions.Branch(ctx, parent.TmuxID, api.BranchRequest{
+		reservation, err := g.sessions.Branch(ctx, parent.Address(), api.BranchRequest{
 			Action: "reserve", ID: admission, IdentityToken: parent.IdentityToken, Machine: parent.Machine,
 		}, nil)
 		branch, ok := reservation.(api.BranchReservation)
@@ -221,13 +225,13 @@ func (g *Gateway) completeSideChatAdmission(ctx context.Context, child api.Revie
 	parent := child.SideChatFrom.Target.Session
 	admission := strings.ReplaceAll(child.AsideID, "-", "")
 	request := api.BranchRequest{Action: "complete", ID: admission, IdentityToken: parent.IdentityToken}
-	pane := child.Child
-	if pane == nil {
-		pane = child.Terminal
+	target := child.Child
+	if target == nil {
+		target = child.Terminal
 	}
-	if pane != nil {
+	if target != nil {
 		request.Registration = &api.BranchRegistration{
-			Child:    api.SessionRef{Machine: parent.Machine, TmuxID: pane.TmuxID, IdentityToken: pane.IdentityToken},
+			Child:    target.SessionRef(parent.Machine),
 			Revision: admission,
 		}
 	}
@@ -235,7 +239,7 @@ func (g *Gateway) completeSideChatAdmission(ctx context.Context, child api.Revie
 	// No observation reserves a parent or starts a pane.
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	_, err := g.sessions.Branch(settle, parent.TmuxID, request, nil)
+	_, err := g.sessions.Branch(settle, parent.Address(), request, nil)
 	return err
 }
 

@@ -416,8 +416,8 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		p.notice = "child opening pending · enter to inspect"
 		return nil
 	}
-	destination, target := child.Manifest.Destination, *turn.Child
-	ref := fleetclient.Reference{Machine: destination.Machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
+	destination := child.Manifest.Destination
+	ref := fleetclient.ReferenceFromTarget(destination.Machine, *turn.Child)
 	if turn.Result == nil {
 		p.local.LastChild = child.passageChildDraft
 	}

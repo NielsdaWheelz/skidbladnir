@@ -97,7 +97,7 @@ func validateLaunch(l api.ReviewAsideLaunch) error {
 	}
 	if from := l.SideChatFrom; from != nil {
 		if l.Context != nil || !api.ValidUUID(from.Epoch) || !api.ValidConversationID(from.EnvironmentID) ||
-			!api.ValidUUID(from.Target.Thread) || from.ThroughTurn != "" && !api.ValidReviewWorkID(from.ThroughTurn) || from.Target.Session != l.Setup.Supervisor ||
+			!validTarget(from.Target) || !api.ValidUUID(from.Target.Thread) || from.ThroughTurn != "" && !api.ValidReviewWorkID(from.ThroughTurn) || from.Target.Session != l.Setup.Supervisor ||
 			from.Target.Account != l.Setup.Account || from.Target.Profile != l.Setup.Profile ||
 			from.Target.Foreground.Provider != l.Setup.Provider || l.Setup.CWD == "" {
 			return ErrInvalid
@@ -112,7 +112,7 @@ func validateLaunch(l api.ReviewAsideLaunch) error {
 	return nil
 }
 
-// ClaimAsideLaunch commits ownership before tmux can receive a create. A fresh
+// ClaimAsideLaunch commits ownership before a provider can start. A fresh
 // gateway can observe an abandoned claim but can never spend it again.
 func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.ReviewAsideChild, owned bool, err error) {
 	if !api.ValidUUID(id) || l.Setup.Machine != s.machine || l.Context != nil && l.Context.ActionID == id {
@@ -163,7 +163,7 @@ func (s *Store) AsideChild(id string) (out api.ReviewAsideChild, abandoned bool,
 }
 
 // SettleAsideBirth records the owner's result or observes its original launch
-// after a gateway restart. A provisional pane cannot receive the question.
+// after a gateway restart. The child cannot receive the question before readiness.
 func (s *Store) SettleAsideBirth(birth api.AgentLaunchReceipt, owner bool) (out api.ReviewAsideChild, err error) {
 	id := birth.LaunchID
 	err = s.update(func(d *document) error {
@@ -333,11 +333,13 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 		}
 		switch l.State {
 		case "created":
-			if l.Child == nil || l.Terminal != nil || !tmux.ValidID(l.Child.PaneID, '%') {
+			if l.Child == nil || l.Terminal != nil {
 				return ErrInvalid
 			}
-			child := api.SessionRef{Machine: a.launch().Setup.Machine, TmuxID: l.Child.TmuxID, IdentityToken: l.Child.IdentityToken}
-			if !sessions.ValidSessionRef(child) {
+			child := l.Child.SessionRef(a.launch().Setup.Machine)
+			if !sessions.ValidSessionRef(child) ||
+				child.ConversationID != "" && *l.Child != (api.Target{ConversationID: id}) ||
+				child.ConversationID == "" && !tmux.ValidID(l.Child.PaneID, '%') {
 				return ErrInvalid
 			}
 			if b.Target != nil {

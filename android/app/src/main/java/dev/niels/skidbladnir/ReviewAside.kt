@@ -18,6 +18,14 @@ private fun asideWrite(fields: JsonObjectBuilder.() -> Unit = {}) = buildJsonObj
 private fun JsonObject.confirmedChild() =
     objectAt("launchReceipt")?.takeIf { it.word("state") == "created" }?.objectAt("child")
 
+private fun JsonObject.asideLifetime(host: MachineHandle, aside: String): SessionLifetime {
+    val target = productJson.decodeFromJsonElement<BranchTarget>(this)
+    if (target.conversationId != null && (!target.managed || target.conversationId != aside)) {
+        throw ReviewCallFailure(null, "child launch address differs")
+    }
+    return target.lifetime(host)
+}
+
 /** The child's configured destination, as `api.ReviewAsideSetup` requires it for a context transfer. */
 @Serializable internal data class ChildSetup(val machine: MachineHandle, val profile: String, val provider: String, val account: String,
     val model: String, val cwd: String) {
@@ -287,7 +295,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         val launched = turn.confirmedChild()
         hasExistingChild = launched != null
         val receipt = turn.objectAt("receipt")?.word("state")
-        child = launched?.let { ref -> observed(SessionLifetime(machine, ref.word("tmuxId")!!, ref.word("identityToken")!!)) }
+        child = launched?.let { ref -> observed(ref.asideLifetime(machine, aside)) }
             ?.let { SessionTarget(machine, it) }
         if (reopenRefusedQuestion(turn, machine)) return
         status = when {
@@ -315,7 +323,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         val turn = resume(retained, null)
         val target = turn.confirmedChild()
         hasExistingChild = target != null
-        child = target?.let { ref -> observed(SessionLifetime(host, ref.word("tmuxId")!!, ref.word("identityToken")!!)) }
+        child = target?.let { ref -> observed(ref.asideLifetime(host, aside)) }
             ?.let { SessionTarget(host, it) }
         if (!reopenRefusedQuestion(turn, host)) {
             val receipt = turn.objectAt("receipt")
@@ -416,7 +424,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         var child = previous ?: run {
             if (retained != null || manifest == null) return turn
             stage(manifest)
-            val reservation = api.read<JsonObject>(supervisor.machine, "POST", listOf("sessions", supervisor.tmuxId, "branch"), buildJsonObject {
+            val reservation = api.read<JsonObject>(supervisor.machine, "POST", listOf("sessions", supervisor.address, "branch"), buildJsonObject {
                 put("protocol", BRANCH_PROTOCOL); put("action", "reserve"); put("identityToken", supervisor.identityToken)
                 put("machine", host.encoded); put("id", admission)
             })
@@ -441,11 +449,11 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             checkBirth(child)
             pendingReads++
         }
-        suspend fun complete(born: JsonObject?) = api.request(supervisor.machine, "POST", listOf("sessions", supervisor.tmuxId, "branch"), buildJsonObject {
+        suspend fun complete(born: JsonObject?) = api.request(supervisor.machine, "POST", listOf("sessions", supervisor.address, "branch"), buildJsonObject {
             put("protocol", BRANCH_PROTOCOL); put("action", "complete"); put("identityToken", supervisor.identityToken); put("id", admission)
             if (born != null) put("registration", buildJsonObject {
                 put("revision", admission)
-                put("child", buildJsonObject { put("machine", host.encoded); put("tmuxId", born.getValue("tmuxId")); put("identityToken", born.getValue("identityToken")) })
+                put("child", productJson.encodeToJsonElement(born.asideLifetime(host, aside)))
             })
         })
         suspend fun bound(observed: JsonObject, admissionPending: Boolean = false) = api.read<JsonObject>(home.machine, "PUT", turnPath + "binding", asideWrite {
