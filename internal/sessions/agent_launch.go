@@ -67,7 +67,11 @@ type agentLaunchSettings struct {
 	Effort                  *string `json:"effort,omitempty"`
 	CommandDigest           string  `json:"commandDigest"`
 
-	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+	AdditionalDirectories []string      `json:"additionalDirectories,omitempty"`
+	Family                sessionFamily `json:"family,omitzero"`
+	Label                 string        `json:"label,omitempty"`
+	Objective             string        `json:"objective,omitempty"`
+	Group                 string        `json:"group,omitempty"`
 }
 
 func (settings *agentLaunchSettings) exactReopenAllowed() bool {
@@ -833,6 +837,10 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			PendingCheckout:         request.NewWorktree && homeTrustLaunch == "",
 			CommandDigest:           fmt.Sprintf("%x", sha256.Sum256([]byte(reopen))),
 			AdditionalDirectories:   roots,
+			Family:                  sessionFamily{Parent: input.Parent, Admission: input.Admission},
+			Label:                   input.OptionalTmuxName,
+			Objective:               input.Objective,
+			Group:                   input.Group.String(),
 		}
 		if original != nil && (!birth.Settings.exactReopenAllowed() || !original.matches(*birth.Settings)) {
 			return errors.New("original_launch_settings_changed")
@@ -959,7 +967,7 @@ func (manager *Manager) checkManagedBirthParent(input createInput) error {
 	if err != nil {
 		return err
 	}
-	claims := branches.claims(input.Parent.IdentityToken)
+	claims := branches.claims(branchKey(*input.Parent))
 	reservation := claims.Reservations[input.Admission]
 	if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved ||
 		reservation.BirthRevision != "" || reservation.Grant != nil ||

@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
@@ -110,6 +112,7 @@ func (g *Gateway) registerReviewRoutes() {
 	}
 	handle := func(pattern string, next http.HandlerFunc) { register(pattern, next, false) }
 	query := func(pattern string, next http.HandlerFunc) { register(pattern, next, true) }
+	handle("GET /v1/sessions/{session}/managed/inspect", g.inspectManaged)
 	handle("POST "+api.ReviewFocusPath, g.reviewFocus)
 	handle("POST /v1/review-thread-references", g.reviewThreadReferences)
 	handle("POST /v1/review-pull-requests", g.reviewPullRequests)
@@ -190,4 +193,27 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := g.reviews.Delivery(h, id)
 	reviewResult(w, out, err)
+}
+
+func (g *Gateway) inspectManaged(w http.ResponseWriter, r *http.Request) {
+	thread := r.PathValue("session")
+	if !api.ValidUUID(thread) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	inspected, err := g.agents.ManagedInspect(ctx, thread, g.machine.String())
+	switch {
+	case errors.Is(err, managedworker.ErrSessionProtocol):
+		writeError(w, errorManagedSessionProtocol)
+	case err != nil:
+		writeError(w, errorReviewSourceOffline)
+	default:
+		if err := g.supplementReviewControls(ctx, inspected.Review); err != nil {
+			reviewError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, inspected, nil)
+	}
 }

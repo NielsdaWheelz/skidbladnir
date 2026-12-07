@@ -373,7 +373,7 @@ func (client *Client) inventory(ctx context.Context, scope Machine) Result {
 			return Failed("machine_unknown", "not_sent")
 		}
 		row := client.inventoryPeer(ctx, selected)
-		return success(Inventory{Partial: !row.OK, Peers: []Peer{row}})
+		return success(Inventory{Partial: !row.OK || row.TerminalUnavailable, Peers: []Peer{row}})
 	}
 	peers := client.peerSnapshot()
 	rows := make([]Peer, len(peers))
@@ -382,7 +382,7 @@ func (client *Client) inventory(ctx context.Context, scope Machine) Result {
 		pending.Go(func() { rows[index] = client.inventoryPeer(ctx, selected) })
 	}
 	pending.Wait()
-	partial := slices.ContainsFunc(rows, func(row Peer) bool { return !row.OK })
+	partial := slices.ContainsFunc(rows, func(row Peer) bool { return !row.OK || row.TerminalUnavailable })
 	return success(Inventory{Partial: partial, Peers: rows})
 }
 
@@ -511,9 +511,7 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 		// status and its evidence come from one sample. The inspect
 		// response carries no clock, so observedAt becomes the client
 		// time it arrived.
-		ref := resolved.ref
-		encoded, _ := json.Marshal(map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID, "explain": true})
-		inspected := client.call(ctx, resolved.peer, "terminal_explain", ref.TmuxID, encoded)
+		inspected := client.inspect(ctx, resolved, true)
 		if !inspected.OK {
 			return inspected
 		}

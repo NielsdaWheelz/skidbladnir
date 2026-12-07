@@ -124,6 +124,56 @@ func (manager *Manager) release() { <-manager.mutations }
 // through status collection. Epoch admission runs only for a lifetime List has
 // not admitted, including an empty server. Native ownership precedes all writes.
 func (manager *Manager) List(ctx context.Context) (Inventory, error) {
+	inventory, terminalErr := manager.listTerminals(ctx)
+	if terminalErr != nil {
+		if ctx.Err() != nil {
+			return Inventory{}, ctx.Err()
+		}
+		inventory.ObservedAt = time.Now().UTC()
+		inventory.Profiles = manager.Profiles()
+		inventory.TerminalUnavailable = true
+		inventory.Recovery = api.Recovery{State: api.RecoveryTracking}
+	}
+	branches, err := manager.managedBranchSnapshot(ctx)
+	if err != nil {
+		return Inventory{}, err
+	}
+	writers, err := manager.savedWriters()
+	if err != nil {
+		return Inventory{}, err
+	}
+	for _, writer := range writers {
+		if writer.Target == nil || writer.Target.ConversationID == "" || writer.NotStarted {
+			continue
+		}
+		session, err := manager.ResolveManaged(ctx, writer.Target.ConversationID)
+		if err != nil || session.Agent.WorkerSocket != writer.Socket {
+			continue
+		}
+		relation, _, err := branches.project(session.ConversationID, encodeFamily(session.family))
+		if err == nil {
+			session.Parent, session.ParentRevision = relation.Parent, relation.Revision
+		} else {
+			session.ParentUnresolved = true
+		}
+		inventory.Sessions = append(inventory.Sessions, session)
+	}
+	if len(inventory.Sessions) == 0 && terminalErr != nil {
+		return Inventory{}, terminalErr
+	}
+	return inventory, ctx.Err()
+}
+
+func (manager *Manager) managedBranchSnapshot(ctx context.Context) (branchStore, error) {
+	if err := manager.acquire(ctx); err != nil {
+		return branchStore{}, err
+	}
+	defer manager.release()
+	store, _ := manager.readBranches() // An unavailable branch is shown as unproven.
+	return store, nil
+}
+
+func (manager *Manager) listTerminals(ctx context.Context) (Inventory, error) {
 	settings := manager.settings.Load()
 	if err := manager.acquire(ctx); err != nil {
 		return Inventory{}, err
@@ -185,20 +235,6 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 	}
 	if err != nil {
 		return Inventory{}, err
-	}
-	writers, err := manager.savedWriters()
-	if err != nil {
-		return Inventory{}, err
-	}
-	for _, writer := range writers {
-		if writer.Target == nil || writer.Target.ConversationID == "" || writer.NotStarted {
-			continue
-		}
-		session, err := manager.ResolveManaged(ctx, writer.Target.ConversationID)
-		if err != nil || session.Agent.WorkerSocket != writer.Socket {
-			continue
-		}
-		sessions = append(sessions, session)
 	}
 	return Inventory{ObservedAt: observedAt, Sessions: sessions, Profiles: settings.profiles, Recovery: recovery, Server: capture.Server}, nil
 }

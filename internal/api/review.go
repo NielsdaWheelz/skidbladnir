@@ -9,7 +9,7 @@ import (
 
 const PassageProtocolHeader = "Skidbladnir-Passage-Protocol"
 const PassageProtocol = "1"
-const ManagedSessionProtocol = "managed-session/2"
+const ManagedSessionProtocol = "managed-session/3"
 
 const AgentLaunchProtocol = "agent-launch/1"
 

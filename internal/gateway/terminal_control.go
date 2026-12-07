@@ -10,14 +10,13 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 var (
-	errorManagedSessionProtocol  = apiError{api.Error{Code: "ManagedSessionProtocolMismatch", Message: "managed-session/2 is required for this operation."}, http.StatusConflict}
+	errorManagedSessionProtocol  = apiError{api.Error{Code: "ManagedSessionProtocolMismatch", Message: api.ManagedSessionProtocol + " is required for this operation."}, http.StatusConflict}
 	errorTerminalTargetChanged   = apiError{api.Error{Code: "TerminalTargetChanged", Message: "the terminal changed. refresh before trying again."}, http.StatusConflict}
 	errorTerminalUnavailable     = apiError{api.Error{Code: "TerminalUnavailable", Message: "the terminal is unavailable. open it to inspect before trying again."}, http.StatusConflict}
 	errorReplyAddressUnavailable = apiError{api.Error{Code: "ReplyAddressUnavailable", Message: "the original terminal process is unavailable."}, http.StatusConflict}
@@ -124,20 +123,8 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		if status := inspected.TerminalStatus; status.Source == api.SourceUnavailable {
 			gateway.logObservationFailure(id, status.Reason, time.Since(startedAt))
 		}
-		if c := inspected.Review; err == nil && c != nil && c.SessionProtocol == api.ManagedSessionProtocol && api.ValidUUID(c.Epoch) && c.Target.Thread != "" {
-			var tasks []automation.Task
-			c.PendingInteractions, err = gateway.currentQuestionOffers(ctx, c.Target, c.PendingInteractions)
-			if err == nil {
-				tasks, err = gateway.scheduledTasks(ctx, c.Target)
-			}
-			if err == nil {
-				work, actions := scheduleOffers(c.Target, tasks)
-				c.Work = append(c.Work, work...)
-				c.AvailableActions = append(c.AvailableActions, actions...)
-				menu := gateway.workflowOffers(ctx, c.Target)
-				c.Work = append(c.Work, menu.work...)
-				c.AvailableActions = append(c.AvailableActions, menu.actions...)
-			}
+		if err == nil {
+			err = gateway.supplementReviewControls(ctx, inspected.Review)
 		}
 		result = inspected
 	case "read":
@@ -236,4 +223,26 @@ func terminalFailure(err error) apiError {
 		failure = sessionFailure(err)
 	}
 	return failure
+}
+
+func (gateway *Gateway) supplementReviewControls(ctx context.Context, controls *api.ReviewControls) error {
+	if controls == nil || controls.SessionProtocol != api.ManagedSessionProtocol || !api.ValidUUID(controls.Epoch) || controls.Target.Thread == "" {
+		return nil
+	}
+	offers, err := gateway.currentQuestionOffers(ctx, controls.Target, controls.PendingInteractions)
+	if err != nil {
+		return err
+	}
+	tasks, err := gateway.scheduledTasks(ctx, controls.Target)
+	if err != nil {
+		return err
+	}
+	controls.PendingInteractions = offers
+	work, actions := scheduleOffers(controls.Target, tasks)
+	menu := gateway.workflowOffers(ctx, controls.Target)
+	controls.Work = append(controls.Work, work...)
+	controls.Work = append(controls.Work, menu.work...)
+	controls.AvailableActions = append(controls.AvailableActions, actions...)
+	controls.AvailableActions = append(controls.AvailableActions, menu.actions...)
+	return nil
 }

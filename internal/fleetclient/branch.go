@@ -105,7 +105,7 @@ func (client *Client) branch(ctx context.Context, ref api.SessionRef, input api.
 			operation = "branch_complete_edit"
 		}
 	}
-	return client.call(ctx, host, operation, ref.TmuxID, data)
+	return client.call(ctx, host, operation, ref.Address(), data)
 }
 
 // A restore transfers bookkeeping, never permission to move a replacement.
@@ -121,7 +121,7 @@ func (client *Client) settleBranch(ctx context.Context, ref api.SessionRef, inpu
 		return result
 	}
 	node := observed.Value.(api.BranchNode)
-	current := api.SessionRef{Machine: ref.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
+	current := api.SessionRef{Machine: ref.Machine, ConversationID: node.Target.ConversationID, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
 	if current == ref || !slices.Contains(node.Previous, ref) {
 		return result
 	}
@@ -161,7 +161,7 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 			return -1, result.Error
 		}
 		node := result.Value.(api.BranchNode)
-		ref := Reference{Root: node.Target.Root, Machine: edge.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
+		ref := Reference{Root: node.Target.Root, Machine: edge.Child.Machine, ConversationID: node.Target.ConversationID, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
 		lifetime := ref.SessionRef()
 		if parent == nil {
 			if !ref.SessionEqual(root.ref) || ref.Root != root.ref.Root || (!request.TerminalOnly || ref.Root != "") && ref.PaneID != root.ref.PaneID {
@@ -200,6 +200,9 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 			plan.observations[child].parent = index
 		}
 		host, _ := client.peerByMachine(ref.Machine)
+		if ref.ConversationID != "" && plan.TerminalOnly {
+			return -1, Failed("TerminalSurfaceUnavailable", "not_sent").Error
+		}
 		target := CloseTarget{Ref: ref, Name: node.Name, Label: host.Label}
 		selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
 		if failure != nil {
@@ -306,7 +309,7 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 				return report
 			}
 			node := result.Value.(api.BranchNode)
-			ref := api.SessionRef{Machine: child.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
+			ref := api.SessionRef{Machine: child.Child.Machine, ConversationID: node.Target.ConversationID, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
 			if ref != child.Child && !slices.Contains(node.Previous, child.Child) || registeredUnder(node, child, plan.Targets[index].Ref.SessionRef(), observed.node.Previous) {
 				report.Failure = Failed("BranchChanged", "not_sent").Error
 				return report
@@ -349,7 +352,7 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		}
 		data, _ := json.Marshal(body)
 		outcome.Attempt = ""
-		result := client.call(ctx, selected, operation, ref.TmuxID, data)
+		result := client.call(ctx, selected, operation, ref.SessionRef().Address(), data)
 		if !result.OK {
 			report.Failure = result.Error
 			if result.Error.Dispatch == "not_sent" {
@@ -444,7 +447,7 @@ func (client *Client) unlinkFromParent(ctx context.Context, child api.SessionRef
 		return observed.Error
 	}
 	parent := observed.Value.(api.BranchNode)
-	current := api.SessionRef{Machine: node.Relationship.Parent.Machine, TmuxID: parent.Target.TmuxID, IdentityToken: parent.Target.IdentityToken}
+	current := api.SessionRef{Machine: node.Relationship.Parent.Machine, ConversationID: parent.Target.ConversationID, TmuxID: parent.Target.TmuxID, IdentityToken: parent.Target.IdentityToken}
 	if current != *node.Relationship.Parent && !slices.Contains(parent.Previous, *node.Relationship.Parent) {
 		return Failed("BranchUnresolved", "not_sent").Error
 	}

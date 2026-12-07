@@ -94,6 +94,7 @@ type RenameInput struct {
 
 type Session struct {
 	ConversationID   string
+	family           sessionFamily
 	directRoot       string
 	directPID        int // observed root of an ordinary pane on the admitted tmux server
 	activeRawOwner   *tmuxclient.RawOwner
@@ -154,11 +155,12 @@ func (session Session) Open() api.SessionOpen {
 func (session Session) ForegroundFailed() bool { return session.foregroundFailed }
 
 type Inventory struct {
-	ObservedAt time.Time
-	Sessions   []Session
-	Profiles   []agentruntime.Profile // the one settings snapshot every LaunchProfile and Agent.Profile names
-	Recovery   api.Recovery
-	Server     tmuxclient.ServerIdentity // the one admitted lifetime, including an empty managed server
+	TerminalUnavailable bool
+	ObservedAt          time.Time
+	Sessions            []Session
+	Profiles            []agentruntime.Profile // the one settings snapshot every LaunchProfile and Agent.Profile names
+	Recovery            api.Recovery
+	Server              tmuxclient.ServerIdentity // the one admitted lifetime, including an empty managed server
 }
 
 type ObservedSession struct {

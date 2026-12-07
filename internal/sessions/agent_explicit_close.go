@@ -44,13 +44,85 @@ func (manager *Manager) recordClosedWriters(input KillInput) error {
 		if held.Target == nil || held.Target.TmuxID != input.TmuxID || held.Target.IdentityToken != input.IdentityToken {
 			continue
 		}
-		if _, err := managedworker.SocketKey(state, held.Socket); err != nil {
+		if err := manager.writeClosedWriter(held); err != nil {
 			return err
 		}
-		marker := filepath.Join(managedworker.ResultDirectory(state), "managed-"+filepath.Base(held.Socket)+".closed")
-		if err := privatefile.WriteFile(marker, []byte(held.Conversation.Thread)); err != nil {
+	}
+	return nil
+}
+
+func (manager *Manager) writeClosedWriter(held agentWriter) error {
+	state := filepath.Dir(manager.recovery.path)
+	if _, err := managedworker.SocketKey(state, held.Socket); err != nil {
+		return err
+	}
+	path := filepath.Join(managedworker.ResultDirectory(state), "managed-"+filepath.Base(held.Socket)+".closed")
+	return privatefile.WriteFile(path, []byte(held.Conversation.Thread))
+}
+
+// CloseManaged settles an idle writer and releases the prepared close only
+// after its exact process and lease have exited.
+func (manager *Manager) CloseManaged(ctx context.Context, thread, closeID string, expected api.PeerForeground) error {
+	if err := manager.acquire(ctx); err != nil {
+		return err
+	}
+	defer manager.release()
+
+	branches, err := manager.readBranches()
+	if err != nil {
+		return err
+	}
+	claims := branches.claims(thread)
+	if claims.Unresolved || claims.pending() || len(claims.Children) != 0 || claims.Fence == nil ||
+		claims.Fence.Mode != "managed" || claims.Fence.ID != closeID || claims.Fence.PreCut {
+		return branchChanged()
+	}
+
+	owner, err := manager.CurrentConversation(ctx, thread)
+	if err != nil {
+		return err
+	}
+	conversation := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: thread}
+	held, err := manager.readWriter(conversation)
+	if err != nil || held.Target == nil || held.Target.ConversationID != thread || expected.Provider != owner.Provider ||
+		expected.PID != int64(held.PID) || expected.StartIdentity != string(held.Start) {
+		return ErrTerminalTargetChanged
+	}
+	if claims.Fence.Dispatching {
+		attempt, err := manager.readRetirement(held.LaunchID)
+		if err != nil {
+			return ErrSessionDeleteUnknown
+		}
+		state, err := manager.retirementObservation(attempt)
+		if err != nil || state != "retired" || !manager.previousWriterExited(held, held.Boot) {
+			return ErrSessionDeleteUnknown
+		}
+	} else {
+		live, err := manager.inspectConversation(ctx, conversation, held.Target, "", api.LaunchManaged)
+		if err != nil || live == nil || live.Start != held.Start || live.Socket != held.Socket {
+			return ErrTerminalTargetChanged
+		}
+		status, err := managedworker.Call(ctx, held.Socket, managedworker.Request{Op: "session-retire-status"})
+		if err != nil || status.State != "ready" || status.Thread != thread || !api.ValidUUID(status.Epoch) {
+			return ErrManagedCloseBlocked
+		}
+		claims.Fence.Dispatching = true
+		if err := manager.saveBranches(branches); err != nil {
 			return err
 		}
+		row := RetirementEntry{Thread: thread, Epoch: status.Epoch, writer: held}
+		dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := manager.retireWorker(dispatch, row); err != nil {
+			return errors.Join(ErrSessionDeleteUnknown, err)
+		}
+	}
+	if err := manager.writeClosedWriter(held); err != nil {
+		return errors.Join(ErrSessionDeleteUnknown, err)
+	}
+	claims.Fence, claims.Canceled = nil, nil
+	if err := manager.saveBranches(branches); err != nil {
+		return errors.Join(ErrSessionDeleteUnknown, err)
 	}
 	return nil
 }

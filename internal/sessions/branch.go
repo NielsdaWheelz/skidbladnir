@@ -37,6 +37,20 @@ func ValidSessionRef(ref api.SessionRef) bool {
 	return err == nil && lifetimeErr == nil
 }
 
+func branchRef(machine, address, terminalToken string) api.SessionRef {
+	if api.ValidUUID(address) {
+		return api.SessionRef{Machine: machine, ConversationID: address, IdentityToken: terminalToken}
+	}
+	return api.SessionRef{Machine: machine, TmuxID: address, IdentityToken: terminalToken}
+}
+
+func branchKey(ref api.SessionRef) string {
+	if ref.ConversationID != "" {
+		return ref.ConversationID
+	}
+	return ref.IdentityToken
+}
+
 func ValidBranchID(id string) bool {
 	return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
 }
@@ -58,6 +72,20 @@ func (manager *Manager) InspectBranch(ctx context.Context, id, token string) (ap
 }
 
 func (manager *Manager) inspectBranch(ctx context.Context, id, token string, store branchStore) (api.BranchNode, error) {
+	if api.ValidUUID(id) && token == "" {
+		session, err := manager.ResolveManaged(ctx, id)
+		if err != nil {
+			return api.BranchNode{}, branchUnresolved()
+		}
+		relation, birth, err := store.project(id, encodeFamily(session.family))
+		if err != nil {
+			return api.BranchNode{}, err
+		}
+		claims := store.claims(id)
+		return api.BranchNode{Target: api.Target{ConversationID: id}, Name: session.TmuxName,
+			Relationship: relation, Previous: birth.Previous, BirthAdmission: birth.Admission,
+			Children: append([]api.BranchRegistration{}, claims.Children...), Pending: claims.pending()}, nil
+	}
 	server, err := parseLifetime(id, token)
 	if err != nil {
 		return api.BranchNode{}, err
@@ -134,10 +162,10 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		}
 		return nil, err
 	}
-	self := api.SessionRef{Machine: manager.recovery.machine.String(), TmuxID: id, IdentityToken: request.IdentityToken}
+	self := branchRef(manager.recovery.machine.String(), id, request.IdentityToken)
 	if request.Action == "edit-status" {
 		current := store.current(self)
-		claims := store.claims(current.IdentityToken)
+		claims := store.claims(branchKey(current))
 		if receipt, ok := claims.Edits[request.ID]; ok {
 			return receipt, nil
 		}
@@ -149,7 +177,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 	if store.current(self) != self {
 		return nil, branchChanged()
 	}
-	claims := store.claims(self.IdentityToken)
+	claims := store.claims(branchKey(self))
 	if claims.Unresolved {
 		return nil, branchUnresolved()
 	}
@@ -204,15 +232,22 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		claims.Reservations[request.ID] = reservation
 		return reservation, manager.saveBranches(store)
 	case "prepare":
-		surface, err := manager.closeSurface(ctx, id, request.IdentityToken)
-		if err != nil {
-			return nil, err
+		var surface Session
+		if self.ConversationID != "" {
+			if request.Mode != "managed" {
+				return nil, branchChanged()
+			}
+		} else {
+			surface, err = manager.closeSurface(ctx, id, request.IdentityToken)
+			if err != nil {
+				return nil, err
+			}
 		}
 		want := request.Expected
 		if slices.Contains(claims.Canceled, request.CloseID) {
 			return nil, branchChanged()
 		}
-		if node.Target.Root != want.Target.Root || node.Target.Root != surface.directRoot || node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || (request.Mode != "terminal" || surface.directPID != 0) && (node.Target.PaneID != want.Target.PaneID || node.Target.PaneID != surface.ActivePaneID) {
+		if node.Target.Root != want.Target.Root || node.Target.Root != surface.directRoot || node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.ConversationID != want.Target.ConversationID || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || (request.Mode != "terminal" || surface.directPID != 0) && (node.Target.PaneID != want.Target.PaneID || node.Target.PaneID != surface.ActivePaneID) {
 			return nil, branchChanged()
 		}
 		fence := closeFence{ID: request.CloseID, Mode: request.Mode, PanePID: surface.directPID, Root: surface.directRoot}

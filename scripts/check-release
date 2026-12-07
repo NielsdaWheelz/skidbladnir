@@ -329,7 +329,7 @@ set -eu
 worker=$1/bin/skid-managed-worker
 workflow=$1/libexec
 test "$("$worker" --managed-execution)" = skid/native-1
-test "$("$worker" --session-protocol)" = managed-session/2
+test "$("$worker" --session-protocol)" = managed-session/3
 test "$("$worker" --passage-protocol)" = 1
 "$1/bin/python3.12" -I -B "$workflow/check-imports.py"
 # Exercise the shipped image entry point and its shared libraries, headless and offline.

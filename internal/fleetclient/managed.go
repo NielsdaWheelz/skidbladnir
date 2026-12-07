@@ -346,7 +346,7 @@ func (client *Client) completeLaunchChild(ctx context.Context, parent api.Sessio
 			return proof.Error
 		}
 		node := proof.Value.(api.BranchNode)
-		if node.Target.TmuxID != child.TmuxID || node.Target.IdentityToken != child.IdentityToken ||
+		if node.Target.ConversationID != child.ConversationID || node.Target.TmuxID != child.TmuxID || node.Target.IdentityToken != child.IdentityToken ||
 			node.BirthAdmission != admission || node.Relationship.Revision != admission || !api.SameParent(node.Relationship.Parent, &parent) {
 			return Failed("BranchChanged", "not_sent").Error
 		}

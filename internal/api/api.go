@@ -25,11 +25,12 @@ type Machine struct {
 // Inventory answers GET /v1/sessions. Profiles and Sessions are never null; Sessions are
 // ordered by numeric tmux id.
 type Inventory struct {
-	Machine    Machine           `json:"machine"`
-	ObservedAt time.Time         `json:"observedAt"`
-	Recovery   InventoryRecovery `json:"recovery"`
-	Profiles   []Profile         `json:"profiles"`
-	Sessions   []Session         `json:"sessions"`
+	TerminalUnavailable bool              `json:"terminalUnavailable,omitempty"`
+	Machine             Machine           `json:"machine"`
+	ObservedAt          time.Time         `json:"observedAt"`
+	Recovery            InventoryRecovery `json:"recovery"`
+	Profiles            []Profile         `json:"profiles"`
+	Sessions            []Session         `json:"sessions"`
 }
 
 // InventoryRecovery is the host's recovery fact with its wording of it, Recovery.Notice, for

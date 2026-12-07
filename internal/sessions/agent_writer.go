@@ -320,31 +320,13 @@ func localLaunchID(purpose, identity string) string {
 // CheckConversationWriter admits a new provider effect only for the exact
 // account, thread, pane and process. Reading an existing receipt has no effect.
 func (manager *Manager) CheckConversationWriter(ctx context.Context, target api.ReviewTarget) error {
-	if target.Session.ConversationID != "" {
-		if target.Session.Machine != manager.recovery.machine.String() ||
-			!ValidSessionRef(target.Session) || target.Thread != target.Session.ConversationID || target.PaneID != "" {
-			return errors.New("the requested writer identity is incomplete")
-		}
-		session, err := manager.ResolveManaged(ctx, target.Thread)
-		if err != nil {
-			return err
-		}
-		agent := session.Agent
-		if string(agent.Profile) != target.Profile || agent.Provider.String() != target.Foreground.Provider ||
-			int64(agent.PID) != target.Foreground.PID || string(agent.StartIdentity) != target.Foreground.StartIdentity {
-			return errors.New("the requested process no longer holds this conversation")
-		}
-		held, err := manager.readWriter(api.AgentConversation{Provider: target.Foreground.Provider, Account: target.Account, Thread: target.Thread})
-		if err != nil || held.Socket != agent.WorkerSocket || held.PID != agent.PID || held.Start != agent.StartIdentity {
-			return errWriterUnavailable
-		}
-		return nil
-	}
 	if target.Session.Machine != manager.recovery.machine.String() || !ValidSessionRef(target.Session) ||
-		!api.ValidPeerForeground(target.Foreground) || !tmux.ValidID(target.PaneID, '%') || !api.ValidSHA256(target.Account) || target.Thread == "" {
+		!api.ValidPeerForeground(target.Foreground) || !api.ValidSHA256(target.Account) || target.Thread == "" ||
+		target.Session.ConversationID == "" && !tmux.ValidID(target.PaneID, '%') ||
+		target.Session.ConversationID != "" && (target.Session.ConversationID != target.Thread || target.PaneID != "") {
 		return errors.New("the requested writer identity is incomplete")
 	}
-	id := localLaunchID("observed", target.Session.IdentityToken+"\x00"+target.PaneID+"\x00"+target.Foreground.StartIdentity)
+	id := localLaunchID("observed", branchKey(target.Session)+"\x00"+target.PaneID+"\x00"+target.Foreground.StartIdentity)
 	c := api.AgentConversation{Provider: target.Foreground.Provider, Account: target.Account, Thread: target.Thread}
 	// A sibling can be visible in tmux before its worker serves the socket.
 	// Rescan all holders before dispatch, releasing the host gate between reads.
@@ -411,14 +393,14 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	}
 	preferred := held.Target
 	if expected != nil {
-		preferred = &api.Target{TmuxID: expected.Session.TmuxID, IdentityToken: expected.Session.IdentityToken, PaneID: expected.PaneID}
+		preferred = &api.Target{ConversationID: expected.Session.ConversationID, TmuxID: expected.Session.TmuxID, IdentityToken: expected.Session.IdentityToken, PaneID: expected.PaneID}
 	}
 	live, err := manager.liveConversation(ctx, c, preferred, "")
 	if err != nil {
 		return agentWriter{}, inspectionError(err)
 	}
 	if expected != nil && (live == nil || *live.Target != *preferred || int64(live.PID) != expected.Foreground.PID || string(live.Start) != expected.Foreground.StartIdentity) {
-		return agentWriter{}, errors.New("the requested pane and process no longer hold this conversation")
+		return agentWriter{}, errors.New("the requested writer no longer holds this conversation")
 	}
 	if held.NativeGeneration != "" && !manager.previousWriterExited(held, boot) {
 		return agentWriter{}, errors.New("native writer still holds this conversation; reopen its original launch")
@@ -498,6 +480,9 @@ func (manager *Manager) writerPanes(ctx context.Context) (tmux.ServerIdentity, [
 	observed, present, err := manager.tmux.InspectServer(ctx)
 	if err != nil {
 		return tmux.ServerIdentity{}, nil, err
+	}
+	if !present {
+		return tmux.ServerIdentity{}, nil, nil
 	}
 	server := observed.Identity
 	if err = manager.requireManaged(ctx, observed, present); err != nil {
@@ -677,15 +662,15 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 			target = *preferred
 		}
 		if found != nil {
-			return nil, fmt.Errorf("worker panes %s and %s both hold this conversation", found.Target.PaneID, pane.PaneID)
+			return nil, errors.New("two managed workers hold this conversation")
 		}
 		found = &agentWriter{Conversation: c, Socket: socket, PID: foreground.PID, Start: foreground.StartIdentity, Target: &target}
 	}
-	after, err := manager.tmux.ReadPaneProcesses(ctx, server)
+	afterServer, after, err := manager.writerPanes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Equal(panes, after) {
+	if afterServer != server || !slices.Equal(panes, after) {
 		return nil, errors.New("the panes changed while checking conversation ownership")
 	}
 	if len(nativePanes) > 0 {

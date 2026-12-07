@@ -75,11 +75,12 @@ func (gateway *Gateway) listSessions(writer http.ResponseWriter, request *http.R
 	}
 	// inventory.Profiles is the one settings snapshot every launch profile and agent profile in it names.
 	document := api.Inventory{
-		Machine:    gateway.apiMachine(),
-		ObservedAt: inventory.ObservedAt.UTC(),
-		Recovery:   api.InventoryRecovery{Recovery: inventory.Recovery, HostNotice: inventory.Recovery.Notice()},
-		Profiles:   make([]api.Profile, len(inventory.Profiles)),
-		Sessions:   make([]api.Session, len(inventory.Sessions)),
+		TerminalUnavailable: inventory.TerminalUnavailable,
+		Machine:             gateway.apiMachine(),
+		ObservedAt:          inventory.ObservedAt.UTC(),
+		Recovery:            api.InventoryRecovery{Recovery: inventory.Recovery, HostNotice: inventory.Recovery.Notice()},
+		Profiles:            make([]api.Profile, len(inventory.Profiles)),
+		Sessions:            make([]api.Session, len(inventory.Sessions)),
 	}
 	for index, profile := range inventory.Profiles {
 		document.Profiles[index] = apiProfile(profile)
@@ -93,6 +94,9 @@ func (gateway *Gateway) listSessions(writer http.ResponseWriter, request *http.R
 		return
 	}
 	slices.SortFunc(document.Sessions, func(a, b api.Session) int {
+		if a.Open.Kind == "managed" && a.Open.Target != nil && b.Open.Kind == "managed" && b.Open.Target != nil {
+			return cmp.Compare(a.Open.Target.ConversationID, b.Open.Target.ConversationID)
+		}
 		return cmp.Or(tmux.CompareIDNumber(a.TmuxID, b.TmuxID), cmp.Compare(a.TmuxID, b.TmuxID))
 	})
 	writeJSON(writer, http.StatusOK, document, nil)
@@ -202,6 +206,19 @@ func (gateway *Gateway) killSession(writer http.ResponseWriter, request *http.Re
 	}
 	if input.CloseID != "" && input.Protocol != api.BranchProtocol {
 		writeError(writer, errorBranchProtocolMismatch)
+		return
+	}
+	if api.ValidUUID(tmuxID) {
+		if input.IdentityToken != "" || input.PaneID != "" || input.Managed == nil ||
+			!api.ValidPeerForeground(*input.Managed) || !sessions.ValidBranchID(input.CloseID) {
+			writeError(writer, errorInvalidRequest)
+			return
+		}
+		if err := gateway.sessions.CloseManaged(ctx, tmuxID, input.CloseID, *input.Managed); err != nil {
+			writeError(writer, terminalFailure(err))
+			return
+		}
+		writer.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if input.IdentityToken == "" || input.CloseID != "" && !sessions.ValidBranchID(input.CloseID) {

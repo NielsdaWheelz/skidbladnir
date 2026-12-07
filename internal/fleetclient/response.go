@@ -51,15 +51,16 @@ type Session struct {
 }
 
 type Peer struct {
-	Label      string        `json:"label"`
-	Machine    string        `json:"machine"`
-	OK         bool          `json:"ok"`
-	ObservedAt time.Time     `json:"observedAt"`
-	ReceivedAt time.Time     `json:"-"`
-	Profiles   []api.Profile `json:"profiles"`
-	Sessions   []Session     `json:"sessions"` // stable numeric tmux id order
-	Recovery   *api.Recovery `json:"recovery"`
-	Error      *Failure      `json:"error,omitempty"`
+	TerminalUnavailable bool          `json:"terminalUnavailable,omitempty"`
+	Label               string        `json:"label"`
+	Machine             string        `json:"machine"`
+	OK                  bool          `json:"ok"`
+	ObservedAt          time.Time     `json:"observedAt"`
+	ReceivedAt          time.Time     `json:"-"`
+	Profiles            []api.Profile `json:"profiles"`
+	Sessions            []Session     `json:"sessions"` // stable numeric tmux id order
+	Recovery            *api.Recovery `json:"recovery"`
+	Error               *Failure      `json:"error,omitempty"`
 }
 
 // A failed peer can retain a stale desktop snapshot. Only an accepted
@@ -221,7 +222,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		if value.Profiles == nil {
 			value.Profiles = []api.Profile{}
 		}
-		observed := Peer{Label: target.Label, Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: value.Profiles, Sessions: make([]Session, len(value.Sessions)), Recovery: &value.Recovery.Recovery}
+		observed := Peer{Label: target.Label, Machine: target.Machine, OK: true, TerminalUnavailable: value.TerminalUnavailable, ObservedAt: value.ObservedAt, Profiles: value.Profiles, Sessions: make([]Session, len(value.Sessions)), Recovery: &value.Recovery.Recovery}
 		ids := make(map[string]bool, len(value.Sessions))
 		for index, wire := range value.Sessions {
 			row, ok := clientSession(wire, target.Machine)

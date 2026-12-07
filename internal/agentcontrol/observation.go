@@ -161,3 +161,22 @@ func (service *Service) TerminalInspect(parent context.Context, target sessions.
 	}
 	return observe(ctx, session, actor, review, explain), accountErr
 }
+
+// ManagedInspect reads the current conversation writer's controls by app address.
+func (service *Service) ManagedInspect(parent context.Context, thread, machine string) (api.Inspect, error) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	session, err := service.sessions.ResolveManaged(ctx, thread)
+	if err != nil {
+		return api.Inspect{}, err
+	}
+	target, err := service.ReviewTarget(machine, session)
+	if err != nil {
+		return api.Inspect{}, err
+	}
+	out := observe(ctx, session, &target, true, true)
+	if out.Review.Target.Thread != thread {
+		return api.Inspect{}, sessions.ErrTerminalTargetChanged
+	}
+	return out, nil
+}

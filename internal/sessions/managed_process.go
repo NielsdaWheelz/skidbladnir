@@ -13,6 +13,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
@@ -151,8 +152,25 @@ func (manager *Manager) ResolveManaged(ctx context.Context, thread string) (Sess
 	if !ok {
 		return Session{}, errWriterUnavailable
 	}
+	birth, err := manager.readBirth(live.birthID())
+	if err != nil || birth.Settings == nil || !birth.matchesConversation(conversation) {
+		return Session{}, errWriterUnavailable
+	}
+	settings := birth.Settings
+	label, naming := settings.Label, api.NameManual
+	if label == "" {
+		label, naming = profile.Label, api.NameAutomatic
+		if label == "" {
+			label = string(profile.Key)
+		}
+	}
+	workspace, err := group.Parse(settings.Group)
+	if err != nil {
+		return Session{}, err
+	}
 	return Session{
-		ConversationID: thread, CWD: owner.CWD, TmuxName: profile.Label, LaunchProfile: profile.Key, AgentLabel: profile.Label,
+		ConversationID: thread, CWD: owner.CWD, TmuxName: label, NameMode: naming, LaunchProfile: profile.Key, AgentLabel: profile.Label,
+		Objective: settings.Objective, Group: workspace, family: settings.Family,
 		Agent: &agentruntime.Agent{Provider: profile.Provider, Profile: profile.Key, PID: live.PID, StartIdentity: live.Start, WorkerSocket: live.Socket},
 	}, nil
 }
