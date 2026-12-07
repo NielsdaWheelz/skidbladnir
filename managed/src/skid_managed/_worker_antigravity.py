@@ -91,6 +91,13 @@ class AntigravityWorker:
             return self._last_result[1]
         return Outcome("unknown", "provider_lost")
 
+    async def unread_revision(self) -> str:
+        return ""
+
+    async def prepare_restart(self) -> None:
+        if self.busy():
+            raise UnsupportedCapability("The active ACP prompt still owns its connection")
+
     async def retire_if_idle(self) -> bool:
         return not self.busy()
 
@@ -101,6 +108,8 @@ class AntigravityWorker:
         text = prompt.text if isinstance(prompt, ComposedInput) else prompt
         self._active = True
         answers: set[asyncio.Task[None]] = set()
+        item = ""
+        item_text = ""
         try:
             await _send(self.process, {"op": "prompt", "action": action, "text": text})
             while True:
@@ -114,8 +123,12 @@ class AntigravityWorker:
                 elif kind == "answer_written":
                     self.session.answer_submitted(event["request"])
                 elif kind == "text":
-                    self.session.review_view.observe_output(
-                        "antigravity", self.thread_id, "", event["text"]
+                    if item != event["item"]:
+                        item, item_text = event["item"], ""
+                    item_text += event["text"]
+                    self.session.review_view.observe(
+                        block("antigravity", self.thread_id, event["prompt"], item, "assistant", None, item_text),
+                        retain=True, rendered=True,
                     )
                     self.session.changed()
                 elif kind == "finished" and event.get("thread") == self.thread_id:

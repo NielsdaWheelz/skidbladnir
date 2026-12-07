@@ -1,5 +1,6 @@
 {
   "version": 3,
+  "antigravity_subscribers": [],
   "profiles": [
     {"executable_sha256":"99400f510692e6ff7ce1a5b816c2e88ad5ac8f67e4aac6dfca57d3ac6f6a127d","provider":"claude","sdk_version":"0.2.130","selector_sha256":"987627b0e223e16d341c9530636f8a7c0bc20f7d4b2689570de12a9c974c1a36"},
     {"executable_sha256":"99400f510692e6ff7ce1a5b816c2e88ad5ac8f67e4aac6dfca57d3ac6f6a127d","provider":"claude","sdk_version":"0.2.130","selector_sha256":"c31089da63c5656571f1e7370d59c651949637fc1d37fd41dd343b6524eedd6e"},

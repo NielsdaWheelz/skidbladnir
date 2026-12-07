@@ -991,7 +991,7 @@ class Worker:
                 and (op != "send" or self.provider.attachment_provider != "Codex"
                      or "steer" in grants and attachment_grant("steer", media) in grants)
             ]
-            if not question or op == "queue":
+            if self.provider.attachment_provider != "Antigravity" and (not question or op == "queue"):
                 media_types.append(FILE_TYPE)
             if media_types:
                 offers[op] = media_types
@@ -4120,13 +4120,22 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     if saved_state and not saved:
         raise LaunchRefused("conversation_changed")
     requested = os.environ.get("SKID_RESUME_THREAD", "")
-    command = options.executable or shutil.which(options.provider)
+    command = options.executable or shutil.which("agy" if options.provider == "antigravity" else options.provider)
     if not command:
         raise FileNotFoundError
     from ._worker_qualification import qualification_checker
 
     executable = Path(command).resolve(strict=True)
-    check_operations = qualification_checker(executable, options.provider, options)
+    subscriber = None
+    if options.provider == "antigravity":
+        from ._worker_qualification import AntigravitySubscriber
+
+        subscriber = AntigravitySubscriber.for_launch(executable, options.agy_account)
+        if not subscriber:
+            raise LaunchRefused("subscriber_unverified")
+        check_operations = subscriber.operations
+    else:
+        check_operations = qualification_checker(executable, options.provider, options)
     qualified = check_operations(None)
     if refusal := _launch_refusal(options, bool(requested or saved), qualified):
         raise LaunchRefused(refusal)
@@ -4154,13 +4163,18 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     selector = "CODEX_HOME" if options.provider == "codex" else "CLAUDE_CONFIG_DIR"
     profile_home = Path(os.environ.get(selector, str(Path.home() / ("." + options.provider))))
     try:
-        worker.input_account = scope(options.provider.title(), profile_home)
+        if subscriber:
+            profile_home = Path.home() / ".gemini"
+            worker.input_account = subscriber.account
+        else:
+            worker.input_account = scope(options.provider.title(), profile_home)
         worker.session.question_files = QuestionFiles(
             options.results, worker.input_account, options.socket.name
         )
     except (AgentRuntimeError, OSError):
         raise LaunchRefused("retained_selection_changed") from None
-    worker.input_history = profile_home.resolve() / "history.jsonl"
+    if not subscriber:
+        worker.input_history = profile_home.resolve() / "history.jsonl"
     cwd = Path.cwd()
     source_cwd = cwd
     generation = os.environ.get("SKID_LAUNCH_ID", "")
@@ -4275,7 +4289,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
 
         eligible = AppHistory.empty_visit(options.results, binding.row)
         replacements, _ = AppHistory.context_visits(options.results, binding.public)
-        if eligible or resume in replacements.values():
+        if options.provider != "antigravity" and (eligible or resume in replacements.values()):
             try:
                 replace_empty = await native_absent(
                     executable, options.provider, profile_home, worker.input_account, resume
@@ -4400,7 +4414,20 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             new_thread_permission = os.environ.get("SKID_MANAGED_NEW_THREAD_PERMISSION") or None
             if new_thread_permission is not None and new_thread_permission not in PERMISSION_LEVELS:
                 raise LaunchRefused("new_thread_permission_unavailable")
-        if options.provider == "codex":
+        if subscriber:
+            from ._worker_antigravity import open_antigravity
+
+            if saved_modes or delegated_modes or binding.parent or options.fork_from or options.worktree or options.add_dir:
+                raise LaunchRefused("antigravity_grant_unverified")
+            if resume and not binding.row:
+                raise LaunchRefused("native_history_unavailable")
+            async with open_antigravity(
+                executable, cwd, worker.session, home=profile_home.parent,
+                expected_account=subscriber.account, executable_sha256=subscriber.executable_sha256,
+                tier=subscriber.tier, grant="interactive-profile", model=model, effort=effort, resume=resume,
+            ) as agent:
+                yield agent
+        elif options.provider == "codex":
             from ._codex_worker_controls import ArchiveSelectionUnavailable
             from ._worker_codex import CodexWorker
 
@@ -4663,7 +4690,8 @@ def main() -> None:
     parser.add_argument("--session-protocol", action="version", version=_SESSION_PROTOCOL)
     parser.add_argument("--managed-execution", action="version", version=_EXECUTION_BACKEND)
     parser.add_argument("--passage-protocol", action="version", version=_PASSAGE_PROTOCOL)
-    parser.add_argument("provider", choices=("codex", "claude"))
+    parser.add_argument("provider", choices=("codex", "claude", "antigravity"))
+    parser.add_argument("--agy-account")
     if checking:
         parser.add_argument("executable", type=Path)
         parser.add_argument("--resume", action="store_true")
@@ -4693,6 +4721,12 @@ def main() -> None:
     parser.add_argument("--approval-policy")
     parser.add_argument("--sandbox")
     options = parser.parse_args(sys.argv[2:] if checking else None)
+    if options.agy_account and options.provider != "antigravity":
+        parser.error("--agy-account requires antigravity")
+    if options.provider == "antigravity" and (
+        options.worktree or options.add_dir or options.permission_mode or options.approval_policy or options.sandbox
+    ):
+        parser.error("this Antigravity grant supports only a direct interactive workspace")
     if options.provider == "codex" and "CODEX_HOME" not in os.environ:
         # A direct personal worker and its operation qualification use Codex's
         # same default. Named host routes always supply the selected home.

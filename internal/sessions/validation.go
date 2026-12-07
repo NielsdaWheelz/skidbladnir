@@ -203,8 +203,20 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 		}
 		options = append(options, "--"+option.name, value)
 	}
-	if profile.Provider != agentruntime.ProviderCodex && profile.Provider != agentruntime.ProviderClaude {
-		return "", "", newSessionError(ErrorProfileUnknown, "this profile requires a codex or claude provider and an account home.")
+	switch profile.Provider {
+	case agentruntime.ProviderAntigravity:
+		if profile.AccountEmail == "" || request.Parent != nil || request.DelegationModes != nil ||
+			request.DelegatedWorktree != nil || request.NewWorktree || request.ForkFrom != nil || len(request.AdditionalDirectories) != 0 {
+			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "managed antigravity requires a qualified direct subscriber session")
+		}
+		account, err := agentruntime.AccountScope(profile)
+		if err != nil {
+			return "", "", newSessionError(ErrorProfileUnknown, "the enrolled antigravity account is unavailable")
+		}
+		options = append(options, "--agy-account", account)
+	case agentruntime.ProviderCodex, agentruntime.ProviderClaude:
+	default:
+		return "", "", newSessionError(ErrorProfileUnknown, "this profile has no managed provider")
 	}
 	if !validAdditionalDirectories(request.AdditionalDirectories) {
 		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "use an absolute additional directory on the selected machine")

@@ -1,0 +1,26 @@
+--- a/apps/server/src/provider/acp/AntigravityAcpSupport.ts
++++ b/apps/server/src/provider/acp/AntigravityAcpSupport.ts
+@@ -122,7 +122,7 @@
+       authenticateEagerly: true,
+       resumeMethod: "resume",
+       cancelBehavior: "wait-for-prompt",
+-      clientInfo: { name: "t3-code", title: "T3 Code", version: packageJson.version },
++      clientInfo: { name: "skid", title: "Skid", version: "1" },
+       sessionMeta: (initializeResult) =>
+         antigravitySessionMeta(initializeResult, input.sessionSystemPromptAppend),
+       clientCapabilities: {
+--- a/packages/provider-acp/src/server/AcpSessionRuntime.ts
++++ b/packages/provider-acp/src/server/AcpSessionRuntime.ts
+@@ -3164,12 +3164,6 @@
+         continue;
+       }
+       if (event._tag === "ContentDelta") {
+-        if (event.text.trim().length === 0) {
+-          const assistantSegmentState = yield* Ref.get(assistantSegmentRef);
+-          if (!assistantSegmentState.activeItemId) {
+-            continue;
+-          }
+-        }
+         const itemId = yield* ensureActiveAssistantSegment({
+           queue,
+           assistantSegmentRef,

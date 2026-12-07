@@ -144,12 +144,14 @@ def build_workflows(project, platform, cache, scratch, root):
             if not member.isfile():
                 continue
             relative = Path(member.name).relative_to(upstream.name)
-            if relative.parts[0] in ("packages", "apps") and (
+            if (
                 relative.parts[0] == "packages"
                 or relative.parts[:3] == ("apps", "server", "src")
                 or str(relative) == "apps/server/package.json"
-            ) or str(relative) in ("LICENSE", "tsconfig.base.json"):
+                or str(relative) in ("LICENSE", "tsconfig.base.json")
+            ):
                 archive.extract(member, scratch, filter="data")
+    subprocess.run(["git", "apply", project / "agy/skid.patch"], cwd=upstream, check=True)
     subprocess.run([project / "workflows/build", libexec], check=True, env={
         **env,
         "T3_AGY_SOURCE": str(upstream),

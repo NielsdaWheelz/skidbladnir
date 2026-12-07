@@ -70,7 +70,7 @@ function open(options) {
         // The callback runs after the protocol writer acknowledges its write.
         onOutgoingResponse: requestId => Effect.sync(()=>{
           if (repliesBeingWritten.has(requestId)) {
-            emit({event:"answer_written",request:requestId,action:repliesBeingWritten.get(requestId)});
+            emit({event:"answer_written",request:visit+":"+requestId,action:repliesBeingWritten.get(requestId)});
             repliesBeingWritten.delete(requestId);
           }
         }),
@@ -84,7 +84,7 @@ function open(options) {
       }),
     });
     const runtime = yield* flavor.makeRuntime({cwd:options.cwd,
-      ...(options.resume ? {resumeSessionId:options.resume} : {}), ownDetachedProcessGroup:true});
+      ...(options.resume ? {resumeSessionId:options.resume} : {}), ownDetachedProcessGroup:false});
     const started = yield* runtime.start();
     if (options.resume && started.sessionId !== options.resume) throw Error("wrong_conversation");
     // The provider must identify the subscriber of THIS execution. A tier, home,
@@ -116,10 +116,15 @@ function open(options) {
           active.item = event.itemId;
           active.text = "";
         } else if (event._tag === "ContentDelta" && event.itemId === active.item) {
-          active.bytes += Buffer.byteLength(event.text);
+          const content = event.rawPayload?.update?.content;
+          if (content?.type !== "text") {active.overflow = true; return;}
+          // T3 bounds display deltas at 65,536 characters. The action receipt
+          // requires the original bytes from the same normalized notification.
+          const text = content.text;
+          active.bytes += Buffer.byteLength(text);
           if (active.bytes > 16 * 1024 * 1024) {active.overflow = true; return;}
-          active.text += event.text;
-          emit({event:"text",action:active.id,item:event.itemId,text:event.text});
+          active.text += text;
+          emit({event:"text",action:active.id,prompt:active.requestId,item:event.itemId,text});
         } else if (event._tag === "ToolCallUpdated") {
           if (event.toolCall.status === "completed" || event.toolCall.status === "failed")
             active.tools.delete(event.toolCall.toolCallId);
@@ -128,11 +133,11 @@ function open(options) {
       });
     }), Effect.forkIn(scope));
     yield* runtime.handleRequestPermission((request, context) => Effect.promise(async()=>{
-      if (!active || request.sessionId !== thread || requestIds.has(context.requestId))
+      if (!active || request.sessionId !== thread || requestIds.has(visit+":"+context.requestId))
         return {outcome:{outcome:"cancelled"}};
-      const action = active.id, key = context.requestId;
+      const action = active.id, key = visit+":"+context.requestId;
       requestIds.add(key);
-      const result = new Promise(resolve=>decisions.set(key,{action,resolve,options:request.options}));
+      const result = new Promise(resolve=>decisions.set(key,{action,resolve,options:request.options,nativeId:context.requestId}));
       emit({event:"permission",action,request:key,tool:request.toolCall.title??"",options:request.options});
       const choice = await result;
       return {outcome:choice===null ? {outcome:"cancelled"} : {outcome:"selected",optionId:choice}};
@@ -164,7 +169,7 @@ async function request(msg) {
     if (!pending || pending.action!==msg.action || !pending.options.some(o=>o.optionId===msg.choice))
       throw Error("stale_permission");
     decisions.delete(msg.request);
-    repliesBeingWritten.set(msg.request,pending.action);
+    repliesBeingWritten.set(pending.nativeId,pending.action);
     pending.resolve(msg.choice);
     return;
   }

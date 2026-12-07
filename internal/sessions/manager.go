@@ -50,10 +50,6 @@ func New(config Config) (*Manager, error) {
 	if config.Machine.String() == "" || !filepath.IsAbs(config.CheckpointPath) || filepath.Clean(config.CheckpointPath) != config.CheckpointPath {
 		return nil, errors.New("workspace checkpoint configuration is invalid")
 	}
-	profilesByKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(config.Profiles))
-	for _, profile := range config.Profiles {
-		profilesByKey[profile.Key] = profile
-	}
 	manager := &Manager{
 		titleHost:        api.NewUUID(),
 		workerExecutable: config.WorkerExecutable,
@@ -63,7 +59,8 @@ func New(config Config) (*Manager, error) {
 		mutations:        make(chan struct{}, 1),
 		recovery:         workspaceRecovery{path: config.CheckpointPath, machine: config.Machine, fact: api.Recovery{State: api.RecoveryTracking}},
 	}
-	manager.settings.Store(&runtimeSettings{profiles: config.Profiles, byKey: profilesByKey, shellPath: config.ShellPath, newThreadMaxPermission: config.NewThreadMaxPermission, revision: 1})
+	profiles, byKey := manager.qualifyProfiles(context.Background(), config.Profiles)
+	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: config.ShellPath, newThreadMaxPermission: config.NewThreadMaxPermission, revision: 1})
 	return manager, nil
 }
 
@@ -76,6 +73,25 @@ type runtimeSettings struct {
 	revision               uint64
 }
 
+// Only a release-qualified Antigravity subscriber can offer the ACP interface.
+// Launch repeats the router check and binds the live account before any prompt.
+func (manager *Manager) qualifyProfiles(ctx context.Context, configured []agentruntime.Profile) ([]agentruntime.Profile, map[agentruntime.ProfileKey]agentruntime.Profile) {
+	profiles := slices.Clone(configured)
+	byKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(profiles))
+	for i := range profiles {
+		p := &profiles[i]
+		if p.Provider == agentruntime.ProviderAntigravity && p.AccountEmail != "" {
+			account, err := agentruntime.AccountScope(*p)
+			if err == nil {
+				_, err = manager.qualifiedProfile(ctx, *p, false, []string{"--agy-account", account})
+			}
+			p.ManagedAntigravity = err == nil
+		}
+		byKey[p.Key] = *p
+	}
+	return profiles, byKey
+}
+
 // ApplySettings returns true if the requested settings are current, including when already applied.
 // It returns false if cancellation prevented admission.
 func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentruntime.Profile, shellPath, newThreadMaxPermission string) bool {
@@ -83,13 +99,10 @@ func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentrunti
 		return false
 	}
 	defer manager.release()
+	profiles, byKey := manager.qualifyProfiles(ctx, profiles)
 	current := manager.settings.Load()
 	if current.shellPath == shellPath && current.newThreadMaxPermission == newThreadMaxPermission && slices.Equal(current.profiles, profiles) {
 		return true
-	}
-	byKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(profiles))
-	for _, p := range profiles {
-		byKey[p.Key] = p
 	}
 	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: shellPath, newThreadMaxPermission: newThreadMaxPermission, revision: manager.SettingsRevision() + 1})
 	return true

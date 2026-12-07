@@ -8,6 +8,7 @@ import os
 import re
 from argparse import Namespace
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
@@ -73,7 +74,9 @@ CODEX_ACCOUNT_OPERATIONS = frozenset(
         "thread.delete_archived",
     }
 )
-ACCOUNT_OPERATIONS = {"codex": CODEX_ACCOUNT_OPERATIONS, "claude": frozenset({"workspace.trust"})}
+ACCOUNT_OPERATIONS = {
+    "codex": CODEX_ACCOUNT_OPERATIONS, "claude": frozenset({"workspace.trust"}), "antigravity": frozenset(),
+}
 # These named controls run only after the selected worker connects. The daemon
 # validates its owner; the memory dialog rechecks the current policy and source.
 _LIVE_LOCAL_OPERATIONS = {
@@ -88,6 +91,36 @@ _LIVE_LOCAL_OPERATIONS = {
     },
 }
 Profile = Mapping[str, object]
+
+
+@dataclass(frozen=True)
+class AntigravitySubscriber:
+    """A reviewed stock build and account, checked again on its live ACP connection."""
+
+    account: str
+    executable_sha256: str
+    tier: str
+
+    @classmethod
+    def for_launch(cls, executable: Path, account: str | None) -> AntigravitySubscriber | None:
+        if not account or not _SHA256.fullmatch(account):
+            return None
+        registry = json.loads(files(__package__).joinpath(_REGISTRY).read_bytes())
+        rows = [p for p in registry["antigravity_subscribers"]
+                if p["account"] == account and _SHA256.fullmatch(p["receipt"])]
+        if not rows:
+            return None
+        digest = _native_digest(executable)
+        for row in rows:
+            if row["executable_sha256"] == digest and row["tier"]:
+                return cls(account, digest, row["tier"])
+        return None
+
+    def operations(self, effective: Profile | None = None) -> frozenset[str]:
+        operations = frozenset({"session.start", "resume"})
+        if effective and effective.get("model_provider") == "oauth-personal":
+            operations |= {"send", "request.answer"}
+        return operations
 
 
 class QualificationCheck(Protocol):
@@ -288,6 +321,9 @@ def qualification_checker(
     """Read exact identity once and select grants over public effective settings."""
     # Starting or reopening the chosen native program is a basic session action.
     # Native open still checks its selected account, workspace and actual thread.
+    if provider == "antigravity":
+        subscriber = AntigravitySubscriber.for_launch(executable, options.agy_account)
+        return subscriber.operations if subscriber else lambda effective=None: frozenset()
     if provider not in _ACCOUNT_ENV:
         return lambda effective=None: frozenset()
     home = Path.home()

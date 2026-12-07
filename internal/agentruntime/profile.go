@@ -24,18 +24,22 @@ func (provider Provider) String() string { return string(provider) }
 type ProfileKey string
 
 type Profile struct {
-	AccountEmail    string
-	Key             ProfileKey
-	Label           string
-	Command         string
-	Provider        Provider
-	Home            string // canonical; set exactly when Provider is
-	AuthHome        string // configured account directory passed to the deployment router
-	ClaudeConfigDir string // exact native keychain selector; empty for the default home
+	ManagedAntigravity bool // the release router qualified this subscriber at configuration admission
+	AccountEmail       string
+	Key                ProfileKey
+	Label              string
+	Command            string
+	Provider           Provider
+	Home               string // canonical; set exactly when Provider is
+	AuthHome           string // configured account directory passed to the deployment router
+	ClaudeConfigDir    string // exact native keychain selector; empty for the default home
 }
 
 // Interfaces describes the launch paths defined for this configured profile.
 func (p Profile) Interfaces() []api.LaunchMode {
+	if p.Provider == ProviderAntigravity && p.ManagedAntigravity {
+		return []api.LaunchMode{api.LaunchNative, api.LaunchManaged}
+	}
 	switch p.Provider {
 	case ProviderClaude, ProviderCodex:
 		return []api.LaunchMode{api.LaunchNative, api.LaunchManaged}

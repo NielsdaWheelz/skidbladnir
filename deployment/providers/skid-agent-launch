@@ -44,15 +44,20 @@ main() {
   if [[ "$operation" == check-native || "$operation" == launch-native ]]; then native_agy "$@"; return; fi
   shift 4
   [[ "$operation" == check || "$operation" == launch ]] || return 64
-  [[ "$provider" == codex || "$provider" == claude ]] || return 64
+  [[ "$provider" == codex || "$provider" == claude || "$provider" == antigravity ]] || return 64
   [[ "$profile" =~ ^[[:alnum:]_.-]+$ && "$account" == /* && -d "$account" ]] || return 78
 
   account="$(realpath "$account")" || return 78
   local release native worker
   release="$(cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-  native="$HOME/.local/bin/$provider"
+  local program="$provider"
+  if [[ "$provider" == antigravity ]]; then
+    [[ "$account" == "$(realpath "$HOME/.gemini")" ]] || return 78
+    program=agy
+  fi
+  native="$HOME/.local/bin/$program"
   if [[ ! -x "$native" ]]; then
-    native="$(type -P "$provider")" || return 78
+    native="$(type -P "$program")" || return 78
   fi
   native="$(realpath "$native")" || return 78
   worker="$(realpath "$release/managed/bin/skid-managed-worker")" || return 78
@@ -73,6 +78,11 @@ main() {
   local trust_additional_dirs=''
   while (($#)); do
     case "$1" in
+      --agy-account)
+        [[ "$provider" == antigravity && "${2:-}" =~ ^[a-f0-9]{64}$ ]] || return 64
+        options+=("$1" "$2")
+        shift 2
+        ;;
       --account-operation)
         [[ "$operation" == check && "$#" -eq 2 && "${#resume[@]}" -eq 0 ]] || return 64
         case "$provider/$2" in
@@ -160,6 +170,7 @@ main() {
     CODEX_API_KEY OPENAI_API_KEY CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN \
     CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
   case "$provider" in
+    antigravity) export SKID_MANAGED_PROVIDER=Antigravity ;;
     codex) export CODEX_HOME="$account" SKID_MANAGED_PROVIDER=Codex ;;
     claude)
       export SKID_MANAGED_PROVIDER=Claude
