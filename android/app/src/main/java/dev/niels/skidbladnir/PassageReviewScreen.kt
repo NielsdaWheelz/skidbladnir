@@ -626,8 +626,13 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     if (workspaceCurrent()) controller.openSideChat(target, drafts.sideChat(sideChatSource, command))
                 }
             } else null
+        val priorVisit = drafts.priorVisitDraft
+        if (priorVisit != null) {
+            Text("A pending action belongs to the previous provider visit. The original draft and files are saved.", color = Gold)
+            DraftRecoveryEntry(DraftRecovery(listOf(priorVisit), false), priorVisit = true)
+        }
         if (drafts.referenceDrainRequired) Text("Old reference draft preserved · check it with the previous client", color = Gold)
-        else ComposerPanel(drafts, composer, name, busy || drafts.readingAttachment, reader.workCurrent, onComposer = { composer = it },
+        else ComposerPanel(drafts, composer, name, busy || drafts.readingAttachment || priorVisit != null, reader.workCurrent && priorVisit == null, onComposer = { composer = it },
             act = act, jump = ::jump, onAttachmentPick = onAttachmentPick,
             onWorkspacePick = openWorkspacePicker, onThreadPick = openThreadPicker, onSideChat = openSideChat,
             onFeedback = ::openWork,
@@ -1133,7 +1138,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 catch (_: IOException) { outcome = "private draft could not be saved" }
             }, onCitation = jump, onReviewComment = { savedQuote = it },
             modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
-            threadReferences = threadReferences, compact = compact, enabled = !heldMain,
+            threadReferences = threadReferences, compact = compact, enabled = !heldMain, readOnly = drafts.priorVisitDraft != null,
             onPasteReference = if (busy || unsettled || heldMain) null else { range, clip ->
                 val saved = field.saved()
                 act {

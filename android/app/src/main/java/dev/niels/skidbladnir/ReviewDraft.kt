@@ -341,7 +341,18 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     val hasPrivateWordsOrFiles get() = note.segments.isNotEmpty() || attachments(true).isNotEmpty() ||
         lost.isNotEmpty() || main.segments != base?.segments.orEmpty() || attachments(false).isNotEmpty()
     val mainPending get() = journal.mainSend != null || mainOnPhone
-    val composerPage get() = page ?: journal.queueContext
+    // An unanswered write holds its original target, editor, files and payload for receipt recovery.
+    val priorVisitDraft: RecoveredDraft? get() {
+        val live = page?.takeIf { pane.lifetime.conversationId != null } ?: return null
+        val actor = live.target ?: return null
+        val source = journal.target ?: journal.queueContext?.target ?: return null
+        if (source.sameComposerAs(actor) && (journal.epoch ?: journal.queueContext?.epoch) == live.epoch) return null
+        val unresolved = journal.edit != null || mainPending || notePending || journal.outbox.isNotEmpty() ||
+            workPending != null || journal.answers.isNotEmpty() || journal.questions.isNotEmpty() ||
+            journal.queuedAttachments.any { !it.recoverable } || journal.child?.confirmed == true || journal.sideChat != null || journal.fork != null
+        return if (unresolved) RecoveredDraft(file, journal) else null
+    }
+    val composerPage get() = if (priorVisitDraft != null) null else page ?: journal.queueContext
     var sendingOnPhone by mutableStateOf<String?>(null)
         private set
     val notePending get() = journal.noteSend != null
@@ -424,6 +435,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     private fun persist(change: DraftJournal.() -> DraftJournal = { this }) {
         if (referenceDrainRequired) throw IOException("check the saved draft with the previous client")
+        if (priorVisitDraft != null) throw IOException("the original provider visit still owns this action")
         val updated = journal.change()
         val retained = updated.base?.threadReferences.orEmpty().map { it.contextId }.toSet()
         val next = updated.copy(main = main.saved(), note = note.saved(), lost = lost, child = childDraft,
@@ -448,7 +460,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     /** Adopt a newer editor from a conversation read unless local words still await acknowledgement. */
     fun observe(next: ConversationPage) {
         page = next
-        if (referenceDrainRequired) return
+        if (referenceDrainRequired || priorVisitDraft != null) return
         if (next.target != null && !next.epoch.isNullOrEmpty() && MANAGED_SESSION_PROTOCOL in next.capabilities && next.activity != "offline") {
             val expired = journal.questions.filterValues { draft ->
                 if (draft.prompt.isMessageQuestion) draft.target.sameComposerAs(next.target) &&
@@ -1533,7 +1545,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
      * an active composition stays with the input method until it commits.
      */
     suspend fun flush(expected: List<ReviewSegment>? = null) {
-        if (flushing) return
+        if (flushing || priorVisitDraft != null) return
         flushing = true
         try {
             while (true) {
@@ -1918,6 +1930,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     private fun deliveryPath(id: String) = listOf("reviews", pane.lifetime.reviewHandle, "deliveries", id)
 
     suspend fun observeQueuedAttachments() {
+        if (priorVisitDraft != null) return
         observeForeignNotes()
 
         for (entry in journal.queuedAttachments) {
@@ -2006,18 +2019,26 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     private suspend fun deliver(send: PendingSend, submit: Boolean, exactText: String? = null,
         outboxEntry: OutboxMessage? = null): ReviewReceipt {
+        suspend fun retryOriginal(): ReviewReceipt {
+            val live = outboxPage()
+            if (live.session != pane.lifetime || live.target != send.request.objectAt("target") ||
+                live.epoch != send.request.word("epoch") || MANAGED_SESSION_PROTOCOL !in live.capabilities) {
+                throw ReviewCallFailure(409, "the original provider visit still owns this delivery")
+            }
+            return deliver(send, submit = true, exactText, outboxEntry)
+        }
         val delivery = try {
             api.read<ReviewDelivery>(pane.lifetime.machine, if (submit) "PUT" else "GET",
                 deliveryPath(send.id), if (submit) send.request else null)
         } catch (failure: ReviewCallFailure) {
             if (!submit && failure.missing && (exactText != null || outboxEntry != null)) {
-                return deliver(send, submit = true, exactText, outboxEntry)
+                return retryOriginal()
             }
             if (!submit && failure.missing) throw ReviewCallFailure(null, "no receipt · inspect the conversation before starting fresh")
             throw failure
         }
         val receipt = delivery.receipt ?: if (!submit && outboxEntry != null) {
-            return deliver(send, submit = true, outboxEntry = outboxEntry)
+            return retryOriginal()
         } else throw ReviewCallFailure(null, "awaiting receipt · check again")
         if (delivery.id != send.id || receipt.actionId != send.id || receipt.digest.isBlank() ||
             receipt.digest != delivery.digest || receipt.target != send.request.objectAt("target") ||
@@ -2230,6 +2251,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     /** Uploads may restart at offset zero. After submission, only the frozen request may fill a missing receipt. */
     suspend fun replayOnPhone(): ReviewReceipt? {
+        if (priorVisitDraft != null) return null
         var entry = outbox.firstOrNull { it.failure == null } ?: return null
         if (sendingOnPhone != null) return null
         val id = entry.send.id

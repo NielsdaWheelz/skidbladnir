@@ -54,7 +54,7 @@ private fun PendingSend.frozenNote(): List<ReviewSegment>? {
 private fun List<ReviewSegment>.recoveryWords() = joinToString("") { it.text ?: it.citation?.text ?: it.reviewComment?.prompt() ?: it.pullRequest?.prompt().orEmpty() }
 
 @Composable
-internal fun DraftRecoveryEntry(recovery: DraftRecovery) {
+internal fun DraftRecoveryEntry(recovery: DraftRecovery, priorVisit: Boolean = false) {
     if (recovery.drafts.isEmpty() && !recovery.incomplete) return
     var open by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
@@ -130,7 +130,8 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery) {
                         journal.queuedAttachments.filter { !it.recoverable }.map { "Queued delivery ${it.action}" } +
                         journal.outbox.map { "Outbox delivery ${it.send.id}" }
                     if (pending.isNotEmpty() || journal.answers.isNotEmpty()) {
-                        Text("Check these outcomes with the previous release before using their words again.")
+                        Text(if (priorVisit) "These actions belong to the original provider visit. Their outcomes remain unresolved."
+                            else "Check these outcomes with the previous release before using their words again.")
                         pending.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
 

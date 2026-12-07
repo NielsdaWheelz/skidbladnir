@@ -163,8 +163,13 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         private set
     var latest by mutableStateOf<ConversationPage?>(null)
         private set
-    var window by mutableStateOf<ConversationPage?>(null)
-        private set
+    private var displayedWindow by mutableStateOf<ConversationPage?>(null)
+    var window: ConversationPage?
+        get() = displayedWindow
+        private set(page) {
+            if (displayedWindow?.conversation != page?.conversation || displayedWindow?.epoch != page?.epoch) bindings = emptyMap()
+            displayedWindow = page
+        }
     var follow by mutableStateOf(true)
         private set
     var highlight by mutableStateOf<List<ReviewAnchor>?>(null)
@@ -295,10 +300,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         } else page
         refreshWindow = false
         latest = next
-        if (follow && reveal == null) {
-            if (window?.conversation != next.conversation || window?.epoch != next.epoch) bindings = emptyMap()
-            window = next
-        }
+        if (follow && reveal == null) window = next
     }
 
     /** Resolve sent messages in view to their citations; an unbound send stays plain until observed. */

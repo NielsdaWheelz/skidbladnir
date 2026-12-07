@@ -120,7 +120,7 @@ private fun committedPaste(before: TextFieldValue, after: TextFieldValue,
 /** A full-width segment editor. Tapping a chip jumps to its original; the caret stays where it was. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun SegmentField(field: DraftField, label: String, onChange: (TextFieldValue) -> Unit,
-    onCitation: (ReviewCitation) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    onCitation: (ReviewCitation) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, readOnly: Boolean = false,
     onReviewComment: (ReviewComment) -> Unit = {},
     threadReferences: List<ReviewThreadReference> = emptyList(), compact: Boolean = false,
     onPasteReference: ((TextRange, ComposerFragment) -> Unit)? = null,
@@ -211,7 +211,7 @@ private fun committedPaste(before: TextFieldValue, after: TextFieldValue,
                     if (citation != null) onCitation(citation) else onReviewComment(requireNotNull(quote))
                 }
             },
-            enabled = enabled, textStyle = MaterialTheme.typography.bodyLarge.copy(color = Bone), visualTransformation = display,
+            enabled = enabled, readOnly = readOnly, textStyle = MaterialTheme.typography.bodyLarge.copy(color = Bone), visualTransformation = display,
             cursorBrush = SolidColor(Gold), onTextLayout = { layout = it })
     }
 }
