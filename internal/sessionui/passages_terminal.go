@@ -62,6 +62,7 @@ type passageTerminalEvent struct {
 	projectSaveFailed bool
 	view              *passageView
 	drawer            *passageTerminal
+	stage             *compositor.ShellDrawer
 	choices           []shellChoice
 	created           *shellChoice
 	frame             api.TerminalGrid
@@ -134,10 +135,11 @@ func (p *passageView) visitShell(choice shellChoice) tea.Cmd {
 
 func (p *passageView) nextShellFrame() tea.Cmd {
 	d := p.terminalDrawer
+	stage, target := d.stage, d.choice.target
 	return func() tea.Msg {
-		event := passageTerminalEvent{view: p, drawer: d}
-		if event.err = d.stage.WaitOutput(d.ctx); event.err == nil {
-			event.frame, event.err = p.client.ShellGrid(d.ctx, d.choice.target)
+		event := passageTerminalEvent{view: p, drawer: d, stage: stage}
+		if event.err = stage.WaitOutput(d.ctx); event.err == nil {
+			event.frame, event.err = p.client.ShellGrid(d.ctx, target)
 		}
 		return event
 	}
@@ -145,7 +147,7 @@ func (p *passageView) nextShellFrame() tea.Cmd {
 
 func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 	d := p.terminalDrawer
-	if d != event.drawer || d == nil {
+	if d == nil || d != event.drawer || event.stage != nil && event.stage != d.stage {
 		return nil
 	}
 	if event.project != nil || event.projectError != "" {
