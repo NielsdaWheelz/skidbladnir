@@ -35,7 +35,7 @@ const (
 	formDirectory
 	formGroup
 	formParent
-	formRepositories
+	formPaths
 	formCreate
 )
 
@@ -45,8 +45,9 @@ type createDraft struct {
 	send                   *createPrompt
 	machine                fleetclient.Machine
 	name, directory, group string
-	repository             string
-	repositories           []string
+	extraDirs              directoryDraftList
+	worktreeRepos          directoryDraftList
+	trustedExtraDirs       retainedScope
 	launch                 launchChoice
 	scratch                bool
 	newWorktree            bool
@@ -57,6 +58,30 @@ type createDraft struct {
 	inspection             fleetclient.Ref
 	parent                 *api.SessionRef
 	parentQuery            string
+}
+
+type directoryDraftList struct {
+	pending string
+	kept    []string
+}
+
+func (paths directoryDraftList) canKeep() bool {
+	return strings.HasPrefix(paths.pending, "/") && !slices.Contains(paths.kept, paths.pending)
+}
+
+func (paths directoryDraftList) selected() []string {
+	result := slices.Clone(paths.kept)
+	if paths.pending != "" {
+		result = append(result, paths.pending)
+	}
+	return result
+}
+
+func (draft *createDraft) activePaths() *directoryDraftList {
+	if draft.newWorktree {
+		return &draft.worktreeRepos
+	}
+	return &draft.extraDirs
 }
 
 type launchChoice struct {
@@ -325,13 +350,21 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		}
 	}
 	request.NewWorktree, request.Scratch = m.form.newWorktree, m.form.scratch
-	if request.NewWorktree {
-		request.WorktreeRepositories = slices.Clone(m.form.repositories)
-		if path := m.form.repository; path != "" {
-			if !strings.HasPrefix(path, "/") || slices.Contains(request.WorktreeRepositories, path) {
-				return fleetclient.Request{}, "enter a distinct absolute repository path", formRepositories
-			}
-			request.WorktreeRepositories = append(request.WorktreeRepositories, path)
+	paths := m.form.activePaths()
+	if paths.pending != "" && !paths.canKeep() {
+		return fleetclient.Request{}, "enter a distinct absolute directory", formPaths
+	}
+	if selected := paths.selected(); len(selected) > 0 {
+		scope := m.draftPathsScope()
+		if scope.account == "" || request.ExpectedAccount != "" && request.ExpectedAccount != scope.account {
+			return fleetclient.Request{}, "the selected profile account is unavailable for these directories", formProfile
+		}
+		request.ExpectedAccount = scope.account
+		if request.NewWorktree {
+			request.WorktreeRepositories = selected
+		} else {
+			request.AdditionalDirectories = selected
+			request.TrustAdditionalDirs = m.form.trustedExtraDirs == scope
 		}
 	}
 	if selected := m.form.retained; selected != nil {
@@ -415,18 +448,28 @@ func (m *model) stepForm(step int) tea.Cmd {
 	next := m.field
 	for {
 		next = (next + step + formCreate + 1) % (formCreate + 1)
-		if m.form.showsField(next) {
+		if m.showsDraftField(next) {
 			return m.focusForm(next)
 		}
 	}
 }
 
-func (draft *createDraft) showsField(field int) bool {
+func (m *model) draftPathsScope() retainedScope {
+	if m.form.launch.mode == api.LaunchManaged {
+		scope, _ := m.retainedScope()
+		if scope.provider == "Codex" || scope.provider == "Claude" {
+			return scope
+		}
+	}
+	return retainedScope{}
+}
+
+func (m *model) showsDraftField(field int) bool {
 	switch field {
 	case formProfile, formInterface:
-		return draft.launch.kind != fleetclient.LaunchTerminal
-	case formRepositories:
-		return draft.newWorktree
+		return m.form.launch.kind != fleetclient.LaunchTerminal
+	case formPaths:
+		return m.draftPathsScope().account != ""
 	default:
 		return true
 	}
@@ -514,7 +557,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 			m.form.retained = nil
 		}
 		m.form.launch, m.form.options = launch, nil
-		m.form.repository, m.form.repositories = "", nil
+		m.form.extraDirs, m.form.worktreeRepos, m.form.trustedExtraDirs = directoryDraftList{}, directoryDraftList{}, retainedScope{}
 		m.form.newWorktree, m.form.scratch = false, false
 		if m.needsThreadDefaults() && m.defaultsCurrent() != nil {
 			return nil
@@ -524,7 +567,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		previous := m.form.machine.Handle
 		m.cycleMachine(direction)
 		if m.form.machine.Handle != previous {
-			m.form.repository, m.form.repositories = "", nil
+			m.form.extraDirs, m.form.worktreeRepos, m.form.trustedExtraDirs = directoryDraftList{}, directoryDraftList{}, retainedScope{}
 			m.form.newWorktree, m.form.scratch = false, false
 			m.form.retained = nil
 			m.form.directory = ""
@@ -553,8 +596,8 @@ func (m *model) draftText() string {
 		return m.form.parentQuery
 	case formGroup:
 		return m.form.group
-	case formRepositories:
-		return m.form.repository
+	case formPaths:
+		return m.form.activePaths().pending
 	default:
 		return ""
 	}
@@ -577,8 +620,11 @@ func (m *model) setDraftText(value string) tea.Cmd {
 	case formGroup:
 		m.form.group = value
 		m.groupSelection.reset(value, m.groupChoices(value))
-	case formRepositories:
-		m.form.repository = value
+	case formPaths:
+		m.form.activePaths().pending = value
+		if !m.form.newWorktree {
+			m.form.trustedExtraDirs = retainedScope{}
+		}
 	}
 	return nil
 }
@@ -638,30 +684,48 @@ func (m *model) draftKeys() []key {
 		}
 		keys = append(keys, key{keys: []string{"ctrl+e"}, show: "ctrl-e", label: "new-thread settings", keep: true, act: (*model).openNewThreadEditor})
 	}
-	if m.field == formRepositories {
+	if m.field == formPaths {
+		paths := m.form.activePaths()
 		keys = append(keys,
-			key{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "keep repository and add another", rank: 2,
+			key{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "keep path and add another", rank: 2,
 				can: func(m *model) string {
-					path := m.form.repository
-					if !strings.HasPrefix(path, "/") || slices.Contains(m.form.repositories, path) {
-						return "enter a distinct absolute repository path"
+					if !paths.canKeep() {
+						return "enter a distinct absolute directory"
 					}
 					return ""
 				}, act: func(m *model) tea.Cmd {
-					m.form.repositories = append(m.form.repositories, m.form.repository)
-					m.form.repository = ""
+					paths.kept = append(paths.kept, paths.pending)
+					paths.pending = ""
 					return nil
 				}},
-			key{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "remove last kept repository", rank: 3,
+			key{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "remove last kept path", rank: 3,
 				can: func(m *model) string {
-					if len(m.form.repositories) == 0 {
-						return "no kept repository"
+					if len(paths.kept) == 0 {
+						return "no kept path"
 					}
 					return ""
 				}, act: func(m *model) tea.Cmd {
-					m.form.repositories = m.form.repositories[:len(m.form.repositories)-1]
+					paths.kept = paths.kept[:len(paths.kept)-1]
+					if !m.form.newWorktree {
+						m.form.trustedExtraDirs = retainedScope{}
+					}
 					return nil
 				}})
+		if scope := m.draftPathsScope(); !m.form.newWorktree && scope.provider == "Claude" && (paths.pending != "" || len(paths.kept) != 0) {
+			label := "trust listed dirs for this launch"
+			if m.form.trustedExtraDirs == scope {
+				label = "clear additional dir trust"
+			}
+			keys = append(keys, key{keys: []string{"ctrl+t"}, show: "ctrl-t", label: label, rank: 2,
+				act: func(m *model) tea.Cmd {
+					if m.form.trustedExtraDirs == scope {
+						m.form.trustedExtraDirs = retainedScope{}
+					} else {
+						m.form.trustedExtraDirs = scope
+					}
+					return nil
+				}})
+		}
 	}
 	if !m.form.inspection.IsZero() {
 		keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "inspect terminal", rank: 4,

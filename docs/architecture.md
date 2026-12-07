@@ -2205,10 +2205,12 @@ its displayed label. directory searches and creation still address that handle.
 while the machine is absent, creation requires selecting another destination.
 
 agent drafts keep profile, interface, machine, name, directory, group, parent
-and create in focus order. selecting a new worktree adds a repositories field.
-for a managed session that needs access to another directory, the cli accepts
-`skid start --add-dir PATH`. parent starts blank and searches exact
-sessions across the fleet by name or machine.
+and create in focus order. managed codex and claude have an extra dirs field
+before create. enter absolute paths on the destination machine. `ctrl-a` keeps
+a path and `ctrl-x` removes the last kept path. claude's `ctrl-t` trusts the
+listed directories for this launch. a new worktree shows its own repository
+selection in the same place. the cli accepts repeated `--add-dir PATH`. parent
+starts blank and searches exact sessions across the fleet by name or machine.
 leaving the name blank selects automatic naming. the directory chooser first offers the
 draft value, home, and up to four directories from that machine's sessions by
 frequency. typed absolute paths and home paths are literal. other text starts

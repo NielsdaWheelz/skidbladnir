@@ -418,15 +418,18 @@ func (m *model) draftLines(capacity, width int) []line {
 	if nameDraft != "" {
 		nameDraft = sessionNameDraftDisplay(nameDraft)
 	}
-	names := [...]string{"profile", "interface", "machine", "name", "directory", "group", "parent", "repos"}
-	values := [...]string{m.draftProfileLabel(), string(m.form.launch.mode), m.form.machine.Label, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, m.form.repository}
+	names := [...]string{"profile", "interface", "machine", "name", "directory", "group", "parent", "extra dirs"}
+	if m.form.newWorktree {
+		names[formPaths] = "repos"
+	}
+	values := [...]string{m.draftProfileLabel(), string(m.form.launch.mode), m.form.machine.Label, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, strings.Join(m.form.activePaths().selected(), " · ")}
 	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""
 	noteRole := quietRole
 	focus := 0
 	for field, name := range names {
-		if !m.form.showsField(field) {
+		if !m.showsDraftField(field) {
 			continue
 		}
 		value := cmp.Or(displaytext.SingleLine(values[field]), "—")
@@ -468,13 +471,9 @@ func (m *model) draftLines(capacity, width int) []line {
 			} else if focused && m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
 				note = m.newThreadLabel()
 			}
-		case formRepositories:
-			if len(m.form.repositories) != 0 {
-				kept := strings.Join(m.form.repositories, " · ")
-				if values[field] != "" {
-					kept += " · " + values[field]
-				}
-				value = displaytext.SingleLine(kept)
+		case formPaths:
+			if !m.form.newWorktree && m.form.trustedExtraDirs.account != "" && m.form.trustedExtraDirs == m.draftPathsScope() {
+				value += " · trust for this launch"
 			}
 		case formName:
 			if focused && m.form.name == "" {
