@@ -108,7 +108,7 @@ func (p *passageView) commands() []passageCommand {
 		}
 		add("quick", label, p.canOpenNote(), func() tea.Cmd { p.note, p.focus = !p.note, passageEditor; return nil })
 	}
-	add("stash", "draft stash", main && !p.note, func() tea.Cmd { return p.promptStash(true) })
+	add("stash", "draft stash", (main && !p.note) || p.canKeepParkedDraft(), func() tea.Cmd { return p.promptStash(true) })
 	add("visibility", "visibility", chat && p.latest.Conversation != nil && p.latest.Lifecycle != nil, p.openVisibility)
 	add("queue", "queued inputs", main, p.openQueue)
 	add("waiting", "waiting for you", p.hasWaiting(), p.openWaiting)
@@ -126,7 +126,7 @@ func (p *passageView) commands() []passageCommand {
 	if side := p.local.SideChat; side != nil {
 		check("check-side", "check side chat", side.ID, func() tea.Cmd { return p.checkSideChat(false) })
 	}
-	add("restore-edit", "reapply conflicting edit", p.local.Conflict && p.latest.Editor != nil, p.reapplyEditor)
+	add("restore-edit", "reapply conflicting edit", p.parkedEpoch == "" && p.local.Conflict && p.latest.Editor != nil, p.reapplyEditor)
 	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
 	add("detach", "detach", true, p.detach)
 	if main {

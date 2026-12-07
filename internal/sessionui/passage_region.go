@@ -18,11 +18,27 @@ import (
 )
 
 func (p *passageView) accept(r passageRead) tea.Cmd {
-	if r.view != p || r.receivedSwitch != p.local.ReceivedSwitch {
+	if r.view != p || r.originEpoch != p.readEpoch() {
 		return nil
 	}
 	if r.kind == passageLatest {
 		p.latestReading = false
+		if r.parked {
+			// Keep the original editor and effects bound to their visit. The
+			// read-only transcript can still follow the app on its new writer.
+			p.parkedEpoch, p.workCurrent = r.page.Epoch, false
+			p.notice = "provider changed · following read-only · check the original action"
+			if p.canKeepParkedDraft() {
+				p.notice = "provider changed · following read-only · /stash keeps your unsent draft"
+			}
+			if p.follow && !p.drag && (p.visible() || p.window.Conversation == nil) {
+				p.showPage(r.page, true)
+			}
+			return p.tick()
+		}
+		if r.currentVisit && r.err == nil {
+			p.parkedEpoch = ""
+		}
 	}
 	if r.kind == passageOlder || r.kind == passageNewer {
 		p.reading = false

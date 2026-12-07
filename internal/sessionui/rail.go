@@ -189,8 +189,8 @@ func rawTabKey(target fleetclient.RawTerminalTarget) browserRowKey {
 	return browserRowKey{kind: browserRaw, ref: target.Reference, id: target.Generation}
 }
 
-// A tab reopens its recorded writer or owned shell, even if another pane in
-// the same session gained focus. Replaced writers and shells are different tabs.
+// Managed tabs reopen the app conversation. Terminal tabs retain their exact
+// writer or owned shell, even when another pane gains focus.
 func (m *model) tabRow(key browserRowKey) *fleetclient.Row {
 	node := m.tree[key.ref.SessionRef()]
 	if node == nil {
@@ -199,7 +199,8 @@ func (m *model) tabRow(key browserRowKey) *fleetclient.Row {
 	row := &node.row
 	switch key.kind {
 	case browserSession:
-		if key.actor.PID != 0 && sessionBrowserRow(row).key == key {
+		if key.ref.ConversationID != "" && key.ref == row.Session.Ref.Reference && managedSession(row.Session) ||
+			key.actor.PID != 0 && sessionBrowserRow(row).key == key {
 			return row
 		}
 	case browserRaw:

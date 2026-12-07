@@ -39,13 +39,15 @@ const (
 type passageRendered struct{ view *passageView }
 
 type passageRead struct {
-	receivedSwitch string
-	view           *passageView
-	kind           passageReadKind
-	req            api.ReviewPageRequest
-	page           api.ReviewPage
-	window         uint64
-	err            error
+	originEpoch  string
+	currentVisit bool
+	parked       bool
+	view         *passageView
+	kind         passageReadKind
+	req          api.ReviewPageRequest
+	page         api.ReviewPage
+	window       uint64
+	err          error
 }
 
 type passageTick struct {
@@ -117,6 +119,7 @@ type passageView struct {
 	appAttempted      string
 	appReadID         string
 	appReadFlight     string
+	parkedEpoch       string
 	pollGeneration    uint64
 	lastMaintenance   time.Time
 	readPainted       string
@@ -335,6 +338,9 @@ func (p *passageView) readScoped(kind passageReadKind, cursor string, seek *api.
 		p.latestReading = true
 		request.Latest = true
 		request.Since = p.latest.Revision
+		if p.parkedEpoch != "" {
+			request.Conversation, request.Since = nil, ""
+		}
 		request.Delta = request.Since != "" && p.candidatePage()
 	} else if kind == passageWorkLatest || kind == passageQueueEdit {
 		request.Latest = true
@@ -346,17 +352,36 @@ func (p *passageView) readScoped(kind passageReadKind, cursor string, seek *api.
 	return p.readPage(kind, request)
 }
 
+func (p *passageView) readEpoch() string {
+	if p.parkedEpoch != "" {
+		return p.parkedEpoch
+	}
+	return p.latest.Epoch
+}
+
 func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageRequest) tea.Cmd {
 	ctx := p.ctx
 	if request.Seek != nil {
 		ctx, p.seekCancel = context.WithCancel(ctx)
 		p.seekRequest = &request
 	}
-	generation, receivedSwitch := p.windowGeneration, p.local.ReceivedSwitch
+	generation, originEpoch := p.windowGeneration, p.readEpoch()
+	parked := p.parkedEpoch != ""
+	expected := request.Conversation
+	appLatest := kind == passageLatest && p.ref.ConversationID != ""
+	if appLatest {
+		request.Conversation = nil
+	}
 	return func() tea.Msg {
 		var page api.ReviewPage
 		err := p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
-		return passageRead{view: p, kind: kind, req: request, page: page, window: generation, receivedSwitch: receivedSwitch, err: err}
+		changed := appLatest && err == nil && page.Conversation != nil && (parked || expected != nil && (originEpoch == "" || *expected != *page.Conversation) || originEpoch != "" && page.Epoch != originEpoch)
+		if changed && (page.Unchanged || page.RetainBlocks != nil || page.BaseRevision != "") {
+			request.Since, request.Delta = "", false
+			page = api.ReviewPage{}
+			err = p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
+		}
+		return passageRead{view: p, kind: kind, req: request, page: page, window: generation, originEpoch: originEpoch, err: err, currentVisit: changed && err == nil}
 	}
 }
 
@@ -835,6 +860,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
+		if p.local.Switch != nil {
+			p.notice = "provider switch pending"
+			return p, nil
+		}
 		if m := p.commandsMenu; m != nil {
 			m.query += displaytext.SingleLine(event.Content)
 			p.chooseCommand()

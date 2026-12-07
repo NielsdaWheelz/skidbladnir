@@ -63,7 +63,7 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 	s := row.Session
 	ref := s.Ref.Reference
 	writer := sessionBrowserRow(row).key.actor
-	if old := m.managedViews[ref]; old != nil && old.tabWriter != (api.PeerForeground{}) && old.tabWriter != writer {
+	if old := m.managedViews[ref]; old != nil && ref.ConversationID == "" && old.tabWriter != (api.PeerForeground{}) && old.tabWriter != writer {
 		// A new foreground in the same pane starts with its own read. A late
 		// response to the old reader still carries its original recipient.
 		old.closeHostTerminal()
@@ -119,7 +119,7 @@ func (m *model) hideReader() {
 }
 
 func (m *model) resumeReader(p *passageView) tea.Cmd {
-	if m.rail.client != nil && p.tabWriter != (api.PeerForeground{}) {
+	if m.rail.client != nil && p.ref.ConversationID == "" && p.tabWriter != (api.PeerForeground{}) {
 		if row := m.rowForReference(p.ref); row != nil && sessionBrowserRow(row).key != p.tabTarget() {
 			m.refuse("the selected writer changed")
 			return nil
@@ -132,7 +132,7 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 	}
 	m.managed = p
 	p.readPainted, p.appPainted, p.appRun = "", "", ""
-	if p.follow && p.latest.Revision != "" && (p.window.Revision != p.latest.Revision || p.window.Epoch != p.latest.Epoch) {
+	if p.parkedEpoch == "" && p.follow && p.latest.Revision != "" && (p.window.Revision != p.latest.Revision || p.window.Epoch != p.latest.Epoch) {
 		p.showPage(p.latest, true)
 	}
 	if m.rail.client != nil {
@@ -526,6 +526,13 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 		owner = p
 	case passageRead:
+		if event.view.ctx.Err() != nil || event.originEpoch != event.view.readEpoch() {
+			return nil, true
+		}
+		if event.currentVisit {
+			event.parked, event.err = event.view.observeCurrentVisit(event.page)
+			message = event
+		}
 		if event.kind == passageLatest && event.view.window.Conversation == nil && event.view != p && m.readerTTY == nil {
 			open := m.rail.waitingReader
 			if open == nil || open.reader != event.view {
@@ -544,10 +551,10 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 				failure = listingChanged
 			case event.page.Conversation == nil:
 				failure = "no conversation page was returned"
-			case event.view.latest.Conversation != nil && *event.view.latest.Conversation != *event.page.Conversation:
+			case !event.currentVisit && event.view.latest.Conversation != nil && *event.view.latest.Conversation != *event.page.Conversation:
 				failure = "the selected conversation changed"
 			case event.page.Target == nil || event.page.Target.Session != event.view.ref.SessionRef() || event.page.Target.PaneID != event.view.ref.PaneID ||
-				event.page.Target.Profile != event.view.profile || row != nil && !boundSavedWriter(row.Session, event.page.Target):
+				(!event.currentVisit && event.page.Target.Profile != event.view.profile) || row != nil && !boundSavedWriter(row.Session, event.page.Target):
 				failure = "the selected writer could not be verified"
 			}
 			if failure != "" {

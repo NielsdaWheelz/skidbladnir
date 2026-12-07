@@ -163,17 +163,26 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 		p.persist()
 		return nil
 	}
+	if receipt.ID != attempt.ID || p.ref.ConversationID == "" || *receipt.Target != p.ref.Target() || receipt.Thread != p.ref.ConversationID {
+		p.notice = "provider switch receipt does not match this conversation"
+		return nil
+	}
 	page := event.receiver
-	if p.ref.ConversationID == "" || *receipt.Target != p.ref.Target() || receipt.Thread != p.ref.ConversationID ||
-		page == nil || page.Target == nil || page.Conversation == nil || page.Session != p.ref.SessionRef() ||
-		page.Target.Address() != *receipt.Target || page.Target.Thread != receipt.Thread ||
-		page.Target.Profile != attempt.Profile || page.Target.Account != attempt.Account || !api.ValidPeerForeground(page.Target.Foreground) ||
-		!api.ValidUUID(page.Epoch) || page.Epoch == attempt.Epoch || !slices.Contains(page.Capabilities, api.ManagedSessionProtocol) ||
-		page.Unchanged || page.RetainBlocks != nil || page.BaseRevision != "" || page.WorkID != "" {
+	if p.parkedEpoch != "" && (page == nil || page.Epoch != p.parkedEpoch) {
+		// Another client may already have moved on from the committed receiver.
+		prior := p.local
+		p.local.Switch, p.local.ReceivedSwitch = nil, attempt.ID
+		if !p.persist() {
+			p.local = prior
+			return nil
+		}
+		return p.read(passageLatest, "", nil)
+	}
+	if page == nil || page.Target == nil || page.Target.Profile != attempt.Profile || page.Target.Account != attempt.Account || page.Epoch == attempt.Epoch {
 		p.notice = "provider ready · receiving visit unverified · /switch checks again"
 		return nil
 	}
-	recipient, ok := p.recipientFor(*page)
+	recipient, ok := p.currentVisitRecipient(*page)
 	if !ok {
 		p.notice = "provider ready · receiving profile unverified · /switch checks again"
 		return nil
@@ -181,11 +190,19 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	// This reader still owns the same journal and attachment cache. Commit its
 	// new recipient together with the receipt before any subsequent read.
 	prior := p.local
-	p.local.Switch, p.local.ReceivedSwitch, p.local.Recipient = nil, attempt.ID, &recipient
+	p.local.Switch, p.local.ReceivedSwitch = nil, attempt.ID
+	parked := p.unsettledAction() || p.editing || p.local.Edit != nil || p.local.Dirty || p.local.Conflict || p.local.WaitRevision != 0
+	if !parked {
+		p.local.Recipient = &recipient
+	}
 	if !p.persist() {
 		p.local = prior
 		return nil
 	}
+	if parked {
+		return p.accept(passageRead{view: p, kind: passageLatest, page: *page, originEpoch: p.readEpoch(), parked: true})
+	}
+	p.parkedEpoch = ""
 	p.profile, p.tabWriter = attempt.Profile, page.Target.Foreground
 	p.work, p.reveal, p.follow, p.reading = nil, nil, true, false
 	p.windowGeneration++
@@ -193,7 +210,7 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	if p.visible() && m.rail.client != nil {
 		m.setTab(m.currentTab(), p.tabTarget())
 	}
-	return tea.Batch(p.cancelSeek(), p.accept(passageRead{view: p, kind: passageLatest, page: *page, receivedSwitch: attempt.ID}))
+	return tea.Batch(p.cancelSeek(), p.accept(passageRead{view: p, kind: passageLatest, page: *page, originEpoch: p.latest.Epoch}))
 }
 
 // The host restores the shared editor. Files and the note belong to this

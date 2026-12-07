@@ -152,6 +152,9 @@ func copyStashFile(f passageAttachment, source, destination string) error {
 }
 
 func (p *passageView) stashOrigin() passageStashOrigin {
+	if r := p.local.Recipient; p.parkedEpoch != "" && r != nil {
+		return passageStashOrigin{Environment: r.Environment, Directory: r.Directory, Conversation: r.Conversation}
+	}
 	origin := passageStashOrigin{Environment: p.latest.EnvironmentID, Directory: p.latest.WorkspaceCWD}
 	if p.latest.Conversation != nil {
 		origin.Conversation = *p.latest.Conversation
@@ -171,6 +174,21 @@ func (p *passageView) stashReady() bool {
 }
 
 func (p *passageView) promptStash(browse bool) tea.Cmd {
+	if p.canKeepParkedDraft() {
+		// The previous visit no longer owns the live editor. Only this client's
+		// local words and verified file copies move into the ordinary stash.
+		prior := p.local
+		if !p.keepDraft(newUUID(), prior.Draft, prior.MainThreads, prior.MainAttachments) {
+			return nil
+		}
+		p.local.Draft, p.local.MainAttachments, p.local.MainThreads = nil, nil, nil
+		p.local.Dirty, p.local.Conflict, p.local.Caret = false, false, 0
+		if !p.persist() {
+			p.local = prior
+			return nil
+		}
+		return p.read(passageLatest, "", nil)
+	}
 	if !p.stashReady() {
 		return nil
 	}

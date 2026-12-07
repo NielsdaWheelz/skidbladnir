@@ -394,6 +394,9 @@ func (p *passageView) readLocal(savedOnly bool) {
 }
 
 func (p *passageView) persist() bool {
+	if p.ctx != nil && p.ctx.Err() != nil {
+		return false
+	}
 	if p.localUnavailable {
 		p.notice = "local draft is unavailable"
 		return false
@@ -566,7 +569,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 		return nil
 	}
 	first := local.Edit == nil || local.Edit.unsent
-	observing := !first && (local.Edit.Request.RequireIdle || local.Edit.Request.Attach != nil || local.Edit.Request.RemoveAttachment != nil)
+	observing := !first
 	if page.Editor.Pending != "" && !observing {
 		return nil
 	}
@@ -686,7 +689,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	}
 	result := msg.result
-	if (msg.edit.Request.RequireIdle || fileEdit) && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
+	if !msg.first && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
 		result.Editor.Revision == msg.edit.Request.ExpectedRevision && p.latest.Epoch == msg.edit.Request.Epoch {
 		// The original request can still arrive while its compare-and-swap
 		// precondition holds. Another writer's edit will fence it.
@@ -808,7 +811,7 @@ func passageSameSegment(a, b api.ReviewSegment) bool {
 }
 
 func (p *passageView) candidatePage() bool {
-	return slices.Contains(p.latest.Capabilities, api.ManagedSessionProtocol)
+	return p.parkedEpoch == "" && slices.Contains(p.latest.Capabilities, api.ManagedSessionProtocol)
 }
 
 func modeUnavailableLabel(reason string) string {
