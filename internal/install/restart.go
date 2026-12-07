@@ -101,7 +101,6 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	if predecessor {
 		err := errors.Join(fleet.CheckPredecessorAdmissions(i.dirs.State),
 			checkPredecessorWorkers(ctx, i.dirs.State),
-			manager.CheckPredecessorAdmissions(),
 			review.New(i.dirs.State, settings.config.Machine.String(), "").CheckPredecessorAdmissions())
 		if err != nil {
 			return nil, &ActionRequired{err}
@@ -112,6 +111,13 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		return nil, err
 	}
 	if predecessor {
+		retainedNative := rows
+		if retire {
+			retainedNative = nil
+		}
+		if err := manager.CheckPredecessorAdmissions(retainedNative); err != nil {
+			return nil, &ActionRequired{err}
+		}
 		if err := checkPredecessorStarts(ctx, rows); err != nil {
 			return nil, &ActionRequired{err}
 		}
