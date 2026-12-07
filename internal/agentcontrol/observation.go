@@ -61,7 +61,7 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		}
 		read := readProvider(session.Agent.Provider, parseScreen(frame))
 		inspected.TerminalStatus = read.status()
-		if explain {
+		if explain && len(read.rules) != 0 {
 			inspected.Diagnostics.Rules = read.rules
 		}
 		return inspected

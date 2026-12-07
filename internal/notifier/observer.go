@@ -136,14 +136,6 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 				return
 			}
 			slots[slot] = true
-			// Preserve episode and acknowledgement counters on the old format.
-			if cause := stored.Cause; cause != nil && cause.Kind == "action" {
-				if cause.Request.Request() {
-					cause.LegacyNotice = ""
-				} else {
-					stored.Cause = nil
-				}
-			}
 		}
 	}
 	if file.FleetID != observer.fleetID {

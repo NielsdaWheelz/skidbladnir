@@ -34,6 +34,10 @@ type Inventory struct {
 	Sessions            []Session         `json:"sessions"`
 }
 
+// Clients opt into independent activity, interaction and notice on stock screens.
+const StatusProtocolHeader = "Skidbladnir-Status-Protocol"
+const ScreenStatusProtocol = "screen/1"
+
 // InventoryRecovery is the host's recovery fact with its wording of it, Recovery.Notice, for
 // the phone; go clients word the fact themselves.
 type InventoryRecovery struct {

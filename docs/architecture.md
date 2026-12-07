@@ -589,9 +589,12 @@ version counts as qualified only after requalification. See the
    immutable settings and are guarded in tmux.
 6. A mutation is attempted once. Lost completion is `unknown` and never replayed,
    rolled back or compensated; clients reconcile from a later inventory.
-7. terminal status describes the managed worker's report. ordinary terminals,
-   surviving pre-cutover provider panes and ssh or mosh foregrounds have unknown
-   agent activity. an unavailable observation distinguishes a timeout, a failed
+7. managed sessions report their worker's status. for native codex and claude,
+   the gateway reads the recognized foreground's visible pane. a stock codex
+   composer can have blank padding or matching horizontal borders. native agy
+   supplies its last bound activity sample. an ordinary shell, a remote shell
+   or an unrecognized screen has unknown agent activity.
+   an unavailable observation distinguishes a timeout, a failed
    foreground sample, a failed worker status read and a worker that reports
    itself unavailable. an account attention reason and optional usage reset
    come from the worker. fleet account quota is a separate read.
@@ -631,9 +634,10 @@ partial answer.
    admission retains its source/target error semantics.
 3. Normalization, under the gate: dwarf repair, then automatic naming. A write
    projects only when tmux printed its applied marker.
-4. projection, outside the gate: sample the foreground of each row. query managed
-   worker sockets in parallel under one shared two-second deadline. ordinary
-   terminals and ssh or mosh connections carry an unknown agent status.
+4. projection, outside the gate: sample the foreground of each row. observe
+   native screens, native agy reports and managed worker sockets under one
+   shared two-second deadline. ordinary shells and ssh or mosh connections
+   carry an unknown agent status.
    re-prove the tmux server lifetime after the collection.
 5. Envelope `{machine:{handle, platform}, observedAt, recovery, profiles,
    sessions}`; `observedAt` is taken after normalization; rows arrive in numeric
@@ -651,6 +655,16 @@ indices, cwd and foreground command. a connection row has no agent or cwd.
 panes. each shell’s permanent tmux anchor contributes zero. a profile
 is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
+
+clients request `Skidbladnir-Status-Protocol: screen/1` to read independent
+activity, interaction and notices from native codex and claude screens.
+a prompt can request input while hiding the activity. an error or interruption
+describes the displayed turn. a clipped or conflicting sample retains the facts
+it establishes. these observations carry no managed decision id.
+inventory, creation and inspection default to the v0.38 status contract for
+older clients. the desktop browser, human cli output and android request
+the screen facts. scripts opt in with `--json=screen/1`. an older gateway
+returns the status it supports.
 
 inventory only displays objectives that meet the creation rules below. reading an
 invalid objective leaves its original tmux option intact.
@@ -2723,7 +2737,7 @@ gateways (5 s per machine) -> hub notifier: records -> projection
 - A record's foreground is its [agent](#2-concepts) as `{provider, pid,
   startIdentity}`: one process lifetime.
 - **Record**: phase `quiet | armed | ready`, `readyGeneration`,
-  `attentionEpisode`, `cause` (`ready`, or `action` with a request),
+  `attentionEpisode`, `cause` (`ready`, or `action` with a request, a screen notice, or both),
   `handledEpisode`, `ackedReadyGeneration`
   (`internal/notifier/transitions.go`). Episodes and generations are observer
   revisions: monotonic, never timestamps, never served.
@@ -2736,9 +2750,11 @@ onto the parent. a root whose relationship revision differs from both `base`
 and its last recorded revision establishes a fresh baseline. an already pending
 question stays visible on the session without generating a new alert.
 
-1. Evidence: working activity or a pending request arms ready. Idle requires
-   idle activity with no request. An unavailable worker or host leaves the
-   recorded phase unchanged. A permission or question is an action cause.
+1. a pending request or working activity arms ready.
+   ready requires observed idle activity, no interaction and no screen notice.
+   an unavailable worker or host leaves the recorded phase unchanged. a request
+   or a visible interruption or error can raise a notification. only the
+   managed worker can supply an address for answering a decision.
 2. Ready means the same foreground was seen non-idle and later idle. It
    establishes availability to receive input. First-ever idle is quiet.
 3. Identity: pane, process or agent replacement resets a record; SSH/mosh agents
@@ -2754,8 +2770,8 @@ question stays visible on the session without generating a new alert.
    as large and a restart allocates above it. Startup
    marks every machine a gap until its first fresh read. a missing file starts
    empty. an existing file must have format 2, a canonical fleet id and valid
-   records with distinct slots. saved screen-only causes are retired while episode
-   and acknowledgement counters are preserved. only then may a different fleet
+   records with distinct slots. saved causes and their acknowledgements survive
+   restart. only then may a different fleet
    start empty. a new fleet deletes the old file before it commits. any other read, decode or save failure
    pauses attention and answers 503
    `NotificationsUnavailable`, never an empty state. The observer retries

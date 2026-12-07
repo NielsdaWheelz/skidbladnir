@@ -28,6 +28,7 @@ func (g *Gateway) runReviewShell(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	r = r.WithContext(ctx)
 	validate := func() error {
 		socket, err := g.managedActor(ctx, in.Target)
 		if err != nil {
@@ -51,7 +52,7 @@ func (g *Gateway) runReviewShell(w http.ResponseWriter, r *http.Request) {
 	at := time.Now()
 	created, err := g.sessions.CreateTerminal(ctx, sessions.TerminalInput{CWD: b.Checkout})
 	if err != nil {
-		g.completeCreation(ctx, w, created, err, at)
+		g.completeCreation(w, r, created, err, at)
 		return
 	}
 	if err := g.sessions.RunCreatedShell(ctx, created, b.Checkout, b.Command, validate); err != nil {
@@ -64,5 +65,5 @@ func (g *Gateway) runReviewShell(w http.ResponseWriter, r *http.Request) {
 		writeError(w, failure)
 		return
 	}
-	g.completeCreation(ctx, w, created, nil, at)
+	g.completeCreation(w, r, created, nil, at)
 }
