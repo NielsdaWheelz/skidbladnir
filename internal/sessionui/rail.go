@@ -62,7 +62,7 @@ func (m *model) settleClosingVisit(proposal *branchDialog, report fleetclient.Cl
 	match.closed = slices.ContainsFunc(report.Targets, func(t fleetclient.CloseOutcome) bool {
 		return t.Terminal == "closed" && t.Ref.SessionEqual(match.visit.ref)
 	})
-	if match.disconnect != "" && !match.closed {
+	if match.disconnect != "" && !match.closed && m.status.operation == proposal.operation {
 		m.showVisitFailure(match.disconnect)
 	}
 	if !match.closed || match.disconnect != "" || m.rail.visit != match.visit {
@@ -71,8 +71,8 @@ func (m *model) settleClosingVisit(proposal *branchDialog, report fleetclient.Cl
 }
 
 func (m *model) showVisitFailure(text string) {
-	if (m.busy || m.rail.closing != nil) && m.noticeFailure && m.notice != "" {
-		text = m.notice + " · " + text
+	if current, ok := m.status.result.(statusFailure); (m.busy || m.rail.closing != nil) && ok {
+		text = current.text + " · " + text
 	}
 	m.fail(text)
 }
@@ -342,7 +342,7 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 
 func (m *model) prepareOpen(row *fleetclient.Row, number int) {
 	if number != 0 {
-		m.feedback, m.activationDisarmed = actionCaption{}, false
+		m.activationDisarmed = false
 		m.selectLinkedRow(row)
 	}
 	m.endSearch()
@@ -389,8 +389,7 @@ func (m *model) onBar(x, y int) bool {
 }
 
 // placeStage moves a live visit's session to the row the tab bar asks once the
-// first tab is made or the last one gone. Across the window's 6th row tmux
-// places it alone, by the same rule.
+// first tab is made or the last one gone. Tmux applies the same minimum size.
 func (m *model) placeStage() tea.Cmd {
 	current, top := m.rail.visit, m.stageTop()
 	if current == nil || m.rail.moving || m.rail.err != nil || m.rail.state.Top == top {
@@ -423,6 +422,13 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.touch.pressed = pointerTarget{}
 		}
 	}
+	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
+		m.status.issuesOpen = false
+		m.leaveStatusQuestion()
+		if m.managed != nil {
+			m.managed.leaveStatusQuestion()
+		}
+	}
 	m.rail.state = state
 	m.width, m.height = state.Columns, state.Rows
 	if state.Live {
@@ -448,7 +454,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	// A fold with a write in flight stays open for its result.
 	if returned && current != nil && !m.busy && m.quotaDetails.pending == nil {
 		m.closeFold()
-		m.inform("")
 		m.endSearch()
 		m.selectVisit(current.ref)
 		if attempt != nil && current.restoreNotice != "" {
@@ -475,11 +480,17 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	subject := current.subject()
 	switch state.End {
 	case "rail":
+	case "size":
+		if v := m.rail.closing; v != nil && v.visit == current {
+			m.rail.closing = nil
+		}
+		m.fail("enlarge to attach")
+		return tea.Batch(resized, m.refresh(true))
 	case "narrow":
 		// A standing failure stays beside it: a visit under 110 covered the list.
 		text := fmt.Sprintf("detached from %s; the window was under %d columns.", subject, compositor.SplitColumns)
-		if m.noticeFailure && m.notice != "" {
-			m.fail(m.notice + " · " + text)
+		if current, ok := m.status.result.(statusFailure); ok {
+			m.fail(current.text + " · " + text)
 		} else {
 			m.inform(text)
 		}
@@ -493,20 +504,24 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		if outcome.Kind == compositor.StageCloseRequested && m.managed == nil && m.fold.kind == foldNone && !m.busy && (attempt == nil || attempt == current) {
 			target := fleetclient.RawTerminalTarget{Reference: current.ref, Generation: current.generation}
 			m.selectVisit(current.ref)
-			preview := m.openCloseTarget(current.ref, current.name, current.host, &target)
-			m.fold.branch.onCancel = func() tea.Cmd { return m.restoreVisit(current, true) }
-			return tea.Batch(resized, m.refresh(true), preview)
+			var actor api.PeerForeground
+			if row := m.rowForReference(current.ref); row != nil {
+				actor = sessionBrowserRow(row).key.actor
+			}
+			d := m.openCloseTarget(current.ref, current.name, current.host, actor, &target)
+			d.onCancel = func() tea.Cmd { return m.restoreVisit(current, true) }
+			return tea.Batch(resized, m.refresh(true))
 		}
 		m.finishVisit(current, outcome)
-		if !current.presented && current.restoreNotice != "" {
-			m.fail(current.restoreNotice + " · " + m.notice)
+		if failure, ok := m.status.result.(statusFailure); ok && !current.presented && current.restoreNotice != "" {
+			m.fail(current.restoreNotice + " · " + failure.text)
 		}
 	}
 	if match := m.rail.closing; match != nil && match.visit == current && state.End != "exit" {
 		m.rail.closing = nil
 	}
 	if attempt != nil && state.Visit != attempt.id {
-		m.fail(m.notice + " attach failed for " + attempt.subject() + ".")
+		m.showVisitFailure("attach failed for " + attempt.subject())
 	}
 	refresh := tea.Batch(resized, m.refresh(true))
 	p := current.returnTo
@@ -520,9 +535,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		return tea.Batch(refresh, m.restoreAfterFailure(current))
 	}
 	if p != nil {
-		if m.noticeFailure {
-			p.notice = m.notice
-		}
 		return tea.Batch(refresh, m.resumeReader(p))
 	}
 	return refresh
@@ -532,7 +544,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 // means attaching again. A restore has no previous visit of its own.
 func (m *model) restoreAfterFailure(failed *visit) tea.Cmd {
 	if p := failed.previousReader; p != nil {
-		p.notice = m.notice
 		return m.resumeReader(p)
 	}
 	return m.restoreVisit(failed.previous, failed.previousStageKeys)
@@ -547,8 +558,9 @@ func (m *model) restoreVisit(old *visit, stageKeys bool) tea.Cmd {
 	if row == nil || !row.Available || old.tab == 0 || m.rail.activeTab != old.tab || m.rail.tabs[old.tab-1] != key {
 		return nil
 	}
+	prior, _ := m.status.result.(statusFailure)
 	return m.startVisit(&visit{ref: old.ref, generation: old.generation, name: old.name, host: old.host,
-		returnTo: old.returnTo, tab: old.tab, restoreNotice: m.notice}, stageKeys)
+		returnTo: old.returnTo, tab: old.tab, restoreNotice: prior.text}, stageKeys)
 }
 
 // optionKey is whether message is one of the table's option keys, which the
@@ -585,9 +597,6 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	case tea.KeyPressMsg:
 		if p := m.form.send; p != nil && p.plainPaste {
 			p.plainPaste = false
-			if p.notice == "next paste stays inline" {
-				p.notice = ""
-			}
 		}
 		action = m.onKey(message)
 	case tea.PasteMsg:
@@ -631,7 +640,7 @@ func (m *model) paintGround() tea.Cmd {
 func (m *model) revealFamily(ref fleetclient.Reference) tea.Cmd {
 	current := m.rail.visit
 	if current == nil || !current.ref.SessionEqual(ref) || !m.showFamily(ref) {
-		m.answerSide(listingChanged)
+		m.fail(listingChanged)
 		return nil
 	}
 	m.scrollToFirstChild()

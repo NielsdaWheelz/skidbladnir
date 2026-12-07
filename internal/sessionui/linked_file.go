@@ -57,21 +57,22 @@ func (v *linkedFileView) accept(r linkedFileRead) {
 	if r.view != v || v.ctx.Err() != nil {
 		return
 	}
-	v.top = 0
+	v.top, v.problem = 0, ""
 	if r.err != nil {
+		v.body = ""
 		v.pin = nil
 		var failure *fleetclient.Failure
 		if errors.As(r.err, &failure) {
 			switch failure.Code {
 			case "LinkedFileChanged", "ReviewStale":
-				v.body = "file or message changed · select it again"
+				v.problem = "file or message changed · select it again"
 				return
 			case "LinkedFileUnavailable", "AppHistoryUnavailable":
-				v.body = "file or source message unavailable"
+				v.problem = "file or source message unavailable"
 				return
 			}
 		}
-		v.body = reviewError(r.err)
+		v.problem = reviewError(r.err)
 		return
 	}
 	v.pin, v.body, v.text = r.pin, r.body, r.text
@@ -167,6 +168,7 @@ func (v *linkedFileView) showText(delta int64) {
 	if t == nil {
 		return
 	}
+	v.problem = ""
 	const block = 32 << 10
 	if t.size == 0 {
 		v.body = "empty file"
@@ -177,7 +179,7 @@ func (v *linkedFileView) showText(delta int64) {
 	buf := make([]byte, min(t.size-start, block+3))
 	n, err := t.file.ReadAt(buf, start)
 	if err != nil && err != io.EOF {
-		v.body = "could not read file"
+		v.body, v.problem = "", "could not read file"
 		return
 	}
 	buf = buf[:n]
@@ -189,7 +191,7 @@ func (v *linkedFileView) showText(delta int64) {
 		end++
 	}
 	if !utf8.Valid(buf[begin:end]) {
-		v.body = "invalid text source"
+		v.body, v.problem = "", "invalid text source"
 		return
 	}
 	v.top, v.body = 0, string(buf[begin:end])

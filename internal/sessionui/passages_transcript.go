@@ -67,6 +67,7 @@ type passageTranscript struct {
 }
 
 type passageTranscriptResult struct {
+	statusOperation
 	view       *passageView
 	tool       *passageTranscript
 	kind       string
@@ -83,6 +84,7 @@ type passageTranscriptResult struct {
 }
 
 func (p *passageView) openTranscript(mode string) tea.Cmd {
+	p.browser.status.begin()
 	scope, ok := p.transcriptScope()
 	if !ok {
 		return nil
@@ -104,7 +106,7 @@ func (p *passageView) openTranscript(mode string) tea.Cmd {
 		if !p.feedbackAvailable(scope, false) {
 			return nil
 		}
-		p.notice = ""
+
 		state.feedbackLogs, state.feedbackReport, state.feedbackPath = false, "", "skid-feedback.zip"
 	}
 	state.mode = mode
@@ -155,12 +157,9 @@ func (p *passageView) paintTranscript(stage func(int, string)) {
 		stage(4, "reading retained transcript…")
 	}
 	if state.cancel != nil {
-		stage(p.height-2, "esc cancels transfer")
+		p.paintModalFooter(stage, "esc cancels transfer")
 	} else {
-		stage(p.height-2, "esc returns")
-	}
-	if p.notice != "" {
-		stage(p.height-1, displaytext.SingleLine(p.notice))
+		p.paintModalFooter(stage, "esc returns")
 	}
 }
 
@@ -194,7 +193,7 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 	if key.String() == "esc" {
 		if state.cancel != nil {
 			state.cancel()
-			p.notice = "transcript transfer canceled"
+			p.inform("transcript transfer canceled")
 		}
 		state.mode = ""
 		return nil
@@ -240,11 +239,11 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (p *passageView) copyTranscript(text string) tea.Cmd {
-	if command := viewerCopy(p.ctx, text); command != nil {
-		p.notice = "copied transcript text"
+	if command := viewerCopy(p.ctx, text, p.browser.status.begin()); command != nil {
+		p.inform("copied transcript text")
 		return command
 	}
-	p.notice = "clipboard unavailable in this terminal"
+	p.fail("clipboard unavailable in this terminal")
 	return nil
 }
 
@@ -295,13 +294,14 @@ func (p *passageView) findTranscript() tea.Cmd {
 	ctx, cancel := context.WithCancel(p.ctx)
 	state.mode, state.busy, state.cancel = "searching", true, cancel
 	state.matches, state.index = nil, -1
-	p.notice = ""
+
 	request := p.transcriptRequest(state.scope)
 	client, scope, query := p.client, state.scope, state.query
 	generation := p.windowGeneration
+	operation := p.browser.status.operation
 	return func() tea.Msg {
 		defer cancel()
-		result := passageTranscriptResult{view: p, tool: state, kind: "find", generation: generation}
+		result := passageTranscriptResult{statusOperation: operation, view: p, tool: state, kind: "find", generation: generation}
 		search := transcriptSearch{query: query}
 		request.Latest = true
 		var cycle transcriptCursorCycle
@@ -544,9 +544,10 @@ func (p *passageView) openTranscriptMatch(index int) tea.Cmd {
 	client := p.client
 	request := p.transcriptRequest(scope)
 	generation := p.windowGeneration
+	operation := p.browser.status.operation
 	return func() tea.Msg {
 		defer cancel()
-		result := passageTranscriptResult{view: p, tool: state, kind: "match", index: index, match: match, generation: generation}
+		result := passageTranscriptResult{statusOperation: operation, view: p, tool: state, kind: "match", index: index, match: match, generation: generation}
 		page, err := seekTranscript(ctx, client, scope, request, api.ReviewSeek{Seal: true, Parts: []api.ReviewAnchor{match}})
 		if err != nil {
 			result.err = err
@@ -615,13 +616,13 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 	if result.err != nil {
 		state.mode = ""
 		if errors.Is(result.err, context.Canceled) {
-			p.notice = "transcript transfer canceled"
+			p.inform("transcript transfer canceled")
 			return nil
 		}
-		p.notice = reviewError(result.err)
+		p.fail(reviewError(result.err))
 		if result.kind == "match" {
 			state.index = result.index
-			p.notice = "transcript match unavailable · option+, earlier · option+. later"
+			p.fail("transcript match unavailable · option+, earlier · option+. later")
 		}
 		return nil
 	}
@@ -629,9 +630,9 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 	case "find":
 		state.matches, state.omission = result.matches, result.omission
 		if len(state.matches) == 0 {
-			p.notice = "no matches in retained text"
+			p.inform("no matches in retained text")
 			if state.omission != "" {
-				p.notice += " · " + state.omission
+				p.appendResult(" · " + state.omission)
 			}
 			return nil
 		}
@@ -642,38 +643,38 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 		p.showPage(result.page, false)
 		if !p.highlight([]api.ReviewAnchor{result.match}) {
 			p.book, p.window = before.book, before.window
-			p.notice = "transcript match unavailable · option+, earlier · option+. later"
+			p.fail("transcript match unavailable · option+, earlier · option+. later")
 			return nil
 		}
 		if p.reveal == nil {
 			p.reveal = &before
 		}
 		p.follow = false
-		p.notice = fmt.Sprintf("match %d of %d", state.index+1, len(state.matches))
+		p.inform(fmt.Sprintf("match %d of %d", state.index+1, len(state.matches)))
 		if state.omission != "" {
-			p.notice += " · " + state.omission
+			p.appendResult(" · " + state.omission)
 		}
-		p.notice += " · option+, earlier · option+. later"
+		p.appendResult(" · option+, earlier · option+. later")
 	case api.ReviewTranscriptLastResponse:
 		if result.text == "" {
-			p.notice = "no retained response"
+			p.inform("no retained response")
 			return nil
 		}
 		command := p.copyTranscript(result.text)
 		if command != nil && result.partial {
-			p.notice += " · some text unavailable"
+			p.appendResult(" · some text unavailable")
 		}
 		return command
 	case "export":
-		p.notice = "transcript saved"
+		p.inform("transcript saved")
 		if result.partial {
-			p.notice += " · some text unavailable"
+			p.appendResult(" · some text unavailable")
 		}
-		p.notice += " · " + result.path
+		p.appendResult(" · " + result.path)
 	case "feedback":
-		p.notice = "feedback saved · " + result.path
+		p.inform("feedback saved · " + result.path)
 		if result.partial {
-			p.notice += " · some text unavailable"
+			p.appendResult(" · some text unavailable")
 		}
 	}
 	return nil
@@ -684,12 +685,12 @@ func (p *passageView) saveNativeFeedback() tea.Cmd {
 	scope, ok := p.transcriptScope()
 	if !ok || scope != state.scope {
 		state.mode = ""
-		p.notice = "feedback conversation changed"
+		p.fail("feedback conversation changed")
 		return nil
 	}
 	if !p.feedbackAvailable(scope, state.feedbackLogs) {
 		state.mode = ""
-		p.notice = "native feedback unavailable for this session"
+		p.fail("native feedback unavailable for this session")
 		return nil
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
@@ -698,9 +699,10 @@ func (p *passageView) saveNativeFeedback() tea.Cmd {
 	client, path, include := p.client, state.feedbackPath, state.feedbackLogs
 	state.feedbackReport = ""
 	generation := p.windowGeneration
+	operation := p.browser.status.operation
 	return func() tea.Msg {
 		defer cancel()
-		result := passageTranscriptResult{view: p, tool: state, kind: "feedback", path: path, generation: generation}
+		result := passageTranscriptResult{statusOperation: operation, view: p, tool: state, kind: "feedback", path: path, generation: generation}
 		failure := client.SaveNativeFeedback(ctx, request, path, include)
 		if failure != nil {
 			result.err = failure
@@ -719,12 +721,13 @@ func (p *passageView) fetchTranscript(mode string) tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
 	state.busy, state.mode, state.cancel = true, "transferring", cancel
-	p.notice = "reading retained transcript…"
+	p.inform("reading retained transcript…")
 	client, ref, scope, path := p.client, p.ref, state.scope, state.path
 	generation := p.windowGeneration
+	operation := p.browser.status.operation
 	return func() tea.Msg {
 		defer cancel()
-		result := passageTranscriptResult{view: p, tool: state, kind: mode, generation: generation}
+		result := passageTranscriptResult{statusOperation: operation, view: p, tool: state, kind: mode, generation: generation}
 		write := func(dst io.Writer) error {
 			partial, failure := client.ExportTranscriptAtEpoch(ctx, ref, &scope.conversation, scope.work, scope.epoch,
 				mode == api.ReviewTranscriptLastResponse, dst)

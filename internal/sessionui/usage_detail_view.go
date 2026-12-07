@@ -84,7 +84,7 @@ func (m *model) quotaText() []string {
 		return append([]string{heading, confirmation.account}, quotaGrantTerms(confirmation.input.Grant)...)
 	}
 	if d.pending != nil {
-		return []string{d.pending.profile, "using the selected reset…"}
+		return []string{d.pending.profile}
 	}
 	view := m.quotaProfile(d.key)
 	if view == nil {
@@ -92,9 +92,7 @@ func (m *model) quotaText() []string {
 	}
 	heading := m.quotaName(*view) + " · " + view.Provider
 	lines := []string{heading}
-	if receipt, ok := m.quotaReceipts[quotaReceiptKey{m.usageFleet, d.key}]; ok {
-		lines = append(lines, receipt.message+" · "+receipt.account)
-	}
+
 	if d.checking {
 		lines = append(lines, "checking usage…")
 	}
@@ -165,7 +163,7 @@ func (m *model) codexQuotaText(lines []string, view api.QuotaProfileView) []stri
 		}
 		lines = append(lines, terms[0]+" · "+terms[2])
 	}
-	if d.unavailable || !d.checking && view.BankedCount != nil && *view.BankedCount > len(grants) {
+	if !d.unavailable && !d.checking && view.BankedCount != nil && *view.BankedCount > len(grants) {
 		lines = append(lines, "reset details unavailable")
 	}
 	return codexQuotaWindows(lines, view, m.now)
@@ -240,16 +238,6 @@ func claudeQuotaText(lines []string, reading *api.QuotaClaudeView, now time.Time
 
 func (m *model) quotaDetailsHeader(width int) []line {
 	header := []line{usageTabs("now")}
-	if confirm := m.quotaDetails.confirmation; confirm != nil {
-		header[0] = line{{text: "usage · confirm reset", bold: true}}
-		actions := "[cancel] use this reset"
-		if confirm.useFocused {
-			actions = "cancel [use this reset]"
-		}
-		for _, chunk := range wrapped(actions, width) {
-			header = append(header, line{{text: chunk, bold: true}})
-		}
-	}
 	return header
 }
 

@@ -186,8 +186,6 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 			}
 			target.file = checkout.File{}
 		}
-	} else if p.gitError != "" {
-		gitRows = []line{{{text: displaytext.SingleLine(p.gitError), role: quietRole}}}
 	}
 	base += len(gitRows)
 	size := func() int {
@@ -336,7 +334,7 @@ func (p *passageView) familyKey(key string) (bool, tea.Cmd) {
 		p.familyShelf.selected = links[i]
 	case "enter":
 		if i < 0 {
-			p.notice = listingChanged
+			p.fail(listingChanged)
 			return true, nil
 		}
 		return true, p.activateFamily(selected)
@@ -346,7 +344,7 @@ func (p *passageView) familyKey(key string) (bool, tea.Cmd) {
 
 func (p *passageView) activateFamily(target pointerTarget) tea.Cmd {
 	if target.source != p.ref {
-		p.notice = listingChanged
+		p.fail(listingChanged)
 		return nil
 	}
 	switch target.kind {
@@ -409,7 +407,7 @@ func (p *passageView) activateFamily(target pointerTarget) tea.Cmd {
 			return func() tea.Msg { return visit }
 		}
 	}
-	p.notice = listingChanged
+	p.fail(listingChanged)
 	return nil
 }
 
@@ -439,7 +437,7 @@ func (p *passageView) drawFamilyTree(width int, place func(int, int, int, string
 	root := b.tree[p.ref.SessionRef()]
 	if root == nil || !b.family(p.ref).canReveal {
 		p.familyShelf.tree = nil
-		p.notice = listingChanged
+		p.fail(listingChanged)
 		return false
 	}
 	if p.familyShelf.treeSource != root {
@@ -448,7 +446,7 @@ func (p *passageView) drawFamilyTree(width int, place func(int, int, int, string
 		p.familyShelf.treeSource = root
 	}
 	t.width, t.height = width, p.height
-	f := frame{width: width, rowWidth: width, body: p.height - 1, columns: tableColumns{name: width - rowNameStart}}
+	f := frame{width: width, rowWidth: width, body: p.height - 2, columns: tableColumns{name: width - rowNameStart}}
 	last := t.cursor
 	if f.body >= 2 && t.cursor == t.rowIndex(p.ref) && t.expanded[p.ref.SessionRef()] && t.tree[p.ref.SessionRef()].visibleChildren > 0 && t.cursor+1 < len(t.rows) {
 		last++ // Keep the first child visible beside the selected parent.

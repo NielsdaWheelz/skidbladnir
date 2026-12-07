@@ -40,6 +40,7 @@ type savedBrowser struct {
 	pendingRevision               uint64
 	pendingRead                   bool
 	pendingProblem                string
+	problems                      []statusIssue
 }
 
 type savedEnrollment struct {
@@ -451,6 +452,7 @@ func (m *model) distinguishSavedTitles(rows []browserRow) {
 
 func (m *model) savedBrowserRows() []browserRow {
 	b := &m.savedBrowser
+	b.problems = b.problems[:0]
 	full := m.view.kind == viewResume
 	var rows []browserRow
 	source := func(id, title, detail string, scope retainedScope) {
@@ -539,7 +541,7 @@ func (m *model) savedBrowserRows() []browserRow {
 				}
 				host = cmp.Or(peer.Label, machine)
 			}
-			start, failed := len(rows), 0
+			start := len(rows)
 			for _, s := range group {
 				reason := cmp.Or(s.problem, m.savedScopeProblem(s.scope))
 				if reason == "" && !s.loading && !slices.Contains(need, s) {
@@ -551,25 +553,14 @@ func (m *model) savedBrowserRows() []browserRow {
 					label += " / " + s.scope.profile
 				}
 				if reason != "" {
-					failed++
-					source("unavailable", label+" · "+reason, "", s.scope)
+					b.problems = append(b.problems, statusIssue{"read", machine, "saved chats", s.scope.profile, label + " · " + reason})
 				} else {
 					source("waiting", "checking "+label, "", s.scope)
 				}
 			}
-			count := len(rows) - start
-			if !full && count > 1 {
+			if !full && len(rows)-start > 1 {
 				rows = rows[:start]
-				scope := retainedScope{machine: machine}
-				if failed == 0 {
-					source("waiting", "checking "+host, "", scope)
-				} else {
-					title := fmt.Sprintf("%s · %d unavailable", host, failed)
-					if failed < count {
-						title += " · checking"
-					}
-					source("unavailable", title, "", scope)
-				}
+				source("waiting", "checking "+host, "", retainedScope{machine: machine})
 			}
 			for _, s := range group {
 				if s.problem != "" || m.savedScopeProblem(s.scope) != "" {
@@ -610,9 +601,6 @@ func (m *model) savedBrowserRows() []browserRow {
 			filter = "closed only on"
 		}
 		source("filters", "filters · "+savedShelfLabel(b.shelf)+" · "+filter, "", retainedScope{})
-	}
-	if b.pendingProblem != "" {
-		source("reminders", "pending changes unavailable", b.pendingProblem, retainedScope{})
 	}
 	for _, change := range b.pending {
 		q := change.Request

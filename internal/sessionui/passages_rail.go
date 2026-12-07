@@ -19,6 +19,7 @@ type passageCheckout struct {
 }
 
 type passageReviewHandoff struct {
+	statusOperation
 	view       *passageView
 	generation uint64
 	target     pointerTarget
@@ -28,33 +29,34 @@ type passageReviewHandoff struct {
 func (p *passageView) handoffCheckoutReview(target pointerTarget) tea.Cmd {
 	report := p.checkout
 	if report == nil || report.Repository == nil || report.PullRequest == nil {
-		p.notice = listingChanged
+		p.fail(listingChanged)
 		return nil
 	}
 	pr := report.PullRequest
 	expected := (&sideReport{Report: *report, ref: p.ref}).control(target.kind, pr.URL)
 	expected.source = p.ref
 	if expected != target || pr.Number <= 0 || checkout.PullRequestNumber(pr.URL) != pr.Number {
-		p.notice = listingChanged
+		p.fail(listingChanged)
 		return nil
 	}
 	ctx, generation := p.ctx, p.gitReview
+	operation := p.browser.status.begin()
 	if target.kind == pointerCopyReview {
-		if copyURL := viewerCopy(ctx, target.value); copyURL != nil {
+		if copyURL := viewerCopy(ctx, target.value, operation); copyURL != nil {
 			p.gitCopyReview = pointerTarget{}
 			return func() tea.Msg {
 				result := copyURL()
 				if copied, ok := result.(passageClipboardError); ok {
-					return passageReviewHandoff{p, generation, target, copied.err}
+					return passageReviewHandoff{operation, p, generation, target, copied.err}
 				}
 				return result
 			}
 		}
-		p.notice = "clipboard unavailable"
+		p.fail("clipboard unavailable")
 		return nil
 	}
 	return func() tea.Msg {
-		return passageReviewHandoff{p, generation, target, openDesktopURL(ctx, target.value)}
+		return passageReviewHandoff{operation, p, generation, target, openDesktopURL(ctx, target.value)}
 	}
 }
 
@@ -108,7 +110,7 @@ func (p *passageView) checkoutReview(file *api.ReviewFile) tea.Cmd {
 	if p.checkout == nil || p.checkout.Repository == nil {
 		return nil
 	}
-	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref,
+	p.diff = &checkoutDiff{owner: p, ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref,
 		request:   checkoutRequest(p.ref, p.checkout.Folder, file, "uncommitted", ""),
 		workspace: p.latest.WorkspaceCWD, fileEpoch: p.latest.Epoch, width: p.width, height: p.height}
 	return p.diff.fetch("")

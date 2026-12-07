@@ -49,24 +49,24 @@ func sideChatQuestion(draft []api.ReviewSegment) (string, bool) {
 
 func (p *passageView) submitSideChat(mode string, draft []api.ReviewSegment, text string) tea.Cmd {
 	if mode != "direct" {
-		p.notice = "side chats open with enter"
+		p.fail("side chats open with enter")
 		return nil
 	}
 	if p.sideChatBusy {
-		p.notice = "side chat pending · check its result"
+		p.inform("side chat pending · check its result")
 		return nil
 	}
 	if p.local.SideChat != nil {
-		p.notice = "choose check side chat for the previous request"
+		p.fail("choose check side chat for the previous request")
 		return nil
 	}
 	if !p.workCurrent || p.latest.Target == nil || !api.ValidUUID(p.latest.Epoch) ||
 		!slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
-		p.notice = "side chat unavailable in this conversation"
+		p.fail("side chat unavailable in this conversation")
 		return nil
 	}
 	if draft != nil && (len(draft) != 1 || len(*p.composerAttachments(p.note)) != 0) {
-		p.notice = "open the side chat, then add passages or files in its draft"
+		p.fail("open the side chat, then add passages or files in its draft")
 		return nil
 	}
 	p.local.SideChat = &passageSideChat{
@@ -114,10 +114,11 @@ func (p *passageView) checkSideChat(create bool) tea.Cmd {
 		return nil
 	}
 	if pending.Source.Target.Session != p.ref.SessionRef() || pending.Source.Target.PaneID != p.ref.PaneID {
-		p.notice = "side chat source changed"
+		p.fail("side chat source changed")
 		return nil
 	}
-	p.sideChatBusy, p.notice = true, "checking side chat…"
+	p.sideChatBusy = true
+	p.inform("checking side chat…")
 	return func() tea.Msg {
 		out := passageSideChatResult{view: p, id: pending.ID}
 		ctx, cancel := context.WithTimeout(p.ctx, 15*time.Second)
@@ -155,9 +156,9 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	if out.child.Ready == nil && errors.As(out.err, &refusal) &&
 		refusal.Dispatch == "not_sent" && refusal.Code != "ReviewNotFound" ||
 		out.err == nil && out.child.State == "refused" {
-		p.notice = "side chat refused"
+		p.fail("side chat refused")
 		if out.err == nil && out.child.Reason != "" {
-			p.notice += " · " + out.child.Reason
+			p.appendResult(" · " + out.child.Reason)
 		}
 		if !keepQuestion() {
 			return nil
@@ -170,11 +171,11 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	}
 	child := out.child.Ready
 	if child == nil {
-		p.notice = "side chat unconfirmed · choose check side chat"
+		p.fail("side chat unconfirmed · choose check side chat")
 		return nil
 	}
 	if out.err != nil {
-		p.notice = "side chat question unconfirmed · choose check side chat"
+		p.fail("side chat question unconfirmed · choose check side chat")
 		return nil
 	}
 	ref := fleetclient.ReferenceFromTarget(child.Session.Machine, child.Address())
@@ -185,7 +186,8 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 			pending.Sent = observe
 			return nil
 		}
-		p.sideChatBusy, p.notice = true, "checking side chat question…"
+		p.sideChatBusy = true
+		p.inform("checking side chat question…")
 		return func() tea.Msg {
 			request := fleetclient.Request{Operation: "send", ID: pending.InputID,
 				Mode: "direct", Ref: ref, ReviewTarget: child, Epoch: out.child.ReadyEpoch, Text: pending.Question,
@@ -220,9 +222,9 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 		switch out.receipt.State {
 		case "accepted", "steered", "queued":
 		case "refused", "failed", "interrupted", "invalid", "conflict":
-			p.notice = "side chat opened · question " + out.receipt.State
+			p.fail("side chat opened · question " + out.receipt.State)
 			if out.receipt.Reason != "" {
-				p.notice += " · " + modeUnavailableLabel(out.receipt.Reason)
+				p.appendResult(" · " + modeUnavailableLabel(out.receipt.Reason))
 			}
 			if !keepQuestion() {
 				return nil
@@ -233,7 +235,7 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 			}
 			return nil
 		default:
-			p.notice = "side chat question unconfirmed · choose check side chat"
+			p.fail("side chat question unconfirmed · choose check side chat")
 			return nil
 		}
 	}
@@ -259,7 +261,7 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	if pending.Source.ThroughTurn != "" {
 		name = "fork"
 	}
-	p.notice = name + " ready"
+	p.inform(name + " ready")
 	if !p.visible() {
 		return clear
 	}

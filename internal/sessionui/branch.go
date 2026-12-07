@@ -1,22 +1,37 @@
 package sessionui
 
 import (
-	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 )
 
-// A dialog owns one read-only proposal and at most one confirmation of that proposal.
+type closePhase uint8
+
+const (
+	closeAskOne closePhase = iota
+	closeChecking
+	closeAskAll
+	closeSending
+	closeSettled
+)
+
+// The first yes covers the selected session. A larger plan needs its own yes.
 type branchDialog struct {
+	phase       closePhase
+	operation   statusOperation
+	source      browserRowKey
 	request     fleetclient.Request
 	name, label string
+	actor       api.PeerForeground
+	terminal    *fleetclient.RawTerminalTarget
 	plan        *fleetclient.ClosePlan
 	offset      int
-	cancel      context.CancelFunc
 	onCancel    func() tea.Cmd
 	reader      *passageView
 }
@@ -33,103 +48,126 @@ type branchClosedMsg struct {
 }
 
 func (m *model) openClose() tea.Cmd {
-	row := m.selectedRow()
-	return m.openCloseTarget(row.Session.Ref.Reference, row.Session.Name, row.Label, nil)
+	row := m.selectedEntry()
+	var terminal *fleetclient.RawTerminalTarget
+	if row.key.id != "" && row.key.ref.Generation == "" {
+		terminal = &fleetclient.RawTerminalTarget{Reference: row.key.ref, Generation: row.key.id}
+	}
+	if d := m.openCloseTarget(row.key.ref, row.owner.Session.Name, row.owner.Label, row.key.actor, terminal); d != nil {
+		d.source = row.key
+	}
+	return nil
 }
 
-func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, terminal *fleetclient.RawTerminalTarget) tea.Cmd {
+func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, actor api.PeerForeground, terminal *fleetclient.RawTerminalTarget) *branchDialog {
+	if m.closing != nil {
+		m.fail("a close is still pending")
+		return nil
+	}
 	if m.busy || m.fold.branch != nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(m.ctx)
-	d := &branchDialog{request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, cancel: cancel, reader: m.managed}
+	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, actor: actor, terminal: terminal, reader: m.managed}
 	m.fold = fold{kind: foldBranch, branch: d}
-	m.inform("")
-	client := m.client
-	return func() tea.Msg {
-		defer cancel()
-		if terminal != nil {
-			plan, failure := client.PreviewTerminalClose(ctx, *terminal)
-			return branchPreviewMsg{d, plan, failure}
-		}
-		plan, failure := client.PreviewClose(ctx, d.request)
-		return branchPreviewMsg{d, plan, failure}
-	}
+	return d
 }
 
-func (m *model) onPreview(msg branchPreviewMsg) {
-	if m.fold.branch != msg.dialog {
-		return
+func (m *model) onPreview(msg branchPreviewMsg) tea.Cmd {
+	d := msg.dialog
+	if d.phase != closeChecking {
+		return nil
+	}
+	if msg.failure == nil && len(msg.plan.Targets) == 0 {
+		msg.failure = fleetclient.Failed("BranchChanged", "not_sent").Error
+	}
+	if msg.failure == nil {
+		root := msg.plan.Targets[len(msg.plan.Targets)-1]
+		if root.Managed != d.actor || !root.Ref.SessionEqual(d.request.Ref) || d.terminal == nil && root.Ref != d.request.Ref {
+			msg.failure = fleetclient.Failed("TerminalTargetChanged", "not_sent").Error
+		}
 	}
 	if msg.failure != nil {
-		d := msg.dialog
-		m.fold = fold{}
-		m.rememberDetail(actionDetail{name: d.name, host: d.label, request: d.request, previewFailure: msg.failure})
-		m.rebuild()
-		m.feedback = actionCaption{text: "couldn’t check " + d.name + " on " + d.label + " · nothing sent", role: emberRole}
-		if d.reader != nil {
-			d.reader.notice = d.name + " · " + reviewError(msg.failure)
+		failure := *msg.failure
+		failure.Dispatch = "not_sent" // preview only reads
+		return m.onBranchClosed(branchClosedMsg{d, fleetclient.CloseReport{Failure: &failure}})
+	}
+	d.plan = &msg.plan
+	if len(msg.plan.Targets) == 1 {
+		return m.dispatchClose(d)
+	}
+	if m.closing == d {
+		m.closing = nil
+		if m.fold.branch == d {
+			m.busy = false
 		}
+	}
+	if d.here(m) {
+		d.phase = closeAskAll
+	} else {
+		d.phase = closeSettled
+		if m.fold.branch == d {
+			m.fold = fold{}
+		}
+	}
+	return nil
+}
+
+func (d *branchDialog) here(m *model) bool {
+	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != m.managed {
+		return false
+	}
+	if d.source == (browserRowKey{}) {
+		return true
+	}
+	row := m.selectedEntry()
+	return row != nil && row.key == d.source
+}
+
+// Render exactly the evidence used to admit enter. Scrolling a wrapped name
+// partly offscreen cannot count that fragment as a complete target.
+func (d *branchDialog) body(capacity, width int) (lines []line, namedTarget bool, last int) {
+	if d.phase != closeAskAll || capacity < 1 || width < 1 {
 		return
 	}
-	root := msg.plan.Targets[len(msg.plan.Targets)-1]
-	msg.dialog.name, msg.dialog.label = root.Name, root.Label
-	msg.dialog.plan = &msg.plan
-}
-
-func (d *branchDialog) text(width int) (header, rows []string) {
-	subject := d.name + " on " + d.label
-	switch {
-	case d.plan == nil:
-		header = wrapped("checking what would close with "+subject+"…", width)
-	default:
-		question, effect, targets := fleetview.ClosePreview(d.plan.Targets, d.plan.TerminalOnly)
-		header = append(wrapped(question, width), wrapped(effect, width)...)
-		for _, target := range targets {
-			rows = append(rows, wrapped(target, width)...)
-		}
+	_, _, names := fleetview.ClosePreview(d.plan.Targets, d.plan.TerminalOnly)
+	var rows []string
+	var ends []int
+	for _, name := range names {
+		rows = append(rows, wrapped(name, width)...)
+		ends = append(ends, len(rows))
 	}
-	return
-}
-
-func (d *branchDialog) page(capacity, width int) (header, rows []string, room int, scroll bool) {
-	header, rows = d.text(width)
-	room = max(0, capacity-len(header))
-	scroll = len(rows) > room && room >= 2
+	room := capacity
+	scroll := len(rows) > room && room > 1
 	if scroll {
 		room--
 	}
-	return
-}
-
-func (d *branchDialog) lines(capacity, width int) []line {
-	header, rows, room, scroll := d.page(capacity, width)
-	var lines []line
-	for _, s := range header {
-		lines = append(lines, line{{text: s, role: emberRole, bold: true}})
+	last = max(0, len(rows)-room)
+	start := min(d.offset, last)
+	end := min(len(rows), start+room)
+	for _, row := range rows[start:end] {
+		lines = append(lines, line{{text: row, preview: d}})
 	}
-	at := min(d.offset, max(0, len(rows)-room))
-	for _, s := range rows[at:min(len(rows), at+room)] {
-		part := span{text: s}
-		if d.plan != nil {
-			part.preview = d
+	begin := 0
+	for _, after := range ends {
+		if start <= begin && after <= end {
+			namedTarget = true
+			break
 		}
-		lines = append(lines, line{part})
+		begin = after
 	}
 	if scroll {
-		lines = append(lines, line{{text: fmt.Sprintf("%d–%d of %d · ↑↓ scroll", at+1, at+room, len(rows)), role: quietRole}})
+		lines = append(lines, line{{text: fmt.Sprintf("%d–%d of %d · ↑↓ scroll", start+1, end, len(rows)), role: quietRole}})
 	}
+	return
+}
+func (d *branchDialog) lines(capacity, width int) []line {
+	lines, _, _ := d.body(capacity, width)
 	return lines
 }
-
 func (m *model) scrollBranch(delta int) {
 	d := m.fold.branch
-	capacity, width := m.branchSpace(d)
-	_, rows, room, _ := d.page(capacity, width)
-	if room > 0 {
-		last := max(0, len(rows)-room)
-		d.offset = min(max(0, min(d.offset, last)+delta), last)
-	}
+	_, _, last := d.body(m.branchSpace(d))
+	d.offset = max(0, min(last, d.offset+delta))
 }
 
 func (m *model) branchSpace(d *branchDialog) (capacity, width int) {
@@ -143,38 +181,55 @@ func (m *model) branchSpace(d *branchDialog) (capacity, width int) {
 func (m *model) branchKeys() []key {
 	d := m.fold.branch
 	keys := []key{
-		{keys: []string{"esc", "n", "q"}, show: "esc", label: "cancel", keep: true, act: (*model).cancelBranch},
-		{keys: []string{"up", "k"}, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
-		{keys: []string{"down", "j"}, act: func(m *model) tea.Cmd { m.scrollBranch(1); return nil }},
+		{keys: []string{"n", "esc", "q"}, show: "n", label: "cancel", keep: true, act: (*model).cancelBranch},
+		{keys: []string{"up", "k"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
+		{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollBranch(1); return nil }},
 	}
-	if d.plan == nil {
-		return append(keys, key{keys: []string{"enter", "y"}, act: func(*model) tea.Cmd { return nil }})
+	confirm := "y"
+	if d.phase == closeAskAll {
+		// A held y arrives as repeated ordinary keypresses on some terminals.
+		confirm = "enter"
+		keys = append(keys, key{keys: []string{"y"}, act: func(*model) tea.Cmd { return nil }})
 	}
-	return append(keys, key{keys: []string{"enter", "y"}, show: "enter", label: "close", rank: 1,
+	return append(keys, key{keys: []string{confirm}, show: confirm, label: "close", rank: 1,
 		can: func(m *model) string {
-			capacity, width := m.branchSpace(d)
-			header, _ := d.text(width)
-			if width < 8 || len(header)+1 > capacity {
-				return "window too small to confirm this close."
+			if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+				return "enlarge to confirm"
 			}
 			return ""
 		},
 		act: func(m *model) tea.Cmd {
 			m.busy = true
 			m.closing = d
-			if current := m.rail.visit; current != nil && slices.ContainsFunc(d.plan.Targets, func(t fleetclient.CloseTarget) bool { return t.Ref.SessionEqual(current.ref) }) {
-				m.rail.closing = &closingVisit{visit: current, proposal: d}
+			if d.phase == closeAskAll {
+				return m.dispatchClose(d)
 			}
-			client, ctx, plan := m.client, m.ctx, *d.plan
-			return func() tea.Msg { return branchClosedMsg{d, client.ConfirmClose(ctx, plan)} }
+			d.phase = closeChecking
+			client, ctx := m.client, m.ctx
+			return func() tea.Msg {
+				if d.terminal != nil {
+					plan, failure := client.PreviewTerminalClose(ctx, *d.terminal)
+					return branchPreviewMsg{d, plan, failure}
+				}
+				plan, failure := client.PreviewClose(ctx, d.request)
+				return branchPreviewMsg{d, plan, failure}
+			}
 		},
 	})
 }
 
+func (m *model) dispatchClose(d *branchDialog) tea.Cmd {
+	d.phase = closeSending
+	if current := m.rail.visit; current != nil && slices.ContainsFunc(d.plan.Targets, func(t fleetclient.CloseTarget) bool { return t.Ref.SessionEqual(current.ref) }) {
+		m.rail.closing = &closingVisit{visit: current, proposal: d}
+	}
+	client, ctx, plan := m.client, m.ctx, *d.plan
+	return func() tea.Msg { return branchClosedMsg{d, client.ConfirmClose(ctx, plan)} }
+}
+
 func (m *model) cancelBranch() tea.Cmd {
 	d := m.fold.branch
-	d.cancel()
-	m.fold = fold{}
+	m.leaveClose()
 	if d.onCancel != nil {
 		return d.onCancel()
 	}
@@ -183,23 +238,65 @@ func (m *model) cancelBranch() tea.Cmd {
 
 func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	d := msg.dialog
-	if m.closing != d {
+	if d.phase != closeSending && d.phase != closeChecking {
 		return nil
 	}
-	m.closing = nil
-	m.busy = false
+	d.phase = closeSettled
+	if m.closing == d {
+		m.closing = nil
+		if m.fold.branch == d {
+			m.busy = false
+		}
+	}
 	if m.fold.branch == d {
 		m.fold = fold{}
 	}
-	if !msg.report.Complete() {
-		entry := actionDetail{name: d.name, host: d.label, request: d.request, report: &msg.report}
-		m.rememberDetail(entry)
-		m.rebuild()
-		m.feedback = actionCaption{text: entry.closeSummary(), role: emberRole}
+	var result statusResult
+	if msg.report.Complete() {
+		result = statusSuccess{d.name + " closed"}
+		if len(msg.report.Targets) > 1 {
+			result = statusSuccess{fmt.Sprintf("%d sessions closed", len(msg.report.Targets))}
+		}
+	} else {
+		result = statusFailure{closeFailure(msg.report, d.request, d.name)}
 	}
+	var writerIssue *fleetclient.CloseOutcome
+	if f := msg.report.Failure; f != nil && (f.Code == "ManagedWriterExitUnconfirmed" || f.Code == "ManagedCloseUnconfirmed") {
+		// ConfirmClose leaves unattempted targets marked skipped.
+		for i := len(msg.report.Targets) - 1; i >= 0; i-- {
+			if msg.report.Targets[i].Attempt == "" {
+				writerIssue = &msg.report.Targets[i]
+				break
+			}
+		}
+	}
+	for i := range msg.report.Targets {
+		t := &msg.report.Targets[i]
+		if t.Terminal == "closed" && t != writerIssue {
+			// A correlated success for the same exact actor also resolves a
+			// previous ambiguous attempt, including a native writer exit.
+			m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(issue unresolvedClose) bool {
+				return issue.attempt < d.operation && issue.target.Ref == t.Ref && issue.target.Managed == t.Managed && (issue.raw == nil || d.terminal != nil && *issue.raw == *d.terminal)
+			})
+		}
+		if t.Terminal == "unknown" || t == writerIssue {
+			exit := t == writerIssue && msg.report.Failure.Code == "ManagedWriterExitUnconfirmed"
+			issue := unresolvedClose{attempt: d.operation, target: t.CloseTarget, writerExit: exit}
+			if t.Ref.SessionEqual(d.request.Ref) {
+				issue.raw = d.terminal
+			}
+			m.unresolvedCloses = append(m.unresolvedCloses, issue)
+		}
+	}
+	m.status.finish(d.operation, result)
 	m.settleClosingVisit(d, msg.report)
 	// A confirmed closure supersedes reads already in flight even across a fleet rejoin.
 	affected := map[int]bool{}
+	if len(msg.report.Targets) == 0 {
+		if index := m.peerIndex(d.request.Ref.Machine); index >= 0 {
+			affected[index] = true
+		}
+	}
 	for _, result := range msg.report.Targets {
 		index := m.peerIndex(result.Ref.Machine)
 		if index < 0 {
@@ -208,24 +305,76 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 		affected[index] = true
 		if result.Terminal == "closed" {
 			peer := &m.peers[index]
-			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(s fleetclient.Session) bool { return s.Ref.SessionEqual(result.Ref) })
+			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(s fleetclient.Session) bool {
+				row := peer.Row(s)
+				return s.Ref.Reference == result.Ref && sessionBrowserRow(&row).key.actor == result.Managed && (d.terminal == nil || !result.Ref.SessionEqual(d.request.Ref) || s.HasTerminal(*d.terminal))
+			})
 		}
 	}
 	m.rebuild()
 	var reads []tea.Cmd
-	if p := d.reader; p != nil {
-		if msg.report.Complete() {
-			if slices.ContainsFunc(msg.report.Targets, func(t fleetclient.CloseOutcome) bool { return t.Ref.SessionEqual(p.ref) }) && p == m.managed {
-				reads = append(reads, p.detach())
-			} else {
-				p.notice = d.name + " closed"
-			}
-		} else {
-			p.notice = m.feedback.text
+	if p := d.reader; p != nil && p == m.managed {
+		if slices.ContainsFunc(msg.report.Targets, func(t fleetclient.CloseOutcome) bool {
+			return t.Terminal == "closed" && t.Ref.SessionEqual(p.ref) && t.Managed == p.tabWriter
+		}) {
+			reads = append(reads, p.detach())
 		}
 	}
 	for index := range affected {
 		reads = append(reads, m.refreshMutation(index))
 	}
 	return tea.Batch(reads...)
+}
+
+func closeFailure(report fleetclient.CloseReport, request fleetclient.Request, name string) string {
+	var parts []string
+	closed, interruptedUnknown := 0, false
+	for _, target := range report.Targets {
+		if target.Terminal == "closed" {
+			closed++
+			if target.WillInterrupt(report.TerminalOnly) && target.Interrupt != "written" {
+				interruptedUnknown = true
+			}
+		}
+	}
+	if closed > 0 && closed < len(report.Targets) {
+		return fmt.Sprintf("%d of %d sessions closed", closed, len(report.Targets))
+	} else if closed == 1 && (report.Failure == nil || report.Failure.Code != "ManagedWriterExitUnconfirmed") {
+		parts = append(parts, "session closed")
+	} else if closed > 1 {
+		parts = append(parts, fmt.Sprintf("%d sessions closed", closed))
+	}
+	if interruptedUnknown {
+		parts = append(parts, "interrupt unconfirmed")
+	}
+	if f := report.Failure; f != nil {
+		switch f.Code {
+		case "unavailable", "inventory_incomplete", "machine_unknown":
+			reason := "machine unavailable"
+			if f.Dispatch == "unknown" {
+				return "close unconfirmed for " + name
+			}
+			parts = append(parts, reason)
+		case "BranchChanged", "SessionIdentityMismatch", "TerminalTargetChanged":
+			parts = append(parts, "session changed")
+		case "ManagedCloseBlocked":
+			parts = append(parts, "agent isn’t ready to stop")
+		case "BranchPending", "BranchUnresolved":
+			parts = append(parts, "couldn’t verify which sessions would close")
+		default:
+			parts = append(parts, fleetview.ErrorMessage(*f, request))
+		}
+	} else if len(report.Targets) != closed {
+		parts = append(parts, "close unconfirmed for "+name)
+	}
+	if report.CleanupFailure != nil {
+		parts = append(parts, "parent link cleanup unconfirmed")
+	}
+	if len(report.FenceFailures) != 0 {
+		parts = append(parts, "close lock release unconfirmed")
+	}
+	if len(parts) == 0 {
+		return "close unconfirmed for " + name
+	}
+	return strings.Join(parts, " · ")
 }

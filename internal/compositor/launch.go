@@ -79,7 +79,7 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	body := strings.NewReplacer(
 		"RAIL_COLUMNS", strconv.Itoa(RailColumns), "SPLIT_COLUMNS", strconv.Itoa(SplitColumns),
 		"SIDE_COLUMNS", strconv.Itoa(SideColumns), "WIDE_COLUMNS", strconv.Itoa(WideColumns),
-		"MINIMUM_ROWS", strconv.Itoa(terminal.MinimumRows),
+		"MINIMUM_ROWS", strconv.Itoa(terminal.MinimumRows), "MINIMUM_COLUMNS", strconv.Itoa(terminal.MinimumColumns),
 	).Replace(compositorConfig)
 	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
 		return 1, fmt.Errorf("private directory unavailable: %w", err)

@@ -353,7 +353,7 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 			if member.NewWorktree && base != "" {
 				out := client.Worktrees(ctx, scope.machine, api.AgentWorktreesRequest{Profile: t.profile, Account: t.account, CWD: request.CWD, InspectBaseRef: &base})
 				if !out.OK {
-					res.problem = "could not inspect the selected git project · " + out.Error.Code
+					res.problem = "could not inspect the selected git project · " + reviewError(out.Error)
 					return res
 				}
 				page := out.Value.(api.AgentWorktreePage)
@@ -416,8 +416,8 @@ func (m *model) initialPromptKeys() []key {
 	p := m.form.send
 	if v := p.preview; v != nil {
 		return []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.cancel(); p.preview = nil; return nil }},
-			{keys: []string{"up"}, show: "↑↓", label: "scroll", act: func(*model) tea.Cmd { v.scroll("up", 1); return nil }},
-			{keys: []string{"down"}, act: func(*model) tea.Cmd { v.scroll("down", 1); return nil }}}
+			{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "scroll", act: func(*model) tea.Cmd { v.scroll("up", 1); return nil }},
+			{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { v.scroll("down", 1); return nil }}}
 	}
 	if p.waiting {
 		return []key{{keys: []string{"esc"}, show: "esc", label: "cancel check", keep: true, act: func(m *model) tea.Cmd {
@@ -445,11 +445,11 @@ func (m *model) initialPromptKeys() []key {
 		p.notice = ""
 		return nil
 	}}
-	erase := key{keys: []string{"backspace"}, act: (*model).backspace}
+	erase := key{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace}
 	switch p.field {
 	case "status":
-		keys := []key{back, {keys: []string{"up"}, show: "↑↓", label: "select", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
-			{keys: []string{"down"}, act: func(m *model) tea.Cmd { p.row = max(0, min(len(m.draftLaunchStatus())-1, p.row+1)); return nil }},
+		keys := []key{back, {keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "select", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
+			{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { p.row = max(0, min(len(m.draftLaunchStatus())-1, p.row+1)); return nil }},
 			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "check", rank: 2, act: (*model).retryDraftLaunches}}
 		if run, i := m.retryableDraftLaunchAt(p.row); run != nil {
 			keys = append(keys, key{keys: []string{"r"}, show: "r", label: "retry this model", rank: 3, act: func(m *model) tea.Cmd {
@@ -458,8 +458,8 @@ func (m *model) initialPromptKeys() []key {
 		}
 		return keys
 	case "models":
-		return []key{back, {keys: []string{"up"}, show: "↑↓", label: "model", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
-			{keys: []string{"down"}, act: func(*model) tea.Cmd { p.row = max(0, min(len(p.choices)-1, p.row+1)); return nil }},
+		return []key{back, {keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "model", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
+			{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { p.row = max(0, min(len(p.choices)-1, p.row+1)); return nil }},
 			{keys: []string{"space", " "}, show: "space", label: "toggle", rank: 2, act: func(*model) tea.Cmd {
 				if len(p.choices) > 0 {
 					v := p.choices[p.row]
@@ -474,8 +474,8 @@ func (m *model) initialPromptKeys() []key {
 			{keys: []string{"enter"}, show: "enter", label: "done", rank: 3, act: func(*model) tea.Cmd { p.field = ""; return nil }},
 			{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "clear models", rank: 4, act: func(*model) tea.Cmd { p.selected = nil; return nil }}}
 	case "file":
-		browse := []key{back, {keys: []string{"up"}, show: "↑↓", label: "select", rank: 1, act: func(*model) tea.Cmd { p.fileRow = max(0, p.fileRow-1); return nil }},
-			{keys: []string{"down"}, act: func(*model) tea.Cmd { p.fileRow = min(len(p.files), p.fileRow+1); return nil }}}
+		browse := []key{back, {keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "select", rank: 1, act: func(*model) tea.Cmd { p.fileRow = max(0, p.fileRow-1); return nil }},
+			{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { p.fileRow = min(len(p.files), p.fileRow+1); return nil }}}
 		if p.fileRow > 0 && p.fileRow <= len(p.files) {
 			f := p.files[p.fileRow-1]
 			return append(browse, key{keys: []string{"enter"}, show: "enter", label: "preview", rank: 2, act: func(m *model) tea.Cmd {
@@ -549,9 +549,6 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 		at := min(p.row, len(status)-1)
 		add(fmt.Sprintf("selected %d/%d · submitted sessions", at+1, len(status)), true)
 		available := max(1, capacity-1)
-		if p.notice != "" {
-			available = max(1, available-1)
-		}
 		retry, _ := m.retryableDraftLaunchAt(at)
 		if retry != nil {
 			available = max(1, available-1)
@@ -636,9 +633,6 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 	}
 	if p.waiting {
 		add("checking…", false)
-	}
-	if p.notice != "" {
-		add(p.notice, true)
 	}
 	if len(rows) > capacity && capacity > 0 {
 		return rows[len(rows)-capacity:]

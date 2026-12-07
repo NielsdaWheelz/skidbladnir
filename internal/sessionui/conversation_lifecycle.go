@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -13,6 +14,8 @@ import (
 )
 
 type lifecycleMenu struct {
+	window                               *windowStatus
+	operation                            statusOperation
 	browser                              *model
 	undo                                 *triageNotice
 	ctx                                  context.Context
@@ -24,25 +27,34 @@ type lifecycleMenu struct {
 	change                               *api.AppLifecycleChange
 	busy, custom, missing, confirmDelete bool
 	clock, sampled                       time.Time
-	text, notice                         string
+	text, notice, problem                string
 }
 type lifecycleReply struct {
-	menu   *lifecycleMenu
-	result api.AppLifecycleReceipt
-	err    error
+	operation statusOperation
+	menu      *lifecycleMenu
+	result    api.AppLifecycleReceipt
+	err       error
 }
 
 func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.Cmd {
 	if l.busy {
 		return nil
 	}
-	l.busy, l.missing = true, false
+	l.busy, l.missing, l.problem = true, false, ""
+	if change != nil || observe && l.change != nil {
+		if l.window == nil && l.browser != nil {
+			l.window = &l.browser.status
+		}
+		if l.window != nil {
+			l.operation = l.window.begin()
+		}
+	}
 	if change != nil {
 		if l.browser != nil {
 			scope := retainedScope{l.machine, l.selection.Profile, l.provider, l.selection.Account}
 			if why := l.browser.savedScopeProblem(scope); why != "" {
 				l.busy = false
-				l.notice = why
+				l.problem = why
 				return nil
 			}
 		}
@@ -51,7 +63,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 		id, err := rememberSavedVisibility(l.ctx, l.client, a)
 		if err != nil {
 			l.busy = false
-			l.notice = "could not save local reminder · change not sent"
+			l.problem = "could not save local reminder · change not sent"
 			return nil
 		}
 		l.change, l.id = change, id
@@ -60,7 +72,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 	if observe {
 		q = nil
 	}
-	seen := l.current
+	op, seen := l.operation, l.current
 	request := func() tea.Msg {
 		var result api.AppLifecycleReceipt
 		var err error
@@ -72,7 +84,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 		} else {
 			result, err = l.client.ConversationLifecycle(l.ctx, l.machine, l.thread, id, nil)
 		}
-		return lifecycleReply{l, result, err}
+		return lifecycleReply{op, l, result, err}
 	}
 	if change != nil && l.browser != nil {
 		return tea.Batch(l.browser.readSavedReminders(), request)
@@ -80,16 +92,31 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 	return request
 }
 func (l *lifecycleMenu) accept(r lifecycleReply) {
+	if !l.busy || r.operation != l.operation {
+		return
+	}
+	if l.window != nil && l.change != nil {
+		operation := l.operation
+		defer func() {
+			if l.problem != "" {
+				l.window.finish(operation, statusFailure{l.problem})
+			} else if l.notice != "" {
+				l.window.finish(operation, statusSuccess{l.notice})
+			} else if r.result.State == "applied" {
+				l.window.finish(operation, statusSuccess{"visibility updated"})
+			}
+		}()
+	}
 	l.busy = false
 	if r.err != nil {
 		var failure *fleetclient.Failure
 		if l.id != "" && errors.As(r.err, &failure) && failure.Code == "LifecycleNotFound" {
 			l.missing = true
-			l.notice = "the host has no record of this change"
+			l.problem = "the host has no record of this change"
 		} else if l.id != "" {
-			l.notice = "change unconfirmed · check again"
+			l.problem = "change unconfirmed · check again"
 		} else {
-			l.notice = "visibility unavailable · check again"
+			l.problem = "visibility unavailable · check again"
 		}
 		return
 	}
@@ -107,6 +134,12 @@ func (l *lifecycleMenu) accept(r lifecycleReply) {
 	}
 	l.id, l.change = "", nil
 	l.current, l.notice = r.result.Lifecycle, r.result.Reason
+	if r.result.State == "refused" {
+		l.problem, l.notice = l.notice, ""
+		if l.problem == "" {
+			l.problem = "change refused"
+		}
+	}
 }
 func lifecycleLabel(s *api.AppLifecycle) string {
 	if s == nil {
@@ -118,6 +151,12 @@ func lifecycleLabel(s *api.AppLifecycle) string {
 		}
 	}
 	return s.State
+}
+func (l *lifecycleMenu) problemText() string {
+	if l.problem == "" && l.undo != nil {
+		return l.undo.problem
+	}
+	return l.problem
 }
 func (l *lifecycleMenu) lines() []string {
 	lines := []string{"conversation visibility"}
@@ -141,9 +180,7 @@ func (l *lifecycleMenu) lines() []string {
 	if message := l.undo.status(); message != "" {
 		lines = append(lines, message)
 	}
-	if l.notice != "" {
-		lines = append(lines, l.notice)
-	}
+
 	if l.busy {
 		return append(lines, "checking…")
 	}
@@ -157,7 +194,7 @@ func (l *lifecycleMenu) lines() []string {
 		return append(lines, "esc back")
 	}
 	if l.confirmDelete {
-		return append(lines, "permanently delete this app conversation and its attached side chats?", "native provider history is kept.", "enter delete · esc cancel")
+		return append(lines, "attached side chats will be deleted. native provider history is kept.")
 	}
 	if l.custom {
 		return append(lines, "wake at · local date and time", l.text, "yyyy-mm-dd hh:mm · enter to snooze · esc back")
@@ -193,9 +230,12 @@ func (l *lifecycleMenu) lines() []string {
 	}
 	return append(lines, "esc back")
 }
-func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
+func (l *lifecycleMenu) deleteQuestion() statusQuestion {
+	return statusQuestion{text: "delete " + cmp.Or(l.current.Title, l.thread) + " and its side chats?", yes: "enter", bodyFits: true}
+}
+func (l *lifecycleMenu) key(k tea.KeyPressMsg, width int) (tea.Cmd, bool) {
 	key := k.String()
-	if key == "esc" {
+	if key == "esc" || l.confirmDelete && key == "n" {
 		if l.confirmDelete {
 			l.confirmDelete = false
 			return nil, false
@@ -210,12 +250,19 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 	if l.busy || l.undo != nil && l.undo.busy {
 		return nil, false
 	}
+	if l.confirmDelete {
+		if key != "enter" || !presentStatus(l.deleteQuestion(), nil, nil, width).questionFits {
+			return nil, false
+		}
+		l.confirmDelete = false
+		return l.send(&api.AppLifecycleChange{Operation: "delete", Confirm: true}, false), false
+	}
 	if l.custom {
 		switch key {
 		case "enter":
 			t, e := time.ParseInLocation("2006-01-02 15:04", l.text, time.Local)
 			if e != nil || !t.After(time.Now()) {
-				l.notice = "enter a future local date and time"
+				l.problem = "enter a future local date and time"
 				return nil, false
 			}
 			l.custom = false
@@ -244,13 +291,7 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 	if l.current.State == "deleted" {
 		return nil, false
 	}
-	if l.confirmDelete {
-		if key != "enter" {
-			return nil, false
-		}
-		l.confirmDelete = false
-		return l.send(&api.AppLifecycleChange{Operation: "delete", Confirm: true}, false), false
-	}
+
 	if key == "d" {
 		l.confirmDelete = true
 		return nil, false

@@ -34,33 +34,32 @@ type tablePlacement struct {
 }
 
 type frame struct {
-	width, rowWidth, body, top           int
-	strip, bar, blank, caption, hintLine bool
-	columns                              tableColumns
-	rows                                 []tablePlacement
-	foldAt                               int
-	fold                                 []line
-	notices, band                        []line
-	bankedReads                          []quotaDemand
-	rule, hints                          line
+	width, rowWidth, body, top int
+	strip, bar, blank, caption bool
+	columns                    tableColumns
+	rows                       []tablePlacement
+	foldAt                     int
+	fold                       []line
+	band                       []line
+	bankedReads                []quotaDemand
+	rule                       line
 }
 
 func (f frame) bandLimit() int { return (f.body - len(f.fold)) / 2 }
 
 // chrome assigns room before laying out any action or key hint.
 func (m *model) chrome() frame {
-	f := frame{width: m.width, rowWidth: m.width, body: m.height, top: m.top}
+	f := frame{width: m.width, rowWidth: m.width, body: max(0, m.height-2), top: m.top}
 	if m.width >= 4 {
 		f.width -= 2
 		f.rowWidth--
 	}
-	f.strip = m.height >= 3 && m.width >= 6
+	f.strip = m.height >= 4 && m.width >= 6
 	f.blank = m.height >= 12 && f.strip
 	// The table draws the tab bar under the strip; beside a visit it is the session's.
 	f.bar = m.height >= 5 && f.strip && m.rail.visit == nil && m.tabbed()
-	f.caption = m.height >= 2
-	f.hintLine = m.height >= 8
-	for _, drawn := range [...]bool{f.strip, f.bar, f.blank, f.caption, f.hintLine} {
+	f.caption = m.height >= 6
+	for _, drawn := range [...]bool{f.strip, f.bar, f.blank, f.caption} {
 		if drawn {
 			f.body--
 		}
@@ -68,18 +67,6 @@ func (m *model) chrome() frame {
 	if m.fold.lost != nil && f.body > 0 {
 		// A disabled fold occupies even the last body line.
 		f.fold = m.foldLines(max(1, f.body-1), f.rowWidth)
-	}
-	room := f.body - len(f.fold)
-	limit := room - 2
-	if room > 0 && m.notice != "" && (m.feedback.text != "" || room > 1 && m.noticeFailure) {
-		// An independent diagnostic needs its own line when a receipt owns
-		// the caption. Preserve a table row whenever the window allows it.
-		limit = max(limit, 1)
-	}
-	if limit > 0 && f.width > 0 {
-		f.notices = m.noticeLines(f.width)
-		f.notices = f.notices[:min(limit, len(f.notices))]
-		f.body -= len(f.notices)
 	}
 	if m.band && m.fold.kind != foldQuota && m.fold.kind != foldUsageHistory {
 		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
@@ -132,9 +119,6 @@ func (m *model) frame() frame {
 			f.composeInline(m.cursor, lines)
 		}
 	}
-	if f.hintLine {
-		f.hints = m.keyHints(f.width)
-	}
 	if !f.caption {
 		return f
 	}
@@ -144,22 +128,6 @@ func (m *model) frame() frame {
 	}
 	var caption line
 	switch {
-	case m.notice != "" && len(f.notices) == 0:
-		role := inkRole
-		if m.noticeFailure {
-			role = emberRole
-		}
-		caption = line{{text: ansi.Truncate(displaytext.SingleLine(m.notice), room, "…"), role: role}}
-	case m.feedback.text != "":
-		caption = line{{text: ansi.Truncate(displaytext.SingleLine(m.feedback.text), room, "…"), role: m.feedback.role}}
-	case m.busy:
-		progress := "working…"
-		if m.fold.kind == foldBranch {
-			progress = "closing " + m.fold.branch.name + "…"
-		} else if m.pending.Operation != "" {
-			progress = m.pending.Operation + " in progress…"
-		}
-		caption = line{{text: ansi.Truncate(displaytext.SingleLine(progress), room, "…"), role: quietRole}}
 	case m.fold.kind == foldTerminal:
 		caption = line{{text: ansi.Truncate("new terminal on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.fold.kind == foldDraft && !m.fold.seeded:
@@ -524,10 +492,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		{text: displaytext.SingleLine(view.Label), role: signSpan(view.Sign).role, italic: !m.rowAttachable(*row)},
 	}
 	if page := m.workCatalog[entry.key]; m.rowDisclosed(*entry) && page != nil {
-		switch {
-		case page.err != nil:
-			caption = append(caption, span{text: " · child work unavailable", role: emberRole})
-		case page.reading && page.epoch == "":
+		if page.reading && page.epoch == "" {
 			caption = append(caption, span{text: " · reading child work…", role: quietRole})
 		}
 	}

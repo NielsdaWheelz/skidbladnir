@@ -311,7 +311,6 @@ func (f *passageActionForm) panel(offer api.ReviewAvailableAction, width int) *p
 		}
 		add(marker + label + " · " + value)
 	}
-	panel.status = displaytext.SingleLine(f.problem)
 	help := "enter confirms · esc cancels"
 	if offer.Operation == "" {
 		help = "enter sends form · esc back"

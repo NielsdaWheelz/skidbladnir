@@ -1,0 +1,91 @@
+package sessionui
+
+import (
+	tea "charm.land/bubbletea/v2"
+	"errors"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+)
+
+func TestReaderErrorAboveFooter(t *testing.T) {
+	for _, width := range []int{32, 80} {
+		m := &model{width: width, height: 14, ground: ground{noColor: true}, cursor: -1}
+		p := &passageView{width: width, height: 14, ground: &m.ground, triage: &m.triage, browser: m}
+		m.managed = p
+		p.latest.Activity = "offline"
+		p.focus = passageEditor
+		quiet := strings.Split(ansi.Strip(p.paint()), "\n")
+		if strings.TrimSpace(quiet[p.height-2]) != "" {
+			t.Fatalf("quiet status: %q", quiet[p.height-2])
+		}
+		p.fail("source offline")
+		failed := strings.Split(ansi.Strip(p.paint()), "\n")
+		if strings.Join(quiet[:p.height-2], "\n") != strings.Join(failed[:p.height-2], "\n") {
+			t.Fatal("feedback moved reader content")
+		}
+		check := func(want string) {
+			t.Helper()
+			screen := ansi.Strip(p.paint())
+			rows := strings.Split(screen, "\n")
+			if len(rows) != p.height || strings.TrimSpace(rows[len(rows)-2]) != want || strings.TrimSpace(rows[len(rows)-1]) == "" || strings.Count(screen, want) != 1 {
+				t.Fatalf("width %d: expected %q once just above the footer, got:\n%s", width, want, screen)
+			}
+		}
+		check("error · source offline")
+		p.inputHistory = &passageInputHistory{}
+		check("error · source offline")
+		p.inputHistory = nil
+		p.detail = &passageDetail{problem: "item unavailable"}
+		p.fail("close refused")
+		check("error · close refused")
+		m.status.begin()
+		check("error · item unavailable")
+		p.detail = nil
+		p.inform("copied")
+		check("copied")
+		m.managed = nil
+		if got := m.statusPresentation().row; len(got) != 1 || got[0].text != "copied" {
+			t.Fatalf("result lost after teardown: %v", got)
+		}
+	}
+}
+
+func TestReaderReceiptAfterNavigation(t *testing.T) {
+	m := &model{cursor: -1, width: 80, height: 24}
+	p := &passageView{browser: m, ground: &m.ground, triage: &m.triage}
+	m.managed = p
+	op := m.status.begin()
+	m.managed = nil
+	p.Update(passageControlAnswer{op, p, errors.New("control unavailable")})
+	if got := m.status.result; got != (statusFailure{"control unavailable"}) {
+		t.Fatalf("missing original result: %v", got)
+	}
+	m.status.begin()
+	m.inform("newer command finished")
+	p.Update(passageControlAnswer{op, p, errors.New("old result")})
+	if got := m.status.result; got != (statusSuccess{"newer command finished"}) {
+		t.Fatalf("stale result replaced the foreground: %v", got)
+	}
+}
+
+func TestReaderIssuesCoverEveryEmbeddedView(t *testing.T) {
+	m := &model{width: 65, height: 16, cursor: -1, ground: ground{noColor: true}}
+	p := &passageView{width: 65, height: 16, browser: m, ground: &m.ground, triage: &m.triage, gitError: "checkout unavailable"}
+	m.managed = p
+	for _, diff := range []*checkoutDiff{nil, {owner: p, width: p.width, height: p.height, ground: p.ground, request: api.ReviewPageRequest{Kind: "workspace-diff"}, loadError: "comparison unavailable", basePicker: &diffBasePicker{refs: []string{"selected"}}}} {
+		p.diff = diff
+		normal := p.View().Content
+		m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+		overlay := p.View().Content
+		if lines := strings.Split(overlay, "\n"); len(lines) != p.height || !strings.Contains(lines[0], "current issues") || !strings.Contains(lines[p.height-1], "esc back") {
+			t.Fatalf("missing full reader overlay: %v", lines)
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		if p.diff != diff || p.View().Content != normal {
+			t.Fatal("issues overlay changed the active reader")
+		}
+	}
+}

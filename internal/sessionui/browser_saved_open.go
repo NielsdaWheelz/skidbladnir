@@ -229,12 +229,10 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			if r.cursor == "" || r.result.Error == nil || r.result.Error.Code != "unavailable" {
 				s.rows, s.partial = nil, nil
 			}
-			s.problem = "catalog unavailable"
+			s.problem = "saved chats unavailable"
 			if r.result.Error != nil {
 				if r.result.Error.Code == "InvalidRequest" {
 					s.problem = "host cannot serve this history view"
-				} else {
-					s.problem += " · " + r.result.Error.Code
 				}
 				if accessRejected(r.result.Error) {
 					m.invalidateAccess(s.scope.machine, r.result.Error)
@@ -291,13 +289,7 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
 		}
 	case lifecycleReply:
-		if r.menu.browser == m && (m.fold.conversations == nil || m.fold.conversations.lifecycle != r.menu) {
-			if r.menu.id != "" {
-				return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
-			}
-			return nil, true
-		}
-		if p := m.fold.conversations; p != nil && p.lifecycle == r.menu {
+		if p := m.fold.conversations; r.menu.browser == m || p != nil && p.lifecycle == r.menu {
 			changed := r.menu.id != ""
 			r.menu.accept(r)
 			if changed {

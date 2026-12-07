@@ -47,11 +47,11 @@ func (p *passageView) openPromptEdit() tea.Cmd {
 		return nil
 	}
 	if p.local.Dirty || p.local.Edit != nil {
-		p.notice = "saving your draft · e opens edit from here"
+		p.inform("saving your draft · e opens edit from here")
 		return p.flushEditor()
 	}
 	if p.local.Delivery != nil || p.local.WorkReceipt != nil {
-		p.notice = "finish the pending send or control first"
+		p.fail("finish the pending send or control first")
 		return nil
 	}
 	p.promptEdit = source
@@ -70,7 +70,7 @@ func (p *passageView) confirmPromptEdit(key string) tea.Cmd {
 	p.promptEdit = nil
 	current := p.selectedPrompt()
 	if current == nil || *current != *selected {
-		p.notice = "the selected prompt or draft changed"
+		p.fail("the selected prompt or draft changed")
 		return nil
 	}
 	args := api.ReviewArguments{}

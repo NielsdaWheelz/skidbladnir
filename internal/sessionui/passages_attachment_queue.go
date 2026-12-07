@@ -175,7 +175,7 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 		p.releaseAttachment(file)
 	}
 	if recovery != "" {
-		p.notice = recovery
+		p.inform(recovery)
 	}
 }
 
@@ -243,11 +243,11 @@ func (p *passageView) removeQueuedAttachments(entry passageQueuedAttachments, re
 	note := entry.Scope == "note"
 	files := p.composerAttachments(note)
 	if restore && entry.Note != nil && len(p.local.Note) != 0 {
-		p.notice = "clear the current note first"
+		p.fail("clear the current note first")
 		return
 	}
 	if restore && len(*files) != 0 {
-		p.notice = "remove current attachments first"
+		p.fail("remove current attachments first")
 		return
 	}
 	before := p.local
@@ -270,14 +270,14 @@ func (p *passageView) removeQueuedAttachments(entry passageQueuedAttachments, re
 		return
 	}
 	if restore {
-		p.notice = "queued input restored"
+		p.inform("queued input restored")
 		if entry.Note != nil {
-			p.notice = "note restored"
+			p.inform("note restored")
 		}
 	} else {
 		for _, file := range entry.Files {
 			p.releaseAttachment(file)
 		}
-		p.notice = "recovery discarded"
+		p.inform("recovery discarded")
 	}
 }

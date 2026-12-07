@@ -179,11 +179,11 @@ func (p *passageView) submitChild() tea.Cmd {
 		return p.inspectChild()
 	}
 	if child.Profile.Machine == "" || len(child.Segments) == 0 || child.CWD == "" {
-		p.notice = "choose a profile and enter a question"
+		p.fail("choose a profile and enter a question")
 		return nil
 	}
 	if _, err := review.RenderSegments(child.Segments); err != nil {
-		p.notice = "edit the question before opening"
+		p.fail("edit the question before opening")
 		return nil
 	}
 	cp := child.Profile
@@ -202,7 +202,7 @@ func (p *passageView) submitChild() tea.Cmd {
 		}
 		destination.CWD = child.Trust.Target.CWD
 		if child.Manifest != nil && child.Manifest.Destination != destination {
-			p.notice = "preview destination changed · prepare the question again"
+			p.fail("preview destination changed · prepare the question again")
 			return nil
 		}
 	}
@@ -214,7 +214,7 @@ func (p *passageView) submitChild() tea.Cmd {
 			return nil
 		}
 		child.resumeReady = false
-		p.notice = "opening child…"
+		p.inform("opening child…")
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
 		manifest, id := *child.Manifest, child.AsideID
 		return func() tea.Msg {
@@ -225,7 +225,7 @@ func (p *passageView) submitChild() tea.Cmd {
 	}
 	selectedRange := p.childRange(child)
 	if child.Include && selectedRange == nil {
-		p.notice = "choose a finished reply for history"
+		p.fail("choose a finished reply for history")
 		return nil
 	}
 	request := api.ReviewContextPrepare{Source: p.ref.SessionRef(), Range: selectedRange, Question: slices.Clone(child.Segments),
@@ -234,7 +234,8 @@ func (p *passageView) submitChild() tea.Cmd {
 	if !p.persist() {
 		return nil
 	}
-	child.pending, p.notice = true, "preparing preview…"
+	child.pending = true
+	p.inform("preparing preview…")
 	action := child.ActionID
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 40*time.Second)
@@ -252,16 +253,17 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 	cp := child.Profile
 	host, err := machine.Parse(cp.Machine)
 	if err != nil || !api.ValidSHA256(cp.Profile.AccountScope) {
-		p.notice = "the selected Claude account could not be verified"
+		p.fail("the selected Claude account could not be verified")
 		return nil
 	}
 	if !api.ValidUUID(child.AsideID) {
-		p.notice = "invalid child launch id"
+		p.fail("invalid child launch id")
 		return nil
 	}
 	client, ctx, cwd, launchID := p.client, p.ctx, child.CWD, child.AsideID
 	if child.Trust == nil {
-		child.pending, p.notice = true, "checking the selected workspace…"
+		child.pending = true
+		p.inform("checking the selected workspace…")
 		return func() tea.Msg {
 			trust, problem := inspectWorkspace(ctx, client, host, cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID, false, false)
 			return passageChildResponse{view: p, child: child, trust: trust, trustProblem: problem}
@@ -270,7 +272,7 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 	approval := *child.Trust
 	if !approval.matches(cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID) ||
 		!api.ValidUUID(approval.ID) || grant && approval.State != "needs_approval" || !grant && approval.State != "unknown" {
-		p.notice = "the workspace decision no longer matches this question"
+		p.fail("the workspace decision no longer matches this question")
 		return nil
 	}
 	child.Trust.State = "unknown"
@@ -278,7 +280,8 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 		child.Trust.State = approval.State
 		return nil
 	}
-	child.pending, p.notice = true, "checking the workspace decision…"
+	child.pending = true
+	p.inform("checking the workspace decision…")
 	return func() tea.Msg {
 		outcome := approval.observe(ctx, client, host, grant)
 		return passageChildResponse{view: p, child: child, trust: &outcome}
@@ -311,7 +314,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	child.pending = false
 	if response.trustProblem != "" {
-		p.notice = response.trustProblem
+		p.fail(response.trustProblem)
 		return nil
 	}
 	if response.trust != nil {
@@ -321,7 +324,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		preview := child.preview
 		if child.Manifest != nil && child.Manifest.Destination.CWD != trust.Target.CWD {
 			if child.Confirmed {
-				p.notice = "the original child destination is no longer canonical"
+				p.fail("the original child destination is no longer canonical")
 				return nil
 			}
 			canceled = child.Manifest
@@ -332,7 +335,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 			*child.passageChildDraft, child.preview = previous, preview
 			return nil
 		}
-		p.notice = ""
+
 		if canceled != nil {
 			return func() tea.Msg {
 				_ = p.client.CancelAsideContext(p.ctx, *canceled)
@@ -342,14 +345,14 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		return nil
 	}
 	if response.err != nil {
-		p.notice = reviewError(response.err)
+		p.fail(reviewError(response.err))
 		var failure *fleetclient.Failure
 		if errors.As(response.err, &failure) && (failure.Code == "ReviewContextRestart" ||
 			response.observed && failure.Code == "ReviewNotFound" && response.turn != nil && response.turn.ActionID == "") {
 			child.resumeReady = true
-			p.notice = "question not dispatched · enter to resume"
+			p.fail("question not dispatched · enter to resume")
 		} else if child.Confirmed {
-			p.notice = "child delivery unknown · enter to inspect"
+			p.fail("child delivery unknown · enter to inspect")
 		}
 		return nil
 	}
@@ -360,7 +363,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 				return candidate.Machine == p.ref.Machine && candidate.Profile.Key == p.profile
 			})
 			if i < 0 {
-				p.notice = "choose the account for this question"
+				p.fail("choose the account for this question")
 				return nil
 			}
 			child.Profile = child.profiles[i]
@@ -371,7 +374,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	if response.manifest != nil {
 		child.Manifest, child.preview = response.manifest, true
-		p.notice = "enter opens child · escape edits the question"
+		p.inform("enter opens child · escape edits the question")
 		p.persist()
 	}
 	if response.page != nil {
@@ -388,11 +391,11 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	if capacity || launchRefused || inputRefused {
 		switch {
 		case capacity:
-			p.notice = "model refused the length · shorten the question to open a fresh child"
+			p.fail("model refused the length · shorten the question to open a fresh child")
 		case launchRefused:
-			p.notice = "child launch refused · " + turn.LaunchReceipt.Reason
+			p.fail("child launch refused · " + turn.LaunchReceipt.Reason)
 		default:
-			p.notice = "child opened · question not sent · " + turn.Receipt.Reason
+			p.fail("child opened · question not sent · " + turn.Receipt.Reason)
 		}
 		if !capacity && !launchRefused && turn.Child != nil && child.Manifest != nil {
 			child.RetryDestination = &child.Manifest.Destination
@@ -409,11 +412,11 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	if turn.Receipt == nil && turn.Child != nil && turn.LaunchReceipt != nil && turn.LaunchReceipt.State == "created" {
 		child.resumeReady, child.knownChild = true, true
-		p.notice = "child opened · question not sent · enter to resume"
+		p.fail("child opened · question not sent · enter to resume")
 		return nil
 	}
 	if turn.Child == nil || turn.LaunchReceipt == nil || child.Manifest == nil {
-		p.notice = "child opening pending · enter to inspect"
+		p.inform("child opening pending · enter to inspect")
 		return nil
 	}
 	destination := child.Manifest.Destination
@@ -536,7 +539,7 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 			path, _, problem := parseDirectoryDraft(child.CWD)
 			if problem != "" || !filepath.IsAbs(path) {
 				child.field = childDirectory
-				p.notice = "enter an absolute directory on the destination machine"
+				p.fail("enter an absolute directory on the destination machine")
 				return true, nil
 			}
 			return true, p.submitChild()

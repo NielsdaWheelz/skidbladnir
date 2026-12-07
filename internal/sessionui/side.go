@@ -35,9 +35,7 @@ type side struct {
 	copyReview    pointerTarget // the exact link whose browser handoff failed
 	key           sideKey
 	action        *sideAction
-	answer        actionCaption
 	polling       bool
-	resultUntil   time.Time
 }
 
 type sideReport struct {
@@ -56,8 +54,9 @@ type checkoutMsg struct {
 	result     fleetclient.Result
 }
 type editorMsg struct {
-	visit *visit
-	err   error
+	operation statusOperation
+	visit     *visit
+	err       error
 }
 
 const (
@@ -90,7 +89,6 @@ func (m *model) checkoutAfterInventory(previous, received fleetclient.Peer) {
 		s.lane.fence()
 		s.report, s.reason, s.action, s.lane.trailing = nil, "", nil, true
 		s.unknownReview, s.copyReview = nil, pointerTarget{}
-		s.answer, s.resultUntil = actionCaption{}, time.Time{}
 		return
 	}
 	nowWorking := after.TerminalStatus.Activity == api.ActivityWorking
@@ -154,7 +152,7 @@ func (m *model) followSide() tea.Cmd {
 		s.lane.fence()
 		s.visit, s.report, s.reason, s.lane.trailing = m.rail.visit, nil, "", true
 		s.unknownReview, s.copyReview = nil, pointerTarget{}
-		s.key, s.action, s.answer, s.polling, s.resultUntil = 0, nil, actionCaption{}, false, time.Time{}
+		s.key, s.action, s.polling = 0, nil, false
 	}
 	if drawn && !seen {
 		s.lane.trailing = true
@@ -172,7 +170,7 @@ func (m *model) followSide() tea.Cmd {
 		s.report, s.reason, s.lane.trailing = nil, reason, true
 		if s.key != 0 {
 			s.key = 0
-			m.answerSide(reason)
+			m.fail(reason)
 		}
 	} else if (s.lane.trailing || s.key != 0 || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
 		client, ref := m.client, s.visit.ref
@@ -208,9 +206,24 @@ func (m *model) acceptCheckout(message checkoutMsg) tea.Cmd {
 		s.reason = sideUnavailable
 	}
 	if request != 0 {
-		m.answerSide(s.reason)
+		m.fail(s.reason)
 	}
 	return nil
+}
+
+// A passive checkout failure belongs to the currently visible sidebar.
+func (m *model) sideError() string {
+	s := &m.side
+	if !s.drawn || s.visit == nil || s.visit != m.rail.visit {
+		return ""
+	}
+	if _, reason := m.sideCheckout(m.rowForReference(s.visit.ref)); reason != "" {
+		return ""
+	}
+	if s.reason == "" && (s.unknownReview != nil || s.report != nil && s.report.PullRequestOutcomeUnknown) {
+		return "pull request outcome unknown"
+	}
+	return s.reason
 }
 
 // sideClick acts on a sidebar control a release admitted. The rail may not
@@ -233,7 +246,7 @@ func (m *model) sideClick(target pointerTarget) tea.Cmd {
 			reason = m.attachGuard(*row)
 		}
 		if reason != "" {
-			m.answerSide(reason)
+			m.fail(reason)
 			return nil
 		}
 		m.selectLinkedRow(row)
@@ -278,8 +291,9 @@ func (m *model) openEditor(editor, folder string) tea.Cmd {
 	}
 	s.editing = true
 	current := s.visit
+	operation := m.status.begin()
 	command := hostconfig.EditorCommand(editor, "", folder)
-	return func() tea.Msg { return editorMsg{visit: current, err: command.Run()} }
+	return func() tea.Msg { return editorMsg{operation: operation, visit: current, err: command.Run()} }
 }
 
 func (m *model) onEditor(message editorMsg) {
@@ -290,14 +304,14 @@ func (m *model) onEditor(message editorMsg) {
 	var exit *exec.ExitError
 	switch {
 	case message.err == nil:
-		m.answerSide("editor command completed")
+		m.status.finish(message.operation, statusSuccess{"editor command completed"})
 	case errors.As(message.err, &exit):
 		status := exit.ExitCode()
 		if ended := exit.Sys().(syscall.WaitStatus); ended.Signaled() {
 			status = 128 + int(ended.Signal()) // a shell's status for a signal
 		}
-		m.answerSide(fmt.Sprintf("editor exited with status %d", status))
+		m.status.finish(message.operation, statusFailure{fmt.Sprintf("editor exited with status %d", status)})
 	default:
-		m.answerSide("editor could not be started")
+		m.status.finish(message.operation, statusFailure{"editor could not be started"})
 	}
 }

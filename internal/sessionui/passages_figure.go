@@ -43,7 +43,7 @@ func (p *passageView) figureLabel(prefix string, item api.ReviewItemDetail, figu
 	offset := ansi.StringWidth(prefix)
 	p.figureButton = passageFigureButton{
 		detail: p.detail, item: item, figure: figure, ref: p.ref, conversation: *p.latest.Conversation, epoch: p.latest.Epoch,
-		x: p.startX + offset, y: p.height - 2, width: min(p.textW-offset, ansi.StringWidth(title)),
+		x: p.startX + offset, y: p.height - 1, width: min(p.textW-offset, ansi.StringWidth(title)),
 	}
 	return prefix + title
 }
@@ -128,7 +128,7 @@ func (p *passageView) paintFigureChoice(stage func(int, string)) {
 		}
 	}
 	parts = append(parts, "esc back")
-	stage(p.height-2, strings.Join(parts, " · "))
+	p.paintModalFooter(stage, strings.Join(parts, " · "))
 }
 
 func (p *passageView) figureKey(key string) (bool, tea.Cmd) {
@@ -240,11 +240,11 @@ func (p *passageView) paintFigure(stage func(int, string)) {
 		title += " · earlier revision"
 	}
 	stage(2, title)
+	if p.detailProblem() != "" {
+		p.paintModalFooter(stage, "esc back")
+		return
+	}
 	switch {
-	case !p.planCurrent():
-		stage(4, "conversation changed")
-	case f.problem != "":
-		stage(4, displaytext.SingleLine(f.problem))
 	case !f.opened:
 		stage(4, "loading…")
 	case f.source:
@@ -252,5 +252,5 @@ func (p *passageView) paintFigure(stage func(int, string)) {
 	default:
 		stage(4, "open in local preview")
 	}
-	stage(p.height-2, "↑↓/pgup/pgdn read · esc back")
+	p.paintModalFooter(stage, "↑↓/pgup/pgdn read · esc back")
 }

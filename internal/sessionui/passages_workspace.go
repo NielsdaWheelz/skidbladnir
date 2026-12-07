@@ -43,8 +43,9 @@ func (p *passageView) canAddContext() bool {
 }
 
 func (p *passageView) openContext() tea.Cmd {
+	p.browser.status.begin()
 	if !p.canAddContext() {
-		p.notice = "context unavailable for this draft"
+		p.fail("context unavailable for this draft")
 		return nil
 	}
 	draft, caret := p.editorText()
@@ -54,13 +55,14 @@ func (p *passageView) openContext() tea.Cmd {
 	if !p.canReferenceWorkspace() {
 		p.workspacePicker.row = 1
 	}
-	p.notice = ""
+
 	return nil
 }
 
 func (p *passageView) openWorkspacePicker() tea.Cmd {
+	p.browser.status.begin()
 	if !p.canReferenceWorkspace() || p.localUnavailable {
-		p.notice = "workspace references unavailable in this conversation"
+		p.fail("workspace references unavailable in this conversation")
 		return nil
 	}
 	draft, caret := p.editorText()
@@ -75,7 +77,7 @@ func (p *passageView) openWorkspacePicker() tea.Cmd {
 func (p *passageView) workspaceRequest(directory, selection string) tea.Cmd {
 	picker := p.workspacePicker
 	picker.loading = true
-	p.notice = ""
+
 	in := api.ReviewWorkspaceRequest{
 		Target: picker.target, Epoch: picker.epoch, Directory: directory, Path: selection,
 	}
@@ -100,7 +102,7 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 			p.workspacePicker = nil
 			if !p.canAddContext() || *p.latest.Target != picker.target || p.latest.Epoch != picker.epoch ||
 				draft != picker.editor || *caret != picker.caret || !slices.EqualFunc(*draft, picker.draft, passageSameSegment) {
-				p.notice = "draft or conversation changed · reopen add context"
+				p.fail("draft or conversation changed · reopen add context")
 				return nil
 			}
 			if picker.row == 1 {
@@ -113,7 +115,7 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "esc", "ctrl+c":
 		p.workspacePicker = nil
-		p.notice = ""
+
 	case "backspace":
 		_, width := utf8.DecodeLastRuneInString(picker.typed)
 		picker.typed = picker.typed[:len(picker.typed)-width]
@@ -131,7 +133,7 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		path := picker.fileToView()
 		if !fs.ValidPath(path) || path == "." {
-			p.notice = "select a workspace file"
+			p.fail("select a workspace file")
 			return nil
 		}
 		return p.openWorkspaceFile(path, "", nil)
@@ -192,11 +194,11 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 		p.note != picker.note || p.child != nil || draft != picker.editor || *caret != picker.caret ||
 		!slices.EqualFunc(*draft, picker.draft, passageSameSegment) {
 		p.workspacePicker = nil
-		p.notice = "draft or workspace changed · reopen workspace references"
+		p.fail("draft or workspace changed · reopen workspace references")
 		return nil
 	}
 	if event.err != nil {
-		p.notice = reviewError(event.err)
+		p.fail(reviewError(event.err))
 		return nil
 	}
 	if event.result.Directory != "" && event.result.Insert == "" {
@@ -205,7 +207,7 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 	}
 	text := event.result.Insert
 	if text == "" || strings.ContainsFunc(text, displaytext.IsControl) {
-		p.notice = "workspace reference unavailable"
+		p.fail("workspace reference unavailable")
 		return nil
 	}
 	left, right := passageSplit(*draft, *caret)
@@ -247,7 +249,7 @@ func (p *passageView) paintWorkspace(stage func(int, string)) {
 			}
 			stage(4+i, prefix+label)
 		}
-		stage(p.height-2, "↑↓ choose · enter open · esc back")
+		p.paintModalFooter(stage, "↑↓ choose · enter open · esc back")
 		return
 	}
 	stage(2, "workspace reference · "+displaytext.SingleLine(picker.list.Directory))
@@ -287,12 +289,5 @@ func (p *passageView) paintWorkspace(stage func(int, string)) {
 		}
 		stage(4+index, prefix+displaytext.SingleLine(name))
 	}
-	for i, row := range rows {
-		stage(footer+i, row)
-	}
-	if picker.loading {
-		stage(p.height-1, "reading workspace…")
-	} else {
-		stage(p.height-1, p.notice)
-	}
+	p.paintModalFooter(stage, rows...)
 }

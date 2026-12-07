@@ -261,21 +261,37 @@ func (m *model) paint() paintedBrowser {
 	}
 	copy(body[f.foldAt:], f.fold)
 	lines = append(lines, body...)
-	for _, item := range f.notices {
-		lines = append(lines, margin(item))
-	}
 	if f.caption {
 		lines = append(lines, margin(f.rule))
 	}
 	for _, item := range f.band {
 		lines = append(lines, margin(item))
 	}
-	if f.hintLine {
-		lines = append(lines, margin(f.hints))
-	}
+	lines = append(lines, make([]line, min(2, m.height))...)
 	painted := paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth}
 	if m.rail.visit != nil {
-		return m.window(painted)
+		painted = m.window(painted)
+	}
+	conditions := m.statusConditions()
+	status := presentStatus(m.statusForeground(), m.status.result, conditions, m.statusWidth())
+	hintWidth := painted.width
+	if !m.rail.state.StageKeys && hintWidth >= len("f2 issues") {
+		hintWidth = max(0, hintWidth-11)
+	}
+	hints := m.keyHints(hintWidth)
+	if !m.rail.state.StageKeys {
+		hints = statusHints(hints, status.issueCount, painted.width)
+	}
+	if m.status.issuesOpen {
+		clear(painted.lines)
+		copy(painted.lines, m.status.issueBody(conditions, m.width, m.height-2))
+		hints = line{{text: "esc back  ↑↓ scroll", role: quietRole}}
+	}
+	if len(painted.lines) >= 2 {
+		painted.lines[len(painted.lines)-2] = status.row
+	}
+	if len(painted.lines) >= 1 {
+		painted.lines[len(painted.lines)-1] = hints
 	}
 	return painted
 }
@@ -358,7 +374,7 @@ func (m *model) render(lines []line) string {
 // window lays the list's lines into the whole window beside a visit: each one
 // padded to the list's columns, a divider, the session's columns left blank
 // for its pane to cover, then where the window leaves room a divider and the
-// sidebar's line. Under SplitColumns the session covers the window. The tab
+// sidebar's line. Under SplitColumns the session covers the body. The tab
 // bar, when drawn, is the first line of the session's columns.
 func (m *model) window(list paintedBrowser) paintedBrowser {
 	s := m.rail.state
@@ -370,7 +386,9 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 		bar = m.tabBar(width, s.StageKeys)
 	}
 	if left == 0 {
-		lines[0] = bar
+		if len(lines) > 2 {
+			lines[0] = bar
+		}
 		return framed
 	}
 	// Once the colours are read the dividers say the session has the keys.
@@ -390,7 +408,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.
 	quiet := s.StageKeys && m.ground.raise != nil
-	for y := range lines {
+	for y := 0; y < len(lines)-2; y++ {
 		var l line
 		if y < len(list.lines) {
 			for _, part := range list.lines[y] {
@@ -723,57 +741,6 @@ func (m *model) tabBar(width int, keys bool) line {
 		}
 	}
 	return bar
-}
-
-func (m *model) noticeLines(width int) []line {
-	// Outcomes precede host notices: unavailable labels cannot conceal uncertainty.
-	var lines []line
-	if m.notice != "" {
-		role := inkRole
-		if m.noticeFailure {
-			role = emberRole
-		}
-		for _, text := range wrapped(m.notice, width) {
-			lines = append(lines, line{{text: text, role: role}})
-		}
-	}
-	if m.notificationFailed {
-		lines = append(lines, line{{text: "notifications unavailable", role: quietRole}})
-	}
-	// A peer without an error is unobserved or being checked, not unavailable.
-	for _, peer := range m.peers {
-		if !peer.OK && peer.Error != nil {
-			suffix := " unavailable (" + displaytext.SingleLine(peer.Error.Code) + ")"
-			if m.fold.kind == foldUsageHistory {
-				suffix = " · terminal list unavailable"
-			}
-			if len(peer.Sessions) > 0 {
-				suffix += "; its listing is stale"
-			}
-			text := ansi.Truncate(displaytext.SingleLine(peer.Label), 16, "…") + suffix
-			lines = append(lines, line{{text: text}})
-		} else if checking(peer) && len(peer.Sessions) == 0 {
-			suffix := ": checking inventory"
-			host := ansi.Truncate(displaytext.SingleLine(peer.Label), 16, "…")
-			lines = append(lines, line{{text: host + suffix, role: quietRole}})
-		}
-		peer.OK = peer.Error == nil
-		text, failure := fleetview.RecoveryNotice(peer)
-		if text != "" {
-			role := mutedRole
-			if failure {
-				role = emberRole
-			}
-			for _, part := range wrapped(text, width) {
-				lines = append(lines, line{{text: part, role: role}})
-			}
-		}
-	}
-	// Trim after wrapping: a single wide grapheme can exceed a one-cell line.
-	for i := range lines {
-		lines[i][0].text = ansi.Truncate(lines[i][0].text, width, "…")
-	}
-	return lines
 }
 
 func rule(caption, quota line, width int) line {

@@ -56,7 +56,7 @@ func (p *passageView) inspectTask(target api.ReviewTarget, epoch, workID string)
 
 func (p *passageView) inspectInteraction(target api.ReviewTarget, epoch, workID, interactionID string) tea.Cmd {
 	if interactionID == "" {
-		p.notice = "selected request is unavailable"
+		p.fail("selected request is unavailable")
 		return nil
 	}
 	return p.visitWork(passageWorkVisit{target: target, epoch: epoch, id: workID, interaction: interactionID})
@@ -82,7 +82,7 @@ func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
 						p.work = p.newWorkPanel("tasks")
 						p.work.id = visit.id
 						p.workNotice = ""
-						p.notice = "reading task output…"
+						p.inform("reading task output…")
 						p.windowGeneration++
 						return tea.Batch(p.cancelSeek(), p.readScoped(passageWorkLatest, "", nil, visit.id))
 					}
@@ -90,7 +90,7 @@ func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
 			}
 		}
 	}
-	p.notice = "selected task or request changed · return to the list"
+	p.fail("selected task or request changed · return to the list")
 	return nil
 }
 
@@ -119,9 +119,9 @@ func (p *passageView) openWorkDestination(destination, id string) tea.Cmd {
 	if id != "" {
 		if !slices.ContainsFunc(rows, func(row passageWorkRow) bool { return row.work.ID == id }) {
 			p.work = nil
-			p.notice = "selected item is no longer available"
+			p.fail("selected item is no longer available")
 			if !p.workCurrent {
-				p.notice = "reconnect to inspect this item"
+				p.fail("reconnect to inspect this item")
 			}
 			return nil
 		}
@@ -246,22 +246,22 @@ func (p *passageView) openOfferedAction(offer api.ReviewAvailableAction) tea.Cmd
 	p.workNotice = ""
 	if p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) ||
 		!slices.ContainsFunc(p.latest.AvailableActions, func(now api.ReviewAvailableAction) bool { return reflect.DeepEqual(now, offer) }) {
-		p.notice = "control changed · choose it again"
+		p.fail("control changed · choose it again")
 		return nil
 	}
 	if offer.Reason != "" {
-		p.notice = offer.Reason
+		p.fail(offer.Reason)
 		return nil
 	}
 	if pending := p.local.WorkReceipt; pending != nil {
-		p.notice = "a control is waiting for its result · choose check result"
+		p.fail("a control is waiting for its result · choose check result")
 		return nil
 	}
 	if rootStop(p.latest, offer) {
 		return p.stopCurrentOffer(offer)
 	}
 	if !actionFormSupported(offer) {
-		p.notice = "control details unavailable in this client"
+		p.fail("control details unavailable in this client")
 		return nil
 	}
 	destination := workDestination(p.latest, offer)
@@ -285,16 +285,16 @@ func (p *passageView) stopCurrentOffer(offer api.ReviewAvailableAction) tea.Cmd 
 		return nil
 	}
 	if p.unsettledAction() {
-		p.notice = "another action is waiting for its result"
+		p.fail("another action is waiting for its result")
 		return nil
 	}
 	cmd := p.confirmWork(passageWorkConfirmation{offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch}, api.ReviewArguments{})
 	if cmd != nil {
 		p.stopID = p.local.WorkReceipt.ID
 		p.stoppedRoot = p.latest.CurrentRoot
-		p.notice = p.stopLabel("stopping")
+		p.inform(p.stopLabel("stopping"))
 	} else {
-		p.notice = p.workNotice
+		p.result(p.workNotice, p.workNoticeFailed)
 	}
 	return cmd
 }

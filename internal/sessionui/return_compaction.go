@@ -54,9 +54,9 @@ func (p *passageView) toggleKeepHistory() {
 	}
 	if p.browser.keepFullHistory[thread] {
 		delete(p.browser.keepFullHistory, thread)
-		p.notice = "next send compacts this conversation first"
+		p.inform("next send compacts this conversation first")
 	} else {
 		p.browser.keepFullHistory[thread] = true
-		p.notice = "next send keeps the full history"
+		p.inform("next send keeps the full history")
 	}
 }

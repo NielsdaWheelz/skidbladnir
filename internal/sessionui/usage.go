@@ -184,10 +184,8 @@ func (m *model) usageDeclarationState() string {
 	switch {
 	case m.usage != nil:
 		return "no quota profiles"
-	case m.usageFailed:
-		return "usage unavailable"
 	default:
-		return "checking usage"
+		return ""
 	}
 }
 
@@ -218,7 +216,7 @@ func (m *model) weeklyQuota(room int) line {
 	}
 	rows := m.usageRows()
 	if len(rows) == 0 {
-		if state := m.usageDeclarationState(); ansi.StringWidth(state) <= room {
+		if state := m.usageDeclarationState(); state != "" && ansi.StringWidth(state) <= room {
 			return line{{text: state}}
 		}
 		return nil

@@ -225,7 +225,7 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 			return p.queryPullPicker(picker, op, choice.URL, "")
 		}
 		if choice.Snapshot == nil {
-			p.notice = "details unavailable · the link is saved"
+			p.fail("details unavailable · the link is saved")
 			return nil
 		}
 		p.threadPicker = nil
@@ -249,7 +249,7 @@ func (p *passageView) paintPullPicker(stage func(int, string)) {
 		stage(5, "1  until checks finish")
 		stage(6, "2  until merged or closed")
 		stage(7, "3  stop watching")
-		stage(p.height-2, "esc returns")
+		p.paintModalFooter(stage, "esc returns")
 		return
 	}
 	heading := "pull requests"
@@ -284,14 +284,7 @@ func (p *passageView) paintPullPicker(stage func(int, string)) {
 		}
 		stage(4+i, fmt.Sprintf("%s #%d · %s · %s", focus, choice.Number, displaytext.SingleLine(title), state))
 	}
-	for i, line := range hints {
-		stage(p.height-1-len(hints)+i, line)
-	}
-	if picker.loading {
-		stage(p.height-1, "reading pull requests…")
-	} else {
-		stage(p.height-1, p.notice)
-	}
+	p.paintModalFooter(stage, hints...)
 }
 
 type pullCommentRow struct {
@@ -377,7 +370,7 @@ func (p *passageView) pullHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 	h := picker.history
 	if !p.threadPickerCurrent() {
 		p.threadPicker = nil
-		p.notice = "conversation changed · reopen comments"
+		p.fail("conversation changed · reopen comments")
 		return nil
 	}
 	if key.String() == "esc" {
@@ -455,11 +448,11 @@ func (p *passageView) pullHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		cmd, ok := p.replaceEditor(start, end, parts)
 		if !ok {
-			h.notice = p.notice
+			h.notice, _ = p.resultText()
 			return cmd
 		}
 		p.threadPicker = nil
-		p.notice = fmt.Sprintf("%d added to draft", len(h.chosen))
+		p.inform(fmt.Sprintf("%d added to draft", len(h.chosen)))
 		return cmd
 	}
 	return nil
@@ -523,18 +516,7 @@ func (p *passageView) paintPullHistory(stage func(int, string)) {
 	}
 	hints = append(hints, "esc back")
 	footer := keyHintRows(p.textW, hints...)
-	if h.notice != "" {
-		footer = append(footer, wrapped(h.notice, p.textW)...)
-	}
-	if h.loading {
-		footer = append(footer, "reading…")
-	}
-	bottom := p.height - len(footer)
-	defer func() {
-		for i, line := range footer {
-			stage(bottom+i, line)
-		}
-	}()
+	bottom := p.paintModalFooter(stage, footer...)
 	if pr := h.detail; pr != nil {
 		r := pr.Remark
 		stage(2, "comment · "+pullCommentDisplay(r.Author))

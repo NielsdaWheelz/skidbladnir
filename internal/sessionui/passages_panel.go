@@ -34,6 +34,7 @@ func (hit answerHit) same(other answerHit) bool {
 
 type passagePanel struct {
 	title, hint, status string
+	statusFailed        bool
 	rows                []line
 	cursor              int
 	fill                color.Color
@@ -157,6 +158,7 @@ func (p *passageView) bottomPanel() *passagePanel {
 				hints = append([]string{"f fill form"}, hints...)
 			} else {
 				status = "unsupported form"
+				panel.statusFailed = true
 			}
 		}
 		if len(q.Choices) > 0 && (q.AllowsNote || q.Form == nil && q.AllowsText) {
@@ -170,10 +172,8 @@ func (p *passageView) bottomPanel() *passagePanel {
 			hints = append(hints, "option+s skip")
 		}
 	}
-	if status != "" {
-		panel.cursor = len(panel.rows)
-		panel.rows = append(panel.rows, line{{text: "  " + displaytext.SingleLine(status), role: emberRole}})
-	}
+	panel.status = status
+	panel.statusFailed = panel.statusFailed || p.answerFailed && p.answerFeedback != "" || q.AnswerUnavailableReason != "" || !p.answerManaged || attempt != nil && p.answerBusy == ""
 	if attempt != nil && p.answerBusy == "" && p.receiptInReader(attempt.Answer.Target) {
 		hints = append(hints, "r check result")
 	}
@@ -187,12 +187,6 @@ func (p *passageView) bottomPanel() *passagePanel {
 
 func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int, string)) (int, string) {
 	room := max(0, min(bottom-2, p.height/2-1))
-	hasStatus := panel.status != "" && room > 1
-	if hasStatus {
-		bottom--
-		room--
-		stage(bottom, p.ground.renderLine(line{{text: "  " + panel.status, role: quietRole}}.filled(panel.fill, p.textW)))
-	}
 	n := min(room, len(panel.rows))
 	start := min(max(0, panel.cursor-n+1), len(panel.rows)-n)
 	if p.commandsMenu == nil && !p.modelOpen() && p.waiting == nil && p.answer != nil && p.answerTop >= 0 {

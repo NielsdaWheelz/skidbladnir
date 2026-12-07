@@ -67,7 +67,7 @@ func (p *passageView) writeMessageQuestionText(d passageQuestionDraft, text stri
 	}
 	v := &d.Fields[p.answerField]
 	if strings.ContainsRune(text, 0) || len(text)+len(v.Text) > api.ReviewTextLimit {
-		p.notice = "text does not fit this answer"
+		p.fail("text does not fit this answer")
 		return
 	}
 	v.Text += text
@@ -92,7 +92,7 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		d.Field = next
 		if !writable || p.saveQuestion(d) {
-			p.answerField, p.answerTop, p.notice = next, 0, ""
+			p.answerField, p.answerTop = next, 0
 		}
 		return nil
 	}
@@ -102,7 +102,7 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	p.notice = ""
+
 	v := &d.Fields[p.answerField]
 	switch key.String() {
 	case "up", "down":
@@ -147,7 +147,7 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 				d.Field = i
 				if p.saveQuestion(d) {
 					p.answerField, p.answerTop = i, 0
-					p.notice = "finish this answer first"
+					p.fail("finish this answer first")
 				}
 				return nil
 			}
@@ -260,9 +260,6 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 			status = "question unavailable"
 		}
 	}
-	if p.notice != "" && !(p.notice == "source offline" && (p.answerBusy != "" || p.answerAttempt() != nil || p.answerFeedback != "")) {
-		status = p.notice
-	}
 	if status == "check status" && slices.Contains(hints, "r check status") {
 		status = ""
 	}
@@ -270,9 +267,7 @@ func (p *passageView) messageQuestionPanel() *passagePanel {
 	for _, text := range rows {
 		panel.rows = append(panel.rows, line{{text: "  " + text}})
 	}
-	if status != "" {
-		panel.cursor = len(panel.rows)
-		panel.rows = append(panel.rows, line{{text: "  " + displaytext.SingleLine(status), role: emberRole}})
-	}
+	panel.status = status
+	panel.statusFailed = p.answerBusy == "" && (p.answerFeedback != "" && p.answerFailed || q.AnswerUnavailableReason != "" || q.Status == "unknown" || q.Status == "refused")
 	return panel
 }

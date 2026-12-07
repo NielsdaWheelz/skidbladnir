@@ -52,19 +52,17 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 					if p.selectedWorktreeRemoval() != *choice || m.worktreeRemoval != nil {
 						return "selection changed · reopen removal confirmation"
 					}
-					chrome := m.chrome()
-					if len(p.worktreeConfirmationLines(*choice, chrome.rowWidth-rowNameStart)) > m.fold.capacity(chrome.body) {
-						return "enlarge the window to review the full removal confirmation"
+					if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+						return "enlarge to confirm"
 					}
 					return ""
 				}, act: func(m *model) tea.Cmd {
 					p.confirmRemoval, p.worktreeOffer = nil, nil
 					attempt := &worktreeRemoval{id: newUUID(), scope: p.scope, input: *choice, browseCWD: p.cwd}
 					m.worktreeRemoval = attempt
-					p.worktreeNotice = ""
 					return m.runWorktreeRemoval(attempt, false)
 				}},
-			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(*model) tea.Cmd {
+			{keys: []string{"n", "esc"}, show: "n", label: "cancel", keep: true, act: func(*model) tea.Cmd {
 				p.confirmRemoval = nil
 				return nil
 			}},
@@ -76,10 +74,10 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 		return nil
 	}
 	keys := []key{
-		{keys: []string{"up"}, show: "↑↓", label: "move", act: func(*model) tea.Cmd { return move(-1) }},
-		{keys: []string{"down"}, act: func(*model) tea.Cmd { return move(1) }},
+		{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "move", act: func(*model) tea.Cmd { return move(-1) }},
+		{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { return move(1) }},
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { return m.closeConversations(m.field) }},
-		{keys: []string{"backspace"}, act: (*model).backspace},
+		{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear search", act: func(m *model) tea.Cmd { return m.searchConversations("") }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", act: func(m *model) tea.Cmd {
 			p.worktrees = &api.AgentWorktreePage{}
@@ -140,40 +138,19 @@ func (m *model) worktreeLines(p *conversationPicker, capacity, width int) []line
 	}
 	if choice := p.confirmRemoval; choice != nil {
 		confirmation := p.worktreeConfirmationLines(*choice, width)
-		if len(confirmation) > capacity {
-			return []line{{{text: "enlarge the window to review the full removal confirmation", role: quietRole}}}
-		}
-		return confirmation
+		return confirmation[:min(len(confirmation), capacity)]
 	}
 	lines := []line{
 		{{text: "worktrees · " + displaytext.SingleLine(p.cwd), bold: true}},
 		{{text: "search  ", role: quietRole}, {text: trimField(displaytext.SingleLine(p.query), width-8, true)}},
 	}
-	notice := p.worktreeNotice
-	if attempt := m.worktreeRemoval; attempt != nil {
-		notice = "removing worktree · " + attempt.input.Root
-		if attempt.running && attempt.observing {
-			notice = "checking removal · " + attempt.input.Root
-		} else if !attempt.running {
-			notice = "removal outcome unknown · " + attempt.input.Root
-		}
-	}
-	if notice != "" {
-		for _, text := range wrapped(notice, width) {
-			lines = append(lines, line{{text: text, role: goldRole}})
-			if len(lines) >= capacity {
-				return lines
-			}
-		}
-	}
 	rows := p.visibleWorktrees()
-	problem := m.conversationScopeProblem()
+	var problem string
 	switch {
-	case problem != "":
+	case m.conversationScopeProblem() != "" || p.problem != "":
+		return lines
 	case p.search != nil:
 		problem = "reading worktrees…"
-	case p.problem != "":
-		problem = p.problem
 	case len(rows) == 0:
 		problem = "no matching worktrees"
 	}
@@ -226,16 +203,14 @@ func (p *conversationPicker) worktreeConfirmationLines(input api.AgentWorktreeRe
 	if input.OwnerThread != "" {
 		owner = input.Profile + " · " + input.OwnerThread
 	}
-	title := "remove worktree?"
 	details := []string{input.Root, "owner · " + owner, "permanently deletes this checkout and its files."}
 	if offer := p.worktreeOffer; offer != nil && input.ConfirmHoldersOf == offer.id {
-		title = "remove worktree while these sessions are live?"
 		for _, holder := range offer.holders {
 			details = append(details, fmt.Sprintf("session %s · pane %s", holder.TmuxID, holder.PaneID))
 		}
 		details = append(details, "removal may disrupt these sessions. their saved history is kept.")
 	}
-	lines := []line{{{text: title, bold: true}}}
+	var lines []line
 	for _, text := range wrappedParagraphs(details, width) {
 		lines = append(lines, line{{text: text}})
 	}
@@ -243,6 +218,7 @@ func (p *conversationPicker) worktreeConfirmationLines(input api.AgentWorktreeRe
 }
 
 type worktreeRemoval struct {
+	operation          statusOperation
 	id                 string
 	scope              retainedScope
 	input              api.AgentWorktreeRemoval
@@ -252,28 +228,31 @@ type worktreeRemoval struct {
 }
 
 type worktreeRemovalMsg struct {
-	attempt *worktreeRemoval
-	result  fleetclient.Result
+	operation statusOperation
+	attempt   *worktreeRemoval
+	result    fleetclient.Result
 }
 
 func (m *model) runWorktreeRemoval(attempt *worktreeRemoval, observe bool) tea.Cmd {
-	attempt.running, attempt.observing = true, observe
+	op := m.status.begin()
+	attempt.operation, attempt.running, attempt.observing = op, true, observe
 	return func() tea.Msg {
 		if observe {
-			return worktreeRemovalMsg{attempt, m.client.WorktreeRemoval(m.ctx, attempt.scope.machine, attempt.id)}
+			return worktreeRemovalMsg{op, attempt, m.client.WorktreeRemoval(m.ctx, attempt.scope.machine, attempt.id)}
 		}
-		return worktreeRemovalMsg{attempt, m.client.RemoveWorktree(m.ctx, attempt.scope.machine, attempt.id, attempt.input)}
+		return worktreeRemovalMsg{op, attempt, m.client.RemoveWorktree(m.ctx, attempt.scope.machine, attempt.id, attempt.input)}
 	}
 }
 
 func (m *model) settleWorktreeRemoval(message worktreeRemovalMsg) tea.Cmd {
 	attempt := message.attempt
-	if m.worktreeRemoval != attempt {
+	if m.worktreeRemoval != attempt || !attempt.running || message.operation != attempt.operation {
 		return nil
 	}
 	attempt.running = false
 	receipt, ok := message.result.Value.(api.AgentWorktreeRemovalReceipt)
 	if !message.result.OK || !ok || receipt.ActionID != attempt.id || receipt.State == "unknown" {
+		m.status.finish(attempt.operation, statusFailure{"worktree removal unconfirmed · " + attempt.input.Root})
 		return nil
 	}
 	m.worktreeRemoval = nil
@@ -288,9 +267,13 @@ func (m *model) settleWorktreeRemoval(message worktreeRemovalMsg) tea.Cmd {
 		notice += fmt.Sprintf(" · holder %s %s", displaytext.SingleLine(holder.TmuxID), displaytext.SingleLine(holder.PaneID))
 	}
 	notice += " · " + displaytext.SingleLine(attempt.input.Root)
+	if receipt.State == "applied" {
+		m.status.finish(attempt.operation, statusSuccess{notice})
+	} else {
+		m.status.finish(attempt.operation, statusFailure{notice})
+	}
 	if p := m.fold.conversations; p != nil && p.worktrees != nil && p.scope == attempt.scope &&
 		(p.worktrees.CWD == attempt.input.CWD || p.cwd == attempt.browseCWD) {
-		p.worktreeNotice = notice
 		if len(receipt.Holders) != 0 {
 			attempt.holders = receipt.Holders
 			p.worktreeOffer = attempt
@@ -298,7 +281,6 @@ func (m *model) settleWorktreeRemoval(message worktreeRemovalMsg) tea.Cmd {
 		p.worktrees = &api.AgentWorktreePage{}
 		return m.searchConversations(p.query)
 	}
-	m.inform(notice)
 	return nil
 }
 

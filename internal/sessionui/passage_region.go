@@ -27,9 +27,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			// Keep the original editor and effects bound to their visit. The
 			// read-only transcript can still follow the app on its new writer.
 			p.parkedEpoch, p.workCurrent = r.page.Epoch, false
-			p.notice = "provider changed · following read-only · check the original action"
+			p.fail("provider changed · following read-only · check the original action")
 			if p.canKeepParkedDraft() {
-				p.notice = "provider changed · following read-only · /stash keeps your unsent draft"
+				p.fail("provider changed · following read-only · /stash keeps your unsent draft")
 			}
 			if p.follow && !p.drag && (p.visible() || p.window.Conversation == nil) {
 				p.showPage(r.page, true)
@@ -84,7 +84,8 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		row := r.page.QueuedMessage
 		if r.err != nil || row == nil {
 			p.work.confirm = nil
-			p.workNotice = "queued message changed · choose it again"
+			p.workNotice, p.workNoticeFailed = "queued message changed · choose it again", true
+			p.fail(p.workNotice)
 			return nil
 		}
 		confirm := p.work.confirm
@@ -97,40 +98,32 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		return nil
 	}
 	if r.kind == passageLatest {
-		p.latestFailure = ""
-		if r.err != nil {
-			p.latestFailure = "offline"
-		}
+		p.latestFailure, p.sourceProblem = "", ""
 	}
 	if r.err != nil {
-		if r.kind == passageLatest {
-			p.workCurrent = false
-		}
+		reason := "source offline"
+		failureState := "offline"
 		var failure *fleetclient.Failure
 		if errors.As(r.err, &failure) {
 			switch failure.Code {
 			case "TerminalTargetChanged", "SessionNotFound", "SessionIdentityMismatch":
 				if r.kind == passageLatest {
 					p.checkoutTargetGone()
-				}
-				p.notice = "source offline"
-				if failure.Code == "TerminalTargetChanged" && p.local.Recipient != nil && r.kind == passageLatest {
-					p.latestFailure, p.notice = "source changed", "saved draft kept for its original session"
+					if failure.Code == "TerminalTargetChanged" && p.local.Recipient != nil {
+						failureState, reason = "source changed", "source changed · saved draft kept for its original session"
+					}
 				}
 			case "ReviewPositionUnavailable":
-				p.notice = "original position unavailable"
+				reason = "original position unavailable"
 			case "PassageProtocolMismatch", "PassageWorkerMismatch", "ReviewSourceBusy", "ReviewWindowExpired", "ReviewWorkScopeUnavailable":
-				if r.kind == passageLatest {
-					p.latestFailure = "unavailable"
-				}
-				p.notice = failure.Message
-			default:
-				p.notice = "source offline"
+				failureState, reason = "unavailable", reviewError(r.err)
 			}
 		}
 		if r.kind == passageLatest {
+			p.workCurrent, p.latestFailure, p.sourceProblem = false, failureState, reason
 			return p.tick()
 		}
+		p.fail(reason)
 		return nil
 	}
 	switch r.kind {
@@ -173,12 +166,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			default:
 				p.workCurrent = false
 				p.latest.Revision = ""
-				p.notice = "conversation window changed · refreshing"
+				p.latestFailure, p.sourceProblem = "refreshing", "conversation window changed · refreshing"
 				return p.tick()
 			}
-		}
-		if p.notice == "conversation window changed · refreshing" || p.notice == "source offline" {
-			p.notice = ""
 		}
 		if r.page.Editor != nil && p.latest.Editor != nil && r.page.Epoch == p.latest.Epoch &&
 			r.page.Editor.Revision < p.latest.Editor.Revision {
@@ -263,9 +253,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			p.reveal = &passageReturn{p.book, p.window, p.focus, p.follow}
 		}
 		p.showPage(r.page, true)
-		p.follow, p.focus, p.notice = false, passageConversation, ""
+		p.follow, p.focus = false, passageConversation
 		if len(r.page.Blocks) == 0 && r.page.WorkInspection == nil {
-			p.notice = "no output retained for this work"
+			p.fail("no output retained for this work")
 		}
 	case passageSeal, passageJump:
 		switch r.page.SeekState {
@@ -274,7 +264,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			seek := *request.Seek
 			seek.Continuation = r.page.Continuation
 			request.Seek = &seek
-			p.notice = "finding original…"
+			p.inform("finding original…")
 			return p.readPage(r.kind, request)
 		case "found":
 			if r.kind == passageSeal {
@@ -288,13 +278,13 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 						p.reveal = &before
 					}
 					p.follow, p.focus = false, passageConversation
-					p.notice = ""
+
 					return p.readBindings()
 				}
 				p.book, p.window = before.book, before.window
 			}
 		}
-		p.notice = "original position unavailable"
+		p.fail("original position unavailable")
 	}
 	return nil
 }
@@ -438,7 +428,7 @@ func (p *passageView) sealSelection(toDraft bool) tea.Cmd {
 	for selected := range p.book.selected {
 		block := p.book.page.Blocks[selected.block]
 		if !block.Sealed || block.Source.Kind != "item" {
-			p.notice = "wait for the reply to finish"
+			p.fail("wait for the reply to finish")
 			return nil
 		}
 		excerpt := block.VisibleText[selected.start:selected.end]
@@ -452,7 +442,7 @@ func (p *passageView) sealSelection(toDraft bool) tea.Cmd {
 		return nil
 	}
 	if len(parts) > api.ReviewSeekPartsLimit || total+len(parts)-1 > api.ReviewTextLimit {
-		p.notice = "select a shorter passage"
+		p.fail("select a shorter passage")
 		return nil
 	}
 	cancel := p.cancelSeek()
@@ -461,7 +451,7 @@ func (p *passageView) sealSelection(toDraft bool) tea.Cmd {
 		editor, caret := p.editorText()
 		p.quoteDraft = &readingDraft{editor, slices.Clone(*editor), *caret}
 	}
-	p.notice = "saving quote…"
+	p.inform("saving quote…")
 	request := p.transcriptRequest(scope)
 	request.Seek = &api.ReviewSeek{Seal: true, Parts: parts}
 	return tea.Batch(cancel, p.readPage(passageSeal, request))
@@ -483,7 +473,7 @@ func (p *passageView) jump(citation api.ReviewCitation) tea.Cmd {
 	if scope == nil || !scope.MatchesAccount(source.Provider, source.Account) || source.Thread != scope.Thread {
 		return tea.Batch(cancel, p.resolveCitation(citation))
 	}
-	p.notice = "finding original…"
+	p.inform("finding original…")
 	return tea.Batch(cancel, p.readScoped(passageJump, "", &api.ReviewSeek{Parts: citation.Parts}, citation.WorkID))
 }
 
@@ -572,7 +562,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		}
 		if hit := hitFamily(p.familyShelf.hits, m.X, m.Y); hit.target.kind != 0 || painted.target.kind != 0 {
 			if hit != painted {
-				p.notice = listingChanged
+				p.fail(listingChanged)
 				return nil
 			}
 			p.familyShelf.press = painted
@@ -640,7 +630,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				return p.useReadingButton(pressed)
 			}
 			if event.Button == tea.MouseLeft && pressed.y == m.Y && m.X >= pressed.x && m.X < pressed.x+pressed.width {
-				p.notice = "message changed · choose it again"
+				p.fail("message changed · choose it again")
 			}
 			return nil
 		}
@@ -651,7 +641,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			}
 			p.paint()
 			if p.familyShelf.pressChanged || pressed != painted || pressed != hitFamily(p.familyShelf.hits, m.X, m.Y) {
-				p.notice = listingChanged
+				p.fail(listingChanged)
 				return nil
 			}
 			if pressed.target.kind == pointerPassageModel {

@@ -24,6 +24,7 @@ type passagePlan struct {
 }
 
 type passagePlanDownloaded struct {
+	statusOperation
 	view   *passageView
 	detail *passageDetail
 	path   string
@@ -69,14 +70,14 @@ func (p *passageView) selectedPlanReceipt() *passageWorkReceipt {
 }
 
 func (p *passageView) paintPlan(stage func(int, string)) {
-	detail, plan := p.detail, p.detail.plan
+	plan := p.detail.plan
 	stage(2, "proposed plan")
 	hint := "esc back"
+	if p.detailProblem() != "" {
+		p.paintModalFooter(stage, hint)
+		return
+	}
 	switch {
-	case !p.planCurrent():
-		stage(4, "conversation changed")
-	case detail.problem != "":
-		stage(4, displaytext.SingleLine(detail.problem))
 	case plan.export == nil:
 		stage(4, "opening proposed plan…")
 	case plan.editing:
@@ -136,10 +137,7 @@ func (p *passageView) paintPlan(stage func(int, string)) {
 		hint += " · esc back"
 	}
 	hints := strings.Split(ansi.Wordwrap(hint, max(1, p.textW), ""), "\n")
-	for i, line := range hints {
-		stage(p.height-1-len(hints)+i, line)
-	}
-	stage(p.height-1, displaytext.SingleLine(p.notice))
+	p.paintModalFooter(stage, hints...)
 }
 
 func (plan *passagePlan) typePath(text string) {
@@ -157,7 +155,7 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		switch key.String() {
 		case "esc":
 			plan.editing = false
-			p.notice = ""
+
 		case "ctrl+u":
 			plan.path = ""
 		case "backspace":
@@ -166,22 +164,22 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		case "enter":
 			path := strings.TrimSpace(plan.path)
 			if path == "" {
-				p.notice = "enter a relative workspace path"
+				p.fail("enter a relative workspace path")
 				return true, nil
 			}
 			if !p.canSavePlan() {
-				p.notice = "save unavailable in this workspace"
+				p.fail("save unavailable in this workspace")
 				return true, nil
 			}
 			if p.local.WorkReceipt != nil || p.workBusy {
-				p.notice = "a control is pending · return to chat for check control result"
+				p.fail("a control is pending · return to chat for check control result")
 				return true, nil
 			}
 			selected, _ := json.Marshal(plan.selected)
 			destination, _ := json.Marshal(path)
 			plan.editing = false
 			cmd := p.startWorkControl(*p.latest.Target, p.detail.epoch, api.ReviewAction{Operation: "plan.save", Arguments: map[string]json.RawMessage{"detail": selected, "path": destination}})
-			p.notice = p.workNotice
+			p.result(p.workNotice, p.workNoticeFailed)
 			return true, cmd
 		default:
 			plan.typePath(key.Key().Text)
@@ -190,27 +188,31 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	}
 	switch key.String() {
 	case "c":
-		cmd := viewerCopy(p.ctx, plan.export.Markdown)
+		cmd := viewerCopy(p.ctx, plan.export.Markdown, p.browser.status.begin())
 		if cmd == nil {
-			p.notice = "clipboard unavailable"
+			p.fail("clipboard unavailable")
 		} else {
-			p.notice = "copied plan"
+			p.inform("copied plan")
 		}
 		return true, cmd
 	case "d":
 		export := *plan.export
-		return true, func() tea.Msg { path, err := downloadPlan(export); return passagePlanDownloaded{p, detail, path, err} }
+		operation := p.browser.status.begin()
+		return true, func() tea.Msg {
+			path, err := downloadPlan(export)
+			return passagePlanDownloaded{operation, p, detail, path, err}
+		}
 	case "s":
 		if p.canSavePlan() {
 			if p.local.WorkReceipt != nil || p.workBusy {
-				p.notice = "a control is pending · return to chat for check control result"
+				p.fail("a control is pending · return to chat for check control result")
 				return true, nil
 			}
 			plan.editing = true
 			if plan.path == "" {
 				plan.path = plan.export.Filename
 			}
-			p.notice = ""
+
 		}
 		return true, nil
 	case "r":

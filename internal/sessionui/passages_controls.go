@@ -14,6 +14,7 @@ import (
 )
 
 type passageControlAnswer struct {
+	statusOperation
 	view *passageView
 	err  error
 }
@@ -49,6 +50,7 @@ type passageAnswerAttempt struct {
 }
 
 type passageAnswerResult struct {
+	statusOperation
 	view    *passageView
 	attempt passageAnswerAttempt
 	receipt api.ReviewInteractionReceipt
@@ -93,7 +95,7 @@ func (p *passageView) focusAnswer(prompt api.ReviewInteraction, target api.Revie
 	if p.answerChoice < 0 && len(prompt.Choices) > 0 {
 		p.answerChoice = 0
 	}
-	p.notice = ""
+
 }
 
 func (p *passageView) showInteraction(work string) {
@@ -149,10 +151,11 @@ func (p *passageView) requestAnswer(attempt passageAnswerAttempt, submit bool) t
 		body.Fields, body.Attachments = nil, nil
 	}
 	path := "/v1/sessions/" + body.Target.Session.TmuxID + "/managed/interactions/" + attempt.InteractionID + "/answer"
+	operation := p.browser.status.begin()
 	return func() tea.Msg {
 		var receipt api.ReviewInteractionReceipt
 		err := p.client.Review(p.ctx, body.Target.Session.Machine, method, path, body, &receipt)
-		return passageAnswerResult{p, attempt, receipt, submit, err}
+		return passageAnswerResult{operation, p, attempt, receipt, submit, err}
 	}
 }
 
@@ -220,10 +223,11 @@ func (p *passageView) settleAnswer(result passageAnswerResult) {
 	}
 	if !p.persist() && resolved {
 		p.local.AnswerAttempts[key] = attempt
-		p.notice = "could not save answer receipt"
+		p.fail("could not save answer receipt")
 	}
 	if p.answer != nil && attempt.matches(*p.answer, p.answerTarget, p.answerEpoch) {
 		p.answerFeedback = notice
+		p.answerFailed = result.err != nil || receipt.State == "refused" || receipt.State == "unknown" || attempt.Status == "unknown"
 		// The receipt can arrive before the original card's saved answers.
 		if resolved && questionQueueChanged(receipt.State) && receipt.WinnerActionID == attempt.Answer.ActionID {
 			p.answer.Answers = attempt.Answer.Fields
@@ -282,7 +286,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "ctrl+v":
 		p.plainPaste = true
-		p.notice = "next paste stays inline"
+		p.inform("next paste stays inline")
 	case "alt+f":
 		if p.questionAllowsFiles() && p.answerBusy == "" {
 			picker := &passageAttachmentPicker{question: p.answer, choices: []string{"attach"}, imageReader: viewerImageReader()}
@@ -291,7 +295,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 			p.offerWindowCapture(picker)
 			p.attachmentPicker = picker
-			p.notice = ""
+
 		}
 	case "alt+i":
 		p.answer = nil
@@ -388,9 +392,9 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 			p.candidatePage() != p.answerManaged ||
 			!slices.ContainsFunc(p.pageInteractions(), func(prompt api.ReviewInteraction) bool { return reflect.DeepEqual(prompt, *p.answer) }) {
 			p.answer = nil
-			p.notice = "request changed · review it again"
+			p.fail("request changed · review it again")
 			if p.work != nil {
-				p.workNotice = p.notice
+				p.workNotice, p.workNoticeFailed = p.resultText()
 			}
 			return nil
 		}
@@ -425,7 +429,7 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		files := p.questionDraft().Files
 		if len(files) != 0 && (key.String() == "alt+s" || !p.questionAllowsFiles() || p.answerChoice >= 0 && p.answerChoice < len(choices)) {
-			p.notice = "select custom answer to send the files, or remove them"
+			p.fail("select custom answer to send the files, or remove them")
 			return nil
 		}
 		if key.String() == "enter" && strings.TrimSpace(text) == "" && len(files) == 0 {
@@ -461,7 +465,7 @@ func (p *passageView) sendAnswer(attempt passageAnswerAttempt) tea.Cmd {
 	p.local.AnswerAttempts[attempt.Answer.ActionID] = attempt
 	if !p.persist() {
 		delete(p.local.AnswerAttempts, attempt.Answer.ActionID)
-		p.answerFeedback = "answer refused · could not save the original action"
+		p.answerFeedback, p.answerFailed = "answer refused · could not save the original action", true
 		if attempt.Answer.ResponseMode == "message" {
 			p.answerFeedback = "answer not sent · could not save the original action"
 		}
@@ -510,9 +514,10 @@ func (p *passageView) cancelPending() tea.Cmd {
 	}
 	path := "/v1/sessions/" + p.ref.TmuxID + "/managed/pending/" + page.Editor.Pending
 	input := api.ReviewPendingCancel{SessionProtocol: api.ManagedSessionProtocol, Target: *page.Target, Epoch: page.Epoch, EditorRevision: page.Editor.Revision}
+	operation := p.browser.status.begin()
 	return func() tea.Msg {
 		err := p.client.Review(p.ctx, p.ref.Machine, http.MethodDelete, path, input, nil)
-		return passageControlAnswer{p, err}
+		return passageControlAnswer{operation, p, err}
 	}
 }
 
@@ -521,6 +526,6 @@ func (p *passageView) retryPending() tea.Cmd {
 	if !p.candidatePage() || page.Target == nil || page.Editor == nil || page.Editor.Pending == "" || page.Editor.PendingClaimed || p.local.Delivery != nil {
 		return nil
 	}
-	p.notice = "check delivery " + page.Editor.Pending + " before sending again"
+	p.inform("check delivery " + page.Editor.Pending + " before sending again")
 	return nil
 }

@@ -174,7 +174,7 @@ func (p *passageView) pickWindow(picker *passageAttachmentPicker) tea.Cmd {
 	target, epoch := *p.latest.Target, p.latest.Epoch
 	ctx, cancel := context.WithCancel(p.ctx)
 	picker.cancelCapture, picker.loading = cancel, true
-	p.notice = "choose a window in the system picker"
+	p.inform("choose a window in the system picker")
 	return func() tea.Msg {
 		defer cancel()
 		event := passageAttachmentPicked{view: p, picker: picker, captureTarget: &target, epoch: epoch}

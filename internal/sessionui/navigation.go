@@ -60,6 +60,13 @@ func (m *model) endSearch() {
 func (m *model) rebuild() { m.rebuildRevealing(fleetclient.Reference{}) }
 
 func (m *model) rebuildRevealing(created fleetclient.Reference) {
+	if d := m.fold.branch; d != nil && (d.phase == closeAskOne || d.phase == closeAskAll) {
+		defer func() {
+			if m.fold.branch == d && !d.here(m) {
+				m.leaveClose()
+			}
+		}()
+	}
 	previous, previousRows, selected := m.cursor, m.rows, m.selectedEntry()
 	var retained *fleetclient.Row
 	lostMachine := ""
@@ -199,6 +206,7 @@ func (m *model) chooseView(view selectedView) {
 		return
 	}
 	previous := m.selectedRef()
+	m.leaveStatusQuestion()
 	m.fold = fold{}
 	m.searchCollapsed = nil
 	m.wantedDecision = nil
@@ -230,6 +238,9 @@ func (m *model) navigateRow(index int) {
 
 // selectRow uses the drawn index before removing the guest.
 func (m *model) selectRow(index int) {
+	if index != m.cursor && m.fold.branch != nil {
+		m.leaveClose()
+	}
 	m.wantedDecision = nil
 	if m.guest {
 		m.rows = slices.Delete(m.rows, m.cursor, m.cursor+1)
@@ -306,7 +317,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	}
 	if m.view.kind == viewResume {
 		m.rows = m.savedBrowserRows()
-		m.rows = append(m.browserReportRows(api.SessionRef{}), m.rows...)
+		m.rows = append(m.browserDraftRows(api.SessionRef{}), m.rows...)
 		m.extent = m.measureExtent()
 		return
 	}
@@ -404,7 +415,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	for _, root := range roots {
 		appendBranch(root, 0, root.heading)
 	}
-	m.rows = append(m.browserReportRows(api.SessionRef{}), m.rows...)
+	m.rows = append(m.browserDraftRows(api.SessionRef{}), m.rows...)
 	for _, r := range m.savedBrowserRows() {
 		if m.view.kind != viewNeedsInput || r.key.kind == browserPending {
 			m.rows = append(m.rows, r)

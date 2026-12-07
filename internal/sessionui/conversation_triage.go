@@ -27,12 +27,12 @@ type triageBatch struct {
 	results []triageOutcome
 }
 type triageNotice struct {
-	messageUntil time.Time
-	undo         []triageAction
-	expires      time.Time
-	busy         bool
-	message      string
-	retry        []triageAction
+	messageUntil     time.Time
+	undo             []triageAction
+	expires          time.Time
+	busy             bool
+	message, problem string
+	retry            []triageAction
 }
 
 func inverseOf(operation string) string {
@@ -103,7 +103,7 @@ func (n *triageNotice) run(ctx context.Context, client *fleetclient.Client, acti
 		observing[a.id] = true
 	}
 	n.busy = true
-	n.retry = nil
+	n.retry, n.problem = nil, ""
 	return func() tea.Msg {
 		results := make([]triageOutcome, 0, len(actions))
 		for _, a := range actions {
@@ -174,6 +174,7 @@ func (n *triageNotice) accept(msg triageBatch) {
 			n.remember(o.action)
 		}
 	}
+	n.problem = ""
 	n.message = fmt.Sprintf("applied %d", applied)
 	if unchanged > 0 {
 		n.message += fmt.Sprintf(" · unchanged %d", unchanged)
@@ -184,7 +185,11 @@ func (n *triageNotice) accept(msg triageBatch) {
 	n.messageUntil = time.Now().Add(5 * time.Second)
 	if len(failed) > 0 {
 		n.messageUntil = time.Time{}
-		n.message += fmt.Sprintf(" · failed %d · %s", len(failed), strings.Join(failed, ", "))
+		n.problem = fmt.Sprintf("%d changes failed · %s", len(failed), strings.Join(failed, ", "))
+		if len(msg.results) == 1 {
+			n.message = ""
+			n.problem = strings.TrimPrefix(failed[0], msg.results[0].action.thread+" · ")
+		}
 	}
 }
 
@@ -197,7 +202,7 @@ func (m *model) bulkConversationKeys(p *conversationPicker) []key {
 		return append(keys, key{keys: []string{"enter"}, show: "enter", label: "snooze at local time", act: func(*model) tea.Cmd {
 			at, err := time.ParseInLocation("2006-01-02 15:04", p.bulkWake, time.Local)
 			if err != nil || !at.After(time.Now()) {
-				m.triage.message = "enter a future local date and time"
+				m.triage.problem = "enter a future local date and time"
 				return nil
 			}
 			p.bulkCustom = false

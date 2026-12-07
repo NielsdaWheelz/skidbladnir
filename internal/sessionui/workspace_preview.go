@@ -17,8 +17,9 @@ import (
 )
 
 type filePreviewClosed struct {
-	view *checkoutDiff
-	err  error
+	operation statusOperation
+	view      *checkoutDiff
+	err       error
 }
 
 func localDesktopHelper(name string) string {
@@ -58,13 +59,14 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.visualCancel = cancel
-	m.notice = "opening preview on this device…"
+	operation := m.windowStatus().begin()
+	m.visualOperation = operation
 	request, pin := m.request, *preview
 	return func() tea.Msg {
 		defer cancel()
 		dir, err := os.MkdirTemp("", "skid-file-preview-*")
 		if err != nil {
-			return filePreviewClosed{m, err}
+			return filePreviewClosed{operation, m, err}
 		}
 		defer os.RemoveAll(dir)
 		name := filepath.Base(request.File.Path)
@@ -99,15 +101,15 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 		}
 		finish()
 		if err != nil {
-			return filePreviewClosed{m, err}
+			return filePreviewClosed{operation, m, err}
 		}
 		if ctx.Err() != nil {
-			return filePreviewClosed{m, ctx.Err()}
+			return filePreviewClosed{operation, m, ctx.Err()}
 		}
 		if office {
 			output := filepath.Join(dir, "preview.html")
 			if err := renderDesktopOffice(ctx, path, ext, output); err != nil {
-				return filePreviewClosed{m, err}
+				return filePreviewClosed{operation, m, err}
 			}
 			path = output
 		}
@@ -121,7 +123,7 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 					return m.client.ReadWorkspacePreview(read, m.ref, asset, pin, false, out)
 				})
 			if err != nil {
-				return filePreviewClosed{m, err}
+				return filePreviewClosed{operation, m, err}
 			}
 			defer closePreview()
 		}
@@ -142,7 +144,7 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return filePreviewClosed{m, err}
+		return filePreviewClosed{operation, m, err}
 	}
 }
 

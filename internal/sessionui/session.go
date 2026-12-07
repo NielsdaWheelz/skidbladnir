@@ -39,6 +39,7 @@ type notificationMsg struct {
 type fleetMsg struct{}
 type tickMsg struct{}
 type actionMsg struct {
+	operation        statusOperation
 	owner            *inventoryLane
 	machine, subject string
 	result           fleetclient.Result
@@ -71,11 +72,10 @@ type model struct {
 	busy                  bool
 	closing               *branchDialog // submitted proposal, independent of the fold on screen
 	width, height         int
-	notice                string
-	noticeFailure         bool
-	feedback              actionCaption
+	status                windowStatus
+	unresolvedCloses      []unresolvedClose
 	activationDisarmed    bool
-	history               []actionDetail
+	history               []*lostDraft
 	nextDetail            uint64
 	detailIndex           int
 	detailOffset          int
@@ -135,7 +135,6 @@ type model struct {
 	usageDemand   []quotaDemand
 	quotaDetails  quotaDetails
 	usageHistory  *usageHistoryView
-	quotaReceipts map[quotaReceiptKey]quotaReceipt
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
 	sessionSearch struct {
@@ -143,13 +142,6 @@ type model struct {
 		from   selectedView
 		row    fleetclient.Reference
 	}
-}
-
-// A receipt can use the existing caption without taking any table input.
-type actionCaption struct {
-	text    string
-	role    role
-	expires time.Time
 }
 
 // Run browses until quit, cancels its reads and joins any compositor mutation.
@@ -204,9 +196,6 @@ func (m *model) revealTick() tea.Cmd {
 }
 
 func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
-	if m.fold.ownsNotice {
-		m.inform("")
-	}
 	m.pending = request
 	m.busy = true
 	machine := request.Ref.Machine
@@ -220,16 +209,40 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 		owner.writing = true
 		m.rebuild()
 	}
-	ctx, client := m.ctx, m.client
+	ctx, client, operation := m.ctx, m.client, m.status.operation
 	return func() tea.Msg {
 		if request.Operation == "start" && request.ID != "" {
-			return actionMsg{owner: owner, machine: machine, subject: subject, result: createAgent(ctx, client, request, subject)}
+			return actionMsg{operation: operation, owner: owner, machine: machine, subject: subject, result: createAgent(ctx, client, request, subject)}
 		}
-		return actionMsg{owner: owner, machine: machine, subject: subject, result: client.Execute(ctx, request)}
+		return actionMsg{operation: operation, owner: owner, machine: machine, subject: subject, result: client.Execute(ctx, request)}
 	}
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if _, blurred := message.(tea.BlurMsg); blurred {
+		m.leaveStatusQuestion()
+	}
+	if key, pressed := message.(tea.KeyPressMsg); pressed && (key.String() == "f2" || m.status.issuesOpen) && m.ownsStatusKeys() {
+		width, height := m.width, m.height
+		if p := m.managed; p != nil {
+			width, height = p.width, p.height
+		}
+		if m.status.issuesKey(key, len(issueRows(m.statusConditions(), width)), height-2) {
+			if m.status.issuesOpen {
+				m.leaveStatusQuestion()
+				if m.managed != nil {
+					m.managed.leaveStatusQuestion()
+				}
+			}
+			return m, nil
+		}
+	}
+	if m.status.issuesOpen {
+		switch message.(type) {
+		case tea.MouseMsg, tea.PasteMsg:
+			return m, nil
+		}
+	}
 	if r, ok := message.(browserWorkRead); ok {
 		return m, m.acceptBrowserWork(r)
 	}
@@ -315,16 +328,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			command = m.searchConversations(p.query)
 		}
 	case tickMsg:
-		for _, p := range m.managedViews {
-			if !p.stopReceipt.expires.IsZero() && !p.now().Before(p.stopReceipt.expires) {
-				p.stopReceipt = actionCaption{}
-			}
-		}
 		if m.rail.client == nil {
 			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
-		}
-		if !m.feedback.expires.IsZero() && !m.now.Before(m.feedback.expires) {
-			m.feedback = actionCaption{}
 		}
 		// The terminal never reports the pointer leaving: a hover ends once it
 		// has rested a whole tick.
@@ -357,8 +362,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.onEditor(message)
 	case diffClosed:
 		m.side.popup = false
-		if message.err != nil && m.rail.visit != nil && m.rail.visit.ref.SessionEqual(message.ref) {
-			m.answerSide(reviewError(message.err))
+		if message.err != nil {
+			m.status.finish(message.operation, statusFailure{reviewError(message.err)})
 		}
 	case usageMsg:
 		m.acceptUsage(message)
@@ -378,7 +383,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			report.control(message.target.kind, report.PullRequest.URL) == message.target {
 			m.side.copyReview = report.control(pointerVisitReview, report.PullRequest.URL)
 			if message.target.kind == pointerCopyReview {
-				m.answerSide("could not copy pr url")
+				m.status.finish(message.operation, statusFailure{"could not copy pr url"})
+			} else {
+				m.status.finish(message.operation, statusFailure{"could not open pull request"})
 			}
 		}
 	case quotaHandoffMsg:
@@ -386,7 +393,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if d.generation == message.generation {
 			d.handoff = "opened claude usage settings · verify the browser login there"
 			if message.err != nil {
-				d.handoff = "could not open the browser · use the address above"
+				d.handoff = ""
+				m.fail("could not open the browser · use the address shown")
 			}
 		}
 	case inventoryMsg:
@@ -402,7 +410,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case branchClosedMsg:
 		command = tea.Batch(m.readRail(nil), m.onBranchClosed(message))
 	case branchPreviewMsg:
-		m.onPreview(message)
+		command = m.onPreview(message)
 	case searchMsg:
 		command = m.onSearch(message)
 	case createTrustResponse:
@@ -421,9 +429,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			command = m.searchConversations(p.query)
 		}
 	case lifecycleReply:
-		if p := m.fold.conversations; p != nil && p.lifecycle == message.menu {
-			p.lifecycle.accept(message)
-		}
+		message.menu.accept(message)
 	case savedConversationActionMsg:
 		command = m.settleSavedConversationAction(message)
 	case conversationOrderMsg:
@@ -519,17 +525,14 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 		m.invalidateAccess(message.machine, result.Error)
 	}
 	if operation == "set-parent" || operation == "settle-parent" {
-		m.completeParent(message.subject, result)
+		m.completeParent(message.operation, message.subject, result)
 		if operation == "settle-parent" && result.OK {
 			return m.refresh(true)
 		}
 		return m.refreshMutation(index)
 	}
 	if !result.OK {
-		m.onActionFailure(operation, message.subject, result.Error)
-		if m.fold.metadata() {
-			m.fold.ownsNotice = true
-		}
+		m.onActionFailure(message.operation, operation, message.subject, result.Error)
 		return m.refreshMutation(index)
 	}
 	switch operation {
@@ -544,26 +547,26 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 		if index >= 0 {
 			return tea.Batch(m.adoptCreated(index, value), m.refreshMutation(index))
 		}
-		m.inform("terminal created on " + value.Label + ".")
+		m.status.finish(message.operation, statusSuccess{"terminal created on " + value.Label})
 	case "group", "rename":
-		m.completeMetadata(message.subject, nil)
+		m.completeMetadata(message.operation, message.subject, nil)
 	default:
 		receipt := result.Value.(api.WriteResult)
 		text := message.subject + ": " + fleetview.WriteText(operation, receipt)
 		if receipt.Outcome == "unknown" {
-			m.fail(text)
+			m.status.finish(message.operation, statusFailure{text})
 		} else if operation == "stop" {
-			m.feedback = actionCaption{text: message.subject + " · interrupt sent · stopping unconfirmed", expires: m.now.Add(2 * time.Second)}
+			m.status.finish(message.operation, statusSuccess{"interrupt sent"})
 		} else {
-			m.inform(text)
+			m.status.finish(message.operation, statusSuccess{text})
 		}
 	}
 	return m.refreshMutation(index)
 }
 
-func (m *model) onActionFailure(operation, subject string, failure *fleetclient.Failure) {
+func (m *model) onActionFailure(owner statusOperation, operation, subject string, failure *fleetclient.Failure) {
 	if operation == "group" || operation == "rename" {
-		m.completeMetadata(subject, failure)
+		m.completeMetadata(owner, subject, failure)
 		return
 	}
 	text := subject + ": " + fleetview.ErrorMessage(*failure, m.pending)
@@ -602,7 +605,7 @@ func (m *model) onActionFailure(operation, subject string, failure *fleetclient.
 	if operation == "start" && m.fold.kind == foldDraft && (failure.Code == "WorkingDirectoryInvalid" || failure.Code == "WorkingDirectoryUnavailable") {
 		m.focusForm(formDirectory)
 	}
-	m.fail(text)
+	m.status.finish(owner, statusFailure{text})
 }
 
 // adoptCreated reveals and selects the new session, then attaches it unless the
@@ -668,7 +671,6 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 	if len(value.Directories) > 0 {
 		m.directorySelection.choice = &value.Directories[0]
 	}
-	m.inform("")
 	if len(value.Directories) == 0 {
 		m.inform("no matching directories")
 	} else if value.Omitted {
@@ -677,22 +679,10 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 	return nil
 }
 
-// A notice's tone travels with its text: failures read as ember, all else plain.
-func (m *model) inform(text string) {
-	m.notice, m.noticeFailure, m.fold.ownsNotice = text, false, false
-}
-func (m *model) fail(text string) { m.notice, m.noticeFailure, m.fold.ownsNotice = text, true, false }
+func (m *model) inform(text string) { m.status.inform(text) }
+func (m *model) fail(text string)   { m.status.fail(text) }
 
-// refuse says why a key did nothing where he looks: a reader on screen covers
-// the list, so its notice line takes it and the list's notice keeps its owner.
-func (m *model) refuse(text string) {
-	if m.managed != nil {
-		m.managed.notice = text
-		return
-	}
-	m.fail(text)
-	m.fold.ownsNotice = m.fold.metadata() || m.fold.kind == foldParent
-}
+func (m *model) refuse(text string) { m.status.fail(text) }
 
 // accessRejected reports a failure that holds for its whole host until the next inventory.
 func accessRejected(failure *fleetclient.Failure) bool {

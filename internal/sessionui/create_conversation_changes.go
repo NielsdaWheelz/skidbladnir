@@ -40,9 +40,11 @@ type savedChangeResult struct {
 	change   fleetclient.SavedConversationChange
 	status   string
 	terminal bool
+	failed   bool
 }
 
 type savedConversationActionMsg struct {
+	operation  statusOperation
 	picker     *conversationPicker
 	menu       *savedChangeMenu
 	change     fleetclient.SavedConversationChange
@@ -74,73 +76,83 @@ func (m *model) changeSavedConversation(row api.AgentConversationRow, operation 
 		m.fail("could not save local reminder · change not sent")
 		return nil
 	}
+	op := m.status.begin()
+	p.changeOperation = op
 	p.sendingChange, p.changeResult = true, nil
 	client, ctx := m.client, m.ctx
 	return tea.Batch(m.readSavedReminders(), func() tea.Msg {
 		receipt, err := client.ChangeConversation(ctx, change.Machine, change.ID, change.Request)
-		return savedConversationActionMsg{picker: p, change: change, receipt: receipt, err: err}
+		return savedConversationActionMsg{operation: op, picker: p, change: change, receipt: receipt, err: err}
 	})
 }
 
-func savedChangeOutcome(msg savedConversationActionMsg) (status string, terminal bool) {
+func savedChangeOutcome(msg savedConversationActionMsg) (status string, terminal, failed bool) {
 	if msg.err != nil {
 		var f *fleetclient.Failure
 		if errors.As(msg.err, &f) {
 			switch f.Code {
 			case "unavailable", "machine_unknown":
-				return "change unconfirmed · machine unavailable", false
+				return "change unconfirmed · machine unavailable", false, true
 			case "ConversationActionNotFound", "LifecycleNotFound":
-				return "no record on the original machine", false
+				return "no record on the original machine", false, true
 			case "ConversationObservationUnsupported":
-				return "host does not support checking changes", false
+				return "host does not support checking changes", false, true
 			}
 		}
-		return "change unconfirmed · no valid receipt", false
+		return "change unconfirmed · no valid receipt", false, true
 	}
 	change := msg.change
 	if v := msg.visibility; v != nil {
 		if v.ID != change.ID || v.Thread != change.Request.Conversation.Thread {
-			return "change unconfirmed · receipt mismatch", false
+			return "change unconfirmed · receipt mismatch", false, true
 		}
 		switch v.State {
 		case "applied":
-			return "change applied", true
+			return "change applied", true, false
 		case "refused":
-			return "change refused", true
+			return "change refused", true, true
 		default:
-			return "change pending", false
+			return "change pending", false, false
 		}
 	}
 	r := msg.receipt
 	if r.ActionID != change.ID {
-		return "change unconfirmed · receipt mismatch", false
+		return "change unconfirmed · receipt mismatch", false, true
 	}
 	switch r.State {
 	case "refused":
-		return "change refused", true
+		return "change refused", true, true
 	case "conflict":
-		return "change conflict", true
+		return "change conflict", true, true
 	case "applied", "observed":
 		target := change.Request.Conversation
 		if r.Conversation != nil && *r.Conversation == target || r.NativeID == target.Thread && (r.Conversation == nil || r.Conversation.MatchesAccount(target.Provider, target.Account)) {
 			if r.State == "observed" {
-				return "requested state observed", true
+				return "requested state observed", true, false
 			}
-			return "change applied", true
+			return "change applied", true, false
 		}
-		return "change unconfirmed · receipt mismatch", false
+		return "change unconfirmed · receipt mismatch", false, true
 	}
-	return "change unknown", false
+	return "change unknown", false, true
 }
 
 func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) tea.Cmd {
 	p := msg.picker
+	if p.changeOperation != msg.operation || msg.menu != nil && !msg.menu.checking || msg.menu == nil && !p.sendingChange {
+		return nil
+	}
 	if msg.menu != nil {
 		msg.menu.checking = false
 	} else {
 		p.sendingChange = false
 	}
-	status, terminal := savedChangeOutcome(msg)
+	status, terminal, failed := savedChangeOutcome(msg)
+	if failed {
+		m.status.finish(msg.operation, statusFailure{status})
+	} else {
+		m.status.finish(msg.operation, statusSuccess{status + " · " + savedChangeLabel(msg.change)})
+	}
 	q := msg.change.Request
 	if terminal && (msg.receipt.State == "applied" || msg.receipt.State == "observed") {
 		if q.Confirm {
@@ -157,7 +169,7 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 	}
 	if p == m.fold.conversations && (msg.menu == nil || msg.menu == p.changes) {
 		p.changes = &savedChangeMenu{change: msg.change}
-		p.changeResult = &savedChangeResult{msg.change, status, terminal}
+		p.changeResult = &savedChangeResult{msg.change, status, terminal, failed}
 	}
 	return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog())
 }
@@ -178,8 +190,10 @@ func (m *model) checkSavedReminder(p *conversationPicker) tea.Cmd {
 	}
 	v.checking, v.problem, p.changeResult = true, "", nil
 	change, ctx, client := v.change, m.ctx, m.client
+	op := m.status.begin()
+	p.changeOperation = op
 	return func() tea.Msg {
-		msg := savedConversationActionMsg{picker: p, menu: v, change: change}
+		msg := savedConversationActionMsg{operation: op, picker: p, menu: v, change: change}
 		if strings.HasPrefix(change.Request.Operation, "visibility.") {
 			r, err := client.ConversationLifecycle(ctx, change.Machine, change.Request.Conversation.Thread, change.ID, nil)
 			msg.visibility, msg.err = &r, err
@@ -227,10 +241,6 @@ func savedChangeLabel(change fleetclient.SavedConversationChange) string {
 	return op + " · " + change.Label
 }
 
-func (r *savedChangeResult) line() line {
-	return line{{text: r.status, bold: true}, {text: " · " + savedChangeLabel(r.change)}}
-}
-
 func (m *model) savedChangeLines(p *conversationPicker, capacity int) []line {
 	v := p.changes
 	if v == nil {
@@ -240,14 +250,6 @@ func (m *model) savedChangeLines(p *conversationPicker, capacity int) []line {
 	if v.checking {
 		header = "checking original receipt…"
 	}
-	rows := []line{}
-	if r := p.changeResult; r != nil {
-		rows = append(rows, r.line())
-	} else {
-		rows = append(rows, line{{text: header, bold: true}})
-	}
-	if v.problem != "" {
-		rows = append(rows, line{{text: v.problem}})
-	}
+	rows := []line{{{text: header, bold: true}}}
 	return append(rows, line{{text: savedChangeLabel(v.change)}}, line{{text: v.change.Request.Profile + " on " + v.change.Machine}}, line{{text: "action " + v.change.ID}})
 }

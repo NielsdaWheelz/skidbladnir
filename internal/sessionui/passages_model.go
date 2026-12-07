@@ -74,6 +74,7 @@ type passageModelPicker struct {
 	receipt                              *passageWorkReceipt // the editor journal owns the sole outstanding action
 	applied, status                      string
 	waiting, priorRead, stale, dismissed bool
+	statusFailed                         bool
 }
 
 func (p *passageView) modelOpen() bool {
@@ -89,6 +90,7 @@ func (k *passageModelPicker) load(page api.ReviewPage) {
 }
 
 func (p *passageView) openModel() tea.Cmd {
+	p.browser.status.begin()
 	if k := p.modelPicker; k != nil {
 		k.dismissed = false
 		return nil
@@ -150,7 +152,7 @@ func (p *passageView) refreshModel() tea.Cmd {
 		if len(modelChoices(k.offers.effort, "effort", k.model)) == 0 {
 			k.stale, k.status = true, "effort unavailable for this model"
 		} else {
-			k.status = "choose effort"
+			k.status, k.statusFailed = "choose effort", false
 		}
 	case p.latest.Model != k.base || !reflect.DeepEqual(k.offers, modelOffers(p.latest)):
 		k.stale, k.status = true, "choices changed · reopen model"
@@ -176,11 +178,11 @@ func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 	case "esc", "ctrl+c":
 		if k.receipt != nil {
 			k.dismissed = true
-			p.notice = k.outcome("open model to check result")
+			p.inform(k.outcome("open model to check result"))
 		} else {
 			p.modelPicker = nil
 			if k.applied != "" {
-				p.notice = k.applied
+				p.inform(k.applied)
 			}
 		}
 		return nil
@@ -233,7 +235,7 @@ func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 	case "enter":
 		if p.local.WorkReceipt != nil || p.workBusy {
-			k.status = "another control is pending"
+			k.status, k.statusFailed = "another control is pending", true
 			return nil
 		}
 		var offer *api.ReviewAvailableAction
@@ -254,12 +256,12 @@ func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 		form := passageActionForm{values: values}
 		args, problem := form.arguments(*offer)
 		if problem != "" {
-			k.status = problem
+			k.status, k.statusFailed = problem, true
 			return nil
 		}
 		cmd := p.confirmWork(passageWorkConfirmation{offer: *offer, target: k.scope.target, epoch: k.scope.epoch}, args)
 		if cmd == nil {
-			k.status = p.workNotice
+			k.status, k.statusFailed = p.workNotice, p.workNoticeFailed
 		} else {
 			k.receipt, k.status = p.local.WorkReceipt, ""
 		}
@@ -286,19 +288,19 @@ func (p *passageView) observeModelResult(result passageWorkResult) {
 		label += " · effort " + effort
 	}
 	if result.refused != "" && p.local.WorkReceipt == nil {
-		p.notice = k.outcome(label + " refused · " + displaytext.SingleLine(result.refused))
+		p.fail(k.outcome(label + " refused · " + displaytext.SingleLine(result.refused)))
 		p.modelPicker = nil
 		return
 	}
 	got := result.receipt
 	matched := result.err == nil && got.ActionID == r.ID && got.Target == r.Target && got.Epoch == r.Epoch
 	if !matched || p.local.WorkReceipt != nil {
-		k.status = label + " · result unknown"
+		k.status, k.statusFailed = label+" · result unknown", true
 		if matched {
 			k.status = label + " " + got.State
 		}
 		if k.dismissed {
-			p.notice = k.outcome(k.status + " · check result in model")
+			p.fail(k.outcome(k.status + " · check result in model"))
 		}
 		return
 	}
@@ -308,13 +310,13 @@ func (p *passageView) observeModelResult(result passageWorkResult) {
 		message += " · " + displaytext.NativeActionReason(got.Reason)
 	}
 	if r.Action.Operation == "model.set" && got.State == "applied" && !k.dismissed && !k.stale && p.modelScope() == scope {
-		k.applied, k.model, k.status = message, model, "reading allowed efforts…"
+		k.applied, k.model, k.status, k.statusFailed = message, model, "reading allowed efforts…", false
 		k.waiting, k.priorRead = true, p.latestReading
 		return
 	}
-	p.notice = k.outcome(message)
+	p.result(k.outcome(message), got.State != "applied")
 	if k.stale || p.modelScope() != scope {
-		p.notice += " · original writer"
+		p.appendResult(" · original writer")
 	}
 	p.modelPicker = nil
 }
@@ -324,7 +326,7 @@ func (p *passageView) modelPanel() *passagePanel {
 		return nil
 	}
 	k := p.modelPicker
-	panel := &passagePanel{title: "model", fill: p.ground.raise, hint: "esc close"}
+	panel := &passagePanel{title: "model", fill: p.ground.raise, hint: "esc close", status: k.status, statusFailed: k.statusFailed || k.stale}
 	add := func(label string) {
 		panel.rows = append(panel.rows, line{{text: "  " + displaytext.SingleLine(label)}})
 	}
@@ -335,12 +337,11 @@ func (p *passageView) modelPanel() *passagePanel {
 		if k.stale {
 			add("original writer · " + k.scope.target.Profile)
 		}
-		add(defaultLabel(k.status, "checking result…"))
+		panel.status = defaultLabel(k.status, "checking result…")
 		add("r  check result")
 		return panel
 	}
 	if k.stale || k.waiting {
-		add(k.status)
 		if p.local.Switch != nil {
 			add("p  check provider handoff")
 		}
@@ -373,6 +374,5 @@ func (p *passageView) modelPanel() *passagePanel {
 	} else if len(p.switchOptions()) > 0 {
 		add("p  change provider…")
 	}
-	panel.status = displaytext.SingleLine(k.status)
 	return panel
 }

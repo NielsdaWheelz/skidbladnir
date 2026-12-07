@@ -34,7 +34,6 @@ type conversationPicker struct {
 	problem        string
 	confirmRemoval *api.AgentWorktreeRemoval
 	layoutCommands *layoutCommandPicker
-	worktreeNotice string
 	worktreeOffer  *worktreeRemoval
 
 	anchor                        browserRowKey
@@ -45,6 +44,7 @@ type conversationPicker struct {
 	lifecycle                     *lifecycleMenu
 	changes                       *savedChangeMenu
 	changeResult                  *savedChangeResult
+	changeOperation               statusOperation
 	sendingChange, planning       bool
 	confirmDelete                 *api.AgentConversationRow
 	page                          api.AgentConversationPage
@@ -193,7 +193,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 		return m.worktreeLines(p, capacity, width)
 	case p.history != nil:
 		if reason := m.savedScopeProblem(p.scope); reason != "" {
-			return []line{{{text: "saved history unavailable · " + reason}}}
+			return []line{{{text: "saved history", bold: true}}}
 		}
 		return p.history.lines(*p.target, capacity, width)
 	case p.changes != nil:

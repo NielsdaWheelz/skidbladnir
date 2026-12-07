@@ -28,20 +28,25 @@ import (
 )
 
 type attachmentPreview struct {
-	name, body string
-	top        int
-	cancel     context.CancelFunc
+	name, body, problem string
+	top                 int
+	cancel              context.CancelFunc
 }
 
 type attachmentPreviewRead struct {
 	slot    **attachmentPreview
 	preview *attachmentPreview
 	body    string
+	err     error
 }
 
 // A late completion belongs only to the dialog that requested it.
 func (r attachmentPreviewRead) apply() {
 	if *r.slot != r.preview {
+		return
+	}
+	if r.err != nil {
+		r.preview.body, r.preview.problem = "", reviewError(r.err)
 		return
 	}
 	if r.body == "" {
@@ -132,10 +137,7 @@ func readAttachmentPreview(parent context.Context, slot **attachmentPreview, par
 	return func() tea.Msg {
 		defer cancel()
 		body, err := inspectAttachment(ctx, part, snapshot)
-		if err != nil {
-			body = displaytext.SingleLine(reviewError(err))
-		}
-		return attachmentPreviewRead{slot, v, body}
+		return attachmentPreviewRead{slot, v, body, err}
 	}
 }
 

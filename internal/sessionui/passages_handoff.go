@@ -51,13 +51,13 @@ func (p *passageView) openSwitch() tea.Cmd {
 		return p.checkSwitch()
 	}
 	if p.local.Dirty || p.local.Conflict || p.local.Edit != nil || p.editing || p.sending || p.local.Delivery != nil || p.local.SideChat != nil {
-		p.notice = "finish the pending draft or delivery before switching"
+		p.fail("finish the pending draft or delivery before switching")
 		return nil
 	}
 	p.switchChoices = p.switchOptions()
 	p.switchRow = 0
 	if len(p.switchChoices) == 0 {
-		p.notice = "no other provider profile is available"
+		p.fail("no other provider profile is available")
 	}
 	return nil
 }
@@ -76,7 +76,7 @@ func (p *passageView) switchKey(key string) tea.Cmd {
 		if !slices.ContainsFunc(p.switchOptions(), func(current api.Profile) bool {
 			return current.Key == profile.Key && current.AccountScope == profile.AccountScope && current.Provider == profile.Provider
 		}) {
-			p.notice = "provider profile changed · select it again"
+			p.fail("provider profile changed · select it again")
 			return nil
 		}
 		p.local.Switch = &passageSwitch{newUUID(), profile.Key, profile.AccountScope, *p.latest.Target, p.latest.Epoch}
@@ -101,7 +101,8 @@ func (p *passageView) checkSwitch() tea.Cmd {
 			break
 		}
 	}
-	p.switchBusy, p.notice = true, "switching provider…"
+	p.switchBusy = true
+	p.inform("switching provider…")
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 45*time.Second)
 		defer cancel()
@@ -143,28 +144,28 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	receipt, ok := event.result.Value.(api.AgentSwitchReceipt)
 	if !ok || receipt.State == "unknown" {
 		if failure := event.result.Error; failure != nil && failure.Code == "AgentLaunchConflict" {
-			p.notice = "switch id belongs to another request"
+			p.fail("switch id belongs to another request")
 			p.local.Switch = nil
 			p.persist()
 		} else if failure != nil && failure.Code == "AgentSwitchRefused" {
-			p.notice = "could not switch · " + strings.TrimPrefix(reviewError(failure), "provider switch refused: ")
+			p.fail("could not switch · " + strings.TrimPrefix(reviewError(failure), "provider switch refused: "))
 			p.local.Switch = nil
 			p.persist()
 		} else if failure != nil {
-			p.notice = "switch unconfirmed · " + reviewError(failure) + " · /switch checks again"
+			p.fail("switch unconfirmed · " + reviewError(failure) + " · /switch checks again")
 		} else {
-			p.notice = "switch unconfirmed · /switch checks the same request"
+			p.fail("switch unconfirmed · /switch checks the same request")
 		}
 		return nil
 	}
 	if receipt.State != "created" || receipt.Target == nil {
-		p.notice = "could not switch · " + displaytext.SingleLine(receipt.Reason)
+		p.fail("could not switch · " + displaytext.SingleLine(receipt.Reason))
 		p.local.Switch = nil
 		p.persist()
 		return nil
 	}
 	if receipt.ID != attempt.ID || p.ref.ConversationID == "" || *receipt.Target != p.ref.Target() || receipt.Thread != p.ref.ConversationID {
-		p.notice = "provider switch receipt does not match this conversation"
+		p.fail("provider switch receipt does not match this conversation")
 		return nil
 	}
 	page := event.receiver
@@ -179,12 +180,12 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 		return p.read(passageLatest, "", nil)
 	}
 	if page == nil || page.Target == nil || page.Target.Profile != attempt.Profile || page.Target.Account != attempt.Account || page.Epoch == attempt.Epoch {
-		p.notice = "provider ready · receiving visit unverified · /switch checks again"
+		p.fail("provider ready · receiving visit unverified · /switch checks again")
 		return nil
 	}
 	recipient, ok := p.currentVisitRecipient(*page)
 	if !ok {
-		p.notice = "provider ready · receiving profile unverified · /switch checks again"
+		p.fail("provider ready · receiving profile unverified · /switch checks again")
 		return nil
 	}
 	// This reader still owns the same journal and attachment cache. Commit its
@@ -206,7 +207,7 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	p.profile, p.tabWriter = attempt.Profile, page.Target.Foreground
 	p.work, p.reveal, p.follow, p.reading = nil, nil, true, false
 	p.windowGeneration++
-	p.notice = "provider switched"
+	p.inform("provider switched")
 	if p.visible() && m.rail.client != nil {
 		m.setTab(m.currentTab(), p.tabTarget())
 	}
@@ -298,7 +299,7 @@ func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
 		dir := filepath.Join(p.stateDir, "passage-viewer", ref.Handle())
 		entries, err := os.ReadDir(dir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			p.notice = "could not open the original draft"
+			p.fail("could not open the original draft")
 			return
 		}
 		for _, entry := range entries {
@@ -312,7 +313,7 @@ func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
 			}
 			var local passageEditorState
 			if err != nil || json.Unmarshal(raw, &local) != nil {
-				p.notice = "could not open the original draft"
+				p.fail("could not open the original draft")
 				return
 			}
 			hasSelection := len(local.MainAttachments)+len(local.NoteAttachments)+len(local.NoteThreads)+len(local.MainThreads) > 0
@@ -321,7 +322,7 @@ func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
 				continue
 			}
 			if source != nil {
-				p.notice = "several original viewers have drafts · open the worktree in the original viewer"
+				p.fail("several original viewers have drafts · open the worktree in the original viewer")
 				return
 			}
 			source = &passageView{local: local, journal: path}
@@ -336,6 +337,6 @@ func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
 		return
 	}
 	if err := p.receiveSwitch(move.ID, source); err != nil {
-		p.notice = err.Error()
+		p.fail(err.Error())
 	}
 }

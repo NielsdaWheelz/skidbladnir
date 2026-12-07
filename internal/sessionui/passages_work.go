@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -62,6 +61,7 @@ type passageWorkReceipt struct {
 }
 
 type passageWorkResult struct {
+	statusOperation
 	view    *passageView
 	id      string
 	receipt api.ReviewReceipt
@@ -304,7 +304,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 			if at >= 0 {
 				return p.openOfferedAction(offers[at])
 			}
-			p.workNotice = "control changed · select it again"
+			p.workNotice, p.workNoticeFailed = "control changed · select it again", true
 		}
 		return nil
 	}
@@ -388,11 +388,11 @@ func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.Revi
 		!slices.ContainsFunc(page.AvailableActions, func(offer api.ReviewAvailableAction) bool {
 			return reflect.DeepEqual(offer, confirm.offer)
 		}) {
-		p.workNotice = "control changed · choose it again"
+		p.workNotice, p.workNoticeFailed = "control changed · choose it again", true
 		return nil
 	}
 	if p.local.WorkReceipt != nil {
-		p.workNotice = "check the previous control result first"
+		p.workNotice, p.workNoticeFailed = "check the previous control result first", true
 		return nil
 	}
 	if confirm.offer.Operation == "queue.edit" {
@@ -415,7 +415,7 @@ func (p *passageView) startConfirmedWork(target api.ReviewTarget, epoch string, 
 
 func (p *passageView) submitWorkReceipt(pending *passageWorkReceipt) tea.Cmd {
 	if p.local.WorkReceipt != nil {
-		p.workNotice = "a control is waiting · check result"
+		p.workNotice, p.workNoticeFailed = "a control is waiting · check result", true
 		return nil
 	}
 	for _, offer := range p.latest.AvailableActions {
@@ -433,7 +433,7 @@ func (p *passageView) submitWorkReceipt(pending *passageWorkReceipt) tea.Cmd {
 	}
 	if !p.persist() {
 		p.local.WorkReceipt = nil
-		p.workNotice = p.notice
+		p.workNotice, p.workNoticeFailed = p.resultText()
 		return nil
 	}
 	return p.workRequest(pending, true)
@@ -444,10 +444,12 @@ func (p *passageView) workRequest(pending *passageWorkReceipt, submit bool) tea.
 		return nil
 	}
 	p.workBusy = true
-	p.workNotice = "checking control receipt…"
+	p.workNotice, p.workNoticeFailed = "checking control receipt…", false
 	if submit {
-		p.workNotice = "submitting control…"
+		p.workNotice, p.workNoticeFailed = "submitting control…", false
 	}
+	operation := p.browser.status.begin()
+	p.workOperation = operation
 	return func() tea.Msg {
 		method := http.MethodGet
 		var body any
@@ -464,7 +466,7 @@ func (p *passageView) workRequest(pending *passageWorkReceipt, submit bool) tea.
 		path := "/v1/review-input/" + pending.ID
 		err := p.client.Review(p.ctx, pending.Target.Session.Machine, method, path, body, &receipt)
 		var failure *fleetclient.Failure
-		result := passageWorkResult{view: p, id: pending.ID}
+		result := passageWorkResult{statusOperation: operation, view: p, id: pending.ID}
 		if submit && errors.As(err, &failure) {
 			rejected := failure.Dispatch == "not_sent"
 			if failure.Dispatch == "unknown" || failure.Code == "InvalidRequest" || failure.Code == "ReviewStale" {
@@ -488,27 +490,25 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 	if result.view != p || pending == nil || pending.ID != result.id {
 		return nil
 	}
-	if pending.ID != p.stopID && (p.work == nil || pending.Action.Operation == "message.edit") {
-		defer func() { p.notice = p.workNotice }()
-	}
-	if pending.ID == p.stopID {
-		defer func() {
+	defer func() {
+		summary := p.workNotice
+		failed := p.workNoticeFailed
+		if pending.ID == p.stopID {
 			if p.local.WorkReceipt != nil {
-				p.notice = p.stopLabel("stop unconfirmed · check result")
-				return
-			}
-			p.stopID = ""
-			if result.receipt.State == "applied" {
-				if p.notice == p.stopLabel("stopping") || p.notice == p.stopLabel("stop unconfirmed · check result") {
-					p.notice = ""
-				}
-				p.stopReceipt = actionCaption{text: p.stopLabel("stopped"), expires: p.now().Add(2 * time.Second)}
+				summary, failed = p.stopLabel("stop unconfirmed · check result"), true
 			} else {
-				p.notice = p.stopLabel(p.workNotice)
+				p.stopID = ""
+				if result.receipt.State == "applied" {
+					summary, failed = p.stopLabel("interrupt sent"), false
+				} else {
+					summary = p.stopLabel(summary)
+				}
 			}
-		}()
-	}
+		}
+		p.result(summary, failed)
+	}()
 	p.workBusy = false
+	p.workNoticeFailed = true
 	receipt := result.receipt
 	if result.refused != "" {
 		p.local.WorkReceipt = nil
@@ -520,11 +520,12 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 		return nil
 	}
 	if result.err != nil || receipt.ActionID != result.id || receipt.Target != pending.Target || receipt.Epoch != pending.Epoch {
-		p.workNotice = "control outcome unknown · check result"
+		p.workNotice, p.workNoticeFailed = "control outcome unknown · check result", true
 		return nil
 	}
 	switch receipt.State {
 	case "applied", "refused", "failed", "interrupted", "invalid", "conflict":
+		p.workNoticeFailed = receipt.State != "applied"
 		operation := pending.Action.Operation
 		if operation == "session.interrupt" {
 			operation = "interrupt current turn"
@@ -559,6 +560,7 @@ func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 			p.local.Fork = fork
 			p.local.WorkReceipt = pending
 			p.workNotice += " · could not save control receipt"
+			p.workNoticeFailed = true
 		} else if src := pending.Feedback; src != nil && p.note == src.Note && p.plainComposerText() == src.Text &&
 			(src.Note || p.latest.Editor != nil && p.latest.Editor.Revision == src.Revision) &&
 			(receipt.State == "applied" || receipt.Reason == "native_action_partial" && receipt.NativeID != "") {
@@ -613,9 +615,7 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		for i, text := range fork.Trust.lines(p.ref.Machine, "enter opens the conversation result", p.textW, p.height-4, &panel.top) {
 			stage(2+i, text)
 		}
-		if p.workNotice != "" {
-			stage(p.height-1, displaytext.SingleLine(p.workNotice))
-		}
+		p.paintModalFooter(stage, "esc back")
 		return
 	}
 	heading := map[string]string{"tasks": "tasks", "tools": "tools and settings", "queue": "queued messages"}[panel.destination]
@@ -632,9 +632,9 @@ func (p *passageView) paintWork(stage func(int, string)) {
 	rows := p.destinationRows()
 	workAt := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id })
 	end := p.height - 3
+	hint := "esc back"
 	if panel.confirm != nil && panel.confirm.offer.Operation == "queue.edit" && panel.confirm.queueBase == "" {
 		stage(3, "reading the queued message…")
-		stage(end, "esc back")
 	} else if panel.confirm != nil {
 		if panel.confirm.queue != nil {
 			stage(end, fmt.Sprintf("alt+f files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
@@ -661,9 +661,10 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		for i, line := range output[panel.top:min(len(output), panel.top+height)] {
 			stage(3+i, line)
 		}
-		stage(end, "↑↓ scroll · esc back")
+		hint = "↑↓ scroll · esc back"
 	} else if !p.workScope(panel.target, panel.epoch) {
-		stage(3, "source changed or unavailable · esc returns to chat")
+		p.paintModalFooter(stage, "esc back")
+		return
 	} else if panel.controls {
 		if workAt >= 0 {
 			label := defaultLabel(rows[workAt].work.Label, rows[workAt].work.Kind)
@@ -701,7 +702,7 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		if len(offers) == 0 {
 			stage(4, "no actions available for this item")
 		}
-		stage(end, "↑↓ select · enter review · esc back")
+		hint = "↑↓ select · enter review · esc back"
 	} else {
 		at := workAt
 		first := max(0, at-max(1, end-4)+1)
@@ -744,26 +745,19 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		if panel.destination == "tasks" {
 			help = "↑↓ select · enter inspect · → actions · esc back"
 		}
-		stage(end, help)
+		hint = help
 	}
 	if pending := p.local.WorkReceipt; pending != nil && panel.confirm == nil && (pending.Destination == panel.destination || pending.Destination == "") {
-		stage(p.height-2, displaytext.SingleLine("r check result · "+defaultLabel(pending.Label, pending.Action.Operation)+" "+pending.Action.TargetID))
-		panel.hits[p.height-2] = func() tea.Cmd {
+		stage(end, displaytext.SingleLine("r check result · "+defaultLabel(pending.Label, pending.Action.Operation)+" "+pending.Action.TargetID))
+		panel.hits[end] = func() tea.Cmd {
 			if p.local.WorkReceipt != nil && p.local.WorkReceipt.ID == pending.ID {
 				return p.checkControl()
 			}
 			return nil
 		}
 	} else if p.local.Fork != nil && panel.confirm == nil {
-		stage(p.height-2, "o open conversation result")
-		panel.hits[p.height-2] = func() tea.Cmd { return p.workKey(tea.KeyPressMsg{Code: 'o'}) }
+		stage(end, "o open conversation result")
+		panel.hits[end] = func() tea.Cmd { return p.workKey(tea.KeyPressMsg{Code: 'o'}) }
 	}
-	if !p.workCurrent && p.local.WorkReceipt == nil {
-		stage(p.height-2, "live work unavailable · controls paused")
-	}
-	if p.workNotice != "" {
-		stage(p.height-1, displaytext.SingleLine(p.workNotice))
-	} else if p.notice != "" {
-		stage(p.height-1, displaytext.SingleLine(p.notice))
-	}
+	p.paintModalFooter(stage, hint)
 }

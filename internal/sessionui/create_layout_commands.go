@@ -76,7 +76,7 @@ func (m *model) settleLayoutCommand(msg layoutCommandMsg) {
 	menu.busy = false
 	if !msg.result.OK {
 		menu.layout = api.WorktreeLayout{}
-		menu.problem = msg.result.Error.Code + " · refresh to inspect the current commands"
+		menu.problem = reviewError(msg.result.Error) + " · refresh to inspect the current commands"
 		return
 	}
 	menu.layout = msg.result.Value.(api.WorktreeLayout)
@@ -97,15 +97,15 @@ func (m *model) layoutCommandKeys(p *conversationPicker) []key {
 		return keys
 	}
 	if menu.count() > 1 {
-		keys = append(keys, key{keys: []string{"tab"}, show: "tab", label: "next command", act: func(*model) tea.Cmd {
+		keys = append(keys, key{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "next command", act: func(*model) tea.Cmd {
 			menu.selected = (menu.selected + 1) % menu.count()
 			menu.scroll = 0
 			return nil
 		}})
 	}
 	keys = append(keys,
-		key{keys: []string{"up"}, show: "↑↓", label: "scroll", act: func(*model) tea.Cmd { menu.scroll = max(0, menu.scroll-1); return nil }},
-		key{keys: []string{"down"}, act: func(m *model) tea.Cmd {
+		key{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "scroll", act: func(*model) tea.Cmd { menu.scroll = max(0, menu.scroll-1); return nil }},
+		key{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd {
 			chrome := m.chrome()
 			width := max(1, chrome.rowWidth-rowNameStart)
 			capacity := m.fold.capacity(chrome.body)
@@ -144,10 +144,8 @@ func (menu *layoutCommandPicker) lines(capacity, width int) []line {
 	switch {
 	case menu.busy:
 		return append(lines, line{{text: "waiting for host", role: quietRole}})
-	case menu.problem != "":
-		return append(lines, line{{text: menu.problem, role: goldRole}})
-	case menu.count() == 0 && menu.layout.Problem != "":
-		return append(lines, line{{text: menu.layout.Problem, role: goldRole}})
+	case menu.problem != "" || menu.count() == 0 && menu.layout.Problem != "":
+		return lines
 	case menu.count() == 0:
 		return append(lines, line{{text: "no project-defined worktree commands", role: quietRole}})
 	}
@@ -155,9 +153,6 @@ func (menu *layoutCommandPicker) lines(capacity, width int) []line {
 	status := "unapproved"
 	if selected.SHA256 != "" {
 		status = "stale approval"
-		if menu.layout.Problem != "" {
-			status += " · " + menu.layout.Problem
-		}
 	} else if approved {
 		status = "approved"
 	}

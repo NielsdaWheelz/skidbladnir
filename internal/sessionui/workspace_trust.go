@@ -38,7 +38,7 @@ func inspectWorkspace(ctx context.Context, client *fleetclient.Client, host mach
 		Operation: "workspace-trust", TrustVerb: "inspect", Scratch: scratch, MachineID: host, Profile: profile, CWD: cwd, TrustLaunchID: launchID,
 	})
 	if !result.OK {
-		return nil, "could not verify workspace trust on the selected host · " + displaytext.SingleLine(result.Error.Code)
+		return nil, "could not verify workspace trust on the selected host · " + displaytext.SingleLine(reviewError(result.Error))
 	}
 	view := result.Value.(api.AgentWorkspaceTrustView)
 	if view.Account != account {
@@ -212,8 +212,8 @@ func (m *model) createTrustKeys() []key {
 		escapeLabel = "park draft"
 	}
 	keys := []key{
-		{keys: []string{"up"}, act: func(m *model) tea.Cmd { m.form.trustOffset = max(0, m.form.trustOffset-1); return nil }},
-		{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.form.trustOffset++; return nil }},
+		{keys: []string{"up"}, keepsResult: true, act: func(m *model) tea.Cmd { m.form.trustOffset = max(0, m.form.trustOffset-1); return nil }},
+		{keys: []string{"down"}, keepsResult: true, act: func(m *model) tea.Cmd { m.form.trustOffset++; return nil }},
 		{keys: []string{"esc"}, show: "esc", label: escapeLabel, keep: true,
 			act: func(m *model) tea.Cmd {
 				if view.State == "unknown" {
