@@ -184,7 +184,7 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
         "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
         "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
         "attachments", "thread_references", "verified_thread_references", "source_segments", "source_offsets",
-        "output_schema", "automatic", "home", "mcp_app_source", "message_question",
+        "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive",
     }:
         return False
     if "message_question" in request and (
@@ -341,6 +341,7 @@ class Worker:
         requested_model: str = "",
         qualified_operations: frozenset[str] = frozenset(),
         additional_directories: tuple[str, ...] = (),
+        interactive_only: bool = False,
     ) -> None:
         from ._session_interaction import SessionInteraction
 
@@ -351,6 +352,7 @@ class Worker:
         )
         self.requested_model = requested_model
         self.additional_directories = additional_directories
+        self.interactive_only = interactive_only
         self.checkout_record: Path | None = None
         self.pending_checkout_roots: set[str] = set()
         self.socket_name = ""
@@ -2085,6 +2087,11 @@ class Worker:
         entry, fresh = self.inputs.reserve(self._journal_request(request))
         if not fresh:
             return self.inputs.receipt(entry)
+        if self.interactive_only and (
+            request.get("interactive") is not True or request.get("automatic") or request.get("scope") == "child"
+        ):
+            self._record(action, "refused", reason="account_unverified")
+            return self.inputs.receipt(entry)
         if app := request.get("mcp_app_source"):
             from . import _mcp_apps
 
@@ -3509,6 +3516,7 @@ class Worker:
                             "answer",
                             "note",
                             "attachments",
+                            "interactive",
                         }
                         or not isinstance(note, str)
                         or len(answer.encode()) + len(note.encode()) > BRIEF_BYTES
@@ -3516,7 +3524,10 @@ class Worker:
                         or "\0" in note
                     ):
                         response = {"state": "invalid"}
+                    elif self.interactive_only and request["op"] == "interaction-answer" and request.get("interactive") is not True:
+                        response = {"state": "unavailable"}
                     else:
+                        request.pop("interactive", None)
                         if not note:
                             request.pop("note", None)
                         prompt = next(
@@ -3862,9 +3873,9 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     executable = Path(command).resolve(strict=True)
     subscriber = None
     if options.provider == "antigravity":
-        from ._worker_qualification import AntigravitySubscriber
+        from ._worker_qualification import AntigravityQualification
 
-        subscriber = AntigravitySubscriber.for_launch(executable, options.agy_account)
+        subscriber = AntigravityQualification.for_launch(executable, options.agy_account, options.agy_active)
         if not subscriber:
             raise LaunchRefused("subscriber_unverified")
         check_operations = subscriber.operations
@@ -3889,6 +3900,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         requested_model=options.model or "",
         qualified_operations=qualified,
         additional_directories=tuple(map(str, options.add_dir)),
+        interactive_only=options.agy_active,
     )
     from ._question_history import QuestionFiles
     from ._retained_conversations import scope
@@ -3898,7 +3910,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     try:
         if subscriber:
             profile_home = Path.home() / ".gemini"
-            worker.input_account = subscriber.account
+            worker.input_account = subscriber.account or scope("Antigravity", profile_home)
         else:
             worker.input_account = scope(options.provider.title(), profile_home)
         worker.session.question_files = QuestionFiles(
@@ -4412,7 +4424,9 @@ def main() -> None:
     parser.add_argument("--managed-execution", action="version", version=_EXECUTION_BACKEND)
     parser.add_argument("--passage-protocol", action="version", version=_PASSAGE_PROTOCOL)
     parser.add_argument("provider", choices=("codex", "claude", "antigravity"))
-    parser.add_argument("--agy-account")
+    agy_account = parser.add_mutually_exclusive_group()
+    agy_account.add_argument("--agy-account")
+    agy_account.add_argument("--agy-active", action="store_true")
     if checking:
         parser.add_argument("executable", type=Path)
         parser.add_argument("--resume", action="store_true")
@@ -4442,8 +4456,8 @@ def main() -> None:
     parser.add_argument("--approval-policy")
     parser.add_argument("--sandbox")
     options = parser.parse_args(sys.argv[2:] if checking else None)
-    if options.agy_account and options.provider != "antigravity":
-        parser.error("--agy-account requires antigravity")
+    if (options.agy_account or options.agy_active) and options.provider != "antigravity":
+        parser.error("Antigravity account options require antigravity")
     if options.provider == "antigravity" and (
         options.worktree or options.add_dir or options.permission_mode or options.approval_policy or options.sandbox
     ):
@@ -4500,6 +4514,13 @@ def main() -> None:
                 if refusal == "additional_directories_unverified"
                 else 1
             )
+        if options.agy_active:
+            from ._worker_antigravity import check_interactive_settings
+
+            try:
+                check_interactive_settings(Path.home())
+            except LaunchRefused:
+                raise SystemExit(1) from None
         if refusal := _check_additional_directories(options):
             raise SystemExit(81 if refusal == "additional_directory_trust_required" else 82)
         if options.workspace is not None and options.provider == "claude":

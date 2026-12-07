@@ -94,27 +94,28 @@ Profile = Mapping[str, object]
 
 
 @dataclass(frozen=True)
-class AntigravitySubscriber:
-    """A reviewed stock build and account, checked again on its live ACP connection."""
+class AntigravityQualification:
+    """A reviewed stock build and its allowed account policy."""
 
-    account: str
+    account: str | None
     executable_sha256: str
-    tier: str
+    tier: str | None
 
     @classmethod
-    def for_launch(cls, executable: Path, account: str | None) -> AntigravitySubscriber | None:
-        if not account or not _SHA256.fullmatch(account):
-            return None
+    def for_launch(cls, executable: Path, account: str | None, active: bool) -> AntigravityQualification | None:
         registry = json.loads(files(__package__).joinpath(_REGISTRY).read_bytes())
-        rows = [p for p in registry["antigravity_subscribers"]
-                if p["account"] == account and _SHA256.fullmatch(p["receipt"])]
-        if not rows:
-            return None
         digest = _native_digest(executable)
         if digest is None:
             return None
-        for row in rows:
-            if row["executable_sha256"] == digest and row["tier"]:
+        if active:
+            if account is None and digest in registry["antigravity_active_executables"]:
+                return cls(None, digest, None)
+            return None
+        if not account or not _SHA256.fullmatch(account):
+            return None
+        for row in registry["antigravity_subscribers"]:
+            if (row["account"] == account and _SHA256.fullmatch(row["receipt"])
+                    and row["executable_sha256"] == digest and row["tier"]):
                 return cls(account, digest, row["tier"])
         return None
 
@@ -324,8 +325,8 @@ def qualification_checker(
     # Starting or reopening the chosen native program is a basic session action.
     # Native open still checks its selected account, workspace and actual thread.
     if provider == "antigravity":
-        subscriber = AntigravitySubscriber.for_launch(executable, options.agy_account)
-        return subscriber.operations if subscriber else lambda effective=None: frozenset()
+        qualification = AntigravityQualification.for_launch(executable, options.agy_account, options.agy_active)
+        return qualification.operations if qualification else lambda effective=None: frozenset()
     if provider not in _ACCOUNT_ENV:
         return lambda effective=None: frozenset()
     home = Path.home()

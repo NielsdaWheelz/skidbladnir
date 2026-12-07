@@ -49,11 +49,20 @@ const (
 )
 
 type Profile struct {
-	Interfaces   []LaunchMode `json:"interfaces"`
-	AccountScope string       `json:"accountScope,omitempty"`
-	Key          string       `json:"key"`
-	Label        string       `json:"label"`
-	Provider     string       `json:"provider,omitempty"`
+	Interfaces          []LaunchMode `json:"interfaces"`
+	AccountScope        string       `json:"accountScope,omitempty"`
+	ManagedAccountScope string       `json:"managedAccountScope,omitempty"`
+	Key                 string       `json:"key"`
+	Label               string       `json:"label"`
+	Provider            string       `json:"provider,omitempty"`
+}
+
+// RetainedAccountScope selects the provider scope used by the managed picker.
+func (profile Profile) RetainedAccountScope() string {
+	if profile.ManagedAccountScope != "" {
+		return profile.ManagedAccountScope
+	}
+	return profile.AccountScope
 }
 
 func (mode LaunchMode) Valid() bool { return mode == LaunchNative || mode == LaunchManaged }

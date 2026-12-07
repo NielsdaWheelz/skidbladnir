@@ -138,6 +138,7 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		ExpectedAccount:  request.ExpectedAccount,
 		DefaultsRevision: request.DefaultsRevision,
 		ResumeFrom:       request.ResumeFrom,
+		Interactive:      request.Interactive && request.Parent == nil && !request.Delegate,
 
 		RequireGitProject: request.RequireGitProject, WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,
 		AdditionalDirectories: request.AdditionalDirectories,
@@ -580,6 +581,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
 			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: input.Attachments,
 			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
+			Interactive: request.Interactive && input.Target.Foreground.Provider == "Antigravity",
 		}
 		if input.Payload != "" {
 			if len(input.PullRequests) > 0 {

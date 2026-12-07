@@ -797,8 +797,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         from ._scratch import registration
 
         visible = [row for row in page["conversations"] if bind_row(row)]
-        # A native provider may discard its empty thread at exit. The app still owns
-        # its parked editor and lifecycle. Native archive actions require a native row.
+        # The app retains empty visits other providers discard. Antigravity's
+        # picker is entirely app-owned because ACP does not bind a subscriber.
         present = {r["conversation"]["thread"] for r in visible}
         if included is None and not options.operation and not options.page_kind:
             candidates = [selected] if thread else records
@@ -818,7 +818,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                         states[known["native"]].get("title") or known["title"], known["cwd"], app,
                     ))
                     or not accepts(known["native"], False)
-                    or not AppHistory.empty_visit(options.results, known)
+                    or provider != "Antigravity" and not AppHistory.empty_visit(options.results, known)
                 ):
                     continue
                 extra = _row(
@@ -855,7 +855,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 if lifecycle["state"] == "archived":
                     row["archived"] = True
                     row.pop("pinOperation", None)
-            if not row["archived"] and (
+            if provider != "Antigravity" and not row["archived"] and (
                 not row.get("pinned") or row.get("lifecycle", {}).get("pinnedAt")
             ):
                 row.setdefault("pinned", False)
@@ -904,6 +904,10 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         raise ArchiveError("unsupported")
     if options.after and not options.page_kind:
         raise ArchiveError("unsupported")
+    if provider == "Antigravity":
+        if options.operation or options.page_kind or options.move:
+            raise ArchiveError("unsupported")
+        return project({"conversations": [], "truncated": False})
     async def read_history(home: ArchiveHome, page: dict[str, Any]) -> dict[str, Any]:
         result = await _reference_page(home, thread, options.after, page, options.results, selected, preview=preview)
         if preview:
@@ -989,7 +993,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
 
 def main(arguments: list[str]) -> None:
     parser = argparse.ArgumentParser(description="read retained local conversation metadata")
-    parser.add_argument("provider", choices=("codex", "claude"))
+    parser.add_argument("provider", choices=("codex", "claude", "antigravity"))
     parser.add_argument("--account-home", type=Path, required=True)
     parser.add_argument("--expected-account", required=True)
     parser.add_argument("--executable", type=Path, required=True)

@@ -68,6 +68,7 @@ type agentLaunchSettings struct {
 	CommandDigest           string  `json:"commandDigest"`
 
 	AdditionalDirectories []string      `json:"additionalDirectories,omitempty"`
+	ActiveAntigravity     bool          `json:"activeAntigravity,omitempty"`
 	Family                sessionFamily `json:"family,omitzero"`
 	Label                 string        `json:"label,omitempty"`
 	Objective             string        `json:"objective,omitempty"`
@@ -561,6 +562,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	if !api.ValidUUID(id) {
 		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")
 	}
+	if request.Interactive && (!ordinary || provider != "" || account != "" || from != nil || transfer != nil) {
+		return api.AgentLaunchReceipt{}, errors.New("interactive launch requires an explicit user start")
+	}
 	if err := manager.acquire(ctx); err != nil {
 		return api.AgentLaunchReceipt{}, err
 	}
@@ -641,9 +645,11 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: request.SessionProtocol, Conversation: request.Conversation,
 			Profile: original.Profile, CWD: original.CWD, Model: original.Model, Effort: original.Effort,
 			AdditionalDirectories: original.AdditionalDirectories,
+			Interactive:           request.Interactive && original.ActiveAntigravity,
 		}
 	}
 	var newPermission string
+	accountPinned := request.ExpectedAccount != "" && request.DefaultsRevision == "" && request.Conversation == nil
 	modelSet, effortSet := request.Model != nil, request.Effort != nil
 	var remember *api.NewThreadSelection
 	if ordinary && request.Conversation == nil && request.ForkFrom == nil && request.DelegationModes == nil {
@@ -700,6 +706,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		input.Objective = *request.Objective
 	}
 	cwd, profile, err := manager.validateCreate(input)
+	activeAntigravity := request.Interactive && profile.Provider == agentruntime.ProviderAntigravity && !accountPinned
 	if err == nil {
 		birth.Provider = profile.Provider.String()
 		birth.Account, err = agentruntime.AccountScope(profile)
@@ -717,7 +724,12 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		input.Worker.SwitchThread = c.Thread
 		request.Conversation = c
 	}
-	if err == nil && request.ExpectedAccount != "" && request.ExpectedAccount != birth.Account {
+	configuredAccount := birth.Account
+	if err == nil && activeAntigravity {
+		birth.Account, err = agentruntime.ActiveAntigravityScope(profile)
+	}
+	if err == nil && request.ExpectedAccount != "" && request.ExpectedAccount != birth.Account &&
+		(!activeAntigravity || c != nil || request.ExpectedAccount != configuredAccount) {
 		err = errors.New("the selected profile account changed")
 	}
 	if err == nil && request.NewWorktree && c != nil {
@@ -787,6 +799,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return err
 		}
 		launch := request
+		launch.Interactive = activeAntigravity
 		if transfer != nil && transfer.Destination.Native == "" {
 			launch.Conversation = nil
 		}
@@ -837,6 +850,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			PendingCheckout:         request.NewWorktree && homeTrustLaunch == "",
 			CommandDigest:           fmt.Sprintf("%x", sha256.Sum256([]byte(reopen))),
 			AdditionalDirectories:   roots,
+			ActiveAntigravity:       activeAntigravity,
 			Family:                  sessionFamily{Parent: input.Parent, Admission: input.Admission},
 			Label:                   input.OptionalTmuxName,
 			Objective:               input.Objective,

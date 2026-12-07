@@ -33,7 +33,9 @@ internal enum class LaunchMode(val wire: String) { Native("native"), Managed("ma
     val provider: AgentProvider? = null,
     val interfaces: List<String> = emptyList(),
     val accountScope: String? = null,
+    val managedAccountScope: String? = null,
 ) {
+    val retainedAccountScope get() = managedAccountScope ?: accountScope
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
         LaunchMode.entries.filter { it.wire in interfaces }.map { LaunchChoice.Agent(key, it) }
     val managed get() = LaunchMode.Managed.wire in interfaces && provider != AgentProvider.Unsupported

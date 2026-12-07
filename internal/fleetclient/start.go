@@ -220,7 +220,7 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		view, err := client.managedView(ctx, ref, request.Conversation, "")
 		if err == nil {
 			input := client.managedWrite(ctx, Request{
-				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: view.Epoch, Text: text, Conversation: request.Conversation,
+				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: view.Epoch, Text: text, Conversation: request.Conversation, Interactive: request.Interactive,
 			}, ref)
 			if input.OK {
 				receipt := input.Value.(api.ReviewReceipt)

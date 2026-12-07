@@ -14,7 +14,7 @@ import (
 // Local files follow field order. Explicit descriptors already have a position
 // under the same action, including when observing after local copies are gone.
 func interactionBody(request Request) (api.ReviewInteractionAnswer, []int, bool) {
-	in := api.ReviewInteractionAnswer{ActionID: request.AnswerActionID, Epoch: request.Epoch, SessionProtocol: api.ManagedSessionProtocol}
+	in := api.ReviewInteractionAnswer{ActionID: request.AnswerActionID, Epoch: request.Epoch, SessionProtocol: api.ManagedSessionProtocol, Interactive: request.Interactive}
 	if request.Observe && request.Text == "" {
 		in.ReceiptOnly = true
 		return in, nil, len(request.Attachments) == 0

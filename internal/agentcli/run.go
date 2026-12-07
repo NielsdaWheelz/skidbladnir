@@ -1449,6 +1449,15 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.help != "" {
 		return parsed.help.Print(stdout)
 	}
+	if !parsed.json && terminalFile(stdout) != nil {
+		switch parsed.request.Operation {
+		case "start":
+			parsed.request.Interactive = !parsed.delegate && parsed.request.ParentHandle == "" &&
+				(parsed.request.Interface == api.LaunchManaged || parsed.request.ResumeFrom != "")
+		case "send", "answer":
+			parsed.request.Interactive = true
+		}
+	}
 	if (parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil) && (parsed.request.Model != nil || parsed.request.Effort != nil) {
 		return render(parsed, fleetclient.Failed("selection_unqualified", "not_sent"), stdout, stderr)
 	}

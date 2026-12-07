@@ -78,7 +78,7 @@ func (manager *Manager) retainedPage(ctx context.Context, profile agentruntime.P
 	if profile.AuthHome != "" {
 		account.Home = profile.AuthHome
 	}
-	scope, err := agentruntime.AccountScope(account)
+	scope, err := retainedAccountScope(account)
 	if err != nil || expectedAccount != "" && scope != expectedAccount {
 		return api.AgentConversationPage{}, ErrRetainedUnavailable
 	}
@@ -92,6 +92,13 @@ func (manager *Manager) retainedPage(ctx context.Context, profile agentruntime.P
 		seen[ident.Thread] = true
 	}
 	return page, nil
+}
+
+func retainedAccountScope(profile agentruntime.Profile) (string, error) {
+	if profile.Provider == agentruntime.ProviderAntigravity {
+		return agentruntime.ActiveAntigravityScope(profile)
+	}
+	return agentruntime.AccountScope(profile)
 }
 
 func validRetainedRow(row api.AgentConversationRow, provider agentruntime.Provider, scope string) bool {
@@ -136,7 +143,11 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 	if profile.AuthHome != "" {
 		account.Home = profile.AuthHome
 	}
-	scope, err := agentruntime.AccountScope(account)
+	scopeFor := agentruntime.AccountScope
+	if mode == "--list-conversations" && operation == "" {
+		scopeFor = retainedAccountScope
+	}
+	scope, err := scopeFor(account)
 	if err != nil || expectedAccount != "" && expectedAccount != scope {
 		return errAccountCommandNotStarted
 	}
@@ -153,6 +164,8 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 		var options []string
 		if operation != "" {
 			options = []string{"--account-operation", operation}
+		} else if mode == "--list-conversations" && profile.Provider == agentruntime.ProviderAntigravity {
+			options = []string{"--agy-active"}
 		}
 		resolved, err := manager.qualifiedProfile(ctx, profile, false, options)
 		if err != nil {
@@ -198,7 +211,7 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 		return ErrRetainedUnavailable
 	}
 	current, found := manager.Profile(profile.Key)
-	observed, err := agentruntime.AccountScope(account)
+	observed, err := scopeFor(account)
 	if !found || current != profile || err != nil || observed != scope {
 		return ErrRetainedUnavailable
 	}
@@ -325,7 +338,10 @@ func (manager *Manager) describeConversation(ctx context.Context, thread string,
 	}
 	scope, err := agentruntime.AccountScope(profile)
 	if err != nil || scope != result.Account {
-		return ConversationDescriptor{}, ErrRetainedUnavailable
+		active, err := agentruntime.ActiveAntigravityScope(profile)
+		if err != nil || active != result.Account {
+			return ConversationDescriptor{}, ErrRetainedUnavailable
+		}
 	}
 	result.Provider = profile.Provider.String()
 	return result, nil

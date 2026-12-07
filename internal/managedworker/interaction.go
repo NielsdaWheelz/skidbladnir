@@ -11,6 +11,7 @@ func InteractionAnswer(op, id string, in api.ReviewInteractionAnswer) Request {
 	return Request{
 		Op: op, Thread: in.Target.Thread, Epoch: in.Epoch, InteractionID: id,
 		ActionID: in.ActionID, SessionProtocol: in.SessionProtocol, Answer: &in.Answer, Note: in.Note, Attachments: in.Attachments,
+		Interactive: in.Interactive && op == "interaction-answer",
 	}
 }
 

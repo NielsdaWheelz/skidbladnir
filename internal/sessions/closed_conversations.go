@@ -28,7 +28,7 @@ func (manager *Manager) closedConversations(ctx context.Context, profile agentru
 	if profile.AuthHome != "" {
 		account.Home = profile.AuthHome
 	}
-	scope, err := agentruntime.AccountScope(account)
+	scope, err := retainedAccountScope(account)
 	if err != nil {
 		return empty, ErrRetainedUnavailable
 	}
@@ -94,6 +94,24 @@ func (manager *Manager) closedConversations(ctx context.Context, profile agentru
 // account makes the page unavailable. Neither a title nor a writer receipt proves
 // that the current foreground has the conversation open.
 func (manager *Manager) liveAccountThreads(ctx context.Context, provider agentruntime.Provider, account string) ([]string, error) {
+	if provider == agentruntime.ProviderAntigravity {
+		writers, err := manager.savedWriters()
+		if err != nil {
+			return nil, err
+		}
+		boot, err := processinfo.BootIdentity()
+		if err != nil {
+			return nil, err
+		}
+		var live []string
+		for _, writer := range writers {
+			if writer.Conversation.MatchesAccount(provider.String(), account) && !manager.previousWriterExited(writer, boot) {
+				live = append(live, writer.Conversation.Thread)
+			}
+		}
+		slices.Sort(live)
+		return live, nil
+	}
 	server, panes, err := manager.writerPanes(ctx)
 	if err != nil {
 		return nil, err

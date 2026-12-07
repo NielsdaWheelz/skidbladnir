@@ -48,7 +48,7 @@ func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
 	client := m.client
 	req := fleetclient.Request{Operation: "start", Kind: fleetclient.LaunchAgent, MachineID: host, ID: newUUID(),
 		Profile: s.scope.profile, CWD: s.row.CWD, ExpectedAccount: s.scope.account, Conversation: &s.row.Conversation,
-		SelectedRetained: true, RestoreArchive: s.row.Archived}
+		SelectedRetained: true, RestoreArchive: s.row.Archived, Interactive: s.scope.provider == "Antigravity"}
 	return func() tea.Msg {
 		defer cancel()
 		msg := savedOpenRead{search: search, picker: p, request: req}
@@ -74,7 +74,7 @@ func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
 			peer := observed.Value.(fleetclient.Peer)
 			for _, session := range peer.Sessions {
 				ref := session.Ref.Reference
-				if ref.TmuxID != live.Pane.TmuxID || ref.IdentityToken != live.Pane.IdentityToken || ref.PaneID != live.Pane.PaneID || !managedSession(session) {
+				if ref.ConversationID != live.Pane.ConversationID || ref.TmuxID != live.Pane.TmuxID || ref.IdentityToken != live.Pane.IdentityToken || ref.PaneID != live.Pane.PaneID || !managedSession(session) {
 					continue
 				}
 				result := client.Execute(ctx, fleetclient.Request{Operation: "info", Ref: ref})

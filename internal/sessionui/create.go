@@ -273,7 +273,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if err != nil {
 		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
 	}
-	request := fleetclient.Request{Operation: "start", Interface: launch.mode, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}
+	request := fleetclient.Request{Operation: "start", Interface: launch.mode, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent, Interactive: launch.mode == api.LaunchManaged && m.form.parent == nil}
 	if launch.mode == api.LaunchNative && launch.profile != "" {
 		for _, p := range m.draftPeer().Profiles {
 			if p.Key == launch.profile {

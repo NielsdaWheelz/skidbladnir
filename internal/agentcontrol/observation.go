@@ -146,9 +146,13 @@ func (service *Service) ReviewTarget(machine string, session sessions.Session) (
 	if !found {
 		return target, nil
 	}
-	account, err := agentruntime.AccountScope(profile)
-	if err != nil {
-		return target, err
+	account := session.ConversationAccount
+	if account == "" {
+		var err error
+		account, err = agentruntime.AccountScope(profile)
+		if err != nil {
+			return target, err
+		}
 	}
 	target.Foreground = api.PeerForeground{Provider: a.Provider.String(), PID: int64(a.PID), StartIdentity: string(a.StartIdentity)}
 	target.Profile, target.Account = string(a.Profile), account

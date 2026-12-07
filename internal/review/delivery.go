@@ -287,6 +287,7 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 		CompactBeforeSend: req.CompactBeforeSend,
 		CompactCommand:    req.CompactCommand,
 		GoalCommand:       req.GoalCommand,
+		Interactive:       req.Interactive,
 		OutputSchema:      req.OutputSchema,
 		Automatic:         req.Automatic,
 		ThreadReferences:  req.ThreadReferences,

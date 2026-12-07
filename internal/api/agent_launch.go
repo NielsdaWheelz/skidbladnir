@@ -51,6 +51,7 @@ type AgentLaunchRequest struct {
 	ExpectedAccount  string             `json:"expectedAccount,omitempty"`
 	DelegationModes  *DelegationModes   `json:"delegationModes,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
+	Interactive      bool               `json:"interactive,omitempty"`
 
 	DelegatedWorktree    *DelegatedWorktree `json:"delegatedWorktree,omitempty"`
 	RequireGitProject    bool               `json:"requireGitProject,omitempty"`
@@ -67,6 +68,10 @@ type AgentLaunchRequest struct {
 // ValidInterface rejects a mismatched launch contract before any reservation.
 func (r AgentLaunchRequest) ValidInterface() bool {
 	if r.LaunchProtocol != AgentLaunchProtocol {
+		return false
+	}
+	if r.Interactive && (r.Parent != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
+		r.Interface != LaunchManaged && r.ResumeFrom == "") {
 		return false
 	}
 	if r.ResumeFrom != "" {

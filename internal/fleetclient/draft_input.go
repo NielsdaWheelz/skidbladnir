@@ -18,10 +18,19 @@ func (c *Client) DraftInputTarget(ctx context.Context, ref Reference, choice api
 	// A new conversation's public thread is its birth UUID. With an
 	// implicit profile, the host checks the chosen defaults revision at birth.
 	// This verified page then names the actual profile on that exact handle.
-	if !api.ValidUUID(launchID) || view.Target.Thread != launchID || view.Target.Account != choice.ExpectedAccount ||
+	if !api.ValidUUID(launchID) || view.Target.Thread != launchID ||
 		choice.Profile != "" && view.Target.Profile != choice.Profile ||
 		choice.Profile == "" && !api.ValidSHA256(choice.DefaultsRevision) {
 		return api.ReviewTarget{}, "", Failed("ReviewStale", "not_sent").Error
+	}
+	if view.Target.Account != choice.ExpectedAccount {
+		if !choice.Interactive || view.Target.Foreground.Provider != "Antigravity" {
+			return api.ReviewTarget{}, "", Failed("ReviewStale", "not_sent").Error
+		}
+		profile, failure := c.CheckAgentLaunch(ctx, ref.Machine, view.Target.Profile, api.LaunchManaged)
+		if failure != nil || profile.AccountScope != choice.ExpectedAccount || profile.ManagedAccountScope != view.Target.Account {
+			return api.ReviewTarget{}, "", Failed("ReviewStale", "not_sent").Error
+		}
 	}
 	return *view.Target, view.Epoch, nil
 }

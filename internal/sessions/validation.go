@@ -209,11 +209,15 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 			request.DelegatedWorktree != nil || request.NewWorktree || request.ForkFrom != nil || len(request.AdditionalDirectories) != 0 {
 			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "managed antigravity requires a qualified direct subscriber session")
 		}
-		account, err := agentruntime.AccountScope(profile)
-		if err != nil {
-			return "", "", newSessionError(ErrorProfileUnknown, "the enrolled antigravity account is unavailable")
+		if request.Interactive {
+			options = append(options, "--agy-active")
+		} else {
+			account, err := agentruntime.AccountScope(profile)
+			if err != nil {
+				return "", "", newSessionError(ErrorProfileUnknown, "the enrolled antigravity account is unavailable")
+			}
+			options = append(options, "--agy-account", account)
 		}
-		options = append(options, "--agy-account", account)
 	case agentruntime.ProviderCodex, agentruntime.ProviderClaude:
 	default:
 		return "", "", newSessionError(ErrorProfileUnknown, "this profile has no managed provider")

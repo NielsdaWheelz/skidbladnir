@@ -23,14 +23,16 @@ from ._session_interaction import SessionInteraction
 from .errors import LaunchRefused, ProtocolDefect, UnsupportedCapability
 from .worker import Outcome
 
+MANAGED_SETTINGS_DIRECTORY = "skid-managed"
+
 
 def _object(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _check_policy(home: Path, cwd: Path, grant: str) -> None:
+def _funding_settings(path: Path) -> dict[str, Any]:
     try:
-        settings = json.loads((home / ".gemini/antigravity-cli/settings.json").read_bytes())
+        settings = json.loads(path.read_bytes())
     except (OSError, ValueError):
         raise LaunchRefused("subscriber_funding_unverified") from None
     if (
@@ -44,6 +46,15 @@ def _check_policy(home: Path, cwd: Path, grant: str) -> None:
         or settings.get("allowNonWorkspaceAccess") is True
     ):
         raise LaunchRefused("subscriber_funding_unverified")
+    return settings
+
+
+def check_interactive_settings(home: Path) -> None:
+    _funding_settings(home / ".gemini/antigravity-cli" / MANAGED_SETTINGS_DIRECTORY / "settings.json")
+
+
+def _check_policy(settings_path: Path, cwd: Path, grant: str) -> None:
+    settings = _funding_settings(settings_path)
     trusted = settings.get("trustedWorkspaces")
     directory = str(cwd.resolve(strict=True))
     if not isinstance(trusted, list) or not any(
@@ -85,12 +96,14 @@ class AntigravityWorker:
     root_id = None  # ACP does not supply a parent prompt for asynchronous permissions.
 
     def __init__(
-        self, acp: AcpConnection, session: SessionInteraction, cwd: Path, home: Path, grant: str,
+        self, acp: AcpConnection, session: SessionInteraction, cwd: Path, home: Path, settings: Path,
+        grant: str,
     ) -> None:
         self._acp = acp
         self.session = session
         self._cwd = cwd
         self._home = home
+        self._settings = settings
         self._grant = grant
         self.review_workspace = str(cwd)
         self.thread_id = ""
@@ -183,7 +196,7 @@ class AntigravityWorker:
     async def retire_if_idle(self) -> bool:
         return not self.busy()
 
-    async def open(self, expected_account: str, tier: str, model: str | None,
+    async def open(self, expected_account: str | None, tier: str | None, model: str | None,
                    effort: str | None, resume: str | None) -> None:
         # T3 sends both initialize shapes. Some stock agents report version 2
         # while still using the v1 fields and authenticate method.
@@ -236,13 +249,15 @@ class AntigravityWorker:
         if resume and native != resume:
             raise LaunchRefused("wrong_conversation")
         metadata = _object(_object(opened.get("_meta")).get("antigravity"))
-        email = metadata.get("email")
-        if not isinstance(email, str) or not email.strip():
-            raise LaunchRefused("account_unverified")
-        identity = f"Antigravity\0{(self._home / '.gemini').resolve(strict=True)}\0{email.strip().lower()}"
-        if hashlib.sha256(identity.encode()).hexdigest() != expected_account:
-            raise LaunchRefused("account_unverified")
-        if not tier or _object(metadata.get("tier")).get("id") != tier:
+        if expected_account is not None:
+            email = metadata.get("email")
+            if not isinstance(email, str) or not email.strip():
+                raise LaunchRefused("account_unverified")
+            identity = f"Antigravity\0{(self._home / '.gemini').resolve(strict=True)}\0{email.strip().lower()}"
+            if hashlib.sha256(identity.encode()).hexdigest() != expected_account:
+                raise LaunchRefused("account_unverified")
+        effective_tier = _object(metadata.get("tier")).get("id")
+        if not isinstance(effective_tier, str) or not effective_tier or (tier is not None and effective_tier != tier):
             raise LaunchRefused("tier_unverified")
 
         self.thread_id = native
@@ -407,7 +422,7 @@ class AntigravityWorker:
             operation="request.answer", request_id=request.key, choices=choices,
         )
         try:
-            _check_policy(self._home, self._cwd, self._grant)
+            _check_policy(self._settings, self._cwd, self._grant)
         except (LaunchRefused, OSError):
             await request.respond(cancelled)
             raise ProtocolDefect("Antigravity launch authority changed") from None
@@ -420,7 +435,7 @@ class AntigravityWorker:
         self.validate_input(text, "send")
         text = text.text if isinstance(text, ComposedInput) else text
         try:
-            _check_policy(self._home, self._cwd, self._grant)
+            _check_policy(self._settings, self._cwd, self._grant)
         except (LaunchRefused, OSError):
             return Outcome("failed", "provider_refused")
         turn = _Prompt(asyncio.get_running_loop().create_future() if self._version_two else None)
@@ -489,9 +504,9 @@ async def open_antigravity(
     session: SessionInteraction,
     *,
     home: Path,
-    expected_account: str,
+    expected_account: str | None,
     executable_sha256: str,
-    tier: str,
+    tier: str | None,
     grant: str,
     model: str | None = None,
     effort: str | None = None,
@@ -499,15 +514,23 @@ async def open_antigravity(
 ) -> AsyncIterator[AntigravityWorker]:
     if not all(path.is_absolute() for path in (home, cwd, executable)):
         raise LaunchRefused("invalid_profile")
-    if not re.fullmatch(r"[a-f0-9]{64}", expected_account):
+    if (expected_account is None) != (tier is None) or (
+        expected_account is not None and not re.fullmatch(r"[a-f0-9]{64}", expected_account)
+    ):
         raise LaunchRefused("subscriber_funding_unverified")
-    _check_policy(home, cwd, grant)
+    cli_data = home / ".gemini/antigravity-cli"
+    cli_options = ()
+    if expected_account is None:
+        cli_data /= MANAGED_SETTINGS_DIRECTORY
+        cli_options = ("--cli_dir_name", MANAGED_SETTINGS_DIRECTORY)
+    settings = cli_data / "settings.json"
+    _check_policy(settings, cwd, grant)
     with executable.open("rb") as native:
         if hashlib.file_digest(native, "sha256").hexdigest() != executable_sha256:
             raise LaunchRefused("unqualified_executable")
     process = await ManagedProcess.spawn(
         (str(executable), "acp", "--stdio", "--sandbox", "--gemini-dir", str(home / ".gemini"),
-         "--app-data-dir", "antigravity-cli", "--include-default-customizations=false"),
+         "--app-data-dir", "antigravity-cli", "--include-default-customizations=false", *cli_options),
         cwd=cwd, environment={
             "HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
             "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "BROWSER": "/usr/bin/false",
@@ -516,7 +539,7 @@ async def open_antigravity(
         stdout_line_limit=_MAX_FINAL_TEXT_BYTES,
     )
     acp = AcpConnection(process)
-    worker = AntigravityWorker(acp, session, cwd, home, grant)
+    worker = AntigravityWorker(acp, session, cwd, home, settings, grant)
     async with acp.listen(on_notification=worker.on_notification, on_request=worker.on_request):
         try:
             async with asyncio.timeout(90):

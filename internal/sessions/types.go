@@ -93,34 +93,35 @@ type RenameInput struct {
 }
 
 type Session struct {
-	ConversationID   string
-	family           sessionFamily
-	directRoot       string
-	directPID        int // observed root of an ordinary pane on the admitted tmux server
-	activeRawOwner   *tmuxclient.RawOwner
-	RawPanes         []api.RawPane
-	foreground       *processinfo.Observation
-	foregroundFailed bool
-	TmuxID           string
-	ActivePaneID     string
-	TmuxName         string
-	NameMode         api.NameMode
-	IdentityToken    string
-	LaunchProfile    agentruntime.ProfileKey
-	Agent            *agentruntime.Agent
-	AgentLabel       string             // configured label in the settings that attributed Agent.Profile
-	TerminalStatus   api.TerminalStatus // zero (invalid) until agentcontrol observes the session
-	Connection       *api.Connection
-	Objective        string
-	Group            group.Label
-	Character        catalog.Entry
-	CWD              string
-	ActiveCommand    string
-	AttachedClients  int
-	Parent           *api.SessionRef
-	ParentRevision   string
-	ParentUnresolved bool
-	Previous         []api.SessionRef
+	ConversationID      string
+	ConversationAccount string
+	family              sessionFamily
+	directRoot          string
+	directPID           int // observed root of an ordinary pane on the admitted tmux server
+	activeRawOwner      *tmuxclient.RawOwner
+	RawPanes            []api.RawPane
+	foreground          *processinfo.Observation
+	foregroundFailed    bool
+	TmuxID              string
+	ActivePaneID        string
+	TmuxName            string
+	NameMode            api.NameMode
+	IdentityToken       string
+	LaunchProfile       agentruntime.ProfileKey
+	Agent               *agentruntime.Agent
+	AgentLabel          string             // configured label in the settings that attributed Agent.Profile
+	TerminalStatus      api.TerminalStatus // zero (invalid) until agentcontrol observes the session
+	Connection          *api.Connection
+	Objective           string
+	Group               group.Label
+	Character           catalog.Entry
+	CWD                 string
+	ActiveCommand       string
+	AttachedClients     int
+	Parent              *api.SessionRef
+	ParentRevision      string
+	ParentUnresolved    bool
+	Previous            []api.SessionRef
 }
 
 // Open describes the surface this captured session owns. An identified agent

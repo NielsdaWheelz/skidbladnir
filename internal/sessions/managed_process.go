@@ -214,7 +214,7 @@ func (manager *Manager) resolveManaged(ctx context.Context, thread string, confi
 		return Session{}, err
 	}
 	return Session{
-		ConversationID: thread, CWD: owner.CWD, TmuxName: label, NameMode: naming, LaunchProfile: profile.Key, AgentLabel: profile.Label,
+		ConversationID: thread, ConversationAccount: owner.Account, CWD: owner.CWD, TmuxName: label, NameMode: naming, LaunchProfile: profile.Key, AgentLabel: profile.Label,
 		Objective: settings.Objective, Group: workspace, family: settings.Family,
 		Agent: &agentruntime.Agent{Provider: profile.Provider, Profile: profile.Key, PID: live.PID, StartIdentity: live.Start, WorkerSocket: live.Socket},
 	}, nil

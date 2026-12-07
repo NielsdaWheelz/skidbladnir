@@ -64,8 +64,8 @@ func (m *model) retainedScope() (retainedScope, string) {
 	}
 	if m.form.launch.kind == fleetclient.LaunchAgent {
 		for _, profile := range m.draftPeer().Profiles {
-			if profile.Key == m.resolvedDraftProfile() && profile.Supports(api.LaunchManaged) && profile.Provider != "" && profile.AccountScope != "" {
-				return retainedScope{m.form.machine.Handle, profile.Key, profile.Provider, profile.AccountScope}, ""
+			if profile.Key == m.resolvedDraftProfile() && profile.Supports(api.LaunchManaged) && profile.Provider != "" && profile.RetainedAccountScope() != "" {
+				return retainedScope{m.form.machine.Handle, profile.Key, profile.Provider, profile.RetainedAccountScope()}, ""
 			}
 		}
 	}

@@ -350,7 +350,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 			}
 			uploads = append(uploads, f)
 		}
-		r := c.SendDraftInput(ctx, row.Ref, fleetclient.Request{Operation: "send", ID: row.InputID, Mode: "direct", ReviewTarget: &row.Target, Epoch: row.Epoch, Text: d.Prompt, Attachments: uploads})
+		r := c.SendDraftInput(ctx, row.Ref, fleetclient.Request{Operation: "send", ID: row.InputID, Mode: "direct", ReviewTarget: &row.Target, Epoch: row.Epoch, Text: d.Prompt, Attachments: uploads, Interactive: choice.Request.Interactive})
 		if !r.OK {
 			reason := cmp.Or(r.Error.Message, r.Error.Code)
 			if r.Error.Dispatch == "not_sent" && (r.Error.Code == "ReviewAttachmentsUnavailable" || r.Error.Code == "invalid_attachment") {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
@@ -354,6 +355,9 @@ func (g *Gateway) answerReviewInteraction(ctx context.Context, id string, in api
 	if err := validInteractionAnswer(id, in); err != nil {
 		return receipt, err
 	}
+	if !in.Interactive && g.activeAntigravityTarget(in.Target) {
+		return receipt, errAntigravityAccountUnverified
+	}
 	socket, err := g.managedActor(ctx, in.Target)
 	if err != nil {
 		return receipt, err
@@ -386,6 +390,10 @@ func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device 
 	}
 	if req.SessionProtocol != api.ManagedSessionProtocol {
 		return api.ReviewReceipt{}, managedworker.ErrSessionProtocol
+	}
+	if (!req.Interactive || req.Automatic != "" || req.MCPAppSource != "" || req.MessageQuestionID != "") &&
+		g.activeAntigravityTarget(req.Target) {
+		return api.ReviewReceipt{}, errAntigravityAccountUnverified
 	}
 	delivery, err := g.existingManagedDelivery(handle, id, req, device == "")
 	if errors.Is(err, review.ErrMissing) {
@@ -432,6 +440,20 @@ func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device 
 		return receipt, errors.Join(review.ErrDeliveryUnknown, err)
 	}
 	return receipt, reviewInputWriteError(receipt)
+}
+
+// Only direct user submissions can use a managed thread bound to the stock
+// login home. Agent and automation callers need an exact enrolled subscriber.
+func (g *Gateway) activeAntigravityTarget(target api.ReviewTarget) bool {
+	if target.Foreground.Provider != agentruntime.ProviderAntigravity.String() {
+		return false
+	}
+	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(target.Profile))
+	if !ok {
+		return true
+	}
+	account, err := agentruntime.ActiveAntigravityScope(profile)
+	return err != nil || target.Account == account
 }
 
 func (g *Gateway) existingManagedDelivery(handle, id string, req api.ReviewDeliveryRequest, tty bool) (api.ReviewDelivery, error) {

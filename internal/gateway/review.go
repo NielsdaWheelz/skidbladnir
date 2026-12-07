@@ -13,6 +13,7 @@ import (
 )
 
 var errAnswerUnavailable = errors.New("answering is unavailable for this provider build and profile")
+var errAntigravityAccountUnverified = errors.New("unattended antigravity requires a verified account")
 
 func reviewError(w http.ResponseWriter, err error) {
 	switch {
@@ -33,6 +34,8 @@ func reviewError(w http.ResponseWriter, err error) {
 		writeError(w, apiError{api.Error{Code: "ReviewDeliveryUnknown", Message: err.Error()}, http.StatusBadGateway})
 	case errors.Is(err, errAnswerUnavailable):
 		writeError(w, apiError{api.Error{Code: "ReviewAnswerUnavailable", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, errAntigravityAccountUnverified):
+		writeError(w, apiError{api.Error{Code: "AccountUnverified", Message: err.Error(), Dispatch: "not_sent"}, http.StatusConflict})
 	case errors.Is(err, review.ErrInvalid):
 		writeError(w, errorInvalidRequest)
 	case errors.Is(err, review.ErrOversize):

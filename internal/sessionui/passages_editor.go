@@ -1048,6 +1048,7 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	}
 	target := *p.latest.Target
 	req := &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session, Scope: "main",
+		Interactive:       target.Foreground.Provider == "Antigravity",
 		CompactBeforeSend: p.compactBeforeSend(), CompactCommand: typedCompact, GoalCommand: typedGoal,
 		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != "" && !typedCompact && !typedGoal}
 	p.deliveryArm = arm

@@ -649,7 +649,7 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 		account, err := agentruntime.ObservedAccountScope(provider, env)
 		thread := ""
 		if socket == "" {
-			account, thread, err = manager.observedNativeConversation(ctx, provider, env, *foreground, server.SessionToken(pane.SessionID), pane.PaneID)
+			account, thread, err = manager.observedNativeVisit(ctx, provider, env, *foreground, server.SessionToken(pane.SessionID), pane.PaneID, c.Account)
 		}
 		if err != nil {
 			return nil, errors.New("a live agent could hold this account; its identity is unavailable")
@@ -664,7 +664,7 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 					return nil, errors.New("a native pane's conversation could not be verified")
 				}
 			}
-			again, current, e := manager.observedNativeConversation(ctx, provider, env, *foreground, server.SessionToken(pane.SessionID), pane.PaneID)
+			again, current, e := manager.observedNativeVisit(ctx, provider, env, *foreground, server.SessionToken(pane.SessionID), pane.PaneID, c.Account)
 			stable := e == nil && again == account && thread != "" && current == thread
 			if mode == api.LaunchNative && stable && (thread == c.Thread || thread == nativeID) {
 				if found != nil {

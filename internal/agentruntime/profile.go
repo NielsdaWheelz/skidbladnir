@@ -24,7 +24,7 @@ func (provider Provider) String() string { return string(provider) }
 type ProfileKey string
 
 type Profile struct {
-	ManagedAntigravity bool // the release router qualified this subscriber at configuration admission
+	ManagedAntigravity bool // the release router qualified the active personal login path
 	AccountEmail       string
 	Key                ProfileKey
 	Label              string
@@ -156,6 +156,19 @@ func AccountScope(profile Profile) (string, error) {
 	}
 	profile.Home = home
 	return ConfiguredAccountScope(profile), nil
+}
+
+// ActiveAntigravityScope identifies the stock login home without asserting
+// which Google account is using it. Native and delegated scopes name an account.
+func ActiveAntigravityScope(profile Profile) (string, error) {
+	if profile.Provider != ProviderAntigravity {
+		return "", errors.New("not an antigravity profile")
+	}
+	home, err := filepath.EvalSymlinks(profile.Home)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("Antigravity\x00"+home))), nil
 }
 
 // ConfiguredAccountScope identifies the canonical home already admitted in

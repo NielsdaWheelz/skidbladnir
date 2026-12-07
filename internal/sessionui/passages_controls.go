@@ -435,7 +435,7 @@ func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 		attempt := passageAnswerAttempt{
 			InteractionID: p.answer.ID, RequestID: p.answer.RequestID, Label: label, WorkID: p.answer.WorkID,
 			Answer: api.ReviewInteractionAnswer{ActionID: newUUID(), SessionProtocol: api.ManagedSessionProtocol,
-				Target: p.answerTarget, Epoch: p.answerEpoch, Answer: text, Note: note},
+				Target: p.answerTarget, Epoch: p.answerEpoch, Answer: text, Note: note, Interactive: p.answerTarget.Foreground.Provider == "Antigravity"},
 		}
 		if len(files) > 0 {
 			for _, file := range files {

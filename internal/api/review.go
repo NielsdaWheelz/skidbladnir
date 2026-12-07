@@ -171,6 +171,7 @@ type ReviewDeliveryRequest struct {
 	GoalCommand       bool   `json:"goalCommand,omitempty"`
 	CompactCommand    bool   `json:"compactCommand,omitempty"`
 	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
+	Interactive       bool   `json:"interactive,omitempty"`
 
 	WorkflowSource   ReviewWorkflowSource    `json:"-"` // supplied by the authenticated receiving gateway
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
@@ -198,6 +199,7 @@ type ReviewInput struct {
 	GoalCommand       bool                      `json:"goalCommand,omitempty"`
 	CompactCommand    bool                      `json:"compactCommand,omitempty"` // Frozen from the original text-only composer.
 	CompactBeforeSend string                    `json:"compactBeforeSend,omitempty"`
+	Interactive       bool                      `json:"interactive,omitempty"`
 
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`

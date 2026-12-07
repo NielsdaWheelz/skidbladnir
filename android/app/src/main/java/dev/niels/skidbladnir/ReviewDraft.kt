@@ -1705,6 +1705,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             put("actionId", attempt.actionId)
             put("target", actor)
             put("epoch", attempt.epoch)
+            if (submit && actor.objectAt("foreground")?.word("provider") == "Antigravity") put("interactive", true)
             if (attempt.decision != null) {
                 put("responseMode", "message")
                 if (!submit) put("receiptOnly", true) else {
@@ -2086,6 +2087,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         put("session", productJson.encodeToJsonElement(pane.lifetime))
         val target = current.target ?: throw ReviewCallFailure(null, "conversation not loaded")
         put("target", target)
+        if (target.objectAt("foreground")?.word("provider") == "Antigravity") put("interactive", true)
         put("scope", scope); put("mode", mode); put("epoch", current.epoch ?: throw ReviewCallFailure(null, "conversation not loaded"))
         put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
         if (fresh) put("freshContext", true)

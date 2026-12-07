@@ -35,6 +35,7 @@ type Request struct {
 	ArchiveSides             []ArchiveSide               `json:"archive_sides,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`
+	Interactive              bool                        `json:"interactive,omitempty"`
 	Lifecycle                *api.AppLifecycleChange     `json:"lifecycle,omitempty"`
 	ThreadCandidates         []api.ReviewThreadRef       `json:"candidates,omitempty"`
 	Detail                   *api.ReviewItemDetail       `json:"detail,omitempty"`

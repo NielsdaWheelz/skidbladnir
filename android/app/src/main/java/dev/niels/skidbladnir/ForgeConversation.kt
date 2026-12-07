@@ -98,7 +98,7 @@ internal fun ForgeForm.conversationScope(machine: MachineState?, allowCached: Bo
     if (machine?.machine?.handle != handle || !machine.canMutate && !(allowCached && machine.access == MachineAccess.Ready && machine.inventory is InventoryState.Stale && machine.inventory.cause == GatewayFailure.Transport)) return null
     val profile = machine.inventory.lastSnapshot()?.profiles?.singleOrNull { it.key == launch.profile } ?: return null
     if (!managed || !profile.managed) return null
-    return ForgeConversationScope(handle, profile.key, profile.provider ?: return null, profile.accountScope ?: return null)
+    return ForgeConversationScope(handle, profile.key, profile.provider ?: return null, profile.retainedAccountScope ?: return null)
 }
 
 internal fun ForgeForm.conversationDirectoryFilter(): String? = WorkingDirectoryPath.parse(cwd)?.encoded

@@ -73,18 +73,15 @@ type runtimeSettings struct {
 	revision               uint64
 }
 
-// Only a release-qualified Antigravity subscriber can offer the ACP interface.
-// Launch repeats the router check and binds the live account before any prompt.
+// The router verifies the installed Antigravity executable before offering ACP.
+// Launch repeats the check and enforces the selected account policy.
 func (manager *Manager) qualifyProfiles(ctx context.Context, configured []agentruntime.Profile) ([]agentruntime.Profile, map[agentruntime.ProfileKey]agentruntime.Profile) {
 	profiles := slices.Clone(configured)
 	byKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(profiles))
 	for i := range profiles {
 		p := &profiles[i]
 		if p.Provider == agentruntime.ProviderAntigravity && p.AccountEmail != "" {
-			account, err := agentruntime.AccountScope(*p)
-			if err == nil {
-				_, err = manager.qualifiedProfile(ctx, *p, false, []string{"--agy-account", account})
-			}
+			_, err := manager.qualifiedProfile(ctx, *p, false, []string{"--agy-active"})
 			p.ManagedAntigravity = err == nil
 		}
 		byKey[p.Key] = *p

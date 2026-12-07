@@ -80,6 +80,7 @@ type ReviewInteractionAnswer struct {
 	Mode                 string                 `json:"mode,omitempty"`
 	Fields               []ReviewQuestionAnswer `json:"fields,omitempty"`
 	ReceiptOnly          bool                   `json:"receiptOnly,omitempty"`
+	Interactive          bool                   `json:"interactive,omitempty"`
 	Attachments          []ReviewAttachment     `json:"attachments,omitempty"`
 	ActionID             string                 `json:"actionId"`
 	SessionProtocol      string                 `json:"sessionProtocol,omitempty"`

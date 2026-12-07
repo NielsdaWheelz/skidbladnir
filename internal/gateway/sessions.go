@@ -309,6 +309,9 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 	if scope, err := agentruntime.AccountScope(profile); err == nil {
 		wire.AccountScope = scope
 	}
+	if profile.ManagedAntigravity {
+		wire.ManagedAccountScope, _ = agentruntime.ActiveAntigravityScope(profile)
+	}
 	return wire
 }
 
