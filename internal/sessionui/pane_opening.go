@@ -169,7 +169,7 @@ func (m *model) readyPaneNative(event compositor.NavEvent) {
 		return
 	}
 	v := destination.visit
-	if m.rail.moving && m.rail.visit != v {
+	if m.rail.moving {
 		if o.ready == nil {
 			o.ready = &event
 		} else {

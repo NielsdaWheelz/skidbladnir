@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/cancelreader"
 )
 
@@ -170,7 +171,8 @@ func (m *model) lendReaderTerminal(target fleetclient.RawTerminalTarget, loan *r
 	}
 	if releaseErr != nil {
 		if p == nil {
-			tty.err = releaseErr
+			_, resetErr := tty.output.WriteString(ansi.ResetModeFocusEvent)
+			tty.err = errors.Join(releaseErr, resetErr)
 			return tea.Quit
 		}
 		message := reviewError(releaseErr)

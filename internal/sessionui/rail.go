@@ -149,6 +149,11 @@ func (m *model) finishMovement(result movementResult) tea.Cmd {
 	m.rail.moving = false
 	returns := m.rail.state.Returns
 	command := m.readRail(result.attempt)
+	if o := m.navOpening; o != nil && o.ready != nil {
+		ready := *o.ready
+		o.ready = nil
+		m.readyPaneNative(ready)
+	}
 	if result.err != nil && m.rail.err == nil && m.rail.visit != nil && returns == m.rail.state.Returns {
 		m.fail("could not return the keys to " + m.rail.visit.subject() + ".")
 	}
@@ -470,11 +475,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.rail.closing = nil
 		}
 		m.rail.visit = attempt
-		if o := m.navOpening; o != nil && o.destination == (paneNativeOpening{attempt}) && o.ready != nil {
-			ready := *o.ready
-			o.ready = nil
-			m.readyPaneNative(ready)
-		}
 	}
 	current := m.rail.visit
 	if current != nil && state.Visit != current.id {

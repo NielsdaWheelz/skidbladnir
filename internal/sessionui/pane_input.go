@@ -59,6 +59,12 @@ func (m *model) waitForPaneInput() tea.Cmd {
 }
 
 func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
+	if released, ok := message.(readerTerminalReleased); ok {
+		if tty := m.readerTTY; tty != nil && tty.loan != nil && tty.loan == released.loan {
+			return m.lendReaderTerminal(released.loan.target, released.loan, released.err), true
+		}
+		return nil, true
+	}
 	if tty := m.readerTTY; tty != nil && tty.loan != nil {
 		switch message.(type) {
 		case tea.KeyPressMsg, tea.PasteMsg:

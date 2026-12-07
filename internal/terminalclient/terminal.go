@@ -103,7 +103,7 @@ func (g *inputGate) read(body []byte) []byte {
 		case keyPress, keyRepeat, bracketedPaste, mousePress:
 			g.ignored = true
 		case focusOut:
-			if g.blur != nil {
+			if !g.live && g.blur != nil {
 				g.blur()
 			}
 		}
@@ -374,6 +374,10 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 		// until the write succeeds, and a failed write ends the route.
 		if ctx.Err() != nil {
 			return errDetached
+		}
+		if stage.opening && stage.navigation == nil && stage.onPresent != nil {
+			// The guest's first frame now owns presentation modes.
+			body = append([]byte(ansi.ResetModeFocusEvent), body...)
 		}
 		if _, err := output.Write(body); err != nil {
 			return errors.New("terminal output unavailable")
