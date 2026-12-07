@@ -126,11 +126,7 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		if !ok || request.SavedConversations == nil {
 			return Failed("machine_unknown", "not_sent")
 		}
-		var page api.AgentConversationPage
-		if err := client.Review(ctx, peer.Machine, http.MethodPost, api.AgentConversationsPath, *request.SavedConversations, &page); err != nil {
-			return reviewFailure(err)
-		}
-		return success(page)
+		return client.ConversationPage(ctx, peer.Machine, *request.SavedConversations)
 	case "lifecycle":
 		target, ok := client.managedPeer(request)
 		if !ok {
@@ -942,7 +938,7 @@ func (result Result) Encode(operation string) ([]byte, error) {
 	if operation == "result" {
 		limit = MaximumManagedResultBytes
 	}
-	if operation == "project-action" || operation == "workspace-reference" || operation == "conversations" || operation == "pull-requests" || operation == "worktrees" {
+	if operation == "project-action" || operation == "workspace-reference" || operation == "conversations" || operation == "saved-conversations" || operation == "pull-requests" || operation == "worktrees" {
 		limit = api.ReviewResponseLimit + 32 // the outer CLI envelope
 	}
 	if page, ok := result.Value.(api.ThreadPullRequests); ok && page.Selected != nil {
@@ -1008,6 +1004,10 @@ func (result Result) ExitCode(operation string) int {
 			return 0
 		}
 		if value.Prompt != "not_requested" && value.Prompt != "accepted" && value.Prompt != "steered" {
+			return 1
+		}
+	case "saved-conversations":
+		if len(result.Value.(api.AgentConversationPage).PartialReasons) != 0 {
 			return 1
 		}
 	case "list":

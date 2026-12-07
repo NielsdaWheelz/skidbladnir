@@ -225,12 +225,18 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 		s.cancel = nil
 		switch {
 		case !r.result.OK:
-			s.rows = nil
+			s.next = ""
+			if r.cursor == "" || r.result.Error == nil || r.result.Error.Code != "unavailable" {
+				s.rows, s.partial = nil, nil
+			}
 			s.problem = "catalog unavailable"
 			if r.result.Error != nil {
-				s.problem += " · " + r.result.Error.Code
+				if r.result.Error.Code == "InvalidRequest" {
+					s.problem = "host cannot serve this history view"
+				} else {
+					s.problem += " · " + r.result.Error.Code
+				}
 				if accessRejected(r.result.Error) {
-					s.rows = nil
 					m.invalidateAccess(s.scope.machine, r.result.Error)
 					return m.refreshSavedBrowser(), true
 				}
@@ -239,7 +245,7 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			return m.refreshSavedBrowser(), true
 		default:
 			page := r.result.Value.(api.AgentConversationPage)
-			s.accept(page.Conversations, page.NextCursor, page.Truncated, r.catalog.shelf)
+			s.accept(page, r.catalog.shelf)
 		}
 		m.rebuild()
 		m.landSavedRows(true)
