@@ -74,6 +74,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     modifier: Modifier = Modifier) {
     val reader = controller.reader(target)
     val drafts = controller.drafts(target)
+    val priorVisit = drafts.priorVisitDraft
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     val report: (String) -> Unit = { reader.notice = it }
@@ -529,7 +530,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 }
             }
         }
-        if (reader.shelf.isNotEmpty()) Shelf(reader, shelfFocus, enabled = !busy,
+        if (reader.shelf.isNotEmpty()) Shelf(reader, shelfFocus, enabled = !busy && priorVisit == null,
             quote = { c -> composer = Composer.Main; act {
                 drafts.quoteMain(c)
                 if (reader.workCurrent) drafts.flush()
@@ -581,7 +582,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 attempts.any { it.id == prompt.id } || feedback?.resolved == true && feedback.id == prompt.id
             }
             key(actor, page.epoch, managed) {
-                InteractionPrompts(prompts, drafts, reader, enabled = !busy && !drafts.readingAttachment && (reader.workCurrent || held.isNotEmpty()), managed = managed,
+                InteractionPrompts(prompts, drafts, reader, enabled = !busy && priorVisit == null && !drafts.readingAttachment && (reader.workCurrent || held.isNotEmpty()), managed = managed,
                     pickFile = onAttachmentPick, act = act, messageDecision = { prompt, mode ->
                         act {
                             val current = reader.latest
@@ -626,7 +627,6 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     if (workspaceCurrent()) controller.openSideChat(target, drafts.sideChat(sideChatSource, command))
                 }
             } else null
-        val priorVisit = drafts.priorVisitDraft
         if (priorVisit != null) {
             Text("A pending action belongs to the previous provider visit. The original draft and files are saved.", color = Gold)
             DraftRecoveryEntry(DraftRecovery(listOf(priorVisit), false), priorVisit = true)
