@@ -128,14 +128,16 @@ func (client *Client) State() (State, error) {
 	return state, nil
 }
 
-// Visit returns the proposed id even if the tmux result is uncertain. The
-// first visit makes the session's pane %1, the server's first pane after %0;
-// each one places it from row top before spawning, so the session starts at
-// its final size. skid-place waits for tmux, which then runs hooks queued so
-// far: it precedes the selection, whose layout hook must find the visit live.
-func (client *Client) Visit(ref string, top int, stageKeys, opening bool) (string, error) {
+// ReserveVisit pins the browser's intended route before the stage can report
+// readiness. Only the browser event loop reserves visits.
+func (client *Client) ReserveVisit() string {
 	client.nextVisit++
-	visit := strconv.Itoa(client.nextVisit)
+	return strconv.Itoa(client.nextVisit)
+}
+
+// Visit mounts the given route in the session pane at its final size. The
+// caller adopts the visit only when State reports its exact id.
+func (client *Client) Visit(visit, ref string, top int, stageKeys, opening bool) error {
 	outcome := filepath.Join(client.directory, "outcome-"+visit)
 	selectPane := "skid-select-rail"
 	if stageKeys {
@@ -165,9 +167,9 @@ func (client *Client) Visit(ref string, top int, stageKeys, opening bool) (strin
 		// A failed spawn can leave the empty stage selected at its proposed size.
 		// Layout reads the recorded visit, so it also preserves a successful spawn.
 		_, layoutErr := client.run("skid-layout")
-		return visit, errors.Join(err, layoutErr)
+		return errors.Join(err, layoutErr)
 	}
-	return visit, nil
+	return nil
 }
 
 // PresentStage records the first output written by this visit. A replaced

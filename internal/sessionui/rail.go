@@ -378,9 +378,10 @@ func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 	client := m.rail.client
 	target := fleetclient.RawTerminalTarget{Reference: candidate.ref, Generation: candidate.generation}
 	return m.schedulePaneOpening(func() tea.Cmd {
+		candidate.id = client.ReserveVisit()
 		return m.moveKeys(func() movementResult {
 			// Record the tab only after the native stage has presented output.
-			candidate.id, _ = client.Visit(target.Encode(), 1, stageKeys, opening)
+			_ = client.Visit(candidate.id, target.Encode(), 1, stageKeys, opening)
 			return movementResult{attempt: candidate}
 		})
 	})

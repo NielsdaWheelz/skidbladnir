@@ -226,7 +226,14 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 	}
 }
 
-func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if route := m.navRoute; route != nil {
+		defer func() {
+			if m.navRoute == route {
+				next = tea.Batch(next, m.restorePaneStage())
+			}
+		}()
+	}
 	if command, handled := m.updatePaneInput(message); handled {
 		return m, command
 	}

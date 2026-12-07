@@ -151,8 +151,11 @@ func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
 	// The model must discard messages already decoded from the departing read
 	// while ReleaseTerminal joins that reader.
 	released := make(chan readerTerminalReleased, 1)
+	m.navOutput.lendingFocus.Store(true)
 	tty.done.Go(func() {
-		released <- readerTerminalReleased{loan, tty.program.ReleaseTerminal()}
+		err := tty.program.ReleaseTerminal()
+		m.navOutput.lendingFocus.Store(false)
+		released <- readerTerminalReleased{loan, err}
 	})
 	return func() tea.Msg { return <-released }
 }

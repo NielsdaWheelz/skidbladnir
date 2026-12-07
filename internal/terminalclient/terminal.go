@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -76,14 +75,55 @@ type stageOptions struct {
 	onResizeRejected func(bool) error
 }
 
-const (
-	inputIgnored uint32 = 1 << iota
-	inputLive
-)
-
 type inputRead struct {
 	body []byte
 	err  error
+}
+
+var errOpeningBlurred = errors.New("session opening canceled when focus left")
+
+// The tty reader classifies early input before the first frame. A paste or
+// escape sequence started early keeps that owner through its last byte.
+type inputGate struct {
+	mu      sync.Mutex
+	live    bool
+	ignored bool
+	keys    visitKeys
+	blur    func()
+}
+
+func (g *inputGate) read(body []byte) []byte {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.live && !g.keys.pasting && len(g.keys.framing) == 0 {
+		return body
+	}
+	tail := g.keys.scan(body, time.Now(), func(token inputToken) bool {
+		switch token.kind {
+		case keyPress, keyRepeat, bracketedPaste, mousePress:
+			g.ignored = true
+		case focusOut:
+			if g.blur != nil {
+				g.blur()
+			}
+		}
+		return g.live && !g.keys.pasting
+	})
+	if g.live {
+		return tail
+	}
+	return nil
+}
+
+func (g *inputGate) presented() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.live {
+		return false
+	}
+	g.live = true
+	g.ignored = g.ignored || len(g.keys.framing) == 1
+	return g.ignored
 }
 
 func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stage stageOptions) (result Result) {
@@ -131,9 +171,17 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	if err != nil {
 		return Result{Err: errors.New("cannot acquire cancellable terminal input")}
 	}
-	var admission atomic.Uint32
-	if stage.navigation == nil && !stage.opening {
-		admission.Store(inputLive)
+	gate := inputGate{live: stage.navigation == nil && !stage.opening}
+	if stage.opening && stage.navigation == nil {
+		var revoke context.CancelCauseFunc
+		ctx, revoke = context.WithCancelCause(ctx)
+		defer revoke(nil)
+		gate.blur = func() { revoke(errOpeningBlurred) }
+		defer func() {
+			if errors.Is(context.Cause(ctx), errOpeningBlurred) {
+				result.Err = errOpeningBlurred
+			}
+		}()
 	}
 	reads := make(chan inputRead)
 	reading := make(chan struct{})
@@ -143,12 +191,10 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		for {
 			buffer := make([]byte, 32*1024)
 			n, err := reader.Read(buffer)
-			if n > 0 && (admission.Or(inputIgnored)&inputLive == 0) {
-				n = 0
-			}
-			if n != 0 || err != nil {
+			body := gate.read(buffer[:n])
+			if len(body) != 0 || err != nil {
 				select {
-				case reads <- inputRead{buffer[:n], err}:
+				case reads <- inputRead{body, err}:
 				case <-inputCtx.Done():
 					return
 				}
@@ -163,9 +209,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		reader.Cancel()
 		<-reading
 		reader.Close()
-		if stage.opening && stage.navigation == nil && admission.Load() == inputIgnored {
-			result.EarlyInputIgnored = true
-		}
+		result.EarlyInputIgnored = gate.ignored
 	}()
 	connection, failure := client.OpenTerminal(ctx, target)
 	if failure != nil {
@@ -184,7 +228,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		}
 		return nil
 	}
-	result.Err = stream(ctx, connection, output, columns, rows, resized, reads, &admission, &result.EarlyInputIgnored, stage)
+	result.Err = stream(ctx, connection, output, columns, rows, resized, reads, &gate, stage)
 	return result
 }
 
@@ -218,7 +262,7 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 
 // stream cancels and joins both readers before returning ownership of stdin.
 // It reports presentation after the first nonempty output is written.
-func stream(ctx context.Context, connection *websocket.Conn, output *os.File, columns, rows int, resized <-chan os.Signal, reads <-chan inputRead, admission *atomic.Uint32, ignored *bool, stage stageOptions) error {
+func stream(ctx context.Context, connection *websocket.Conn, output *os.File, columns, rows int, resized <-chan os.Signal, reads <-chan inputRead, gate *inputGate, stage stageOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	connection.SetReadLimit(terminal.MaximumFrameBytes)
@@ -328,15 +372,15 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 	present := func(body []byte) error {
 		// The grant and first write share this turn. The reader drops input
 		// until the write succeeds, and a failed write ends the route.
+		if ctx.Err() != nil {
+			return errDetached
+		}
 		if _, err := output.Write(body); err != nil {
 			return errors.New("terminal output unavailable")
 		}
-		if before := admission.Swap(inputLive); before == inputIgnored {
-			*ignored = true
-			if route.wire != nil {
-				if err := route.ignored(); err != nil {
-					return err
-				}
+		if gate.presented() && route.wire != nil {
+			if err := route.ignored(); err != nil {
+				return err
 			}
 		}
 		if stage.onPresent != nil {

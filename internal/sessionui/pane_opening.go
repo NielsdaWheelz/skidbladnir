@@ -84,8 +84,12 @@ func (m *model) retirePaneSource(event compositor.NavEvent) tea.Cmd {
 	}
 	m.finishPaneOpening(o)
 	if v := m.rail.visit; v != nil && v.id == event.Anchor.Visit {
-		_ = m.rail.client.Table(v.id)
-		return m.readRail(nil)
+		err := m.rail.client.Table(v.id)
+		command := m.readRail(nil)
+		if err != nil && m.rail.visit == v {
+			m.fail("could not retire " + v.subject())
+		}
+		return command
 	}
 	return nil
 }
@@ -94,9 +98,6 @@ func (m *model) failPaneNative(v *visit) {
 	o := m.navOpening
 	if o == nil || o.destination != (paneNativeOpening{v}) {
 		return
-	}
-	if o.ready != nil {
-		m.replyPane(*o.ready, compositor.NavYield)
 	}
 	v.ignoredPaneInput = o.ignored
 	m.finishPaneOpening(o)
@@ -128,6 +129,9 @@ func (m *model) exactPaneTab(target navPointer) bool {
 
 func (m *model) finishPaneOpening(o *paneOpening) {
 	m.navOpening = nil
+	if o.ready != nil {
+		m.replyPane(*o.ready, compositor.NavYield)
+	}
 	if o.refusal != "" {
 		if o.ignored {
 			o.refusal += " · early input ignored"
@@ -160,20 +164,23 @@ func (m *model) readyPaneNative(event compositor.NavEvent) {
 		return
 	}
 	destination, ok := o.destination.(paneNativeOpening)
-	if !ok {
+	if !ok || destination.visit.id != event.Anchor.Visit {
 		m.replyPane(event, compositor.NavYield)
 		return
 	}
-	if m.rail.moving && m.rail.visit != destination.visit {
-		if o.ready != nil {
-			m.replyPane(*o.ready, compositor.NavYield)
+	v := destination.visit
+	if m.rail.moving && m.rail.visit != v {
+		if o.ready == nil {
+			o.ready = &event
+		} else {
+			m.replyPane(event, compositor.NavYield)
 		}
-		o.ready = &event
 		return
 	}
-	v := destination.visit
-	if m.rail.visit != v || event.Anchor.Visit != v.id || o.revoked || !m.rail.state.Focused || !m.paneTabCurrent(o) {
-		if m.rail.visit == v && event.Anchor.Visit == v.id {
+	state := m.rail.state
+	if m.rail.err != nil || m.rail.visit != v || state.Visit != v.id || !state.Live ||
+		!state.Focused || !state.StageKeys || o.revoked || !m.paneTabCurrent(o) {
+		if m.rail.visit == v {
 			if !m.paneTabCurrent(o) {
 				o.refusal = "the selected tab changed"
 				v.restoreNotice = o.refusal
@@ -187,6 +194,10 @@ func (m *model) readyPaneNative(event compositor.NavEvent) {
 	m.replyPane(event, compositor.NavResume)
 }
 
+func (o *paneOpening) readerChanged(p *passageView) bool {
+	return o.readerActor != (api.PeerForeground{}) && p.latest.Target != nil && p.latest.Target.Foreground != o.readerActor
+}
+
 func (m *model) paneReaderReady(o *paneOpening) bool {
 	d, managed := o.destination.(paneManagedOpening)
 	p := m.managed
@@ -194,7 +205,7 @@ func (m *model) paneReaderReady(o *paneOpening) bool {
 		p.width < 12 || p.height < readerRows || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
 		return false
 	}
-	return (o.readerActor == (api.PeerForeground{}) || p.latest.Target != nil && p.latest.Target.Foreground == o.readerActor) &&
+	return (o.readerActor == (api.PeerForeground{}) || p.latest.Target != nil && !o.readerChanged(p)) &&
 		(o.readerGrant == nil || m.samePaneReader(*o.readerGrant))
 }
 
@@ -235,21 +246,27 @@ const paneFrameTitle = "skid-private-pane-frame:"
 // the terminal bytes, then admit keys only once the write has succeeded.
 type paneOutput struct {
 	*os.File
-	written atomic.Uint64
-	failed  atomic.Uint64
+	written      atomic.Uint64
+	failed       atomic.Uint64
+	lendingFocus atomic.Bool
 }
 
 func (output *paneOutput) Write(data []byte) (int, error) {
+	length := len(data)
+	if output.lendingFocus.Load() && bytes.Contains(data, []byte(ansi.ResetModeFocusEvent)) {
+		// The native opening still consumes focus-out across this handoff.
+		data = bytes.ReplaceAll(data, []byte(ansi.ResetModeFocusEvent), nil)
+	}
 	head, frame, marked := bytes.Cut(data, []byte("\x1b]2;"+paneFrameTitle))
 	if !marked {
 		reset := []byte(ansi.SetWindowTitle(""))
-		if !bytes.Contains(data, reset) {
-			return output.File.Write(data)
+		visible := data
+		if bytes.Contains(data, reset) {
+			visible = bytes.ReplaceAll(data, reset, nil)
 		}
-		visible := bytes.ReplaceAll(data, reset, nil)
 		n, err := output.File.Write(visible)
 		if err == nil && n == len(visible) {
-			return len(data), nil
+			return length, nil
 		}
 		if err == nil {
 			err = io.ErrShortWrite
@@ -276,7 +293,7 @@ func (output *paneOutput) Write(data []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return len(data), nil
+	return length, nil
 }
 
 func (m *model) panePaint(view tea.View) tea.View {

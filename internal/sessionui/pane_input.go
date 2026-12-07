@@ -72,13 +72,25 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 	}
 	if o := m.navOpening; o != nil {
 		if d, ok := o.destination.(paneManagedOpening); ok {
+			var refusal string
 			switch {
 			case !m.paneTabCurrent(o):
-				m.failPaneReader(d.request, "the selected tab changed")
-			case o.readerGrant != nil && !m.samePaneReader(*o.readerGrant):
-				m.failPaneReader(d.request, "the selected writer changed")
+				refusal = "the selected tab changed"
+			case m.managed == d.request.reader && o.readerChanged(m.managed),
+				o.readerGrant != nil && !m.samePaneReader(*o.readerGrant):
+				refusal = "the selected writer changed"
 			case m.navOutput != nil && m.navOutput.failed.Load() == o.sequence:
-				m.failPaneReader(d.request, "could not present "+d.name())
+				refusal = "could not present " + d.name()
+			}
+			if refusal != "" {
+				m.failPaneReader(d.request, refusal)
+				if m.readerTTY != nil && m.managed == nil {
+					return tea.Quit, true
+				}
+				switch message.(type) {
+				case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.PasteMsg, tea.MouseMsg:
+					return nil, true
+				}
 			}
 		}
 	}
@@ -274,6 +286,21 @@ func (m *model) endPaneRoute(verdict compositor.NavVerdict) {
 	}
 }
 
+// Finish the chrome gesture before returning physical keys to the mounted
+// decoder. The next logical stroke can then keep its native read tail.
+func (m *model) restorePaneStage() tea.Cmd {
+	v, state := m.rail.visit, m.rail.state
+	if v == nil || !state.Live || state.StageKeys || !state.Focused || m.rail.moving ||
+		m.touch.pressed.kind != 0 || m.paneModal() {
+		return nil
+	}
+	if err := m.rail.client.FocusStage(v.id); err != nil {
+		m.endPaneRoute(compositor.NavYield)
+		m.fail("could not restore session keys")
+	}
+	return m.readRail(nil)
+}
+
 func (m *model) losePaneVisit(visit *visit) {
 	if m.nav != nil && m.nav.origin == (navNative{visit}) {
 		m.endPaneRoute(compositor.NavYield)
@@ -298,6 +325,8 @@ func (m *model) movePaneSelection(gesture paneGesture) tea.Cmd {
 		return tea.Batch(observed, m.resumePane(e.binding))
 	case paneInvoke:
 		command := m.invokePane(s.region, e.item.target)
+		// Browser forms need the rail's keys. The checkout popup takes its own
+		// keys from tmux and never routes them through either pane.
 		if m.navRoute != nil && m.fold.kind != foldNone && m.rail.state.StageKeys {
 			v := m.rail.visit
 			command = tea.Batch(command, m.moveKeys(func() movementResult {
