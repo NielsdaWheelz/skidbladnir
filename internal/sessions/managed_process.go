@@ -146,6 +146,10 @@ func (manager *Manager) confirmRecoveryWriter(ctx context.Context, pending agent
 		return agentWriter{}, err
 	}
 	defer manager.release()
+	return manager.confirmRecoveryWriterLocked(ctx, pending)
+}
+
+func (manager *Manager) confirmRecoveryWriterLocked(ctx context.Context, pending agentWriter) (agentWriter, error) {
 	current, err := manager.readWriter(pending.Conversation)
 	if err != nil {
 		return agentWriter{}, err
@@ -163,13 +167,26 @@ func (manager *Manager) confirmRecoveryWriter(ctx context.Context, pending agent
 // ResolveManaged resolves the current app conversation visit and its live writer.
 // The caller can bind a mutation to this result without addressing a terminal.
 func (manager *Manager) ResolveManaged(ctx context.Context, thread string) (Session, error) {
+	return manager.resolveManaged(ctx, thread, manager.confirmRecoveryWriter)
+}
+
+func (manager *Manager) resolveManaged(ctx context.Context, thread string, confirm func(context.Context, agentWriter) (agentWriter, error)) (Session, error) {
 	owner, err := manager.CurrentConversation(ctx, thread)
 	if err != nil {
 		return Session{}, err
 	}
 	conversation := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: owner.Thread}
 	held, err := manager.readWriter(conversation)
-	if err != nil || !held.awaitingRecoveryWriter() && (held.Target == nil || held.Target.ConversationID != thread || held.NotStarted || held.PID == 0) {
+	if err == nil && held.awaitingRecoveryWriter() {
+		// Publish the verified writer durably before exposing any mutable actor.
+		// The stored PID and start identity then govern replacement after exit.
+		pendingID := held.LaunchID
+		held, err = confirm(ctx, held)
+		if err == nil && held.LaunchID != pendingID {
+			return Session{}, errWriterUnavailable
+		}
+	}
+	if err != nil || held.Target == nil || held.Target.ConversationID != thread || held.NotStarted || held.PID == 0 {
 		return Session{}, errWriterUnavailable
 	}
 	live, err := manager.detachedWriter(ctx, held, held.LaunchID)

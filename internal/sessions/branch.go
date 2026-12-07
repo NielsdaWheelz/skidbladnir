@@ -73,7 +73,7 @@ func (manager *Manager) InspectBranch(ctx context.Context, id, token string) (ap
 
 func (manager *Manager) inspectBranch(ctx context.Context, id, token string, store branchStore) (api.BranchNode, error) {
 	if api.ValidUUID(id) && token == "" {
-		session, err := manager.ResolveManaged(ctx, id)
+		session, err := manager.resolveManaged(ctx, id, manager.confirmRecoveryWriterLocked)
 		if err != nil {
 			if manager.closedManagedOccupant(ctx, id, store.claims(id)) {
 				return api.BranchNode{}, sessionNotFound()
