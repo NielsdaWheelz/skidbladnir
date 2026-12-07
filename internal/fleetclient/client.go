@@ -703,6 +703,7 @@ var routes = map[string]wireRoute{
 	"terminal_inspect":     {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
 	"terminal_explain":     {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
 	"terminal_read":        {http.MethodPost, "/v1/sessions/{id}/terminal/read", false, http.StatusOK},
+	"managed_peer_address": {http.MethodPost, "/v1/sessions/{id}/peer-address", false, http.StatusOK},
 	"terminal_address":     {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
 	"checkout":             {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
 	"checkout_steps":       {http.MethodPost, "/v1/sessions/{id}/checkout/steps", true, http.StatusNoContent},

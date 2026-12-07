@@ -117,18 +117,17 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 		return ObservedSession{}, err
 	}
 	if input.Parent != nil && input.Parent.Machine == manager.recovery.machine.String() {
-		// A local parent can be guarded in the very queue that creates the child.
-		// A remote parent is pinned by the trusted client's durable reservation.
-		claims := branches.claims(input.Parent.IdentityToken)
-		reservation := claims.Reservations[input.Admission]
-		if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved || reservation.BirthRevision != "" ||
-			reservation.Grant != nil || reservation.Machine != input.Parent.Machine || reservation.Parent != *input.Parent {
-			return ObservedSession{}, branchChanged()
-		}
-		sourceID = input.Parent.TmuxID
-		sourceServer, err = parseLifetime(sourceID, input.Parent.IdentityToken)
-		if err != nil {
+		if err := branches.checkBirthReservation(*input.Parent, input.Admission); err != nil {
 			return ObservedSession{}, err
+		}
+		// The same host gate also guards headless parent closes. A terminal
+		// parent supplies a second guard inside tmux's child creation queue.
+		if input.Parent.ConversationID == "" {
+			sourceID = input.Parent.TmuxID
+			sourceServer, err = parseLifetime(sourceID, input.Parent.IdentityToken)
+			if err != nil {
+				return ObservedSession{}, err
+			}
 		}
 	}
 	if sourceID != "" && server != sourceServer {

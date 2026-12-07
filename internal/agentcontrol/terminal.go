@@ -53,7 +53,20 @@ func (service *Service) TerminalAddress(ctx context.Context, machine string, tar
 	if err != nil {
 		return api.PeerAddress{}, err
 	}
-	if session.Agent == nil || session.Connection != nil || session.Agent.Profile == "" || session.Agent.Provider == agentruntime.ProviderAntigravity {
+	return addressOf(machine, session, expected)
+}
+
+// ManagedAddress binds the stable app thread to its current kernel-proven writer.
+func (service *Service) ManagedAddress(ctx context.Context, machine, thread string, expected *api.PeerForeground) (api.PeerAddress, error) {
+	session, err := service.sessions.ResolveManaged(ctx, thread)
+	if err != nil {
+		return api.PeerAddress{}, ErrReplyUnavailable
+	}
+	return addressOf(machine, session, expected)
+}
+
+func addressOf(machine string, session sessions.Session, expected *api.PeerForeground) (api.PeerAddress, error) {
+	if session.Agent == nil || session.Connection != nil || session.Agent.Profile == "" || session.ConversationID == "" && session.Agent.Provider == agentruntime.ProviderAntigravity {
 		return api.PeerAddress{}, ErrReplyUnavailable
 	}
 	agent := session.Agent
@@ -65,8 +78,11 @@ func (service *Service) TerminalAddress(ctx context.Context, machine string, tar
 
 func peerDigest(machine string, session sessions.Session) string {
 	agent := session.Agent
-	encoded, _ := json.Marshal([]string{"skid-peer-reply-v1", machine, session.IdentityToken, session.ActivePaneID,
-		agent.Provider.String(), strconv.FormatInt(int64(agent.PID), 10), string(agent.StartIdentity)})
+	target := []string{"skid-peer-reply-v1", machine, session.IdentityToken, session.ActivePaneID}
+	if session.ConversationID != "" {
+		target = []string{"skid-conversation-reply-v1", machine, session.ConversationID}
+	}
+	encoded, _ := json.Marshal(append(target, agent.Provider.String(), strconv.FormatInt(int64(agent.PID), 10), string(agent.StartIdentity)))
 	digest := sha256.Sum256(encoded)
 	return base64.RawURLEncoding.EncodeToString(digest[:12])
 }

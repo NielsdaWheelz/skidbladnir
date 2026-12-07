@@ -303,7 +303,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return value, true
 	case "terminal_read":
 		return decodeValue[api.ReadResult](encoded)
-	case "terminal_address":
+	case "terminal_address", "managed_peer_address":
 		var value api.PeerAddress
 		if json.Unmarshal(encoded, &value) != nil || value.Sender == "" || value.Digest == "" {
 			return nil, false

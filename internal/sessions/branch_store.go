@@ -313,6 +313,16 @@ func saveBranchStore(path string, store branchStore) error {
 	return nil
 }
 
+func (store branchStore) checkBirthReservation(parent api.SessionRef, admission string) error {
+	claims := store.claims(branchKey(parent))
+	reservation := claims.Reservations[admission]
+	if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved ||
+		reservation.BirthRevision != "" || reservation.Grant != nil || reservation.Machine != parent.Machine || reservation.Parent != parent {
+		return branchChanged()
+	}
+	return nil
+}
+
 func (store branchStore) project(token, encoded string) (api.Relationship, sessionFamily, error) {
 	family, err := decodeFamily(encoded)
 	if err != nil {

@@ -87,6 +87,26 @@ func (input terminalRequest) shaped(operation string) bool {
 	return false
 }
 
+func (gateway *Gateway) managedPeerAddress(w http.ResponseWriter, r *http.Request) {
+	thread := r.PathValue("session")
+	input, ok := decodeJSON[struct {
+		Foreground *api.PeerForeground `json:"foreground,omitempty"`
+	}](w, r)
+	if !ok {
+		return
+	}
+	if !api.ValidUUID(thread) || input.Foreground != nil && !api.ValidPeerForeground(*input.Foreground) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	address, err := gateway.agents.ManagedAddress(r.Context(), gateway.machine.String(), thread, input.Foreground)
+	if err != nil {
+		writeError(w, terminalFailure(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, address, nil)
+}
+
 func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *http.Request) {
 	ctx, cancel := context.WithTimeout(request.Context(), 10*time.Second)
 	defer cancel()

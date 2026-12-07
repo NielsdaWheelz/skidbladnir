@@ -1707,11 +1707,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	}
 	if parsed.delegate {
-		ref, err := delegateParent(ctx, client.Self())
+		source, err := delegateParent(ctx, client)
 		if err != nil {
 			return report(fleetclient.Failed("ParentUnavailable", "not_sent"))
 		}
+		ref := source.SessionRef()
 		parsed.request.Parent = &ref
+		parsed.request.PeerSource = source
 		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && (parsed.request.Text != "" || parsed.request.Observe)
 	}
 	if parsed.request.Operation == "close" && !parsed.json {
@@ -1721,7 +1723,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if parsed.request.ID == "" {
-		preparePeer(ctx, &parsed.request, client.Self())
+		preparePeer(ctx, &parsed.request, client)
 	}
 	return report(client.Execute(ctx, parsed.request))
 }

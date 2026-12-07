@@ -433,7 +433,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		if page.Target == nil || page.Target.Thread != t.ID || page.Target.Session.Machine != t.Machine || page.Target.Profile != t.Profile {
 			return review.ErrStale
 		}
-		ref := fleetclient.Reference{Machine: t.Machine, TmuxID: t.Child.TmuxID, IdentityToken: t.Child.IdentityToken, PaneID: t.Child.PaneID}
+		ref := fleetclient.Reference{Machine: t.Machine, ConversationID: t.Child.ConversationID, TmuxID: t.Child.TmuxID, IdentityToken: t.Child.IdentityToken, PaneID: t.Child.PaneID}
 		expected := api.ReviewConversation{Provider: page.Target.Foreground.Provider, Account: page.Target.Account, Thread: t.ID}
 		if !t.InputAttempted {
 			t.InputAttempted = true

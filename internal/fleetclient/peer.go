@@ -13,7 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
-// PeerSource is the exact terminal and foreground captured by the launcher.
+// PeerSource binds a session address to the process that can receive its replies.
 type PeerSource struct {
 	Reference
 	Foreground *api.PeerForeground `json:"foreground,omitempty"`
@@ -79,7 +79,7 @@ func (client *Client) reply(ctx context.Context, request Request) Result {
 		if !api.ValidPeerForeground(actor) {
 			continue
 		}
-		result := client.terminalAddress(ctx, selected, row.Ref.Reference, &actor)
+		result := client.peerAddress(ctx, selected, row.Ref.Reference, &actor)
 		if !result.OK {
 			switch result.Error.Code {
 			case "ReplyAddressUnavailable", "TerminalUnavailable", "TerminalTargetChanged", "SessionNotFound", "SessionIdentityMismatch":
@@ -111,7 +111,13 @@ func (client *Client) reply(ctx context.Context, request Request) Result {
 	return result
 }
 
-func (client *Client) terminalAddress(ctx context.Context, target peer, ref Reference, foreground *api.PeerForeground) Result {
+func (client *Client) peerAddress(ctx context.Context, target peer, ref Reference, foreground *api.PeerForeground) Result {
+	if ref.ConversationID != "" {
+		body, _ := json.Marshal(struct {
+			Foreground *api.PeerForeground `json:"foreground,omitempty"`
+		}{foreground})
+		return client.call(ctx, target, "managed_peer_address", ref.ConversationID, body)
+	}
 	body, _ := json.Marshal(struct {
 		IdentityToken string              `json:"identityToken"`
 		PaneID        string              `json:"paneId"`
@@ -156,7 +162,7 @@ func (client *Client) withReplyAddress(ctx context.Context, request Request) (te
 	// An unreachable implicit source must leave time for one-way delivery.
 	addressContext, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	foundAddress := client.terminalAddress(addressContext, target, source.Reference, source.Foreground)
+	foundAddress := client.peerAddress(addressContext, target, source.Reference, source.Foreground)
 	if !foundAddress.OK {
 		if explicit {
 			return "", false, foundAddress.Error

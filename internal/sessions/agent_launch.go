@@ -967,12 +967,5 @@ func (manager *Manager) checkManagedBirthParent(input createInput) error {
 	if err != nil {
 		return err
 	}
-	claims := branches.claims(branchKey(*input.Parent))
-	reservation := claims.Reservations[input.Admission]
-	if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved ||
-		reservation.BirthRevision != "" || reservation.Grant != nil ||
-		reservation.Machine != input.Parent.Machine || reservation.Parent != *input.Parent {
-		return branchChanged()
-	}
-	return nil
+	return branches.checkBirthReservation(*input.Parent, input.Admission)
 }

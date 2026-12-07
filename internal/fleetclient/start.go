@@ -292,6 +292,10 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 	if err != nil {
 		return reviewFailure(err)
 	}
+	if source := req.PeerSource; source.Foreground != nil &&
+		(source.SessionRef() != parent.Target.Session || *source.Foreground != parent.Target.Foreground) {
+		return Failed("ParentUnavailable", "not_sent")
+	}
 	if parent.CurrentRoot == "" {
 		return Failed("ParentNotActive", "not_sent")
 	}
@@ -314,7 +318,7 @@ func delegationResult(req Request, host peer, task api.AgentDelegation) Result {
 	}
 	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: task.ID, InputID: task.InputID, Creation: "unknown", Prompt: "unknown", Input: task.Input, Task: task.State}
 	if task.Child != nil {
-		value.Target = Ref{Reference{Machine: host.Machine, TmuxID: task.Child.TmuxID, IdentityToken: task.Child.IdentityToken, PaneID: task.Child.PaneID}}
+		value.Target = Ref{Reference{Machine: host.Machine, ConversationID: task.Child.ConversationID, TmuxID: task.Child.TmuxID, IdentityToken: task.Child.IdentityToken, PaneID: task.Child.PaneID}}
 		value.Handle, value.Creation = value.Target.Handle(), "created"
 		// A native birth has no managed prompt receipt. The parent does record
 		// the task and exact child before it advances to running.

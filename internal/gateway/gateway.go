@@ -155,6 +155,7 @@ func New(config Config) *Gateway {
 	mutation("DELETE /v1/sessions/{tmuxId}", gateway.killSession)
 	gateway.routes.HandleFunc("GET /v1/sessions/{tmuxId}/terminal", gateway.openTerminal)
 	mutation("POST /v1/sessions/{tmuxId}/terminal/{operation}", gateway.terminalOperation)
+	mutation("POST /v1/sessions/{session}/peer-address", gateway.managedPeerAddress)
 	gateway.routes.HandleFunc("POST /v1/sessions/{tmuxId}/checkout", gateway.readCheckout)
 	mutation("POST /v1/sessions/{tmuxId}/checkout/steps", gateway.startCheckoutSteps)
 	gateway.routes.HandleFunc("GET /v1/passage-protocol", gateway.passageProtocol)
