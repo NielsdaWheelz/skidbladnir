@@ -23,7 +23,7 @@ var ErrConversationCursor = errors.New("this saved-list cursor belongs to a diff
 
 // The keyset uses the public thread after native/app identity resolution. A caller
 // continuing a read never reuses its position under a different account or ordering.
-func (manager *Manager) closedConversations(ctx context.Context, profile agentruntime.Profile, in api.AgentConversationsRequest) (api.AgentConversationPage, error) {
+func (manager *Manager) historyPage(ctx context.Context, profile agentruntime.Profile, in api.AgentConversationsRequest) (api.AgentConversationPage, error) {
 	var empty api.AgentConversationPage
 	account := profile
 	if profile.AuthHome != "" {
@@ -33,18 +33,15 @@ func (manager *Manager) closedConversations(ctx context.Context, profile agentru
 	if err != nil {
 		return empty, ErrRetainedUnavailable
 	}
-	order := "resume-v1:updated-desc,thread-asc"
-	if in.Shelf == "settled" {
-		order = "settled-v1:settled-desc,thread-asc"
-	}
-	binding, err := json.Marshal([]string{order, manager.recovery.machine.String(), in.Profile, scope, in.CWD, in.Query, in.Shelf})
+	// Shelf determines whether activity or settlement time orders the rows.
+	binding, err := json.Marshal([]any{"saved-history-v2", manager.recovery.machine.String(), in.Profile, scope, in.CWD, in.Query, in.Shelf, in.View, in.ClosedOnly})
 	if err != nil {
 		return empty, err
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(binding))
 	var after time.Time
 	var afterThread string
-	args := []string{"--cwd", in.CWD, "--query=" + in.Query, "--shelf", in.Shelf}
+	args := []string{"--history", "--cwd", in.CWD, "--query=" + in.Query, "--shelf", in.Shelf}
 	if in.Cursor != "" {
 		data, err := base64.RawURLEncoding.DecodeString(in.Cursor)
 		var key []string
@@ -58,15 +55,23 @@ func (manager *Manager) closedConversations(ctx context.Context, profile agentru
 		afterThread = key[2]
 		args = append(args, "--after-activity", key[1], "--after-thread", afterThread)
 	}
-	live, err := manager.liveAccountThreads(ctx, profile.Provider, scope)
-	if err != nil {
-		return empty, ErrRetainedUnavailable
+	var page api.AgentConversationPage
+	var live []string
+	if !in.ClosedOnly {
+		page, err = manager.retainedPage(ctx, profile, in.CWD, "", scope, args)
+	} else if profile.Provider == agentruntime.ProviderCodex {
+		page, err = manager.closedCodexPage(ctx, profile, scope, in.CWD, args)
+	} else {
+		live, err = manager.liveAccountThreads(ctx, profile.Provider, scope)
+		if err != nil {
+			return empty, ErrRetainedUnavailable
+		}
+		args = append(args, "--closed-only")
+		for _, thread := range live {
+			args = append(args, "--live-thread", thread)
+		}
+		page, err = manager.retainedPage(ctx, profile, in.CWD, "", scope, args)
 	}
-	args = append(args, "--closed-only")
-	for _, thread := range live {
-		args = append(args, "--live-thread", thread)
-	}
-	page, err := manager.retainedPage(ctx, profile, in.CWD, "", scope, args)
 	if err != nil {
 		return empty, err
 	}
@@ -90,9 +95,11 @@ func (manager *Manager) closedConversations(ctx context.Context, profile agentru
 		}
 		page.NextCursor = base64.RawURLEncoding.EncodeToString(data)
 	}
-	current, err := manager.liveAccountThreads(ctx, profile.Provider, scope)
-	if err != nil || !slices.Equal(current, live) {
-		return empty, ErrRetainedUnavailable
+	if in.ClosedOnly && profile.Provider != agentruntime.ProviderCodex {
+		current, err := manager.liveAccountThreads(ctx, profile.Provider, scope)
+		if err != nil || !slices.Equal(current, live) {
+			return empty, ErrRetainedUnavailable
+		}
 	}
 	return page, nil
 }

@@ -17,16 +17,16 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if input.Profile == "" || len(input.Query) > 256 || strings.ContainsFunc(input.Query, displaytext.IsControl) {
+	if input.View != "" && input.View != api.ConversationHistory || input.Profile == "" || len(input.Query) > 256 || strings.ContainsFunc(input.Query, displaytext.IsControl) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	if input.ClosedOnly {
+	if input.View == api.ConversationHistory {
 		if input.Move != nil || len(input.Cursor) > 512 || input.Shelf != "recent" && input.Shelf != "settled" && input.Shelf != "snoozed" && input.Shelf != "archived" {
 			writeError(w, errorInvalidRequest)
 			return
 		}
-	} else if input.Cursor != "" || input.Shelf != "" && input.Shelf != "active" && input.Shelf != "settled" && input.Shelf != "snoozed" && input.Shelf != "archived" {
+	} else if input.ClosedOnly || input.Cursor != "" || input.Shelf != "" && input.Shelf != "active" && input.Shelf != "settled" && input.Shelf != "snoozed" && input.Shelf != "archived" {
 		writeError(w, errorInvalidRequest)
 		return
 	}
@@ -50,7 +50,7 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 	case errors.Is(err, sessions.ErrRetainedUnavailable), errors.Is(err, workdir.Unavailable):
 		writeError(w, apiError{api.Error{Code: "AgentConversationsUnavailable", Message: err.Error()}, http.StatusServiceUnavailable})
-	case err != nil:
+	case err != nil || !page.ValidCatalog():
 		writeError(w, errorInternal)
 	default:
 		page.CanObserveChanges = true

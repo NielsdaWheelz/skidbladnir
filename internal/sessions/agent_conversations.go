@@ -21,6 +21,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
+const catalogReadTimeout = 6 * time.Second
+
 var (
 	ErrConversationTransition   = errors.New("the conversation is changing providers")
 	ErrRetainedUnavailable      = errors.New("the selected profile's retained conversations are unavailable")
@@ -45,8 +47,8 @@ func (manager *Manager) AgentConversations(ctx context.Context, request api.Agen
 		}
 		request.CWD = cwd
 	}
-	if request.ClosedOnly {
-		return manager.closedConversations(ctx, profile, request)
+	if request.View == api.ConversationHistory {
+		return manager.historyPage(ctx, profile, request)
 	}
 	return manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf, request.Move)
 }
@@ -70,8 +72,14 @@ func (manager *Manager) readConversationShelf(ctx context.Context, profile agent
 
 func (manager *Manager) retainedPage(ctx context.Context, profile agentruntime.Profile, cwd, thread, expectedAccount string, args []string) (api.AgentConversationPage, error) {
 	var page api.AgentConversationPage
-	if err := manager.retainedCommand(ctx, profile, "", expectedAccount, args, &page); err != nil ||
-		page.Conversations == nil || len(page.Conversations) > 60 {
+	if err := manager.retainedCommand(ctx, profile, "", expectedAccount, args, &page); err != nil {
+		return api.AgentConversationPage{}, ErrRetainedUnavailable
+	}
+	return validateRetainedPage(page, profile, cwd, thread, expectedAccount)
+}
+
+func validateRetainedPage(page api.AgentConversationPage, profile agentruntime.Profile, cwd, thread, expectedAccount string) (api.AgentConversationPage, error) {
+	if !page.ValidCatalog() {
 		return api.AgentConversationPage{}, ErrRetainedUnavailable
 	}
 	account := profile
@@ -180,7 +188,7 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 			argv = append(argv, "--results", managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "--environment", manager.recovery.machine.String())
 		}
 	}
-	timeout := 6 * time.Second
+	timeout := catalogReadTimeout
 	if operation == "worktree.handoff" {
 		timeout = 2 * time.Minute
 	}
@@ -204,6 +212,11 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 		}
 	}
 	data, err := command.Output()
+	// Preserve ordinary provider failures even near a deadline. Only a worker
+	// terminated by its read deadline can fall back to an earlier complete read.
+	if err != nil && mode == "--list-conversations" && operation == "" && ctx.Err() == context.DeadlineExceeded && command.ProcessState != nil && !command.ProcessState.Exited() {
+		return errors.Join(ErrRetainedUnavailable, context.DeadlineExceeded)
+	}
 	if err != nil && command.Process == nil {
 		return errAccountCommandNotStarted
 	}
@@ -229,7 +242,7 @@ func (manager *Manager) retainedSelection(ctx context.Context, profile agentrunt
 		return api.AgentConversationRow{}, errRetainedChanged
 	}
 	page, err := manager.readAgentConversations(ctx, profile, cwd, "", request.Conversation.Thread)
-	if err != nil || len(page.Conversations) != 1 || page.Truncated {
+	if err != nil || len(page.Conversations) != 1 || page.Truncated || len(page.PartialReasons) != 0 {
 		return api.AgentConversationRow{}, errRetainedChanged
 	}
 	row := page.Conversations[0]
@@ -390,7 +403,7 @@ func (manager *Manager) HostThreadReferences(ctx context.Context, query api.Host
 				for chunk := range slices.Chunk(ids, 60) {
 					selected, _ := json.Marshal(chunk)
 					var page api.AgentConversationPage
-					if err := manager.retainedCommand(ctx, profile, "", key.account, []string{"--reference-ids", string(selected)}, &page); err != nil || page.Conversations == nil || page.Truncated {
+					if err := manager.retainedCommand(ctx, profile, "", key.account, []string{"--reference-ids", string(selected)}, &page); err != nil || !page.ValidCatalog() || page.Truncated || len(page.PartialReasons) != 0 {
 						found.err = ErrRetainedUnavailable
 						break
 					}
@@ -453,7 +466,7 @@ func (manager *Manager) HostThreadReferences(ctx context.Context, query api.Host
 			result.Page = &page
 		} else {
 			page, err := manager.readAgentConversations(ctx, profile, binding.CWD, "", ref.ThreadID)
-			if err != nil || page.Truncated || len(page.Conversations) > 1 {
+			if err != nil || page.Truncated || len(page.PartialReasons) != 0 || len(page.Conversations) > 1 {
 				return api.HostThreadReferences{}, ErrRetainedUnavailable
 			}
 			if len(page.Conversations) == 0 {

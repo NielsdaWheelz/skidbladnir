@@ -23,6 +23,7 @@ import (
 )
 
 type Manager struct {
+	codexImages      codexImageCache
 	titleHost        string
 	workerExecutable string
 	launchRouter     string
