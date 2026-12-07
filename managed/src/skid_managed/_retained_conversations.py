@@ -779,7 +779,13 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
 
     def offer(row: dict[str, Any]) -> None:
         ident = row["conversation"]["thread"]
-        position = key(row["updatedAt"], ident)
+        timestamp = row["updatedAt"]
+        if options.shelf == "settled":
+            lifecycle = row.get("lifecycle") or {}
+            if lifecycle.get("state") != "settled":
+                return
+            timestamp = lifecycle.get("settledAt") or timestamp
+        position = key(timestamp, ident)
         if ident in live or after is not None and position <= after:
             return
         at = bisect_right(ranked, position)

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -13,14 +14,18 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 )
 
 const savedPageSize = 30
+const settledPreviewSize = 10
+const settledMoreSize = 25
 
 type savedBrowser struct {
 	backIndex                     int
 	backTyping                    bool
+	settledExpanded               bool
 	landAfter                     *browserRowKey
 	catalog, previous             *savedCatalog
 	back                          selectedView
@@ -102,8 +107,8 @@ func (m *model) savedScopeProblem(scope retainedScope) string {
 	return "enrolled profile or account changed"
 }
 
-// Only an exact observed writer can associate a closed catalog identity with
-// a group. The catalog itself has no group column or time of closure.
+// Older catalogs and pane-backed chats can lack a recorded group. Remember
+// only groups seen on the exact conversation's live writer.
 func (m *model) observeSavedGroups() {
 	b := &m.savedBrowser
 	if b.groups == nil {
@@ -153,27 +158,29 @@ func (m *model) savedWindow(c *savedCatalog) ([]retainedSelection, []*savedSourc
 	if c == nil {
 		return nil, nil, false
 	}
-	limit := 3
+	limit := settledPreviewSize + settledMoreSize
 	if m.view.kind == viewResume {
 		limit = max(savedPageSize, b.limit)
+	} else if c.shelf != "settled" {
+		return nil, nil, false
+	} else if c.complete() {
+		// All pages are here. Count every matching identity without another read.
+		limit = math.MaxInt
 	}
-	if label, grouped := m.savedGroup(); grouped {
-		count := 0
-		for _, known := range b.groups {
-			if known == label {
-				count++
-			}
+	label, grouped := m.savedGroup()
+	return c.window(limit, func(r retainedSelection) bool {
+		if m.savedScopeProblem(r.scope) != "" {
+			return false
 		}
-		if count == 0 {
-			return nil, nil, false
+		if !grouped {
+			return true
 		}
-		items, need, more := c.window(min(limit, count), func(r retainedSelection) bool {
-			g, ok := b.groups[r.identity()]
-			return ok && g == label && m.savedScopeProblem(r.scope) == ""
-		})
-		return items, need, more && len(items) < count
-	}
-	return c.window(limit, func(r retainedSelection) bool { return m.savedScopeProblem(r.scope) == "" })
+		if r.row.Group != nil {
+			return *r.row.Group == label.String()
+		}
+		known, ok := b.groups[r.identity()]
+		return ok && known == label
+	})
 }
 
 type savedPageRead struct {
@@ -222,7 +229,7 @@ func (m *model) refreshSavedBrowser() tea.Cmd {
 	}
 	b := &m.savedBrowser
 	m.observeSavedGroups()
-	shelf, query := "recent", ""
+	shelf, query := "settled", ""
 	if m.view.kind == viewResume {
 		shelf, query = cmp.Or(b.shelf, "recent"), b.query
 	}
@@ -282,7 +289,7 @@ func (m *model) invalidateSavedCatalog() tea.Cmd {
 	return m.refreshSavedBrowser()
 }
 
-func (m *model) openResumeBrowser() tea.Cmd {
+func (m *model) openAgentHistory(shelf string) tea.Cmd {
 	if m.view.kind == viewResume {
 		return m.refreshSavedBrowser()
 	}
@@ -295,14 +302,25 @@ func (m *model) openResumeBrowser() tea.Cmd {
 	} else {
 		b.haveBackKey = false
 	}
-	b.shelf, b.query, b.limit, b.typing, b.focusing = "recent", "", savedPageSize, false, false
-	if m.view.kind == viewSearch {
+	b.shelf, b.query, b.limit, b.typing, b.focusing = shelf, "", savedPageSize, false, false
+	b.landAfter = &browserRowKey{}
+	if shelf == "settled" {
+		b.limit = settledPreviewSize + settledMoreSize
+		for _, row := range slices.Backward(m.rows) {
+			if row.saved != nil {
+				b.landAfter = &row.key
+				break
+			}
+		}
+	} else if m.view.kind == viewSearch {
 		b.query = m.view.words
+	}
+	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != b.query) {
+		b.catalog = nil
 	}
 	m.fold = fold{}
 	m.view = selectedView{kind: viewResume}
 	m.cursor, m.guest = -1, false
-	b.landAfter = &browserRowKey{}
 	m.rebuild()
 	if b.haveBackKey && b.backKey.kind == browserSaved {
 		if i := m.browserKeyIndex(b.backKey); i >= 0 {
@@ -427,10 +445,6 @@ func (m *model) distinguishSavedTitles(rows []browserRow) {
 func (m *model) savedBrowserRows() []browserRow {
 	b := &m.savedBrowser
 	full := m.view.kind == viewResume
-	section := ""
-	if !full {
-		section = "recent chats"
-	}
 	var rows []browserRow
 	source := func(id, title, detail string, scope retainedScope) {
 		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: id, scope: scope}, title: title, detail: detail})
@@ -456,10 +470,30 @@ func (m *model) savedBrowserRows() []browserRow {
 			visible, _, _ = m.savedWindow(&ready)
 		}
 	}
+	total := len(visible)
+	depth := 0
+	if !full {
+		heading := "settled"
+		if label, ok := m.savedGroup(); ok {
+			heading += "-" + fleetview.GroupHeading(label)
+		}
+		switch {
+		case b.catalog.complete():
+			heading += fmt.Sprintf(" %d", total)
+		case total > 0:
+			heading += fmt.Sprintf(" %d+", total)
+		}
+		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: "settled"}, title: heading, hasChildren: true})
+		visible = visible[:min(total, settledPreviewSize)]
+		if !b.settledExpanded {
+			visible = nil
+		}
+		depth = 1
+	}
 	for _, r := range visible {
 		name := r.title()
 		detail := r.project()
-		if r.row.Lifecycle != nil && r.row.Lifecycle.State != "active" {
+		if full && r.row.Lifecycle != nil && r.row.Lifecycle.State != "active" {
 			detail += " · " + lifecycleLabel(r.row.Lifecycle)
 		}
 		if r.row.Pinned != nil && *r.row.Pinned {
@@ -469,14 +503,12 @@ func (m *model) savedBrowserRows() []browserRow {
 			name = "[x] " + name
 		}
 		k := browserRowKey{kind: browserSaved, scope: r.scope, id: r.row.Conversation.Thread}
-		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail), section: section})
+		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail), depth: depth})
 	}
 	m.distinguishSavedTitles(rows)
-	if !full {
-		source("resume", "resume", "", retainedScope{})
-	}
-	if group, ok := m.savedGroup(); ok {
-		source("group", "group · "+cmp.Or(group.String(), "unassigned"), "only chats with an observed group · saved catalog omits groups", retainedScope{})
+	if !full && b.settledExpanded && total > settledPreviewSize {
+		source("history", fmt.Sprintf("show %d more", min(total-settledPreviewSize, settledMoreSize)), "", retainedScope{})
+		rows[len(rows)-1].depth = 1
 	}
 	hasStatus := false
 	if c := b.catalog; c != nil {
@@ -544,10 +576,14 @@ func (m *model) savedBrowserRows() []browserRow {
 			source("empty", "no matching closed chats", "", retainedScope{})
 		}
 	} else if full && len(visible) > 0 && len(need) == 0 && more {
-		source("more", "more chats", "next page by last activity", retainedScope{})
+		detail := "next page by last activity"
+		if b.shelf == "settled" {
+			detail = "next page by settlement time"
+		}
+		source("more", "more chats", detail, retainedScope{})
 	}
 	if full {
-		source("filters", "filters · "+savedShelfLabel(b.shelf), "visible (active and settled) · snoozed · archived", retainedScope{})
+		source("filters", "filters · "+savedShelfLabel(b.shelf), "visible (active and settled) · settled · snoozed · archived", retainedScope{})
 	}
 	if b.pendingProblem != "" {
 		source("reminders", "pending changes unavailable", b.pendingProblem, retainedScope{})

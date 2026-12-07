@@ -433,7 +433,7 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"a"}, show: "a", label: "row actions", group: "session", rank: 3,
 			can: (*model).liveActionGuard, act: (*model).openLiveActions},
 		m.usageKey(11),
-		{keys: []string{"R"}, show: "shift-r", label: "resume", group: "browser", rank: 2, act: (*model).openResumeBrowser},
+		{keys: []string{"R"}, show: "shift-r", label: "agent history", group: "browser", rank: 2, act: func(m *model) tea.Cmd { return m.openAgentHistory("recent") }},
 		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openQuotaDetails},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},

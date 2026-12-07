@@ -22,7 +22,7 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.ClosedOnly {
-		if input.Move != nil || len(input.Cursor) > 512 || input.Shelf != "recent" && input.Shelf != "snoozed" && input.Shelf != "archived" {
+		if input.Move != nil || len(input.Cursor) > 512 || input.Shelf != "recent" && input.Shelf != "settled" && input.Shelf != "snoozed" && input.Shelf != "archived" {
 			writeError(w, errorInvalidRequest)
 			return
 		}

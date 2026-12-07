@@ -156,7 +156,8 @@ var commandHelp = [...]struct{ name, text string }{
   28-column list. ctrl-] moves the keys between them, and under 110 columns
   detaches. from 162 columns the shown checkout has a right sidebar.
   space expands a live row. enter opens the selected chat, task or terminal.
-  shift+r shows closed chats. / searches, space previews and enter resumes.
+  expand settled for recent settlements. show more opens that group's agent history.
+  shift+r opens agent history. / searches, space previews and enter resumes.
   shift+u shows usage and its history. click a changed file to read its diff.
   e opens the folder in your editor. ctrl+b then d detaches from the terminal.
   ctrl+b then x reviews closing the viewed session and its descendants.

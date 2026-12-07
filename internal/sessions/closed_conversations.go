@@ -14,6 +14,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
@@ -32,7 +33,11 @@ func (manager *Manager) closedConversations(ctx context.Context, profile agentru
 	if err != nil {
 		return empty, ErrRetainedUnavailable
 	}
-	binding, err := json.Marshal([]string{"resume-v1:updated-desc,thread-asc", manager.recovery.machine.String(), in.Profile, scope, in.CWD, in.Query, in.Shelf})
+	order := "resume-v1:updated-desc,thread-asc"
+	if in.Shelf == "settled" {
+		order = "settled-v1:settled-desc,thread-asc"
+	}
+	binding, err := json.Marshal([]string{order, manager.recovery.machine.String(), in.Profile, scope, in.CWD, in.Query, in.Shelf})
 	if err != nil {
 		return empty, err
 	}
@@ -65,19 +70,21 @@ func (manager *Manager) closedConversations(ctx context.Context, profile agentru
 	if err != nil {
 		return empty, err
 	}
-	for _, row := range page.Conversations {
-		at, _ := time.Parse(time.RFC3339Nano, row.UpdatedAt) // retainedPage validated it
+	for i := range page.Conversations {
+		row := &page.Conversations[i]
+		at, err := time.Parse(time.RFC3339Nano, row.CatalogTimestamp(in.Shelf))
 		thread := row.Conversation.Thread
-		if !after.IsZero() && (at.After(after) || at.Equal(after) && thread <= afterThread) || slices.Contains(live, thread) {
+		if err != nil || !after.IsZero() && (at.After(after) || at.Equal(after) && thread <= afterThread) || slices.Contains(live, thread) {
 			return empty, ErrRetainedUnavailable
 		}
+		row.Group = manager.savedConversationGroup(row.Conversation)
 		after, afterThread = at, thread
 	}
 	if page.Truncated {
 		if len(page.Conversations) != 60 {
 			return empty, ErrRetainedUnavailable
 		}
-		data, err := json.Marshal([]string{digest, page.Conversations[len(page.Conversations)-1].UpdatedAt, afterThread})
+		data, err := json.Marshal([]string{digest, page.Conversations[len(page.Conversations)-1].CatalogTimestamp(in.Shelf), afterThread})
 		if err != nil {
 			return empty, err
 		}
@@ -88,6 +95,23 @@ func (manager *Manager) closedConversations(ctx context.Context, profile agentru
 		return empty, ErrRetainedUnavailable
 	}
 	return page, nil
+}
+
+// Direct managed sessions get their group from the bound launch settings,
+// even after the writer exits. A tmux session's group could change independently.
+func (manager *Manager) savedConversationGroup(c api.AgentConversation) *string {
+	held, err := manager.readWriter(c)
+	if err != nil || held.Target == nil || held.Target.ConversationID != c.Thread {
+		return nil
+	}
+	birth, err := manager.readBirth(held.birthID())
+	if err != nil || birth.Settings == nil || !birth.matchesConversation(c) {
+		return nil
+	}
+	if _, err := group.Parse(birth.Settings.Group); err != nil {
+		return nil
+	}
+	return &birth.Settings.Group
 }
 
 // Read every pane under the verified host lifetime. An unreadable holder of this

@@ -44,6 +44,12 @@ type savedCatalog struct {
 	cancel       context.CancelFunc
 }
 
+func (c *savedCatalog) complete() bool {
+	return c != nil && len(c.sources) > 0 && !slices.ContainsFunc(c.sources, func(s *savedSource) bool {
+		return !s.loaded || s.next != "" || s.problem != ""
+	})
+}
+
 func (s *savedSource) accept(rows []api.AgentConversationRow, next string, truncated bool, shelf string) {
 	s.loaded, s.loading = true, false
 	if next != "" && s.cursors[next] {
@@ -53,7 +59,7 @@ func (s *savedSource) accept(rows []api.AgentConversationRow, next string, trunc
 	var admitted []savedRecord
 	through := s.through
 	for _, row := range rows {
-		at, err := time.Parse(time.RFC3339Nano, row.UpdatedAt)
+		at, err := time.Parse(time.RFC3339Nano, row.CatalogTimestamp(shelf))
 		cwd, _, _ := parseDirectoryDraft(row.CWD)
 		if err != nil || !through.IsZero() && at.After(through) || !strings.HasPrefix(cwd, "/") ||
 			!api.ValidAgentThread(row.Conversation.Thread) || !row.Conversation.MatchesAccount(s.scope.provider, s.scope.account) {

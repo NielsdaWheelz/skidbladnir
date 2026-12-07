@@ -128,9 +128,9 @@ func (l *lifecycleMenu) lines() []string {
 		case "archived":
 			lines = append(lines, "restore before reopening or sending.")
 		case "snoozed":
-			lines = append(lines, "work keeps running.", "resume → snoozed", "wake now returns it to active.")
+			lines = append(lines, "work keeps running.", "agent history → snoozed", "wake now returns it to active.")
 		case "settled":
-			lines = append(lines, "closed chats appear in resume → visible.")
+			lines = append(lines, "find this chat in the settled section or in agent history.")
 		default:
 			lines = append(lines, "snooze keeps work running.", "settle closes the idle session.", "find both in saved conversations.")
 		}
