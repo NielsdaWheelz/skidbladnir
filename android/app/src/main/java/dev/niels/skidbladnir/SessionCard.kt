@@ -88,7 +88,7 @@ internal fun SessionCard(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 StatusSign(status.sign, status.workContinues, Modifier.alignByBaseline())
                                 when {
-                                    needsInputView || session.parent != null ->
+                                    session.agent?.provider == AgentProvider.Antigravity || needsInputView || session.parent != null || status.sign == SessionSign.Error ->
                                         Text(
                                             text = buildAnnotatedString {
                                                 withStyle(SpanStyle(color = signFace(status.sign).ink, fontWeight = FontWeight.Bold)) {
@@ -124,6 +124,7 @@ internal fun SessionCard(
                         }
                     }
                 }
+                session.openNotice?.let { CardFact(it, Muted) }
                 parentNotice?.let { CardFact(it, Muted) }
                 if (contextOnly) CardFact("parent of a session in this view", Muted)
                 availability?.let { CardFact(it.message, noticeToneColor(it.tone)) }

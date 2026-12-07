@@ -3,13 +3,6 @@ package dev.niels.skidbladnir
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-@Serializable internal enum class TerminalInteraction {
-    @SerialName("none") None, @SerialName("permission") Permission, @SerialName("question") Question,
-    @SerialName("confirmation") Confirmation, @SerialName("setup") Setup, @SerialName("input") Input,
-    @SerialName("menu") Menu, @SerialName("unknown") Unknown,
-}
-/** The aside uses the observed interaction to distinguish permission from other requests. */
-@Serializable internal data class TerminalStatus(val interaction: TerminalInteraction)
 @Serializable internal enum class TerminalWriteOutcome {
     @SerialName("written") Written, @SerialName("unknown") Unknown,
 }
@@ -30,8 +23,10 @@ internal const val TERMINAL_SHARED_WORK = "work shared elsewhere or running remo
 internal const val TERMINAL_STOP_ACTION = "send interrupt"
 internal const val TERMINAL_CLOSE_ACTION = "interrupt and close terminal"
 internal const val TERMINAL_ONLY_CLOSE_ACTION = "close terminal only"
+internal const val MANAGED_CLOSE_ACTION = "close managed session"
 
 internal fun closeConfirmationBody(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean): String {
+    if (target.session.managed) return "Close the idle writer for ${target.session.tmuxName} on ${label.text}. Its saved conversation remains available."
     val effect = if (terminalOnly) "close this entire session without sending an interrupt."
     else "send one interrupt to the selected pane. close the session only after the write is confirmed and the same pane is still selected."
     return "${target.session.tmuxName} on ${label.text}: $effect $TERMINAL_SHARED_WORK"

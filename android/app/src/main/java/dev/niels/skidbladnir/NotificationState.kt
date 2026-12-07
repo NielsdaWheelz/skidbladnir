@@ -15,20 +15,21 @@ import kotlinx.serialization.json.Json
 /** Title, body and episode are set unless delivery is Clear; readyGeneration and foreground only while ready is pending. */
 @Serializable internal data class NotificationRow(
     val slot: String, val ref: String, val title: String = "", val body: String = "", val episode: Long = 0,
-    val delivery: NotificationDelivery, val readyGeneration: Long = 0, val foreground: NotificationForeground? = null,
+    val delivery: NotificationDelivery, val readyGeneration: Long = 0, val foreground: PeerForeground? = null,
+    val decision: NotificationDecision? = null,
+)
+@Serializable internal data class NotificationDecision(
+    val account: String, val thread: String, val epoch: String, val id: String, val requestId: String? = null,
 )
 @Serializable internal enum class NotificationDelivery { @SerialName("post") Post, @SerialName("keep") Keep, @SerialName("clear") Clear }
 /** disabled | unconfigured | active | unavailable; sent only to phones. */
 @Serializable internal data class ReceiverStatus(val status: String)
 
 /** The exact pane of one session lifetime; a ref is base64url(json(key)). */
-@Serializable internal data class NotificationKey(val machine: String, val tmuxId: String, val identityToken: String, val paneId: String) {
+@Serializable internal data class NotificationKey(val machine: String, val tmuxId: String = "", val identityToken: String = "", val paneId: String = "", val conversationId: String? = null) {
     constructor(target: SessionTarget) : this(
-        target.machineHandle.encoded, target.session.tmuxId, target.session.identityToken, target.session.activePaneId,
+        target.machineHandle.encoded, target.session.tmuxId, target.session.identityToken, target.session.activePaneId, target.session.conversationId,
     )
-}
-@Serializable internal data class NotificationForeground(val provider: AgentProvider, val pid: Long, val startIdentity: String) {
-    constructor(agent: AgentRuntime) : this(agent.provider, agent.pid, agent.startIdentity)
 }
 
 private val referenceJson = Json { ignoreUnknownKeys = true }
@@ -41,6 +42,7 @@ internal fun notificationReference(encoded: String): NotificationKey? = try {
 /** One native notice as the os shows it; slot is its tag. */
 internal data class NotificationNotice(
     val slot: String, val machine: String, val ref: String, val title: String, val body: String, val episode: Long,
+    val decision: NotificationDecision? = null,
 )
 /** cancel removes the slot; otherwise a post, audible or a silent replacement. */
 internal data class NotificationEffect(val notice: NotificationNotice, val cancel: Boolean, val audible: Boolean)
@@ -59,7 +61,7 @@ internal fun reconcileNotifications(
         if (machine.availability != NotificationAvailability.Fresh) continue
         for (row in machine.sessions) {
             rows += row.slot
-            val want = NotificationNotice(row.slot, machine.machine, row.ref, row.title, row.body, row.episode)
+            val want = NotificationNotice(row.slot, machine.machine, row.ref, row.title, row.body, row.episode, row.decision)
             val copy = copies[row.slot]
             when (row.delivery) {
                 // alerted covers a post the os has not surfaced yet.

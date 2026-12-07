@@ -1,0 +1,148 @@
+<style>
+  body > nav { order: -4; }
+  #site-request, #site-state, #site-message {
+    flex: none; color: CanvasText; background: color-mix(in srgb, Highlight 9%, Canvas);
+  }
+  #site-request { order: -3; border-bottom: 1px solid GrayText; padding: .65rem .85rem; }
+  .site-owner { font-size: 1rem; font-weight: 650; }
+  #site-request p { margin: 0 0 .35rem; overflow-wrap: anywhere; }
+  #site-request button { padding: .45rem .8rem; font: inherit; border: 1px solid ButtonBorder; border-radius: .35rem; }
+  #site-state { order: -2; padding: .45rem .85rem; border-bottom: 1px solid GrayText; overflow-wrap: anywhere; }
+  #site-state summary { cursor: pointer; }
+  #site-state p { margin: .4rem 0 0; }
+  #site-message { order: -1; margin: 0; overflow-wrap: anywhere; }
+  #site-message:not(:empty) { padding: .45rem .85rem; border-bottom: 1px solid GrayText; }
+  body:has(#source:checked) #site-request { display: none; }
+  @media (pointer: coarse) { #site-request button { min-height: 48px; } }
+</style>
+<section id="site-request" aria-label="Outside site" hidden>
+  <p class="site-owner">Skid site permissions</p>
+  <p>Allow this file to contact <strong id="site-origin"></strong>?</p>
+  <p>Its scripts and forms can send data there for this visit. Allowing reloads the file and can clear unfinished form entries.</p>
+  <button id="deny-site" type="button">Keep blocked</button>
+  <button id="allow-site" type="button">Allow and reload</button>
+</section>
+<details id="site-state" hidden>
+  <summary><span class="site-owner">Skid site permissions for this visit</span> · <span id="site-summary"></span></summary>
+  <div id="site-decisions"></div>
+  <p>Close the preview to clear these choices.</p>
+</details>
+<p id="site-message" role="status"></p>
+<script>
+(() => {
+  const frame = document.querySelector(".page");
+  // The common shell must keep authored HTML unparsed until this receiver is ready.
+  frame.dataset.siteCheck = "pending";
+  const prompt = document.getElementById("site-request");
+  const address = document.getElementById("site-origin");
+  const message = document.getElementById("site-message");
+  const pending = new Set();
+  const native = window.webkit?.messageHandlers?.skidSites;
+  const entry = new URL("files/"+encodeURIComponent(new URL(location.href).searchParams.get("file")), location.href);
+  let decisions, installed = [], busy = false;
+  const headers = {"X-Skid-Preview":"sites"};
+  function show() {
+    if (!decisions) return;
+    for (const site of [...decisions.allowed, ...decisions.blocked]) pending.delete(site);
+    address.textContent = pending.values().next().value || "";
+    prompt.hidden = !address.textContent;
+    const state = document.getElementById("site-state"), list = document.getElementById("site-decisions"), summary = [];
+    list.replaceChildren();
+    for (const [label,sites] of [["Allowed",installed],["Blocked",decisions.blocked]]) {
+      if (!sites.length) continue;
+      summary.push(label+" "+sites[0]+(sites.length > 1 ? " +"+(sites.length-1) : ""));
+      const line = document.createElement("p");
+      line.textContent = label+" · "+sites.join(", ");
+      list.append(line);
+    }
+    document.getElementById("site-summary").textContent = summary.join(" · ");
+    state.hidden = !summary.length;
+  }
+  function inform() {
+    frame.contentWindow?.postMessage({type:"working-file-sites",allowed:installed}, "*");
+  }
+  async function reload() {
+    if (native && await native.postMessage(decisions.allowed) !== true) throw Error();
+    installed = decisions.allowed;
+    frame.src = entry.href;
+  }
+  function browserNetworkPolicy() {
+    return new Promise(resolve => {
+      const check = document.createElement("iframe");
+      check.hidden = true;
+      check.style.display = "none";
+      check.title = "Preview capability check";
+      function finish(value) {
+        clearTimeout(timeout);
+        window.removeEventListener("message", observed);
+        check.remove();
+        resolve(value);
+      }
+      function observed(event) {
+        if (event.origin === location.origin && event.source === check.contentWindow &&
+            event.data?.type === "working-connection-check") finish(event.data.exact === true);
+      }
+      const timeout = setTimeout(() => finish(false),5000);
+      window.addEventListener("message", observed);
+      check.src = "connection-check";
+      document.body.append(check);
+    });
+  }
+  (async () => {
+    if (!native && !await browserNetworkPolicy()) throw Error();
+    const result = await fetch("site", {headers});
+    if (!result.ok) throw Error();
+    decisions = await result.json();
+    await reload();
+    show();
+  })().catch(() => {
+    frame.removeAttribute("src");
+    document.getElementById("source").click();
+    document.getElementById("page").disabled = true;
+    message.textContent = "This browser could not verify site permissions. Showing HTML source.";
+  });
+  window.addEventListener("message", event => {
+    if (event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (event.data?.type === "working-file-site-ready") {
+      if (decisions) inform();
+      return;
+    }
+    if (!["working-file-site","working-file-site-blocked"].includes(event.data?.type) || typeof event.data.site !== "string") return;
+    let url;
+    try { url = new URL(event.data.site); } catch { return; }
+    if (!["https:","http:"].includes(url.protocol) || url.origin === location.origin || url.origin !== event.data.site) return;
+    if (event.data.type === "working-file-site-blocked") {
+      if (installed.includes(url.origin)) message.textContent = "The page or browser still blocks a request to "+url.origin+".";
+      return;
+    }
+    pending.add(url.origin);
+    show();
+  });
+  async function decide(event) {
+    const site = address.textContent;
+    if (!event.isTrusted || !navigator.userActivation.isActive || busy || !site) return;
+    const allow = event.currentTarget.id === "allow-site";
+    busy = true;
+    for (const control of prompt.querySelectorAll("button")) control.disabled = true;
+    try {
+      const result = await fetch("site", {method:"POST", headers:{...headers,
+        "X-Skid-Preview-Site":site, "X-Skid-Preview-Decision":allow ? "allow" : "block"}});
+      const updated = await result.json();
+      if (!Array.isArray(updated.allowed) || !Array.isArray(updated.blocked)) throw Error();
+      decisions = updated;
+      if (decisions.allowed.some(site => !installed.includes(site))) await reload();
+      if (!result.ok) message.textContent = updated.message || "This site could not be approved.";
+      else message.textContent = "";
+      show();
+    } catch {
+      message.textContent = "Could not apply this choice to the preview. Close and reopen it to try again.";
+      show();
+    }
+    finally {
+      busy = false;
+      for (const control of prompt.querySelectorAll("button")) control.disabled = false;
+    }
+  }
+  for (const control of prompt.querySelectorAll("button")) control.onclick = decide;
+})();
+</script>

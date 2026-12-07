@@ -34,7 +34,7 @@ func (m *model) sideLines() []line {
 	current := m.rail.visit
 	row := m.rowForReference(current.ref)
 	report := s.report
-	reason := m.sideUnasked(row)
+	cwd, reason := m.sideCheckout(row)
 	if reason != "" {
 		report = nil
 	}
@@ -52,12 +52,12 @@ func (m *model) sideLines() []line {
 		if reason != "" {
 			rule = sideRule(reason, quietRole)
 		}
-		if row != nil && reason != sideUnavailable && m.sideUnasked(row) == "" && row.Session.CWD != "" {
+		if cwd != "" {
 			home := ""
 			if row.Machine == m.client.Self() {
 				home, _ = os.UserHomeDir()
 			}
-			folder = sideWords(sideFolder(row.Session.CWD, home, row.Label, row.Machine != m.client.Self()), quietRole)
+			folder = sideWords(sideFolder(cwd, home, row.Label, row.Machine != m.client.Self()), quietRole)
 		}
 	} else {
 		repository := report.Repository
@@ -259,7 +259,7 @@ func (m *model) sideLines() []line {
 			if sections[0].heading != nil {
 				visible := files[:shown[0]]
 				resolveVisible := slices.ContainsFunc(button, func(part span) bool { return part.text == "resolve " })
-				rows := uncommittedRows(report.Repository, visible, panelEdge-1, resolveVisible)
+				rows := uncommittedRows(report.Repository, visible, panelEdge-1, resolveVisible, "uncommitted")
 				for i, row := range rows {
 					target := pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: "uncommitted"}
 					if i > 0 {
@@ -390,6 +390,7 @@ func (m *model) sharedLines(refs []api.SessionRef, source fleetclient.Reference)
 }
 
 func (m *model) sessionLink(row fleetclient.Row, target pointerTarget) line {
+	target.browser = sessionBrowserRow(&row).key
 	l := line{{text: " "}}
 	if target.kind == pointerFamilyParent {
 		l = append(l, span{text: "↑ parent  ", role: quietRole})

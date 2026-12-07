@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -22,7 +23,9 @@ import (
 )
 
 type Manager struct {
+	titleHost        string
 	workerExecutable string
+	launchRouter     string
 	tmux             tmuxclient.Client
 	workdir          *workdir.Service
 	settings         atomic.Pointer[runtimeSettings]
@@ -47,45 +50,58 @@ func New(config Config) (*Manager, error) {
 	if config.Machine.String() == "" || !filepath.IsAbs(config.CheckpointPath) || filepath.Clean(config.CheckpointPath) != config.CheckpointPath {
 		return nil, errors.New("workspace checkpoint configuration is invalid")
 	}
-	profilesByKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(config.Profiles))
-	for _, profile := range config.Profiles {
-		profilesByKey[profile.Key] = profile
-	}
 	manager := &Manager{
+		titleHost:        api.NewUUID(),
 		workerExecutable: config.WorkerExecutable,
+		launchRouter:     config.LaunchRouter,
 		tmux:             tmux,
 		workdir:          config.Workdir,
 		mutations:        make(chan struct{}, 1),
 		recovery:         workspaceRecovery{path: config.CheckpointPath, machine: config.Machine, fact: api.Recovery{State: api.RecoveryTracking}},
 	}
-	manager.settings.Store(&runtimeSettings{profiles: config.Profiles, byKey: profilesByKey, shellPath: config.ShellPath, revision: 1})
+	profiles, byKey := manager.qualifyProfiles(context.Background(), config.Profiles)
+	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: config.ShellPath, newThreadMaxPermission: config.NewThreadMaxPermission, revision: 1})
 	return manager, nil
 }
 
 // runtimeSettings is the immutable launch snapshot shared with callers.
 type runtimeSettings struct {
-	profiles  []agentruntime.Profile
-	byKey     map[agentruntime.ProfileKey]agentruntime.Profile
-	shellPath string
-	revision  uint64
+	profiles               []agentruntime.Profile
+	byKey                  map[agentruntime.ProfileKey]agentruntime.Profile
+	shellPath              string
+	newThreadMaxPermission string
+	revision               uint64
+}
+
+// The router verifies the installed Antigravity executable before offering ACP.
+// Launch repeats the check and enforces the selected account policy.
+func (manager *Manager) qualifyProfiles(ctx context.Context, configured []agentruntime.Profile) ([]agentruntime.Profile, map[agentruntime.ProfileKey]agentruntime.Profile) {
+	profiles := slices.Clone(configured)
+	byKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(profiles))
+	for i := range profiles {
+		p := &profiles[i]
+		if p.Provider == agentruntime.ProviderAntigravity && p.AccountEmail != "" {
+			_, err := manager.qualifiedProfile(ctx, *p, false, []string{"--agy-active"})
+			p.ManagedAntigravity = err == nil
+		}
+		byKey[p.Key] = *p
+	}
+	return profiles, byKey
 }
 
 // ApplySettings returns true if the requested settings are current, including when already applied.
 // It returns false if cancellation prevented admission.
-func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentruntime.Profile, shellPath string) bool {
+func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentruntime.Profile, shellPath, newThreadMaxPermission string) bool {
 	if err := manager.acquire(ctx); err != nil {
 		return false
 	}
 	defer manager.release()
+	profiles, byKey := manager.qualifyProfiles(ctx, profiles)
 	current := manager.settings.Load()
-	if current.shellPath == shellPath && slices.Equal(current.profiles, profiles) {
+	if current.shellPath == shellPath && current.newThreadMaxPermission == newThreadMaxPermission && slices.Equal(current.profiles, profiles) {
 		return true
 	}
-	byKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(profiles))
-	for _, p := range profiles {
-		byKey[p.Key] = p
-	}
-	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: shellPath, revision: manager.SettingsRevision() + 1})
+	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: shellPath, newThreadMaxPermission: newThreadMaxPermission, revision: manager.SettingsRevision() + 1})
 	return true
 }
 
@@ -111,13 +127,66 @@ func (manager *Manager) acquire(ctx context.Context) error {
 }
 func (manager *Manager) release() { <-manager.mutations }
 
-// List returns one admitted lifetime's sessions (tmux-exec-budget.md a1) and
+// List returns one admitted lifetime's sessions and
 // the one settings snapshot their launch profiles and agents name. The
 // inventory's B and E records prove that lifetime for every row and token, and
 // List proves it only through normalization: agentcontrol.Inventory proves it
-// through enrichment (a2). Epoch admission runs only for a lifetime List has
+// through status collection. Epoch admission runs only for a lifetime List has
 // not admitted, including an empty server. Native ownership precedes all writes.
 func (manager *Manager) List(ctx context.Context) (Inventory, error) {
+	inventory, terminalErr := manager.listTerminals(ctx)
+	if terminalErr != nil {
+		if ctx.Err() != nil {
+			return Inventory{}, ctx.Err()
+		}
+		inventory.ObservedAt = time.Now().UTC()
+		inventory.Profiles = manager.Profiles()
+		inventory.TerminalUnavailable = true
+		inventory.Recovery = api.Recovery{State: api.RecoveryTracking}
+	}
+	branches, err := manager.managedBranchSnapshot(ctx)
+	if err != nil {
+		return Inventory{}, err
+	}
+	writers, err := manager.savedWriters()
+	if err != nil {
+		return Inventory{}, err
+	}
+	for _, writer := range writers {
+		if writer.awaitingRecoveryWriter() {
+			writer, err = manager.confirmRecoveryWriter(ctx, writer)
+			if err != nil {
+				continue
+			}
+		}
+		if writer.Target == nil || writer.Target.ConversationID == "" || writer.NotStarted {
+			continue
+		}
+		session, err := manager.ResolveManaged(ctx, writer.Target.ConversationID)
+		if err != nil || session.Agent.WorkerSocket != writer.Socket {
+			continue
+		}
+		relation, _, err := branches.project(session.ConversationID, encodeFamily(session.family))
+		if err == nil {
+			session.Parent, session.ParentRevision = relation.Parent, relation.Revision
+		} else {
+			session.ParentUnresolved = true
+		}
+		inventory.Sessions = append(inventory.Sessions, session)
+	}
+	return inventory, ctx.Err()
+}
+
+func (manager *Manager) managedBranchSnapshot(ctx context.Context) (branchStore, error) {
+	if err := manager.acquire(ctx); err != nil {
+		return branchStore{}, err
+	}
+	defer manager.release()
+	store, _ := manager.readBranches() // An unavailable branch is shown as unproven.
+	return store, nil
+}
+
+func (manager *Manager) listTerminals(ctx context.Context) (Inventory, error) {
 	settings := manager.settings.Load()
 	if err := manager.acquire(ctx); err != nil {
 		return Inventory{}, err
@@ -165,12 +234,15 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 	recovery := manager.recovery.fact
 	manager.release()
 	locked = false
+	// An unavailable raw server must not hide independent agent sessions. Raw opens
+	// still require a new successful read of the exact generation.
+	raw, _ := manager.tmux.ReadRawPanes(ctx, capture.Server)
 	sessions := make([]Session, 0, len(rows))
 	for _, row := range rows {
 		if err = ctx.Err(); err != nil {
 			break
 		}
-		session := enrichSession(capture.Server, row, settings)
+		session := enrichOwnedSession(capture.Server, row, settings, raw[row.ID])
 		projectMembership(&session, row, branches)
 		sessions = append(sessions, session)
 	}
@@ -205,7 +277,26 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 	if c.Unresolved || c.Fence == nil || !c.Fence.Dispatching || c.Fence.PreCut || c.Fence.ID != input.CloseID || len(c.Children) != 0 || c.pending() {
 		return branchChanged()
 	}
-	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID)
+	if input.Managed == nil {
+		surface, err := manager.closeSurface(ctx, input.TmuxID, input.IdentityToken)
+		if err != nil {
+			return err
+		}
+		if c.Fence.Root != surface.directRoot {
+			return ErrTerminalTargetChanged
+		}
+	}
+	var held agentWriter
+	if (input.Managed != nil) != (c.Fence.Mode == "managed") {
+		return branchChanged()
+	}
+	if input.Managed != nil {
+		held, err = manager.stopClosingWriter(ctx, input, c.Fence.PaneID)
+		if err != nil {
+			return err
+		}
+	}
+	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID, c.Fence.PanePID)
 	if errors.Is(err, tmuxclient.ErrDispatchUnknown) {
 		return ErrSessionDeleteUnknown
 	}
@@ -216,7 +307,53 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		return manager.refused(ctx, input.TmuxID)
 	}
 	confirmed = server
+
+	if err := manager.recordClosedWriters(input); err != nil {
+		manager.failRecovery(osFailure(api.RecoveryPhaseCapture, "closed_conversation", err, api.RecoveryCauseIO), api.RecoveryDelayed)
+	}
+	if held.Socket != "" && !manager.waitForWriterExit(ctx, held, held.Boot) {
+		return ErrManagedWriterExitUnconfirmed
+	}
+	if err := manager.sweepPaneWindows(ctx, server); err != nil {
+		manager.failRecovery(osFailure(api.RecoveryPhaseCapture, "retained_window_cleanup", err, api.RecoveryCauseIO), api.RecoveryDelayed)
+	}
 	return nil
+}
+
+// A workspace pane runs the anchor client. Read foreground and cwd from the
+// actual shell only while that exact anchor still occupies the sampled pane.
+func rawForeground(row tmuxclient.InventoryRow, owners []tmuxclient.RawOwner) (tmuxclient.InventoryRow, *tmuxclient.RawOwner) {
+	for i := range owners {
+		owner := &owners[i]
+		if owner.PaneID == row.PaneID && owner.OuterPID == row.PanePID {
+			row.PanePID, row.CWD, row.Command = owner.ShellPID, owner.CWD, owner.Command
+			return row, owner
+		}
+	}
+	return row, nil
+}
+
+func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow, settings *runtimeSettings, owners []tmuxclient.RawOwner) Session {
+	row, active := rawForeground(row, owners)
+	session := enrichSession(server, row, settings)
+	session.activeRawOwner = active
+	if len(owners) == 0 && (session.Agent == nil || session.Agent.WorkerSocket == "" && session.Agent.Provider != agentruntime.ProviderAntigravity) && session.Connection == nil && session.foreground != nil {
+		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
+		foreground := *session.foreground
+		if err == nil && foreground.SessionID == root.SessionID && foreground.TerminalDevice == root.TerminalDevice {
+			native, recognized := agentruntime.Classify(foreground)
+			if (recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude)) ||
+				processinfo.InteractiveShellProcess(root, settings.shellPath) {
+				session.directPID = row.PanePID
+				session.directRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
+			}
+		}
+	}
+	for _, owner := range owners {
+		session.RawPanes = append(session.RawPanes, owner.RawPane)
+		session.AttachedClients += owner.Viewers
+	}
+	return session
 }
 
 // enrichSession projects one inventory row of server and one foreground sample
@@ -232,11 +369,6 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 		IdentityToken: server.SessionToken(row.ID), Character: character,
 		ActivePaneID: row.PaneID, AttachedClients: row.AttachedClients,
 		CWD: row.CWD, ActiveCommand: row.Command, Group: group.DecodeMetadata(row.LocalSession.Group),
-		activity: row.WindowActivity,
-	}
-	session.screen = tmuxclient.ScreenTarget{
-		PaneTarget: tmuxclient.PaneTarget{SessionID: row.ID, PaneID: row.PaneID, Server: server},
-		PanePID:    row.PanePID, Width: row.PaneWidth, Height: row.PaneHeight, Alternate: row.AlternateOn,
 	}
 	key := agentruntime.ProfileKey(row.LocalSession.Profile)
 	launchProfile, valid := settings.byKey[key]
@@ -250,7 +382,7 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 		}
 	}
 	var foregroundErr error
-	session.Agent, session.foreground, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Managed)
+	session.Agent, session.foreground, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Provider != "")
 	session.foregroundFailed = foregroundErr != nil
 	if session.foreground != nil {
 		foreground := *session.foreground

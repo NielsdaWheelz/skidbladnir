@@ -3,18 +3,7 @@ package agentcontrol
 import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
-
-// detection is one classified screen: its successful status, the ordinary
-// composer's state for guarded send, and the content-free rules that decided
-// them, in grammar order.
-type detection struct {
-	status   api.TerminalStatus
-	composer composer
-	footer   *api.TerminalFooter
-	rules    []string
-}
 
 // composer says whether guarded send may paste into the ordinary composer. Its
 // zero value is unknown, so a grammar that never establishes it refuses send;
@@ -33,15 +22,15 @@ const (
 // grammar order. A grammar returns a reading, never a status, so only detect
 // chooses the reason and every detection is a valid successful terminal status.
 type reading struct {
-	activity             api.Activity
-	activityCause        unknownCause // given only when activity is unknown
-	interaction          api.Interaction
-	interactionCause     unknownCause // given only when interaction is unknown
-	composer             composer
-	inputFirst, inputEnd int        // physical rows of an ordinary text editor, excluding chrome
-	notice               api.Notice // the latest turn's abnormal end; zero is none
-	footer               *api.TerminalFooter
-	rules                []string
+	activity         api.Activity
+	activityCause    unknownCause // given only when activity is unknown
+	interaction      api.Interaction
+	interactionCause unknownCause // given only when interaction is unknown
+	composer         composer
+
+	notice string // the latest turn's abnormal end; zero is none
+
+	rules []string
 }
 
 // unknownReading is a reading that classified neither dimension, for cause.
@@ -58,48 +47,6 @@ const (
 	causeConflict                         // its decisive evidence disagreed
 )
 
-// detect classifies one observation of a recognized provider's screen. It is
-// pure: it parses the observation once, lets that provider's grammar read it,
-// and chooses the reason with spec section 2 precedence: among the unknown
-// dimensions a conflict, then clipping; otherwise the classified count. A
-// classifier defect panics; it never reads as unavailable.
-func detect(provider agentruntime.Provider, observation tmuxclient.PaneObservation) detection {
-	return readProvider(provider, parseScreen(observation)).detection()
-}
-
-func (read reading) detection() detection {
-	conflict, clipped, unknown := false, false, 0
-	if read.activity == api.ActivityUnknown {
-		unknown++
-		conflict, clipped = read.activityCause == causeConflict, read.activityCause == causeClipped
-	}
-	if read.interaction == api.InteractionUnknown {
-		unknown++
-		conflict = conflict || read.interactionCause == causeConflict
-		clipped = clipped || read.interactionCause == causeClipped
-	}
-	reason := api.ReasonRecognized
-	switch {
-	case conflict:
-		reason = api.ReasonEvidenceConflict
-	case clipped:
-		reason = api.ReasonEvidenceClipped
-	case unknown == 1:
-		reason = api.ReasonPartial
-	case unknown == 2:
-		reason = api.ReasonLayoutUnknown
-	}
-	notice := read.notice
-	if notice == "" {
-		notice = api.NoticeNone
-	}
-	status := api.TerminalStatus{Activity: read.activity, Interaction: read.interaction, Notice: notice, Source: api.SourceTerminal, Reason: reason}
-	if !status.Valid() {
-		panic("terminal detection produced an invalid status") // recognition yields only the two providers, whose grammars set closed dimension values
-	}
-	return detection{status: status, composer: read.composer, footer: read.footer, rules: read.rules}
-}
-
 func readProvider(provider agentruntime.Provider, parsed screen) reading {
 	switch provider {
 	case agentruntime.ProviderCodex:
@@ -108,4 +55,18 @@ func readProvider(provider agentruntime.Provider, parsed screen) reading {
 		return detectClaude(parsed)
 	}
 	return unknownReading(causeUnrecognized)
+}
+
+// The stock screen has more dialog types than the managed decision protocol.
+// A terminal dialog remains an observation and never issues a decision receipt.
+func (read reading) status() api.TerminalStatus {
+	activity, interaction := read.activity, read.interaction
+	switch interaction {
+	case "confirmation", "input", "setup":
+		interaction = api.InteractionQuestion
+	}
+	if (activity == api.ActivityIdle || activity == api.ActivityWorking) && (interaction == api.InteractionNone || interaction.Request()) {
+		return api.TerminalStatus{Activity: activity, Interaction: interaction, Source: api.SourceTerminal, Reason: api.ReasonRecognized}
+	}
+	return api.UnknownStatus(api.ReasonLayoutUnknown)
 }

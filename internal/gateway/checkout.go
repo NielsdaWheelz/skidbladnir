@@ -14,18 +14,18 @@ import (
 )
 
 func (gateway *Gateway) readCheckout(writer http.ResponseWriter, request *http.Request) {
-	target, ok := decodeJSON[sessions.TerminalTarget](writer, request)
+	pane, ok := decodeJSON[sessions.TerminalTarget](writer, request)
 	if !ok {
 		return
 	}
-	target.TmuxID = request.PathValue("tmuxId")
-	if !validCheckoutTarget(target) {
+	target, ok := checkoutTarget(request.PathValue("tmuxId"), pane.IdentityToken, pane.PaneID)
+	if !ok {
 		writeError(writer, errorInvalidRequest)
 		return
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), 3*time.Second)
 	defer cancel()
-	session, err := gateway.sessions.ResolveTerminal(ctx, target)
+	session, err := gateway.resolveCheckout(ctx, target)
 	var report checkout.Report
 	if err == nil {
 		report, err = gateway.checkout.Read(ctx, session.CWD, func(ctx context.Context) ([]checkout.Standing, error) {
@@ -36,11 +36,12 @@ func (gateway *Gateway) readCheckout(writer http.ResponseWriter, request *http.R
 			listed := false
 			var others []checkout.Standing
 			for _, row := range inventory.Sessions {
-				if row.TmuxID == target.TmuxID {
-					listed = row.IdentityToken == target.IdentityToken
+				if target.ConversationID != "" && row.ConversationID == target.ConversationID ||
+					target.TmuxID != "" && row.TmuxID == target.TmuxID {
+					listed = row.IdentityToken == target.IdentityToken && row.CWD == session.CWD
 					continue
 				}
-				others = append(others, checkout.Standing{Ref: api.SessionRef{Machine: gateway.machine.String(), TmuxID: row.TmuxID, IdentityToken: row.IdentityToken}, Folder: row.CWD})
+				others = append(others, checkout.Standing{Ref: api.SessionRef{Machine: gateway.machine.String(), ConversationID: row.ConversationID, TmuxID: row.TmuxID, IdentityToken: row.IdentityToken}, Folder: row.CWD})
 			}
 			if !listed {
 				return nil, &sessions.Error{Code: sessions.ErrorSessionIdentityMismatch}
@@ -64,8 +65,8 @@ func (gateway *Gateway) startCheckoutSteps(writer http.ResponseWriter, request *
 	if !ok {
 		return
 	}
-	target := sessions.TerminalTarget{TmuxID: request.PathValue("tmuxId"), IdentityToken: body.IdentityToken, PaneID: body.PaneID}
-	if !validCheckoutTarget(target) || body.Worktree == "" || body.Branch == "" || len(body.Steps) != 1 {
+	target, valid := checkoutTarget(request.PathValue("tmuxId"), body.IdentityToken, body.PaneID)
+	if !valid || body.Worktree == "" || body.Branch == "" || len(body.Steps) != 1 {
 		writeError(writer, errorInvalidRequest)
 		return
 	}
@@ -76,7 +77,7 @@ func (gateway *Gateway) startCheckoutSteps(writer http.ResponseWriter, request *
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), 3*time.Second)
 	defer cancel()
-	before, err := gateway.sessions.ResolveTerminal(ctx, target)
+	before, err := gateway.resolveCheckout(ctx, target)
 	if err != nil {
 		writeError(writer, checkoutFailure(err))
 		return
@@ -100,9 +101,10 @@ func (gateway *Gateway) startCheckoutSteps(writer http.ResponseWriter, request *
 		writeError(writer, checkoutFailure(checkout.ErrChanged))
 		return
 	}
-	after, err := gateway.sessions.ResolveTerminal(ctx, target)
+	after, err := gateway.resolveCheckout(ctx, target)
 	if err == nil && (after.CWD != before.CWD || after.Connection != nil ||
-		after.ForegroundFailed() || gateway.checkoutProfile(after) != profile) {
+		after.ForegroundFailed() || gateway.checkoutProfile(after) != profile ||
+		target.ConversationID != "" && (before.Agent == nil || after.Agent == nil || *before.Agent != *after.Agent)) {
 		err = checkout.ErrChanged
 	}
 	if err == nil {
@@ -116,8 +118,18 @@ func (gateway *Gateway) startCheckoutSteps(writer http.ResponseWriter, request *
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-func validCheckoutTarget(target sessions.TerminalTarget) bool {
-	return target.IdentityToken != "" && tmux.ValidID(target.TmuxID, '$') && tmux.ValidID(target.PaneID, '%')
+func checkoutTarget(address, token, pane string) (api.Target, bool) {
+	if api.ValidUUID(address) {
+		return api.Target{ConversationID: address}, token == "" && pane == ""
+	}
+	return api.Target{TmuxID: address, IdentityToken: token, PaneID: pane}, token != "" && tmux.ValidID(address, '$') && tmux.ValidID(pane, '%')
+}
+
+func (gateway *Gateway) resolveCheckout(ctx context.Context, target api.Target) (sessions.Session, error) {
+	if target.ConversationID != "" {
+		return gateway.sessions.ResolveManaged(ctx, target.ConversationID)
+	}
+	return gateway.sessions.ResolveTerminal(ctx, sessions.TerminalTargetFrom(target))
 }
 
 func (gateway *Gateway) checkoutProfile(session sessions.Session) agentruntime.Profile {

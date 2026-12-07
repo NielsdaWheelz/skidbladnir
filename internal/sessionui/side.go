@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 )
 
 // side is the right sidebar: what the folder of the session shown holds. The
@@ -106,16 +105,27 @@ func (m *model) checkoutAfterInventory(previous, received fleetclient.Peer) {
 	}
 }
 
-// sideUnasked is the browser's own reason not to read row's checkout, or "".
-func (m *model) sideUnasked(row *fleetclient.Row) string {
+// The attached shell owns its directory. Checkout operations on the host also
+// require that shell to be the session's active pane.
+func (m *model) sideCheckout(row *fleetclient.Row) (folder, reason string) {
+	current := m.rail.visit
 	switch {
-	case row == nil: // its host answers for a session no longer listed
+	case current == nil || row == nil:
+		return "", "session unavailable"
 	case row.Session.Connection != nil:
-		return "ssh or mosh connection"
+		return "", "ssh or mosh connection"
 	case !m.rowAttachable(*row):
-		return sideUnavailable
+		return "", sideUnavailable
 	}
-	return ""
+	for _, pane := range row.Session.RawPanes {
+		if pane.PaneID == current.ref.PaneID && pane.Generation == current.generation {
+			if row.Session.Ref.Reference != current.ref {
+				return pane.CWD, "git needs this pane active"
+			}
+			return pane.CWD, ""
+		}
+	}
+	return "", "terminal changed"
 }
 
 // sideDrawn is whether the frame draws the sidebar: right of a visit's session
@@ -155,7 +165,7 @@ func (m *model) followSide() tea.Cmd {
 
 	var read tea.Cmd
 	row := m.rowForReference(s.visit.ref)
-	if reason := m.sideUnasked(row); reason != "" {
+	if _, reason := m.sideCheckout(row); reason != "" {
 		if s.reason != reason {
 			s.lane.fence()
 		}
@@ -166,9 +176,6 @@ func (m *model) followSide() tea.Cmd {
 		}
 	} else if (s.lane.trailing || s.key != 0 || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
 		client, ref := m.client, s.visit.ref
-		if row != nil {
-			ref = row.Session.Ref.Reference
-		}
 		read = s.lane.read(m.ctx, false, func(ctx context.Context, generation uint64) tea.Msg {
 			return checkoutMsg{generation: generation, ref: ref, result: client.Checkout(ctx, ref)}
 		})
@@ -240,7 +247,7 @@ func (m *model) sideClick(target pointerTarget) tea.Cmd {
 // A sharer's membership comes from the freshly painted checkout report.
 func (m *model) sessionLinkRow(target pointerTarget) (*fleetclient.Row, string) {
 	row := m.rowForReference(target.ref)
-	if row == nil || row.Session.Ref.Reference != target.ref {
+	if row == nil || sessionBrowserRow(row).key != target.browser {
 		return nil, listingChanged
 	}
 	switch target.kind {
@@ -271,11 +278,7 @@ func (m *model) openEditor(editor, folder string) tea.Cmd {
 	}
 	s.editing = true
 	current := s.visit
-	command := exec.Command("/bin/sh", "-c", editor, "sh", folder)
-	command.Env = slices.DeleteFunc(os.Environ(), func(value string) bool {
-		return strings.HasPrefix(value, "TMUX=") || strings.HasPrefix(value, "TMUX_PANE=")
-	})
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	command := hostconfig.EditorCommand(editor, "", folder)
 	return func() tea.Msg { return editorMsg{visit: current, err: command.Run()} }
 }
 

@@ -66,15 +66,29 @@ type checkpoint struct {
 
 type checkpointAgent struct {
 	Provider agentruntime.Provider           `json:"provider"`
+	Managed  bool                            `json:"managed,omitempty"`
 	Resume   *checkpointResume               `json:"resume,omitempty"`
 	Reason   agentruntime.ConversationReason `json:"reason,omitempty"`
 }
 
 type checkpointResume struct {
+	LaunchID     string                          `json:"launchId,omitempty"`
 	Profile      agentruntime.ProfileKey         `json:"profile"`
 	AccountScope string                          `json:"accountScope"`
 	ID           string                          `json:"id"`
 	Source       agentruntime.ConversationSource `json:"source"`
+
+	AdditionalDirectories []string                 `json:"additionalDirectories,omitempty"`
+	ClaudeOptions         *checkpointClaudeOptions `json:"claudeOptions,omitempty"`
+}
+
+type checkpointClaudeOptions struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+}
+
+func (options checkpointClaudeOptions) valid() bool {
+	return validLaunchOption(options.Model, 255) && validLaunchOption(options.Effort, 64)
 }
 
 type checkpointSource struct {
@@ -87,21 +101,30 @@ func (recipe checkpoint) workspace() tmuxclient.Workspace {
 	return tmuxclient.Workspace{Sessions: recipe.Sessions, Windows: recipe.Windows}
 }
 
-func (manager *Manager) acquireRecoveryLock() (*os.File, *recoveryFailure) {
+func (manager *Manager) acquireRecoveryLock(readOnly bool) (*os.File, *recoveryFailure) {
 	directory := filepath.Dir(manager.recovery.path)
-	if err := os.MkdirAll(directory, 0700); err != nil {
-		return nil, osFailure(api.RecoveryPhaseOwnership, "mkdir", err, api.RecoveryCauseIO)
+	path := filepath.Join(directory, "workspace.lock")
+	var lock *os.File
+	var err error
+	if readOnly {
+		lock, err = privatefile.Open(path)
+	} else {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			return nil, osFailure(api.RecoveryPhaseOwnership, "mkdir", err, api.RecoveryCauseIO)
+		}
+		if err := os.Chmod(directory, 0700); err != nil {
+			return nil, osFailure(api.RecoveryPhaseOwnership, "chmod", err, api.RecoveryCauseIO)
+		}
+		lock, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		return nil, osFailure(api.RecoveryPhaseOwnership, "chmod", err, api.RecoveryCauseIO)
-	}
-	lock, err := os.OpenFile(filepath.Join(directory, "workspace.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, osFailure(api.RecoveryPhaseOwnership, "open", err, api.RecoveryCauseIO)
 	}
-	if err := lock.Chmod(0600); err != nil {
-		_ = lock.Close() // justify-ignore-error: ownership was not acquired; that failure is authoritative.
-		return nil, osFailure(api.RecoveryPhaseOwnership, "chmod", err, api.RecoveryCauseIO)
+	if !readOnly {
+		if err := lock.Chmod(0600); err != nil {
+			_ = lock.Close() // justify-ignore-error: ownership was not acquired; that failure is authoritative.
+			return nil, osFailure(api.RecoveryPhaseOwnership, "chmod", err, api.RecoveryCauseIO)
+		}
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = lock.Close() // justify-ignore-error: ownership was not acquired; that failure is authoritative.
@@ -129,6 +152,10 @@ func validSavedAt(value time.Time) bool {
 // identity is only compared and reads as a gone source; the restore preflight
 // checks that each cwd exists and is canonical.
 func (manager *Manager) readCheckpoint() (*checkpoint, *recoveryFailure) {
+	return manager.readCheckpointWith(validCheckpointAgents)
+}
+
+func (manager *Manager) readCheckpointWith(validAgents func(checkpoint) bool) (*checkpoint, *recoveryFailure) {
 	file, err := os.Open(manager.recovery.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -151,7 +178,7 @@ func (manager *Manager) readCheckpoint() (*checkpoint, *recoveryFailure) {
 	}
 	var recipe checkpoint
 	if strictjson.Decode(encoded, &recipe) != nil || recipe.Schema != 2 ||
-		recipe.Machine != manager.recovery.machine.String() || !validSavedAt(recipe.SavedAt) || !validCheckpointAgents(recipe) {
+		recipe.Machine != manager.recovery.machine.String() || !validSavedAt(recipe.SavedAt) || !validAgents(recipe) {
 		return nil, invalid
 	}
 	// sourceGone reads the pid as a number, so only the canonical grammar keeps
@@ -177,19 +204,24 @@ func validCheckpointAgents(recipe checkpoint) bool {
 	}
 	profileKey := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 	for key, agent := range recipe.Agents {
-		if !panes[key] || (agent.Provider != agentruntime.ProviderCodex && agent.Provider != agentruntime.ProviderClaude) {
+		if !panes[key] || !agent.Managed || (agent.Provider != agentruntime.ProviderCodex && agent.Provider != agentruntime.ProviderClaude) {
 			return false
 		}
 		if target := agent.Resume; target != nil {
-			if agent.Reason != "" || !profileKey.MatchString(string(target.Profile)) || !api.ValidUUID(target.ID) || !api.ValidSHA256(target.AccountScope) {
+			if agent.Reason != "" || !profileKey.MatchString(string(target.Profile)) || !api.ValidSHA256(target.AccountScope) {
 				return false
 			}
-			if target.Source != agentruntime.ConversationProcessRecord && target.Source != agentruntime.ConversationTitleMatch {
+			if target.Source != agentruntime.ConversationWorkerThread || !api.ValidAgentThread(target.ID) ||
+				!validAdditionalDirectories(target.AdditionalDirectories) ||
+				target.LaunchID != "" && !api.ValidUUID(target.LaunchID) {
+				return false
+			}
+			if options := target.ClaudeOptions; options != nil && (agent.Provider != agentruntime.ProviderClaude || !options.valid()) {
 				return false
 			}
 		} else {
 			switch agent.Reason {
-			case agentruntime.ConversationProfileUnavailable, agentruntime.ConversationMetadataUnavailable, agentruntime.ConversationNoMatch, agentruntime.ConversationTiedMatches, agentruntime.ConversationObservationChanged:
+			case agentruntime.ConversationProfileUnavailable, agentruntime.ConversationMetadataUnavailable, agentruntime.ConversationObservationChanged:
 			default:
 				return false
 			}

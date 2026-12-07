@@ -34,7 +34,7 @@ on near-black stone. The name appears in docs only; UI text stays literal
    suggest a race relying on engineering and mechanical skill rather than magic
    (same source). Visual honesty is the app's law and the aesthetic reinforces
    it. Sampled status is one sign, spelled out in the host's words where
-   attention already rests. Freshness stays explicit. Glow and motion make no
+   attention already rests. Freshness stays explicit. A running conversation may show elapsed time from the host’s recorded turn start. Glow and motion make no
    claim of work, ornament offers no action, and errors or destructive copy
    receive no decoration.
 5. **Carved, not printed.** Surfaces are rock strata: elevation is a tonal
@@ -144,8 +144,8 @@ All ratios are WCAG 2.1 against Ink.
 | Muted | `#AAA69D` | 8.01 | Secondary text |
 | Gold | `#D6A85F` | 8.91 | Primary accent; cursor; selected/armed states |
 | Ember | `#E46C55` | 6.09 | Error; destructive; `HOT` |
-| Moss | `#76B082` | 7.69 | ready; healthy |
-| Frost | `#78A9C6` | 7.67 | working; informational |
+| Moss | `#76B082` | 7.69 | ready, healthy, added lines and code strings |
+| Frost | `#78A9C6` | 7.67 | working, informational, code and file names in prose |
 | Bronze | `#CD7F32` | 6.18 | Warm material accent; no runtime-state meaning |
 
 Status signs are one glyph each, in the Data face on the phone and the
@@ -209,6 +209,8 @@ never text/icon foreground:
 | Garnet | `#830E0D` | 9.07 | Almandine cloisonné red |
 | Hematite | `#6D2114` | 9.82 | Iron-ore red-brown |
 | BlueGlass | `#26619C` | 5.64 | Sutton Hoo boar-tusk glass |
+
+the terminal uses a tint of ember behind a request and removed lines, and moss behind added lines. a diff still carries a sign on each changed line.
 
 ### Budget
 
@@ -423,7 +425,7 @@ the text. No raster portrait, manifest or rights claim ships.
   cut-corner outline at the pressed alpha, used everywhere skid draws its own
   control. Material buttons, text fields and filter chips keep their platform
   ripple.
-- **Status stays still.** Work reads as `▸` or the work line.
+- **status.** the work sign stays still. while the worker is reachable the conversation clock advances once per second. after five seconds of silence it shows the age of the last reply.
 - **The forge breathes once.** Exactly one ambient decorative animation is
   budgeted in the whole app: the Forge sheet warms from DeepSurface to
   ForgeGlow over 400ms when opened. Everything else moves only when state
@@ -527,8 +529,7 @@ second. the full path needs truecolor, both colours before that reply and
 default ink with at least 4.5:1 contrast on both fills. all other cases use plain.
 
 raise mixes seven percent default ink into the ground. it fills the cursor row,
-open folds and the current view label. forge mixes ten percent gold into the
-ground for drafts. a ground darker than its ink uses the dark pigments below.
+open folds, the current view label and the author’s message strips. forge mixes ten percent gold into the ground for the composer. a ground darker than its ink uses the dark pigments below.
 quiet takes the first one-percent step from raise toward ink with 4.5:1 contrast
 on both fills and at least half the default ink's contrast on raise. adjust
 each pigment toward white on dark ground, black on light ground, in one-percent
@@ -537,12 +538,13 @@ steps until it clears both fills.
 | role | carries | dark | light | plain |
 | --- | --- | --- | --- | --- |
 | ink | names, labels, notices, focused input; the band's names, numbers, heavy line, stems and an exhausted general window's countdown | default | default | default |
-| quiet | group, profile, model, place, a tab's number, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
+| quiet | group, profile, model, place, a tab’s number, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
+| faint | step bodies, notes, context and comments | derived | derived | faint |
 | muted | other status and client notes | quiet | quiet | `#AAA69D` |
 | gold | `▌`, `▐` and the dividers while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
 | ember | request or error, failed outcome, question | `#E46C55` | `#B23B24` | bright red |
-| moss | ready | `#76B082` | `#3B7448` | `#76B082` |
-| frost | starting and working, the work line | `#78A9C6` | `#2C6688` | `#78A9C6` |
+| moss | ready, additions, strings | `#76B082` | `#3B7448` | `#76B082` |
+| frost | starting and working, the work line, code and file names | `#78A9C6` | `#2C6688` | `#78A9C6` |
 | bronze | wordmark block | `#CD7F32` | `#94561A` | reverse video |
 
 roles belong to text spans. a span's underline takes a role of its own. when
@@ -655,12 +657,18 @@ band's reveal, a gold chomper that crosses each weekly gauge's spent part once
 when `u` shows the band. This exception applies to §1.4, §1.6, §12, §14, §15
 and gold's row. See the [usage band](architecture.md#desktop-usage).
 
+### managed conversation
+
+a prompt sits on raise and carries `›`. the reply uses one text column, with a maximum prose measure of 100 cells. completed work folds above the answer. failures remain visible. the forge strip grows with the draft. requests use an 11% ember tint. added and deleted lines use 17% moss and ember respectively. draw each optional surface only if its ink and roles clear 4.5:1. faint is the first one-percent step from raise toward ink with that contrast on raise, forge and the request surface. a terminal with modest contrast can give quiet and faint the same value.
+
+the live row shows the step, elapsed time when known, and the available stop key. its clock and the usage band’s reveal are the terminal’s two moving readings. neither moves the transcript.
+
 ### passage review
 
 the selected words are the visual anchor. use gold and inverse video for the
 active selection and stable gutter numbers for older marks. place an answer
 beside its passage when both fit and below it on narrower screens. an incoming
-answer leaves focus and the draft caret where the reader put them.
+answer leaves focus and the draft caret where the reader put them. a new blocking request may take focus from an empty composer in the visible conversation.
 
 name the payload and its destination at the action. show queue custody, the
 actual receiving turn, a refusal, or uncertainty in the language of the receipt.

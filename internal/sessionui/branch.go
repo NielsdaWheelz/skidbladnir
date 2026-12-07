@@ -52,6 +52,7 @@ func (m *model) onPreview(msg branchPreviewMsg) {
 		d := msg.dialog
 		m.fold = fold{}
 		m.rememberDetail(actionDetail{name: d.name, host: d.label, request: d.request, previewFailure: msg.failure})
+		m.rebuild()
 		m.feedback = actionCaption{text: "couldn’t check " + d.name + " on " + d.label + " · nothing sent", role: emberRole}
 		return
 	}
@@ -66,14 +67,10 @@ func (d *branchDialog) text(width int) (header, rows []string) {
 	case d.plan == nil:
 		header = wrapped("checking what would close with "+subject+"…", width)
 	default:
-		header = wrapped(fleetview.CloseQuestion(d.plan.Targets, d.plan.TerminalOnly), width)
-		effect := "the listed sessions close leaves first. shared or remote work may continue."
-		if !d.plan.TerminalOnly {
-			effect = "send one interrupt to each selected pane, then close its session after confirmed delivery. shared or remote work may continue."
-		}
-		header = append(header, wrapped(effect, width)...)
-		for _, target := range d.plan.Targets {
-			rows = append(rows, wrapped(target.Name+" on "+target.Label, width)...)
+		question, effect, targets := fleetview.ClosePreview(d.plan.Targets, d.plan.TerminalOnly)
+		header = append(wrapped(question, width), wrapped(effect, width)...)
+		for _, target := range targets {
+			rows = append(rows, wrapped(target, width)...)
 		}
 	}
 	return
@@ -164,6 +161,7 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	if !msg.report.Complete() {
 		entry := actionDetail{name: d.name, host: d.label, request: d.request, report: &msg.report}
 		m.rememberDetail(entry)
+		m.rebuild()
 		m.feedback = actionCaption{text: entry.closeSummary(), role: emberRole}
 	}
 	m.settleClosingVisit(d, msg.report)

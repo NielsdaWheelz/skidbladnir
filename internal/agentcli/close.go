@@ -8,16 +8,17 @@ import (
 	"os"
 	"strings"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/muesli/cancelreader"
 )
 
 func writeClosePreview(writer io.Writer, targets []fleetclient.CloseTarget, terminalOnly bool) {
-	fmt.Fprintln(writer, fleetview.CloseQuestion(targets, terminalOnly))
-	for _, target := range targets {
-		fmt.Fprintf(writer, "  %s on %s\n", displaytext.SingleLine(target.Name), displaytext.SingleLine(target.Label))
+	question, effect, rows := fleetview.ClosePreview(targets, terminalOnly)
+	fmt.Fprintln(writer, question)
+	fmt.Fprintln(writer, effect)
+	for _, row := range rows {
+		fmt.Fprintf(writer, "  %s\n", row)
 	}
 }
 

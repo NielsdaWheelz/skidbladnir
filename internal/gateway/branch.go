@@ -43,7 +43,12 @@ func (g *Gateway) sessionBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("tmuxId")
-	ref := api.SessionRef{Machine: g.machine.String(), TmuxID: id, IdentityToken: req.IdentityToken}
+	ref := api.SessionRef{Machine: g.machine.String(), IdentityToken: req.IdentityToken}
+	if api.ValidUUID(id) {
+		ref.ConversationID = id
+	} else {
+		ref.TmuxID = id
+	}
 	if !sessions.ValidSessionRef(ref) || !validBranchRequest(ref, req) {
 		writeError(w, errorInvalidRequest)
 		return
@@ -102,10 +107,11 @@ func validBranchRequest(self api.SessionRef, req api.BranchRequest) bool {
 		}
 		fields.ID, fields.Receipt, fields.Registration = req.ID, req.Receipt, req.Registration
 	case "prepare":
-		if req.CloseID == "" || req.Mode != "interrupt" && req.Mode != "terminal" || req.Expected == nil {
+		if req.CloseID == "" || req.Mode != "interrupt" && req.Mode != "terminal" && req.Mode != "managed" || req.Expected == nil {
 			return false
 		}
-		if req.Mode == "interrupt" && !tmux.ValidID(req.Expected.Target.PaneID, '%') {
+		if self.ConversationID != "" && (req.Mode != "managed" || req.Expected.Target.ConversationID != self.ConversationID) ||
+			self.ConversationID == "" && req.Mode != "terminal" && !tmux.ValidID(req.Expected.Target.PaneID, '%') {
 			return false
 		}
 		if !sessions.ValidBranchRelationship(req.Expected.Relationship) {

@@ -6,8 +6,10 @@ import (
 	"strings"
 )
 
+// The managed launch cutover fences old callers before they can reserve a parent.
+const BranchProtocol = 3
+
 const (
-	BranchProtocol       = 2
 	BaseParentRevision   = "base"
 	ParentEditUnseen     = "unseen"
 	ParentEditCommitted  = "committed"
@@ -20,14 +22,32 @@ const (
 
 // SessionRef identifies a session across devices and changes to its selected pane.
 type SessionRef struct {
-	Machine       string `json:"machine"`
-	TmuxID        string `json:"tmuxId"`
-	IdentityToken string `json:"identityToken"`
+	ConversationID string `json:"conversationId,omitempty"`
+	Machine        string `json:"machine"`
+	TmuxID         string `json:"tmuxId"`
+	IdentityToken  string `json:"identityToken"`
+}
+
+// SessionRef identifies the lifetime that owns this target, independently of pane selection.
+func (target Target) SessionRef(machine string) SessionRef {
+	return SessionRef{Machine: machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken}
+}
+
+// Address is the route segment for this reference's session operations.
+func (ref SessionRef) Address() string {
+	if ref.ConversationID != "" {
+		return ref.ConversationID
+	}
+	return ref.TmuxID
 }
 
 // Handle names the session lifetime, independently of the selected pane.
 func (ref SessionRef) Handle() string {
-	encoded, _ := EncodeJSON([]string{"skid-terminal-handle", ref.Machine, ref.TmuxID, ref.IdentityToken})
+	parts := []string{"skid-terminal-handle", ref.Machine, ref.TmuxID, ref.IdentityToken}
+	if ref.ConversationID != "" {
+		parts = []string{"skid-conversation-handle", ref.Machine, ref.ConversationID}
+	}
+	encoded, _ := EncodeJSON(parts)
 	digest := sha256.Sum256(encoded)
 	return "t-" + hex.EncodeToString(digest[:8])
 }

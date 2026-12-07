@@ -47,6 +47,7 @@ type State struct {
 	StageKeys     bool
 	Returns       int
 	Focused       bool
+	FocusEvents   uint64
 }
 
 type Client struct {
@@ -76,13 +77,13 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t#{@skid_top}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}"
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 10 {
+	if len(fields) != 11 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -99,6 +100,10 @@ func (client *Client) State() (State, error) {
 	switch fields[7] {
 	case "", "rail", "narrow", "exit":
 	default:
+		return State{}, errors.New("invalid compositor state")
+	}
+	state.FocusEvents, err = strconv.ParseUint(fields[10], 10, 64)
+	if err != nil {
 		return State{}, errors.New("invalid compositor state")
 	}
 	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
@@ -125,6 +130,7 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 		"new-pane -d -B none -E -t %0", "if -F '#{@skid_live}' 'skid-retire rail'",
 		";", "if-shell", "-F", "-t", "%0", "#{window_zoomed_flag}", "resize-pane -Z -t %0",
 		";", "set-option", "-s", "@skid_top", strconv.Itoa(top),
+		";", "set-option", "-s", "@skid_presented", "",
 		";", "skid-place",
 		";", selectPane,
 		";", "respawn-pane", "-k", "-t", "%1", "--",
@@ -146,12 +152,9 @@ func (client *Client) Visit(ref string, top int, stageKeys bool) (string, error)
 // PresentStage records the first output written by this visit. A replaced
 // stage cannot acknowledge the stage that followed it.
 func PresentStage(outcome string, number int) error {
-	if number == 0 { // A browser started before numbered tabs.
-		return nil
-	}
 	client := Client{directory: filepath.Dir(outcome), tmux: "tmux"}
 	visit := strconv.Itoa(number)
-	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; skid-wake")
+	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; if -F -t %1 '#{pane_active}' 'select-pane -e -t %1' ; skid-wake")
 }
 
 func (client *Client) Keys(visit string, stage bool) error {
@@ -160,6 +163,12 @@ func (client *Client) Keys(visit string, stage bool) error {
 		action = "skid-stage-keys"
 	}
 	return client.whileLive(visit, action+" ; skid-layout")
+}
+
+// ContinueStageInput returns a refused or redundant tab choice to its same
+// active pane. A newer visit or a user who moved to the list keeps its keys.
+func (client *Client) ContinueStageInput(visit string) error {
+	return client.whileLive(visit, "if -F -t %1 '#{pane_active}' 'select-pane -e -t %1'")
 }
 
 func (client *Client) Table(visit string) error {

@@ -1,0 +1,5 @@
+# close a managed claude session without losing background work
+
+leaving a view keeps the writer running. explicit close refuses with `native_drain_unverified`. the installed claude sdk closes stdin and can terminate the subprocess after five seconds. a prior idle-looking sdk session lost a still-running background command on disconnect. the daemon's keep-workers shutdown applies to workers owned by that daemon. the managed sdk process has its own lifetime. [pinned sdk shutdown](https://github.com/anthropics/claude-agent-sdk-python/blob/v0.2.130/src/claude_agent_sdk/_internal/transport/subprocess_cli.py#L986) · [cutover observations](managed-t3-cutover.md#open-shared-host-gate)
+
+close this after the same claude session can close native admission and either settle or hand off background work before its writer exits. exercise a real background command that outlives its foreground reply. verify that a close preserves the command's outcome and prior answers, a stale close cannot affect a replacement writer, and the writer lease clears only after exit.

@@ -17,5 +17,8 @@ var errorPassageWorkerMismatch = apiError{
 }
 
 func (g *Gateway) passageProtocol(w http.ResponseWriter, r *http.Request) {
-	reviewResult(w, api.PassageSupport{Gateway: api.PassageProtocol, Worker: g.sessions.InstalledPassageProtocol(r.Context())}, nil)
+	reviewResult(w, api.PassageSupport{
+		Gateway: api.PassageProtocol, Worker: g.sessions.InstalledPassageProtocol(r.Context()),
+		AgentLaunch: api.AgentLaunchProtocol, ManagedGateway: api.ManagedSessionProtocol, ManagedWorker: g.sessions.InstalledSessionProtocol(r.Context()),
+	}, nil)
 }

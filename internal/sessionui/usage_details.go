@@ -74,6 +74,34 @@ func (m *model) leaveQuotaDetails() {
 	m.fold = fold{}
 }
 
+func (m *model) openUsageTab(tab string) tea.Cmd {
+	switch {
+	case tab == "history" && m.fold.kind == foldQuota && m.quotaDetails.confirmation == nil && m.quotaDetails.pending == nil:
+		m.leaveQuotaDetails()
+		return m.openUsageHistory()
+	case tab == "now" && m.fold.kind == foldUsageHistory && m.fold.usageHistory.picking == nil && m.fold.usageHistory.priceScreen == "":
+		if cancel := m.fold.usageHistory.cancel; cancel != nil {
+			cancel()
+		}
+		return m.openQuotaDetails()
+	}
+	return nil
+}
+
+func usageTabs(active string) line {
+	out := line{{text: "usage   ", bold: true}}
+	for _, name := range []string{"now", "history"} {
+		label := line{{text: name, bold: name == active, role: goldRole}}
+		if name != active {
+			label[0].role = quietRole
+			label.mark(pointerTarget{kind: pointerUsageTab, value: name})
+		}
+		out = append(out, label...)
+		out = append(out, span{text: "   "})
+	}
+	return out
+}
+
 func (m *model) reconcileQuotaProfile() {
 	d := &m.quotaDetails
 	if m.usage == nil || m.fold.kind != foldQuota || d.pending != nil || m.quotaProfile(d.key) != nil {
@@ -151,8 +179,9 @@ func (m *model) selectableQuotaGrants() []api.QuotaGrant {
 	d := &m.quotaDetails
 	route, review := d.preparation.Route, d.preparation.View
 	view := m.quotaProfile(d.key)
-	if route == nil || d.checking || d.unavailable || view == nil || view.State != api.QuotaReady ||
-		view.BankedCount == nil || *view.BankedCount != route.Count || m.now.Sub(route.Order.At) >= usageStaleAfter ||
+	if route == nil || d.checking || d.unavailable || view == nil || view.State != api.QuotaReady || review.State != api.QuotaReady ||
+		view.BankedCount == nil || *view.BankedCount != route.Count || !route.Order.Detail ||
+		m.now.Before(route.Order.At) || m.now.Sub(route.Order.At) >= usageStaleAfter ||
 		!sameQuotaAccountLabels(*view, review) {
 		return nil
 	}
@@ -210,6 +239,8 @@ func (m *model) submitQuotaConfirmation() tea.Cmd {
 	}
 	route := d.preparation.Route
 	if confirmation.id != (quotaReceiptKey{m.usageFleet, d.key}) || route == nil || route.Order.Compare(confirmation.input.Order) != 0 ||
+		route.Machine != confirmation.machine || route.AccountScope != confirmation.input.AccountScope || route.Seat != confirmation.input.Seat ||
+		route.Count != *confirmation.input.Count ||
 		!slices.ContainsFunc(m.selectableQuotaGrants(), confirmation.input.Grant.Equal) {
 		d.next = time.Time{}
 		d.preparation, d.grant = api.QuotaPreparation{}, nil
@@ -268,6 +299,7 @@ func (m *model) quotaDetailKeys() []key {
 		}
 	}
 	keys := []key{
+		{keys: []string{"h"}, show: "h", label: "history", rank: 1, act: func(m *model) tea.Cmd { return m.openUsageTab("history") }},
 		{keys: []string{"esc", "U"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { m.leaveQuotaDetails(); return nil }},
 		{keys: []string{"left"}, show: "←→", label: "profile", keep: true, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(-1) }},
 		{keys: []string{"right"}, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(1) }},
@@ -275,6 +307,7 @@ func (m *model) quotaDetailKeys() []key {
 		{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 3, act: (*model).refreshManually},
 	}
+	keys = append(keys, key{keys: []string{"h"}, show: "h", label: "usage history", rank: 1, act: (*model).openUsageHistory})
 	grants := m.selectableQuotaGrants()
 	if len(grants) > 0 {
 		selected := slices.IndexFunc(grants, func(grant api.QuotaGrant) bool { return d.grant != nil && grant.Equal(*d.grant) })

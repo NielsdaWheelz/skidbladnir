@@ -58,7 +58,6 @@ type Recovery struct {
 
 type RecoveryResume struct {
 	RequestedPanes    int `json:"requestedPanes"`
-	InferredPanes     int `json:"inferredPanes"`
 	SkippedAgentPanes int `json:"skippedAgentPanes"`
 }
 
@@ -128,13 +127,6 @@ func (recovery Recovery) Notice() *RecoveryNotice {
 					pane = "pane"
 				}
 				notice.Summary += fmt.Sprintf(" conversation resume requested in %d %s.", counts.RequestedPanes, pane)
-			}
-			if counts.InferredPanes > 0 {
-				request := "requests"
-				if counts.InferredPanes == 1 {
-					request = "request"
-				}
-				notice.Summary += fmt.Sprintf(" %d %s used title inference.", counts.InferredPanes, request)
 			}
 			if counts.SkippedAgentPanes > 0 {
 				phrase := "agent panes restored as shells"

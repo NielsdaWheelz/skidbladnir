@@ -16,6 +16,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -89,10 +90,88 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 	if err != nil {
 		return restartSettings{}, err
 	}
-	return restartSettings{config: sessions.Config{Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
+	return restartSettings{config: sessions.Config{NewThreadMaxPermission: local.Settings.NewThreadMaxPermission, Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
 }
 
-func (i *installer) stopRestartSelection(ctx context.Context, terminal service, selected restartSelection, checkpoint *sessions.RuntimeRestart, settings restartSettings) error {
+func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire, predecessor, prepareCheckpoint bool) (map[string]bool, error) {
+	manager, err := sessions.New(settings.config)
+	if err != nil {
+		return nil, err
+	}
+	if predecessor {
+		err := errors.Join(fleet.CheckPredecessorAdmissions(i.dirs.State),
+			checkPredecessorWorkers(ctx, i.dirs.State),
+			review.New(i.dirs.State, settings.config.Machine.String(), "").CheckPredecessorAdmissions())
+		if err != nil {
+			return nil, &ActionRequired{err}
+		}
+	}
+	rows, err := manager.RetirementInventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if predecessor {
+		retainedNative := rows
+		if retire {
+			retainedNative = nil
+		}
+		if err := manager.CheckPredecessorAdmissions(retainedNative); err != nil {
+			return nil, &ActionRequired{err}
+		}
+		if err := checkPredecessorStarts(ctx, rows); err != nil {
+			return nil, &ActionRequired{err}
+		}
+	}
+	var blockers []error
+	retained := make(map[string]bool)
+	for _, row := range rows {
+		if predecessor && (row.Managed || row.Native && (retire || row.NativeProcess.PID == 0) || row.ForegroundUnknown) {
+			where := "detached writer"
+			if row.PaneID != "" {
+				where = "pane " + row.PaneID
+			}
+			blockers = append(blockers, fmt.Errorf("verify predecessor writer exit for %s before updating (%s)", where, row.Reason))
+			continue
+		}
+		if !retire && !row.Managed {
+			continue
+		}
+		if (!retire || row.Detached) && row.Compatible {
+			// The worker imports code by its resolved interpreter path after the gateway exits.
+			dir := filepath.Dir(filepath.Dir(filepath.Dir(row.Executable)))
+			if filepath.Dir(dir) != filepath.Join(i.dirs.Data, "releases") || filepath.Join(dir, "managed", "bin", "python3.12") != row.Executable {
+				dir = "" // An external or translated interpreter cannot identify its release.
+			}
+			retained[dir] = true
+			continue
+		}
+		target := "detached worker"
+		if row.PaneID != "" {
+			target = "pane " + row.PaneID
+		}
+		if row.Profile != "" {
+			target += " (" + row.Profile + ")"
+		}
+		if row.Thread != "" {
+			target += fmt.Sprintf(" %s account %s thread %s", row.Provider, row.Account, row.Thread)
+		}
+		fmt.Fprintln(i.stdout, target, row.State, row.Reason)
+		if row.State != "ready" || !retire {
+			blockers = append(blockers, fmt.Errorf("%s: %s", target, row.Reason))
+		}
+	}
+	if predecessor && len(blockers) != 0 {
+		return nil, &ActionRequired{errors.Join(blockers...)}
+	}
+	if prepareCheckpoint {
+		if err := manager.PreparePredecessorCheckpoint(rows); err != nil {
+			return nil, &ActionRequired{err}
+		}
+	}
+	return retained, errors.Join(blockers...)
+}
+
+func (i *installer) stopRestartSelection(ctx context.Context, terminal service, selected restartSelection, checkpoint *sessions.RuntimeRestart, settings restartSettings, reopenGateway *bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	current, err := os.ReadFile(settings.path)
@@ -113,10 +192,15 @@ func (i *installer) stopRestartSelection(ctx context.Context, terminal service, 
 		(observed.Server.PID != selected.process.PID || observed.Server.StartIdentity != selected.process.StartIdentity) {
 		return errors.New("the selected terminal source changed")
 	}
+	if err := checkpoint.Retire(ctx); err != nil {
+		return err
+	}
 	switch observed.State {
 	case terminalservice.Managed:
+		*reopenGateway = false
 		return i.stopObservedTerminal(ctx, terminal, observed)
 	case terminalservice.Absent:
+		*reopenGateway = false
 		return i.stopService(ctx, terminal)
 	case terminalservice.Unmanaged:
 		if observed.Job.PID != 0 {
@@ -133,6 +217,7 @@ func (i *installer) stopRestartSelection(ctx context.Context, terminal service, 
 	// These are parsed epoch/digit values. The tmux queue guards the exact
 	// lifetime; kill-server's deferred signal still requires the quiet interval.
 	condition := fmt.Sprintf("#{&&:#{==:#{%s},%s},#{&&:#{==:#{pid},%s},#{==:#{start_time},%s}}}", tmux.ServerEpochOption, server.Epoch, server.PID, server.StartTime)
+	*reopenGateway = false
 	output, err := client.Output(ctx, "checkpointed-terminal-restart", "if-shell", "-F", condition, "kill-server", "display-message -p -l 'SKID_RESTART_SOURCE_CHANGED'")
 	if err != nil {
 		return fmt.Errorf("terminal shutdown completion is uncertain; the checkpoint is retained: %w", err)

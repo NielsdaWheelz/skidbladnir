@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><script>
+(async () => {
+  let exact = false;
+  try {
+    if (typeof ReportingObserver !== "function" || typeof RTCPeerConnection !== "function") return;
+    // A failed fetch alone could be a transport error. Require the browser's
+    // positive policy report. No peer, server, candidates or media are supplied.
+    const reported = new Promise(resolve => {
+      const observer = new ReportingObserver(reports => {
+        if (reports.some(report => report.url === location.href && report.body?.disposition === "enforce" &&
+            report.body.connection === "webrtc")) { observer.disconnect(); resolve(true); }
+      }, {types:["connection-allowlist"]});
+      observer.observe();
+    });
+    const peer = new RTCPeerConnection({iceServers:[]});
+    peer.close();
+    if ((await fetch("connection-check/ok")).status !== 204) return;
+    try { await fetch("connection-check/blocked"); } catch { exact = await reported; }
+  } finally {
+    parent.postMessage({type:"working-connection-check",exact}, location.origin);
+  }
+})();
+</script>

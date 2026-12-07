@@ -1,16 +1,15 @@
 package sessions
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/catalog"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
@@ -122,7 +122,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 	}
 	manager.recovery.owner = ctx
 	manager.recovery.observe = observe
-	lock, failure := manager.acquireRecoveryLock()
+	lock, failure := manager.acquireRecoveryLock(false)
 	if failure == nil {
 		manager.recovery.lock = lock
 		if err := manager.ensureBranchFormat(ctx); err != nil {
@@ -315,6 +315,10 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 		manager.failRecovery(failure, managementFailureState(failure))
 		return
 	}
+	if err := manager.sweepPaneWindows(ctx, server.Identity); err != nil {
+		manager.failRecovery(osFailure(api.RecoveryPhaseCapture, "retained_window_cleanup", err, api.RecoveryCauseIO), api.RecoveryDelayed)
+		return
+	}
 	if restoreNeeded {
 		manager.restoreCheckpoint(restore, recipe, server, present)
 		return
@@ -334,11 +338,11 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_identity"}, api.RecoveryBroken)
 		return
 	}
-	observations := observeRecoveryAgents(ctx, saved.workspace(), settings)
+	observations := manager.observeRecoveryAgents(ctx, saved.workspace(), settings)
 	manager.release()
 	locked = false
 	discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
-	results := discoverRecoveryConversations(discovery, settings.profiles, observations)
+	results := discoverRecoveryConversations(discovery, observations)
 	cancel()
 	if manager.acquire(ctx) != nil {
 		return
@@ -360,29 +364,53 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
 		return
 	}
-	current := observeRecoveryAgents(ctx, fresh.workspace(), settings)
+	current := manager.observeRecoveryAgents(ctx, fresh.workspace(), settings)
 	for key, observation := range observations {
-		agent := checkpointAgent{Provider: observation.provider, Reason: observation.reason}
+		agent := checkpointAgent{Provider: observation.provider, Managed: true, Reason: observation.reason}
 		after, found := current[key]
-		result, resolved := results[key]
+		resume, resolved := results[key]
 		switch {
 		case !found || after.reason == agentruntime.ConversationObservationChanged || observation.pane.PID != after.pane.PID || observation.pane.CWD != after.pane.CWD || observation.foreground != after.foreground || observation.profile != after.profile || observation.scope != after.scope || !maps.Equal(observation.environment, after.environment):
 			agent.Reason = agentruntime.ConversationObservationChanged
 		case agent.Reason != "":
-		case !resolved:
+		case !resolved || !validAdditionalDirectories(resume.additionalDirectories):
 			agent.Reason = agentruntime.ConversationMetadataUnavailable
-		case result.Reason != "":
-			agent.Reason = result.Reason
-		case result.Source == agentruntime.ConversationTitleMatch && !agentruntime.ConversationTitleMatches(observation.provider, result, after.pane.Title):
-			agent.Reason = agentruntime.ConversationObservationChanged
 		default:
-			agent.Resume = &checkpointResume{Profile: observation.profile, AccountScope: observation.scope, ID: result.ID, Source: result.Source}
+			held, verified := manager.checkpointWriter(ctx, fresh.Source, after, resume)
+			if !verified {
+				agent.Reason = agentruntime.ConversationObservationChanged
+				break
+			}
+			agent.Resume = &checkpointResume{
+				LaunchID: held.LaunchID, Profile: observation.profile, AccountScope: observation.scope, ID: resume.thread,
+				Source: agentruntime.ConversationWorkerThread, AdditionalDirectories: resume.additionalDirectories,
+			}
+			if agent.Provider == agentruntime.ProviderClaude {
+				agent.Resume.ClaudeOptions = manager.checkpointClaudeOptions(after, held, resume)
+			}
 		}
 		fresh.Agents[key] = agent
 	}
 	for key, observation := range current {
 		if _, found := observations[key]; !found {
-			fresh.Agents[key] = checkpointAgent{Provider: observation.provider, Reason: agentruntime.ConversationObservationChanged}
+			fresh.Agents[key] = checkpointAgent{Provider: observation.provider, Managed: true, Reason: agentruntime.ConversationObservationChanged}
+		}
+	}
+	if recipe != nil && recipe.Source == fresh.Source {
+		// A failed multi-pane installation can reopen the original gateway
+		// after some workers already retired. Keep their proven targets for
+		// the original, still-idle panes until replacement or explicit close.
+		settled := manager.settledRetirements(recipe)
+		for _, window := range fresh.Windows {
+			for _, pane := range window.Panes {
+				if _, ok := settled[pane.Key]; !ok {
+					continue
+				}
+				fg, e := processinfo.ObserveForeground(processinfo.PID(pane.PID))
+				if e == nil && processinfo.InteractiveRootShell(processinfo.PID(pane.PID), fg, settings.shellPath) {
+					fresh.Agents[pane.Key] = recipe.Agents[pane.Key]
+				}
+			}
 		}
 	}
 	if ctx.Err() != nil || manager.recovery.owner.Err() != nil {
@@ -410,6 +438,15 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 	if server.SessionCount != 0 {
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseNotEmpty, operation: "restore_preflight"}, api.RecoveryBroken)
 		return
+	}
+	for _, agent := range recipe.Agents {
+		if agent.Managed && agent.Resume != nil {
+			if manager.InstalledSessionProtocol(restore) != api.ManagedSessionProtocol || manager.InstalledPassageProtocol(restore) != api.PassageProtocol {
+				manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseUnavailable, operation: "worker_protocol"}, api.RecoveryDelayed)
+				return
+			}
+			break
+		}
 	}
 	for _, window := range recipe.Windows {
 		for _, pane := range window.Panes {
@@ -441,7 +478,7 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		return
 	}
 	settings := manager.settings.Load()
-	startup, dispatched, counts := planRecoveryStartups(recipe, settings)
+	startup, resumes, counts := manager.planRecoveryStartups(restore, recipe, settings)
 	// Plan construction may outlive a native client change. Readiness and the
 	// empty destination are proved again before the durable at-most-once claim.
 	shell, failure = manager.destinationShell(restore, destination)
@@ -460,6 +497,7 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		return
 	}
 	manager.recovery.recipe = &claimed
+	manager.startRecoveryWriters(restore, recipe.Source, resumes, startup, &counts)
 	mapping, err := manager.tmux.WithShell(settings.shellPath).RestoreWorkspace(restore, destination, shell, recipe.workspace(), startup)
 	if err != nil {
 		manager.failRecovery(tmuxFailure(restore, api.RecoveryPhaseRestore, "restore_execute", err), api.RecoveryBroken)
@@ -482,9 +520,6 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 	if failure != nil {
 		manager.failRecovery(failure, api.RecoveryBroken)
 		return
-	}
-	for oldKey, agent := range dispatched {
-		saved.Agents[mapping.Panes[oldKey]] = agent
 	}
 	if restore.Err() != nil {
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseTimeout, operation: "restore_execute"}, api.RecoveryBroken)
@@ -584,25 +619,49 @@ func (manager *Manager) commitCheckpoint(recipe checkpoint, state api.RecoverySt
 	manager.publishRecovery(api.Recovery{State: state, SavedAt: &savedAt, Resume: resume}, nil)
 }
 
-func discoverRecoveryConversations(ctx context.Context, profiles []agentruntime.Profile, observations map[string]recoveryAgentObservation) map[string]agentruntime.ConversationResult {
-	results := make(map[string]agentruntime.ConversationResult)
-	for _, profile := range profiles {
-		var queries []agentruntime.ConversationQuery
-		for key, observation := range observations {
-			if observation.profile == profile.Key && observation.scope != "" && observation.reason == "" {
-				queries = append(queries, agentruntime.ConversationQuery{PaneKey: key, ForegroundPID: observation.foreground.PID, RawTitle: observation.pane.Title, CWD: observation.pane.CWD})
-			}
-		}
-		if len(queries) == 0 {
+func discoverRecoveryConversations(ctx context.Context, observations map[string]recoveryAgentObservation) map[string]workerResume {
+	targets := make(map[string]workerResume)
+	for key, worker := range observations {
+		if worker.scope == "" || worker.reason != "" || managedworker.CheckSessionProtocol(ctx, worker.socket) != nil {
 			continue
 		}
-		found := agentruntime.DiscoverConversations(ctx, profile, queries)
-		found = agentruntime.CloseConversationObservations(ctx, profile, queries, found)
-		for _, result := range found {
-			results[result.PaneKey] = result
+		if target, err := observeWorkerResume(ctx, worker); err == nil {
+			targets[key] = target
 		}
 	}
-	return results
+	return targets
+}
+
+// Codex restores its native thread settings when model and effort are omitted.
+func observeWorkerResume(ctx context.Context, observation recoveryAgentObservation) (workerResume, error) {
+	resume, err := liveWorkerResume(ctx, observation.socket)
+	if err != nil || observation.provider != agentruntime.ProviderClaude {
+		return resume, err
+	}
+	settings, err := managedworker.Call(ctx, observation.socket, managedworker.Request{Op: "review-destination", Thread: resume.thread})
+	if err == nil && settings.State == "ready" && settings.Thread == resume.thread {
+		resume.model, resume.effort, resume.workspace = settings.Model, settings.Effort, settings.Workspace
+	}
+	return resume, nil
+}
+
+func (manager *Manager) checkpointClaudeOptions(observation recoveryAgentObservation, held agentWriter, resume workerResume) *checkpointClaudeOptions {
+	options := checkpointClaudeOptions{Model: resume.model, Effort: resume.effort}
+	if resume.workspace != observation.pane.CWD || !options.valid() {
+		return nil
+	}
+	if _, err := manager.checkpointBirth(held, observation.profile, resume.additionalDirectories); err != nil {
+		return nil
+	}
+	return &options
+}
+
+func (manager *Manager) checkpointBirth(held agentWriter, profile agentruntime.ProfileKey, directories []string) (*agentLaunchSettings, error) {
+	settings, err := manager.exactLaunchSettings(held.birthID(), held.Conversation)
+	if err != nil || settings.Profile != string(profile) || !slices.Equal(settings.AdditionalDirectories, directories) {
+		return nil, errors.New("the original launch is unverified")
+	}
+	return settings, nil
 }
 
 // prepareCheckpoint admits the epoch and repairs required character metadata once.
@@ -638,6 +697,27 @@ func (manager *Manager) captureCheckpoint(ctx context.Context, server tmuxclient
 	workspace, err := manager.tmux.CaptureWorkspace(ctx, server, ids)
 	if err != nil {
 		return checkpoint{}, tmuxFailure(ctx, api.RecoveryPhaseCapture, "graph_capture", err)
+	}
+	// A restored shell has a new generation. Record only proven ownership and
+	// its actual cwd. Existing external panes retain the ordinary restore path.
+	raw, err := manager.tmux.ReadRawPanes(ctx, server)
+	if err != nil {
+		return checkpoint{}, tmuxFailure(ctx, api.RecoveryPhaseCapture, "raw_owner", err)
+	}
+	owners := make(map[int]tmuxclient.RawOwner)
+	for _, group := range raw {
+		for _, owner := range group {
+			owners[owner.OuterPID] = owner
+		}
+	}
+	for wi := range workspace.Windows {
+		for pi := range workspace.Windows[wi].Panes {
+			pane := &workspace.Windows[wi].Panes[pi]
+			if owner, ok := owners[pane.PID]; ok && owner.PaneID == pane.Key {
+				pane.OwnedShell = true
+				pane.CWD = owner.CWD
+			}
+		}
 	}
 	if !manager.restorable(workspace) {
 		return checkpoint{}, &recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseInvalid, operation: "validate"}
@@ -688,10 +768,11 @@ type recoveryAgentObservation struct {
 	environment map[string]string
 	profile     agentruntime.ProfileKey
 	scope       string
+	socket      string
 	reason      agentruntime.ConversationReason
 }
 
-func observeRecoveryAgents(ctx context.Context, workspace tmuxclient.Workspace, settings *runtimeSettings) map[string]recoveryAgentObservation {
+func (manager *Manager) observeRecoveryAgents(ctx context.Context, workspace tmuxclient.Workspace, settings *runtimeSettings) map[string]recoveryAgentObservation {
 	observations := make(map[string]recoveryAgentObservation)
 	for _, window := range workspace.Windows {
 		for _, pane := range window.Panes {
@@ -705,18 +786,21 @@ func observeRecoveryAgents(ctx context.Context, workspace tmuxclient.Workspace, 
 			if err != nil {
 				continue
 			}
-			agent, recognized := agentruntime.Classify(foreground)
-			if !recognized {
+			environment, err := processinfo.ObserveForegroundEnvironment(processinfo.PID(pane.PID), foreground)
+			worker, ok := agentruntime.ManagedForeground(foreground, environment)
+			if !ok {
 				continue
 			}
-			observation := recoveryAgentObservation{pane: pane, provider: agent.Provider, foreground: foreground}
-			observation.environment, err = processinfo.ObserveForegroundEnvironment(processinfo.PID(pane.PID), foreground)
+			if _, e := managedworker.SocketKey(filepath.Dir(manager.recovery.path), worker.WorkerSocket); e != nil {
+				continue
+			}
+			observation := recoveryAgentObservation{pane: pane, foreground: foreground, environment: environment, socket: worker.WorkerSocket, provider: worker.Provider}
 			if errors.Is(err, processinfo.ErrForegroundMismatch) {
 				observation.reason = agentruntime.ConversationObservationChanged
 			} else if err != nil {
 				observation.reason = agentruntime.ConversationProfileUnavailable
 			} else {
-				observation.profile = agentruntime.MatchProfile(settings.profiles, agent.Provider, observation.environment)
+				observation.profile = agentruntime.MatchProfile(settings.profiles, observation.provider, observation.environment)
 				if profile, found := settings.byKey[observation.profile]; found {
 					observation.scope, err = agentruntime.AccountScope(profile)
 					if err != nil {
@@ -732,13 +816,23 @@ func observeRecoveryAgents(ctx context.Context, workspace tmuxclient.Workspace, 
 	return observations
 }
 
-func planRecoveryStartups(recipe *checkpoint, settings *runtimeSettings) (map[string]tmuxclient.WorkspaceStartup, map[string]checkpointAgent, api.RecoveryResume) {
+type managedRecovery struct {
+	agent   checkpointAgent
+	cwd     string
+	command string
+}
+
+func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkpoint, settings *runtimeSettings) (map[string]tmuxclient.WorkspaceStartup, map[string]managedRecovery, api.RecoveryResume) {
 	startup := make(map[string]tmuxclient.WorkspaceStartup)
-	dispatched := make(map[string]checkpointAgent)
+	resumes := make(map[string]managedRecovery)
 	var counts api.RecoveryResume
-	keys := slices.SortedFunc(maps.Keys(recipe.Agents), func(a, b string) int {
-		return cmp.Or(tmuxclient.CompareIDNumber(a, b), strings.Compare(a, b))
-	})
+	directories := make(map[string]string)
+	for _, window := range recipe.Windows {
+		for _, pane := range window.Panes {
+			directories[pane.Key] = pane.CWD
+		}
+	}
+	keys := slices.SortedFunc(maps.Keys(recipe.Agents), api.CompareTerminalIDs)
 	used := make(map[string]bool)
 	for _, key := range keys {
 		agent := recipe.Agents[key]
@@ -763,8 +857,6 @@ func planRecoveryStartups(recipe *checkpoint, settings *runtimeSettings) (map[st
 					reason = "home unavailable"
 				case scope != target.AccountScope:
 					reason = "provider/home changed"
-				case profile.ResumeCommand == "":
-					reason = "no resume command"
 				}
 			}
 			if reason == "" {
@@ -778,24 +870,107 @@ func planRecoveryStartups(recipe *checkpoint, settings *runtimeSettings) (map[st
 		}
 		var command string
 		if reason == "" {
-			command = "set -- '" + target.ID + "'\n" + profile.ResumeCommand
-			dispatched[key] = agent
-			counts.RequestedPanes++
-			if target.Source == agentruntime.ConversationTitleMatch {
-				counts.InferredPanes++
+			conversation := api.AgentConversation{Provider: profile.Provider.String(), Account: target.AccountScope, Thread: target.ID}
+			request := api.AgentLaunchRequest{Conversation: &conversation, AdditionalDirectories: target.AdditionalDirectories}
+			birth, err := manager.applyCheckpointWriter(target, &request)
+			if err == nil {
+				command, err = manager.launchCommand(ctx, profile, directories[key], request, "")
+				command = compactionCommand(birth.AutoCompactWindow, command)
 			}
-		} else {
-			message := "skidbladnir: conversation resume skipped: " + reason + "."
-			if !duplicate {
-				if target != nil {
-					message += "\nsaved conversation id: " + target.ID + "."
+			if err != nil {
+				reason = err.Error()
+				if errors.Is(err, errAdditionalDirectoryTrust) {
+					reason = "Claude needs a fresh trust decision for the saved additional directories"
 				}
-				message += "\nresume manually in this shell using the original provider profile."
 			}
-			command = "printf '%s\\n' '" + strings.ReplaceAll(message, "'", "'\\''") + "'"
-			counts.SkippedAgentPanes++
 		}
-		startup[key] = tmuxclient.WorkspaceStartup{Launch: base64.RawURLEncoding.EncodeToString([]byte(command)), MayChangeCwd: reason == ""}
+		if reason == "" {
+			resumes[key] = managedRecovery{agent: agent, cwd: directories[key], command: command}
+			counts.RequestedPanes++
+			continue
+		}
+		startup[key] = skippedRecoveryStartup(reason, agent, duplicate)
+		counts.SkippedAgentPanes++
 	}
-	return startup, dispatched, counts
+	return startup, resumes, counts
+}
+
+func (manager *Manager) applyCheckpointWriter(target *checkpointResume, request *api.AgentLaunchRequest) (*agentLaunchSettings, error) {
+	if target.LaunchID == "" {
+		return nil, errors.New("no verified writer generation saved")
+	}
+	held, err := manager.readWriter(*request.Conversation)
+	if err != nil || held.LaunchID != target.LaunchID {
+		return nil, errors.New("the checkpoint writer generation changed")
+	}
+	settings, err := manager.checkpointBirth(held, target.Profile, target.AdditionalDirectories)
+	if err != nil {
+		return nil, err
+	}
+	if request.Conversation.Provider == agentruntime.ProviderClaude.String() {
+		if err := manager.claudeCompactionAccount(settings.Profile, target.AccountScope); err != nil {
+			return nil, err
+		}
+		options := target.ClaudeOptions
+		if options == nil {
+			return nil, errors.New("no verified Claude model and effort saved")
+		}
+		request.Model, request.Effort = &options.Model, &options.Effort
+	}
+	return settings, nil
+}
+
+func skippedRecoveryStartup(reason string, agent checkpointAgent, duplicate bool) tmuxclient.WorkspaceStartup {
+	message := "skidbladnir: conversation resume skipped: " + reason + "."
+	if !duplicate {
+		if target := agent.Resume; target != nil {
+			message += "\nsaved conversation id: " + target.ID + "."
+		}
+		message += "\nreopen the conversation in skid after its previous writer has finished."
+	}
+	command := "printf '%s\\n' " + quoteLaunchArgument(message)
+	return tmuxclient.WorkspaceStartup{Launch: base64.RawURLEncoding.EncodeToString([]byte(command))}
+}
+
+// A claimed legacy pane restores its terminal layout independently. Only the writer
+// reservation authorizes a detached provider process against its original journal.
+func (manager *Manager) startRecoveryWriters(ctx context.Context, source checkpointSource, resumes map[string]managedRecovery, startup map[string]tmuxclient.WorkspaceStartup, counts *api.RecoveryResume) {
+	for _, key := range slices.Sorted(maps.Keys(resumes)) {
+		resume := resumes[key]
+		id := localLaunchID("recovery", source.Server.Epoch+"\x00"+key)
+		if err := manager.startRecoveryWriter(ctx, id, resume); err != nil {
+			startup[key] = skippedRecoveryStartup(err.Error(), resume.agent, false)
+			counts.SkippedAgentPanes++
+			counts.RequestedPanes--
+		}
+	}
+}
+
+func (manager *Manager) startRecoveryWriter(ctx context.Context, id string, resume managedRecovery) error {
+	target := resume.agent.Resume
+	c := api.AgentConversation{Provider: resume.agent.Provider.String(), Account: target.AccountScope, Thread: target.ID}
+	held, err := manager.claimConversation(ctx, id, c, nil, nil, target.LaunchID)
+	if err != nil {
+		return err
+	}
+	if held.Target != nil {
+		if held.Target.ConversationID == c.Thread {
+			return nil
+		}
+		return errors.New("the conversation still has its original terminal writer")
+	}
+	launch := workerLaunch{LaunchID: id, ResumeThread: c.Thread, ProfileCommand: resume.command, CheckpointClaim: manager.writerPath(c)}
+	launch.Key, err = managedworker.SocketKey(filepath.Dir(manager.recovery.path), held.Socket)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = manager.startManagedProcess(resume.cwd, target.Profile, &launch)
+	}
+	if err != nil {
+		// startManagedProcess only fails before the child has started.
+		held.NotStarted = true
+		return errors.Join(err, manager.writeWriter(held))
+	}
+	return nil
 }

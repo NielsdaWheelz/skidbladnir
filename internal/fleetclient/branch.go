@@ -21,9 +21,14 @@ type ClosePlan struct {
 }
 
 type CloseTarget struct {
-	Ref   Reference `json:"ref"`
-	Name  string    `json:"name"`
-	Label string    `json:"machine"`
+	Ref     Reference          `json:"ref"`
+	Name    string             `json:"name"`
+	Label   string             `json:"machine"`
+	Managed api.PeerForeground `json:"-"` // Per-target preview and dispatch choice.
+}
+
+func (target CloseTarget) WillInterrupt(terminalOnly bool) bool {
+	return !terminalOnly && target.Managed.PID == 0
 }
 
 type CloseOutcome struct {
@@ -54,7 +59,7 @@ func (report CloseReport) Complete() bool {
 		return false
 	}
 	for _, target := range report.Targets {
-		if target.Terminal != "closed" || !report.TerminalOnly && target.Interrupt != "written" {
+		if target.Terminal != "closed" || target.WillInterrupt(report.TerminalOnly) && target.Interrupt != "written" {
 			return false
 		}
 	}
@@ -100,7 +105,7 @@ func (client *Client) branch(ctx context.Context, ref api.SessionRef, input api.
 			operation = "branch_complete_edit"
 		}
 	}
-	return client.call(ctx, host, operation, ref.TmuxID, data)
+	return client.call(ctx, host, operation, ref.Address(), data)
 }
 
 // A restore transfers bookkeeping, never permission to move a replacement.
@@ -116,7 +121,7 @@ func (client *Client) settleBranch(ctx context.Context, ref api.SessionRef, inpu
 		return result
 	}
 	node := observed.Value.(api.BranchNode)
-	current := api.SessionRef{Machine: ref.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
+	current := api.SessionRef{Machine: ref.Machine, ConversationID: node.Target.ConversationID, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
 	if current == ref || !slices.Contains(node.Previous, ref) {
 		return result
 	}
@@ -156,10 +161,10 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 			return -1, result.Error
 		}
 		node := result.Value.(api.BranchNode)
-		ref := Reference{Machine: edge.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
+		ref := Reference{Root: node.Target.Root, Machine: edge.Child.Machine, ConversationID: node.Target.ConversationID, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
 		lifetime := ref.SessionRef()
 		if parent == nil {
-			if !ref.SessionEqual(root.ref) || !request.TerminalOnly && ref.PaneID != root.ref.PaneID {
+			if !ref.SessionEqual(root.ref) || ref.Root != root.ref.Root || (!request.TerminalOnly || ref.Root != "") && ref.PaneID != root.ref.PaneID {
 				return -1, Failed("BranchChanged", "not_sent").Error
 			}
 		} else {
@@ -195,7 +200,19 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 			plan.observations[child].parent = index
 		}
 		host, _ := client.peerByMachine(ref.Machine)
-		plan.Targets = append(plan.Targets, CloseTarget{Ref: ref, Name: node.Name, Label: host.Label})
+		if ref.ConversationID != "" && plan.TerminalOnly {
+			return -1, Failed("TerminalSurfaceUnavailable", "not_sent").Error
+		}
+		target := CloseTarget{Ref: ref, Name: node.Name, Label: host.Label}
+		selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
+		if failure != nil {
+			return -1, failure
+		}
+		target.Managed, failure = client.controlForeground(ctx, selected, plan.TerminalOnly)
+		if failure != nil {
+			return -1, failure
+		}
+		plan.Targets = append(plan.Targets, target)
 		plan.observations = append(plan.observations, observation)
 		return index, nil
 	}
@@ -227,6 +244,15 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			}
 			machines[target.Ref.Machine] = true
 		}
+		managed, failure := client.controlForeground(ctx, resolved{ref: target.Ref}, plan.TerminalOnly)
+		if failure != nil {
+			report.Failure = failure
+			return report
+		}
+		if managed != target.Managed {
+			report.Failure = Failed("BranchChanged", "not_sent").Error
+			return report
+		}
 	}
 	id := NewBranchID()
 	firstPrepared := len(plan.Targets)
@@ -253,13 +279,15 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			}
 		}
 	}()
-	mode := "interrupt"
-	if plan.TerminalOnly {
-		mode = "terminal"
-	}
 	// Reverse postorder fences a parent before any of its children.
 	for index := len(plan.Targets) - 1; index >= 0; index-- {
 		target, observed := plan.Targets[index], plan.observations[index]
+		mode := "terminal"
+		if target.Managed.PID != 0 {
+			mode = "managed"
+		} else if target.WillInterrupt(plan.TerminalOnly) {
+			mode = "interrupt"
+		}
 		result := client.branch(ctx, target.Ref.SessionRef(), api.BranchRequest{Action: "prepare", CloseID: id, Mode: mode, Expected: &observed.node})
 		if result.OK || result.Error.Dispatch == "unknown" {
 			firstPrepared = index
@@ -281,7 +309,7 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 				return report
 			}
 			node := result.Value.(api.BranchNode)
-			ref := api.SessionRef{Machine: child.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
+			ref := api.SessionRef{Machine: child.Child.Machine, ConversationID: node.Target.ConversationID, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
 			if ref != child.Child && !slices.Contains(node.Previous, child.Child) || registeredUnder(node, child, plan.Targets[index].Ref.SessionRef(), observed.node.Previous) {
 				report.Failure = Failed("BranchChanged", "not_sent").Error
 				return report
@@ -311,13 +339,20 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		}
 		body := map[string]any{"identityToken": ref.IdentityToken, "closeId": id, "protocol": api.BranchProtocol}
 		operation := "terminal_close"
-		if !plan.TerminalOnly {
+		interrupt := target.WillInterrupt(plan.TerminalOnly)
+		if target.Managed.PID != 0 {
+			body["managed"] = target.Managed
+			body["paneId"] = ref.PaneID
+		} else if interrupt {
 			operation = "close"
 			body["paneId"] = ref.PaneID
+			if ref.Root != "" {
+				body["root"] = ref.Root
+			}
 		}
 		data, _ := json.Marshal(body)
 		outcome.Attempt = ""
-		result := client.call(ctx, selected, operation, ref.TmuxID, data)
+		result := client.call(ctx, selected, operation, ref.SessionRef().Address(), data)
 		if !result.OK {
 			report.Failure = result.Error
 			if result.Error.Dispatch == "not_sent" {
@@ -327,15 +362,23 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 				}
 			}
 			if result.Error.Dispatch == "unknown" {
-				outcome.Terminal = "unknown"
-				if !plan.TerminalOnly {
-					outcome.Interrupt = "unknown"
+				switch {
+				case target.Managed.PID != 0 && result.Error.fromGateway && result.Error.Code == "ManagedCloseUnconfirmed":
+					// The gateway kept the pane open after an inconclusive native stop.
+					outcome.Terminal = "remaining"
+				case target.Managed.PID != 0 && result.Error.fromGateway && result.Error.Code == "ManagedWriterExitUnconfirmed":
+					outcome.Terminal = "closed"
+				default:
+					outcome.Terminal = "unknown"
+					if interrupt {
+						outcome.Interrupt = "unknown"
+					}
 				}
 			}
 			return report
 		}
 		outcome.Terminal = "closed"
-		if !plan.TerminalOnly {
+		if interrupt {
 			closed := result.Value.(api.CloseResult)
 			outcome.Interrupt = closed.Interrupt
 			switch closed.Terminal {
@@ -404,7 +447,7 @@ func (client *Client) unlinkFromParent(ctx context.Context, child api.SessionRef
 		return observed.Error
 	}
 	parent := observed.Value.(api.BranchNode)
-	current := api.SessionRef{Machine: node.Relationship.Parent.Machine, TmuxID: parent.Target.TmuxID, IdentityToken: parent.Target.IdentityToken}
+	current := api.SessionRef{Machine: node.Relationship.Parent.Machine, ConversationID: parent.Target.ConversationID, TmuxID: parent.Target.TmuxID, IdentityToken: parent.Target.IdentityToken}
 	if current != *node.Relationship.Parent && !slices.Contains(parent.Previous, *node.Relationship.Parent) {
 		return Failed("BranchUnresolved", "not_sent").Error
 	}

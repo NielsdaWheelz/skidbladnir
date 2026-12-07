@@ -93,12 +93,6 @@ func claudeComposer(screen *claudeScreen, last int) (reading, bool) {
 		footer.classes&^claudeTolerated == 0 && (kind == claudeSlotNone || kind == claudeSlotOther) && !waiting
 
 	read := reading{activity: api.ActivityUnknown}
-	if !bash && ordinary && live && footer.kind == claudeFooterOrdinary && !footer.viewed {
-		read.inputFirst, read.inputEnd = chevron, bottom
-	}
-	if ordinary && footer.kind == claudeFooterOrdinary {
-		read.footer = claudeReadStatusline(screen, bottom, footer.mode)
-	}
 	var activity string
 	// The panel, the waiting row and a work pill are independent of the
 	// chevron and the slot, so they decide before any conflict.
@@ -128,16 +122,16 @@ func claudeComposer(screen *claudeScreen, last int) (reading, bool) {
 	case !ordinary:
 		read.interaction = api.InteractionUnknown
 	case footer.viewed:
-		read.interaction, family = api.InteractionMenu, "claude.menu.subagent"
+		read.interaction, family = "menu", "claude.menu.subagent"
 	case footer.kind == claudeFooterHelp:
-		read.interaction, family = api.InteractionMenu, "claude.menu.help"
+		read.interaction, family = "menu", "claude.menu.help"
 	default:
 		read.interaction = api.InteractionNone
 	}
 
 	var composerRule string
 	switch {
-	case read.interaction == api.InteractionMenu:
+	case read.interaction == "menu":
 		read.composer = composerBlocked
 	case read.interaction == api.InteractionUnknown:
 	case kind == claudeSlotOther && claudeBandLegend.MatchString(screen.lines[slot].plain):
@@ -196,14 +190,14 @@ var claudeFailureText = regexp.MustCompile(`^(?:API Error(?:$|:| \()|There's an 
 
 // claudeNotice reads the last transcript block above the composer or turn
 // duration row. A later prompt or turn displaces an older marker.
-func claudeNotice(screen *claudeScreen, top int) api.Notice {
+func claudeNotice(screen *claudeScreen, top int) string {
 	row := claudeMargin(screen, top)
 	line, ok := screen.line(row)
 	if !ok {
 		return ""
 	}
 	if line.col == 2 && strings.HasPrefix(line.plain, "  ⎿  Interrupted") {
-		return api.NoticeInterrupted
+		return "interrupted"
 	}
 	if line.col == 0 && strings.HasPrefix(line.plain, "✻ ") && claudeCompletion(line.plain[len("✻ "):]) {
 		row--
@@ -236,7 +230,7 @@ func claudeNotice(screen *claudeScreen, top int) api.Notice {
 				continue // wrapped user input retains its background
 			}
 			if strings.HasPrefix(prompt.plain, "❯ ") && (auto || prompt.plain == "❯ /compact" || strings.HasPrefix(prompt.plain, "❯ /compact ")) {
-				return api.NoticeError
+				return "error"
 			}
 			return ""
 		}
@@ -259,7 +253,7 @@ func claudeNotice(screen *claudeScreen, top int) api.Notice {
 	}) {
 		return ""
 	}
-	return api.NoticeError
+	return "error"
 }
 
 // claudeInput reads the ordinary composer's input row and its continuation

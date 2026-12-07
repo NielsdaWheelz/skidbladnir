@@ -83,11 +83,13 @@ internal fun SessionControlRows(
         ActionRow("make top-level", dismiss, canChangeParent) { controller.clearParent(target) }
     }
     key(session.activePaneId) {
-        ActionRow(TERMINAL_STOP_ACTION, dismiss, canInterrupt) { controller.stopTerminal(target) }
+        if (session.agent == null) ActionRow(TERMINAL_STOP_ACTION, dismiss, canInterrupt) { controller.stopTerminal(target) }
         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Bone.copy(alpha = 0.12f))
         val canClose = canInterrupt && !controller.closeActions.pending
-        ActionRow(TERMINAL_ONLY_CLOSE_ACTION, dismiss, canClose, destructive = true) { controller.requestTerminalClose(target) }
-        ActionRow(TERMINAL_CLOSE_ACTION, dismiss, canClose, destructive = true) { controller.requestClose(target) }
+        ActionRow(if (session.managed) MANAGED_CLOSE_ACTION else TERMINAL_ONLY_CLOSE_ACTION, dismiss, canClose, destructive = true) { controller.requestTerminalClose(target) }
+        if (session.agent == null) {
+            ActionRow(TERMINAL_CLOSE_ACTION, dismiss, canClose, destructive = true) { controller.requestClose(target) }
+        }
     }
 }
 

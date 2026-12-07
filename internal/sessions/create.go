@@ -2,7 +2,6 @@ package sessions
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"math"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
@@ -23,14 +23,28 @@ import (
 // ErrCreateDispatchUnknown means a session may exist; callers must not replay.
 var ErrCreateDispatchUnknown = errors.New("session creation completion is unknown")
 
-func (manager *Manager) Create(ctx context.Context, input CreateInput) (ObservedSession, error) {
-	return manager.create(ctx, input, nil)
+func (manager *Manager) CreateTerminal(ctx context.Context, input TerminalInput) (ObservedSession, error) {
+	return manager.create(ctx, createInput{TerminalInput: input}, nil)
+}
+
+// OpenEditorTerminal sends the selected path as one argument to the host's editor
+// in a new ordinary shell. The caller rechecks its source immediately before dispatch.
+func (manager *Manager) OpenEditorTerminal(ctx context.Context, id, editor, workspace, selected string, confirm func() error) (ObservedSession, error) {
+	if !api.ValidUUID(id) || editor == "" || !validWorkspacePath(selected) {
+		return ObservedSession{}, errors.New("invalid editor selection")
+	}
+	terminal, err := manager.CreateTerminal(ctx, TerminalInput{CWD: workspace, OptionalTmuxName: "instructions-" + id})
+	if err != nil {
+		return terminal, err
+	}
+	command := "/bin/sh -c " + quoteLaunchArgument(editor) + " sh " + quoteLaunchArgument(selected)
+	return terminal, manager.RunCreatedShell(ctx, terminal, workspace, command, confirm)
 }
 
 // CreateShell starts a terminal at the selected-pane directory and in its group.
 // The same create queue rechecks the source lifetime before dispatch.
 func (manager *Manager) CreateShell(ctx context.Context, source ShellInput) (ObservedSession, error) {
-	return manager.create(ctx, CreateInput{Kind: LaunchTerminal}, &source)
+	return manager.create(ctx, createInput{}, &source)
 }
 
 func requireLocalShellSource(row tmuxclient.InventoryRow) error {
@@ -51,18 +65,28 @@ func requireLocalShellSource(row tmuxclient.InventoryRow) error {
 	return nil
 }
 
-func (manager *Manager) create(ctx context.Context, input CreateInput, shell *ShellInput) (_ ObservedSession, resultErr error) {
+func (manager *Manager) create(ctx context.Context, input createInput, shell *ShellInput) (ObservedSession, error) {
 	if err := manager.acquire(ctx); err != nil {
 		return ObservedSession{}, err
 	}
-	var confirmed, sourceServer tmuxclient.ServerIdentity
+	var confirmed tmuxclient.ServerIdentity
 	defer manager.finishMutation(ctx, &confirmed)
+	return manager.createLocked(ctx, input, shell, &confirmed)
+}
+
+func (manager *Manager) createLocked(ctx context.Context, input createInput, shell *ShellInput, confirmed *tmuxclient.ServerIdentity) (_ ObservedSession, resultErr error) {
+	var sourceServer tmuxclient.ServerIdentity
 	var sourceID string
 	if shell != nil {
 		server, row, err := manager.resolve(ctx, shell.TmuxID, shell.IdentityToken)
 		if err != nil {
 			return ObservedSession{}, err
 		}
+		raw, err := manager.tmux.ReadRawPanes(ctx, server)
+		if err != nil {
+			return ObservedSession{}, err
+		}
+		row, _ = rawForeground(row, raw[row.ID])
 		if err := requireLocalShellSource(row); err != nil {
 			return ObservedSession{}, err
 		}
@@ -77,15 +101,12 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, shell *Sh
 	if err != nil {
 		return ObservedSession{}, err
 	}
-	if input.Worker == nil && (input.Interface == api.InterfaceManaged || input.Interface == api.InterfaceAuto && profile.Managed) {
-		input.Worker = &WorkerLaunch{}
-	}
-	if input.Worker != nil && manager.InstalledPassageProtocol(ctx) != api.PassageProtocol {
-		return ObservedSession{}, managedworker.ErrPassageProtocol
-	}
-	command, err := launchCommand(profile, input.Model, input.Effort)
-	if err != nil {
-		return ObservedSession{}, err
+	native := input.nativeLaunch
+	if native == "" && input.NativeProfile != "" {
+		native, err = manager.nativeCommand(ctx, profile, input.TerminalInput)
+		if err != nil {
+			return ObservedSession{}, err
+		}
 	}
 	serverObservation, present, err := manager.tmux.InspectServer(ctx)
 	if err != nil {
@@ -96,18 +117,17 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, shell *Sh
 		return ObservedSession{}, err
 	}
 	if input.Parent != nil && input.Parent.Machine == manager.recovery.machine.String() {
-		// A local parent can be guarded in the very queue that creates the child.
-		// A remote parent is pinned by the trusted client's durable reservation.
-		claims := branches.claims(input.Parent.IdentityToken)
-		reservation := claims.Reservations[input.Admission]
-		if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved || reservation.BirthRevision != "" ||
-			reservation.Grant != nil || reservation.Machine != input.Parent.Machine || reservation.Parent != *input.Parent {
-			return ObservedSession{}, branchChanged()
-		}
-		sourceID = input.Parent.TmuxID
-		sourceServer, err = parseLifetime(sourceID, input.Parent.IdentityToken)
-		if err != nil {
+		if err := branches.checkBirthReservation(*input.Parent, input.Admission); err != nil {
 			return ObservedSession{}, err
+		}
+		// The same host gate also guards headless parent closes. A terminal
+		// parent supplies a second guard inside tmux's child creation queue.
+		if input.Parent.ConversationID == "" {
+			sourceID = input.Parent.TmuxID
+			sourceServer, err = parseLifetime(sourceID, input.Parent.IdentityToken)
+			if err != nil {
+				return ObservedSession{}, err
+			}
 		}
 	}
 	if sourceID != "" && server != sourceServer {
@@ -132,7 +152,7 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, shell *Sh
 	name := input.OptionalTmuxName
 	if name == "" {
 		prefix := string(profile.Key)
-		if input.Kind == LaunchTerminal {
+		if profile.Key == "" {
 			prefix = "terminal"
 		}
 		name = generatedTmuxName(scan.names, prefix)
@@ -141,26 +161,18 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, shell *Sh
 	}
 	character := selectCharacter(scan.characterUse, server.Epoch+"\x00"+name)
 	commandArgs := []string{"-d", "-P", "-F", "#{session_id}", "-s", name}
-	// The launch is command text, opaque to every hop until
-	// agent-exec decodes it for the initialized shell (one binary produces and
-	// consumes it).
-	launch := ""
-	if input.Worker != nil {
-		command, err = input.Worker.command(filepath.Dir(manager.recovery.path), command)
-		if err != nil {
-			return ObservedSession{}, err
-		}
+	client := manager.tmux.WithShell(manager.settings.Load().shellPath)
+	generation := input.nativeGeneration
+	if generation == "" {
+		generation = api.NewUUID()
 	}
-	if input.Kind == LaunchAgent {
-		launch = base64.RawURLEncoding.EncodeToString([]byte(command))
-	}
-	terminal, err := manager.tmux.WithShell(manager.settings.Load().shellPath).TerminalCommand(cwd, launch)
+	terminal, err := client.RawTerminalCommand(cwd, generation, native, input.holdInput)
 	if err != nil {
 		return ObservedSession{}, err
 	}
 	commandArgs = append(commandArgs, terminal...)
 	exactName := "=" + name + ":"
-	if input.Kind == LaunchAgent {
+	if profile.Key != "" {
 		commandArgs = append(commandArgs, ";", "set-option", "-t", exactName, "--", "@skid_profile", string(profile.Key))
 	}
 	if input.OptionalTmuxName == "" {
@@ -231,13 +243,20 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, shell *Sh
 	// Under the mutation lock, this is the snapshot validateCreate admitted
 	// the profile from.
 	session := enrichSession(server, created.Rows[0], manager.settings.Load())
+	if generation != "" {
+		owners, err := manager.waitRawOwner(ctx, server, id, generation)
+		if err != nil {
+			return ObservedSession{ObservedAt: time.Now().UTC(), Session: session}, err
+		}
+		session = enrichOwnedSession(server, created.Rows[0], manager.settings.Load(), owners)
+	}
 	projectMembership(&session, created.Rows[0], branches)
 	observed := ObservedSession{ObservedAt: time.Now().UTC(), Session: session}
 	// The target is captured; a later failure retains it for the caller.
 	if err := manager.RequireServer(ctx, server); err != nil {
 		return observed, err
 	}
-	confirmed = server
+	*confirmed = server
 	return observed, nil
 }
 
@@ -263,15 +282,11 @@ func generatedTmuxName(names map[string]struct{}, profile string) string {
 	panic("unreachable generated session namespace exhaustion")
 }
 
-// Run the configured command after shell initialization so aliases, account
-// selection and tool configuration remain the profile's responsibility.
-func (launch *WorkerLaunch) command(stateDir, profileCommand string) (string, error) {
-	key := launch.Key
-	if key == nil {
-		key = make([]byte, 16)
-		rand.Read(key)
+func (launch *workerLaunch) command(stateDir, environment string, profile agentruntime.ProfileKey, profileCommand string) (string, error) {
+	if !api.ValidUUID(launch.LaunchID) || len(launch.Key) != 16 || profile == "" {
+		return "", errors.New("invalid managed worker birth")
 	}
-	socket := managedworker.SocketPath(stateDir, key)
+	socket := managedworker.SocketPath(stateDir, launch.Key)
 	if len(socket) > 103 {
 		return "", managedworker.ErrSocketUnavailable
 	}
@@ -282,21 +297,59 @@ func (launch *WorkerLaunch) command(stateDir, profileCommand string) (string, er
 	if err := os.MkdirAll(results, 0700); err != nil {
 		return "", err
 	}
-	inputKey, err := managedworker.PrepareInputKey(stateDir, socket)
-	if err != nil {
-		return "", err
-	}
 	assignments := []string{
-		"SKID_MANAGED_INPUT_KEY_FILE=" + quoteLaunchArgument(inputKey),
+		"SKID_MANAGED_EXECUTION=" + quoteLaunchArgument(managedworker.ExecutionBackend),
+		"SKID_LAUNCH_ID=" + quoteLaunchArgument(launch.LaunchID),
 		"SKID_MANAGED_SOCKET=" + quoteLaunchArgument(socket),
+		"SKID_MANAGED_PROFILE=" + quoteLaunchArgument(string(profile)),
 		"SKID_MANAGED_RESULTS=" + quoteLaunchArgument(results),
+		"SKID_CHECKPOINT_CLAIM=" + quoteLaunchArgument(launch.CheckpointClaim),
+		"SKID_RESUME_THREAD=" + quoteLaunchArgument(launch.ResumeThread),
+		"SKID_RETAINED_ACCOUNT=" + quoteLaunchArgument(launch.RetainedAccount),
+		"SKID_RESTORE_ARCHIVE=''",
 	}
-	if f := launch.Fork; f != nil {
-		assignments = append(assignments,
-			"SKID_REVIEW_THREAD="+quoteLaunchArgument(f.Thread),
-			"SKID_REVIEW_CUTOFF="+quoteLaunchArgument(f.Cutoff),
-			"SKID_REVIEW_EVIDENCE="+quoteLaunchArgument(f.Evidence),
-			"SKID_REVIEW_SETTINGS="+quoteLaunchArgument(f.Settings))
+	if launch.RestoreArchive != "" {
+		assignments[len(assignments)-1] = "SKID_RESTORE_ARCHIVE=" + quoteLaunchArgument(launch.RestoreArchive)
 	}
+	var parent, mode string
+	if from := launch.SideChatFrom; from != nil {
+		parent, mode = from.Target.Thread, "side"
+		if from.ThroughTurn != "" {
+			mode = "fork"
+		}
+	}
+	assignments = append(assignments,
+		"SKID_MANAGED_ENVIRONMENT="+quoteLaunchArgument(environment),
+		"SKID_SWITCH_APP="+quoteLaunchArgument(launch.SwitchThread),
+		"SKID_MANAGED_NEW_THREAD_PERMISSION="+quoteLaunchArgument(launch.NewThreadPermission),
+		"SKID_FORK_PARENT="+quoteLaunchArgument(parent),
+		"SKID_FORK_MODE="+quoteLaunchArgument(mode),
+		"SKID_FORK_TURN="+quoteLaunchArgument(launch.ForkTurn),
+		"SKID_FORK_NATIVE="+quoteLaunchArgument(launch.ForkNative))
+	assignments = append(assignments, "SKID_CHECKPOINT_RESTORE="+strconv.FormatBool(launch.CheckpointClaim != ""))
 	return strings.Join(append(assignments, profileCommand), " "), nil
+}
+
+func (manager *Manager) waitRawOwner(parent context.Context, server tmuxclient.ServerIdentity, id, generation string) ([]tmuxclient.RawOwner, error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	// The native attached client registers asynchronously after tmux creates its outer pane.
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		raw, err := manager.tmux.ReadRawPanes(ctx, server)
+		if err != nil {
+			return nil, err
+		}
+		for _, owner := range raw[id] {
+			if owner.Generation == generation {
+				return raw[id], nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

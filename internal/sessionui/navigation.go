@@ -20,6 +20,7 @@ const (
 	viewNeedsInput
 	viewGroup
 	viewSearch
+	viewResume
 )
 
 // selectedView is one collection, not intersecting filters. Its zero value is
@@ -59,47 +60,68 @@ func (m *model) endSearch() {
 func (m *model) rebuild() { m.rebuildRevealing(fleetclient.Reference{}) }
 
 func (m *model) rebuildRevealing(created fleetclient.Reference) {
-	previous, previousRows, selected := m.cursor, m.rows, m.selectedRow()
+	previous, previousRows, selected := m.cursor, m.rows, m.selectedEntry()
 	var retained *fleetclient.Row
 	lostMachine := ""
-	if selected != nil {
-		ref := selected.Session.Ref.Reference
+	if selected != nil && selected.owner != nil {
+		ref := selected.owner.Session.Ref.Reference
 		retained = m.rowForReference(ref)
 		if retained == nil {
 			lostMachine = ref.Machine
 		}
 	}
 	m.reconcileRowLoss(lostMachine)
-
 	m.buildTree(retained, created)
 	m.guest = false
 	m.cursor = min(0, len(m.rows)-1)
-	if selected == nil {
-		return
-	}
-	if index := m.rowIndex(selected.Session.Ref.Reference); index >= 0 {
-		m.cursor = index
-		return
-	}
-	if retained != nil && m.selectGuest(previous, retained) {
-		return
-	}
-	for _, row := range previousRows[previous+1:] {
-		if index := m.rowIndex(row.Session.Ref.Reference); index >= 0 {
+	if !m.browserNavigated && m.view.kind == viewAll && (selected == nil || selected.key.kind == browserSource) {
+		if index := slices.IndexFunc(m.rows, func(r browserRow) bool { return r.key.kind == browserSession }); index >= 0 {
 			m.cursor = index
 			return
 		}
 	}
+	if selected == nil {
+		return
+	}
+	if index := m.browserKeyIndex(selected.key); index >= 0 {
+		m.cursor = index
+		return
+	}
+	// A replacement can occupy the same screen position. An enter already in
+	// flight for the vanished row must never open its replacement.
+	m.activationDisarmed = true
+	if selected.key.kind == browserSession && retained != nil && sessionBrowserRow(retained).key == selected.key && m.selectGuest(previous, retained) {
+		return
+	}
+	for _, row := range previousRows[previous+1:] {
+		if i := m.browserKeyIndex(row.key); i >= 0 {
+			m.cursor = i
+			return
+		}
+	}
 	for _, row := range slices.Backward(previousRows[:previous]) {
-		if index := m.rowIndex(row.Session.Ref.Reference); index >= 0 {
-			m.cursor = index
+		if i := m.browserKeyIndex(row.key); i >= 0 {
+			m.cursor = i
 			return
 		}
 	}
 }
 
+func (m *model) selectedEntry() *browserRow {
+	if m.cursor < 0 || m.cursor >= len(m.rows) {
+		return nil
+	}
+	return &m.rows[m.cursor]
+}
+
+func (m *model) browserKeyIndex(key browserRowKey) int {
+	return slices.IndexFunc(m.rows, func(row browserRow) bool { return row.key == key })
+}
+
 func (m *model) rowIndex(ref fleetclient.Reference) int {
-	return slices.IndexFunc(m.rows, func(row *fleetclient.Row) bool { return row.Session.Ref.SessionEqual(ref) })
+	return slices.IndexFunc(m.rows, func(row browserRow) bool {
+		return row.key.kind == browserSession && row.key.ref.SessionRef() == ref.SessionRef()
+	})
 }
 
 func (m *model) selectVisit(ref fleetclient.Reference) {
@@ -130,14 +152,14 @@ func (m *model) selectLinkedRow(row *fleetclient.Row) {
 }
 
 func (m *model) selectGuest(index int, row *fleetclient.Row) bool {
-	if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
+	if m.view.kind == viewResume || m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
 		return false
 	}
 	if m.guest {
 		m.rows = slices.Delete(m.rows, m.cursor, m.cursor+1)
 	}
 	m.cursor, m.guest = min(max(0, index), len(m.rows)), true
-	m.rows = slices.Insert(m.rows, m.cursor, row)
+	m.rows = slices.Insert(m.rows, m.cursor, sessionBrowserRow(row))
 	return true
 }
 
@@ -178,8 +200,11 @@ func (m *model) chooseView(view selectedView) {
 	}
 	previous := m.selectedRef()
 	m.fold = fold{}
+	m.searchCollapsed = nil
+	m.wantedDecision = nil
 	m.view = view
 	m.rebuild()
+	m.activationDisarmed = false
 	// keep a surviving selection; otherwise begin at the first row of the view.
 	if row := m.selectedRow(); row != nil && (m.guest || !row.Session.Ref.SessionEqual(previous)) {
 		m.selectRow(0)
@@ -188,6 +213,7 @@ func (m *model) chooseView(view selectedView) {
 }
 
 func (m *model) move(delta int) {
+	m.browserNavigated = true
 	m.activationDisarmed = false
 	next := m.cursor + delta
 	if next >= 0 && next < len(m.rows) {
@@ -204,6 +230,7 @@ func (m *model) navigateRow(index int) {
 
 // selectRow uses the drawn index before removing the guest.
 func (m *model) selectRow(index int) {
+	m.wantedDecision = nil
 	if m.guest {
 		m.rows = slices.Delete(m.rows, m.cursor, m.cursor+1)
 		if index > m.cursor {
@@ -223,7 +250,11 @@ type treeNode struct {
 	relatedParent      *treeNode // observed ancestry, independent of the visible view
 	walk               int       // starting index + 1 of the walk that checked this node
 	queueRank          int
+	childDecisions     int
 	visibleChildren    int
+	inView             bool
+	searchMatch        bool
+	searchOpen         bool
 	parent             *treeNode
 	depth              int
 	heading            group.Label
@@ -245,22 +276,27 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	// A tab lasts while a machine lists its session,
 	// whatever the view shows: an unreachable machine's rows stay listed.
 	for index, ref := range m.rail.tabs {
-		if m.tree[ref] == nil {
-			m.rail.tabs[index] = api.SessionRef{}
+		if m.tree[ref.ref.SessionRef()] == nil {
+			m.rail.tabs[index] = browserRowKey{}
 		}
 	}
 	if n := m.rail.unlistedReaderTab; n != 0 && m.managed != nil && m.tree[m.managed.ref.SessionRef()] != nil {
-		m.setTab(n, m.managed.ref.SessionRef())
+		m.setTab(n, m.managed.tabTarget())
 		m.rail.unlistedReaderTab = 0
 	}
 	m.selectRemainingTab()
 	for _, node := range m.nodes {
 		session := node.row.Session
-		if session.Parent == nil && !session.ParentUnresolved {
+		if session.Parent == nil && !session.ParentUnresolved || session.TerminalStatus.Interaction.Request() {
 			sign := m.statusView(node.row).Sign
 			node.queueRank = fleetview.QueueRank(sign)
 			if node.queueRank >= 0 && node.queueRank < firstRank {
 				m.firstQueued, firstRank = sign, node.queueRank
+			}
+			if sign == api.SignRequest && session.TerminalStatus.Decision.Valid() {
+				for p := node.relatedParent; p != nil; p = p.relatedParent {
+					p.childDecisions++
+				}
 			}
 		}
 	}
@@ -268,62 +304,98 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	for node := m.tree[created.SessionRef()]; node != nil && node.relatedParent != nil; node = node.relatedParent {
 		m.expanded[node.relatedParent.row.Session.Ref.SessionRef()] = true
 	}
-	inView := func(node *treeNode) bool { return m.view.kind != viewGroup || m.view.label == node.row.Session.Group }
-	if m.view.kind == viewSearch {
-		words := strings.Fields(strings.ToLower(m.view.words))
-		inView = func(node *treeNode) bool {
-			row := node.row
-			// A word holds no whitespace, so none matches across two fields.
-			fields := strings.ToLower(strings.Join([]string{row.Session.Name, fleetview.GroupHeading(row.Session.Group), row.Label, m.rowCells(row)[profileColumn], row.Session.CWD}, "\n"))
-			for _, word := range words {
-				if !strings.Contains(fields, word) {
-					return false
-				}
+	if m.view.kind == viewResume {
+		m.rows = m.savedBrowserRows()
+		m.rows = append(m.browserReportRows(api.SessionRef{}), m.rows...)
+		m.extent = m.measureExtent()
+		return
+	}
+	words := strings.Fields(strings.ToLower(m.view.words))
+	for _, node := range m.nodes {
+		parent := node.relatedParent
+		s := node.row.Session
+		switch {
+		case node.unresolved:
+			node.context = "parent unresolved"
+		case s.Parent != nil && (parent == nil || !m.rowAttachable(parent.row)):
+			node.context = "parent unavailable"
+		case parent != nil && m.view.kind == viewGroup && parent.row.Session.Group != m.view.label:
+			node.context = "under " + parent.row.Session.Name + " on " + parent.row.Label
+		case parent != nil:
+			node.parent = parent
+		}
+		switch m.view.kind {
+		case viewGroup:
+			node.inView = s.Group == m.view.label
+		case viewNeedsInput:
+			node.inView = node.queueRank >= 0
+		case viewSearch:
+			fields := []string{s.Name, fleetview.GroupHeading(s.Group), node.row.Label, m.rowCells(node.row)[profileColumn], s.CWD}
+			for _, pane := range s.RawPanes {
+				fields = append(fields, pane.PaneID, pane.Command, pane.CWD)
 			}
-			return true
+			haystack := strings.ToLower(strings.Join(fields, "\n"))
+			node.searchMatch = !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(haystack, word) })
+			node.inView = node.searchMatch
+		default:
+			node.inView = true
+		}
+	}
+	if m.view.kind == viewSearch || m.view.kind == viewNeedsInput {
+		for _, node := range m.nodes {
+			if !node.inView {
+				continue
+			}
+			for a := node.parent; a != nil; a = a.parent {
+				a.inView = true
+				a.searchOpen = m.view.kind == viewSearch
+			}
+		}
+	}
+	if m.view.kind == viewSearch {
+		for _, node := range m.nodes {
+			for ancestor := node.parent; ancestor != nil && !node.inView; ancestor = ancestor.parent {
+				node.inView = ancestor.searchMatch
+			}
 		}
 	}
 	var roots []*treeNode
 	for _, node := range m.nodes {
-		parent := node.relatedParent
-		if node.unresolved {
-			node.context = "parent unresolved"
-		} else if parent == nil && node.row.Session.Parent != nil && m.view.kind != viewSearch {
-			node.context = "parent unavailable"
+		if !node.inView {
+			continue
 		}
-		if parent != nil {
-			switch {
-			case m.view.kind == viewSearch: // flat: every match is a root without a parent's context
-			case !m.rowAttachable(parent.row):
-				node.context = "parent unavailable"
-			case !inView(parent):
-				node.context = "under " + parent.row.Session.Name + " on " + parent.row.Label
-			case inView(node):
-				node.parent = parent
-				parent.visibleChildren++
-			}
-		}
-		if node.parent == nil && inView(node) {
+		if node.parent != nil && node.parent.inView {
+			node.parent.visibleChildren++
+		} else {
 			roots = append(roots, node)
 		}
 	}
-	// A returning parent can move a selected orphan under a folded branch.
-	if selected != nil && m.view.kind != viewNeedsInput {
+	if selected != nil {
 		for node := m.tree[selected.Session.Ref.SessionRef()]; node != nil && node.parent != nil; node = node.parent {
 			m.expanded[node.parent.row.Session.Ref.SessionRef()] = true
 		}
 	}
-	slices.SortStableFunc(roots, func(a, b *treeNode) int { return group.Compare(a.heading, b.heading) })
+	slices.SortStableFunc(roots, func(a, b *treeNode) int {
+		if m.view.kind == viewNeedsInput {
+			ar, br := a.queueRank, b.queueRank
+			if a.childDecisions > 0 {
+				ar = 0
+			}
+			if b.childDecisions > 0 {
+				br = 0
+			}
+			return cmp.Compare(ar, br)
+		}
+		return group.Compare(a.heading, b.heading)
+	})
 	m.rows = nil
 	var appendBranch func(*treeNode, int, group.Label)
 	appendBranch = func(node *treeNode, depth int, heading group.Label) {
 		node.depth, node.heading = depth, heading
-		if m.view.kind != viewNeedsInput {
-			m.rows = append(m.rows, &node.row)
-		}
-		if node.visibleChildren > 0 && m.expanded[node.row.Session.Ref.SessionRef()] {
+		m.appendLiveRow(node, depth)
+		if m.rowDisclosed(sessionBrowserRow(&node.row)) {
 			for _, child := range node.children {
-				if child.parent == node {
+				if child.parent == node && child.inView {
 					appendBranch(child, depth+1, heading)
 				}
 			}
@@ -332,34 +404,52 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	for _, root := range roots {
 		appendBranch(root, 0, root.heading)
 	}
-	if m.view.kind == viewNeedsInput {
-		queued := slices.DeleteFunc(slices.Clone(m.nodes), func(n *treeNode) bool { return n.queueRank < 0 })
-		slices.SortStableFunc(queued, func(a, b *treeNode) int { return cmp.Compare(a.queueRank, b.queueRank) })
-		for _, node := range queued {
-			m.rows = append(m.rows, &node.row)
+	m.rows = append(m.browserReportRows(api.SessionRef{}), m.rows...)
+	for _, r := range m.savedBrowserRows() {
+		if m.view.kind != viewNeedsInput || r.key.kind == browserPending {
+			m.rows = append(m.rows, r)
 		}
 	}
 	m.extent = m.measureExtent()
 }
 
 func (m *model) toggleDisclosure() tea.Cmd {
-	row := m.selectedRow()
-	if row == nil || m.view.kind == viewNeedsInput || m.view.kind == viewSearch {
+	row := m.selectedEntry()
+	if row == nil || !row.hasChildren {
 		return nil
 	}
-	id := row.Session.Ref.SessionRef()
-	if m.tree[id].visibleChildren == 0 {
+	if row.key.kind == browserTask {
+		if m.workExpanded == nil {
+			m.workExpanded = make(map[browserRowKey]bool)
+		}
+		if m.workExpanded[row.key] {
+			delete(m.workExpanded, row.key)
+		} else {
+			m.workExpanded[row.key] = true
+		}
+		m.rebuild()
 		return nil
 	}
-	opening := !m.expanded[id]
+	if row.key.kind != browserSession {
+		return nil
+	}
+	id := row.key.ref.SessionRef()
+	opening := !m.rowDisclosed(*row)
 	m.setExpanded(id, opening)
 	if opening {
 		m.scrollToFirstChild()
+		return m.readBrowserWork(row.owner)
 	}
 	return nil
 }
 
 func (m *model) setExpanded(id api.SessionRef, expand bool) {
+	if m.view.kind == viewSearch {
+		if m.searchCollapsed == nil {
+			m.searchCollapsed = make(map[api.SessionRef]bool)
+		}
+		m.searchCollapsed[id] = !expand
+	}
 	if expand {
 		m.expanded[id] = true
 	} else {

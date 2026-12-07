@@ -33,25 +33,32 @@ internal fun terminalInputAdmissible(connection: TerminalUiStatus, viewport: Ter
 internal class TerminalAttachment(
     private val credential: MachineCredential,
     target: SessionTarget,
+    val rawPane: RawPane?,
     private val notifications: NotificationOwner,
-    private val reviewOpen: () -> Boolean,
     private val accessFailure: (GatewayFailure) -> Boolean,
 ) : TerminalConnectionObserver {
+    private val binding = target.session.terminalBinding(rawPane)
     var target by mutableStateOf(target)
         private set
     var status by mutableStateOf<TerminalUiStatus>(TerminalUiStatus.Preparing)
         private set
     var viewport by mutableStateOf<TerminalViewport>(TerminalViewport.Pending)
         private set
-    private var heldFit: TerminalViewport.Fitted? = null
     private var detached = false
     private var page: TerminalPage? = null
     private var connection: TerminalConnection? = null
     private var unpresentedVisit: Deferred<NotificationRow?>? = null
     val presented: Boolean get() = connection != null && unpresentedVisit == null
+    val rawPaneAvailable: Boolean get() = rawPane?.let { pane ->
+        target.session.permitsPane(pane)
+    } ?: (binding != null && target.session.activePaneId == binding.paneId &&
+        target.session.open.target?.root?.let { it == binding.value } != false)
+    val rawInputAllowed: Boolean get() = !detached && rawPaneAvailable
 
-    /** An accepted inventory read may move the active pane within this lifetime. */
-    fun observe(session: TmuxSession) { target = target.copy(session = session) }
+    fun observe(session: TmuxSession) {
+        target = target.copy(session = session)
+        if (binding != null && !rawPaneAvailable) reconnectRequired("Selected pane is no longer available.")
+    }
 
     fun ready(source: TerminalPage) {
         if (detached || page != null) return
@@ -62,11 +69,6 @@ internal class TerminalAttachment(
 
     fun resize(next: TerminalViewport) {
         if (detached) return
-        if (next is TerminalViewport.Fitted && reviewOpen()) {
-            heldFit = next
-            return
-        }
-        if (next == TerminalViewport.TooSmall) heldFit = null
         viewport = next
         if (next is TerminalViewport.Fitted) {
             val socket = connection
@@ -74,17 +76,13 @@ internal class TerminalAttachment(
         }
     }
 
-    fun resumeViewport() {
-        val fit = heldFit ?: return
-        heldFit = null
-        if (fit != viewport) resize(fit)
-    }
-
     private fun connectIfReady() {
+        val pane = binding?.takeIf { !detached && rawPaneAvailable } ?: return
         val ready = page ?: return
         val fit = viewport as? TerminalViewport.Fitted ?: return
-        unpresentedVisit = notifications.beginVisit(NotificationKey(target))
-        connection = TerminalConnection(GatewayClient, credential, target, fit, ready, this).also { it.start() }
+        val life = target.lifetime
+        unpresentedVisit = notifications.beginVisit(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId))
+        connection = TerminalConnection(GatewayClient, credential, target, pane, fit, ready, this).also { it.start() }
     }
 
     override fun onConnected(attachedClients: Int) {
@@ -105,11 +103,11 @@ internal class TerminalAttachment(
     }
 
     fun send(bytes: ByteArray) {
-        if (status is TerminalUiStatus.Connected) connection?.send(bytes)
+        if (rawInputAllowed && status is TerminalUiStatus.Connected) connection?.send(bytes)
     }
 
     fun sendAccessory(accessory: TerminalAccessory) {
-        if (terminalInputAdmissible(status, viewport)) page?.sendAccessory(accessory)
+        if (rawInputAllowed && terminalInputAdmissible(status, viewport)) page?.sendAccessory(accessory)
     }
 
     fun resetInputState() = page?.resetInputState()

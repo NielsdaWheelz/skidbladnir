@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/quota"
@@ -57,11 +58,38 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 		return err
 	}
 	gateway.quota = quota.NewObserver(ctx, gateway.sessions, gateway.logger)
-	var quotaDone = make(chan struct{})
-	go func() {
-		defer close(quotaDone)
-		gateway.RunQuota(ctx)
-	}()
+	var maintenance sync.WaitGroup
+	maintenance.Go(func() { gateway.RunQuota(ctx) })
+	maintenance.Go(func() { gateway.runSettlements(ctx) })
+	maintenance.Go(func() { gateway.recoverMessageQuestions(ctx) })
+	maintenance.Go(func() { gateway.runPullWatches(ctx) })
+	maintenance.Go(func() { gateway.runWorktreeMoves(ctx) })
+	maintenance.Go(func() { gateway.runDelegations(ctx) })
+	maintenance.Go(func() { gateway.runAssignments(ctx) })
+	pendingSchedules, err := gateway.schedules.Running()
+	if err != nil {
+		gateway.logger.Warn("Schedule.RecoveryFailed", "error", err)
+	}
+	maintenance.Go(func() { gateway.runSchedules(ctx, pendingSchedules) })
+	maintenance.Go(func() {
+		gateway.workflows.Supervise(ctx, func(err error) {
+			gateway.logger.Warn("Workflow.StartFailed", "error", err)
+		})
+	})
+	maintenance.Go(func() {
+		ticks := time.NewTicker(time.Minute)
+		defer ticks.Stop()
+		for {
+			if err := gateway.reviews.SweepAttachments(); err != nil {
+				gateway.logger.Warn("Review.AttachmentCleanupFailed")
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticks.C:
+			}
+		}
+	})
 	defer func() {
 		if err := stopRecovery(); err != nil {
 			result = errors.Join(result, fmt.Errorf("close workspace recovery: %w", err))
@@ -88,7 +116,7 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	}
 	cancel()
 	gateway.quota.Close()
-	<-quotaDone
+	maintenance.Wait()
 	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancelShutdown()
 	if err := gateway.closeLiveConnections(shutdownContext); err != nil {

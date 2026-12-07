@@ -52,7 +52,7 @@ internal fun InventoryState.observedSession(session: TmuxSession): TmuxSession? 
     lastSnapshot()?.sessions?.singleOrNull { it.sameLifetime(session) }
 
 internal fun InventoryState.observedSessionAt(ref: SessionLifetime): TmuxSession? =
-    lastSnapshot()?.sessions?.singleOrNull { it.tmuxId == ref.tmuxId && it.identityToken == ref.identityToken }
+    lastSnapshot()?.sessions?.singleOrNull { it.lifetime(ref.machine) == ref }
 
 /** Single owner of the read-failure downgrade: a failed read never discards another machine's facts. */
 internal fun InventoryState.downgraded(cause: GatewayFailure): InventoryState = when (this) {
@@ -282,7 +282,7 @@ internal class Machines(
     }
 
     /** One lane read outside coalescing, applied like a poll read; access loss is routed instead of [complete]. */
-    fun read(handle: MachineHandle, complete: (GatewayResult<SessionsResponse>) -> Unit): Job? {
+    fun read(handle: MachineHandle, complete: suspend (GatewayResult<SessionsResponse>) -> Unit): Job? {
         val poll = polls[handle] ?: return null
         return poll.scope.launch { complete(readInLane(poll)) }
     }
@@ -346,7 +346,7 @@ internal class Machines(
     fun forget(target: SessionLifetime) = update(target.machine) { machine ->
         val snapshot = machine.inventory.lastSnapshot() ?: return@update machine
         val trimmed = snapshot.copy(
-            sessions = snapshot.sessions.filterNot { it.tmuxId == target.tmuxId && it.identityToken == target.identityToken },
+            sessions = snapshot.sessions.filterNot { it.lifetime(target.machine) == target },
         )
         machine.copy(remoteContexts = machine.remoteContexts - target.identityToken, inventory = when (val inventory = machine.inventory) {
             is InventoryState.Fresh -> InventoryState.Fresh(trimmed)

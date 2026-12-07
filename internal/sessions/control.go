@@ -6,32 +6,37 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // The terminal target sentinels are tmux's own; consumers keep these names.
 var (
-	ErrTerminalTargetChanged      = tmuxclient.ErrTargetChanged
-	ErrTerminalUnavailable        = tmuxclient.ErrUnavailable
-	ErrTerminalWriteUnknown       = tmuxclient.ErrWriteUnknown
-	ErrTerminalScreenChanged      = tmuxclient.ErrScreenChanged // a CapturePanes block refused: only ObservePane can tell why
-	ErrTerminalObservationChanged = errors.New("terminal foreground changed during observation")
-	ErrTerminalProcessFailed      = errors.New("terminal foreground process could not be identified")
-	ErrTerminalCaptureFailed      = errors.New("terminal screen could not be captured")
-	ErrSessionDeleteUnknown       = errors.New("session deletion is unknown")
+	ErrTerminalTargetChanged        = tmuxclient.ErrTargetChanged
+	ErrTerminalUnavailable          = tmuxclient.ErrUnavailable
+	ErrTerminalWriteUnknown         = tmuxclient.ErrWriteUnknown
+	ErrSessionDeleteUnknown         = errors.New("session deletion is unknown")
+	ErrManagedCloseUnconfirmed      = errors.New("could not confirm the native stop. the terminal remains open; inspect current work before closing again.")
+	ErrManagedWriterExitUnconfirmed = errors.New("the terminal closed, but the local agent has not confirmed exit. check the saved conversation before reopening.")
+	ErrManagedCloseBlocked          = errors.New("the session cannot close safely. check current work and recent results.")
 )
 
 type TerminalTarget struct {
 	TmuxID        string `json:"-"`
 	IdentityToken string `json:"identityToken"`
 	PaneID        string `json:"paneId"`
+	Root          string `json:"root,omitempty"`
+	Generation    string `json:"generation,omitempty"`
+}
+
+func TerminalTargetFrom(t api.Target) TerminalTarget {
+	return TerminalTarget{Root: t.Root, TmuxID: t.TmuxID, PaneID: t.PaneID, IdentityToken: t.IdentityToken}
 }
 
 // Called only after resolution has accepted this exact lifetime token.
 func (target TerminalTarget) paneTarget() tmuxclient.PaneTarget {
 	server, _ := parseLifetime(target.TmuxID, target.IdentityToken)
-	return tmuxclient.PaneTarget{SessionID: target.TmuxID, PaneID: target.PaneID, Server: server}
+	return tmuxclient.PaneTarget{Root: target.Root, SessionID: target.TmuxID, PaneID: target.PaneID, Server: server}
 }
 
 // Terminal observations/effects require no manager mutex: immutable configuration
@@ -51,7 +56,17 @@ func (manager *Manager) ResolveTerminal(ctx context.Context, target TerminalTarg
 	if row.PaneID != target.PaneID {
 		return Session{}, ErrTerminalTargetChanged
 	}
-	session := enrichSession(server, row, manager.settings.Load())
+	raw, err := manager.tmux.ReadRawPanes(ctx, server)
+	if err != nil {
+		return Session{}, ErrTerminalUnavailable
+	}
+	session := enrichOwnedSession(server, row, manager.settings.Load(), raw[row.ID])
+	if target.Generation != "" && (session.activeRawOwner == nil || session.activeRawOwner.Generation != target.Generation) {
+		return Session{}, ErrTerminalTargetChanged
+	}
+	if target.Root != "" && session.directRoot != target.Root {
+		return Session{}, ErrTerminalTargetChanged
+	}
 	err = manager.RequireServer(ctx, server)
 	// An expired ctx fails the identity read and degrades enrichment without
 	// saying anything about the target, so it outranks the read's failure.
@@ -74,7 +89,12 @@ func (manager *Manager) ReadTerminal(ctx context.Context, target TerminalTarget,
 	if err != nil {
 		return Session{}, api.ReadResult{}, err
 	}
-	capture, err := manager.tmux.CapturePane(ctx, target.paneTarget(), maxBytes)
+	var capture tmuxclient.Capture
+	if owner := before.activeRawOwner; owner != nil {
+		capture, err = manager.tmux.CaptureRawPane(ctx, *owner, maxBytes)
+	} else {
+		capture, err = manager.tmux.CapturePane(ctx, target.paneTarget(), maxBytes)
+	}
 	if err != nil {
 		return Session{}, api.ReadResult{}, err
 	}
@@ -92,156 +112,137 @@ func (manager *Manager) ReadTerminal(ctx context.Context, target TerminalTarget,
 	return before, api.ReadResult{Text: capture.Text, Source: "terminal", Scope: scope, Truncated: capture.Truncated}, nil
 }
 
-// ObservePane captures the bounded screen regions of session's exact target and
-// then revalidates the pane foreground against session's own sample. session
-// comes from List or ResolveTerminal in the same request and is never
-// re-resolved. Precondition: session has an Agent, so its sample holds a
-// foreground.
-// Errors: ErrTerminalCaptureFailed (tmux failure or dimension/screen change),
-// ErrTerminalProcessFailed (re-observing the foreground failed),
-// ErrTerminalObservationChanged (foreground absent or different in the same
-// target), ErrTerminalTargetChanged (session lifetime or selected pane
-// changed).
-// Callers check ctx first: an expired context is a timeout at any stage.
-func (manager *Manager) ObservePane(ctx context.Context, session Session) (tmuxclient.PaneObservation, error) {
-	observation, err := manager.tmux.ObservePane(ctx, session.screen.PaneTarget)
-	if errors.Is(err, ErrTerminalTargetChanged) {
-		return tmuxclient.PaneObservation{}, err
+// ObserveNativeScreen captures the selected process and rejects a change of its terminal or foreground during the read.
+func (manager *Manager) ObserveNativeScreen(ctx context.Context, session Session) (tmuxclient.PaneObservation, error) {
+	target := TerminalTarget{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID, Root: session.directRoot}
+	var frame tmuxclient.PaneObservation
+	var err error
+	if owner := session.activeRawOwner; owner != nil {
+		target.Generation = owner.Generation
+		frame, err = manager.tmux.ObserveRawPane(ctx, *owner)
+	} else if session.directPID > 0 {
+		pane := target.paneTarget()
+		pane.ProcessID = session.directPID
+		frame, err = manager.tmux.ObservePane(ctx, pane)
+	} else {
+		return frame, ErrTerminalUnavailable
 	}
 	if err != nil {
-		return tmuxclient.PaneObservation{}, ErrTerminalCaptureFailed
+		return frame, err
 	}
-	if err := resample(session); err != nil {
-		return tmuxclient.PaneObservation{}, err
-	}
-	return observation, nil
-}
-
-// CapturePanes captures targets, agent sessions of one inventory of server, in
-// one tmux client (tmux-exec-budget.md a2) and re-samples each captured pane's
-// foreground against the session's own sample. On a nil error captures[i] is
-// targets[i]'s observation or its error: ErrTerminalScreenChanged (refused),
-// ErrTerminalCaptureFailed, ErrTerminalProcessFailed or
-// ErrTerminalObservationChanged. err is tmuxclient.WorkspaceSourceChanged when
-// the bracket proved another lifetime or none; any other err means no
-// bracketed transcript exists.
-func (manager *Manager) CapturePanes(ctx context.Context, server tmuxclient.ServerIdentity, targets []Session) ([]tmuxclient.PaneCapture, error) {
-	screens := make([]tmuxclient.ScreenTarget, len(targets))
-	for index, session := range targets {
-		screens[index] = session.screen
-	}
-	observed, captures, err := manager.tmux.CapturePanes(ctx, screens)
-	if err != nil {
-		return nil, err
-	}
-	if observed != server {
-		return nil, tmuxclient.WorkspaceSourceChanged
-	}
-	for index := range captures {
-		switch err := captures[index].Err; {
-		case errors.Is(err, ErrTerminalScreenChanged):
-		case err != nil:
-			captures[index].Err = ErrTerminalCaptureFailed
-		default:
-			captures[index].Err = resample(targets[index])
-		}
-	}
-	return captures, nil
-}
-
-// resample requires the pane's foreground to still be session's own sample.
-func resample(session Session) error {
-	foreground, err := paneForeground(processinfo.PID(session.screen.PanePID))
-	if err != nil {
-		return ErrTerminalProcessFailed
-	}
-	if foreground == nil || *foreground != *session.foreground {
-		return ErrTerminalObservationChanged
-	}
-	return nil
-}
-
-// expected guards provider-specific input. nil deliberately permits generic
-// input without requiring process recognition or an available kernel sample.
-func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget, text string, expected *agentruntime.Agent) error {
-	session, err := manager.ResolveTerminal(ctx, target)
-	if err != nil {
-		return err
-	}
-	if err := requireForeground(session, expected); err != nil {
-		return err
-	}
-	return manager.tmux.Paste(ctx, target.paneTarget(), text, func() error {
-		return manager.revalidateForeground(ctx, target, session, expected)
-	})
-}
-
-// PasteTerminalEditor reobserves the addressed stock foreground and its screen
-// after staging the buffer. match admits the editor revision and literal splice.
-func (manager *Manager) PasteTerminalEditor(ctx context.Context, session Session, text string, match func(tmuxclient.PaneObservation) error) error {
-	target := TerminalTarget{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}
-	return manager.tmux.PasteEditor(ctx, target.paneTarget(), text, func() (tmuxclient.EditorState, error) {
-		if err := manager.revalidateForeground(ctx, target, session, session.Agent); err != nil {
-			return tmuxclient.EditorState{}, err
-		}
-		observation, err := manager.ObservePane(ctx, session)
-		if err != nil {
-			return tmuxclient.EditorState{}, err
-		}
-		if observation.Editor == nil {
-			return tmuxclient.EditorState{}, ErrTerminalScreenChanged
-		}
-		if err := match(observation); err != nil {
-			return tmuxclient.EditorState{}, err
-		}
-		return *observation.Editor, nil
-	})
-}
-
-func (manager *Manager) TerminalKeys(ctx context.Context, target TerminalTarget, keys []string, expected *agentruntime.Agent) error {
-	session, err := manager.ResolveTerminal(ctx, target)
-	if err != nil {
-		return err
-	}
-	if err := requireForeground(session, expected); err != nil {
-		return err
-	}
-	if expected != nil {
-		if err := manager.revalidateForeground(ctx, target, session, expected); err != nil {
-			return err
-		}
-	}
-	return manager.tmux.Keys(ctx, target.paneTarget(), keys)
-}
-
-func (manager *Manager) revalidateForeground(ctx context.Context, target TerminalTarget, before Session, expected *agentruntime.Agent) error {
 	after, err := manager.ResolveTerminal(ctx, target)
 	if err != nil {
-		return err
+		return frame, err
 	}
-	if err := requireForeground(after, expected); err != nil {
-		return err
+	if !sameForeground(session, after) {
+		return frame, ErrTerminalTargetChanged
 	}
-	if expected != nil && !sameForeground(before, after) {
-		return ErrTerminalTargetChanged
-	}
-	return nil
+	return frame, nil
 }
 
-func requireForeground(session Session, expected *agentruntime.Agent) error {
-	if expected == nil {
-		return nil
-	}
-	if session.foreground == nil {
-		return ErrTerminalUnavailable
-	}
-	if session.Agent == nil || *session.Agent != *expected {
+// Owned input goes to the inner generation. Direct input goes to the
+// observed root of the exact original outer pane.
+func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget, text string) error {
+	return manager.sendToObservedTerminal(ctx, target, text, nil, "")
+}
+
+func (manager *Manager) SendToNativeComposer(ctx context.Context, target TerminalTarget, text string, observed Session, frame tmuxclient.PaneObservation) error {
+	if frame.Stamp == "" {
 		return ErrTerminalTargetChanged
 	}
-	return nil
+	return manager.sendToObservedTerminal(ctx, target, text, &observed, frame.Stamp)
+}
+func (manager *Manager) sendToObservedTerminal(ctx context.Context, target TerminalTarget, text string, expected *Session, stamp string) error {
+	session, err := manager.writableTerminal(ctx, target)
+	if err != nil {
+		return err
+	}
+	if expected != nil && !sameForeground(*expected, session) {
+		return ErrTerminalTargetChanged
+	}
+	recheck := func() error {
+		current, err := manager.writableTerminal(ctx, target)
+		if err != nil {
+			return err
+		}
+		if !sameForeground(session, current) || current.directPID != session.directPID {
+			return ErrTerminalTargetChanged
+		}
+		return nil
+	}
+	if owner := session.activeRawOwner; owner != nil {
+		return manager.tmux.PasteRawTerminal(ctx, *owner, text, stamp, recheck)
+	}
+	pane := target.paneTarget()
+	pane.ProcessID, pane.ScreenStamp = session.directPID, stamp
+	return manager.tmux.Paste(ctx, pane, text, recheck)
+}
+
+func (manager *Manager) TerminalKeys(ctx context.Context, target TerminalTarget, keys []string) error {
+	return manager.KeysToObserved(ctx, target, keys, nil)
+}
+
+func (manager *Manager) KeysToObserved(ctx context.Context, target TerminalTarget, keys []string, expected *Session) error {
+	session, err := manager.writableTerminal(ctx, target)
+	if err != nil {
+		return err
+	}
+	if owner := session.activeRawOwner; owner != nil {
+		if expected != nil && !sameForeground(*expected, session) {
+			return ErrTerminalTargetChanged
+		}
+		return manager.tmux.RawKeys(ctx, *owner, keys)
+	}
+	pane := target.paneTarget()
+	pane.ProcessID = session.directPID
+	if expected != nil && !sameForeground(*expected, session) {
+		return ErrTerminalTargetChanged
+	}
+	return manager.tmux.Keys(ctx, pane, keys)
+}
+
+func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTarget) (Session, error) {
+	session, err := manager.ResolveTerminal(ctx, target)
+	if err != nil {
+		return Session{}, err
+	}
+	if session.Agent != nil && session.Agent.WorkerSocket != "" {
+		return Session{}, managedworker.ErrSessionProtocol
+	}
+	if target.Root != session.directRoot {
+		return Session{}, ErrTerminalTargetChanged
+	}
+	if session.ForegroundFailed() || session.activeRawOwner == nil && session.Open().Kind != "direct" {
+		return Session{}, ErrTerminalUnavailable
+	}
+	return session, nil
+}
+
+// Recheck before reserving close and again before the irreversible effect.
+func (manager *Manager) closeSurface(ctx context.Context, id, token string) (Session, error) {
+	server, row, err := manager.resolve(ctx, id, token)
+	if err != nil {
+		return Session{}, err
+	}
+	raw, err := manager.tmux.ReadRawPanes(ctx, server)
+	if err != nil {
+		return Session{}, err
+	}
+	current := enrichOwnedSession(server, row, manager.settings.Load(), raw[id])
+	if current.directPID != 0 && !row.SinglePane {
+		return Session{}, newSessionError(ErrorTerminalCloseRequiresSinglePane, "this session contains other panes or windows. close them individually in tmux.")
+	}
+	if current.Open().Kind == "external" {
+		return Session{}, newSessionError(ErrorLaunchOptionsInvalid, "external terminal is observation only")
+	}
+	return current, nil
 }
 
 func sameForeground(left, right Session) bool {
+	l, r := left.activeRawOwner, right.activeRawOwner
+	if (l == nil) != (r == nil) || l != nil && (l.Generation != r.Generation || l.InnerServer != r.InnerServer) {
+		return false
+	}
 	if left.foreground == nil || right.foreground == nil {
 		return left.foreground == nil && right.foreground == nil
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
 func quotaAccount(account, workspace, plan string) string {
@@ -30,7 +31,7 @@ func quotaAge(age time.Duration) string {
 	if age < time.Minute {
 		return "<1m old"
 	}
-	return countdown(age, time.Time{}) + " old"
+	return displaytext.Countdown(age, time.Time{}) + " old"
 }
 
 func quotaDeadline(reset *time.Time, reference time.Time) string {
@@ -41,7 +42,7 @@ func quotaDeadline(reset *time.Time, reference time.Time) string {
 	if !reset.After(reference) {
 		return "refill passed · " + when
 	}
-	return "refills " + when + " · in " + countdown(reset.Sub(reference), reference)
+	return "refills " + when + " · in " + displaytext.Countdown(reset.Sub(reference), reference)
 }
 
 func quotaDuration(minutes int) string {
@@ -102,13 +103,34 @@ func (m *model) quotaText() []string {
 	} else {
 		lines = append(lines, quotaAccount(view.AccountLabel, view.WorkspaceLabel, view.Plan))
 	}
+	if view.Provider == "Antigravity" {
+		if reading := view.AntigravityUsage; reading != nil && view.State == api.QuotaReady {
+			for _, bucket := range reading.Buckets {
+				balance := "amount unavailable"
+				switch {
+				case bucket.Disabled != nil && *bucket.Disabled:
+					balance = "disabled"
+				case bucket.RemainingFraction != nil:
+					balance = fmt.Sprintf("%.1f%% remaining", 100**bucket.RemainingFraction)
+				case bucket.RemainingAmount != nil:
+					balance = fmt.Sprintf("%g remaining", *bucket.RemainingAmount)
+				}
+				label := fmt.Sprintf("%s · %s · %s", bucket.ID, balance, quotaAge(m.now.Sub(bucket.ObservedAt)))
+				if bucket.ResetsAt != nil {
+					label += " · resets " + bucket.ResetsAt.Local().Format("Jan 2 15:04 MST")
+				}
+				lines = append(lines, label)
+			}
+		}
+		return lines
+	}
 	if view.Provider == "Claude" {
 		lines = append(lines, "open claude usage settings", claudeUsageSettings)
 		if d.handoff != "" {
 			lines = append(lines, d.handoff)
 		}
 		if reading := view.ClaudeUsage; reading != nil && view.State == api.QuotaReady {
-			lines = m.claudeQuotaText(lines, reading)
+			lines = claudeQuotaText(lines, reading, m.now)
 		}
 		return lines
 	}
@@ -146,8 +168,27 @@ func (m *model) codexQuotaText(lines []string, view api.QuotaProfileView) []stri
 	if d.unavailable || !d.checking && view.BankedCount != nil && *view.BankedCount > len(grants) {
 		lines = append(lines, "reset details unavailable")
 	}
+	return codexQuotaWindows(lines, view, m.now)
+}
+
+// The session report only describes the enrolled account's measured allowance.
+func ConversationUsageLines(view api.QuotaProfileView, now time.Time) []string {
+	lines := []string{view.Label}
+	if view.State != api.QuotaReady {
+		return append(lines, "allowance unavailable for this account")
+	}
+	if view.Provider == "Claude" {
+		if view.ClaudeUsage == nil {
+			return append(lines, "allowance unavailable for this account")
+		}
+		return claudeQuotaText(lines, view.ClaudeUsage, now)
+	}
+	return codexQuotaWindows(lines, view, now)
+}
+
+func codexQuotaWindows(lines []string, view api.QuotaProfileView, now time.Time) []string {
 	appendWindow := func(label string, used float64, reset *time.Time, at time.Time) {
-		text := fmt.Sprintf("%s · %d%% left · %s · %s", label, percentLeft(used), quotaDeadline(reset, m.now), quotaAge(m.now.Sub(at)))
+		text := fmt.Sprintf("%s · %d%% left · %s · %s", label, percentLeft(used), quotaDeadline(reset, now), quotaAge(now.Sub(at)))
 		if !slices.Contains(lines, text) {
 			lines = append(lines, text)
 		}
@@ -172,7 +213,7 @@ func (m *model) codexQuotaText(lines []string, view api.QuotaProfileView) []stri
 	return lines
 }
 
-func (m *model) claudeQuotaText(lines []string, reading *api.QuotaClaudeView) []string {
+func claudeQuotaText(lines []string, reading *api.QuotaClaudeView, now time.Time) []string {
 	for _, entry := range []struct {
 		label  string
 		window api.ClaudeWindow
@@ -183,14 +224,14 @@ func (m *model) claudeQuotaText(lines []string, reading *api.QuotaClaudeView) []
 		}
 		amount, reset := "amount unavailable", "refill time unavailable"
 		if window.Usage != nil {
-			amount = fmt.Sprintf("%d%% left · %s", percentLeft(window.Usage.UsedPercent), quotaAge(m.now.Sub(window.Usage.FetchedAt)))
+			amount = fmt.Sprintf("%d%% left · %s", percentLeft(window.Usage.UsedPercent), quotaAge(now.Sub(window.Usage.FetchedAt)))
 		}
 		if window.Reset != nil {
 			reset = "refill cleared"
 			if window.Reset.ResetsAt != nil {
-				reset = quotaDeadline(window.Reset.ResetsAt, m.now)
+				reset = quotaDeadline(window.Reset.ResetsAt, now)
 			}
-			reset += " · " + quotaAge(m.now.Sub(window.Reset.FetchedAt))
+			reset += " · " + quotaAge(now.Sub(window.Reset.FetchedAt))
 		}
 		lines = append(lines, entry.label+" · "+amount+" · "+reset)
 	}
@@ -198,8 +239,9 @@ func (m *model) claudeQuotaText(lines []string, reading *api.QuotaClaudeView) []
 }
 
 func (m *model) quotaDetailsHeader(width int) []line {
-	header := []line{{{text: "usage details", bold: true}}}
+	header := []line{usageTabs("now")}
 	if confirm := m.quotaDetails.confirmation; confirm != nil {
+		header[0] = line{{text: "usage · confirm reset", bold: true}}
 		actions := "[cancel] use this reset"
 		if confirm.useFocused {
 			actions = "cancel [use this reset]"

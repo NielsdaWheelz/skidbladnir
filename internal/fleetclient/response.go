@@ -13,12 +13,11 @@ import (
 )
 
 type Agent struct {
-	Interface     api.AgentInterface `json:"interface"`
-	PID           int64              `json:"pid"`
-	StartIdentity string             `json:"startIdentity"`
-	Provider      string             `json:"provider"`
-	Profile       string             `json:"profile,omitempty"`
-	Label         string             `json:"-"` // the host's configured label for Profile
+	PID           int64  `json:"pid"`
+	StartIdentity string `json:"startIdentity"`
+	Provider      string `json:"provider"`
+	Profile       string `json:"profile,omitempty"`
+	Label         string `json:"-"` // the host's configured label for Profile
 }
 type ExecutionContext struct {
 	Kind    string            `json:"kind"`
@@ -28,37 +27,40 @@ type ExecutionContext struct {
 	Agent   *api.ContextAgent `json:"agent,omitempty"`
 }
 type Session struct {
-	TerminalStatus   api.TerminalStatus  `json:"terminalStatus"`
-	TerminalFooter   *api.TerminalFooter `json:"terminalFooter,omitempty"`
-	ActivePaneID     string              `json:"activePaneId"`
-	Name             string              `json:"name"`
-	NameMode         string              `json:"nameMode"`
-	TerminalHandle   string              `json:"terminalHandle"`
-	Ref              Ref                 `json:"ref"`
-	CWD              string              `json:"cwd,omitempty"`
-	ActiveCommand    string              `json:"activeCommand,omitempty"`
-	Parent           *api.SessionRef     `json:"parent,omitempty"`
-	Previous         []api.SessionRef    `json:"-"`
-	ParentUnresolved bool                `json:"parentUnresolved,omitempty"`
-	Revision         string              `json:"parentRevision,omitempty"`
-	LaunchProfile    string              `json:"launchProfile,omitempty"`
-	AttachedClients  int                 `json:"attachedClients"`
-	Agent            *Agent              `json:"agent,omitempty"`
-	Connection       *api.Connection     `json:"connection,omitempty"`
-	Execution        *ExecutionContext   `json:"execution,omitempty"`
-	Group            group.Label         `json:"group,omitzero"`
+	unqualifiedAgent bool
+	Open             api.SessionOpen    `json:"open"`
+	TerminalStatus   api.TerminalStatus `json:"terminalStatus"`
+	ActivePaneID     string             `json:"activePaneId"`
+	RawPanes         []api.RawPane      `json:"rawPanes,omitempty"`
+	Name             string             `json:"name"`
+	NameMode         string             `json:"nameMode"`
+	TerminalHandle   string             `json:"terminalHandle"`
+	Ref              Ref                `json:"ref"`
+	CWD              string             `json:"cwd,omitempty"`
+	ActiveCommand    string             `json:"activeCommand,omitempty"`
+	Parent           *api.SessionRef    `json:"parent,omitempty"`
+	Previous         []api.SessionRef   `json:"-"`
+	ParentUnresolved bool               `json:"parentUnresolved,omitempty"`
+	Revision         string             `json:"parentRevision,omitempty"`
+	LaunchProfile    string             `json:"launchProfile,omitempty"`
+	AttachedClients  int                `json:"attachedClients"`
+	Agent            *Agent             `json:"agent,omitempty"`
+	Connection       *api.Connection    `json:"connection,omitempty"`
+	Execution        *ExecutionContext  `json:"execution,omitempty"`
+	Group            group.Label        `json:"group,omitzero"`
 }
 
 type Peer struct {
-	Label      string        `json:"label"`
-	Machine    string        `json:"machine"`
-	OK         bool          `json:"ok"`
-	ObservedAt time.Time     `json:"observedAt"`
-	ReceivedAt time.Time     `json:"-"`
-	Profiles   []api.Profile `json:"profiles"`
-	Sessions   []Session     `json:"sessions"` // stable numeric tmux id order
-	Recovery   *api.Recovery `json:"recovery"`
-	Error      *Failure      `json:"error,omitempty"`
+	TerminalUnavailable bool          `json:"terminalUnavailable,omitempty"`
+	Label               string        `json:"label"`
+	Machine             string        `json:"machine"`
+	OK                  bool          `json:"ok"`
+	ObservedAt          time.Time     `json:"observedAt"`
+	ReceivedAt          time.Time     `json:"-"`
+	Profiles            []api.Profile `json:"profiles"`
+	Sessions            []Session     `json:"sessions"` // stable numeric tmux id order
+	Recovery            *api.Recovery `json:"recovery"`
+	Error               *Failure      `json:"error,omitempty"`
 }
 
 // A failed peer can retain a stale desktop snapshot. Only an accepted
@@ -82,26 +84,35 @@ type Inventory struct {
 	Peers   []Peer `json:"peers"`
 }
 type ObservedSession struct {
-	Label      string  `json:"label"`
-	Machine    string  `json:"machine"`
-	ObservedAt string  `json:"observedAt"`
-	Session    Session `json:"session"`
+	ManagedError *Failure     `json:"managedError,omitempty"`
+	Managed      *ManagedView `json:"managed,omitempty"`
+	Label        string       `json:"label"`
+	Machine      string       `json:"machine"`
+	ObservedAt   string       `json:"observedAt"`
+	Session      Session      `json:"session"`
 	// Diagnostics explain Session.TerminalStatus; only info --explain has them.
 	Diagnostics *api.Diagnostics `json:"diagnostics,omitempty"`
 }
 
 // StartResult keeps creation and optional terminal input as independent facts.
 type StartResult struct {
-	Label                string           `json:"label"`
-	Machine              string           `json:"machine"`
-	Creation             string           `json:"creation"`
-	Prompt               string           `json:"prompt"`
-	ReplyAddressIncluded *bool            `json:"replyAddressIncluded,omitempty"`
-	Target               Ref              `json:"target,omitzero"`
-	Handle               string           `json:"handle,omitempty"`
-	Terminal             *ObservedSession `json:"terminal,omitempty"`
-	Failure              *Failure         `json:"failure,omitempty"`
-	AdmissionFailure     *Failure         `json:"admissionFailure,omitempty"`
+	LaunchID             string             `json:"launchId,omitempty"`
+	LaunchReason         string             `json:"launchReason,omitempty"`
+	InspectionRef        Ref                `json:"inspectionRef,omitzero"`
+	InputID              string             `json:"inputId,omitempty"`
+	Input                *api.ReviewReceipt `json:"input,omitempty"`
+	Label                string             `json:"label"`
+	Machine              string             `json:"machine"`
+	Creation             string             `json:"creation"`
+	Prompt               string             `json:"prompt"`
+	Task                 string             `json:"task,omitempty"`               // a delegated task's state at the parent gateway
+	NativeTaskAdmitted   bool               `json:"nativeTaskAdmitted,omitempty"` // durable native task and confirmed child birth
+	ReplyAddressIncluded *bool              `json:"replyAddressIncluded,omitempty"`
+	Target               Ref                `json:"target,omitzero"`
+	Handle               string             `json:"handle,omitempty"`
+	Terminal             *ObservedSession   `json:"terminal,omitempty"`
+	Failure              *Failure           `json:"failure,omitempty"`
+	AdmissionFailure     *Failure           `json:"admissionFailure,omitempty"`
 }
 
 type GroupResult struct {
@@ -115,7 +126,7 @@ type WaitResult struct {
 }
 
 func knownProfileProvider(provider string) bool {
-	return provider == "" || provider == "Codex" || provider == "Claude"
+	return provider == "" || provider == "Codex" || provider == "Claude" || provider == "Antigravity"
 }
 
 // clientSession projects one gateway session. It keeps only what the client depends on: ids that
@@ -124,16 +135,64 @@ func knownProfileProvider(provider string) bool {
 // The host's status copy is the phone's; go clients render api.PresentStatus.
 func clientSession(wire api.Session, machine string) (Session, bool) {
 	ref := Reference{Machine: machine, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}
+	if wire.Open.Kind == "managed" && wire.Open.Target != nil {
+		ref.ConversationID = wire.Open.Target.ConversationID
+	}
 	label, err := group.Parse(wire.Group)
-	if !ref.valid() || err != nil || !wire.TerminalStatus.Known() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
+	if !ref.valid() || err != nil || !wire.TerminalStatus.Valid() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
 		return Session{}, false
 	}
-	row := Session{TerminalStatus: wire.TerminalStatus, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
-	if agent := wire.Agent; agent != nil {
-		if agent.Provider != "Codex" && agent.Provider != "Claude" {
+	open := wire.Open
+	unsupported := wire.Agent != nil && !knownProfileProvider(wire.Agent.Provider)
+	if unsupported {
+		open = api.SessionOpen{Kind: "unsupported"}
+	}
+	if open.Kind == "direct" && open.Target != nil {
+		ref.Root = open.Target.Root
+		if ref.Root == "" {
 			return Session{}, false
 		}
-		row.Agent = &Agent{Interface: agent.Interface, Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
+	}
+	switch open.Kind {
+	case "direct", "managed":
+		if open.Kind == "managed" && wire.Agent == nil || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != ref.Target() || open.PaneID != "" || open.Generation != "" {
+			return Session{}, false
+		}
+	case "terminal":
+		if open.PaneID == ref.PaneID {
+			ref.Generation = open.Generation
+		}
+		if open.Target != nil || !api.ValidUUID(open.Generation) || !slices.ContainsFunc(wire.RawPanes, func(p api.RawPane) bool { return p.PaneID == open.PaneID && p.Generation == open.Generation }) {
+			return Session{}, false
+		}
+	case "choosePane", "external":
+		if open.Target != nil || open.PaneID != "" || open.Generation != "" || open.Kind == "choosePane" && len(wire.RawPanes) < 2 {
+			return Session{}, false
+		}
+	case "":
+		return Session{}, false
+	default:
+		open = api.SessionOpen{Kind: "unsupported"}
+		unsupported = true
+	}
+	row := Session{Open: open, TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	if unsupported {
+		return row, true
+	}
+	if agent := wire.Agent; agent != nil {
+		if open.Kind == "managed" && agent.SessionProtocol != api.ManagedSessionProtocol {
+			row.unqualifiedAgent = true
+			return row, true
+		}
+		foreground := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
+		valid := api.ValidPeerForeground(foreground) && agent.Profile != "" && open.Kind == "managed"
+		if open.Kind == "terminal" || open.Kind == "direct" || agent.Provider == "Antigravity" && open.Kind == "external" {
+			valid = open.Kind != "managed" && agent.SessionProtocol == "" && foreground.ValidProcess()
+		}
+		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || !valid {
+			return Session{}, false
+		}
+		row.Agent = &Agent{Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
 	}
 	return row, true
 }
@@ -151,22 +210,30 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || !value.Recovery.Known() {
 			return nil, false
 		}
-		for _, profile := range value.Profiles {
-			if !knownProfileProvider(profile.Provider) {
-				return nil, false
+		for i, profile := range value.Profiles {
+			// A reader may keep an unknown profile visible without offering a launch.
+			modes := make([]api.LaunchMode, 0, len(profile.Interfaces))
+			if knownProfileProvider(profile.Provider) {
+				for _, mode := range profile.Interfaces {
+					if mode.Valid() && !slices.Contains(modes, mode) {
+						modes = append(modes, mode)
+					}
+				}
 			}
+			value.Profiles[i].Interfaces = modes
 		}
 		if value.Profiles == nil {
 			value.Profiles = []api.Profile{}
 		}
-		observed := Peer{Label: target.Label, Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: value.Profiles, Sessions: make([]Session, len(value.Sessions)), Recovery: &value.Recovery.Recovery}
+		observed := Peer{Label: target.Label, Machine: target.Machine, OK: true, TerminalUnavailable: value.TerminalUnavailable, ObservedAt: value.ObservedAt, Profiles: value.Profiles, Sessions: make([]Session, len(value.Sessions)), Recovery: &value.Recovery.Recovery}
 		ids := make(map[string]bool, len(value.Sessions))
 		for index, wire := range value.Sessions {
 			row, ok := clientSession(wire, target.Machine)
-			if !ok || ids[wire.TmuxID] {
+			address := row.Ref.SessionRef().Address()
+			if !ok || ids[address] {
 				return nil, false
 			}
-			ids[wire.TmuxID] = true
+			ids[address] = true
 			observed.Sessions[index] = row
 		}
 		slices.SortStableFunc(observed.Sessions, CompareSessions)
@@ -210,18 +277,6 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return value, true
 	case "directory_search":
 		return decodeValue[workdir.SearchResult](encoded)
-	case "job_submit":
-		var wire *api.JobReceipt
-		if json.Unmarshal(encoded, &wire) != nil || wire == nil || wire.State != api.JobAccepted && !wire.State.Terminal() {
-			return nil, false
-		}
-		return projectJob(*wire, target.Machine), true
-	case "job_result":
-		var wire *api.JobResult
-		if json.Unmarshal(encoded, &wire) != nil || wire == nil || !wire.State.Terminal() {
-			return nil, false
-		}
-		return jobResult{projectJob(wire.JobReceipt, target.Machine), wire.Length, wire.SHA256, wire.Offset, wire.Page}, true
 	case "branch_inspect":
 		return decodeValue[api.BranchNode](encoded)
 	case "branch_capability":
@@ -248,13 +303,13 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return value, true
 	case "terminal_read":
 		return decodeValue[api.ReadResult](encoded)
-	case "terminal_address":
+	case "terminal_address", "managed_peer_address":
 		var value api.PeerAddress
 		if json.Unmarshal(encoded, &value) != nil || value.Sender == "" || value.Digest == "" {
 			return nil, false
 		}
 		return value, true
-	case "terminal_send", "terminal_keys", "terminal_text", "terminal_stop", "peer_reply":
+	case "terminal_stop", "terminal_send", "terminal_keys", "terminal_text":
 		var value api.WriteResult
 		if json.Unmarshal(encoded, &value) != nil || value.Outcome != "written" && value.Outcome != "unknown" {
 			return nil, false
@@ -268,7 +323,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return value, true
 	case "terminal_inspect", "terminal_explain":
 		var value api.Inspect
-		if json.Unmarshal(encoded, &value) != nil || !value.TerminalStatus.Known() {
+		if json.Unmarshal(encoded, &value) != nil || !value.TerminalStatus.Valid() {
 			return nil, false
 		}
 		return value, true

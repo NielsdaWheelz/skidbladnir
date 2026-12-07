@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -26,12 +27,17 @@ const (
 	mossRole
 	frostRole
 	bronzeRole
+	faintRole
 )
 
 type pointerKind uint8
 
 const (
 	pointerAttach pointerKind = iota + 1
+	pointerRowActions
+	pointerNeedsInput
+	pointerLiveAction
+	pointerUsageTab
 	pointerDisclose
 	pointerChoose
 	pointerEditor
@@ -45,19 +51,26 @@ const (
 	pointerFamilyChild
 	pointerFamilyReveal
 	pointerPassageBack
+	pointerPassageModel
+	pointerAttachPasted
+	pointerPassagePull
 	pointerTab
 )
 
 type pointerTarget struct {
 	kind                   pointerKind
+	browser                browserRowKey
 	tab                    int // 1–9 for pointerTab
 	ref, source            fleetclient.Reference
+	modelScope             passageModelScope
 	parent                 api.SessionRef
 	view                   selectedView
 	file                   checkout.File
+	paste                  *pastedFileOffer
 	section, value, branch string
 	reviewTarget           string // exact published branch and base for creating a PR
-	folder                 string
+	folder, epoch          string
+	workspace              string
 	editor                 string
 }
 
@@ -75,7 +88,8 @@ type pointerControl struct {
 // Layout uses plain sanitized text; finished fragments receive design-language
 // accents. Labels remain complete without color.
 type span struct {
-	background                    color.Color
+	link                          string
+	background, foreground        color.Color
 	pointer                       *pointerControl
 	preview                       *branchDialog
 	text                          string
@@ -109,12 +123,16 @@ func (g *ground) renderLine(l line) string {
 	var rendered strings.Builder
 	for _, part := range l {
 		var style ansi.Style
-		if pigment := g.pigments[part.role]; !g.noColor && pigment != nil {
+		pigment := part.foreground
+		if pigment == nil {
+			pigment = g.pigments[part.role]
+		}
+		if !g.noColor && pigment != nil {
 			style = style.ForegroundColor(pigment)
 		}
 		if g.raise == nil {
 			switch part.role {
-			case quietRole:
+			case quietRole, faintRole:
 				style = style.Faint()
 			case bronzeRole:
 				style = style.Reverse(true)
@@ -141,7 +159,14 @@ func (g *ground) renderLine(l line) string {
 				style = style.UnderlineColor(pigment)
 			}
 		}
+		linked := !g.noColor && (strings.HasPrefix(part.link, "https://") || strings.HasPrefix(part.link, "http://")) && !strings.ContainsFunc(part.link, unicode.IsControl)
+		if linked {
+			rendered.WriteString(ansi.SetHyperlink(part.link))
+		}
 		rendered.WriteString(style.Styled(part.text))
+		if linked {
+			rendered.WriteString(ansi.ResetHyperlink())
+		}
 	}
 	return rendered.String()
 }
@@ -154,10 +179,6 @@ func signSpan(sign api.StatusSign) span {
 		return span{text: "!", role: emberRole, bold: true}
 	case api.SignReady:
 		return span{text: "●", role: mossRole}
-	case api.SignInterrupted:
-		return span{text: "■", role: mutedRole}
-	case api.SignMenu:
-		return span{text: "≡", role: mutedRole}
 	case api.SignWorking:
 		return span{text: "▸", role: frostRole}
 	case api.SignIdle:
@@ -259,9 +280,19 @@ func (m *model) paint() paintedBrowser {
 }
 
 func (m *model) View() tea.View {
+	var scope reviewFocusTarget
+	if r := m.recapFocus; r != nil {
+		if m.rail.client != nil {
+			r.event, r.focused = m.rail.state.FocusEvents, m.rail.state.Focused
+		}
+		defer func() { r.show(scope) }()
+	}
 	painted := m.paint()
 	if p := m.managed; p != nil {
 		view := p.View()
+		if !m.terminalLent && !m.rail.state.StageKeys {
+			scope = p.displayedFocusTarget()
+		}
 		if len(painted.lines) == 0 {
 			return view
 		}
@@ -387,6 +418,13 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 // header draws the strip, or the search box in its place: its / over the signs
 // and its words over the names. The count gives way before the words' head.
 func (m *model) header(room int) line {
+	if m.view.kind == viewResume {
+		title := "resume"
+		if m.savedBrowser.typing || m.savedBrowser.query != "" {
+			title += "  / " + displaytext.SingleLine(m.savedBrowser.query)
+		}
+		return line{{text: ansi.Truncate(title, room, "…"), role: inkRole, bold: true}}
+	}
 	if m.sessionSearch.typing || m.view.kind == viewSearch {
 		slash, words := span{text: "/", role: quietRole}, span{text: displaytext.SingleLine(m.view.words)}
 		if m.sessionSearch.typing {
@@ -395,14 +433,13 @@ func (m *model) header(room int) line {
 		box := line{slash, {text: "  "}}
 		room -= box.width()
 		if m.view.kind == viewSearch {
-			listed, retained := len(m.rows), 0
-			if m.guest {
-				listed--
+			listed := 0
+			for _, node := range m.nodes {
+				if node.searchMatch {
+					listed++
+				}
 			}
-			for _, peer := range m.peers {
-				retained += len(peer.Sessions)
-			}
-			count := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(retained)
+			count := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(len(m.nodes)) + " sessions"
 			if ansi.StringWidth(words.text+count) <= room {
 				return append(box, words, span{text: count, role: quietRole})
 			}
@@ -575,8 +612,8 @@ func strip(options []stripView, current, room int, raise color.Color) line {
 func (m *model) tabBar(width int, keys bool) line {
 	var tabs []int // the indexes of the numbers in use
 	here := -1
-	for index, ref := range m.rail.tabs {
-		if ref == (api.SessionRef{}) {
+	for index, key := range m.rail.tabs {
+		if m.tabRow(key) == nil {
 			continue
 		}
 		if index+1 == m.rail.activeTab {
@@ -595,15 +632,24 @@ func (m *model) tabBar(width int, keys bool) line {
 			if i > 0 {
 				bar = append(bar, span{text: "  "})
 			}
-			node := m.tree[m.rail.tabs[index]]
-			tab := line{{text: strconv.Itoa(index + 1), role: quietRole}, {text: " "}, m.rowSign(node.row)}
+			key := m.rail.tabs[index]
+			node := m.tree[key.ref.SessionRef()]
+			sign := m.rowSign(node.row)
+			if key.kind == browserRaw && m.rowAttachable(node.row) {
+				sign = signSpan(api.SignTerminal)
+			}
+			tab := line{{text: strconv.Itoa(index + 1), role: quietRole}, {text: " "}, sign}
 			if !nameless[i] {
 				cells := room
 				if i == here {
 					cells = 20
 				}
 				session := node.row.Session
-				name := span{text: cutName(displaytext.SingleLine(session.Name), session.NameMode, cells), bold: node.queueRank >= 0}
+				label := session.Name
+				if key.kind == browserRaw && (key.ref.PaneID != session.Ref.PaneID || len(session.RawPanes) > 1) {
+					label = key.ref.PaneID + " " + label
+				}
+				name := span{text: cutName(displaytext.SingleLine(label), session.NameMode, cells), bold: node.queueRank >= 0}
 				if !m.rowAttachable(node.row) {
 					name.role = quietRole
 				}
@@ -617,7 +663,7 @@ func (m *model) tabBar(width int, keys bool) line {
 			} else if !nameless[i] {
 				tab = append(tab, span{text: " ", bare: true})
 			}
-			tab.mark(pointerTarget{kind: pointerTab, tab: index + 1, ref: node.row.Session.Ref.Reference})
+			tab.mark(pointerTarget{kind: pointerTab, tab: index + 1, browser: key})
 			bar = append(bar, tab...)
 		}
 		return bar
@@ -646,12 +692,12 @@ func (m *model) tabBar(width int, keys bool) line {
 		if i > 0 {
 			bar = append(bar, span{text: " "})
 		}
-		ref := m.tree[m.rail.tabs[index]].row.Session.Ref.Reference
+		key := m.rail.tabs[index]
 		number := line{{text: strconv.Itoa(index + 1), role: quietRole}}
 		if i == here {
 			number = append(number, active)
 		}
-		number.mark(pointerTarget{kind: pointerTab, tab: index + 1, ref: ref})
+		number.mark(pointerTarget{kind: pointerTab, tab: index + 1, browser: key})
 		if 2*len(tabs) > width && i == here {
 			return number
 		}
@@ -679,6 +725,9 @@ func (m *model) noticeLines(width int) []line {
 	for _, peer := range m.peers {
 		if !peer.OK && peer.Error != nil {
 			suffix := " unavailable (" + displaytext.SingleLine(peer.Error.Code) + ")"
+			if m.fold.kind == foldUsageHistory {
+				suffix = " · terminal list unavailable"
+			}
 			if len(peer.Sessions) > 0 {
 				suffix += "; its listing is stale"
 			}
@@ -799,6 +848,20 @@ func wrappedParagraphs(paragraphs []string, width int) []string {
 			for row := range strings.SplitSeq(physical, "\n") {
 				rows = append(rows, row)
 			}
+		}
+	}
+	return rows
+}
+
+// Keep each key with its action when the footer spans multiple rows.
+func keyHintRows(width int, hints ...string) []string {
+	var rows []string
+	for _, hint := range hints {
+		last := len(rows) - 1
+		if last >= 0 && ansi.StringWidth(rows[last])+3+ansi.StringWidth(hint) <= width {
+			rows[last] += " · " + hint
+		} else {
+			rows = append(rows, wrapped(hint, width)...)
 		}
 	}
 	return rows

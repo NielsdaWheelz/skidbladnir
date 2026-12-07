@@ -25,7 +25,7 @@ type metadataEditor struct {
 }
 
 func editGuard(kind foldKind, operation string) func(*model) string {
-	guard := rowGuard(operation, false)
+	guard := rowGuard(operation)
 	return func(m *model) string {
 		if m.metadata != nil && m.metadata.checking {
 			row := m.selectedRow()

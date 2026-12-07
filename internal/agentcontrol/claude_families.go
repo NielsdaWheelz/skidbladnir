@@ -50,12 +50,12 @@ func claudeViewer(screen *claudeScreen, hint int) (string, api.Interaction, bool
 	switch {
 	case !ok:
 	case strings.HasPrefix(text, "dialog waiting · Showing detailed transcript · "):
-		return "claude.input.dialog_waiting", api.InteractionInput, true
+		return "claude.input.dialog_waiting", "input", true
 	case strings.HasPrefix(text, "Showing detailed transcript · "):
-		return "claude.menu.transcript", api.InteractionMenu, true
+		return "claude.menu.transcript", "menu", true
 	case claudeAgentsViewHint.MatchString(text):
 		if _, found := screen.find(top-1, func(line claudeLine) bool { return claudeAgentsViewCounts.MatchString(line.plain) }); found {
-			return "claude.menu.agents_view", api.InteractionMenu, true
+			return "claude.menu.agents_view", "menu", true
 		}
 	}
 	return "", "", false
@@ -113,7 +113,7 @@ func claudeMenu(screen *claudeScreen, hint int) (string, api.Interaction, bool) 
 		}
 		for _, menu := range claudeMenus {
 			if title == menu.title && text == menu.hint {
-				return menu.id, api.InteractionMenu, true
+				return menu.id, "menu", true
 			}
 		}
 	}
@@ -121,25 +121,25 @@ func claudeMenu(screen *claudeScreen, hint int) (string, api.Interaction, bool) 
 		switch {
 		case strings.HasPrefix(text, "Enter to set as default · "):
 			if _, found := screen.find(hint-1, screen.edge); found {
-				return "claude.menu.model", api.InteractionMenu, true
+				return "claude.menu.model", "menu", true
 			}
 		case strings.HasPrefix(text, "Type to filter · ") || strings.HasPrefix(text, "Enter/Space to change · "):
 			if _, found := screen.find(hint-1, func(line claudeLine) bool { return claudeSettingsTabs.MatchString(line.plain) }); found {
-				return "claude.menu.settings", api.InteractionMenu, true
+				return "claude.menu.settings", "menu", true
 			}
 		case text == "Enter to select · Esc to cancel":
 			if _, found := screen.find(hint-1, func(line claudeLine) bool { return strings.HasPrefix(line.plain, "    Syntax theme: ") }); found {
-				return "claude.menu.theme", api.InteractionMenu, true
+				return "claude.menu.theme", "menu", true
 			}
 		}
 	}
 	if text, _, ok := screen.block(5, hint); ok && strings.Contains(text, "to show all projects") && strings.HasSuffix(text, "Esc to cancel") {
-		return "claude.menu.resume", api.InteractionMenu, true
+		return "claude.menu.resume", "menu", true
 	}
 	if text, top, ok := screen.block(4, hint); ok && strings.HasSuffix(text, "Esc to close") {
 		_, question := screen.find(top-1, func(line claudeLine) bool { return strings.HasPrefix(line.plain, "    /btw ") })
 		if _, found := screen.find(top-1, screen.edge); found && question {
-			return "claude.menu.btw", api.InteractionMenu, true
+			return "claude.menu.btw", "menu", true
 		}
 	}
 	return "", "", false
@@ -295,7 +295,7 @@ func claudeElicitation(screen *claudeScreen, hint int) (string, api.Interaction,
 			})
 		}
 		if screen.textBlock(2, hint, title) {
-			return "claude.input.elicitation", api.InteractionInput, true
+			return "claude.input.elicitation", "input", true
 		}
 	}
 	return "", "", false
@@ -316,12 +316,12 @@ func claudePlan(screen *claudeScreen, hint int) (string, api.Interaction, bool) 
 			change = change || strings.HasPrefix(option.label, "Tell Claude what to change")
 		}
 		if text, _, _, ok := screen.above(3, optionsTop); ok && change && strings.HasPrefix(text, "Claude has written up a plan and is ready to execute.") {
-			return "claude.confirmation.plan", api.InteractionConfirmation, true
+			return "claude.confirmation.plan", "confirmation", true
 		}
 	}
 	if options, optionsTop, ok := screen.options(4, hint); ok && strings.HasPrefix(options[0].label, "Yes, and switch to ") && options[len(options)-1].label == "No" {
 		if text, _, _, ok := screen.above(4, optionsTop); ok && text == "Claude wants to exit plan mode" {
-			return "claude.confirmation.exit_plan", api.InteractionConfirmation, true
+			return "claude.confirmation.exit_plan", "confirmation", true
 		}
 	}
 	// 2.1.332 insets the exit form inside its own rule and aligns the
@@ -337,20 +337,20 @@ func claudePlan(screen *claudeScreen, hint int) (string, api.Interaction, bool) 
 			if ok && line.plain == "   Exit plan mode?" && line.cell(3).style.bold &&
 				screen.blankAt(title+1) && screen.blankAt(title-2) && framed && screen.edge(outer) &&
 				ruled && rule.col == 2 && len(rule.cells) == screen.width-2 && strings.Trim(rule.plain[2:], "─") == "" {
-				return "claude.confirmation.exit_plan", api.InteractionConfirmation, true
+				return "claude.confirmation.exit_plan", "confirmation", true
 			}
 		}
 	}
 	// Entering plan mode draws no hint; its confirm label names the mode.
 	if options, optionsTop, ok := screen.unnumbered(2, hint); ok && strings.HasSuffix(options, "No, start implementing now") {
 		if screen.titled(optionsTop, " Enter plan mode?") {
-			return "claude.confirmation.enter_plan", api.InteractionConfirmation, true
+			return "claude.confirmation.enter_plan", "confirmation", true
 		}
 	}
 	if options, top, ok := screen.unnumbered(1, hint); ok && strings.Contains(options, "❯ ") &&
 		strings.Replace(options, "❯ ", "", 1) == "Yes, and switch to plan mode (research and propose changes without making them) for this session No, start implementing now" &&
 		claudeDialogTitle(screen, top, 1, false) == "Enter plan mode?" {
-		return "claude.confirmation.enter_plan", api.InteractionConfirmation, true
+		return "claude.confirmation.enter_plan", "confirmation", true
 	}
 	return "", "", false
 }
@@ -370,7 +370,7 @@ func claudeSetup(screen *claudeScreen, hint int) (string, api.Interaction, bool)
 	if options, top, ok := screen.unnumbered(2, hint); ok && strings.Contains(options, "❯ ") &&
 		strings.Replace(options, "❯ ", "", 1) == "Yes, set auto mode as my default permission mode No, keep manual mode" &&
 		claudeDialogTitle(screen, top, 2, false) == "Make auto mode your default permission mode?" {
-		return "claude.setup.auto_default", api.InteractionSetup, true
+		return "claude.setup.auto_default", "setup", true
 	}
 	hint1, top1, ok1 := screen.block(1, hint)
 	hint2, top2, ok2 := screen.block(2, hint)
@@ -379,7 +379,7 @@ func claudeSetup(screen *claudeScreen, hint int) (string, api.Interaction, bool)
 		workspace := screen.textBlock(1, hint, func(text string) bool { return strings.Contains(text, "Accessing workspace:") })
 		if ok && workspace && claudeWords(options, "No, exit") && claudeWords(options, "Yes, I trust this folder") {
 			if _, found := screen.find(optionsTop-1, screen.ruleRow); found {
-				return "claude.setup.trust", api.InteractionSetup, true
+				return "claude.setup.trust", "setup", true
 			}
 		}
 	}
@@ -410,13 +410,13 @@ func claudeSetup(screen *claudeScreen, hint int) (string, api.Interaction, bool)
 		}
 		if id != "" && (hint2 == confirm || id == "claude.setup.mcp_server") {
 			if _, found := screen.find(optionsTop-1, screen.ruleRow); found {
-				return id, api.InteractionSetup, true
+				return id, "setup", true
 			}
 		}
 	}
 	if ok1 && claudeServerHint.MatchString(hint1) && claudeServerApproval(screen, top1) {
 		if _, ruled := screen.find(top1-1, screen.ruleRow); ruled && screen.textBlock(2, hint, claudeServersTitle.MatchString) {
-			return "claude.setup.mcp_servers", api.InteractionSetup, true
+			return "claude.setup.mcp_servers", "setup", true
 		}
 	}
 	if ok2 && strings.HasPrefix(hint2, "Syntax theme: ") {
@@ -448,18 +448,18 @@ func claudeSetup(screen *claudeScreen, hint int) (string, api.Interaction, bool)
 			oneForm := fromOne || !slices.ContainsFunc(choices, func(line claudeLine) bool { return numberedRow(line) || line.col >= 6 })
 			started := screen.textBlock(1, hint, func(text string) bool { return strings.Contains(text, "Let's get started.") })
 			if started && oneForm && selected == 1 && claudeWords(screen.joined(top, bottom), "Dark mode (ANSI colors only)") {
-				return "claude.setup.theme", api.InteractionSetup, true
+				return "claude.setup.theme", "setup", true
 			}
 		}
 	}
 	if options, _, ok := screen.options(1, hint); ok && strings.HasPrefix(options[0].label, "Claude account with subscription") {
 		if screen.textBlock(1, hint, func(text string) bool { return strings.Contains(text, "Select login method:") }) {
-			return "claude.setup.login", api.InteractionSetup, true
+			return "claude.setup.login", "setup", true
 		}
 	}
 	if ok1 && hint1 == "Press Enter to continue…" {
 		if screen.textBlock(1, hint, func(text string) bool { return strings.Contains(text, "Security notes:") }) {
-			return "claude.setup.security", api.InteractionSetup, true
+			return "claude.setup.security", "setup", true
 		}
 	}
 	return "", "", false

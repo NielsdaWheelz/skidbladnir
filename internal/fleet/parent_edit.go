@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -98,21 +99,54 @@ func (s *Service) publishParentSlot(slot api.ParentSlot) error {
 	return s.commit(next)
 }
 
-// The caller holds mu. Sync before certifying a receipt: a previous replacement
-// may have renamed the file and then failed its directory sync.
-func (s *Service) readParentJournal() (parentJournal, error) {
-	if s.doc.Authority == nil {
+// CheckPredecessorAdmissions observes the hub's grant, which can be occupied
+// before the child or destination has any receipt. Only the old hub can settle
+// the participants or finish publishing a journal interrupted between copies.
+func CheckPredecessorAdmissions(directory string) error {
+	d, err := readDocument(directory)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		if d.Machine == "" || d.Fleet.State.Hub == "" || d.Fleet.State.FleetID == "" ||
+			(d.Authority != nil) != (d.Machine == d.Fleet.State.Hub) {
+			return errParentJournal
+		}
+		if d.Authority == nil {
+			return nil // The current hub owns this member's parent grants.
+		}
+	}
+	if d.Authority == nil || d.Authority.ParentSlot == nil {
+		// A pre-journal installation has no slot, marker or witness. Any
+		// surviving part must be reconciled by the original gateway.
+		for _, name := range []string{"parent-edit.format", "parent-edit.json"} {
+			if _, err := os.Lstat(filepath.Join(directory, name)); !errors.Is(err, os.ErrNotExist) {
+				return errParentJournal
+			}
+		}
+		return nil
+	}
+	journal, err := inspectParentJournal(directory, &d)
+	if err != nil || slotDigest(journal.Slot) != slotDigest(*d.Authority.ParentSlot) {
+		return errParentJournal
+	}
+	if journal.Slot.Grant != nil {
+		return fmt.Errorf("settle fleet parent grant %s with its child and destination on the original hub", journal.Slot.Grant.Edit.ID)
+	}
+	return nil
+}
+
+func inspectParentJournal(directory string, d *document) (parentJournal, error) {
+	if d.Authority == nil {
 		return parentJournal{}, errNotHub
 	}
-	format, err := privatefile.Read(filepath.Join(s.options.Directory, "parent-edit.format"), 2)
+	format, err := privatefile.Read(filepath.Join(directory, "parent-edit.format"), 2)
 	if err != nil || string(format) != "2\n" {
 		return parentJournal{}, errParentJournal
 	}
-	committed := s.doc.Authority.ParentSlot
-	path := filepath.Join(s.options.Directory, "parent-edit.json")
-	data, err := privatefile.Read(path, maximumRequestBytes)
+	data, err := privatefile.Read(filepath.Join(directory, "parent-edit.json"), maximumRequestBytes)
 	var journal parentJournal
-	if committed == nil || err != nil || json.Unmarshal(data, &journal) != nil || journal.FleetID != s.doc.Fleet.State.FleetID {
+	if d.Authority.ParentSlot == nil || err != nil || json.Unmarshal(data, &journal) != nil || journal.FleetID != d.Fleet.State.FleetID {
 		return parentJournal{}, errParentJournal
 	}
 	slot := journal.Slot
@@ -120,15 +154,25 @@ func (s *Service) readParentJournal() (parentJournal, error) {
 		(slot.Grant.Epoch != slot.Epoch || slot.Grant.Generation != slot.Generation || !sessions.ValidParentGrant(*slot.Grant)) {
 		return parentJournal{}, errParentJournal
 	}
-	if err := privatefile.Sync(path); err != nil {
+	return journal, nil
+}
+
+// The caller holds mu. Sync before certifying a receipt: a previous replacement
+// may have renamed the file and then failed its directory sync.
+func (s *Service) readParentJournal() (parentJournal, error) {
+	journal, err := inspectParentJournal(s.options.Directory, &s.doc)
+	if err != nil {
+		return parentJournal{}, err
+	}
+	if err := privatefile.Sync(filepath.Join(s.options.Directory, "parent-edit.json")); err != nil {
 		return parentJournal{}, errParentJournal
 	}
-	known := slotDigest(*committed)
-	if slotDigest(slot) != known {
+	known := slotDigest(*s.doc.Authority.ParentSlot)
+	if slotDigest(journal.Slot) != known {
 		if journal.Previous != known {
 			return parentJournal{}, errParentJournal
 		}
-		if err := s.publishParentSlot(slot); err != nil {
+		if err := s.publishParentSlot(journal.Slot); err != nil {
 			return parentJournal{}, errParentJournal
 		}
 	}

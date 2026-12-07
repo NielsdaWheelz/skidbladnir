@@ -60,28 +60,7 @@ type PaneObservation struct {
 	Width   int
 	Height  int
 	Regions []PaneRegion
-	Editor  *EditorState // focused reads only, when tmux can guard a literal paste
-}
-
-type EditorState struct {
-	Generation uint64
-	X, Y       int
-	Visible    bool
-	stamp      string
-}
-
-func editorState(stamp string) *EditorState {
-	fields := strings.Split(stamp, " ")
-	if len(fields) != 11 || fields[7] != "1" || fields[8] != "0" || fields[9] != "0" || fields[10] != "0" {
-		return nil
-	}
-	generation, err := strconv.ParseUint(fields[3], 10, 64)
-	x, xErr := strconv.Atoi(fields[4])
-	y, yErr := strconv.Atoi(fields[5])
-	if err != nil || generation < 1 || xErr != nil || yErr != nil || (fields[6] != "0" && fields[6] != "1") {
-		return nil
-	}
-	return &EditorState{Generation: generation, X: x, Y: y, Visible: fields[6] == "1", stamp: stamp}
+	Stamp   string
 }
 
 // ObservePane samples the exact target's visible rows under its lifetime and
@@ -132,108 +111,17 @@ func (client Client) ObservePane(ctx context.Context, target PaneTarget) (PaneOb
 		return PaneObservation{}, ErrUnavailable
 	}
 	observation, err := rows.observation()
-	observation.Editor = editorState(stamp)
+	// Older tmux and panes without bracketed paste cannot guard this screen.
+	fields = strings.Split(stamp, " ")
+	if len(fields) == 11 && fields[7] == "1" && fields[8] == "0" && fields[9] == "0" && fields[10] == "0" {
+		output, parseErr := strconv.ParseUint(fields[3], 10, 64)
+		if parseErr == nil && output > 0 {
+			observation.Stamp = stamp
+		}
+	}
 	return observation, err
 }
 
-// ScreenTarget is an exact pane screen as an inventory row read it: the
-// capture guard's target.
-type ScreenTarget struct {
-	PaneTarget
-	PanePID       int
-	Width, Height int
-	Alternate     bool
-}
-
-// PaneCapture is one CapturePanes block: its observation, or ErrScreenChanged
-// when its guard refused, or ErrUnavailable when it could not be read (a
-// screen without rows or columns, a row that is not UTF-8).
-type PaneCapture struct {
-	Observation PaneObservation
-	Err         error
-}
-
-// CapturePanes captures every target's selected rows in one client between B
-// and E records (tmux-exec-budget.md a2). Each target's block runs only while
-// its lifetime, session, selected pane, pane pid and screen are the row's, and
-// every -t inside a block sits behind that guard: an unguarded failing target
-// would end the client and lose every block. Server is B (== E), zero when no
-// server runs (captures is then nil). Errors are batch's
-// (WorkspaceSourceChanged, WorkspaceLimit, WorkspaceProtocolInvalid, ctx,
-// child) and mean no entry is valid.
-func (client Client) CapturePanes(ctx context.Context, targets []ScreenTarget) (ServerIdentity, []PaneCapture, error) {
-	captures := make([]PaneCapture, len(targets))
-	rows := make([]observedRows, len(targets))
-	blocks := make([]string, 0, len(targets))
-	for index, target := range targets {
-		if target.Width < 1 || target.Height < 1 {
-			captures[index].Err = ErrUnavailable
-			continue
-		}
-		rows[index] = newObservedRows(target.Width, target.Height)
-		alternate := "0"
-		if target.Alternate {
-			alternate = "1"
-		}
-		condition := andFormatConditions([]string{
-			target.condition(),
-			"#{==:#{pane_pid}," + formatLiteral(strconv.Itoa(target.PanePID)) + "}",
-			"#{==:" + paneScreenFormat + "," + formatLiteral(strconv.Itoa(target.Width)+" "+strconv.Itoa(target.Height)+" "+alternate) + "}",
-		})
-		branch := "display-message -p -l '" + observedMarker + "'" + rows[index].commands(target.PaneID) + " ; display-message -p -l '" + capturedMarker + "'"
-		blocks = append(blocks, commandText("if-shell", "-F", "-t", target.SessionID, condition, branch, "display-message -p -l '"+screenChangedMarker+"'"))
-	}
-	server, transcript, err := client.batch(ctx, strings.Join(blocks, " ; "))
-	if err != nil || server == (ServerIdentity{}) {
-		return server, nil, err
-	}
-	for index := range targets {
-		if captures[index].Err != nil {
-			continue // no block
-		}
-		marker, rest, found := bytes.Cut(transcript, []byte{'\n'})
-		if !found {
-			return ServerIdentity{}, nil, WorkspaceProtocolInvalid
-		}
-		if string(marker) == screenChangedMarker {
-			captures[index].Err = ErrScreenChanged
-			transcript = rest
-			continue
-		}
-		if string(marker) != observedMarker {
-			return ServerIdentity{}, nil, WorkspaceProtocolInvalid
-		}
-		// A row never contains a newline, so counting newlines frames the
-		// block even when a row looks like a marker.
-		end := 0
-		for range rows[index].expected {
-			next := bytes.IndexByte(rest[end:], '\n')
-			if next < 0 {
-				return ServerIdentity{}, nil, WorkspaceProtocolInvalid
-			}
-			end += next + 1
-		}
-		marker, transcript, found = bytes.Cut(rest[end:], []byte{'\n'})
-		if !found || string(marker) != capturedMarker {
-			return ServerIdentity{}, nil, WorkspaceProtocolInvalid
-		}
-		if _, err := rows[index].Write(rest[:end]); err != nil {
-			captures[index].Err = ErrUnavailable
-			continue
-		}
-		captures[index].Observation, captures[index].Err = rows[index].observation()
-	}
-	if len(transcript) != 0 {
-		return ServerIdentity{}, nil, WorkspaceProtocolInvalid
-	}
-	return server, captures, nil
-}
-
-// observedRows is one screen's row selection: it emits the captures and
-// receives their rows in capture order, refusing any byte past the expected
-// last row. Each region keeps rows until the next would exceed its byte limit;
-// the rest of that region is discarded as it arrives, so memory stays within
-// the two limits.
 type observedRows struct {
 	width, height int
 	topCount      int // leading rows that belong to the top region
@@ -324,4 +212,8 @@ func (output *observedRows) observation() (PaneObservation, error) {
 		FirstRow: output.height - len(output.bottom.rows), Rows: output.bottom.rows,
 	})
 	return observation, nil
+}
+
+func (client Client) ObserveRawPane(ctx context.Context, owner RawOwner) (PaneObservation, error) {
+	return client.rawServer().ObservePane(ctx, owner.shellTarget())
 }

@@ -150,6 +150,19 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	return m.click(target)
 }
 
+// An open browser menu accepts only its own drawn controls.
+func (m *model) foldClick(t pointerTarget) bool {
+	switch m.fold.kind {
+	case foldQuota, foldUsageHistory:
+		return t.kind == pointerUsageTab
+	case foldLiveActions:
+		return t.kind == pointerLiveAction
+	case foldConversations:
+		return t.kind == pointerLiveAction && t.section == "saved"
+	}
+	return false
+}
+
 // A row click may park a lost draft and act on the clicked row. A click on a
 // tab follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
@@ -157,12 +170,16 @@ func (m *model) admitsClick(target pointerTarget) bool {
 		_, admitted := m.tabKey(target)
 		return admitted
 	}
-	return !m.busy && m.fold.kind == foldNone || m.fold.lost != nil
+	if m.busy && m.fold.lost == nil {
+		return m.fold.kind == foldNone && target.kind == pointerAttach && target.browser.kind == browserReport && m.parkedWrite != nil
+	}
+	return m.foldClick(target) || m.fold.kind == foldNone || m.fold.lost != nil
 }
 
 // click acts on a control its frame admitted: the browser's, or the right
 // sidebar's.
 func (m *model) click(target pointerTarget) tea.Cmd {
+	m.browserNavigated = true
 	if target.kind == pointerTab {
 		if entry, admitted := m.tabKey(target); admitted {
 			return m.press(entry)
@@ -207,19 +224,36 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		return m.openCheckoutReader(target.ref, target.folder, target.section, target.value)
 	case pointerCheckoutSteps:
 		return m.startSideAction(target)
-	case pointerAttach, pointerDisclose:
-		if target.kind == pointerDisclose {
-			target.ref = m.tree[target.parent].row.Session.Ref.Reference
+	case pointerUsageTab:
+		return m.openUsageTab(target.value)
+	case pointerLiveAction:
+		if target.section == "saved" {
+			return m.clickSavedOption(target)
 		}
-		m.navigateRow(m.rowIndex(target.ref))
-		// Parking input may move the selection while its save still owns the writer.
-		if m.busy {
+		return m.runBrowserAction(target.browser, target.value)
+	case pointerNeedsInput:
+		return m.followBrowserDecision(target.browser)
+	case pointerAttach, pointerDisclose, pointerRowActions:
+		index := m.browserKeyIndex(target.browser)
+		if index < 0 {
+			m.fail(listingChanged)
 			return nil
 		}
-		if target.kind == pointerDisclose {
-			return m.toggleDisclosure()
+		m.navigateRow(index)
+		entry := *m.selectedEntry()
+		if m.busy && entry.key.kind != browserReport {
+			return nil
 		}
-		if refusal := rowGuard("attach", true)(m); refusal != "" {
+		switch target.kind {
+		case pointerDisclose:
+			return m.toggleDisclosure()
+		case pointerRowActions:
+			if entry.saved != nil {
+				return m.openSavedActions(entry)
+			}
+			return m.openLiveActions()
+		}
+		if refusal := m.browserAttachGuard(); refusal != "" {
 			m.fail(refusal)
 			return nil
 		}

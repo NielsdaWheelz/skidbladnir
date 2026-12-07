@@ -24,6 +24,7 @@ import (
 //go:embed release-public-key.pem
 var publicPEM []byte
 var versionPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+var sourceSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func verify(archive, signature string) error {
 	block, _ := pem.Decode(publicPEM)

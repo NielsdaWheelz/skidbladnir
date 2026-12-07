@@ -3,6 +3,7 @@ package fleetclient
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -25,6 +26,7 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 	}
 	captured := resolved.ref
 	result := WaitResult{Target: Ref{captured}, Outcome: "timeout"}
+	var writer api.PeerForeground
 	// justify-polling: one foreground waiter watches one captured target. Each
 	// sample finishes before the next five-second cadence; no work is mutated.
 	for {
@@ -35,9 +37,7 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 			return success(result)
 		}
 		sampleContext, cancelSample := context.WithTimeout(ctx, Timeout)
-		body := map[string]any{"identityToken": captured.IdentityToken, "paneId": captured.PaneID}
-		encoded, _ := json.Marshal(body)
-		sampled := client.call(sampleContext, resolved.peer, "terminal_inspect", captured.TmuxID, encoded)
+		sampled := client.inspect(sampleContext, resolved, false)
 		cancelSample()
 		if parent.Err() != nil {
 			return Failed("cancelled", "not_sent")
@@ -46,14 +46,23 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 			return success(result)
 		}
 		if !sampled.OK {
-			if sampled.Error.Code == "TerminalTargetChanged" || sampled.Error.Code == "SessionNotFound" || sampled.Error.Code == "SessionIdentityMismatch" {
+			if sampled.Error.Code == "TerminalTargetChanged" || sampled.Error.Code == "SessionNotFound" || sampled.Error.Code == "SessionIdentityMismatch" || captured.ConversationID != "" && sampled.Error.Code == "ReviewSourceOffline" {
 				result.Outcome = "target_changed"
 				return success(result)
 			}
 			return sampled
 		}
 		matched := false
-		status := sampled.Value.(api.Inspect).TerminalStatus
+		inspected := sampled.Value.(api.Inspect)
+		if captured.ConversationID != "" {
+			current := inspected.Review.Target.Foreground
+			if writer.PID != 0 && current != writer {
+				result.Outcome = "target_changed"
+				return success(result)
+			}
+			writer = current
+		}
+		status := inspected.TerminalStatus
 		if status.Source == api.SourceUnavailable {
 			return Failed("TerminalUnavailable", "not_sent")
 		}
@@ -87,4 +96,32 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 		case <-timer.C:
 		}
 	}
+}
+
+func (client *Client) inspect(ctx context.Context, destination resolved, explain bool) Result {
+	ref := destination.ref
+	if ref.ConversationID != "" {
+		var out api.Inspect
+		if err := client.Review(ctx, ref.Machine, http.MethodGet, "/v1/sessions/"+ref.ConversationID+"/managed/inspect", nil, &out); err != nil {
+			return reviewFailure(err)
+		}
+		if out.Review == nil || !managedTargetMatches(ref, out.Review.Target) {
+			return Failed("ReviewStale", "not_sent")
+		}
+		return success(out)
+	}
+	operation := "terminal_inspect"
+	body := map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID}
+	if ref.Root != "" {
+		body["root"] = ref.Root
+	}
+	if ref.Generation != "" {
+		body["generation"] = ref.Generation
+	}
+	if explain {
+		body["explain"] = true
+		operation = "terminal_explain"
+	}
+	encoded, _ := json.Marshal(body)
+	return client.call(ctx, destination.peer, operation, ref.TmuxID, encoded)
 }

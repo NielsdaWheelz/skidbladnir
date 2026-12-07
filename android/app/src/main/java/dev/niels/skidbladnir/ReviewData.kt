@@ -18,18 +18,51 @@ internal const val REVIEW_REQUEST_BYTES = 64 * 1024
 internal const val REVIEW_PAYLOAD_BYTES = 32 * 1024
 internal const val REVIEW_RESPONSE_BYTES = 1024 * 1024
 internal const val CONTEXT_PAGE_BYTES = 32 * 1024
+internal const val PROMPT_CHARS = 120_000
+private const val PROMPT_REQUEST_BYTES = 3 * 6 * PROMPT_CHARS + REVIEW_REQUEST_BYTES
+private const val PROMPT_RESPONSE_BYTES = 5 * 6 * PROMPT_CHARS + REVIEW_REQUEST_BYTES
+private const val DELIVERY_RESPONSE_BYTES = 3 * PROMPT_REQUEST_BYTES + REVIEW_REQUEST_BYTES
+private const val QUESTION_ANSWER_BYTES = 6 * (REVIEW_PAYLOAD_BYTES + QUESTION_FILE_COUNT * (255 + 255 + 128)) +
+    12 * QUESTION_FILE_COUNT * (255 + 1000) + REVIEW_REQUEST_BYTES
+internal const val PROMPT_LIMIT_NOTICE = "Message limit is 120,000 characters after expanding quotes"
+
+internal fun Char.isPromptSpace(): Boolean = this == '\uFEFF' || this in '\t'..'\r' || Character.isSpaceChar(this)
+
+internal fun promptProblem(text: String): String? = when {
+    '\u0000' in text -> "Remove the null character from the message"
+    text.trim(Char::isPromptSpace).length > PROMPT_CHARS -> PROMPT_LIMIT_NOTICE
+    else -> null
+}
+
+internal fun promptEditProblem(text: String, previous: () -> String): String? {
+    val problem = promptProblem(text)
+    if (problem == PROMPT_LIMIT_NOTICE && text.trim(Char::isPromptSpace).length < previous().trim(Char::isPromptSpace).length) return null
+    return problem
+}
 
 internal fun reviewId(): String = UUID.randomUUID().toString()
 internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 internal fun reviewDigest(value: String): String = sha256(value.encodeToByteArray())
 
 internal val SessionLifetime.reviewHandle: String
-    get() = "t-" + reviewDigest(productJson.encodeToString(listOf("skid-terminal-handle", machine.encoded, tmuxId, identityToken))).take(16)
+    get() = "t-" + reviewDigest(productJson.encodeToString(if (conversationId == null)
+        listOf("skid-terminal-handle", machine.encoded, tmuxId, identityToken) else listOf("skid-conversation-handle", machine.encoded, conversationId))).take(16)
 
 /** One pane of one session lifetime: the address every passage read and write names. */
-internal data class PaneRef(val lifetime: SessionLifetime, val paneId: String) {
+@Serializable internal data class PaneRef(val lifetime: SessionLifetime, val paneId: String) {
     fun wire() = buildJsonObject {
-        put("tmuxId", lifetime.tmuxId); put("identityToken", lifetime.identityToken); put("paneId", paneId)
+        if (lifetime.conversationId != null) put("conversationId", lifetime.conversationId)
+        else {
+            put("tmuxId", lifetime.tmuxId)
+            put("identityToken", lifetime.identityToken)
+            put("paneId", paneId)
+        }
+    }
+
+    fun matches(actor: JsonObject?): Boolean {
+        val session = actor?.objectAt("session") ?: return false
+        val ref = runCatching { productJson.decodeFromJsonElement<SessionLifetime>(session) }.getOrNull()
+        return ref == lifetime && actor.word("paneId").orEmpty() == paneId
     }
 }
 
@@ -38,15 +71,121 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
 @Serializable internal data class ReviewConversation(val provider: String, val account: String, val thread: String)
 @Serializable internal data class ReviewAnchor(val source: JsonObject, val startByte: Int, val endByte: Int,
     val prefixDigest: String? = null, val text: String? = null)
-@Serializable internal data class ReviewCitation(val id: String, val text: String, val parts: List<ReviewAnchor>, val route: SessionLifetime)
+@Serializable internal data class ReviewCitation(val id: String, val text: String, val parts: List<ReviewAnchor>,
+    val route: SessionLifetime, val workId: String? = null)
 @Serializable internal data class ReviewSeek(val parts: List<ReviewAnchor>, val seal: Boolean = false,
     val continuation: String? = null, val cancel: Boolean = false)
-@Serializable internal data class ReviewInteraction(val id: String, val kind: String, val message: String, val instructions: String? = null)
-@Serializable internal data class ReviewSegment(val text: String? = null, val citation: ReviewCitation? = null)
+@Serializable internal data class ReviewQuestionField(val ordinal: Int, val question: String,
+    val choices: List<String> = emptyList(), val allowsAttachments: Boolean = false)
+@Serializable internal data class ReviewQuestionAnswer(val ordinal: Int, val values: List<String>,
+    val attachments: List<ReviewAttachment> = emptyList())
+internal fun messageQuestionOutcome(state: String?, sentConfirmed: Boolean): String? = when (state) {
+    "sent" -> if (sentConfirmed) "Answer sent" else null
+    "queued" -> "Answer queued"
+    "superseded" -> "answer edited before sending"
+    "removed" -> "answer removed from queue"
+    "dismissed" -> "Dismissed without answering"
+    "refused" -> "Answer not sent"
+    else -> null
+}
+
+@Serializable internal data class ReviewInteraction(
+    val id: String, val kind: String, val message: String, val instructions: String? = null,
+    val requestId: String? = null, val workId: String? = null, val choices: List<String> = emptyList(),
+    val allowsText: Boolean = false,
+    val allowsAttachments: Boolean = false,
+    val allowsNote: Boolean = false,
+    val allowsSkip: Boolean = false,
+    val answerUnavailableReason: String? = null,
+    val form: ReviewActionForm? = null,
+    val responseMode: String? = null, val fields: List<ReviewQuestionField> = emptyList(),
+    val status: String? = null, val answers: List<ReviewQuestionAnswer> = emptyList(), val answerRoot: String? = null,
+) {
+    val isMessageQuestion get() = responseMode == "message"
+}
+@Serializable internal data class ReviewSegment(val text: String? = null, val citation: ReviewCitation? = null,
+    val pullRequest: PullRequestContext? = null, val reviewComment: ReviewComment? = null)
+@Serializable internal data class ReviewCodeLine(val side: String, val line: Int)
+/** Where a native item holds one file's patch, in bytes of the original block. A plain side has no patch markers. */
+@Serializable internal data class ReviewCodeFile(val startByte: Int = 0, val endByte: Int = 0, val path: String = "",
+    val oldPath: String = "", val plainSide: String = "")
+
+private val codeQuoteId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+private val codeRevision = Regex("[0-9a-f]{64}")
+internal const val CODE_NOTE_CHARS = 16_000
+
+/** Go's unicode.IsSpace, which decides whether the host calls a note blank. */
+private fun Char.isGoSpace() = this in '\t'..'\r' || this == ' ' || this == '\u0085' || this == ' ' || this == ' ' ||
+    this in ' '..' ' || this == ' ' || this == ' ' || this == ' ' || this == ' ' || this == '　'
+
+/** Why the host would refuse this note on selected lines, or null. Mirrors Go's validCodeNote. */
+internal fun codeNoteProblem(note: String): String? = when {
+    note.all { it.isGoSpace() } -> "Write a note to add these lines"
+    '\u0000' in note -> "Remove the null character from the note"
+    note.length > CODE_NOTE_CHARS -> "Note limit is 16,000 characters"
+    else -> null
+}
+
+/**
+ * Lines the host verified at [revision] when they were added. The excerpt and note never follow later edits.
+ * [source] stays the host's object: it is echoed whole, and its `code` member reopens the reader that showed the lines.
+ * Mirrors internal/api/review_comment.go; [label] and [prompt] match its Label and Prompt byte for byte.
+ */
+@Serializable internal data class ReviewComment(val id: String, val workspace: String = "", val repository: String = "",
+    val source: JsonObject, val revision: String, val path: String, val oldPath: String? = null,
+    val start: ReviewCodeLine, val end: ReviewCodeLine, val excerpt: String, val comment: String = "") {
+    fun valid(): Boolean {
+        fun relative(p: String) = p.split('/').none { it.isEmpty() || it == "." || it == ".." } && p.none(Char::isISOControl)
+        if (!codeQuoteId.matches(id) || !codeRevision.matches(revision) || !workspace.startsWith('/') ||
+            repository.isNotEmpty() && !repository.startsWith('/') || !relative(path) || !oldPath.isNullOrEmpty() && !relative(oldPath) ||
+            start.line <= 0 || end.line <= 0 || codeNoteProblem(comment) != null || '\u0000' in excerpt || excerpt.length > 32_000) return false
+        val sides = setOf(start.side, end.side)
+        return when (source.word("kind")) {
+            "working-file" -> sides == setOf("file") && end.line >= start.line
+            "diff", "checkout" -> sides.all { it == "old" || it == "new" } && (sides.size == 2 || end.line >= start.line)
+            "item" -> sides.all { it == "old" || it == "new" } && (sides.size == 2 || end.line >= start.line) &&
+                listOf("thread", "turn", "item").none { source.word(it).isNullOrEmpty() }
+            else -> false
+        }
+    }
+
+    private fun label(path: String): String {
+        if (start.side != end.side) return "$path · ${start.side} ${start.line} → ${end.side} ${end.line}"
+        val side = if (start.side == "file") "" else "${start.side} "
+        return if (start.line == end.line) "$path · ${side}line ${start.line}" else "$path · ${side}lines ${start.line}–${end.line}"
+    }
+
+    /** `src/parser.py · old lines 18–20`; a working file names no side, and old lines name the old path. */
+    fun label() = label(if (start.side == "old" && !oldPath.isNullOrEmpty()) oldPath else path)
+
+    /** [label] with only the file's name, for a phone-width chip. */
+    fun chip() = label((if (start.side == "old" && !oldPath.isNullOrEmpty()) oldPath else path).substringAfterLast('/'))
+
+    /** The words the agent receives, and the bytes the host's receipt reserves for this segment. */
+    fun prompt() = buildString {
+        append(label()).append("\nworkspace ").append(workspace)
+        if (repository.isNotEmpty()) append("\nrepository ").append(repository)
+        append("\nsource ").append(source.word("kind").orEmpty())
+        for (key in listOf("scope", "baseOid", "turn", "item")) source.word(key)?.takeIf(String::isNotEmpty)?.let { append(' ').append(it) }
+        append("\nrevision ").append(revision)
+        if (!oldPath.isNullOrEmpty() && oldPath != path) append('\n').append(oldPath).append(" → ").append(path)
+        val count = excerpt.count { it == '\n' } + 1
+        append("\nexcerpt · ").append(count).append(if (count == 1) " line" else " lines")
+        append('\n').append(excerpt).append("\ncomment\n").append(comment).append('\n')
+    }
+}
+@Serializable internal data class ReviewRecalledInput(val actionId: String,
+    val threadReferences: List<ReviewThreadReference> = emptyList(), val freshContext: Boolean = false)
+@Serializable internal data class ReviewRestoredFiles(val edit: String, val source: String, val files: List<ReviewAttachment>, val removed: List<Int> = emptyList())
+@Serializable internal data class ReviewPromptEdit(val attachmentCount: Int = 0, val restoreFiles: Boolean = false)
 @Serializable internal data class ReviewEditor(val id: String, val revision: Long, val segments: List<ReviewSegment>,
-    val pending: String? = null, val pendingClaimed: Boolean = false, val unknownAction: String? = null)
+    val pending: String? = null, val pendingClaimed: Boolean = false, val unknownAction: String? = null,
+    val restoredFiles: List<ReviewRestoredFiles> = emptyList(), val recalledInput: ReviewRecalledInput? = null, val threadReferences: List<ReviewThreadReference> = emptyList())
+@Serializable internal data class ReviewEditorUpload(val upload: String, val files: List<ReviewAttachment>)
 @Serializable internal data class ReviewEditorEdit(val target: JsonObject, val epoch: String, val editor: String,
-    val expectedRevision: Long, val start: Int, val end: Int, val caret: Int, val segments: List<ReviewSegment>)
+    val expectedRevision: Long, val start: Int, val end: Int, val caret: Int, val segments: List<ReviewSegment>,
+    val requireIdle: Boolean = false, val threadReferences: List<ReviewThreadReference> = emptyList(),
+    val attach: ReviewEditorUpload? = null, val removeAttachment: ReviewAttachmentSource? = null)
 @Serializable internal data class ReviewEditorResult(val state: String, val editor: ReviewEditor, val caret: Int, val appliedRevision: Long? = null)
 @Serializable internal data class ReviewBindingItem(val turn: String, val item: String)
 /** A sent message's accepted user item and the numbered citations it carried, the same on every device. */
@@ -56,82 +195,169 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
 @Serializable internal data class ReviewBindingResponse(val bindings: List<ReviewBinding>,
     val asides: List<ReviewBindingAside> = emptyList(), val conflicts: List<ReviewBindingItem> = emptyList())
 @Serializable internal data class ReviewModels(val profile: String, val account: String, val models: List<String>)
-@Serializable private data class PassageSupport(val gateway: String, val worker: String? = null)
-@Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
-    val startByte: Int = 0, val sealed: Boolean = false)
+@Serializable private data class PassageSupport(val gateway: String, val worker: String? = null,
+    val managedGateway: String? = null, val managedWorker: String? = null)
+@Serializable internal data class ReviewItemDetail(val sourceThreadId: String, val sourceItemId: String, val revision: String)
 
-/** A managed conversation window: `POST /v1/review-pages` with exactly one of latest, cursor or seek. */
+internal data class ReviewPlanExport(val filename: String, val markdown: String)
+@Serializable internal data class ReviewPlanExportPage(val filename: String, val length: Int, val sha256: String,
+    val offset: Int, val data: String)
+
+@Serializable internal data class ReviewTemplate(val label: String, val text: String)
+@Serializable internal data class ReviewFigure(val kind: String, val ordinal: Int, val label: String)
+@Serializable internal data class ReviewFigurePage(val kind: String, val ordinal: Int, val status: String,
+    val mimeType: String = "", val length: Int = 0, val sha256: String = "", val offset: Int = 0,
+    val data: String = "", val reason: String = "", val superseded: Boolean = false)
+@Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
+    val startByte: Int = 0, val codeIndex: Int = 0, val codeFiles: List<ReviewCodeFile> = emptyList(),
+    val sealed: Boolean = false, val workId: String? = null, val moreInItem: Boolean = false,
+    val figures: List<ReviewFigure> = emptyList(), val figure: ReviewFigurePage? = null,
+    val shellCommands: List<ReviewShellCommand> = emptyList(), val linkedFiles: List<LinkedFileLink> = emptyList(),
+    val linkedFileNotice: String = "",
+    val messageQuestion: ReviewInteraction? = null,
+    val templates: List<ReviewTemplate> = emptyList(), val mcpApp: ReviewMCPApp? = null,
+    val editFromHere: ReviewPromptEdit? = null, val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList(), val planExport: ReviewPlanExportPage? = null)
+@Serializable internal data class ReviewCommand(val name: String, val description: String? = null, val argumentHint: String? = null)
+
+/** A managed conversation window: `POST /v1/review-pages` with exactly one of latest, cursor, seek or detail. */
+@Serializable internal data class QueuedMessage(val text: String, val digest: String,
+    val richEdit: Boolean = false, val attachments: List<ReviewAttachment> = emptyList(),
+    val threadReferences: List<ReviewThreadReference> = emptyList(), val model: String = "", val models: List<String> = emptyList())
+
+@Serializable internal data class WorkflowIssueLink(val scope: String, val displayKey: String, val title: String, val url: String)
+
+@Serializable internal data class ResumeCompaction(val item: String, val turn: String, val usedTokens: Long, val updatedAt: String)
+
+@Serializable internal data class WorktreeHandoffOrigin(
+    val id: String, val from: JsonObject, val epoch: String, val editorId: String,
+)
+
 @Serializable internal data class ConversationPage(
     val session: SessionLifetime,
+    val workId: String? = null,
+    val workInspection: ReviewWorkInspection? = null,
+    val queuedMessage: QueuedMessage? = null,
     val tabLabel: String = "",
+    val workspaceCwd: String? = null,
+    val worktreeHandoff: WorktreeHandoffOrigin? = null,
     val target: JsonObject? = null,
     val conversation: ReviewConversation? = null,
     val olderCursor: String? = null,
     val newerCursor: String? = null,
     val epoch: String? = null,
     val revision: String? = null,
+    val baseRevision: String? = null,
+    val retainBlocks: Int? = null,
+    val gaps: List<String> = emptyList(),
     val reset: Boolean = false,
     val unchanged: Boolean = false,
     val currentRoot: String? = null,
     val model: String? = null,
     val activity: String? = null,
+    val lifecycle: ConversationVisibility? = null,
+    val resumeCompaction: ResumeCompaction? = null,
+    val issues: List<WorkflowIssueLink> = emptyList(),
     val modes: List<String> = emptyList(),
+    val unavailableModes: Map<String, String> = emptyMap(),
     val editorRevision: Long = 0,
     val editor: ReviewEditor? = null,
     val interaction: ReviewInteraction? = null,
+    val pendingInteractions: List<ReviewInteraction> = emptyList(),
     val seekState: String? = null,
     val continuation: String? = null,
     val citation: ReviewCitation? = null,
     val capabilities: List<String> = emptyList(),
+    val environmentId: String? = null,
+    val attachmentTypes: Map<String, List<String>> = emptyMap(),
+    val attachmentLimits: List<ReviewAttachmentLimits> = emptyList(),
+    val recalledNotes: List<String> = emptyList(),
     val omittedBefore: Boolean = false,
     val blocks: List<ReviewBlock> = emptyList(),
+    val work: List<ReviewWork> = emptyList(),
+    val availableActions: List<ReviewAvailableAction> = emptyList(),
+    val commands: List<ReviewCommand> = emptyList(),
+    val readRevision: String? = null,
+    val usageLimits: ProfileQuota? = null,
 )
 
+internal fun ConversationPage.interactions() = pendingInteractions.ifEmpty { listOfNotNull(interaction?.takeUnless { it.isMessageQuestion }) }
+
 @Serializable internal data class ReviewControls(val target: JsonObject, val activity: String,
-    val currentRoot: String? = null, val editorRevision: Long? = null, val availableModes: List<String>? = null)
+    val currentRoot: String? = null, val editorRevision: Long? = null, val availableModes: List<String>? = null,
+    val unavailableModes: Map<String, String> = emptyMap(), val commands: List<ReviewCommand> = emptyList())
+
+internal fun String.modeUnavailableLabel() = when (this) {
+    "send_unverified" -> "sending is unverified for this build"
+    "steer_unverified" -> "steering is unverified for this build"
+    "queue_unverified" -> "queueing is unverified for this build"
+    "previous_queue_unconfirmed" -> "previous queue outcome is unknown"
+    "session_unavailable" -> "session is unavailable"
+    "claude_goal_pause_unavailable" -> "claude goals cannot pause or resume · use /goal clear"
+    "goal_control_unavailable" -> "this session has no available goal control for that request"
+    "compaction_instructions_unsupported" -> "codex accepts /compact without instructions"
+    "compaction_history_unavailable" -> "conversation history unavailable · reconnect to compact"
+    "queue_command_changed" -> "recall this message to change it into a different command"
+    "queue_quote_changed" -> "keep each code quote exactly as queued · recall this message to remove or replace one"
+    "start_a_conversation_before_compacting" -> "send a message before compacting"
+    "compaction_unavailable" -> "this agent cannot compact this conversation"
+    "compaction_in_progress" -> "compacting · queue a message for the next turn"
+    "wait_for_current_turn" -> "wait for the current turn"
+    "dialog" -> "agent needs an answer"
+    "busy" -> "agent is busy"
+    else -> this
+}
 @Serializable internal data class ReviewReceipt(val actionId: String, val target: JsonObject, val digest: String,
-    val state: String, val actualRoot: String? = null, val reason: String? = null, val acceptedItem: String? = null) {
-    fun label(destination: String) = when (state) {
-        "accepted" -> if (reason == "next_turn") "sent as next turn" else "accepted by $destination"
-        "steered" -> if (reason == "next_turn") "sent as next turn" else "steered turn ${actualRoot.orEmpty()}"
-        "queued" -> "queued for next turn"
-        "inserted" -> "inserted as text"
-        "unknown" -> "delivery unknown · inspect $destination"
-        "refused" -> reason ?: "refused by $destination"
-        else -> "awaiting receipt from $destination"
+    val state: String, val epoch: String? = null, val actualRoot: String? = null, val reason: String? = null,
+    val acceptedItem: String? = null, val nativeId: String? = null, val savedForkRoot: String? = null) {
+    val settlesMessage: Boolean get() = state in setOf(
+        "applied", "accepted", "steered", "queued", "refused", "failed", "interrupted", "invalid", "conflict",
+    )
+    val queueRecalled: Boolean get() = state == "interrupted" && reason == "queue_recalled"
+
+    fun label(destination: String): String {
+        if (queueRecalled) return "recalled"
+        if (state == "interrupted" && reason == "queue_removed") return "removed from queue"
+        val outcome = when (state) {
+            "accepted" -> if (reason == "next_turn") "sent as next turn" else "accepted by $destination"
+            "steered" -> if (reason == "next_turn") "sent as next turn" else "steered turn ${actualRoot.orEmpty()}"
+            "queued" -> "queued for next turn"
+            "inserted" -> "inserted as text"
+            "unknown" -> if (reason == "previous_goal_cleared_new_goal_unconfirmed") {
+                "previous goal cleared · new goal unconfirmed · inspect $destination"
+            } else "delivery unknown · inspect $destination"
+            "refused" -> "refused by $destination"
+            "claimed" -> "delivery claimed · awaiting outcome"
+            "applied" -> reason ?: "applied by $destination"
+            "failed" -> "delivery failed"
+            "interrupted" -> "delivery interrupted"
+            "invalid" -> "invalid request"
+            "conflict" -> "delivery conflict"
+            else -> "awaiting receipt from $destination"
+        }
+        return if (state in setOf("refused", "failed", "interrupted", "invalid", "conflict") && !reason.isNullOrBlank()) {
+            "$outcome · ${reason.modeUnavailableLabel()}"
+        } else outcome
     }
 }
-@Serializable internal data class ReviewDelivery(val id: String, val digest: String, val input: JsonObject, val receipt: ReviewReceipt? = null)
+@Serializable internal data class ReviewDelivery(val id: String, val digest: String, val input: JsonObject,
+    val receipt: ReviewReceipt? = null, val editedQueue: QueuedMessage? = null, val recalledNote: List<ReviewSegment>? = null, val refusedNote: List<ReviewSegment>? = null)
 
 internal fun JsonObject.word(key: String): String? = (this[key] as? JsonPrimitive)?.content
 internal fun JsonObject.objectAt(name: String) = this[name] as? JsonObject
 
-internal class ReviewCallFailure(val status: Int?, message: String, val wireCode: String? = null) : Exception(message) {
+internal class ReviewCallFailure(
+    val status: Int?, message: String, val wireCode: String? = null, val notSent: Boolean = false, val transport: Boolean = false,
+) : Exception(message) {
     val missing: Boolean get() = status == 404 && wireCode == "ReviewNotFound"
-}
-
-/**
- * One authenticated round trip to one paired machine. [conflictBody] admits a 409 whose body is the
- * operation's own result (the editor's current draft) rather than an error envelope.
- */
-internal fun interface ReviewTransport {
-    suspend fun call(machine: MachineHandle, method: String, path: List<String>, body: String?,
-        query: Map<String, String>, conflictBody: Boolean): String
-}
-
-internal fun gatewayTransport(credential: (MachineHandle) -> MachineCredential?) = ReviewTransport { machine, method, path, body, query, conflictBody ->
-    val paired = credential(machine)?.takeIf { it.machine.origin != null } ?: throw ReviewCallFailure(null, "machine unavailable")
-    when (val result = GatewayClient.call(paired, method, listOf("v1") + path, body, null, { it }, query = query,
-        client = GatewayClient.reviewHttp, maximumResponseBytes = REVIEW_RESPONSE_BYTES, conflictBody = conflictBody)) {
-        is GatewayResult.Success -> result.value
-        is GatewayResult.Failure -> throw ReviewCallFailure((result.failure as? GatewayFailure.Api)?.httpStatus,
-            gatewayFailureMessage(result.failure), (result.failure as? GatewayFailure.Api)?.wireCode)
-    }
 }
 
 // Each hop resolves its own paired machine. Read errors and ambiguous writes remain
 // distinguishable from an authenticated "no such action" at the destination.
-internal class ReviewGateway(private val transport: ReviewTransport) {
+internal class ReviewGateway(private val credential: (MachineHandle) -> MachineCredential?, directory: java.io.File, app: kotlinx.coroutines.CoroutineScope) {
+    val triage = ConversationTriage(this, directory, app)
+    internal fun paired(machine: MachineHandle): MachineCredential =
+        credential(machine)?.takeIf { it.machine.origin != null } ?: throw ReviewCallFailure(null, "machine unavailable", notSent = true)
+
     suspend inline fun <reified T> read(machine: MachineHandle, method: String, path: List<String>,
         body: JsonObject? = null, query: Map<String, String> = emptyMap(), conflictBody: Boolean = false): T =
         productJson.decodeFromString<T>(request(machine, method, path, body, query, conflictBody))
@@ -139,10 +365,32 @@ internal class ReviewGateway(private val transport: ReviewTransport) {
     suspend fun request(machine: MachineHandle, method: String, path: List<String>, body: JsonObject? = null,
         query: Map<String, String> = emptyMap(), conflictBody: Boolean = false): String {
         val encoded = body?.toString()
-        if (encoded != null && encoded.encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
-            throw ReviewCallFailure(413, "request exceeds 64 kib", "RequestTooLarge")
+        val editor = path.size in 5..6 && path.first() == "sessions" && path[2] == "managed" && path[3] == "editor"
+        val delivery = path.size == 4 && path.first() == "reviews" && path[2] == "deliveries"
+        val queueEdit = path.size == 2 && path.first() == "review-input" && body?.objectAt("action")?.word("operation") == "queue.edit"
+        val requestLimit = when {
+            path.size == 6 && path[2] == "managed" && path[3] == "interactions" && path.last() == "answer" &&
+                body?.word("responseMode") == "message" -> QUESTION_ANSWER_BYTES
+            editor || delivery || queueEdit -> PROMPT_REQUEST_BYTES
+            else -> REVIEW_REQUEST_BYTES
         }
-        return transport.call(machine, method, path, encoded, query, conflictBody)
+        if (encoded != null && encoded.encodeToByteArray().size > requestLimit) {
+            throw ReviewCallFailure(413, "Request exceeds the ${requestLimit / 1024} KiB transport limit", "RequestTooLarge", notSent = true)
+        }
+        val responseLimit = when {
+            delivery -> DELIVERY_RESPONSE_BYTES
+            path == listOf("review-pages") && body?.word("kind") == "attachment-preview" -> 2 * CONTEXT_PAGE_BYTES
+            path == listOf("review-pull-requests") && body?.containsKey("selection") == true -> PROMPT_RESPONSE_BYTES
+            editor || path == listOf("review-pages") || path == listOf("review-input-history") -> PROMPT_RESPONSE_BYTES
+            else -> REVIEW_RESPONSE_BYTES
+        }
+        return when (val result = GatewayClient.call(paired(machine), method, listOf("v1") + path, encoded, null, { it },
+            query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = responseLimit,
+            conflictBody = conflictBody, linkedFileRead = method == "POST" && body?.objectAt("linkedFile") != null &&
+                (path == listOf("review-pages") || path == listOf("app-history")))) {
+            is GatewayResult.Success -> result.value
+            is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
+        }
     }
 
     suspend fun requirePassages(machine: MachineHandle, worker: Boolean = false) {
@@ -156,26 +404,23 @@ internal class ReviewGateway(private val transport: ReviewTransport) {
         if (worker && support.worker != "1") throw ReviewCallFailure(409, "update the managed worker on this machine", "PassageWorkerMismatch")
     }
 
+    suspend fun requireManagedSession(machine: MachineHandle) {
+        val support = read<PassageSupport>(machine, "GET", listOf("passage-protocol"))
+        if (support.managedGateway != MANAGED_SESSION_PROTOCOL || support.managedWorker != MANAGED_SESSION_PROTOCOL) {
+            throw ReviewCallFailure(409, "Update this machine's gateway and managed worker", "ManagedSessionProtocolMismatch")
+        }
+    }
+
     suspend fun models(machine: MachineHandle, profile: String, account: String): List<String> {
         val result = read<ReviewModels>(machine, "GET", listOf("review-models", profile), query = mapOf("account" to account))
         if (result.profile != profile || result.account != account) throw ReviewCallFailure(null, "model catalogue changed")
         return result.models
     }
-
-    suspend fun insertLiteral(target: SessionTarget, text: String): ReviewReceipt {
-        checkReviewPayload(text)
-        val machine = target.machineHandle
-        val observed = read<JsonObject>(machine, "POST", listOf("sessions", target.lifetime.tmuxId, "terminal", "inspect"),
-            JsonObject(target.pane.wire() - "tmuxId" + ("review" to JsonPrimitive(true))))
-        val controls = observed["review"]?.let { productJson.decodeFromJsonElement<ReviewControls>(it) }
-        val revision = controls?.editorRevision ?: throw ReviewCallFailure(null, "open the native prompt and check its caret")
-        if ("insert" !in controls.availableModes.orEmpty()) throw ReviewCallFailure(null, "this native prompt does not offer literal insert")
-        return read(machine, "PUT", listOf("review-input", reviewId()), buildJsonObject {
-            put("target", controls.target); put("mode", "insert"); put("scope", "native")
-            put("editorRevision", revision); put("payload", text)
-        })
-    }
 }
+
+internal fun GatewayFailure.reviewCallFailure(): ReviewCallFailure =
+    ReviewCallFailure((this as? GatewayFailure.Api)?.httpStatus, gatewayFailureMessage(this),
+        (this as? GatewayFailure.Api)?.wireCode, gatewayRefusedBeforeDispatch(this), this == GatewayFailure.Transport)
 
 internal fun checkReviewPayload(text: String) {
     if (text.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "expanded input exceeds 32 kib")

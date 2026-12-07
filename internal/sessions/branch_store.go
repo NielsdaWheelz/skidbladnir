@@ -61,22 +61,32 @@ func decodeFamily(encoded string) (sessionFamily, error) {
 }
 
 type closeFence struct {
-	ID          string `json:"id"`
-	Mode        string `json:"mode"`
-	PaneID      string `json:"paneId,omitempty"`
-	Dispatching bool   `json:"dispatching,omitempty"`
-	PreCut      bool   `json:"preCut,omitempty"`
+	RetirementID string `json:"retirementId,omitempty"`
+	Root         string `json:"root,omitempty"`
+	PanePID      int    `json:"panePid,omitempty"` // direct terminal root observed when confirmed
+	ID           string `json:"id"`
+	Mode         string `json:"mode"`
+	PaneID       string `json:"paneId,omitempty"`
+	Dispatching  bool   `json:"dispatching,omitempty"`
+	PreCut       bool   `json:"preCut,omitempty"`
+}
+
+type managedCloseReceipt struct {
+	WriterID string             `json:"writerId"`
+	Expected api.PeerForeground `json:"expected"`
+	Closed   bool               `json:"closed"`
 }
 
 type branchClaims struct {
-	Canceled     []string                         `json:"canceled,omitempty"`
-	Children     []api.BranchRegistration         `json:"children,omitempty"`
-	Retiring     []api.BranchRegistration         `json:"retiring,omitempty"`
-	Reservations map[string]api.BranchReservation `json:"reservations,omitempty"`
-	Fence        *closeFence                      `json:"fence,omitempty"`
-	Relationship *api.Relationship                `json:"relationship,omitempty"`
-	Edits        map[string]api.ParentEditReceipt `json:"edits,omitempty"`
-	Unresolved   bool                             `json:"unresolved,omitempty"`
+	ManagedCloses map[string]managedCloseReceipt   `json:"managedCloses,omitempty"`
+	Canceled      []string                         `json:"canceled,omitempty"`
+	Children      []api.BranchRegistration         `json:"children,omitempty"`
+	Retiring      []api.BranchRegistration         `json:"retiring,omitempty"`
+	Reservations  map[string]api.BranchReservation `json:"reservations,omitempty"`
+	Fence         *closeFence                      `json:"fence,omitempty"`
+	Relationship  *api.Relationship                `json:"relationship,omitempty"`
+	Edits         map[string]api.ParentEditReceipt `json:"edits,omitempty"`
+	Unresolved    bool                             `json:"unresolved,omitempty"`
 }
 
 func (node *branchClaims) pending() bool {
@@ -241,7 +251,12 @@ func (manager *Manager) decodeBranchStore(data []byte) (branchStore, error) {
 		if node.Relationship != nil && !ValidBranchRelationship(*node.Relationship) {
 			return branchStore{}, branchUnresolved()
 		}
-		if fence := node.Fence; fence != nil && (!ValidBranchID(fence.ID) || fence.Mode != "terminal" && fence.Mode != "interrupt") {
+		for id, receipt := range node.ManagedCloses {
+			if !api.ValidUUID(token) || !ValidBranchID(id) || !api.ValidUUID(receipt.WriterID) || !api.ValidPeerForeground(receipt.Expected) {
+				return branchStore{}, branchUnresolved()
+			}
+		}
+		if fence := node.Fence; fence != nil && (fence.RetirementID != "" && (!fence.Dispatching || fence.Mode != "managed" || !api.ValidUUID(fence.RetirementID)) || !ValidBranchID(fence.ID) || fence.Mode != "terminal" && fence.Mode != "interrupt" && fence.Mode != "managed") {
 			return branchStore{}, branchUnresolved()
 		}
 	}
@@ -284,7 +299,7 @@ func (manager *Manager) saveBranches(store branchStore) error {
 func saveBranchStore(path string, store branchStore) error {
 	for key, n := range store.Nodes {
 		if len(n.Canceled) == 0 && n.Fence == nil && len(n.Reservations) == 0 && len(n.Children) == 0 && len(n.Retiring) == 0 &&
-			n.Relationship == nil && len(n.Edits) == 0 && !n.Unresolved {
+			n.Relationship == nil && len(n.ManagedCloses) == 0 && len(n.Edits) == 0 && !n.Unresolved {
 			delete(store.Nodes, key)
 		}
 	}
@@ -294,6 +309,16 @@ func saveBranchStore(path string, store branchStore) error {
 	}
 	if err = privatefile.WriteFile(path, data); err != nil {
 		return errors.Join(ErrBranchWriteUnknown, err)
+	}
+	return nil
+}
+
+func (store branchStore) checkBirthReservation(parent api.SessionRef, admission string) error {
+	claims := store.claims(branchKey(parent))
+	reservation := claims.Reservations[admission]
+	if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved ||
+		reservation.BirthRevision != "" || reservation.Grant != nil || reservation.Machine != parent.Machine || reservation.Parent != parent {
+		return branchChanged()
 	}
 	return nil
 }
@@ -404,4 +429,41 @@ func (manager *Manager) restoreBranches(ctx context.Context, source checkpoint, 
 		}
 	}
 	return manager.saveBranches(store)
+}
+
+// CheckPredecessorAdmissions checks the installed host's checkpoint and parent
+// ledger. retainedNative is the observed inventory for a gateway-only cutover.
+func (manager *Manager) CheckPredecessorAdmissions(retainedNative []RetirementEntry) error {
+	recipe, err := manager.predecessorCheckpoint(retainedNative)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(manager.branchFormatFile()); errors.Is(err, os.ErrNotExist) && recipe == nil {
+		// Before the first startup a new host can have neither file. Once
+		// either part exists, only the old host can repair its publication.
+		for _, path := range []string{manager.branchFile(), manager.branchFile() + ".cutover"} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("original parent admission store is incomplete or unreadable")
+			}
+		}
+		return nil
+	}
+	store, err := manager.readBranches()
+	if err != nil {
+		return fmt.Errorf("inspect original parent admissions: %w", err)
+	}
+	for _, node := range store.Nodes {
+		for _, reservation := range node.Reservations {
+			if reservation.Disposition == api.BranchReserved {
+				return fmt.Errorf("settle parent reservation %s on its original host", reservation.ID)
+			}
+		}
+		if node.Fence != nil {
+			return fmt.Errorf("settle parent close %s on its original host", node.Fence.ID)
+		}
+		if node.Unresolved || len(node.Retiring) != 0 {
+			return errors.New("settle unresolved parent relationships on their original host")
+		}
+	}
+	return nil
 }

@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# The gateway supplies the enrolled provider and account. Check and launch must
+# resolve the same provider executable and the worker from this skid release.
+set -eo pipefail
+
+# Native profiles share the ordinary agy entry point with manual sessions.
+native_agy() {
+  local operation="$1" profile="$2" provider="$3" account="$4"
+  shift 4
+  [[ "$provider" == antigravity && -n "$profile" && -d "$HOME/.gemini" && "$(realpath "$account")" == "$(realpath "$HOME/.gemini")" ]] || return 78
+  local native wrapper digest
+  wrapper="$HOME/bin/agy"
+  native="$(realpath "$HOME/.local/bin/agy")" || return 78
+  [[ -f "$native" && -x "$native" && -f "$wrapper" && -x "$wrapper" ]] || return 78
+  digest="$(shasum -a 256 < "$native")" || return 78
+  digest="${digest%% *}"
+  if [[ "$operation" == launch-native ]]; then
+    [[ "$#" -ge 2 && "$1" == "$native" && "$2" == "$digest" ]] || return 78
+    shift 2
+  fi
+  local -a options=()
+  while (($#)); do
+    case "$1" in
+      --conversation) [[ "${2:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 64 ;;
+      --model|--effort) [[ -n "${2:-}" && "$2" != -* ]] || return 64 ;;
+      *) return 64 ;;
+    esac
+    options+=("$1" "$2")
+    shift 2
+  done
+  if [[ "$operation" == check-native ]]; then
+    printf '%s\n' "$native" "$digest"
+    return
+  fi
+  unset SKID_REPLY_TO SKID_MANAGED_PROVIDER SKID_MANAGED_SOCKET SKID_LAUNCH_ID
+  export SKID_AGY_EXECUTABLE="$native" SKID_AGY_SHA256="$digest"
+  export JARVIS_MEMORY_PROFILE=antigravity-personal
+  exec "$wrapper" "${options[@]}"
+}
+
+main() {
+  (($# >= 4)) || return 64
+  local operation="$1" profile="$2" provider="$3" account="$4"
+  if [[ "$operation" == check-native || "$operation" == launch-native ]]; then native_agy "$@"; return; fi
+  shift 4
+  [[ "$operation" == check || "$operation" == launch ]] || return 64
+  [[ "$provider" == codex || "$provider" == claude || "$provider" == antigravity ]] || return 64
+  [[ "$profile" =~ ^[[:alnum:]_.-]+$ && "$account" == /* && -d "$account" ]] || return 78
+
+  account="$(realpath "$account")" || return 78
+  local release native worker
+  release="$(cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+  local program="$provider"
+  if [[ "$provider" == antigravity ]]; then
+    [[ "$account" == "$(realpath "$HOME/.gemini")" ]] || return 78
+    program=agy
+  fi
+  native="$HOME/.local/bin/$program"
+  if [[ ! -x "$native" ]]; then
+    native="$(type -P "$program")" || return 78
+  fi
+  native="$(realpath "$native")" || return 78
+  worker="$(realpath "$release/managed/bin/skid-managed-worker")" || return 78
+  [[ -f "$native" && -x "$native" && -f "$worker" && -x "$worker" ]] || return 78
+
+  local -a resume=() options=()
+  if [[ "$operation" == launch ]]; then
+    [[ "$#" -ge 2 && "$1" == "$native" && "$2" == "$worker" ]] || return 78
+    shift 2
+    [[ "${SKID_MANAGED_SOCKET:-}" == /* && "${SKID_MANAGED_RESULTS:-}" == /* &&
+      -n "${SKID_LAUNCH_ID:-}" ]] || return 78
+    if [[ -n "${SKID_RESUME_THREAD:-}" ]]; then resume=(--resume); fi
+  elif [[ "${1:-}" == --resume ]]; then
+    resume=(--resume)
+    shift
+  fi
+  local model='' effort='' worktree='' workspace='' home_trust='' fork_from=''
+  local trust_additional_dirs=''
+  while (($#)); do
+    case "$1" in
+      --agy-account)
+        [[ "$provider" == antigravity && "${2:-}" =~ ^[a-f0-9]{64}$ ]] || return 64
+        options+=("$1" "$2")
+        shift 2
+        ;;
+      --agy-active)
+        [[ "$provider" == antigravity ]] || return 64
+        options+=("$1")
+        shift
+        ;;
+      --account-operation)
+        [[ "$operation" == check && "$#" -eq 2 && "${#resume[@]}" -eq 0 ]] || return 64
+        case "$provider/$2" in
+          codex/thread.pin | codex/thread.unpin | codex/thread.read | codex/thread.delete_archived | claude/workspace.trust) ;;
+          *) return 64 ;;
+        esac
+        options+=(--account-operation "$2")
+        shift 2
+        ;;
+      --workspace)
+        [[ "$operation" == check && "$provider" == claude && -z "$workspace" && "${2:-}" == /* ]] || return 64
+        workspace="$2"
+        options+=(--workspace "$workspace")
+        shift 2
+        ;;
+      --home-trust-launch)
+        [[ "$provider" == claude && -z "$home_trust" && -n "${2:-}" ]] || return 64
+        home_trust="$2"
+        [[ "$operation" == check || "$home_trust" == "${SKID_LAUNCH_ID:-}" ]] || return 64
+        options+=(--home-trust-launch "$home_trust")
+        shift 2
+        ;;
+      --worktree|--delegated-worktree)
+        [[ -z "$worktree" && "${#resume[@]}" -eq 0 ]] || return 64
+        worktree=1
+        options+=("$1")
+        shift
+        ;;
+      --worktree-repo)
+        [[ "${2:-}" == /* ]] || return 64
+        options+=("$1" "$2")
+        shift 2
+        ;;
+      --worktree-branch|--worktree-base-ref)
+        [[ -n "${2:-}" && "$2" != -* ]] || return 64
+        options+=("$1" "$2")
+        shift 2
+        ;;
+      --no-worktree-repos|--require-git-project)
+        options+=("$1")
+        shift
+        ;;
+      --fork-from)
+        [[ -n "$worktree" && -z "$fork_from" && -n "${2:-}" ]] || return 64
+        fork_from="$2"
+        options+=(--fork-from "$fork_from")
+        shift 2
+        ;;
+      --model)
+        [[ -z "$model" && -n "${2:-}" ]] || return 64
+        model="$2"
+        shift 2
+        ;;
+      --add-dir)
+        [[ "${2:-}" == /* ]] || return 64
+        options+=(--add-dir "$2")
+        shift 2
+        ;;
+      --trust-additional-dirs)
+        [[ "$provider" == claude && -z "$trust_additional_dirs" ]] || return 64
+        trust_additional_dirs=1
+        options+=(--trust-additional-dirs)
+        shift
+        ;;
+      --effort)
+        [[ -z "$effort" && -n "${2:-}" ]] || return 64
+        effort="$2"
+        shift 2
+        ;;
+      *)
+        printf '%s\n' 'skid worker: unsupported profile option' >&2
+        return 64
+        ;;
+    esac
+  done
+  if [[ -n "$model" ]]; then
+    options+=(--model "$model")
+  fi
+  if [[ -n "$effort" ]]; then
+    options+=(--effort "$effort")
+  fi
+
+  unset CODEX_HOME CLAUDE_CONFIG_DIR CODEX_MANAGED_BY_NPM CODEX_MANAGED_BY_BUN \
+    CODEX_MANAGED_BY_PNPM CODEX_MANAGED_BY_VITE_PLUS CODEX_MANAGED_PACKAGE_ROOT \
+    CODEX_API_KEY OPENAI_API_KEY CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN \
+    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
+  case "$provider" in
+    antigravity) export SKID_MANAGED_PROVIDER=Antigravity ;;
+    codex) export CODEX_HOME="$account" SKID_MANAGED_PROVIDER=Codex ;;
+    claude)
+      export SKID_MANAGED_PROVIDER=Claude
+      # Claude uses its default keychain entry when this selector is absent.
+      if [[ "$account" != "$HOME/.claude" ]]; then export CLAUDE_CONFIG_DIR="$account"; fi
+      ;;
+  esac
+
+  # A pane opened under another account may have inherited its MCP identity.
+  unset JARVIS_MEMORY_CODEX_PERSONAL_BEARER JARVIS_MEMORY_CODEX_WORK_BEARER \
+    JARVIS_MEMORY_CODEX_WORK2_BEARER JARVIS_MEMORY_CLAUDE_PERSONAL_BEARER \
+    JARVIS_MEMORY_CLAUDE_WORK_BEARER JARVIS_MEMORY_CLAUDE_WORK2_BEARER
+  unset SKID_REPLY_TO
+
+  local -a preflight=()
+  if [[ "$operation" == launch && "$provider" == claude ]]; then
+    workspace="$PWD"
+    preflight=(--workspace "$workspace")
+  fi
+  (
+    unset SKID_RESUME_THREAD SKID_MANAGED_SOCKET SKID_MANAGED_RESULTS SKID_LAUNCH_ID
+    "$worker" --check-executable "$provider" "$native" "${resume[@]}" "${preflight[@]}" "${options[@]}"
+  ) </dev/null >/dev/null 2>&1 || {
+    local code=$?
+    case "$code" in
+      77) [[ -n "$workspace" ]] && return 77 ;;
+      79) [[ -n "$worktree" ]] && return 79 ;;
+      80 | 81 | 82) return "$code" ;;
+    esac
+    return 78
+  }
+  if [[ "$operation" == check ]]; then
+    printf '%s\n' "$native" "$worker"
+    return
+  fi
+
+  local memory_key='' key value
+  case "$provider:$account" in
+    "codex:$HOME/.codex") memory_key=JARVIS_MEMORY_CODEX_PERSONAL_BEARER ;;
+    "codex:$HOME/.codex-work") memory_key=JARVIS_MEMORY_CODEX_WORK_BEARER ;;
+    "codex:$HOME/.codex-work2") memory_key=JARVIS_MEMORY_CODEX_WORK2_BEARER ;;
+    "claude:$HOME/.claude") memory_key=JARVIS_MEMORY_CLAUDE_PERSONAL_BEARER ;;
+    "claude:$HOME/.claude-work") memory_key=JARVIS_MEMORY_CLAUDE_WORK_BEARER ;;
+    "claude:$HOME/.claude-work2") memory_key=JARVIS_MEMORY_CLAUDE_WORK2_BEARER ;;
+  esac
+  if [[ -n "$memory_key" && -r "$HOME/.config/jarvis-memory/clients.env" ]]; then
+    while IFS='=' read -r key value; do
+      if [[ "$key" == "export $memory_key" ]]; then
+        export "$memory_key=$value"
+        break
+      fi
+    done <"$HOME/.config/jarvis-memory/clients.env"
+  fi
+
+  local address
+  if [[ -n "${TMUX_PANE:-}" && -t 0 && -t 1 ]] &&
+    address="$("$release/skidbladnir" peer-address "$provider" "$$")"; then
+    export SKID_REPLY_TO="$address"
+  fi
+  exec "$worker" "$provider" --executable "$native" --socket "$SKID_MANAGED_SOCKET" \
+    --results "$SKID_MANAGED_RESULTS" "${options[@]}"
+}
+
+main "$@"

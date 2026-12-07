@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	pathpkg "path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -15,11 +16,12 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
+	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/notifier"
 	"github.com/NielsdaWheelz/skidbladnir/internal/pressure"
@@ -46,23 +48,29 @@ type Config struct {
 }
 
 type Gateway struct {
-	agents          *agentcontrol.Service
-	sessions        *sessions.Manager
-	workdir         *workdir.Service
-	checkout        *checkout.Service
-	checkoutActions checkout.Actions
-	jobs            *jobs.Store
-	reviews         *review.Store
-	pressure        *pressure.Monitor
-	fleet           *fleet.Service
-	notifications   *notifier.Observer
-	logger          *slog.Logger
-	machine         machine.Handle
-	stateDir        string
-	quota           *quota.Observer
-	usage           quotaState
-	quotaPeers      *fleetclient.Client
-	routes          *http.ServeMux
+	agents           *agentcontrol.Service
+	sessions         *sessions.Manager
+	workdir          *workdir.Service
+	checkout         *checkout.Service
+	checkoutActions  checkout.Actions
+	reviews          *review.Store
+	schedules        *automation.Store
+	workflows        *automation.Workflows
+	pressure         *pressure.Monitor
+	fleet            *fleet.Service
+	notifications    *notifier.Observer
+	logger           *slog.Logger
+	machine          machine.Handle
+	stateDir         string
+	quota            *quota.Observer
+	usage            quotaState
+	linkedFile       linkedFileCache
+	questionMu       sync.Mutex // serializes optional question decisions with cold writer startup
+	delegationMu     sync.Mutex // serializes task admission and parent stop intent
+	pullWatchChanged chan struct{}
+	delegationWork   sync.Map // per-task reconciliation in flight
+	peers            *fleetclient.Client
+	routes           *http.ServeMux
 
 	// liveMutex guards the live connections, closing and the closed devices (terminal.go).
 	liveMutex     sync.Mutex
@@ -79,25 +87,29 @@ type endpoint struct {
 }
 
 func New(config Config) *Gateway {
+	dirs, _ := appdir.All()
+	managedLibexec := filepath.Join(dirs.Data, "current", "managed", "libexec")
 	gateway := &Gateway{
-		agents:        config.Agents,
-		sessions:      config.Sessions,
-		workdir:       config.Workdir,
-		checkout:      config.Checkout,
-		jobs:          jobs.New(config.StateDir, config.Sessions),
-		reviews:       review.New(config.StateDir, config.Machine.String()),
-		pressure:      config.Pressure,
-		fleet:         config.Fleet,
-		notifications: config.Notifications,
-		logger:        config.Logger,
-		machine:       config.Machine,
-		stateDir:      config.StateDir,
-		live:          make(map[*liveConnection]struct{}),
-		closedDevices: make(map[string]bool),
+		pullWatchChanged: make(chan struct{}, 1),
+		agents:           config.Agents,
+		sessions:         config.Sessions,
+		workdir:          config.Workdir,
+		checkout:         config.Checkout,
+		reviews:          review.New(config.StateDir, config.Machine.String(), managedLibexec),
+		schedules:        automation.New(config.StateDir),
+		pressure:         config.Pressure,
+		fleet:            config.Fleet,
+		notifications:    config.Notifications,
+		logger:           config.Logger,
+		machine:          config.Machine,
+		stateDir:         config.StateDir,
+		live:             make(map[*liveConnection]struct{}),
+		closedDevices:    make(map[string]bool),
 	}
+	gateway.workflows = automation.NewWorkflows(config.StateDir, managedLibexec, gateway.workflowAgent)
 	if config.Fleet != nil {
 		local, _ := config.Fleet.Watch()
-		gateway.quotaPeers = fleetclient.New(config.StateDir, local)
+		gateway.peers = fleetclient.New(config.StateDir, local)
 		if config.Sessions != nil {
 			gateway.AdoptQuotaSettings(local)
 		}
@@ -109,7 +121,32 @@ func New(config Config) *Gateway {
 	mutation := func(pattern string, handler http.HandlerFunc) {
 		gateway.routes.Handle(pattern, endpoint{HandlerFunc: handler, notSent: true})
 	}
+	gateway.routes.HandleFunc("GET /v1/conversations/{conversationId}/predecessor", gateway.managedPredecessor)
 	gateway.routes.HandleFunc("GET /v1/sessions", gateway.listSessions)
+	mutation("PUT "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
+	gateway.routes.HandleFunc("GET "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
+	mutation("PUT "+api.AgentDelegationsPath+"{id}/interrupt", gateway.interruptDelegatedInput)
+	mutation("PUT /v1/agent-sessions/{launchId}", gateway.putAgentLaunch)
+	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}", gateway.getAgentLaunch)
+	mutation("PUT /v1/agent-sessions/{launchId}/stops/{stopId}", gateway.putAssignmentStop)
+	gateway.routes.Handle("GET /v1/agent-assignments/{input}/attention", endpoint{HandlerFunc: gateway.assignmentAttention, query: true})
+	mutation("PUT "+agentSwitchRoute, gateway.agentSwitch)
+	gateway.routes.HandleFunc("GET "+agentSwitchRoute, gateway.agentSwitch)
+	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
+	gateway.routes.HandleFunc("GET /v1/workflow-hooks", gateway.workflowHooks)
+	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/archived-draft", gateway.archivedDraft)
+	mutation("PUT "+api.AppConversationsPath+"{thread}/archived-draft", gateway.archivedDraft)
+	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle", gateway.appLifecycle)
+	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
+	mutation("PUT "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
+	gateway.routes.HandleFunc("POST "+api.AppConversationsPath+"{thread}/mcp-apps/{id}", gateway.mcpApp)
+	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/project-actions", gateway.projectActions)
+	mutation("PUT "+api.AppConversationsPath+"{thread}/project-actions/{verb}", gateway.projectActions)
+	gateway.routes.Handle("GET "+api.WorktreeLayoutPath, endpoint{HandlerFunc: gateway.worktreeLayout, query: true})
+	mutation("PUT "+api.WorktreeLayoutPath+"/{verb}", gateway.worktreeLayout)
+	gateway.routes.HandleFunc("POST "+api.AgentWorkspaceTrustPath, gateway.inspectWorkspaceTrust)
+	mutation("PUT "+api.AgentWorkspaceTrustPath+"/{id}", gateway.grantWorkspaceTrust)
+	gateway.routes.HandleFunc("GET "+api.AgentWorkspaceTrustPath+"/{id}", gateway.observeWorkspaceTrust)
 	mutation("POST /v1/sessions", gateway.createSession)
 	mutation("POST /v1/sessions/{tmuxId}/shell", gateway.createShell)
 	mutation("POST /v1/sessions/{tmuxId}/branch", gateway.sessionBranch)
@@ -118,18 +155,29 @@ func New(config Config) *Gateway {
 	mutation("DELETE /v1/sessions/{tmuxId}", gateway.killSession)
 	gateway.routes.HandleFunc("GET /v1/sessions/{tmuxId}/terminal", gateway.openTerminal)
 	mutation("POST /v1/sessions/{tmuxId}/terminal/{operation}", gateway.terminalOperation)
+	mutation("POST /v1/sessions/{session}/peer-address", gateway.managedPeerAddress)
 	gateway.routes.HandleFunc("POST /v1/sessions/{tmuxId}/checkout", gateway.readCheckout)
 	mutation("POST /v1/sessions/{tmuxId}/checkout/steps", gateway.startCheckoutSteps)
-	mutation("POST /v1/peer-replies/{address}", gateway.peerReply)
-	mutation("PUT /v1/jobs/{id}", gateway.submitJob)
-	gateway.routes.Handle("GET /v1/jobs/{id}", endpoint{HandlerFunc: gateway.resultJob, query: true})
-	gateway.routes.HandleFunc("DELETE /v1/jobs/{id}", gateway.ackJob)
 	gateway.routes.HandleFunc("GET /v1/passage-protocol", gateway.passageProtocol)
 	gateway.routes.HandleFunc("POST /v1/review-pages", gateway.openReviewPage)
+	gateway.routes.HandleFunc("POST "+api.ReviewTranscriptPath, gateway.exportTranscript)
 	gateway.registerReviewRoutes()
+	gateway.routes.HandleFunc("POST "+workflowAgentPath+"{operation}", gateway.hostWorkflowAgent)
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
+	gateway.routes.HandleFunc("POST "+api.AgentConversationsPath, gateway.agentConversations)
+	gateway.routes.HandleFunc("GET "+api.AgentConversationsPath+"/{thread}/{id}", gateway.agentConversationRead)
+	gateway.routes.HandleFunc("POST "+api.AgentWorktreesPath, gateway.agentWorktrees)
+	gateway.routes.HandleFunc("PUT "+api.AgentWorktreeRemovalsPath+"{id}", gateway.agentWorktreeRemoval)
+	gateway.routes.HandleFunc("GET "+api.AgentWorktreeRemovalsPath+"{id}", gateway.agentWorktreeRemoval)
+	gateway.routes.HandleFunc("PUT "+api.AgentConversationActionsPath+"{id}", gateway.agentConversationAction)
 	gateway.routes.HandleFunc("GET /v1/terminal-contexts/{connectionId}", gateway.readTerminalContext)
+	gateway.routes.Handle("GET /v1/new-thread-defaults", endpoint{HandlerFunc: gateway.getNewThreadDefaults, query: true})
+	mutation("PUT /v1/new-thread-defaults", gateway.putNewThreadDefaults)
+	gateway.routes.Handle("GET /v1/claude-compaction-window", endpoint{HandlerFunc: gateway.claudeCompactionWindow, query: true})
+	mutation("PUT /v1/claude-compaction-window", gateway.claudeCompactionWindow)
+	gateway.routes.HandleFunc("PUT "+api.UsagePricePath, gateway.setUsagePrice)
+	gateway.routes.Handle("GET "+api.UsageHistoryPath, endpoint{HandlerFunc: gateway.readUsageHistory, query: true})
 	gateway.routes.Handle("GET "+api.QuotaProfilesPath, endpoint{HandlerFunc: gateway.readProfileUsage, query: true})
 	gateway.routes.HandleFunc("GET "+api.QuotaProfilesPath+"/{key}/prepare", gateway.prepareReset)
 	gateway.routes.HandleFunc("GET "+api.QuotaObservationPath, gateway.readHostQuota)
@@ -144,7 +192,7 @@ func New(config Config) *Gateway {
 // ServeHTTP admits a request and routes it; the first failure answers.
 func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	path := request.URL.Path
-	tracked := &trackedResponseWriter{ResponseWriter: writer}
+	tracked := &trackedResponseWriter{ResponseWriter: writer, requestLimit: MaximumBodyBytes}
 	route := "unmatched"
 	startedAt := time.Now()
 	defer func() {
@@ -162,14 +210,14 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		}
 		gateway.logger.Info("Request.Completed", attrs...)
 	}()
-	if request.URL.RawPath != "" || !strings.HasPrefix(path, "/v1") {
-		writeError(tracked, errorInvalidRequest)
+	if strings.HasPrefix(request.URL.EscapedPath(), "/api/hooks/") {
+		// The secret path is its credential. Keep it out of request logs.
+		route = "/api/hooks/{hook}/{token}"
+		gateway.deliverWorkflowHook(tracked, request)
 		return
 	}
-	if path == managedSubmitPath {
-		route = managedSubmitPath
-		tracked.dispatch = "not_sent"
-		gateway.managedSubmit(tracked, request)
+	if request.URL.RawPath != "" || !strings.HasPrefix(path, "/v1") {
+		writeError(tracked, errorInvalidRequest)
 		return
 	}
 	// Fleet authenticates its own requests.
@@ -221,7 +269,19 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writeError(tracked, errorInvalidRequest)
 		return
 	}
-	if request.ContentLength > MaximumBodyBytes {
+	switch route {
+	case "/v1/agent-sessions/{launchId}":
+		if request.Method == http.MethodPut {
+			tracked.requestLimit = api.PromptWireLimit
+		}
+	case questionAnswerRoute:
+		tracked.requestLimit = api.QuestionAnswerWireLimit
+	case "/v1/review-input/{a}", api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
+		tracked.requestLimit = api.PromptWireLimit
+	case agentSwitchRoute:
+		tracked.requestLimit = api.WorktreeContinuationWireLimit
+	}
+	if request.ContentLength > tracked.requestLimit {
 		writeError(tracked, errorRequestTooLarge)
 		return
 	}
@@ -297,7 +357,7 @@ func (gateway *Gateway) readPressure(writer http.ResponseWriter, _ *http.Request
 	writeJSON(writer, http.StatusOK, snapshot, nil)
 }
 
-// decodeJSON strictly decodes one application/json body of at most MaximumBodyBytes into T, answering
+// decodeJSON strictly decodes one application/json body within its route limit into T, answering
 // 400 or 413 itself when it cannot.
 func decodeJSON[T any](writer http.ResponseWriter, request *http.Request) (T, bool) {
 	var zero T
@@ -321,7 +381,8 @@ func readJSONBody(writer http.ResponseWriter, request *http.Request) ([]byte, bo
 	}
 	// MaxBytesReader marks the connection for closure through an unexported
 	// method of net/http's own writer, which the tracking wrapper would hide.
-	request.Body = http.MaxBytesReader(writer.(*trackedResponseWriter).ResponseWriter, request.Body, MaximumBodyBytes)
+	tracked := writer.(*trackedResponseWriter)
+	request.Body = http.MaxBytesReader(tracked.ResponseWriter, request.Body, tracked.requestLimit)
 	encoded, err := io.ReadAll(request.Body)
 	var maximum *http.MaxBytesError
 	if errors.As(err, &maximum) {
@@ -354,7 +415,7 @@ func sessionFailure(err error) apiError {
 		return errorInternal
 	}
 	switch sessionError.Code {
-	case sessions.ErrorBranchChanged, sessions.ErrorBranchConfirmationRequired, sessions.ErrorBranchUnresolved:
+	case sessions.ErrorTerminalCloseRequiresSinglePane, sessions.ErrorBranchChanged, sessions.ErrorBranchConfirmationRequired, sessions.ErrorBranchUnresolved:
 		return apiError{api.Error{Code: string(sessionError.Code), Message: sessionError.Message}, http.StatusConflict}
 	case sessions.ErrorTerminalServiceUnavailable:
 		return apiError{api.Error{Code: string(sessionError.Code), Message: sessionError.Message}, http.StatusServiceUnavailable}
@@ -424,6 +485,7 @@ func writeError(writer http.ResponseWriter, failure apiError) {
 
 // trackedResponseWriter records what the request log and the error envelope need.
 type trackedResponseWriter struct {
+	requestLimit int64
 	http.ResponseWriter
 	status    int
 	errorCode string // set with every status >= 400: the gateway's envelope code, else FleetError or NotificationsUnavailable

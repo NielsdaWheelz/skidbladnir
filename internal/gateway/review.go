@@ -1,25 +1,55 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 )
 
+var errAnswerUnavailable = errors.New("answering is unavailable for this provider build and profile")
+var errAntigravityAccountUnverified = errors.New("unattended antigravity requires a verified account")
+
 func reviewError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, managedworker.ErrPassageProtocol):
 		writeError(w, errorPassageWorkerMismatch)
+	case errors.Is(err, managedworker.ErrSessionProtocol):
+		writeError(w, errorManagedSessionProtocol)
+	case errors.Is(err, managedworker.ErrAttachmentUnavailable):
+		writeError(w, apiError{api.Error{Code: "ReviewAttachmentsUnavailable", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, review.ErrSessionUsage):
+		writeError(w, apiError{api.Error{Code: "UseSessionUsageLimits", Message: err.Error()}, http.StatusUnprocessableEntity})
+	case errors.Is(err, review.ErrFeedbackConsent):
+		writeError(w, apiError{api.Error{Code: "FeedbackConsentRequired", Message: err.Error()}, http.StatusUnprocessableEntity})
+	case errors.Is(err, review.ErrGoalResult):
+		writeError(w, apiError{api.Error{Code: "ObserveGoalControl", Message: err.Error()}, http.StatusUnprocessableEntity})
+	case errors.Is(err, review.ErrDeliveryUnknown):
+		w.(*trackedResponseWriter).dispatch = "unknown"
+		writeError(w, apiError{api.Error{Code: "ReviewDeliveryUnknown", Message: err.Error()}, http.StatusBadGateway})
+	case errors.Is(err, errAnswerUnavailable):
+		writeError(w, apiError{api.Error{Code: "ReviewAnswerUnavailable", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, errAntigravityAccountUnverified):
+		writeError(w, apiError{api.Error{Code: "AccountUnverified", Message: err.Error(), Dispatch: "not_sent"}, http.StatusConflict})
 	case errors.Is(err, review.ErrInvalid):
 		writeError(w, errorInvalidRequest)
 	case errors.Is(err, review.ErrOversize):
 		writeError(w, errorRequestTooLarge)
+	case errors.Is(err, review.ErrReattachImage):
+		writeError(w, apiError{api.Error{Code: "ReviewAttachmentReattach", Message: err.Error()}, http.StatusUnprocessableEntity})
+	case errors.Is(err, review.ErrFilePreview):
+		writeError(w, apiError{api.Error{Code: "FilePreviewUnavailable", Message: err.Error()}, http.StatusUnprocessableEntity})
 	case errors.Is(err, review.ErrMissing):
 		writeError(w, apiError{api.Error{Code: "ReviewNotFound", Message: "the requested review item is unavailable."}, http.StatusNotFound})
+	case errors.Is(err, review.ErrResultPending):
+		writeError(w, apiError{api.Error{Code: "JobPending", Message: "The review action has no saved outcome yet."}, http.StatusRequestTimeout})
+	case errors.Is(err, review.ErrResultAcknowledged):
+		writeError(w, apiError{api.Error{Code: "JobAcknowledged", Message: "The requester has already acknowledged that result."}, http.StatusGone})
 	case errors.Is(err, review.ErrStale):
 		writeError(w, apiError{api.Error{Code: "ReviewStale", Message: "review changed. reopen to see its current state."}, http.StatusConflict})
 	default:
@@ -33,11 +63,28 @@ func reviewResult(w http.ResponseWriter, result any, err error) {
 		return
 	}
 	failure := apiError{api.Error{Code: "ReviewResponseTooLarge", Message: "the review response exceeds the read limit."}, http.StatusRequestEntityTooLarge}
-	writeJSONWithin(w, http.StatusOK, result, api.ReviewResponseLimit, &failure)
+	limit := api.ReviewResponseLimit
+	switch result.(type) {
+	case api.ReviewDelivery:
+		limit = api.ReviewDeliveryResponseLimit
+	case api.AgentDelegation, api.ReviewEditorResult, api.ReviewPage, api.ReviewInputHistory:
+		limit = api.PromptResponseLimit
+	}
+	writeJSONWithin(w, http.StatusOK, result, limit, &failure)
+}
+
+func requireManagedReviewProtocol(w http.ResponseWriter, protocol string) bool {
+	if protocol == api.ManagedSessionProtocol {
+		return true
+	}
+	reviewError(w, managedworker.ErrSessionProtocol)
+	return false
 }
 
 // The review collection and input routes share canonical path identities. All
 // their non-GET handlers admit mutations with a default not_sent dispatch.
+const questionAnswerRoute = "/v1/sessions/{session}/managed/interactions/{id}/answer"
+
 func (g *Gateway) registerReviewRoutes() {
 	register := func(pattern string, next http.HandlerFunc, acceptsQuery bool) {
 		admitted := func(w http.ResponseWriter, r *http.Request) {
@@ -68,9 +115,21 @@ func (g *Gateway) registerReviewRoutes() {
 	}
 	handle := func(pattern string, next http.HandlerFunc) { register(pattern, next, false) }
 	query := func(pattern string, next http.HandlerFunc) { register(pattern, next, true) }
+	handle("GET /v1/sessions/{session}/managed/inspect", g.inspectManaged)
+	handle("POST "+api.ReviewFocusPath, g.reviewFocus)
+	handle("POST /v1/review-thread-references", g.reviewThreadReferences)
+	handle("POST /v1/review-pull-requests", g.reviewPullRequests)
+	handle("POST /v1/review-inputs/{action}/thread-references/{context}", g.readAttachedThread)
+	handle("POST "+api.HostThreadReferencesPath, g.hostThreadReferences)
+	handle("POST "+api.ReviewInputHistoryPath, g.reviewInputHistory)
+	handle("POST "+api.ReviewWorkspacePath, g.reviewWorkspace)
+	handle("POST "+api.ReviewFeedbackPath, g.reviewFeedback)
+	handle("POST /v1/reviews/{r}/shell-blocks", g.runReviewShell)
 	handle("PUT /v1/sessions/{session}/managed/editor/{editId}", g.reviewEditor)
+	handle("POST /v1/sessions/{session}/managed/editor/{editId}/receipt", g.reviewEditor)
 	handle("DELETE /v1/sessions/{session}/managed/pending/{id}", g.cancelManagedPending)
-	handle("PUT /v1/sessions/{session}/managed/interactions/{id}/answer", g.reviewInteraction)
+	handle("PUT "+questionAnswerRoute, g.reviewInteraction)
+	handle("POST "+questionAnswerRoute, g.reviewInteraction)
 	handle("POST /v1/review-bindings", g.reviewBindings)
 	handle("PUT /v1/review-context/{a}", g.reviewContext)
 	query("GET /v1/review-context/{a}", g.reviewContext)
@@ -82,13 +141,25 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("PUT /v1/reviews/{r}/deliveries/{a}", g.reviewDelivery)
 	handle("GET /v1/review-input/{a}", g.reviewInput)
 	handle("PUT /v1/review-input/{a}", g.reviewInput)
+	query("PUT /v1/review-input/{a}/attachments/{index}", g.reviewAttachment)
 	handle("PUT /v1/review-input/{a}/discard", g.discardReviewInput)
 	handle("GET /v1/review-asides/{s}", g.reviewAsideLaunch)
 	handle("PUT /v1/review-asides/{s}", g.reviewAsideLaunch)
 	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}", g.reviewAsideTurn)
-	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(g.reviews.ReserveAside))
-	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", putAsideTurn(g.reviews.BindAside))
-	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/receipt", putAsideTurn(g.reviews.AsideReceipt))
+	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(
+		func(in api.ReviewAsideTurnRequest) string { return in.SessionProtocol },
+		g.reviews.ReserveAside,
+	))
+	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", putAsideTurn(
+		func(in api.ReviewAsideBinding) string { return in.SessionProtocol },
+		g.reviews.BindAside,
+	))
+	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/receipt", putAsideTurn(
+		func(in api.ReviewAsideReceiptRequest) string { return in.SessionProtocol },
+		func(h, s, a string, in api.ReviewAsideReceiptRequest) (api.ReviewAsideTurn, error) {
+			return g.reviews.AsideReceipt(h, s, a, in.ReviewReceipt)
+		},
+	))
 	query("GET /v1/review-input/{a}/result", g.reviewInputResult)
 	handle("DELETE /v1/review-input/{a}/result", g.reviewInputResult)
 	query("GET /v1/reviews/{r}/asides/{s}/turns/{a}/result", g.reviewAsideResult)
@@ -106,11 +177,16 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		g.reviews.ProjectQueueRecovery(&out)
 		reviewResult(w, out, err)
 		return
 	}
 	req, ok := decodeJSON[api.ReviewDeliveryRequest](w, r)
 	if !ok {
+		return
+	}
+	if req.Automatic != "" || len(req.OutputSchema) != 0 {
+		writeError(w, errorInvalidRequest)
 		return
 	}
 	device, _ := r.Context().Value(deviceContextKey{}).(string)
@@ -120,4 +196,27 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := g.reviews.Delivery(h, id)
 	reviewResult(w, out, err)
+}
+
+func (g *Gateway) inspectManaged(w http.ResponseWriter, r *http.Request) {
+	thread := r.PathValue("session")
+	if !api.ValidUUID(thread) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	inspected, err := g.agents.ManagedInspect(ctx, thread, g.machine.String())
+	switch {
+	case errors.Is(err, managedworker.ErrSessionProtocol):
+		writeError(w, errorManagedSessionProtocol)
+	case err != nil:
+		writeError(w, errorReviewSourceOffline)
+	default:
+		if err := g.supplementReviewControls(ctx, inspected.Review); err != nil {
+			reviewError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, inspected, nil)
+	}
 }

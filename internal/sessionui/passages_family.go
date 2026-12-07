@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -66,15 +67,25 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 	row[0].text = strings.TrimPrefix(row[0].text, " ")
 	limit := width
 	if !shelf {
-		limit = min(limit, ansi.StringWidth(strings.TrimRight(ansi.Strip(p.browser.renderLine(row)), " ")))
+		limit = min(limit, ansi.StringWidth(strings.TrimRight(ansi.Strip(p.ground.renderLine(row)), " ")))
 	}
 	left := 0
 	for i, part := range row {
 		if control := part.pointer; control != nil && left < limit {
 			target := control.target
+			if target.kind == pointerVisitReview || target.kind == pointerCopyReview {
+				target.source = p.ref
+				if target.kind == pointerVisitReview && p.canPickPull() {
+					managed := target
+					managed.kind, managed.workspace, managed.epoch = pointerPassagePull, p.cwd, p.latest.Epoch
+					if p.currentCheckout(managed) {
+						target = managed
+					}
+				}
+			}
 			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x + left, y, min(control.cells, limit-left), target, nil})
 			if shelf && p.focus == passageShelf && p.familyShelf.selected == target {
-				if p.browser.ground.noColor {
+				if p.ground.noColor {
 					place(x-1, y, 1, "▌")
 				}
 				for j := i; j < len(row); j++ {
@@ -84,22 +95,54 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 		}
 		left += ansi.StringWidth(part.text)
 	}
-	place(x, y, limit, p.browser.renderLine(row))
+	place(x, y, limit, p.ground.renderLine(row))
+}
+
+// Git paths are relative to the checkout root. Current-file and editor actions
+// belong to the live session directory, which may be a subdirectory.
+func (p *passageView) currentCheckout(t pointerTarget) bool {
+	report := p.checkout
+	if report == nil || p.latest.Target == nil || !api.ValidUUID(t.epoch) || !p.workScope(*p.latest.Target, t.epoch) ||
+		t.source != p.ref || t.folder != report.Folder || t.branch != sideBranch(report.Repository) ||
+		t.workspace != p.cwd || t.workspace != p.latest.WorkspaceCWD || !filepath.IsAbs(t.folder) || !filepath.IsAbs(t.workspace) {
+		return false
+	}
+	relative, err := filepath.Rel(t.folder, t.workspace)
+	return err == nil && filepath.IsLocal(relative)
 }
 
 // Reserve space for the current citation and any conflict before allocating family detail.
 func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, int, string)) int {
 	title, folder, worktree := defaultLabel(sideFolder(p.cwd, "", "", false), "—"), "", ""
 	var repo *checkout.Repository
-	var parent, compact, sharedCompact line
+	target := pointerTarget{source: p.ref, workspace: p.cwd, epoch: p.latest.Epoch}
+	bound := false
+	var parent, compact, sharedCompact, review line
 	var children, shared []line
 	if p.browser != nil {
 		parent, children, compact = p.browser.familyLines(p.ref)
 	}
 	if report := p.checkout; report != nil {
-		folder = sideFolder(report.Folder, report.Home, "", false)
 		repo = report.Repository
+		target.folder, target.branch = report.Folder, sideBranch(repo)
+		bound = p.currentCheckout(target)
+		directory := report.Folder
+		if bound {
+			directory = target.workspace
+		}
+		folder = sideFolder(directory, report.Home, "", false)
 		if repo != nil {
+			switch {
+			case report.Running != nil && report.Running.Step == "pr":
+				review = sideWords("creating pull request…", quietRole)
+			case report.PullRequest != nil:
+				review = pullRequestLink(&sideReport{Report: *report, ref: p.ref}, p.gitCopyReview)
+			case report.PullRequestOutcomeUnknown:
+				review = sideWords("pr outcome unknown", quietRole)
+			case bound && p.canPickPull():
+				target.kind = pointerPassagePull
+				review = pullRequestLine("→", "pull requests", "", target)
+			}
 			title = defaultLabel(repo.Branch, repo.Head)
 			if repo.WorktreeOf != "" {
 				worktree = "worktree of " + displaytext.SingleLine(repo.WorktreeOf)
@@ -128,10 +171,21 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 	}
 	var files []checkout.SizedFile
 	var gitRows []line
-	if repo != nil && repo.Changed > 0 {
+	if repo != nil && (repo.Changed > 0 || bound && p.canReadDiff("workspace-diff")) {
 		files = checkoutFiles(repo)
 		files = files[:min(len(files), 3, max(0, room-base-1))]
-		gitRows = uncommittedRows(repo, files, width, false)
+		gitRows = uncommittedRows(repo, files, width, false, "all changes")
+		if bound {
+			target.kind = pointerCheckoutDiff
+			if p.canReadDiff("workspace-diff") {
+				gitRows[0].mark(target)
+			}
+			for i, f := range files {
+				target.file = f.File
+				gitRows[i+1].mark(target)
+			}
+			target.file = checkout.File{}
+		}
 	} else if p.gitError != "" {
 		gitRows = []line{{{text: displaytext.SingleLine(p.gitError), role: quietRole}}}
 	}
@@ -142,6 +196,9 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 			size++
 		}
 		if worktree != "" {
+			size++
+		}
+		if review != nil {
 			size++
 		}
 		return size
@@ -167,6 +224,13 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 	if size() > room {
 		parent = nil
 	}
+	if size() > room {
+		review = nil
+	}
+	gitBottom := room
+	if review != nil {
+		gitBottom--
+	}
 
 	y := 0
 	draw := func(row line) {
@@ -180,17 +244,25 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 	if loose && parent != nil {
 		y++
 	}
-	place(p.shelfX, y, width, ansi.Style{}.Bold().Styled(displaytext.SingleLine(title)))
-	y++
+	titleRow := line{{text: displaytext.SingleLine(title), bold: true}}
+	target.kind = pointerEditor
+	editor := bound && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability)
+	if editor && repo == nil {
+		titleRow.mark(target)
+	}
+	draw(titleRow)
 	if loose && folder != "" {
 		y++
 	}
 	if folder != "" {
-		place(p.shelfX, y, width, ansi.Style{}.Faint().Styled(displaytext.SingleLine(folder)))
-		y++
+		row := line{{text: displaytext.SingleLine(folder), role: quietRole}}
+		if editor {
+			row.mark(target)
+		}
+		draw(row)
 	}
 	if worktree != "" {
-		place(p.shelfX, y, width, ansi.Style{}.Faint().Styled(worktree))
+		place(p.shelfX, y, width, p.ground.renderLine(line{{text: worktree, role: quietRole}}))
 		y++
 	}
 	for _, row := range shared {
@@ -202,25 +274,18 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 	for _, row := range children {
 		draw(row)
 	}
-	if y+len(gitRows) < room {
+	if y+len(gitRows) < gitBottom {
 		y++
 	}
 	if len(gitRows) > 0 {
-		if repo != nil && repo.Changed > 0 {
-			p.gitHeadingY, p.gitShelfWidth = y, width
-			p.gitFiles = make(map[int]api.ReviewFile, len(files))
+		for _, row := range gitRows {
+			draw(row)
 		}
-		for i, row := range gitRows {
-			place(p.shelfX, y, width, p.ground.renderLine(row))
-			if i > 0 {
-				p.gitFiles[y] = files[i-1].File
-			}
-			y++
-		}
-		if y < room {
+		if y < gitBottom {
 			y++
 		}
 	}
+	draw(review)
 	return y
 }
 
@@ -285,6 +350,32 @@ func (p *passageView) activateFamily(target pointerTarget) tea.Cmd {
 		return nil
 	}
 	switch target.kind {
+	case pointerAttachPasted:
+		if target.paste != nil && target.paste == p.currentPastedFiles() {
+			p.openAttachmentPicker()
+			return p.preparePastedFiles()
+		}
+	case pointerPassagePull:
+		report := p.checkout
+		if p.canPickPull() && p.currentCheckout(target) && report.Repository != nil &&
+			(report.PullRequest == nil && target.value == "" || report.PullRequest != nil && report.PullRequest.URL == target.value) {
+			return p.openPullPicker(false, target.value)
+		}
+	case pointerCheckoutDiff, pointerEditor:
+		if !p.currentCheckout(target) {
+			break
+		}
+		if target.kind == pointerEditor {
+			return p.launchHostEditor(api.ReviewSource{NewPath: "."})
+		}
+		if target.file.Path == "" {
+			return p.openPassageDiff("workspace-diff", api.ReviewWork{})
+		}
+		if repo := p.checkout.Repository; repo != nil && slices.ContainsFunc(repo.Files, func(f checkout.SizedFile) bool { return f.File == target.file }) {
+			return p.checkoutReview(&target.file)
+		}
+	case pointerVisitReview, pointerCopyReview:
+		return p.handoffCheckoutReview(target)
 	case pointerPassageBack:
 		if p.previous != nil && p.previous.reader.ref == target.ref {
 			return p.back()
@@ -385,7 +476,7 @@ func (p *passageView) drawFamilyTree(width int, place func(int, int, int, string
 			left += ansi.StringWidth(part.text)
 		}
 	}
-	place(p.shelfX, p.height-1, width, ansi.Style{}.Faint().Styled("enter opens · esc returns"))
+	place(p.shelfX, p.height-1, width, p.ground.renderLine(line{{text: "enter opens · esc returns", role: quietRole}}))
 	return true
 }
 

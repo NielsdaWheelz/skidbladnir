@@ -85,23 +85,26 @@ internal fun TerminalScreen(
     var modifiers by remember(state.attempt) { mutableStateOf(TerminalModifiers()) }
     val sheet = remember(state.attempt) { NavigationSelection(false, controller::claimNavigation) }
     var sessionSheet by sheet
-    val inputAdmissible = terminalInputAdmissible(state.attempt.status, state.attempt.viewport)
-    // A managed agent's conversation covers the terminal, whose size is held while it shows.
-    val conversation = state.target.session.managed && controller.conversationShown
-    val recovering = terminalPageLive(state.attempt.status) && state.attempt.viewport == TerminalViewport.TooSmall
     val target = state.target
+    val pane = state.attempt.rawPane
+    val paneAvailable = state.attempt.rawPaneAvailable
+    val openNotice = target.session.openNotice
+    val inputAdmissible = state.attempt.rawInputAllowed && terminalInputAdmissible(state.attempt.status, state.attempt.viewport)
+    val textSizeSheet = terminalTextSizeSheet(state.textSize, state.attempt.status)
+    val recovering = terminalPageLive(state.attempt.status) && state.attempt.viewport == TerminalViewport.TooSmall
     val inventory = state.machine.inventory
     val observed = if (sessionSheet || inventory is InventoryState.Fresh) inventory.observedSession(target.session) else null
     val execution = state.machine.executionContext(target.session, observed)
     val owner = state.machine.machine.label.text
     // Where typed input runs, which is the rail's one safety fact: an ssh/mosh
     // pane executes on its destination, never on the machine owning the pane.
-    val place = when (execution) {
+    val place = if (pane != null) "$owner · ${pane.windowIndex}:${pane.paneIndex}" else when (execution) {
         is ExecutionContext.Local -> owner
         is ExecutionContext.Remote -> "${execution.machine.label.text} via $owner"
         ExecutionContext.RemoteUnknown -> "remote via $owner"
     }
-    val presence = terminalPresence(state.attempt.status)
+    val choosing = pane == null && target.session.open.kind == "choosePane"
+    val presence = if (choosing) "choose a pane" else terminalPresence(state.attempt.status)
 
     // The screen is the sole inset owner: the rail pads the status bar and a
     // band under the deck fills the navigation bar or keyboard inset, so both
@@ -120,8 +123,7 @@ internal fun TerminalScreen(
             presence = presence,
             presenceColor = terminalPresenceColor(state.attempt.status),
             onDetach = onDetach,
-            conversation = if (target.session.managed) controller.conversationShown else null,
-            onConversation = controller::showConversation,
+            onConversation = controller::returnToConversation.takeIf { state.excerptDestination != null },
             parentName = target.session.parent?.let { controller.sessionAt(it.machine, it)?.tmuxName },
             onParent = { controller.openParent(target) },
             onSession = { sessionSheet = true },
@@ -142,24 +144,23 @@ internal fun TerminalScreen(
                         .weight(1f),
                 ) {
                     val textSize = state.textSize
-                    if (textSize is TerminalTextSizeState.Ready) {
+                    if (paneAvailable && textSize is TerminalTextSizeState.Ready) {
                         key(state.attempt) {
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { context ->
-                                    val source = state.target
                                     LockedTerminalWebView(
                                         context = context,
                                         nominalTextSizeSp = textSize.nominalSp,
                                         attempt = state.attempt,
-                                        onInsert = if (source.session.agent != null && !source.session.managed) {
-                                            { capture -> controller.insertLiteral(source, capture) }
+                                        onAttachSelection = if (state.excerptDestination != null) { capture ->
+                                            controller.attachTerminalSelection(state.attempt, capture)
                                         } else null,
                                         onModifiersChanged = { modifiers = it },
                                     )
                                 },
                                 update = { view ->
-                                    view.isEnabled = inputAdmissible && !conversation
+                                    view.isEnabled = inputAdmissible
                                     if (!view.isEnabled) view.clearFocus()
                                 },
                                 onRelease = LockedTerminalWebView::dispose,
@@ -167,12 +168,17 @@ internal fun TerminalScreen(
                         }
                     }
 
-                    // A failed preference read blocks initialization until Retry succeeds.
-                    if (textSize == TerminalTextSizeState.Unavailable &&
+                    if (openNotice == null && !paneAvailable) {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                            if (pane != null) Text("Selected pane is no longer available.", color = Muted)
+                            RawPaneRows(state, controller)
+                            TextButton(onClick = controller::refreshRawPanes) { Text("Refresh panes") }
+                        }
+                    } else if (paneAvailable && textSize == TerminalTextSizeState.Unavailable &&
                         state.attempt.status !is TerminalUiStatus.ReconnectRequired
                     ) {
                         TextSizeUnavailable(onRetry = controller::retryTextSizeRead)
-                    } else when (val connection = state.attempt.status) {
+                    } else if (paneAvailable) when (val connection = state.attempt.status) {
                         TerminalUiStatus.Preparing -> TerminalWaiting("Preparing terminal…")
                         TerminalUiStatus.Connecting -> if (!recovering) TerminalWaiting("Connecting…")
                         is TerminalUiStatus.Connected -> Unit
@@ -186,17 +192,18 @@ internal fun TerminalScreen(
                     }
                 }
 
-                TerminalKeyDeck(
+                if (!choosing) TerminalKeyDeck(
                     modifiers = modifiers,
                     enabled = inputAdmissible,
                     onAccessory = state.attempt::sendAccessory,
                 )
             }
 
-            if (recovering && !conversation) {
+            if (recovering) {
                 TerminalTooSmall(onTextSize = controller::openTextSize)
             }
-            if (conversation) key(target.lifetime) { ConversationScreen(target, controller) }
+            openNotice?.let { TerminalWaiting(it) }
+
         }
         // The deck's ground continues under the navigation bar or keyboard.
         // A separate band, not deck padding, so the recovery overlay above
@@ -230,7 +237,7 @@ internal fun TerminalScreen(
         )
     }
     state.rename?.let { RenameSheet(it, state, controller) }
-    terminalTextSizeSheet(state.textSize, state.attempt.status)?.let { TerminalTextSizeSheet(it, state.attempt.status, controller) }
+    textSizeSheet?.let { TerminalTextSizeSheet(it, state.attempt.status, controller) }
 }
 
 // The whole top chrome: one stratum, one row. Detach leads; the rest of the
@@ -246,8 +253,7 @@ private fun TerminalRail(
     presence: String,
     presenceColor: Color,
     onDetach: () -> Unit,
-    conversation: Boolean?,
-    onConversation: (Boolean) -> Unit,
+    onConversation: (() -> Unit)?,
     parentName: String?,
     onParent: () -> Unit,
     onSession: () -> Unit,
@@ -272,8 +278,8 @@ private fun TerminalRail(
             ) {
                 Text("Detach", color = Gold, style = MaterialTheme.typography.labelLarge)
             }
-            if (conversation != null) TextButton(onClick = { onConversation(!conversation) }) {
-                Text(if (conversation) "Terminal" else "Conversation")
+            if (onConversation != null) TextButton(onClick = onConversation) {
+                Text("Conversation")
             }
             if (parentName != null) TextButton(onClick = onParent) { Text("↑ ${parentName.take(12)}", maxLines = 1) }
             CloseDetailsButton(controller)
@@ -297,7 +303,7 @@ private fun TerminalRail(
                         fontFamily = NidavellirType.Data,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        overflow = TextOverflow.MiddleEllipsis,
                     )
                     // The host truncates before presence does, and only an
                     // anomaly spends colour: the resting state stays Muted.
@@ -332,6 +338,30 @@ private fun TerminalRail(
 }
 
 // Everything the rail does not show; each row routes to the sheet or confirmation that owns its action.
+@Composable
+private fun RawPaneRows(
+    state: SkidbladnirUiState.Terminal,
+    controller: SkidbladnirController,
+    onDismiss: () -> Unit = {},
+) {
+    val panes = state.target.session.rawPanes.filter(state.target.session::permitsPane)
+    if (panes.isEmpty() && state.target.session.direct) {
+        Text("Current terminal · ${state.target.session.activePaneId}", color = Muted)
+    } else if (panes.isEmpty()) {
+        Text("No Skid-owned shell panes. Use SSH or Mosh for unmanaged shells.", color = Muted)
+    } else {
+        Text("Shell panes", color = Muted, modifier = Modifier.padding(horizontal = 16.dp))
+        for (pane in panes) {
+            val selected = state.attempt.rawPane?.sameBinding(pane) == true
+            ActionRow(
+                pane.label + if (selected) " · selected" else "",
+                onDismiss,
+                state.machine.canMutate && state.stop == null && !state.shellPending && !selected,
+            ) { controller.selectRawPane(pane) }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TerminalSessionSheet(
@@ -347,12 +377,13 @@ private fun TerminalSessionSheet(
     val session = state.target.session
     val notifications by controller.notificationView.collectAsState()
     val status = sessionStatusContent(state.machine, state.target, notifications, observedPane)
+    val foregroundShown = state.attempt.rawPane?.paneId?.let { it == session.activePaneId } ?: true
     val actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.attempt.status)
     // A checking rename keeps `rename` set after its sheet hides; rows the controller would then refuse are disabled.
-    val sheetFree = state.close == null && state.rename == null
+    val sheetFree = state.close == null && state.rename == null && session.openNotice == null
     val renameEnabled = sheetFree && actionAdmissible
-    val actionsEnabled = state.stop == null && sheetFree && actionAdmissible
-    val shellEnabled = !state.shellPending && sheetFree && actionAdmissible
+    val actionsEnabled = foregroundShown && state.stop == null && sheetFree && actionAdmissible
+    val shellEnabled = foregroundShown && !state.shellPending && sheetFree && actionAdmissible
     val textSize = state.textSize
     val context = execution.remotePlace?.let {
         listOfNotNull(it, execution.profile, "terminal on $owner").joinToString(" · ")
@@ -390,7 +421,7 @@ private fun TerminalSessionSheet(
                 fontFamily = NidavellirType.Data,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            Row(
+            if (foregroundShown) Row(
                 modifier = Modifier
                     .padding(horizontal = 16.dp)
                     .padding(top = 8.dp),
@@ -405,16 +436,20 @@ private fun TerminalSessionSheet(
                     modifier = Modifier.alignByBaseline(),
                 )
             }
+            if (foregroundShown) session.nativeStatus?.details()?.forEach { line ->
+                Text(line, color = Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp))
+            }
             listOfNotNull(
-                context,
-                directory,
+                context.takeIf { foregroundShown },
+                directory.takeIf { foregroundShown },
                 if (session.parent != null || session.parentUnresolved) SessionTree(state.machines, notifications).parentDescription(state.target) else null,
-                status.secondary,
+                status.secondary.takeIf { foregroundShown },
             ).forEach { line ->
                 Text(line, color = Muted, style = MaterialTheme.typography.labelMedium, fontFamily = NidavellirType.Data,
                     modifier = Modifier.padding(horizontal = 16.dp))
             }
             Column(Modifier.padding(top = 12.dp)) {
+                if (session.rawPanes.isNotEmpty() && sheetFree) RawPaneRows(state, controller, onDismiss)
                 ActionRow("rename", onDismiss, renameEnabled) { controller.openRename(state.attempt) }
                 key(session.activePaneId, session.connection != null) {
                     ActionRow("new terminal on $owner", onDismiss, shellEnabled) { controller.newTerminalFrom(state.attempt, session) }

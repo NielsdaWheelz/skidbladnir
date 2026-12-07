@@ -13,13 +13,22 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+type fieldEdit int
+
+const (
+	insertTyped fieldEdit = iota
+	insertPaste
+	eraseLast
+)
+
 func (m *model) backspace() tea.Cmd {
-	return m.editText("", true)
+	return m.editText("", eraseLast)
 }
 
 // editText changes the active field. Erasing is a key action, so an empty
 // insertion leaves even an accepted parent and its candidate alone.
-func (m *model) editText(text string, erase bool) tea.Cmd {
+func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
+	erase := edit == eraseLast
 	if !erase && text == "" {
 		return nil
 	}
@@ -34,6 +43,13 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 	case m.fold.lost != nil:
 		draft := m.fold.lost
 		draft.text = change(draft.text)
+	case m.fold.usageHistory != nil && m.fold.usageHistory.priceScreen == "edit":
+		d := m.fold.usageHistory.draft
+		if next := change(d.fields[d.field]); (d.field != 0 || !d.existing) && next != d.fields[d.field] {
+			d.fields[d.field] = next
+			d.touched[d.field] = true
+			d.error = ""
+		}
 	case m.busy:
 	case m.fold.kind == foldNone && m.sessionSearch.typing:
 		if !erase {
@@ -44,6 +60,26 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 		m.editMetadataText(change(m.metadata.draft))
 	case m.fold.kind == foldParent && !m.parentEditor.settling && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
+	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
+		return nil
+	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
+		p := m.fold.conversations
+		value := change(p.bulkWake)
+		if len(value) <= 16 {
+			p.bulkWake = value
+		}
+	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
+		query := m.fold.conversations.query
+		if value := change(query); value != query {
+			return m.searchConversations(value)
+		}
+	case m.fold.kind == foldDraft && m.form.defaults != nil && m.form.defaults.editor != nil:
+		m.editDefaultsText(change)
+	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
+		if edit == insertPaste && !m.form.send.waiting && m.form.send.field == "" {
+			return m.pasteInitialPrompt(text)
+		}
+		return m.editInitialPrompt(change)
 	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
 		draft := m.draftText()
 		if value := change(draft); value != draft {
@@ -55,6 +91,20 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
+	m.browserNavigated = true
+	if m.view.kind == viewResume && m.fold.kind == foldNone {
+		if cmd, handled := m.savedBrowserInput(message); handled {
+			return cmd
+		}
+	}
+	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
+		action, back := p.lifecycle.key(message)
+		if back {
+			p.lifecycle = nil
+			return m.searchConversations(p.query)
+		}
+		return action
+	}
 	pressed := message.String()
 	if m.quotaDetails.pending != nil {
 		return nil
@@ -86,7 +136,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.closeFold()
 		return nil
 	}
-	return m.editText(message.Text, false)
+	return m.editText(message.Text, insertTyped)
 }
 
 // press is an admitted key's entry pressed, by its key or by a click on a
@@ -148,7 +198,7 @@ func (m *model) keys() []key {
 		case m.parkedWrite != nil && m.fold.kind == foldDetails:
 			return m.detailKeys()
 		case m.parkedWrite != nil && m.fold.kind == foldNone && len(m.history) > 0:
-			return []key{m.detailsKey()}
+			return m.parkedReportKeys()
 		default:
 			return nil
 		}
@@ -165,6 +215,8 @@ func (m *model) keys() []key {
 		entries = m.lostKeys()
 	case m.fold.kind == foldDetails:
 		entries = m.detailKeys()
+	case m.fold.kind == foldUsageHistory:
+		entries = m.usageHistoryKeys()
 	case m.fold.kind == foldQuota:
 		entries = m.quotaDetailKeys()
 	case m.fold.kind == foldBranch:
@@ -189,8 +241,12 @@ func (m *model) keys() []key {
 		entries = m.metadataKeys()
 	case m.fold.kind == foldDraft:
 		entries = m.draftKeys()
+	case m.fold.kind == foldConversations:
+		entries = m.conversationKeys()
 	case m.fold.kind == foldTerminal:
 		entries = m.terminalKeys()
+	case m.fold.kind == foldLiveActions:
+		entries = m.liveActionKeys()
 	case m.fold.kind == foldKeys:
 		entries = []key{{keys: []string{"esc", "q", "?"}, show: "esc", label: "close", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }}}
@@ -198,10 +254,7 @@ func (m *model) keys() []key {
 		// as it keeps any fold.
 		for _, entry := range m.tableKeys() {
 			if entry.keys[0] != "q" && entry.keys[0] != "?" && entry.keys[0] != "esc" {
-				if entry.keys[0] == "!" {
-					entries = append(entries, entry)
-					continue
-				}
+
 				act := entry.act
 				entry.rank, entry.act = 0, func(m *model) tea.Cmd { m.fold = fold{}; return act(m) }
 				entries = append(entries, entry)
@@ -210,8 +263,8 @@ func (m *model) keys() []key {
 	case m.sessionSearch.typing:
 		// Leaving the box keeps a search; an empty box has none to keep.
 		entries = []key{
-			{keys: []string{"enter"}, show: "enter", label: "open", rank: 1,
-				can: rowGuard("attach", true), act: (*model).attach},
+			{keys: []string{"enter"}, show: "enter", label: m.browserOpenLabel(), rank: 1,
+				can: (*model).browserAttachGuard, act: (*model).attach},
 			m.newTabKey(),
 			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
 				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
@@ -238,8 +291,8 @@ func (m *model) tableKeys() []key {
 		closeLabel += " " + strconv.Itoa(m.rail.activeTab)
 	}
 	entries := []key{
-		{keys: []string{"enter"}, show: "enter", label: "open", group: "session", rank: 1,
-			can: rowGuard("attach", true), act: (*model).attach},
+		{keys: []string{"enter"}, show: "enter", label: m.browserOpenLabel(), group: "session", rank: 1,
+			can: (*model).browserAttachGuard, act: (*model).attach},
 		m.newTabKey(),
 		{keys: []string{"t"}, show: "t", label: closeLabel, group: "session", rank: 3,
 			can: func(m *model) string {
@@ -255,14 +308,18 @@ func (m *model) tableKeys() []key {
 		number := strconv.Itoa(index + 1)
 		entry := key{keys: []string{"alt+" + number}, label: "go to tab", group: "session",
 			can: func(m *model) string {
-				node := m.tree[m.rail.tabs[index]]
-				if node == nil {
+				slot := m.rail.tabs[index]
+				row := m.tabRow(slot)
+				if row == nil {
+					if slot != (browserRowKey{}) {
+						return "tab " + number + " target changed; nothing was opened."
+					}
 					return "tab " + number + " is empty; nothing was opened."
 				}
-				return m.attachGuard(node.row)
+				return m.attachGuard(*row)
 			},
 			act: func(m *model) tea.Cmd {
-				return m.openTab(m.tree[m.rail.tabs[index]].row.Session.Ref.Reference, index+1)
+				return m.goToTab(index + 1)
 			}}
 		if !shown && (entry.refusal(m) == "" || index == len(m.rail.tabs)-1) {
 			entry.show, shown = "option+1–9", true
@@ -287,12 +344,22 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
 			can: func(m *model) string {
+				if m.parkedLaunch != nil {
+					return m.foldRoom(fold{kind: foldDraft})
+				}
 				if m.peerIndex(defaultMachine.Handle) < 0 {
 					return defaultMachine.Label + " is no longer listed; nothing was sent."
 				}
 				return m.foldRoom(fold{kind: foldDraft})
 			},
 			act: func(m *model) tea.Cmd {
+				if saved := m.parkedLaunch; saved != nil {
+					m.parkedLaunch = nil
+					return m.openDraft(*saved, formCreate, false)
+				}
+				if i := m.peerIndex(defaultMachine.Handle); i >= 0 {
+					draft.launch = launchChoices(&m.peers[i])[0]
+				}
 				return m.openDraft(draft, formMachine, false)
 			}},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
@@ -305,18 +372,24 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {
+				if m.parkedLaunch != nil {
+					return "a launch is parked · N checks its receipt"
+				}
 				if refusal := localRowGuard("create")(m); refusal != "" {
 					return refusal
 				}
 				return m.foldRoom(fold{kind: foldDraft, seeded: true})
 			},
 			act: (*model).seededDraft},
-		{keys: []string{"x"}, show: "x", label: "interrupt and close…", group: "session", rank: 5,
-			can: rowGuard("close", false), act: (*model).openClose},
+		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
+			can: rowGuard("close"), act: (*model).openClose},
 		{keys: []string{"s"}, show: "s", label: "interrupt…", group: "session", rank: 9,
 			can: func(m *model) string {
-				if refusal := rowGuard("interrupt", false)(m); refusal != "" {
+				if refusal := rowGuard("interrupt")(m); refusal != "" {
 					return refusal
+				}
+				if managedSession(m.selectedRow().Session) {
+					return "open the conversation to see its available controls."
 				}
 				return m.foldRoom(m.interruption())
 			}, act: func(m *model) tea.Cmd { m.fold = m.interruption(); return nil }},
@@ -334,6 +407,7 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
 		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: func(m *model) tea.Cmd { m.openParent(); return nil }},
+
 		{keys: []string{"tab"}, show: "tab", label: "next needing input", group: "session", rank: 4,
 			can: queuedGuard(1), act: queuedMove(1)},
 		{keys: []string{"shift+tab"}, show: "shift-tab", label: "previous", group: "session",
@@ -348,20 +422,40 @@ func (m *model) tableKeys() []key {
 			act: (*model).refreshManually},
 		{keys: []string{"e"}, show: "e", label: "open in editor", group: "session",
 			can: (*model).checkoutShortcutRefusal, act: func(m *model) tea.Cmd { return m.sideShortcut(sideEditor) }},
-		{keys: []string{"d"}, show: "d", label: "read checkout changes", group: "session",
-			can: (*model).checkoutShortcutRefusal, act: func(m *model) tea.Cmd { return m.sideShortcut(sideDiff) }},
+		{keys: []string{"a"}, show: "a", label: "row actions", group: "session", rank: 3,
+			can: (*model).liveActionGuard, act: (*model).openLiveActions},
 		m.usageKey(11),
-		{keys: []string{"U"}, show: "U", label: "usage details", group: "browser", rank: 12, act: (*model).openQuotaDetails},
+		{keys: []string{"R"}, show: "shift-r", label: "resume", group: "browser", rank: 2, act: (*model).openResumeBrowser},
+		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openQuotaDetails},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.rail.visit == nil,
 			act: func(*model) tea.Cmd { return tea.Quit }},
-		m.detailsKey(),
 	}...)
-	if row := m.selectedRow(); row != nil && m.view.kind != viewNeedsInput && m.view.kind != viewSearch && m.tree[row.Session.Ref.SessionRef()].visibleChildren > 0 {
+	if m.view.kind == viewResume {
+		navigation := []key{}
+		for _, k := range entries {
+			switch k.keys[0] {
+			case "enter":
+				if row := m.selectedEntry(); row != nil && row.key.kind == browserReport {
+					navigation = append(navigation, k)
+				}
+			case "up", "down", "ctrl+r", "?", "q", "U", "u", "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
+				navigation = append(navigation, k)
+			}
+		}
+		return append(m.savedBrowserKeys(), navigation...)
+	}
+	if r := m.selectedEntry(); r != nil && r.key.kind == browserSession && r.key.actor.PID != 0 {
+		entries = append(entries, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "visibility", group: "session", rank: 3, act: func(m *model) tea.Cmd { return m.savedVisibility(m.selectedEntry()) }})
+	}
+	if row := m.selectedEntry(); row != nil && (row.key.kind == browserSaved || row.key.kind == browserPending || row.key.kind == browserSource) {
+		entries = append(m.savedBrowserKeys(), entries...)
+	}
+	if row := m.selectedEntry(); row != nil && row.hasChildren {
 		label := "expand"
-		if m.expanded[row.Session.Ref.SessionRef()] {
-			label = "fold"
+		if m.rowDisclosed(*row) {
+			label = "collapse"
 		}
 		entries = append(entries, key{keys: []string{"space", " "}, show: "space", label: label, group: "session", rank: 3, act: (*model).toggleDisclosure})
 	}
@@ -430,14 +524,16 @@ func (m *model) usageKey(rank int) key {
 		}}
 }
 
-func rowGuard(action string, attach bool) func(*model) string {
+func rowGuard(action string) func(*model) string {
 	return func(m *model) string {
 		row := m.selectedRow()
 		if row == nil {
 			return "no session selected; nothing was sent."
 		}
-		if attach {
-			return m.attachGuard(*row)
+		if row.Available && (row.Session.Open.Kind == "unsupported" || action == "interrupt" || action == "close") {
+			if reason := sessionSurfaceRefusal(row); reason != "" {
+				return reason
+			}
 		}
 		if row.Available {
 			return ""
@@ -461,7 +557,19 @@ func (m *model) attachGuard(row fleetclient.Row) string {
 
 // attach acts on the selected row once attachGuard admits it.
 func (m *model) attach() tea.Cmd {
-	return m.enter(m.selectedRow().Session.Ref.Reference)
+	row := m.selectedEntry()
+	if row == nil {
+		return nil
+	}
+	switch row.key.kind {
+	case browserSession, browserRaw, browserTask, browserDecision:
+		return m.openBrowserEntry(*row)
+	case browserReport:
+		return m.openBrowserReport(*row)
+	case browserPending, browserSaved, browserSource:
+		return m.actSavedBrowser(*row, false)
+	}
+	return nil
 }
 
 func (m *model) newTabKey() key {
@@ -470,16 +578,20 @@ func (m *model) newTabKey() key {
 			if m.freeTab() == 0 {
 				return "all nine tabs are in use; nothing was opened."
 			}
-			return rowGuard("attach", true)(m)
+			row := m.selectedEntry()
+			if row == nil || row.key.kind != browserRaw && row.key.kind != browserSession {
+				return "choose an open session or terminal"
+			}
+			return m.browserAttachGuard()
 		},
 		act: func(m *model) tea.Cmd {
-			return m.openTab(m.selectedRow().Session.Ref.Reference, m.freeTab())
+			return m.openBrowserTab(*m.selectedEntry(), m.freeTab())
 		}}
 }
 
 // A bar click uses the numbered shortcut's action and admission rules.
 func (m *model) tabKey(target pointerTarget) (key, bool) {
-	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.ref.SessionRef() || m.quotaDetails.pending != nil {
+	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || m.quotaDetails.pending != nil {
 		return key{}, false
 	}
 	shortcut := "alt+" + strconv.Itoa(target.tab)
@@ -492,7 +604,7 @@ func (m *model) tabKey(target pointerTarget) (key, bool) {
 }
 
 func localRowGuard(action string) func(*model) string {
-	available := rowGuard(action, false)
+	available := rowGuard(action)
 	return func(m *model) string {
 		if refusal := available(m); refusal != "" {
 			return refusal
@@ -522,39 +634,117 @@ func (m *model) attachRefusal() string {
 	return ""
 }
 
-func (m *model) nextQueued(direction int) int {
-	count := len(m.rows)
-	for distance := 1; distance < count; distance++ {
-		index := (m.cursor + count + direction*distance) % count
-		if m.tree[m.rows[index].Session.Ref.SessionRef()].queueRank >= 0 {
-			return index
+func (m *model) nextQueued(direction int) *treeNode {
+	var current *treeNode
+	if r := m.selectedEntry(); r != nil && r.owner != nil {
+		current = m.tree[r.key.ref.SessionRef()]
+	}
+	start := slices.Index(m.nodes, current)
+	if start < 0 && direction < 0 {
+		start = 0
+	}
+	for step := 1; step <= len(m.nodes); step++ {
+		node := m.nodes[(start+len(m.nodes)+direction*step)%len(m.nodes)]
+		if node.inView && node.queueRank >= 0 {
+			return node
 		}
 	}
-	return -1
+	return nil
 }
 
 func queuedGuard(direction int) func(*model) string {
 	return func(m *model) string {
-		if m.nextQueued(direction) < 0 {
-			return "no other session in this view reads as needing input."
+		if r := m.selectedEntry(); direction > 0 && r != nil && r.key.kind != browserDecision && r.attention.id != "" {
+			return ""
+		}
+		if m.nextQueued(direction) == nil {
+			return "no session in this view needs input"
 		}
 		return ""
 	}
 }
 
-func queuedMove(direction int) func(*model) tea.Cmd {
-	return func(m *model) tea.Cmd {
-		m.activationDisarmed = false
-		m.selectRow(m.nextQueued(direction))
+func (m *model) followBrowserDecision(key browserRowKey) tea.Cmd {
+	node := m.tree[key.ref.SessionRef()]
+	if node == nil || sessionBrowserRow(&node.row).key.actor != key.actor {
+		m.fail(listingChanged)
 		return nil
 	}
+	if !node.inView {
+		m.endSearch()
+		m.chooseView(selectedView{})
+	}
+	for p := node; p != nil; p = p.relatedParent {
+		id := p.row.Session.Ref.SessionRef()
+		m.expanded[id] = true
+		delete(m.searchCollapsed, id)
+	}
+	m.revealTaskRequest(sessionBrowserRow(&node.row).key, key.epoch, key.id)
+	m.rebuild()
+	m.activationDisarmed = false
+	if i := m.browserKeyIndex(key); i >= 0 {
+		m.selectRow(i)
+		return m.readBrowserWork(&node.row)
+	}
+	m.fail("the selected request changed")
+	return m.readBrowserWork(&node.row)
+}
+
+func queuedMove(direction int) func(*model) tea.Cmd {
+	return func(m *model) tea.Cmd {
+		if r := m.selectedEntry(); direction > 0 && r != nil && r.key.kind != browserDecision && r.attention.id != "" {
+			return m.followBrowserDecision(r.attention)
+		}
+		node := m.nextQueued(direction)
+		if node == nil {
+			return nil
+		}
+		if d := node.row.Session.TerminalStatus.Decision; d.Valid() {
+			key := sessionBrowserRow(&node.row).key
+			key.kind, key.epoch, key.id = browserDecision, d.Epoch, d.ID
+			return m.followBrowserDecision(key)
+		}
+		m.activationDisarmed = false
+		for p := node.relatedParent; p != nil; p = p.relatedParent {
+			id := p.row.Session.Ref.SessionRef()
+			m.expanded[id] = true
+			delete(m.searchCollapsed, id)
+		}
+		m.rebuild()
+		m.selectVisit(node.row.Session.Ref.Reference)
+		return nil
+	}
+}
+
+// A key press takes the first binding, including its refusal. Rank and
+// visibility affect presentation only after that choice has been made.
+func visibleBindings(entries []key) []key {
+	claimed := make(map[string]bool)
+	visible := entries[:0]
+	for _, entry := range entries {
+		first := ""
+		for _, input := range entry.keys {
+			if !claimed[input] && first == "" {
+				first = input
+			}
+			claimed[input] = true
+		}
+		if first == "" || entry.show == "" {
+			continue
+		}
+		if first != entry.keys[0] {
+			entry.show = first
+		}
+		visible = append(visible, entry)
+	}
+	return visible
 }
 
 func (m *model) keyHints(width int) line {
 	if m.rail.state.StageKeys {
 		return appendHint(nil, key{show: "ctrl-]", label: "browse"})
 	}
-	entries := m.keys()
+	entries := visibleBindings(m.keys())
 	slices.SortStableFunc(entries, func(a, b key) int { return a.rank - b.rank })
 	var kept []key
 	reserved := 0
@@ -591,7 +781,7 @@ func appendHint(hints line, entry key) line {
 }
 
 func (m *model) keyMap(width, capacity int) []line {
-	entries := slices.DeleteFunc(slices.Concat(m.visitKeys(), m.tableKeys()), func(entry key) bool { return entry.show == "" })
+	entries := visibleBindings(append(m.tableKeys(), m.visitKeys()...))
 	entrySpan := func(entry key) span {
 		role := inkRole
 		if entry.refusal(m) != "" {
@@ -607,7 +797,6 @@ func (m *model) keyMap(width, capacity int) []line {
 		label string
 	}{
 		{api.SignRequest, " request"}, {api.SignError, " error"}, {api.SignReady, " ready"},
-		{api.SignInterrupted, " interruption"}, {api.SignMenu, " menu"},
 		{api.SignWorking, " working"}, {api.SignIdle, " idle"}, {api.SignUnknown, " unknown"},
 		{api.SignTerminal, " terminal"}, {"", ": work continues"},
 	} {

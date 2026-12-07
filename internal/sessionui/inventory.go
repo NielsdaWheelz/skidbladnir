@@ -106,7 +106,11 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if owner.trailing {
 		trailing = m.refreshInventory(index, false)
 	}
-	return tea.Batch(checkout, trailing, m.readContext(index))
+	var browser tea.Cmd
+	if current && m.readerTTY == nil && !m.blurred {
+		browser = tea.Batch(m.refreshBrowserWork(m.peers[index].Machine), m.refreshSavedBrowser())
+	}
+	return tea.Batch(checkout, trailing, m.readContext(index), browser)
 }
 
 func (m *model) rebuildFromPeers() {

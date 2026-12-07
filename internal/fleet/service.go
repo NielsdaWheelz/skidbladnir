@@ -9,10 +9,13 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
@@ -33,6 +36,13 @@ type Options struct {
 // edits a draft decoded from the committed bytes and swaps it in only after the
 // write succeeds, so no request observes unpersisted state.
 type Service struct {
+	observerMu      sync.Mutex // serializes local observer installs without holding the fleet lock
+	observerWanted  bool
+	observerAttempt struct {
+		revision uint64
+		enrolled bool
+		reason   string
+	}
 	mu      sync.Mutex
 	options Options
 	machine machine.Handle  // process-lifetime constant
@@ -116,6 +126,9 @@ func Open(o Options) (_ *Service, err error) {
 	if err := s.commit(next); err != nil {
 		return nil, err
 	}
+	if err := s.reconcileObserver(true); err != nil {
+		return nil, err
+	}
 	if s.local, err = auth.ParseCredential(s.doc.LocalBearer); err != nil {
 		return nil, err
 	}
@@ -177,7 +190,56 @@ func (s *Service) resolve(d *document) {
 		return
 	}
 	settings.DefaultMachine = d.defaultMachineName(settings.DefaultMachine)
-	d.Applied = applied{settings, ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: accepted.ConfigRevision, Status: "applied"}}
+	status := ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: accepted.ConfigRevision, Status: "applied"}
+	s.observerWanted = slices.ContainsFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
+	attempt := s.observerAttempt
+	if attempt.enrolled == s.observerWanted {
+		status.Reason = attempt.reason
+	}
+	// A native pane needs the status observer. The managed router qualifies
+	// ACP using its own setup and can work while the native observer is down.
+	settings.NativeAntigravity = s.observerWanted && attempt.revision != 0 && attempt.enrolled && attempt.reason == ""
+	if s.observerWanted && !settings.NativeAntigravity && status.Reason == "" {
+		status.Reason = "native agy setup pending"
+	}
+	d.Applied = applied{settings, status}
+}
+
+// Reconcile only after startup, explicit apply, or member adoption. A failed
+// attempt remains visible until another apply, restart, or changed revision.
+func (s *Service) reconcileObserver(explicit bool) error {
+	s.observerMu.Lock()
+	defer s.observerMu.Unlock()
+
+	s.mu.Lock()
+	draft := s.draft()
+	s.resolve(&draft) // An explicit local apply also re-reads the enrollment file.
+	want, revision, prior := s.observerWanted, draft.Fleet.State.ConfigRevision, s.observerAttempt
+	s.mu.Unlock()
+	if !explicit && prior.revision != 0 && prior.enrolled == want && (prior.reason == "" || prior.revision == revision) {
+		return nil
+	}
+
+	dir := filepath.Join(s.options.Home, ".local", "share", "dev-server")
+	mode := "remove"
+	if want {
+		mode = "install"
+	}
+	_, receiptErr := os.Stat(filepath.Join(dir, "agy-observer.json"))
+	reason := ""
+	if want || prior.enrolled || !errors.Is(receiptErr, os.ErrNotExist) {
+		ctx, cancel := context.WithTimeout(s.stopped, 5*time.Second)
+		cmd := exec.CommandContext(ctx, filepath.Join(dir, "agy-observer"), mode)
+		cmd.Env = append(os.Environ(), "HOME="+s.options.Home)
+		if err := cmd.Run(); err != nil {
+			reason = "agy observer " + mode + " failed; check local agy settings and run skid apply"
+		}
+		cancel()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observerAttempt.enrolled, s.observerAttempt.revision, s.observerAttempt.reason = want, revision, reason
+	return s.commit(s.draft()) // Reproject the current accepted state, including concurrent edits.
 }
 
 // commit persists next with one atomic replace. A failed write stops the service:

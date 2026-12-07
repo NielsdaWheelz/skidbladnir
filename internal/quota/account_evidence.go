@@ -25,45 +25,60 @@ func codexAccountsPath(stateDir string) string {
 }
 
 func LoadAccounts(stateDir string) (api.QuotaEvidence, error) {
-	codex, err := loadCodexAccounts(codexAccountsPath(stateDir))
+	codex, err := loadAccountRecords[api.CodexEvidence](codexAccountsPath(stateDir))
 	claude, claudeErr := claudeusage.Records(stateDir)
-	return api.QuotaEvidence{Codex: codex, Claude: claude}, errors.Join(err, claudeErr)
+	agy, agyErr := loadAccountRecords[api.AntigravityUsage](filepath.Join(stateDir, "quota", "antigravity-accounts.json"))
+	return api.QuotaEvidence{Codex: codex, Claude: claude, Antigravity: agy}, errors.Join(err, claudeErr, agyErr)
 }
 
 // RememberAccounts serializes each read-merge-replace, preserving usable
 // evidence on an ordinary I/O failure for the caller to retry.
 func RememberAccounts(ctx context.Context, stateDir string, incoming api.QuotaEvidence) (api.QuotaEvidence, error) {
-	path := codexAccountsPath(stateDir)
-	var lock *os.File
+	codex, codexErr := updateAccountRecords(ctx, codexAccountsPath(stateDir), len(incoming.Codex) != 0, func(saved map[string]api.CodexEvidence) (map[string]api.CodexEvidence, bool) {
+		records := api.QuotaEvidence{Codex: saved}
+		changed := records.MergeAccounts(api.QuotaEvidence{Codex: incoming.Codex})
+		return records.Codex, changed
+	})
+	agy, agyErr := updateAccountRecords(ctx, filepath.Join(stateDir, "quota", "antigravity-accounts.json"), len(incoming.Antigravity) != 0, func(saved map[string]api.AntigravityUsage) (map[string]api.AntigravityUsage, bool) {
+		records := api.QuotaEvidence{Antigravity: saved}
+		changed := records.MergeAccounts(api.QuotaEvidence{Antigravity: incoming.Antigravity})
+		return records.Antigravity, changed
+	})
 	var err error
-	if len(incoming.Codex) != 0 {
-		lock, err = privatefile.Lock(ctx, path+".lock")
-	}
-	savedCodex, loadErr := loadCodexAccounts(path)
-	result := api.QuotaEvidence{Codex: savedCodex}
-	changed := result.MergeAccounts(api.QuotaEvidence{Codex: incoming.Codex})
-	err = errors.Join(err, loadErr)
-	if lock != nil {
-		if loadErr == nil && changed {
-			payload, encodeErr := json.Marshal(result.Codex)
-			if encodeErr == nil {
-				encodeErr = privatefile.WriteFile(path, payload)
-			}
-			err = errors.Join(err, encodeErr)
-		}
-		err = errors.Join(err, lock.Close())
-	}
 	for _, sample := range incoming.Claude {
 		_, saveErr := claudeusage.Remember(ctx, stateDir, sample)
 		err = errors.Join(err, saveErr)
 	}
 	claude, loadErr := claudeusage.Records(stateDir)
-	result.Claude = claude
+	result := api.QuotaEvidence{Codex: codex, Claude: claude, Antigravity: agy}
 	result.MergeAccounts(api.QuotaEvidence{Claude: incoming.Claude})
-	return result, errors.Join(err, loadErr)
+	return result, errors.Join(codexErr, agyErr, err, loadErr)
 }
 
-func loadCodexAccounts(path string) (map[string]api.CodexEvidence, error) {
+// Return the merged observations even if persistence fails; the gateway retains
+// custody and retries. A failed read must never replace an existing account file.
+func updateAccountRecords[T any](ctx context.Context, path string, hasUpdates bool, merge func(map[string]T) (map[string]T, bool)) (records map[string]T, err error) {
+	var lock *os.File
+	if hasUpdates {
+		lock, err = privatefile.Lock(ctx, path+".lock")
+		if lock != nil {
+			defer func() { err = errors.Join(err, lock.Close()) }()
+		}
+	}
+	saved, readErr := loadAccountRecords[T](path)
+	records, changed := merge(saved)
+	err = errors.Join(err, readErr)
+	if err != nil || !changed || lock == nil {
+		return records, err
+	}
+	data, err := json.Marshal(records)
+	if err == nil {
+		err = privatefile.WriteFile(path, data)
+	}
+	return records, err
+}
+
+func loadAccountRecords[T any](path string) (map[string]T, error) {
 	data, err := privatefile.ReadAll(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -71,7 +86,7 @@ func loadCodexAccounts(path string) (map[string]api.CodexEvidence, error) {
 	if err != nil {
 		return nil, err
 	}
-	var records map[string]api.CodexEvidence
+	var records map[string]T
 	if err := json.Unmarshal(data, &records); err != nil {
 		return nil, err
 	}

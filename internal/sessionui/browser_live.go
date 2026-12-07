@@ -1,0 +1,407 @@
+package sessionui
+
+import (
+	"errors"
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
+)
+
+// Only a disclosed writer owns a detail read. Collapsed attention is already
+// present in host inventory and does not require opening every conversation.
+type browserWorkPage struct {
+	reading   bool
+	err       error
+	epoch     string
+	target    api.ReviewTarget
+	tasks     []*browserTaskNode
+	decisions []api.ReviewInteraction
+	requests  map[string]bool // includes requests under folded native tasks
+}
+type browserTaskNode struct {
+	item          api.ReviewWork
+	children      []*browserTaskNode
+	requests      []api.ReviewInteraction
+	request       string // first blocking request in this subtree
+	label, suffix string
+}
+type browserWorkRead struct {
+	key      browserRowKey
+	receiver *browserWorkPage
+	page     api.ReviewPage
+	err      error
+}
+
+func (m *model) readBrowserWork(row *fleetclient.Row) tea.Cmd {
+	if row == nil || !row.Available || !managedSession(row.Session) || row.Session.Connection != nil {
+		return nil
+	}
+	key := sessionBrowserRow(row).key
+	if m.workCatalog == nil {
+		m.workCatalog = make(map[browserRowKey]*browserWorkPage)
+	}
+	view := m.workCatalog[key]
+	if view == nil {
+		view = &browserWorkPage{}
+		m.workCatalog[key] = view
+	}
+	if view.reading {
+		return nil
+	}
+	view.reading = true
+	ctx, client := m.ctx, m.client
+	return func() tea.Msg {
+		req := pageRequest(key.ref, "conversation", nil, "")
+		req.Latest = true
+		var page api.ReviewPage
+		err := client.Review(ctx, key.ref.Machine, http.MethodPost, "/v1/review-pages", req, &page)
+		return browserWorkRead{key, view, page, err}
+	}
+}
+
+func (m *model) acceptBrowserWork(r browserWorkRead) tea.Cmd {
+	owner := m.rowForReference(r.key.ref)
+	if m.workCatalog[r.key] != r.receiver || owner == nil || !owner.Available || sessionBrowserRow(owner).key != r.key {
+		return nil
+	}
+	c := r.receiver
+	*c = browserWorkPage{err: r.err}
+	t := r.page.Target
+	if c.err == nil && (!boundSavedWriter(owner.Session, t) || !api.ValidUUID(r.page.Epoch)) {
+		c.err = errors.New("the selected writer changed")
+	}
+	if c.err == nil {
+		c.target, c.epoch = *t, r.page.Epoch
+		c.tasks, c.decisions, c.requests = browserTasks(r.page)
+	}
+	if selected := m.selectedEntry(); selected != nil && selected.key.kind == browserDecision && selected.key.ref == r.key.ref {
+		m.revealTaskRequest(r.key, selected.key.epoch, selected.key.id)
+	}
+	m.rebuild()
+	wanted := m.wantedDecision
+	if wanted == nil || wanted.ref != r.key.ref {
+		return nil
+	}
+	m.wantedDecision = nil
+	current := m.selectedEntry()
+	if current == nil || current.key != *wanted || m.managed != nil || m.fold.kind != foldNone || m.busy || m.blurred || m.activationDisarmed || m.rail.moving || m.rail.state.StageKeys {
+		return nil
+	}
+	if current.target.Thread == "" {
+		m.fail("request could not be verified. select it again to check.")
+		return nil
+	}
+	if reason := m.browserAttachGuard(); reason != "" {
+		m.fail(reason)
+		return nil
+	}
+	return m.openBrowserEntry(*current)
+}
+
+// project the same provider hierarchy as the reader. A turn can contain a
+// workflow, but is already represented by the conversation's own row.
+func browserTasks(page api.ReviewPage) (roots []*browserTaskNode, unscoped []api.ReviewInteraction, ids map[string]bool) {
+	byID := make(map[string]*browserTaskNode)
+	var lineage []*browserTaskNode
+	for _, row := range passageWorkRows(page.Work) {
+		lineage = lineage[:min(row.depth, len(lineage))]
+		var parent *browserTaskNode
+		if len(lineage) > 0 {
+			parent = lineage[len(lineage)-1]
+		}
+		if !taskWorkKind(row.work.Kind) {
+			lineage = append(lineage, parent)
+			continue
+		}
+		n := &browserTaskNode{item: row.work, label: displaytext.SingleLine(defaultLabel(row.work.Label, row.work.Kind))}
+		if parent == nil {
+			roots = append(roots, n)
+		} else {
+			parent.children = append(parent.children, n)
+		}
+		lineage = append(lineage, n)
+		byID[row.work.ID] = n
+	}
+	requests := page.PendingInteractions
+	if len(requests) == 0 && page.Interaction != nil {
+		requests = []api.ReviewInteraction{*page.Interaction}
+	}
+	if len(requests) != 0 {
+		ids = make(map[string]bool, len(requests))
+	}
+	for _, q := range requests {
+		if !api.ValidReviewWorkID(q.ID) {
+			continue
+		}
+		ids[q.ID] = true
+		if n := byID[q.WorkID]; n != nil {
+			n.requests = append(n.requests, q)
+		} else {
+			unscoped = append(unscoped, q)
+		}
+	}
+	var mark func([]*browserTaskNode)
+	mark = func(siblings []*browserTaskNode) {
+		for _, n := range siblings {
+			clashes := func(suffix string) bool {
+				return slices.ContainsFunc(siblings, func(s *browserTaskNode) bool {
+					return s != n && s.label == n.label && strings.HasSuffix(s.item.ID, suffix)
+				})
+			}
+			if clashes("") {
+				runes := []rune(n.item.ID)
+				size := min(6, len([]rune(path.Base(n.item.ID))), len(runes))
+				for size < len(runes) && clashes(string(runes[len(runes)-size:])) {
+					size++
+				}
+				n.suffix = "#" + string(runes[len(runes)-size:])
+			}
+			for _, q := range n.requests {
+				if q.ResponseMode != "message" {
+					n.request = q.ID
+					break
+				}
+			}
+			mark(n.children)
+			for _, child := range n.children {
+				if n.request == "" && child.request != "" {
+					n.request = child.request
+					break
+				}
+			}
+		}
+	}
+	mark(roots)
+	return
+}
+
+func (m *model) browserAttachGuard() string {
+	row := m.selectedEntry()
+	if row == nil {
+		return "choose a row to open"
+	}
+	if row.owner != nil {
+		if row.key.kind == browserSession && row.owner.Available {
+			if reason := sessionSurfaceRefusal(row.owner); reason != "" {
+				return reason
+			}
+		}
+		return m.attachGuard(*row.owner)
+	}
+	return ""
+}
+
+func (m *model) revealTaskRequest(owner browserRowKey, epoch, id string) {
+	p := m.workCatalog[owner]
+	if p == nil || p.epoch != epoch {
+		return
+	}
+	if m.workExpanded == nil {
+		m.workExpanded = make(map[browserRowKey]bool)
+	}
+	var reveal func(*browserTaskNode) bool
+	reveal = func(n *browserTaskNode) bool {
+		if !slices.ContainsFunc(n.requests, func(q api.ReviewInteraction) bool { return q.ID == id }) && !slices.ContainsFunc(n.children, reveal) {
+			return false
+		}
+		key := owner
+		key.kind, key.id, key.epoch = browserTask, n.item.ID, epoch
+		m.workExpanded[key] = true
+		return true
+	}
+	for _, n := range p.tasks {
+		if reveal(n) {
+			return
+		}
+	}
+}
+
+func (node *treeNode) firstBrowserDecision() browserRowKey {
+	if d := node.row.Session.TerminalStatus.Decision; node.queueRank >= 0 && d.Valid() {
+		key := sessionBrowserRow(&node.row).key
+		key.kind, key.epoch, key.id = browserDecision, d.Epoch, d.ID
+		return key
+	}
+	if node.childDecisions > 0 {
+		for _, child := range node.children {
+			if key := child.firstBrowserDecision(); key.id != "" {
+				return key
+			}
+		}
+	}
+	return browserRowKey{}
+}
+
+func (m *model) appendLiveRow(node *treeNode, depth int) {
+	row := sessionBrowserRow(&node.row)
+	row.depth = depth
+	row.section = fleetview.GroupHeading(node.heading)
+	s := node.row.Session
+	hasShellChildren := len(s.RawPanes) > 1 || len(s.RawPanes) > 0 && (managedSession(s) || s.RawPanes[0].PaneID != s.Ref.PaneID)
+	page := m.workCatalog[row.key]
+	decision := s.TerminalStatus.Decision
+	if page != nil && decision.Valid() && page.epoch != decision.Epoch {
+		page = nil
+	}
+	canRead := node.row.Available && managedSession(s) && s.Connection == nil
+	disclosed := m.rowDisclosed(row)
+	row.hasChildren = node.visibleChildren > 0 || hasShellChildren || canRead && (page == nil || page.err != nil || page.reading || len(page.tasks)+len(page.decisions) > 0 || s.TerminalStatus.Decision.Valid())
+	if !disclosed && node.childDecisions > 0 {
+		for _, child := range node.children {
+			if key := child.firstBrowserDecision(); key.id != "" {
+				row.attention = key
+				break
+			}
+		}
+	}
+	m.rows = append(m.rows, row)
+	for _, report := range m.browserReportRows(row.key.ref.SessionRef()) {
+		report.depth = depth + 1
+		report.section = fleetview.GroupHeading(node.heading)
+		m.rows = append(m.rows, report)
+	}
+	if !disclosed {
+		return
+	}
+	if hasShellChildren {
+		for i := range s.RawPanes {
+			pane := &s.RawPanes[i]
+			raw := s.RawTerminal(*pane)
+			title := "terminal"
+			if pane.CWD != "" {
+				title += " " + path.Base(pane.CWD)
+			}
+			m.rows = append(m.rows, browserRow{key: browserRowKey{kind: browserRaw, ref: raw.Reference, id: raw.Generation}, owner: &node.row, section: row.section, depth: depth + 1, title: title + " · " + pane.PaneID, detail: pane.Command + " · " + pane.CWD})
+		}
+	}
+	if !canRead {
+		return
+	}
+	appendDecision := func(q api.ReviewInteraction, at int, epoch string, target api.ReviewTarget) {
+		key := row.key
+		key.kind, key.id, key.epoch = browserDecision, q.ID, epoch
+		title := requestTitle(&q)
+		if q.Message == "" && len(q.Fields) == 0 && decision.ID == q.ID && s.TerminalStatus.Interaction.Request() {
+			title = s.TerminalStatus.Interaction.RequestText()
+		}
+		r := browserRow{key: key, owner: &node.row, target: target, workID: q.WorkID, title: title, section: row.section, detail: "needs input", depth: at}
+		if q.ResponseMode == "message" {
+			r.detail = "optional question"
+		} else {
+			r.attention = key
+		}
+		m.rows = append(m.rows, r)
+	}
+	if decision.Valid() && (page == nil || !page.requests[decision.ID]) {
+		appendDecision(api.ReviewInteraction{ID: decision.ID}, depth+1, decision.Epoch, api.ReviewTarget{})
+	}
+	if page == nil || page.epoch == "" {
+		return
+	}
+	for _, q := range page.decisions {
+		appendDecision(q, depth+1, page.epoch, page.target)
+	}
+	var appendTask func(*browserTaskNode, int)
+	appendTask = func(n *browserTaskNode, at int) {
+		w := n.item
+		key := row.key
+		key.kind, key.id, key.epoch = browserTask, w.ID, page.epoch
+		r := browserRow{key: key, owner: &node.row, target: page.target, section: row.section, workID: w.ID, title: n.label, suffix: n.suffix, detail: w.Kind + " · " + w.State, depth: at, hasChildren: len(n.children)+len(n.requests) > 0}
+		if n.request != "" {
+			r.attention = key
+			r.attention.kind, r.attention.id = browserDecision, n.request
+		}
+		m.rows = append(m.rows, r)
+		if m.workExpanded[key] {
+			for _, q := range n.requests {
+				appendDecision(q, at+1, page.epoch, page.target)
+			}
+			for _, child := range n.children {
+				appendTask(child, at+1)
+			}
+		}
+	}
+	for _, root := range page.tasks {
+		appendTask(root, depth+1)
+	}
+}
+
+func (m *model) openBrowserEntry(row browserRow) tea.Cmd {
+	return m.openBrowserTab(row, 0)
+}
+
+func (m *model) openBrowserTab(row browserRow, number int) tea.Cmd {
+	if row.key.kind == browserSession {
+		owner := m.rowForReference(row.key.ref)
+		if owner == nil || sessionBrowserRow(owner).key != row.key {
+			m.fail("the selected session changed")
+			return nil
+		}
+		return m.openTab(row.key.ref, number)
+	}
+	owner := m.rowForReference(row.key.ref)
+	if owner == nil || !owner.Available {
+		m.fail("the selected session is unavailable")
+		return nil
+	}
+	if row.key.kind == browserRaw {
+		if i := slices.IndexFunc(owner.Session.RawPanes, func(p api.RawPane) bool { return p.PaneID == row.key.ref.PaneID && p.Generation == row.key.id }); i >= 0 {
+			return m.openShellTab(owner, owner.Session.RawPanes[i], number)
+		}
+		m.fail("the selected shell has changed. choose a current pane.")
+		return nil
+	}
+	if row.key.actor != sessionBrowserRow(owner).key.actor || row.key.ref != owner.Session.Ref.Reference || !managedSession(owner.Session) {
+		m.fail("the selected writer has changed")
+		return nil
+	}
+	if row.key.kind == browserDecision && row.target.Thread == "" {
+		key := row.key
+		m.wantedDecision = &key
+		m.inform("checking the selected request…")
+		return m.readBrowserWork(owner)
+	}
+	visit := passageWorkVisit{target: row.target, epoch: row.key.epoch, id: row.workID}
+	if row.key.kind == browserDecision {
+		visit.interaction = row.key.id
+	}
+	return m.openManagedTab(owner, number, &visit)
+}
+
+func (m *model) rowDisclosed(row browserRow) bool {
+	if row.key.kind == browserSession {
+		id := row.key.ref.SessionRef()
+		return m.expanded[id] || m.view.kind == viewSearch && m.tree[id] != nil && m.tree[id].searchOpen && !m.searchCollapsed[id]
+	}
+	return m.workExpanded[row.key]
+}
+
+func (m *model) refreshBrowserWork(machine string) tea.Cmd {
+	var cmds []tea.Cmd
+	for key := range m.workCatalog {
+		if key.ref.Machine != machine {
+			continue
+		}
+		row := m.rowForReference(key.ref)
+		if row == nil || !row.Available || sessionBrowserRow(row).key != key {
+			delete(m.workCatalog, key)
+			for w := range m.workExpanded {
+				if w.ref == key.ref && w.actor == key.actor {
+					delete(m.workExpanded, w)
+				}
+			}
+			continue
+		}
+		if m.managed == nil && m.rowDisclosed(sessionBrowserRow(row)) {
+			cmds = append(cmds, m.readBrowserWork(row))
+		}
+	}
+	return tea.Batch(cmds...)
+}

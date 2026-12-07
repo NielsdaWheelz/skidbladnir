@@ -11,12 +11,10 @@ import (
 	"syscall"
 )
 
-// terminalExec becomes the new tmux pane's shell. Its one producer is
-// tmux.TerminalCommand in this binary: base64url cwd, the opaque agent launch
-// (or ""), base64url shell, a shell hostconfig.Resolve validated. The shell's
-// startup hook enters the directory and decodes the launch through agent-exec.
+// terminalExec starts the host-configured login shell. A raw shell also supplies
+// the names inherited from its own workspace, as its private tmux server is shared.
 func terminalExec(arguments []string) error {
-	if len(arguments) != 3 {
+	if len(arguments) != 3 && len(arguments) != 4 {
 		return errors.New("invalid terminal invocation")
 	}
 	cwd, err := base64.RawURLEncoding.DecodeString(arguments[0])
@@ -31,12 +29,23 @@ func terminalExec(arguments []string) error {
 	if err := os.Setenv("SHELL", shell); err != nil {
 		return err
 	}
-	// Drop launch markers inherited from the pane's parent; this shell gets fresh ones below.
+	var allowed map[string]bool
+	if len(arguments) == 4 {
+		names, err := base64.RawURLEncoding.Strict().DecodeString(arguments[3])
+		if err != nil {
+			return err
+		}
+		allowed = make(map[string]bool)
+		for name := range strings.SplitSeq(string(names), "\x00") {
+			allowed[name] = true
+		}
+	}
+	// Drop stale server globals and launch markers before setting new ones.
 	environment := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
-		return strings.HasPrefix(name, "SKIDBLADNIR_STARTUP_") || slices.Contains([]string{"SKIDBLADNIR_SHELL",
+		return allowed != nil && !allowed[name] || name == "SKID_RAW_ANCHOR" || name == "SKID_RAW_PANE" || strings.HasPrefix(name, "SKIDBLADNIR_STARTUP_") || slices.Contains([]string{"SKIDBLADNIR_SHELL",
 			"SKIDBLADNIR_AGENT", "SKIDBLADNIR_CLAUDE_COMMAND", "SKIDBLADNIR_CONNECTION", "SKIDBLADNIR_TERMINAL_CONTEXT",
-			"SKID_REPLY_TO", "SKID_MANAGED_SOCKET", "SKID_MANAGED_RESULTS", "SKID_MANAGED_PROVIDER", "SKID_REVIEW_THREAD", "SKID_REVIEW_CUTOFF", "SKID_REVIEW_EVIDENCE", "SKID_REVIEW_SETTINGS"}, name)
+			"SKID_REPLY_TO", "SKID_MANAGED_EXECUTION", "SKID_MANAGED_SOCKET", "SKID_MANAGED_RESULTS", "SKID_MANAGED_PROVIDER", "SKID_RESUME_THREAD", "SKID_RESTORE_ARCHIVE", "SKID_LAUNCH_ID", "SKID_REVIEW_THREAD", "SKID_REVIEW_CUTOFF", "SKID_REVIEW_EVIDENCE", "SKID_REVIEW_SETTINGS"}, name)
 	})
 	environment = append(environment,
 		"SKIDBLADNIR_SHELL=1",

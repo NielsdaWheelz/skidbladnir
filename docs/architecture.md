@@ -28,8 +28,8 @@ semantics, topology and trust. Most mechanisms below follow from five constraint
    terminal bytes, and one machine's failure fences only its own rows and
    actions; the hub is a dependency of edits, enrolment and attention only
    ([§3](#3-topology-and-trust)).
-4. Status, attention, usage and remote context are sampled inference: evidence
-   for a human, never authority for an effect, which re-reads what it needs
+4. managed status comes from the worker. attention, account usage and remote
+   context are observations. each effect rechecks its own admission
    ([§7](#7-observation-and-agent-control)).
 5. One owner, one trust domain: the tailnet plus one bearer per device
    ([trust](#trust-invariants)).
@@ -46,7 +46,7 @@ The former [implementation rules](https://github.com/NielsdaWheelz/skidbladnir/b
 
 From a desktop browser, the CLI or the phone the owner can: see every tmux session
 of every enrolled computer in one collection, with its machine, its foreground
-provider and account when recognized, and its inferred status; create a terminal,
+provider and account when recognized, and the status its worker reports; create a terminal,
 or a configured profile's agent, on an explicit machine and directory, or a
 terminal beside an existing session; create quiet child sessions under an exact
 parent on any enrolled machine, browse their tree, and transfer a running subtree or make it top-level; attach the same tmux client view the laptop
@@ -58,12 +58,10 @@ pointer; see, beside an attached terminal in a window of 162 columns or more,
 what git holds in the session's folder and which sessions share it; read a changed file’s diff on its checkout host and open a local folder in a configured editor; interrupt or close an exact,
 confirmed session or a confirmed whole branch; read, write and wait on terminals
 from the CLI; exchange addressed
-peer messages; submit a profile-backed
-assignment through the paired gateway and receive its native result in jarvis;
+peer messages; start or steer a turn, queue a separate turn and return the bound answer through the same gateway to any caller;
 choose native model/effort options for a supported profile launch;
 be notified when an agent needs input or is ready again; and rebuild a
-lost tmux workspace with exact-ID native conversation resume requests from its
-private checkpoint, using current configured commands.
+lost tmux workspace with provider-confirmed managed conversation ids from its private checkpoint. a lost pre-cutover native pane ends as an ordinary shell.
 
 skid remembers the most recent 5h, general 7d and Fable readings from the
 enrolled machines for each Claude account. on client usage reads, a gateway
@@ -90,30 +88,33 @@ see [account quota](#account-quota-and-usage) and [desktop usage](#desktop-usage
 - Provider credentials stay on their host. They never enter clients, push
   messages or skid state.
 - A gateway or client restart re-lists surviving tmux; it never replays input.
-- A peer reply names one live foreground lifetime. A delegated job reports
-  one bound native turn's result, held on the worker host until jarvis acknowledges
-  its durable copy. Both devices can operate the same worker in tmux.
+- a peer reply names one live foreground lifetime. a requester can collect the answer from its bound provider turn. the execution host retains the result until that requester acknowledges its durable copy.
 - the native user service manager supervises tmux independently of the gateway.
   gateway restart, crash and gateway-only updates preserve terminal processes;
   clients can reattach after their gateway connection closes.
 - an explicitly requested runtime restart validates the selected server's checkpoint
   before shutdown and uses ordinary recovery to reconstruct its workspace. this
   restarts processes; it does not preserve in-flight commands or unsaved memory.
-- After proven tmux loss, recovery may use an inferred conversation ID. Ties stay
-  unresolved; unusable targets become explained shells. Native resume success is
-  never inferred from dispatch ([recovery](#8-workspace-recovery)).
+- after proven tmux loss, the host can reopen a conversation whose worker
+  confirmed its id and whose writer claim it can acquire. a lost native pane
+  becomes an ordinary shell. [workspace recovery](#8-workspace-recovery)
 
 ### Non-goals
 
-Provider conversation search, history, inboxes or generic hooks; chat UI;
-copied provider history; transcript-derived semantic state; task-success
-judgments; durable receipts or replay for arbitrary terminal input; a worker
-queue, scheduling, a mailbox, autonomous orchestration; execution proxying; cross-machine move, broadcast, failover or
-wake; automatic hub election; durable inventory; quota enforcement, reset purchases, automatic redemption
-or general account administration; project or repository discovery; git
-writes; git outside the folder a session's pane stands in; arbitrary host setup
-or tailnet policy automation; terminal embedding
-in another app; containment between agents of one user; multi-user anything.
+the provider owns conversation history, tool execution, goals and scheduling.
+skid presents qualified local controls, searches the provider's retained
+history and keeps a bounded window of visible output for each living pane.
+the provider determines what survives a full close. [managed session contract](managed-session-parity.md)
+
+outside this scope lie a separate permanent transcript archive, an independent
+agent scheduler or mailbox, inferred task success, delivery guarantees for
+arbitrary terminal keystrokes, cross-machine execution failover, automatic hub
+election, general account administration and multi-user
+isolation. existing fleet limits also cover broadcast, wake, cross-machine
+move, durable inventory, quota enforcement, reset purchases and automatic
+redemption. checkout operations address the selected local repository.
+general host setup, tailnet policy changes and terminal embedding in other
+apps remain outside this scope. provider-hosted cloud controls stay with the provider.
 
 A new capability needs an explicit scope and acceptance decision by the owner.
 Removing code authorizes nothing.
@@ -156,8 +157,8 @@ carries one catalogue key; the key seeds its seal and never its tmux name.
 - **Foreground**: the pane terminal's foreground process-group leader, one kernel
   sample. Exec keeps PID and start identity, so only an equal before/after
   bracket proves a foreground unchanged.
-- **Agent**: a foreground recognized as Codex or Claude. **Profile**: a named shell
-  command from the hub's YAML, optionally with a provider and account home. A
+- **Agent**: a managed Codex or Claude foreground. **Profile**: a named config entry.
+  a coding launch resolves its router alias, provider and account home. A
   session's **launch profile** (`@skid_profile`) records what created it; an
   agent's **observed profile** is the configured home its environment names.
   Neither stands in for the other.
@@ -166,9 +167,12 @@ carries one catalogue key; the key seeds its seal and never its tmux name.
   ([remote context](#remote-context)).
 - **Inventory**: one sample of every session of one admitted server lifetime, with
   each agent's terminal status. A sample, not an atomic snapshot.
-- **Terminal status**: independent activity, interaction and notice facts with a
-  source and a closed reason, inferred from the current screen
+- **Terminal status**: activity, interaction and optional account attention
+  reported by the managed worker, or a reason the current status is unknown
   ([terminal status](../internal/api/status.go)).
+  a surviving pre-cutover native pane is an ordinary terminal. inspect and
+  inventory give it unknown agent status. its exact pane remains available for
+  explicit raw terminal input and reads.
 - **Dwarf**: a session's catalogue key in `@skid_character`
   ([dwarves](#dwarves)). **Group**: an optional label in `@skid_space_b64`
   ([groups](#groups)). **View**: one of needs input, all, a named group or
@@ -234,11 +238,11 @@ Desktop clients and the phone call every gateway directly.
    `MachineIdentityMismatch`, discloses no handle, and reaches no tmux, body or
    upgrade. Session rows carry no machine: a client labels rows with the gateway
    it addressed, so no gateway speaks for another.
-6. One trusted user. Agents run as their host user; skid claims no containment
-   against a same-user process. Client state is private to the login user:
-   `fleet.json` and `machine-handle` are read only as `0600` regular files, so
-   another Unix user, such as jarvis's system service, has no supported access
-   ([jarvis's record](https://github.com/NielsdaWheelz/jarvis/blob/f397031fe089b90c601dcadbbc0d5ab0fc98d3a2/docs/issues/skid-installed-state-access.md)).
+6. agents run as the trusted host user. the skid cli reads `fleet.json` and
+   `machine-handle` as private `0600` files. jarvis's installer mounts the
+   enrolled state read-only with ownership mapped to its service uid and
+   verifies the matching cli under that identity.
+   [jarvis installer](https://github.com/NielsdaWheelz/jarvis/blob/ff8425015e6262949754edd031e905fdf8a3f68d/deploy/install-agent-client)
 7. Logs are content-free ([operations](#logs)).
 
 Accepted limits: tailnet TLS plus bearer is the whole defence. Nothing signs fleet
@@ -435,10 +439,9 @@ version: 1
 profiles:                    # ordered; [] is valid and the installed default
   - name: work               # profile key
     label: "codex · work"    # defaults to name
-    command: codex-work      # opaque shell text, run once in the destination shell
-    provider: codex          # optional observation metadata: codex | claude
+    command: codex-work      # alias accepted by the installed agent router
+    provider: codex          # codex or claude for an agent launch
     home: ~/.codex-work      # optional; requires provider
-    resume_command: 'codex-work resume "$1"' # optional; recovery only
 # shell: /bin/zsh            # absolute bash or zsh; default: each host's login shell
 # terminal: apple-terminal   # mac notification clicks: apple-terminal | ghostty
 # default_machine: laptop    # desktop creation default, by machine name
@@ -451,8 +454,9 @@ profiles:                    # ordered; [] is valid and the installed default
 1. Strict human ingress: at most 64 KiB, one document, unknown or duplicate keys
    and wrong types refused, then field rules with path-named errors. There is no
    `hub` or `machines` key, no per-machine override, include, interpolation,
-   credential, endpoint override or provider preflight. `command`,
-   `resume_command` and `editor` are ordinary shell text. Every host reads the
+   credential or endpoint override. an agent profile's `command` selects an
+   installed router alias. the host qualifies it before each birth or resume.
+   `editor` is shell text. Every host reads the
    same `shell`, `terminal`, `default_machine` and `editor`; `editor` runs on the
    computer showing the browser ([browser](#browser)), as `terminal`
    serves the Mac that takes a notification click.
@@ -585,22 +589,25 @@ version counts as qualified only after requalification. See the
    immutable settings and are guarded in tmux.
 6. A mutation is attempted once. Lost completion is `unknown` and never replayed,
    rolled back or compensated; clients reconcile from a later inventory.
-7. Terminal status describes only the current screen of a freshly recognized local
-   agent. A failed stage is `unavailable`, ambiguity is `unknown`, and neither is
-   converted into the other. Shells, remote and unrecognized panes are never
-   classified.
-8. An observation describes its row's exact target: session, pane, pane PID,
-   screen size, alternate screen and foreground. A reused detection is valid only
-   while that key proves the screen unchanged.
+7. terminal status describes the managed worker's report. ordinary terminals,
+   surviving pre-cutover provider panes and ssh or mosh foregrounds have unknown
+   agent activity. an unavailable observation distinguishes a timeout, a failed
+   foreground sample, a failed worker status read and a worker that reports
+   itself unavailable. an account attention reason and optional usage reset
+   come from the worker. fleet account quota is a separate read.
+8. an agent observation is bound to the row's session lifetime, pane and
+   foreground process. the host checks the managed worker protocol and
+   re-proves the tmux server lifetime after collection.
 9. One pane's failure or refusal never fails another pane or the inventory. Only
    required facts (the tmux snapshot, normalization, the lifetime proof, the
    budget) fail a host's inventory.
 10. inventory projects the live terminal. explicit passage review reads visible managed
     provider items on request and binds input to the exact foreground and thread.
-    recovery stores selected ids, profile/home scope and evidence source privately. it reads bounded native metadata and
-    invokes the owner's exact-ID shell command; it stores no titles or history.
-    the only account operations are the read-only codex daemon read and the
-    native claude usage read in [§9](#account-quota-and-usage).
+    recovery records the thread id reported by the observed worker and its
+    provider and account. the host checks writer ownership before reopening it.
+    account quota reads follow [§9](#account-quota-and-usage). the qualified
+    provider diagnostics use typed conversation controls. the account daemon
+    or supervisor is a separate read from the managed worker's process.
 
 ### Inventory
 
@@ -609,10 +616,9 @@ and projection; a late or failed required step is `500 InternalError`, never a
 partial answer.
 
 1. Read: one `-N source-file -` script prints `B`, an inherited-definition probe
-   (`show-options -q` at `-s`, `-g` and `-g -w` for the five session keys), one
-   `list-sessions -F` record per session (8 builtins, the five keys as
-   `#{q:@skid_…}`, the active pane's width, height, alternate flag and window
-   activity), the probe again, then `E`. Any probe line triggers one more exec
+   (`show-options -q` at `-s`, `-g` and `-g -w` for the six session keys), one
+   `list-sessions -F` record per session (eight builtins and six keys as
+   `#{q:@skid_…}`), the probe again, then `E`. Any probe line triggers one more exec
    reading local options per session. Fields are `#{q:}`-quoted with an unescaped
    `|` terminator and decoded before record boundaries; duplicate IDs and bad
    required fields are rejected; a transcript is bounded at 8 MiB, and overflow
@@ -625,13 +631,10 @@ partial answer.
    admission retains its source/target error semantics.
 3. Normalization, under the gate: dwarf repair, then automatic naming. A write
    projects only when tmux printed its applied marker.
-4. Projection, outside the gate: per row one foreground sample (agent, observed
-   profile, connection); then enrichment under one shared 2 s deadline: screenless
-   statuses and reused detections, one capture batch for every remaining agent
-   pane, and per-pane observation for each refused block
-   ([capture batching and reuse](../internal/agentcontrol/enrich.go)). A batch
-   without a bracketed transcript falls back per pane and re-proves the lifetime
-   once.
+4. projection, outside the gate: sample the foreground of each row. query managed
+   worker sockets in parallel under one shared two-second deadline. ordinary
+   terminals and ssh or mosh connections carry an unknown agent status.
+   re-prove the tmux server lifetime after the collection.
 5. Envelope `{machine:{handle, platform}, observedAt, recovery, profiles,
    sessions}`; `observedAt` is taken after normalization; rows arrive in numeric
    tmux-ID order, and clients own display order.
@@ -639,12 +642,13 @@ partial answer.
 A row is `tmuxId, activePaneId, tmuxName, nameMode, identityToken,
 character{key,displayName}, attachedClients, terminalStatus, status` plus optional
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
-connection{transport,id?}, objective, group, cwd, activeCommand,
-terminalFooter`. `status` is the host-rendered presentation
+connection{transport,id?}, objective, group, cwd, activeCommand`. `status` is the host-rendered presentation
 ([status presentation](../internal/api/status.go)). A
-row describes the current window's active pane, so one session is one card;
-addressing other panes would need its own pane-level discovery. A connection row
-has no agent and no cwd. `attachedClients` is tmux's `session_attached`. A profile
+row describes the current window's active pane. optional `rawPanes` lists every
+verified skid shell in the session, with its pane id, generation, window id and
+indices, cwd and foreground command. a connection row has no agent or cwd.
+`attachedClients` counts direct workspace clients plus viewers of its owned
+panes. each shell’s permanent tmux anchor contributes zero. a profile
 is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
 
@@ -657,11 +661,15 @@ can show a renamed profile or omit a profile that no longer matches the process.
 
 ### Creation
 
-`POST /v1/sessions` takes `{kind:"agent", profile, cwd, optionalTmuxName?,
-objective?, group?, model?, effort?}` or the same with `kind:"terminal"` and no
-profile/model/effort;
-`POST /v1/sessions/{tmuxId}/shell` takes `{identityToken}`. Both answer
-`201 {observedAt, session}`. Terminal creation works with zero profiles.
+create an agent with `PUT /v1/agent-sessions/{launchId}`. the request names
+the session protocol, profile and folder. a saved conversation adds its
+provider, account and thread. `GET` on that id observes the birth. first
+input has its own id. people and jarvis use the same route. [launch contract](managed-session-parity.md)
+
+`POST /v1/sessions` creates an ordinary terminal with `kind:"terminal"`.
+`POST /v1/sessions/{tmuxId}/shell` opens a terminal beside an existing
+session. both terminal routes return `201 {observedAt, session}` and work
+with zero agent profiles.
 
 1. Validation precedes any tmux effect: cwd (exact `~` or `~/…` under the service
    home, else absolute, cleaned, at most 4,096 bytes, no C0/C1, U+2028/2029 or
@@ -670,10 +678,9 @@ profile/model/effort;
    an objective of 1–240 unicode scalar values in NFC, excluding C0/C1 controls,
    U+2028, U+2029 and bidi controls, and a canonical group label. A present but empty name, objective or group is
    invalid; null is absent. Optional model (1–255 UTF-8 bytes) and effort (1–64)
-   reject controls and edge whitespace. With either option, the session manager
-   requires a codex/claude profile and one plain executable command that forwards
-   native arguments; compound commands refuse before tmux with `InvalidRequest`
-   and `not_sent`. Omitted options leave any configured command unchanged.
+   reject controls and edge whitespace. the execution host resolves the router
+   alias, native executable, worker and qualified launch options before tmux
+   creation. an unsupported agent profile reports setup required.
 2. One `new-session` queue creates the session, stamps the epoch if absent, sets
    `@skid_profile` (agent only), `@skid_auto_name_b64` (omitted name only),
    `@skid_character`, the encoded objective and group when supplied, and prints the
@@ -692,18 +699,13 @@ profile/model/effort;
 4. `shell-init`, sourced at the end of bash and zsh login startup, runs once in the
    intended shell before its first prompt: it removes itself and the startup
    variables, enters the cwd (on failure it reports and stays home), and for an
-   agent launch requires TTY stdin and stdout, decodes the profile's command text
-   through `agent-exec` and evaluates it once. Re-sourcing and subshells cannot
-   replay it. The agent is an ordinary foreground child: its exit, failure or
-   `/exit` returns to the same shell; `exec` and `exit` keep their meaning.
-5. Explicit launch options append separately shell-quoted native arguments to that
-   forwarding command: codex `--model VALUE` and `-c model_reasoning_effort=STRING`
-   (TOML string encoding first); claude `--model VALUE` and `--effort VALUE`.
-   skid adds no account variables, daemons or hooks. Aliases, functions, wrappers
-   and provider settings retain their authority; the profile command must forward
-   arguments. Native support and entitlement are the provider's verdict after
-   creation; skid validates no provider model catalog or effort enum. Observation
-   metadata never changes execution; a tmux name never reaches a provider.
+   agent launch requires tty stdin and stdout. the shell runs the host-built
+   launch command once. the worker runs in the foreground and its exit returns
+   control to the shell.
+5. the router selects the profile's account and rechecks the executable and
+   worker at dispatch. model, effort, additional directories and the exact
+   resume target enter through the managed launch contract. the selected
+   provider and its worker supply the effective settings.
 6. shell-here reads the source once (lifetime, active pane, its PID and cwd, local
    group), refuses an SSH or mosh foreground or an unavailable cwd with
    `WorkingDirectoryUnavailable`, and creates a terminal there in that group, its
@@ -718,32 +720,27 @@ profile/model/effort;
 
 ### Attach and handoff
 
-`GET /v1/sessions/{tmuxId}/terminal` upgrades to the terminal WebSocket
-([wire](#gateway-wire-invariants)) for the session the `Skidbladnir-Session-Identity`
-header names.
+both shell creation actions start a login shell in a single-pane session on the
+host's private tmux server. its workspace pane holds a permanent attached client.
+the shell inherits the outer workspace's tmux identity and its history limit at
+birth. direct ssh and mosh retain native navigation. a shell created outside skid
+is available through direct tmux. a custom tmux binding that reads the outer
+pane's cwd sees the anchor's directory after the shell changes directories.
 
-1. The gateway resolves the lifetime before upgrading. The client's first text frame
-   must be a valid `Resize` within 5 s, before any PTY or tmux client exists; an
-   invalid, oversized, late or closed start creates nothing, and an initial
-   `Detach` closes cleanly. The PTY starts at that size.
-2. One tmux client, `-u -T RGB` under `TERM=xterm-256color`, runs
-   `attach-session -E -t $N` inside a guard pinning the session lifetime and
-   requiring effective `window-size latest`, `destroy-unattached off` and
-   `detach-on-destroy on`; otherwise the gateway sends
-   `TerminalConfigurationUnsupported` before `Hello`. Attachment creates no
-   session, group or option and changes none.
-3. Startup and lifetime contexts are distinct: admission and readiness (25 ms
-   polls, at most 5 s) use startup; cancelling a finished startup never kills the
-   owned client.
-4. Before sending terminal bytes, the gateway reads the owned tmux client's
-   attached count. The client must still have its pinned tty, server lifetime
-   and session. A failed read sends `ReconnectRequired`. A successful read sends
-   `Hello {attachedClients}` and supplies the initial count for presence.
-5. Presence reads the owned client every 2 s and sends `Presence` on change; a
-   session switch closes the connection on detection, not atomically. Detach, loss
-   or shutdown closes only the owned PTY and client; the session and its processes
-   are never destroyed by detach. Laptop and phone share navigation and
-   latest-client sizing, so a grid change on either resizes the shared window.
+1. the authenticated `GET /v1/sessions/{tmuxId}/terminal` request carries the
+   inventory session identity, selected pane id and generation. the gateway
+   confirms both pane headers in the upgrade. the first frame is a valid resize
+   within five seconds. a failed opening creates no viewer pty.
+2. the gateway rechecks workspace membership, anchor, shell generation and the
+   single-pane layout before attaching a native client. the first server frame
+   is `Hello` with the current workspace client count. presence is sampled every
+   two seconds. each viewer owns one pty. disconnect releases only that viewer.
+3. input and resize follow the selected shell across outside focus changes.
+   viewers of the same shell share its application size. other panes retain
+   their dimensions. shell history and alternate-screen reads come from the
+   actual shell. removal or external replacement of the workspace anchor ends
+   that generation. cold recovery starts a new shell in its saved directory
+   with a fresh generation. reconnecting to a live generation retains its editor.
 
 ### Naming
 
@@ -856,9 +853,11 @@ obsolete generations and closes leaf first. an unprepared raw close refuses a
 parent or undecided membership. uncertainty stops dispatch. a delayed unlink
 cannot retire a later registration for the same child.
 
-branch writers preflight protocol 2. the host requires it on branch operations,
-parented creation and fenced close. older writers receive `409 BranchProtocolMismatch`
-before dispatch. ordinary root creation and unrelated features remain available.
+branch writers preflight protocol 3. the managed agent cutover fences previous
+callers before they can reserve a parent for a rejected legacy launch. the host
+requires the protocol on branch operations, parented creation and fenced close.
+older writers receive `409 BranchProtocolMismatch` before dispatch. ordinary
+root terminal creation remains available.
 the branch route accepts `inspect`, `reserve`, `complete`, `prepare`, `release`,
 `unlink`, `set-parent`, `edit-status` and `abort-edit`. the wire types are in
 [branch.go](../internal/api/branch.go).
@@ -917,9 +916,9 @@ across restore.
 
 | Package | Owns |
 | --- | --- |
-| `tmux` | Every tmux invocation: guarded effects, inventory and capture batches, attachment, workspace capture and reconstruction, literal encoding |
+| `tmux` | Every tmux invocation: guarded effects, inventory, explicit text capture, attachment, workspace capture and reconstruction, literal encoding |
 | `sessions` | Lifetimes and token admission, inventory normalization and projection, creation, naming, dwarves, group writes, terminal targets and input, recovery policy |
-| `agentcontrol` | Inventory enrichment and reuse, the pure classifier, inspect, read, guarded send and stop |
+| `agentcontrol` | worker status collection, inspect, explicit terminal input and managed peer addresses |
 | `agentruntime` | Profile resolution, provider recognition, account attribution and scope |
 | `process` | Kernel foreground, environment, cwd and boot identity: Linux `/proc`; Darwin `KERN_PROC`, `KERN_PROCARGS2`, `proc_pidinfo` and `proc_pidpath`, never parsed `ps` |
 | `group`, `catalog` | Label grammar and order; the frozen dwarf catalogue |
@@ -934,81 +933,46 @@ events: `Session.Created`, `Session.Killed`, `Terminal.ObservationFailed`,
 
 ### Host accepted limits
 
-- Inferred status can be wrong, five-second sampling misses brief transitions,
-  and conservative unknown delays or loses idle; the grammars list each provider's
-  costs and accepted false claims.
-- Launchers hide providers ([issue](issues/provider-wrapper-recognition.md));
-  deleted images are not recognized.
+- five-second sampling misses brief transitions.
 - Names follow titles only while some client inventories the host; titles lose
   punctuation and Unicode; a rename away and back between samples is undetectable.
 - Window- or pane-local `@skid_*` definitions shadow undetected.
 - Remote context is unknown without forwarding, integration or a unique answer,
   and unavailable under an inner tmux or screen.
-- Reuse and recovery residuals live in their specs.
+- recovery residuals live in its spec.
 
 ## 7. Observation and agent control
 
 ### Terminal observation
 
-The [status model](../internal/api/status.go) defines the status meaning.
-The [observer](../internal/agentcontrol) classifies screen regions and gates sends.
-The [wait predicates](../internal/fleetclient/wait.go) match the resulting status.
+the gateway samples status only from the selected managed worker's socket.
+an ordinary terminal, including an old provider pane, carries unknown agent
+activity and interaction. ssh and mosh keep their connection metadata.
 
-1. Recognition: an executable whose base name is `codex` or `claude`, or a direct
-   child of the canonical `~/.local/share/claude/versions` (resolved per call;
-   Linux's ` (deleted)` suffix never matches), which outranks the name. Only the
-   process-group leader is examined and argv is never read, so an npm or
-   waiting-shell launcher hides its provider. Older images keep matching after a
-   launcher relink: launch configuration is not recognition.
-2. Account attribution: the one same-provider profile whose canonical home is
-   `CODEX_HOME` or `CLAUDE_CONFIG_DIR`, else absolute `HOME/.codex` or
-   `HOME/.claude`, from the foreground's environment; none or several is unknown,
-   never the launch label. The read keeps only those keys and
-   `SKIDBLADNIR_CONNECTION`, is bounded at 1 MiB, rejects incomplete or duplicate
-   records, and closes with an equal foreground sample; a change discards the
-   whole sample.
-3. Focused observation: one guarded read of screen size and alternate state, one
-   guarded queue capturing each selected row with its own `capture-pane -p -e`
-   while that read holds, then a foreground re-sample against the session's own.
-   Inspect, guarded send and the enrichment fallback share it. An expired or
-   cancelled context is `observation_timeout` at any stage; a target change is an
-   error for explicit operations and `capture_failed` in inventory.
-4. The classifier is pure; a classifier defect panics, confined to its request,
-   and is never reported as unavailable.
-5. `api.PresentStatus` is the one presentation
-   ([status presentation](../internal/api/status.go)):
-   the gateway sends it as each row's `status` and Go clients call it.
-6. a successful local sample can supply `terminalFooter` (1–1,024 bytes, no
-   `Cc`, `Cf`, `Zl` or `Zp`, no edge whitespace). a failed or changed
-   capture withdraws it. display extraction is independent of status,
-   composer and classification rules. account usage travels on the
-   profile-usage route.
-   the [statusline parser](../internal/agentcontrol/statusline.go) specifies the
-   admitted text. examples appear in the archived grammars
-   ([Codex §8](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-codex.md#8-displayed-statusline-items),
-   [Claude §7](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-claude.md#7-displayed-statusline-suffix)).
-   `terminal/inspect` carries status only.
-7. Every unavailable observation logs `Terminal.ObservationFailed` with its reason
-   and duration.
+the inventory collects managed status under one deadline. inspect admits its
+exact lifetime and pane, then queries the worker for status and, when requested,
+managed review controls. a socket failure or deadline returns an unavailable
+status. the gateway logs its reason and duration without screen content.
+
+the gateway and go clients share [status presentation](../internal/api/status.go).
+account quota comes from the account usage routes.
 
 ### Terminal control
 
 `POST /v1/sessions/{tmuxId}/terminal/{op}` takes `{identityToken, paneId}` and only
 that op's members; the gateway checks shape and bounds once. Every op runs under
-10 s, and each tmux command stops waiting 100 ms after its context ends. Every
-terminal supports these ops whether or not an agent is present, and status
-uncertainty never disables stop or close.
+10 s, and each tmux command stops waiting 100 ms after its context ends.
+raw text, keys and interrupt-and-close apply to ordinary terminals. managed
+conversation input and controls use their typed routes.
 
 | Op | Members | Result | Contract |
 | --- | --- | --- | --- |
 | inspect | `explain?` | `{terminalStatus, diagnostics?:{rules}}` | Fresh resolve, one sample, 2 s; `rules` present iff explain, possibly empty; a failure after admission is `200` unavailable |
 | read | `maxBytes?` 1–32,768, default 16,384 | `{text, source:"terminal", scope:"terminal_history"\|"visible", truncated}` | The visible screen under an alternate screen, else the retained tail; a foreground change across the read is `TerminalUnavailable`; the newest text fitting one response |
 | address | `foreground?` | `{sender,digest}` | Resolve a named pane and its recognized foreground; a launch stamp must match the current process |
-| send | `text`, `initialProfile?` | `{method:"terminal", outcome:"written"\|"unknown"}` | Paste and Enter only if the sample admits it ([send admission](../internal/agentcontrol/terminal.go)); `initialProfile` also needs that observed profile, idle and no notice, else `initial_not_ready` |
 | text | `text` | Write receipt | Deliberate paste and Enter |
 | keys | 1–16 of `enter escape ctrl-c up down left right tab backspace page-up page-down` | Write receipt | Deliberate keys |
-| stop | None | Write receipt | One key, never repeated or escalated: escape to local Codex, ctrl-c otherwise |
-| close | None | `{interrupt:written\|not_sent\|unknown, terminal:closed\|not_closed\|unknown}` | Validate the lifetime, one stop, end owned connections, delete the exact session |
+| close | `closeId?, protocol?` | `{interrupt:written\|not_sent\|unknown, terminal:closed\|not_closed\|unknown}` | Validate the lifetime, send ctrl-c once, end owned connections, delete the exact session |
 
 Text is nonempty valid UTF-8 of at most 32 KiB, without NUL. `DELETE
 /v1/sessions/{tmuxId}` takes `{identityToken, closeId?}` and closes without the
@@ -1020,8 +984,8 @@ the guarantee is the exactness of the target, not semantic safety.
 1. Input is staged in a unique tmux buffer before the final foreground
    revalidation; paste (bracketed) and Enter run in one guarded branch that also
    requires a live pane; a refusal runs neither, and cleanup removes only that
-   buffer within 1 s. Provider-specific input (send, stop to an agent) revalidates
-   the agent and foreground; text and keys need terminal authority only.
+   buffer within 1 s. raw text and keys require the exact active pane of an
+   ordinary terminal.
 2. Bytes written prove terminal delivery only, not a program's or provider's
    acceptance, submission or completion. Ctrl-C and closure prove no cancellation.
    No step joins job control, the screen read and consumption, and no supervisor
@@ -1039,17 +1003,12 @@ the guarantee is the exactness of the target, not semantic safety.
    `SessionNotFound` or `SessionIdentityMismatch` end it `target_changed`. Provider
    exit or restart in the same pane is the same target.
 
-Peer replies use `POST /v1/peer-replies/{digest}` with literal text. The host
-resolves one recognized foreground lifetime and uses the ordinary guard.
-Delegation uses `PUT/GET/DELETE /v1/jobs/{id}`. GET can hold for 25 s and accepts
-one canonical `offset` for answer paging. The [delegation contract](agent-delegation.md)
-defines the worker and result lifetime.
+peer replies resolve an exact managed foreground and reserve a direct managed
+note. the address binds the machine, pane and process identity.
 
-Managed workers classify their status and ordinary composer through their local
-socket. Guarded sends join the same input path as the terminal and refuse a draft
-or request. Managed codex consumes ctrl-c. Ordinary explicit read, text and keys
-retain the terminal path. The managed process and its pending job are live only
-for their exact lifetime; workspace restore never resubmits an assignment.
+people, peers, asides and jarvis use the same managed session. the execution gateway reserves each launch uuid and claims the provider, account and thread before resume. an ambiguous native writer blocks a conflicting managed launch. a fresh terminal has a separate terminal-only creation route.
+
+the conversation home reserves an input or control uuid before the execution worker contacts the provider. enter starts or steers. tab queues a distinct turn. the worker serializes native queue admission where a provider can combine queued messages. live provider requests carry their own targets. clients show approvals and current work from the worker's observations. on loss, observing the original uuid can recover an action. a return includes the actual native turn and accepted user item. the caller checks its length and sha256 before acknowledging it. [managed session contract](managed-session-parity.md)
 
 Accepted limits: terminal input is not atomic with consumption; remote panes get
 generic controls only.
@@ -1158,11 +1117,12 @@ the restore algorithm and the failure vocabulary. The contract:
 3. restoration targets only a managed empty server, after validating destination
    readiness/settings and durably claiming the confirmed schema-2 recipe
    (`attempted=true`), and rebuilds final panes at their
-   saved local cwds. Recognized local agents use native-ID then title discovery;
-   unusable targets become explained shells. Each usable conversation launches
-   once through the current profile's `resume_command`, in the lowest numeric
-   eligible saved pane. links to a reconstructed window use its fresh tmux id,
-   even if its staging index changes. the final capture checks a classic tiled
+   saved local cwds. the checkpoint takes a managed thread id from the live
+   worker and verifies its host writer. on restore, the lowest eligible pane
+   gets the first claim on that provider, account and thread. a conflicting
+   holder, missing id or unavailable profile produces an explained shell.
+   a lost ordinary terminal returns as a shell. links to a reconstructed
+   window use its fresh tmux id even if the staging index changes. the final capture checks a classic tiled
    layout against the same bounds, nested splits and mapped panes on tmux 3.8.
    json layouts retain their additional fields, including previous-pane order.
    Reconstruction is never merged, rolled back or replayed.
@@ -1180,7 +1140,7 @@ the restore algorithm and the failure vocabulary. The contract:
    A checkpoint failure never
    changes a confirmed mutation's outcome.
 5. Every inventory carries `recovery {state:"tracking"|"recovered"|"delayed"|"broken",
-   savedAt?, failure?{at,phase,cause}, resume?{requestedPanes,inferredPanes,
+   savedAt?, failure?{at,phase,cause}, resume?{requestedPanes,
    skippedAgentPanes}, notice?{summary,action?}}`. Counts occur only in recovered
    and mean startup dispatch, never provider success. `savedAt` is the
    capture time of the last confirmed recipe. Ordinary observation/preparation/save
@@ -1424,7 +1384,7 @@ status can run the repository's clean filters.
   commits with hooks enabled. A commit includes what is on disk at staging,
   including changes by sharers while the message was written. The steps have
   independent time limits and kill their process groups on timeout. Resolve
-  uses guarded terminal send for the exact pane. PR creation generates its
+  submits a direct managed message to the exact pane. pr creation generates its
   text from the published range, then rechecks eligibility and the observed
   Git objects and forge target before sending through the host's authenticated
   `gh`. GitHub uses branch names, and the review follows later pushes. A
@@ -1447,7 +1407,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | Route | Section |
 | --- | --- |
 | `GET /v1/sessions` | [Inventory](#inventory) |
-| `POST /v1/sessions`, `POST /v1/sessions/{tmuxId}/shell` | [Creation](#creation) |
+| `PUT/GET /v1/agent-sessions/{launchId}`, `POST /v1/sessions`, `POST /v1/sessions/{tmuxId}/shell` | [creation](#creation) |
 | `PATCH /v1/sessions/{tmuxId}` | [Naming](#naming) |
 | `PUT /v1/sessions/{tmuxId}/group` | [Groups](#groups) |
 | `GET /v1/sessions/{tmuxId}/terminal` | [Attach and handoff](#attach-and-handoff) |
@@ -1472,7 +1432,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
    dispatched mutation is `unknown`.
 2. Each JSON document is declared once in Go: `internal/api` holds the inventory,
    session, terminal-operation, profile-usage and error documents and the vocabulary
-   they carry (terminal status, footer, name mode, recovery, account quota)
+   they carry (terminal status, name mode, recovery, account quota)
    with the host's status and recovery copy; pressure,
    directory, checkout, notification (`internal/attention`) and WebSocket
    (`internal/terminal`) documents belong to their producers. Kotlin declares its
@@ -1492,8 +1452,10 @@ own; `/v1/notifications/*` go to the hub's notifier.
    name conflict, machine mismatch or refused terminal input; 413 oversize; 422
    domain validation; 503 terminal service, hub or notification state unavailable; 500
    `InternalError`, content-free, for every unmodeled defect.
-5. The terminal WebSocket takes the inventory `identityToken` in
-   `Skidbladnir-Session-Identity`, never a query. Client text frames are
+5. the terminal websocket takes the inventory identity and shell binding in
+   `Skidbladnir-Session-Identity`, `Skidbladnir-Pane-Id` and
+   `Skidbladnir-Pane-Generation`. the upgrade confirms both pane headers.
+   client text frames are
    `Resize | Detach`, gateway text frames `Hello | Presence | Error`; binary frames
    carry PTY bytes both ways (`internal/terminal`). `TerminalConfigurationUnsupported`
    is a frame, not an HTTP error. One socket owns one tmux client; a write stalled
@@ -1516,7 +1478,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `SessionIdentityMismatch` | 409 | The token names another lifetime |
 | `SessionNotFound` | 404 | No such session |
 | `TerminalServiceUnavailable` | 503 | inventory/create cannot reach an admitted managed terminal runtime; creation is `not_sent` |
-| `TerminalTargetChanged`, `TerminalUnavailable`, `TerminalInputBlocked` | 409 | Terminal control; a blocked input's message names its reason (`dialog`, `draft`, `initial_not_ready` or `unknown`); there is no reason member |
+| `TerminalTargetChanged`, `TerminalUnavailable` | 409 | exact terminal control admission or availability |
 | `TerminalContextUnavailable` | 404 | No live registration |
 | `DirectoryListingUnavailable`, `DirectoryListingTooLarge`, `DirectorySearchUnavailable`, `DirectorySearchTooLarge` | 422 | Directories |
 | `CheckoutUnavailable` | 422 | Checkouts; the message is one of four sentences |
@@ -1548,6 +1510,14 @@ checkout. the browser presents facts from those observations.
 | `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation, the live visit, nine numbered tabs and the active tab number; the window's frame beside a visit (the rail, the dividers, the tab bar and the right sidebar), the tab bar in the table and over a managed reader, the sidebar's checkout read and clicks, and the editor child |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
 | `internal/compositor` | The private browser tmux server: launch, the stage's floating pane and its rectangle (`StageSize`), pane focus and pointer routing, stage lifetime, popups and every control call |
+
+### managed conversation screen
+
+the worker projects each native item into immutable visible bytes and optional step facts. a step id joins a call to its result without moving either item. body offsets refer to bytes in the complete item, including when the gateway serves a partial window. the worker reports turn state and recorded times alongside the page. the host clock also travels on unchanged responses and stays outside the revision fingerprint.
+
+the terminal derives stretches from main-thread prompts. fold state belongs to the viewer. the reader lays out graphemes, source ranges and inserted marks once per block and measure. painting, hit testing, selection and citations share those rows. expanding work changes which ranges can be selected. a citation keeps its original item and byte endpoints.
+
+the frame budgets rows for the transcript, composer or request panel, and current controls. full-screen auxiliary readers keep their own input. the header reads checkout identity at every width. a root stop uses the existing work receipt against the displayed session, pane, thread and epoch.
 
 ### Desktop concepts
 
@@ -1776,7 +1746,8 @@ History owns the saved reading position and focus for each return.
   to apply the hub's configuration (`POST /v1/local/apply`, 10 s, failure ignored;
   `skid status` reports it).
 - **Gateway calls**: every request carries `Authorization: Bearer` and
-  `Skidbladnir-Machine`; the terminal WebSocket adds `Skidbladnir-Session-Identity`.
+  `Skidbladnir-Machine`. the terminal websocket adds the session identity and the
+  two selected pane headers described in [attach and handoff](#attach-and-handoff).
   request bodies allow 64 kib. inventory and review responses allow 1 mib. other responses allow 64 kib.
   An operation has 15 s, a directory search 2 s, a remote-context pass 2 s, a hub
   call 3 s, a checkout read 5 s. No proxy; redirects are never followed.
@@ -1887,11 +1858,13 @@ beside the fleet commands of [§4](#fleet-interfaces) and `update`/`uninstall`.
   never narrows the lookup; `start --group LABEL` and `group TARGET --set LABEL |
   --clear` send the typed draft; `--set` acknowledges `{group}` after `204`.
 - **info**: one row's facts; `--explain` inspects the same target and prints the
-  status, reason and rule IDs from that sample, replacing the row's status and
-  clearing its usage and footer, which inspect does not carry.
+  status and evidence from that sample, replacing the row's status.
 - **wait** follows [terminal control](#terminal-control), item 4.
-- **stop** interrupts. **close** sends an interrupt, then closes only after
-  confirmed input delivery, and reports both outcomes.
+- **stop** interrupts an ordinary terminal. **close** closes a managed agent's
+  local provider and terminal and keeps its saved history. closure checks the
+  original writer process and generation lock. already-started external work
+  may continue. for ordinary terminals, close sends one interrupt and waits for
+  confirmed delivery before deleting that terminal.
   `close --terminal-only` closes without interrupting. a parent lists its
   complete branch before interactive confirmation. redirected input/output
   or `--json` returns the proposed targets and performs no close.
@@ -1901,16 +1874,10 @@ beside the fleet commands of [§4](#fleet-interfaces) and `update`/`uninstall`.
   `--delegate` verifies the calling skid session. `--parent` resolves an exact
   session selected by the caller. `--machine` selects the literal
   enrolled name. `--machine-id` selects an enrolled handle across renames and
-  fails before dispatch if that handle is absent. with `--stdin`, skid then inspects only its captured terminal every 500 ms
-  within the one 15 s start budget and sends the prompt once, only when the
-  terminal reads idle with no interaction or notice; a request or notice ends it
-  `TerminalInputBlocked` with `not_sent`, and the gateway's `initialProfile` guard
-  re-checks. An initial prompt is bounded by the terminal text bound, checked before
-  creation and again before input, and never truncated. The result keeps creation (`not_sent | created | unknown`) and
-  prompt (`not_requested | not_sent | unknown | <send outcome>`) as separate facts
-  and carries the target and handle once creation captured them; a partial attempt
-  exits nonzero with its facts. `written` proves terminal delivery, not provider
-  acceptance; a cold startup can return `created` with the prompt `not_sent`.
+  fails before dispatch if that handle is absent. `--stdin` waits for the
+  captured worker and reserves one managed prompt. the result reports creation
+  and prompt delivery independently.
+
 - **Consumers**: jarvis or the owner decides reuse, steering and waiting. skid
   enforces no provider workflow or completion protocol, keeps no durable terminal input receipts,
   and never certifies task completion; longer waits and persistence belong to the
@@ -1926,19 +1893,18 @@ vanishing moves the strip's other views, never the selected one. Built-in
 views and same-named groups remain distinct: views are typed values, never
 indices or label text.
 
-Needs input holds top-level rows signed request, error, ready ([desktop](#desktop-invariants),
-[phone](#phone-invariants)) or interrupted, in that order. Ties keep each client's
-stable session order. A request or notice outranks a stored ready. Membership
-and order derive from the typed sign. A failed host's rows leave the list and a
-healthy host's rows keep their places while it is re-read. The `needs input`
-view in the strip reserves one cell for the first row's sign and leaves it
-blank when the list is empty.
+Needs input holds top-level rows signed request, error or ready, in that order.
+Ties keep each client's stable session order. Membership and order derive from
+the typed sign on [desktop](#desktop-invariants) and [phone](#phone-invariants). A failed host's rows leave the list and a
+healthy host's rows keep their places while it is re-read. The `needs input` view in the strip
+reserves one cell for the first row's sign and leaves it blank when the list is
+empty.
 
 A row leaves when its last reason ends: ready when a visit's output acknowledges it
-or fresh non-idle replaces it; a request or notice when a fresh observation no
+or fresh non-idle replaces it; a request or worker error when a fresh observation no
 longer shows it. A replaced foreground never inherits ready. Selecting, opening
 a row, changing views and failed entry acknowledge nothing; opening a terminal never
-answers a request or clears a notice; there is no manual dismiss; tmux visits
+answers a request or clears an error; there is no manual dismiss; tmux visits
 outside skid acknowledge nothing. `all` groups the roots and shows children under
 their parent in stable order. a group view keeps matching children reachable,
 including when their parent is outside the filter, and identifies that parent.
@@ -2165,8 +2131,10 @@ space on a leaf is inert. down selects the first child and enter attaches.
 a nested row names its host when it differs from its displayed parent's.
 disclosure changes no visit, input or acknowledgement.
 
-`x` previews interrupt and close with exact targets and machine names. the
-branch confirmation scrolls through its full list. `s` opens an inline
+`x` previews each exact session and machine. managed agent terminals close
+with their saved history. ordinary terminals receive an interrupt first. a
+mixed branch lists the effect for each member in closing order. the branch
+confirmation scrolls through its full list. `s` opens an inline
 question for the selected pane. enter or `y` confirms once against the captured
 mode and targets. before the preview arrives, enter and `y` do nothing.
 a terminal repeat after readiness counts as a confirmation. the close receipt
@@ -2249,15 +2217,19 @@ that parent. a candidate or accepted parent that inventory drops reads
 unavailable and is refused.
 
 **tabs.** the browser holds up to nine numbered slots and remembers which is
-active, including when the list fills the window. each slot holds a session
-lifetime. two slots can show the same session and share its terminal or reader.
+active, including when the list fills the window. a tab remembers its session
+and the managed writer or shell pane it opened. a replacement writer or pane
+generation cannot inherit that tab. two tabs can share the same terminal or reader.
 the first open takes 1. selecting a row and pressing `enter` opens it in the
 active slot. `shift+enter` takes the lowest free number, including for a session
 already open. when all nine are occupied it refuses before opening anything.
 a refused or failed open retains the previous contents and active number.
 the terminal confirms its first output to the browser locally. a first
-managed-reader open needs a successful page read. a cached reader can
-reopen while its source is offline, subject to the existing row checks.
+managed-reader open needs a successful page read. while that read is pending,
+ordinary typing cannot run browser commands. escape cancels the open.
+a cached reader can reopen while its source is offline, subject to the existing row checks.
+when a numbered shortcut leaves a shell, its input stops immediately. type
+when the destination appears. keystrokes during the switch are discarded.
 
 option+1 through option+9 select a numbered tab from the list, a visit or an
 embedded reader. a click names the same slot and session that were under the
@@ -2610,10 +2582,10 @@ claude settings open on the viewing computer and the terminal shows the url.
 
 - Group views hide other groups and do not sort by urgency; labels share one cap,
   can read like built-in views, and may differ only in invisible characters.
-- Ready and the queue are sampled inference: unknown can hide a request; a notice
-  persists after inspection until the screen changes; a deliberate interruption
-  qualifies; an agent exit raises nothing ([issue](issues/agent-exit-attention.md));
-  an empty queue is not health. Tie order differs between clients.
+- ready and the queue follow sampled worker reports. an unknown sample can hide
+  a request. a successful visit can acknowledge the observed cause. an agent exit
+  can be missed ([issue](issues/agent-exit-attention.md)). tie order differs
+  between clients.
 - claude's global config is a provider-owned file with a private cache schema.
   its contents can remain old until claude fetches usage again. the footer
   floors used percentages and the desktop shows their complements. ordering
@@ -2734,8 +2706,8 @@ gateways (5 s per machine) -> hub notifier: records -> projection
 - A record's foreground is its [agent](#2-concepts) as `{provider, pid,
   startIdentity}`: one process lifetime.
 - **Record**: phase `quiet | armed | ready`, `readyGeneration`,
-  `attentionEpisode`, `cause` (`ready`, or `action` with a request and/or a
-  notice), `handledEpisode`, `ackedReadyGeneration`
+  `attentionEpisode`, `cause` (`ready`, or `action` with a request),
+  `handledEpisode`, `ackedReadyGeneration`
   (`internal/notifier/transitions.go`). Episodes and generations are observer
   revisions: monotonic, never timestamps, never served.
 
@@ -2747,31 +2719,27 @@ onto the parent. a root whose relationship revision differs from both `base`
 and its last recorded revision establishes a fresh baseline. an already pending
 question stays visible on the session without generating a new alert.
 
-1. Evidence: non-idle is a request interaction, a menu, or activity starting or
-   working; idle is activity idle with interaction none; everything else is a
-   gap, and gaps (unknown, unavailable, outage) retain state. Only fresh
-   terminal-source evidence of a known local foreground moves a phase; a request
-   or notice is an action cause even when another dimension is unknown
-   (`transitions.go`).
-2. Ready means the same foreground was seen non-idle and later idle: available
-   again, never proof of completion, a new answer or an answered request.
-   First-ever idle is quiet; startup, a closed menu or a declined request can
-   lead to ready.
+1. Evidence: working activity or a pending request arms ready. Idle requires
+   idle activity with no request. An unavailable worker or host leaves the
+   recorded phase unchanged. A permission or question is an action cause.
+2. Ready means the same foreground was seen non-idle and later idle. It
+   establishes availability to receive input. First-ever idle is quiet.
 3. Identity: pane, process or agent replacement resets a record; SSH/mosh agents
    are never local targets; names, titles, groups and profiles never identify.
    A complete inventory retires absent lifetimes; failed machines, unproven
    foreground absence and removed machines keep their records, so a re-enrolled
    computer resumes its acknowledgements.
 4. An episode is allocated when a cause appears, changes or belongs to a new
-   foreground. Action outranks latent ready; clearing a notice to reveal pending
+   foreground. Action outranks latent ready; resolving a request to reveal pending
    ready alerts again, acknowledged ready does not; renames never allocate.
 5. Durability: a commit is saved before it is published; unchanged inventory
    needs no write. Every value a client holds was saved under a revision at least
    as large and a restart allocates above it. Startup
    marks every machine a gap until its first fresh read. a missing file starts
    empty. an existing file must have format 2, a canonical fleet id and valid
-   records with distinct slots. only then may a different fleet start empty. a new fleet deletes
-   the old file before it commits. any other read, decode or save failure
+   records with distinct slots. saved screen-only causes are retired while episode
+   and acknowledgement counters are preserved. only then may a different fleet
+   start empty. a new fleet deletes the old file before it commits. any other read, decode or save failure
    pauses attention and answers 503
    `NotificationsUnavailable`, never an empty state. The observer retries
    admission on its existing five-second tick while the gateway and terminals
@@ -2793,7 +2761,9 @@ question stays visible on the session without generating a new alert.
 7. Acknowledgement is the owner's, held by the hub. `POST handled {slot,
    episode, readyGeneration}`: each nonzero field applies only while it equals
    the record's current value, so stale acks are no-ops, and every well-formed
-   body answers 204. Dismiss and click send the episode; a visit (`skid enter`,
+   body answers 204. dismiss sends the episode. a phone click sends it immediately.
+   a mac click sends the clicked episode after the terminal confirms creation.
+   a visit (`skid enter`,
    browser entry, the phone's terminal page) reads its row while dialing and,
    after the first nonempty output, sends that row's episode and ready
    generation. The state read runs beside dialing and never delays output.
@@ -2834,8 +2804,8 @@ recovery logs `Notifications.Recovered`. No raw errors or paths. Unavailable cop
 service logs if this persists.`
 
 Content: the title is the session name with control, format and separator
-characters replaced (`displaytext.SingleLine`); the body is `ready`, the request
-phrase, the notice phrase or `request · notice` (`api/status.go`). No
+characters replaced (`displaytext.SingleLine`). the body is `ready` or the
+request phrase (`api/status.go`). No
 machine, directory, profile, objective, question or transcript. Alerts share one
 prominence and the platform's default sound and respect do-not-disturb.
 Excluded: provider hooks, agent-exit detection, foreground suppression,
@@ -2862,9 +2832,15 @@ result; the stream reconnects with 1-30 s backoff. `skid notifications setup`
 asks the running app to present its setup window on the main thread and waits
 up to three seconds for acknowledgement. the private owner file identifies
 the message port across directory aliases and admits one app per state directory.
+registration keeps the requested bundle path. stopping the app matches both the
+selected bundle and executable by filesystem identity, including through `current`.
 A click runs
 `skid --config STATE enter --ref REF` in a new Ghostty window or Apple Terminal
-`do script`, per the accepted `terminal`.
+`do script`, per the accepted `terminal`. macos may ask for automation permission
+before dispatch. if the terminal confirms creation, the click acknowledges its
+original episode even when focusing the window fails. if permission is denied
+or creation is unconfirmed, the click leaves the episode open. a separate window
+shows the exact command to select or copy. quitting also closes that window. another sync never opens a window or repeats the sound.
 
 `skid notifications setup` exists only on macOS; elsewhere it exits 2.
 
@@ -3059,10 +3035,10 @@ Copy follows the [product language](#product-language).
 - Gateway routes, each to one machine with its own bearer and pinned machine
   header, responses decoded tolerantly: `GET /v1/sessions` (every five seconds
   and on demand) and `GET /v1/pressure` (every five seconds) per live poller;
-  `GET /v1/terminal-contexts/{id}` for remote context; `POST /v1/sessions`,
+  `GET /v1/terminal-contexts/{id}` for remote context; `PUT/GET /v1/agent-sessions/{launchId}`, `POST /v1/sessions`,
   `POST /v1/sessions/{id}/shell`, `POST /v1/directory-searches`,
   `POST /v1/directory-listings`, `PATCH /v1/sessions/{id}`,
-  `PUT /v1/sessions/{id}/group`, `POST /v1/sessions/{id}/terminal/stop`,
+  `PUT /v1/sessions/{id}/group`, `POST /v1/sessions/{id}/terminal/keys`,
   `POST /v1/sessions/{id}/terminal/close`, `DELETE /v1/sessions/{id}` and the
   terminal WebSocket ([§14](#14-phone-terminal)).
   Mutations run in the machine's serial lane and are never retried.
@@ -3429,7 +3405,7 @@ replayed; terminal content stays transient.
 ### Terminal connection
 
 `GET /v1/sessions/{tmuxId}/terminal` over wss, with the bearer, the machine pin
-and `Skidbladnir-Session-Identity: <identityToken>`.
+and the session identity and pane headers described in [attach and handoff](#attach-and-handoff).
 [Attach and handoff](#attach-and-handoff) owns the host side.
 
 - Phone → gateway: text `{"kind":"Resize","columns":c,"rows":r}` within
@@ -3599,7 +3575,7 @@ system theme.
 - The text-size sheet steps `−`, `+` and `Reset to 16`, each admitted only
   while the page is live, no write is pending and the value changes.
 
-Rejected, because each would resize the shared window or cost a scarce row:
+Rejected, because each would resize the selected shell or cost a scarce row:
 hiding the status bar, an auto-hiding or bottom rail (it would put `Detach`
 over `Esc`), a deck menu key (eight 48 dp keys overflow a 384 dp phone), pinch
 zoom (column reflow, and it competes with selection).
@@ -3690,7 +3666,7 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
 - Readable text costs columns; concurrent clients alternate the shared size;
   reflow can move content; conflicting tmux overrides need the operator.
 - Opening a sheet takes window focus: Gboard hides, modifiers reset and the
-  shared window resizes until the keyboard returns.
+  selected shell resizes until the keyboard returns.
 - One-shot modifiers must be re-armed per shortcut, and any intervening
   `Input`, including an automatic reply, consumes them. The five-letter
   `Shift` label can force shared deck overflow on a narrow phone.
@@ -3715,11 +3691,12 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
 
 ### Installation
 
-A host archive holds the `skidbladnir` binary, `release.json` `{platform,
+A host archive holds the `skidbladnir` binary, `release-v2.json` `{platform,
 sourceSha, version}`, `providers/shell-init`, `providers/terminal-context-init`,
-`third-party-notices.txt`
+`providers/skid-agent-launch`, `managed/`, `third-party-notices.txt`,
 and, on mac, the signed `Skid.app` and `terminal-runtime/SkidTerminals.app`.
-the gateway and terminal host have distinct stable signed identities. it ships no interpreter; runtime startup
+the gateway and terminal host have distinct stable signed identities. the archive
+ships the worker’s python runtime and the opt-in workflow engine. session startup
 downloads nothing. supported: `darwin-arm64` on macos 26+; `linux-amd64` on
 ubuntu 24.04+ or arch-family (`ID=arch`, or `arch` in `ID_LIKE`) with systemd
 user services (`internal/install/platform.go`); the browser needs tmux 3.8 or
@@ -3753,7 +3730,12 @@ installation operation runs at a time (`install.lock`).
    an existing tree swaps atomically on filesystems that support directory exchange.
    other volumes use staged displacement and restoration.
    gateway-only updates stop only the gateway/notification jobs, switch `current`,
-   prove readiness, then prune old releases. an unchanged normalized runtime payload,
+   prove readiness, then prune unoccupied releases. a live worker keeps its resolved
+   interpreter tree. tmux records the original release helper for each managed launch.
+   its files remain until the pane closes, even if shell startup spans several updates.
+   an unattributed compatible interpreter or an older launch through the mutable
+   selection keeps all releases. replacing an occupied release requires its sessions to close.
+   an unchanged normalized runtime payload,
    signer/requirement and effective service definition leave its files/job/pid intact.
    after signature verification, comparison excludes code signatures and the Go
    build ID/Mach-O UUID metadata in scratch copies only. executable code, data and
@@ -3857,6 +3839,16 @@ fresh installation remains `bash install`, then `skid`.
    `scripts/build-host-binary` (go.mod's Go family at or above its patch,
    `GOTOOLCHAIN=local`, trimmed and stamped; Mac deployment target 26.0), the APK
    by Gradle `assembleRelease`, never the debug keystore.
+   `scripts/build-managed-worker` uses uv 0.13.4 to build the checkout’s
+   `managed/` wheel and install only hashed wheels from `managed/uv.lock`. it
+   bundles a checksum-pinned, relocatable cpython 3.12.13 for each host. the
+   enrolled provider executable is selected at launch. the same builder uses
+   checksum-pinned node 26.13.1 and its npm to bundle the workflow engine. the
+   host archive exposes the workflow command and compiled engine in
+   `managed/libexec`. on linux the command runs the private node and libatomic
+   under `managed/lib/workflow`. interpreter notices and libatomic’s source
+   reference live under `managed/licenses`. wheel and workflow dependency
+   notices stay with their respective distributions.
 3. Exactly nine assets: both host archives and their `.sig`,
    `skidbladnir-android.apk`, `android-signing-cert.sha256`, `install`, a
    five-entry `SHA256SUMS` naming every asset but itself and the signatures, and
@@ -3864,8 +3856,11 @@ fresh installation remains `bash install`, then `skid`.
    the archives. A user verifies it with OpenSSL 3+ against
    `internal/install/release-public-key.pem` at the tag; the digest must be a
    file, since Ed25519 verification cannot read it from a pipe.
-   `scripts/check-release` verifies every artifact once, before the draft;
-   `--reproduce` also rebuilds and compares bytes.
+   `scripts/check-release` rebuilds and compares the complete managed runtime from the
+   named checkout before the draft. it loads the provider adapters and compiled wheels
+   and runs the workflow runtime on mac and in an isolated, digest-pinned ubuntu
+   24.04 amd64 container. the release verifier requires docker on the signing mac.
+   `--reproduce` also rebuilds the host executables.
 4. Third-party notices ship inside the artifacts. A host archive's
    `third-party-notices.txt` holds the license and notice files of the Go
    distribution (`golang.org/toolchain` at the binaries' Go version) and of each
@@ -3979,18 +3974,16 @@ Mac serve stderr is discarded ([issue](issues/macos-serve-stderr-discarded.md)).
 ### Consumers
 
 - dev-server, the owner's provisioner, fetches `scripts/install` at a reviewed
-  source SHA, checks its SHA256, runs `bash install` for latest signed stable,
+  source sha, checks its sha256, installs the reviewed signed tag and source sha,
   preserves action-required exits, and on the hub
   alone writes `config.yaml` (`0600`) from its own source and runs `skid apply`.
   Its next run replaces hand edits, so lasting changes belong in dev-server;
   membership and generated state stay skid's.
-- jarvis uses the public [CLI](#cli) and reads no fleet files. It pins the
-  enrolled machine and its own action id for a delegated assignment, receives
-  its saved outcome, and acknowledges that copy. Explicit terminal intervention
-  captures a full `--ref` before acting. Its cross-user access to installed state
-  is its own record ([topology](#trust-invariants), invariant 6); skid provisions
-  no jarvis credentials. The [delegation contract](agent-delegation.md) owns job
-  storage, delivery, and release qualification.
+- jarvis uses the public cli and the same session actions as a person. it pins
+  the enrolled machine, target and action id, and may wait for the result and
+  acknowledge it. terminal intervention requires a full `--ref`. jarvis owns
+  its service access to the enrolled cli state.
+  [managed session contract](managed-session-parity.md)
 
 ## 16. Cross-cutting invariants
 

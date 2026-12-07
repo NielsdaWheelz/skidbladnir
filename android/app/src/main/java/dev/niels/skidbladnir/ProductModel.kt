@@ -1,5 +1,7 @@
 package dev.niels.skidbladnir
 
+import java.time.Duration
+import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Arrays
@@ -17,9 +19,21 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey, val agentInterface: AgentInterface = AgentInterface.Auto) : LaunchChoice
-    data object Terminal : LaunchChoice
+    data class Agent(val profile: ProfileKey, val mode: LaunchMode) : LaunchChoice
+    data class Terminal(val profile: ProfileKey? = null, val expectedAccount: String? = null) : LaunchChoice
 }
+
+@Serializable internal data class ComposerShareForge(
+    val launchId: String,
+    val machine: MachineHandle,
+    val cwd: String,
+    val profile: ProfileKey,
+    val provider: AgentProvider,
+    val account: String,
+    val parent: SessionLifetime?,
+    val scratch: Boolean,
+    val newWorktree: Boolean,
+)
 
 internal data class ForgeDraft(
     val machineHandle: MachineHandle,
@@ -29,6 +43,15 @@ internal data class ForgeDraft(
     val objective: String,
     val group: GroupLabel? = null,
     val parent: ParentChoice? = null,
+    val retained: RetainedConversation? = null,
+    val newWorktree: Boolean = false,
+    val scratch: Boolean = false,
+    val expectedAccount: String? = null,
+    val additionalDirectories: List<String> = emptyList(),
+    val trustAdditionalDirs: Boolean = false,
+    val scopedDefaults: ScopedThreadDefaults? = null,
+    val options: ThreadSelection? = null,
+    val shareId: String? = null,
 )
 
 internal fun compareCaseInsensitiveUtf8(first: String, second: String): Int {
@@ -56,26 +79,68 @@ internal data class ForgeForm(
     val group: GroupDraft = GroupDraft.Chosen(""),
     val parent: ParentChoice? = null,
     val parentQuery: String = "",
+    val retained: RetainedConversation? = null,
+    val newWorktree: Boolean = false,
+    val scratch: Boolean = false,
+    val additionalDirectoryText: String = "",
+    val trustAdditionalDirs: Boolean = false,
+    val scopedDefaults: ScopedThreadDefaults? = null,
+    val options: ThreadSelection? = null,
+    val shareId: String? = null,
 ) {
+    val defaults: NewThreadDefaults?
+        get() = scopedDefaults?.takeIf { it.machine == machineHandle && it.cwd == defaultsDirectory && it.profile == launch }?.report
+
+    val managed get() = (launch as? LaunchChoice.Agent)?.mode == LaunchMode.Managed
+
+    val profileKey get() = when (val selected = launch) {
+        is LaunchChoice.Agent -> selected.profile
+        is LaunchChoice.Terminal -> selected.profile
+        null -> null
+    }
+
+    val defaultsDirectory: String?
+        get() = if (scratch) "" else when (val input = classifyWorkingDirectory(cwd)) {
+            WorkingDirectoryInput.Home -> "~"
+            is WorkingDirectoryInput.Literal -> input.path.encoded
+            else -> null
+        }
+
     constructor(draft: ForgeDraft) : this(
         draft.machineHandle,
-        draft.cwd,
+        draft.cwd.takeIf { draft.retained == null }.orEmpty(),
         draft.launch,
         draft.optionalTmuxName,
         draft.objective,
         GroupDraft.Chosen(draft.group?.text.orEmpty()),
         draft.parent,
+        retained = draft.retained,
+        newWorktree = draft.newWorktree, scratch = draft.scratch,
+        additionalDirectoryText = draft.additionalDirectories.joinToString("\n"),
+        trustAdditionalDirs = draft.trustAdditionalDirs,
+        options = draft.options, scopedDefaults = draft.scopedDefaults, shareId = draft.shareId,
     )
 
     fun submission(): ForgeDraft? {
-        if (machineHandle == null || launch == null || parentQuery.isNotEmpty()) return null
-        val directory = when (val input = classifyWorkingDirectory(cwd)) {
+        val selected = launch ?: return null
+        if (machineHandle == null || parentQuery.isNotEmpty()) return null
+        if (shareId != null && (selected !is LaunchChoice.Agent || retained != null)) return null
+        if (newWorktree && retained != null && retained.archived) return null
+        if (scratch && (retained != null || newWorktree || selected !is LaunchChoice.Agent)) return null
+        val directory = if (scratch) "" else retained?.cwd ?: when (val input = classifyWorkingDirectory(cwd)) {
             WorkingDirectoryInput.Home -> "~"
             is WorkingDirectoryInput.Literal -> input.path.encoded
             is WorkingDirectoryInput.Query, WorkingDirectoryInput.Invalid -> return null
         }
         val chosen = group as? GroupDraft.Chosen ?: return null
-        return ForgeDraft(machineHandle, directory, launch, optionalTmuxName, objective, groupLabelOf(chosen.text), parent)
+        val extraDirectories = additionalDirectoryText.lineSequence().filter { it.isNotEmpty() }.toList()
+        if (extraDirectories.any { !it.startsWith('/') } || extraDirectories.toSet().size != extraDirectories.size) return null
+        return ForgeDraft(machineHandle, directory, selected, optionalTmuxName, objective.takeIf { retained == null }.orEmpty(),
+            groupLabelOf(chosen.text), parent, retained, newWorktree, scratch = scratch, additionalDirectories = extraDirectories,
+            trustAdditionalDirs = trustAdditionalDirs,
+            scopedDefaults = scopedDefaults?.takeIf { defaults != null && retained == null },
+            expectedAccount = (selected as? LaunchChoice.Terminal)?.expectedAccount ?: (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
+            options = options.takeIf { retained == null }, shareId = shareId)
     }
 }
 
@@ -85,6 +150,8 @@ internal data class ForgeState(
     val failure: ForgeFailure,
     val surface: ForgeSurface,
     val directorySearch: DirectorySearchState = DirectorySearchState.Idle,
+    val launchId: String? = null,
+    val workspaceTrust: WorkspaceTrustDecision? = null,
     val quota: ForgeQuotaState? = form.quotaTarget()?.let(::ForgeQuotaState),
 ) {
     fun admissibleSubmission(): ForgeDraft? =
@@ -92,16 +159,30 @@ internal data class ForgeState(
 
     fun withForm(proposed: ForgeForm): ForgeState {
         val machineChanged = proposed.machineHandle != form.machineHandle
-        val next = if (machineChanged) proposed.copy(
-            cwd = "",
-        ) else proposed
+        val profileChanged = proposed.launch != form.launch
+        val conversationContextChanged = machineChanged || profileChanged || proposed.cwd != form.cwd
+        val scoped = when {
+            machineChanged -> proposed.copy(
+                cwd = "", retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
+            )
+            profileChanged -> proposed.copy(retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false)
+            conversationContextChanged -> proposed.copy(retained = null)
+            else -> proposed
+        }
+        val next = if (conversationContextChanged || scoped.scratch != form.scratch) {
+            scoped.copy(scopedDefaults = null, options = null)
+        } else scoped
         val target = next.quotaTarget()
         val nextQuota = quota?.takeIf { it.target == target } ?: target?.let(::ForgeQuotaState)
-        val leaveSurface = machineChanged || (surface == ForgeSurface.Quota && nextQuota !== quota)
+        val leaveSurface = machineChanged || (surface == ForgeSurface.Quota && nextQuota !== quota) ||
+            (surface is ForgeSurface.Conversations && conversationContextChanged)
+        val sameSelection = !machineChanged && next.launch == form.launch && next.retained == form.retained
+        val retainAttention = sameSelection && failure.launchRejection?.launchAttention != null
         return copy(
             form = next,
+            workspaceTrust = workspaceTrust.takeIf { !conversationContextChanged && next.retained == form.retained },
             quota = nextQuota,
-            failure = ForgeFailure.None,
+            failure = if (retainAttention) failure else ForgeFailure.None,
             surface = if (leaveSurface) ForgeSurface.Form else surface,
             directorySearch = if (machineChanged || next.cwd != form.cwd) DirectorySearchState.Idle else directorySearch,
         )
@@ -113,7 +194,7 @@ internal data class ForgeState(
  * exact target from this one string, so the dialog cannot name a different session from the one acted on.
  */
 internal fun closeActionLabel(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean = false): String =
-    "${if (terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION}: ${target.session.tmuxName} on ${label.text}"
+    "${if (target.session.managed) MANAGED_CLOSE_ACTION else if (terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION}: ${target.session.tmuxName} on ${label.text}"
 internal fun closeConfirmationTitle(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean = false): String =
     closeActionLabel(label, target, terminalOnly) + "?"
 
@@ -125,8 +206,8 @@ internal sealed class MachineRestriction(
     val tone: NoticeTone = NoticeTone.Degraded,
 ) {
     data object Refreshing : MachineRestriction(
-        "REFRESHING", "confirming the latest tmux inventory.",
-        "is confirming its latest tmux inventory. Draft fields and Create are disabled.",
+        "REFRESHING", "confirming the latest session inventory.",
+        "is confirming its latest session inventory. Draft fields and Create are disabled.",
     )
     data object AuthRequired : MachineRestriction(
         "AUTH REQUIRED", "authentication required; its sessions may be out of date.",
@@ -137,8 +218,8 @@ internal sealed class MachineRestriction(
         "identity changed. Fleet reset is required; draft fields and Create are disabled.", NoticeTone.Failure,
     )
     data object Reading : MachineRestriction(
-        "READING", "reading tmux sessions.",
-        "is reading tmux sessions. Draft fields and Create are disabled until the inventory is fresh.",
+        "READING", "reading sessions.",
+        "is reading sessions. Draft fields and Create are disabled until the inventory is fresh.",
     )
     data class Stale(val cause: GatewayFailure) : MachineRestriction(
         "STALE", "showing its last inventory; it is STALE and actions are disabled.",
@@ -189,8 +270,8 @@ internal fun machineNotice(machine: MachineState): MachineNotice? {
         MachineRestriction.IdentityChanged ->
             MachineNotice("$label: identity changed. Fleet reset is required.", tone)
         MachineRestriction.Refreshing ->
-            MachineNotice("$label: confirming the latest tmux inventory. Actions disabled.", tone)
-        MachineRestriction.Reading -> MachineNotice("$label: reading tmux sessions.", tone)
+            MachineNotice("$label: confirming the latest session inventory. Actions disabled.", tone)
+        MachineRestriction.Reading -> MachineNotice("$label: reading sessions.", tone)
         is MachineRestriction.Stale -> MachineNotice(
             "$label: ${gatewayFailureMessage(availability.cause)} Prior sessions are STALE; actions disabled. " +
                 "Pull down to check again.",
@@ -232,7 +313,8 @@ internal data class VisibleSession(
 }
 
 internal fun dashboardCardKey(lifetime: SessionLifetime) = DashboardCardKey(
-    dashboardFingerprint("skidbladnir.dashboard-card.v1", lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken),
+    if (lifetime.conversationId != null) dashboardFingerprint("skidbladnir.conversation-card.v1", lifetime.machine.encoded, lifetime.conversationId)
+    else dashboardFingerprint("skidbladnir.dashboard-card.v1", lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken),
 )
 
 internal enum class ApiErrorCode {
@@ -241,7 +323,7 @@ internal enum class ApiErrorCode {
     DirectoryListingUnavailable, DirectoryListingTooLarge,
     DirectorySearchUnavailable, DirectorySearchTooLarge,
     TerminalContextUnavailable,
-    TerminalTargetChanged, TerminalUnavailable, TerminalInputBlocked,
+    TerminalTargetChanged, TerminalUnavailable,
     ProfileUnknown, SessionNameInvalid, ObjectiveInvalid, GroupInvalid,
     SessionNameConflict, SessionNameChanged, SessionNotFound,
     SessionIdentityMismatch, BranchProtocolMismatch, BranchChanged,
@@ -250,13 +332,11 @@ internal enum class ApiErrorCode {
     TerminalConfigurationUnsupported,
 }
 
-/** Declared in needs-input order: the first four queue. The host never sends Ready. */
+/** Declared in needs-input order: the first three queue. The host never sends Ready. */
 @Serializable internal enum class SessionSign {
     @SerialName("request") Request,
     @SerialName("error") Error,
     @SerialName("ready") Ready,
-    @SerialName("interrupted") Interrupted,
-    @SerialName("menu") Menu,
     @SerialName("working") Working,
     @SerialName("idle") Idle,
     @SerialName("unknown") Unknown,
@@ -271,7 +351,7 @@ internal data class SessionStatusContent(
     val evidence: String?,
     val secondary: String?,
 ) {
-    val queued: Boolean get() = sign <= SessionSign.Interrupted
+    val queued: Boolean get() = sign <= SessionSign.Ready
 }
 
 /** The host's presentation and the phone's overlays for the card, queue and session sheet. */
@@ -299,7 +379,8 @@ internal fun sessionStatusContent(
             ready -> "ready"
             else -> status.label
         },
-        detail = status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
+        detail = session.nativeStatus?.let { native -> machine.inventory.lastSnapshot()?.let { reportedAge(native.observedAt, it.observedAt) } }
+            ?: status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
         secondary = if (session.isTopLevel && notifications.rows == null && observedPane?.agent != null) "notifications unavailable" else null,
     )
@@ -307,8 +388,8 @@ internal fun sessionStatusContent(
 
 /** An agent's profile as the owner reads it: the host's configured [label], else its provider. */
 internal val ExecutionContext.profile: String? get() = when (this) {
-    is ExecutionContext.Local -> agent?.let { agentLabel(it.provider, it.label) }
-    is ExecutionContext.Remote -> agent?.let { agentLabel(it.provider, it.label) }
+    is ExecutionContext.Local -> agent?.let { agentLabel(it.provider, it.profile, it.label) }
+    is ExecutionContext.Remote -> agent?.let { agentLabel(it.provider, it.profile, it.label) }
     ExecutionContext.RemoteUnknown -> null
 }
 
@@ -318,4 +399,19 @@ internal val ExecutionContext.remotePlace: String? get() = when (this) {
     ExecutionContext.RemoteUnknown -> "remote context unknown"
 }
 
-private fun agentLabel(provider: AgentProvider, label: String?): String = label ?: "${provider.name} · profile unknown"
+private fun agentLabel(provider: AgentProvider, profile: ProfileKey?, label: String?): String = when (provider) {
+    AgentProvider.Antigravity -> if (profile == null) "agy · account unverified" else label ?: profile.encoded
+    AgentProvider.Unsupported -> "unsupported session"
+    else -> label ?: "${provider.name} · profile unknown"
+}
+
+/** Both instants are host clock readings, so the age needs no phone clock and stays as of the latest inventory. */
+private fun reportedAge(reported: Instant, inventoryAt: Instant): String {
+    val minutes = Duration.between(reported, inventoryAt).toMinutes().coerceAtLeast(0)
+    return "reported " + when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "${minutes}m ago"
+        minutes < 24 * 60 -> "${minutes / 60}h ago"
+        else -> "${minutes / (24 * 60)}d ago"
+    }
+}

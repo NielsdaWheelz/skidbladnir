@@ -18,13 +18,29 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
-func preparePeer(ctx context.Context, request *fleetclient.Request, machine string) {
-	if request.Text == "" || request.Operation != "send" && request.Operation != "start" || !request.ReplyTo.IsZero() {
+func preparePeer(ctx context.Context, request *fleetclient.Request, client *fleetclient.Client) {
+	machine := client.Self()
+	if request.Text == "" || request.Operation != "send" && request.Operation != "start" || !request.ReplyTo.IsZero() || request.PeerSource.Foreground != nil {
 		return
 	}
 	if value := os.Getenv("SKID_REPLY_TO"); value != "" {
 		// A stale stamped address must never retarget to the current tmux pane.
-		request.PeerSource, _ = fleetclient.DecodePeerSource(value)
+		source, err := fleetclient.DecodePeerSource(value)
+		if err != nil || source.Machine != machine || source.Foreground == nil || !api.ValidPeerForeground(*source.Foreground) {
+			return
+		}
+		if source.ConversationID != "" {
+			origin, err := managedCaller(ctx, client)
+			if err == nil && source.Reference == origin.Reference && *source.Foreground == *origin.Foreground {
+				request.PeerSource = origin
+			}
+		} else if callerHasAncestor(process.PID(source.Foreground.PID), process.StartIdentity(source.Foreground.StartIdentity)) {
+			request.PeerSource = source
+		}
+		return
+	}
+	if origin, err := managedCaller(ctx, client); err == nil {
+		request.PeerSource = origin
 		return
 	}
 	ref, panePID, err := callerTerminal(ctx, machine, true)
@@ -35,26 +51,55 @@ func preparePeer(ctx context.Context, request *fleetclient.Request, machine stri
 	if err != nil {
 		return
 	}
-	agent, recognized := agentruntime.Classify(foreground)
-	if !recognized {
+	environment, err := process.ObserveForegroundEnvironment(panePID, foreground)
+	agent, recognized := agentruntime.ManagedForeground(foreground, environment)
+	if err != nil || !recognized {
 		return
 	}
 	// Inherited tmux variables outlive the agent that originally exported
 	// them. Require a short kernel ancestry proof of the current foreground.
-	pid := process.PID(os.Getppid())
-	for range 16 {
-		if pid == foreground.PID {
-			if after, err := process.ObserveForeground(panePID); err == nil && after == foreground {
-				request.PeerSource = peerSource(ref, agent.Provider, foreground)
-			}
-			return
+	if callerHasAncestor(foreground.PID, foreground.StartIdentity) {
+		if after, err := process.ObserveForeground(panePID); err == nil && after == foreground {
+			request.PeerSource = peerSource(ref, agent.Provider, foreground)
 		}
+	}
+}
+
+// Read the host's current writers. In particular an ACP or Codex tool child
+// can live in another OS session with an entirely scrubbed environment.
+func managedCaller(ctx context.Context, client *fleetclient.Client) (fleetclient.PeerSource, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	machine := client.Self()
+	inventory := client.InventoryMachine(ctx, machine)
+	if !inventory.OK {
+		return fleetclient.PeerSource{}, inventory.Error
+	}
+	for _, row := range inventory.Value.(fleetclient.Peer).Sessions {
+		a := row.Agent
+		if row.Ref.Machine != machine || row.Ref.ConversationID == "" || row.Open.Kind != "managed" || a == nil || row.Connection != nil {
+			continue
+		}
+		foreground := api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}
+		if api.ValidPeerForeground(foreground) && callerHasAncestor(process.PID(a.PID), process.StartIdentity(a.StartIdentity)) {
+			return fleetclient.PeerSource{Reference: row.Ref.Reference, Foreground: &foreground}, nil
+		}
+	}
+	return fleetclient.PeerSource{}, errors.New("caller does not belong to a skid session")
+}
+
+func callerHasAncestor(want process.PID, start process.StartIdentity) bool {
+	for pid := process.PID(os.Getpid()); pid > 1; {
 		parent, err := process.Observe(pid)
-		if err != nil || parent.ParentPID <= 1 || parent.ParentPID == pid {
-			return
+		if err != nil || parent.ParentPID == pid {
+			return false
+		}
+		if pid == want {
+			return parent.StartIdentity == start
 		}
 		pid = parent.ParentPID
 	}
+	return false
 }
 
 // StampPeer describes the process about to exec the provider. Its caller must
@@ -154,20 +199,17 @@ func callerTerminal(ctx context.Context, machine string, active bool) (fleetclie
 
 // A live tmux environment can be inherited by an unrelated process. Confirm
 // that the actual caller descends from the pane's process, including shells.
-func delegateParent(ctx context.Context, machine string) (api.SessionRef, error) {
-	ref, panePID, err := callerTerminal(ctx, machine, false)
-	if err != nil {
-		return api.SessionRef{}, err
+func delegateParent(ctx context.Context, client *fleetclient.Client) (fleetclient.PeerSource, error) {
+	source, lookupErr := managedCaller(ctx, client)
+	if lookupErr == nil {
+		return source, nil
 	}
-	for pid := process.PID(os.Getpid()); pid > 1; {
-		if pid == panePID {
-			return ref.SessionRef(), nil
+	ref, panePID, err := callerTerminal(ctx, client.Self(), false)
+	if err == nil {
+		pane, err := process.Observe(panePID)
+		if err == nil && callerHasAncestor(panePID, pane.StartIdentity) {
+			return fleetclient.PeerSource{Reference: ref}, nil
 		}
-		parent, err := process.Observe(pid)
-		if err != nil || parent.ParentPID == pid {
-			break
-		}
-		pid = parent.ParentPID
 	}
-	return api.SessionRef{}, errors.New("caller does not belong to a skid session")
+	return fleetclient.PeerSource{}, lookupErr
 }

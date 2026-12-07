@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,6 +199,59 @@ func (service *Service) readPullRequest(ctx context.Context, report *Report, can
 	return true, true
 }
 
+// Settlement inspects the captured branch even after the folder changes branch.
+// An open replacement PR takes precedence over every earlier terminal PR.
+func (service *Service) SettlementPullRequest(ctx context.Context, cwd, branch string) (*SettlementPR, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	origin, known := service.githubOrigin(ctx, cwd)
+	if origin == "" {
+		return nil, known
+	}
+	var encoded capped
+	cmd := service.forgeCommand(ctx, cwd, "pr", "list", "--repo", origin, "--head", branch, "--state", "all",
+		"--limit", strconv.Itoa(maxForgePullRequests), "--json", "number,url,state,closedAt,mergedAt,isCrossRepository")
+	cmd.Stdout = &encoded
+	if err := runCommand(ctx, cmd); err != nil {
+		return nil, false
+	}
+	var rows []SettlementPR
+	if json.Unmarshal(encoded.buffer.Bytes(), &rows) != nil || rows == nil {
+		return nil, false
+	}
+	var latest *SettlementPR
+	for i := range rows {
+		row := &rows[i]
+		if row.IsCrossRepository {
+			continue
+		}
+		if row.Number <= 0 || PullRequestNumber(row.URL) != row.Number {
+			return nil, false
+		}
+		switch row.State {
+		case "OPEN":
+			return row, true
+		case "MERGED", "CLOSED":
+			if latest == nil || row.Number > latest.Number {
+				latest = row
+			}
+		default:
+			return nil, false
+		}
+	}
+	if len(rows) >= maxForgePullRequests {
+		return nil, false
+	}
+	return latest, true
+}
+
+type SettlementPR struct {
+	Number             int
+	URL, State         string
+	ClosedAt, MergedAt *time.Time
+	IsCrossRepository  bool
+}
+
 func (service *Service) ancestor(ctx context.Context, folder, ancestor, descendant string) bool {
 	if ancestor == descendant {
 		return true
@@ -228,9 +281,17 @@ func (service *Service) forgeTarget(ctx context.Context, report Report) (reviewT
 	if !tracked || branch == "" || branch == repo.Default.Name {
 		return reviewTarget{}, true
 	}
-	raw, exit, err := service.output(ctx, report.Folder, nil, "remote", "get-url", "origin")
+	origin, known := service.githubOrigin(ctx, report.Folder)
+	if origin == "" {
+		return reviewTarget{}, known
+	}
+	return reviewTarget{origin: origin, base: repo.Default.Name, head: branch}, true
+}
+
+func (service *Service) githubOrigin(ctx context.Context, folder string) (string, bool) {
+	raw, exit, err := service.output(ctx, folder, nil, "remote", "get-url", "origin")
 	if err != nil || exit != 0 {
-		return reviewTarget{}, err == nil && exit == 2
+		return "", err == nil && exit == 2
 	}
 	raw = strings.TrimSpace(raw)
 	if path, ok := strings.CutPrefix(raw, "git@github.com:"); ok {
@@ -239,14 +300,14 @@ func (service *Service) forgeTarget(ctx context.Context, report Report) (reviewT
 	remote, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(remote.Hostname(), "github.com") ||
 		remote.Scheme != "ssh" && remote.Scheme != "https" || remote.RawQuery != "" || remote.Fragment != "" {
-		return reviewTarget{}, true
+		return "", true
 	}
 	path := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(remote.Path, "/"), "/"), ".git")
 	owner, repoName, found := strings.Cut(path, "/")
 	if !found || owner == "" || repoName == "" || strings.Contains(repoName, "/") {
-		return reviewTarget{}, true
+		return "", true
 	}
-	return reviewTarget{origin: "github.com/" + path, base: repo.Default.Name, head: branch}, true
+	return "github.com/" + path, true
 }
 
 func (service *Service) forgeCommand(ctx context.Context, folder string, args ...string) *exec.Cmd {
@@ -299,19 +360,9 @@ func checkSummary(pr forgePullRequest) string {
 	return summary
 }
 
-var githubPullRequestURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_-]+/([A-Za-z0-9._-]+)/pull/([1-9][0-9]*)$`)
-
-// PullRequestNumber recognizes canonical GitHub pull request links. GitHub
-// can return a renamed repository's canonical slug for the configured origin.
+// PullRequestNumber recognizes canonical GitHub pull request links.
 func PullRequestNumber(address string) int {
-	match := githubPullRequestURL.FindStringSubmatch(address)
-	if match == nil || match[1] == "." || match[1] == ".." {
-		return 0
-	}
-	number, err := strconv.Atoi(match[2])
-	if err != nil {
-		return 0
-	}
+	_, number := api.GitHubPullRequest(address)
 	return number
 }
 

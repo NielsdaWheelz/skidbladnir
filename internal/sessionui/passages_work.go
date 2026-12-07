@@ -1,0 +1,769 @@
+package sessionui
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type passageWorkRow struct {
+	work  api.ReviewWork
+	depth int
+}
+
+type passageWorkPanel struct {
+	destination         string
+	target              api.ReviewTarget
+	epoch, id, detail   string
+	controls, forkTrust bool
+	offer               *api.ReviewAvailableAction
+	confirm             *passageWorkConfirmation
+	limits              []string
+	top                 int
+	hits                map[int]func() tea.Cmd
+}
+
+type passageFeedbackDraft struct {
+	Text     string `json:"text"`
+	Note     bool   `json:"note,omitempty"`
+	Revision int64  `json:"revision,omitempty"`
+}
+
+type passageWorkConfirmation struct {
+	feedback  *passageFeedbackDraft
+	offer     api.ReviewAvailableAction
+	target    api.ReviewTarget
+	epoch     string
+	form      passageActionForm
+	queueBase string
+	queue     *passageQueueContents
+	queueID   string
+}
+
+type passageWorkReceipt struct {
+	Destination string                `json:"destination,omitempty"`
+	Label       string                `json:"label,omitempty"`
+	Feedback    *passageFeedbackDraft `json:"feedback,omitempty"`
+	ID          string                `json:"id"`
+	Target      api.ReviewTarget      `json:"target"`
+	Epoch       string                `json:"epoch"`
+	Action      api.ReviewAction      `json:"action"`
+}
+
+type passageWorkResult struct {
+	view    *passageView
+	id      string
+	receipt api.ReviewReceipt
+	err     error
+	refused string
+}
+
+func passageWorkRows(work []api.ReviewWork) []passageWorkRow {
+	byID := make(map[string]int, len(work))
+	byParent := make(map[string][]api.ReviewWork)
+	for _, row := range work {
+		byID[row.ID]++
+		byParent[row.ParentID] = append(byParent[row.ParentID], row)
+	}
+	var rows []passageWorkRow
+	seen := make(map[string]bool, len(work))
+	var visit func(api.ReviewWork, int)
+	visit = func(row api.ReviewWork, depth int) {
+		if row.ID == "" || byID[row.ID] != 1 || seen[row.ID] {
+			return
+		}
+		seen[row.ID] = true
+		rows = append(rows, passageWorkRow{row, depth})
+		for _, child := range byParent[row.ID] {
+			visit(child, depth+1)
+		}
+	}
+	for _, row := range work {
+		if row.ParentID == "" || byID[row.ParentID] != 1 {
+			visit(row, 0)
+		}
+	}
+	for _, row := range work {
+		visit(row, 0)
+	}
+	return rows
+}
+
+func workInspectionLines(inspection *api.ReviewWorkInspection, width int) []string {
+	var lines []string
+	add := func(text string) {
+		for line := range strings.SplitSeq(text, "\n") {
+			lines = append(lines, strings.Split(ansi.Hardwrap(displaytext.SingleLine(line), width, true), "\n")...)
+		}
+	}
+	section := func(title string, entries ...string) {
+		added := false
+		for _, entry := range entries {
+			if entry == "" {
+				continue
+			}
+			if !added {
+				add("\n" + title)
+				added = true
+			}
+			add(entry)
+		}
+	}
+	row := func(work api.ReviewInspectedWork) {
+		label := work.Label
+		if label == "" {
+			label = work.Kind
+		}
+		add(label + " · " + work.ID + " · " + work.State)
+		if work.ParentID != "" {
+			add("  parent " + work.ParentID)
+		}
+		if work.NativeID != "" && work.NativeID != work.ID {
+			add("  native id " + work.NativeID)
+		}
+		if work.Detail != "" {
+			add(work.Detail)
+		}
+		if work.Output != "" {
+			add(work.Output)
+		}
+	}
+	row(inspection.Work[0])
+	if inspection.ArchiveID != "" {
+		add("archive " + inspection.ArchiveID)
+	}
+	section("script", inspection.Script)
+	section("result", inspection.Result)
+	section("error", inspection.Error)
+	section("log", inspection.Logs...)
+	if len(inspection.Work) > 1 {
+		add("\nmembers")
+		for _, member := range inspection.Work[1:] {
+			row(member)
+		}
+	}
+	section("omissions", inspection.Omissions...)
+	return lines
+}
+
+func rootStop(page api.ReviewPage, offer api.ReviewAvailableAction) bool {
+	return page.Target != nil && offer.Target != "" && (offer.Operation == "session.interrupt" && offer.Target == page.Target.Thread || offer.Operation == "work.stop" && offer.Target == page.CurrentRoot)
+}
+
+func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
+	key := event.String()
+	panel := p.work
+	if fork := p.local.Fork; panel.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
+		switch key {
+		case "esc":
+			panel.forkTrust, panel.top = false, 0
+		case "up":
+			panel.top = max(0, panel.top-1)
+		case "down":
+			panel.top++
+		case "y":
+			if fork.Trust.State == "needs_approval" {
+				return p.checkForkWorkspace(fork, true)
+			}
+		case "enter":
+			if fork.Trust.State == "unknown" {
+				return p.checkForkWorkspace(fork, false)
+			}
+			if fork.Trust.ready() {
+				return p.openFork()
+			}
+		}
+		return nil
+	}
+	if key != "esc" && key != "ctrl+c" && panel.confirm != nil && panel.confirm.queue != nil && panel.confirm.queue.staging {
+		return nil
+	}
+	if key == "esc" || key == "ctrl+c" {
+		p.windowGeneration++
+		if panel.confirm != nil {
+			panel.confirm = nil
+		} else if panel.detail != "" {
+			panel.detail, panel.top = "", 0
+		} else if panel.controls {
+			panel.controls, panel.offer = false, nil
+		} else {
+			p.work = nil
+		}
+		return nil
+	}
+	if panel.confirm != nil {
+		confirm := panel.confirm
+		if !p.workScope(confirm.target, confirm.epoch) || !slices.ContainsFunc(p.latest.AvailableActions, func(o api.ReviewAvailableAction) bool { return reflect.DeepEqual(o, confirm.offer) }) {
+			confirm.form.problem = "control changed · esc to return and choose again"
+			return nil
+		}
+		if key == "ctrl+y" {
+			if link := signInURL(confirm.offer); link != "" {
+				return tea.SetClipboard(link)
+			}
+		}
+		if confirm.queue != nil {
+			switch key {
+			case "alt+f":
+				p.attachmentPicker = &passageAttachmentPicker{queue: confirm}
+				if len(p.attachmentTypes("queue")) > 0 {
+					p.attachmentPicker.choices = []string{"attach"}
+				}
+				return nil
+			case "alt+k":
+				if p.canReferenceThreads() {
+					p.threadPicker = &passageThreadPicker{queue: confirm, target: confirm.target, epoch: confirm.epoch, environment: p.latest.EnvironmentID}
+					return p.searchThreadPicker()
+				}
+				return nil
+			case "enter":
+				return p.saveQueueEdit(confirm)
+			}
+		}
+		if confirm.offer.Operation == "queue.edit" {
+			if confirm.queueBase == "" {
+				return nil
+			}
+			if key == "alt+enter" {
+				confirm.form.insert(confirm.inputOffer(), "\n")
+				return nil
+			}
+		}
+		if key == "enter" {
+			args, problem := confirm.form.arguments(confirm.offer)
+			if problem != "" {
+				confirm.form.problem = problem
+				return nil
+			}
+			panel.confirm = nil
+			return p.confirmWork(*confirm, args)
+		}
+		confirm.form.edit(confirm.inputOffer(), event)
+		return nil
+	}
+	if key == "r" && p.local.WorkReceipt != nil {
+		return p.checkControl()
+	}
+	if key == "o" && p.local.Fork != nil {
+		fork := p.local.Fork
+		if fork.Conversation.Provider == "Claude" && !fork.Opening {
+			panel.forkTrust, panel.top = true, 0
+			if fork.Trust != nil {
+				return nil
+			}
+		}
+		return p.openFork()
+	}
+	if panel.detail != "" {
+		switch key {
+		case "up":
+			panel.top = max(0, panel.top-1)
+		case "down":
+			panel.top++
+		case "pgup":
+			panel.top = max(0, panel.top-max(1, p.height-6))
+		case "pgdown":
+			panel.top += max(1, p.height-6)
+		}
+		return nil
+	}
+	if !p.workScope(panel.target, panel.epoch) {
+		return nil
+	}
+	if panel.controls {
+		offers := p.workOffers(panel.id)
+		at := slices.IndexFunc(offers, func(o api.ReviewAvailableAction) bool {
+			return panel.offer != nil && reflect.DeepEqual(*panel.offer, o)
+		})
+		switch key {
+		case "up", "down":
+			if len(offers) > 0 {
+				if at < 0 {
+					at = 0
+				} else if key == "up" {
+					at = max(0, at-1)
+				} else {
+					at = min(at+1, len(offers)-1)
+				}
+				panel.offer = &offers[at]
+			}
+		case "left":
+			panel.controls, panel.offer = false, nil
+		case "enter":
+			if at >= 0 {
+				return p.openOfferedAction(offers[at])
+			}
+			p.workNotice = "control changed · select it again"
+		}
+		return nil
+	}
+	rows := p.destinationRows()
+	at := slices.IndexFunc(rows, func(r passageWorkRow) bool { return r.work.ID == panel.id })
+	switch key {
+	case "up", "down":
+		if len(rows) > 0 {
+			if at < 0 {
+				at = 0
+			} else if key == "up" {
+				at = max(0, at-1)
+			} else {
+				at = min(at+1, len(rows)-1)
+			}
+			panel.id = rows[at].work.ID
+		}
+	case "enter":
+		if at >= 0 {
+			return p.activateWorkRow(rows[at])
+		}
+	case "right":
+		if at >= 0 {
+			p.chooseControls()
+		}
+	}
+	return nil
+}
+
+func (p *passageView) activateWorkRow(row passageWorkRow) tea.Cmd {
+	panel := p.work
+	if panel == nil || !p.workScope(panel.target, panel.epoch) {
+		return nil
+	}
+	current := p.destinationRows()
+	if !slices.ContainsFunc(current, func(r passageWorkRow) bool { return r.work.ID == row.work.ID && r.work.Kind == row.work.Kind }) {
+		return nil
+	}
+	panel.id = row.work.ID
+	if panel.destination == "tasks" && (taskWorkKind(row.work.Kind) || row.work.Kind == "turn") {
+		return p.inspectTask(panel.target, panel.epoch, row.work.ID)
+	}
+	if row.work.Kind == "goal" {
+		panel.detail, panel.top = "goal", 0
+		return nil
+	}
+	p.chooseControls()
+	return nil
+}
+
+func (p *passageView) workPointer(event tea.MouseMsg) tea.Cmd {
+	panel := p.work
+	if panel == nil {
+		return nil
+	}
+	pos := event.Mouse()
+	if pos.X < p.startX || pos.X >= p.startX+p.textW {
+		return nil
+	}
+	if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+		if press := p.clickedWork; press != nil {
+			p.clickedWork = nil
+			return press()
+		}
+	}
+	if wheel, ok := event.(tea.MouseWheelMsg); ok {
+		switch wheel.Button {
+		case tea.MouseWheelUp:
+			return p.workKey(tea.KeyPressMsg{Code: tea.KeyUp})
+		case tea.MouseWheelDown:
+			return p.workKey(tea.KeyPressMsg{Code: tea.KeyDown})
+		}
+	}
+	return nil
+}
+
+func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.ReviewArguments) tea.Cmd {
+	page := p.latest
+	if !p.workCurrent || page.Target == nil || page.Epoch == "" || page.Epoch != confirm.epoch || *page.Target != confirm.target ||
+		page.Target.Session != p.ref.SessionRef() || page.Target.PaneID != p.ref.PaneID ||
+		!slices.ContainsFunc(page.AvailableActions, func(offer api.ReviewAvailableAction) bool {
+			return reflect.DeepEqual(offer, confirm.offer)
+		}) {
+		p.workNotice = "control changed · choose it again"
+		return nil
+	}
+	if p.local.WorkReceipt != nil {
+		p.workNotice = "check the previous control result first"
+		return nil
+	}
+	if confirm.offer.Operation == "queue.edit" {
+		args["base_sha256"], _ = json.Marshal(confirm.queueBase)
+	}
+	action := api.ReviewAction{Operation: confirm.offer.Operation, TargetID: confirm.offer.Target, Arguments: args}
+	if confirm.queueID != "" {
+		return p.submitWorkReceipt(&passageWorkReceipt{ID: confirm.queueID, Target: confirm.target, Epoch: confirm.epoch, Action: action})
+	}
+	return p.startConfirmedWork(confirm.target, confirm.epoch, action, confirm.feedback)
+}
+
+func (p *passageView) startWorkControl(target api.ReviewTarget, epoch string, action api.ReviewAction) tea.Cmd {
+	return p.submitWorkReceipt(&passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action})
+}
+
+func (p *passageView) startConfirmedWork(target api.ReviewTarget, epoch string, action api.ReviewAction, feedback *passageFeedbackDraft) tea.Cmd {
+	return p.submitWorkReceipt(&passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action, Feedback: feedback})
+}
+
+func (p *passageView) submitWorkReceipt(pending *passageWorkReceipt) tea.Cmd {
+	if p.local.WorkReceipt != nil {
+		p.workNotice = "a control is waiting · check result"
+		return nil
+	}
+	for _, offer := range p.latest.AvailableActions {
+		if pending.Action.Operation == offer.Operation && pending.Action.TargetID == offer.Target {
+			pending.Destination, pending.Label = workDestination(p.latest, offer), actionOfferLabel(offer)
+			break
+		}
+	}
+	p.local.WorkReceipt = pending
+	if isMCPCallback(pending.Action.Operation) {
+		// Recovery reads the receipt by id. Only the live submission needs the code.
+		saved := *pending
+		saved.Action.Arguments = nil
+		p.local.WorkReceipt = &saved
+	}
+	if !p.persist() {
+		p.local.WorkReceipt = nil
+		p.workNotice = p.notice
+		return nil
+	}
+	return p.workRequest(pending, true)
+}
+
+func (p *passageView) workRequest(pending *passageWorkReceipt, submit bool) tea.Cmd {
+	if p.workBusy {
+		return nil
+	}
+	p.workBusy = true
+	p.workNotice = "checking control receipt…"
+	if submit {
+		p.workNotice = "submitting control…"
+	}
+	return func() tea.Msg {
+		method := http.MethodGet
+		var body any
+		if submit {
+			method = http.MethodPut
+			body = map[string]any{
+				"sessionProtocol": api.ManagedSessionProtocol,
+				"target":          pending.Target,
+				"epoch":           pending.Epoch,
+				"action":          pending.Action,
+			}
+		}
+		var receipt api.ReviewReceipt
+		path := "/v1/review-input/" + pending.ID
+		err := p.client.Review(p.ctx, pending.Target.Session.Machine, method, path, body, &receipt)
+		var failure *fleetclient.Failure
+		result := passageWorkResult{view: p, id: pending.ID}
+		if submit && errors.As(err, &failure) {
+			rejected := failure.Dispatch == "not_sent"
+			if failure.Dispatch == "unknown" || failure.Code == "InvalidRequest" || failure.Code == "ReviewStale" {
+				// The gateway maps both a stored refusal and a rejection before admission
+				// to these errors. Only the original write can establish no dispatch.
+				err = p.client.Review(p.ctx, pending.Target.Session.Machine, http.MethodGet, path, nil, &receipt)
+				var lookup *fleetclient.Failure
+				rejected = rejected && errors.As(err, &lookup) && lookup.Code == "ReviewNotFound"
+			}
+			if rejected {
+				result.refused = defaultLabel(failure.Message, failure.Code)
+			}
+		}
+		result.receipt, result.err = receipt, err
+		return result
+	}
+}
+
+func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
+	pending := p.local.WorkReceipt
+	if result.view != p || pending == nil || pending.ID != result.id {
+		return nil
+	}
+	if pending.ID != p.stopID && (p.work == nil || pending.Action.Operation == "message.edit") {
+		defer func() { p.notice = p.workNotice }()
+	}
+	if pending.ID == p.stopID {
+		defer func() {
+			if p.local.WorkReceipt != nil {
+				p.notice = p.stopLabel("stop unconfirmed · check result")
+				return
+			}
+			p.stopID = ""
+			if result.receipt.State == "applied" {
+				if p.notice == p.stopLabel("stopping") || p.notice == p.stopLabel("stop unconfirmed · check result") {
+					p.notice = ""
+				}
+				p.stopReceipt = actionCaption{text: p.stopLabel("stopped"), expires: p.now().Add(2 * time.Second)}
+			} else {
+				p.notice = p.stopLabel(p.workNotice)
+			}
+		}()
+	}
+	p.workBusy = false
+	receipt := result.receipt
+	if result.refused != "" {
+		p.local.WorkReceipt = nil
+		p.workNotice = "control refused · " + displaytext.SingleLine(result.refused)
+		if !p.persist() {
+			p.local.WorkReceipt = pending
+			p.workNotice += " · could not save the refusal"
+		}
+		return nil
+	}
+	if result.err != nil || receipt.ActionID != result.id || receipt.Target != pending.Target || receipt.Epoch != pending.Epoch {
+		p.workNotice = "control outcome unknown · check result"
+		return nil
+	}
+	switch receipt.State {
+	case "applied", "refused", "failed", "interrupted", "invalid", "conflict":
+		operation := pending.Action.Operation
+		if operation == "session.interrupt" {
+			operation = "interrupt current turn"
+		}
+		if operation == "message.edit" && receipt.State == "applied" {
+			p.workNotice = "chat rewound · prompt in draft"
+			if !p.note {
+				p.focus = passageEditor
+			}
+		} else if operation == "plan.save" && receipt.State == "applied" {
+			p.workNotice = "saved plan to " + displaytext.SingleLine(receipt.NativeID)
+		} else if operation == api.ReviewWorkspaceEditorOperation && receipt.Reason != "" {
+			p.workNotice = displaytext.SingleLine(receipt.Reason)
+		} else if receipt.State == "applied" && operation == "feedback.upload" {
+			p.workNotice = "feedback sent to OpenAI · thread id " + displaytext.SingleLine(receipt.NativeID)
+		} else if operation == "feedback.upload" && receipt.Reason == "native_action_partial" {
+			p.workNotice = "report received · some diagnostics failed · thread id " + displaytext.SingleLine(receipt.NativeID)
+		} else if receipt.State == "applied" && receipt.Reason == "claude_diagnostic_started" {
+			p.workNotice = displaytext.NativeActionReason(receipt.Reason)
+		} else {
+			p.workNotice = operation + " " + receipt.State
+			if receipt.Reason != "" {
+				p.workNotice += " · " + displaytext.NativeActionReason(receipt.Reason)
+			}
+		}
+		fork := p.local.Fork
+		if opened := forkResult(pending, receipt, p.cwd); opened != nil {
+			p.local.Fork = opened
+		}
+		p.local.WorkReceipt = nil
+		if !p.persist() {
+			p.local.Fork = fork
+			p.local.WorkReceipt = pending
+			p.workNotice += " · could not save control receipt"
+		} else if src := pending.Feedback; src != nil && p.note == src.Note && p.plainComposerText() == src.Text &&
+			(src.Note || p.latest.Editor != nil && p.latest.Editor.Revision == src.Revision) &&
+			(receipt.State == "applied" || receipt.Reason == "native_action_partial" && receipt.NativeID != "") {
+			words, _ := p.editorText()
+			return p.changeEditor(0, passageDraftSize(*words), nil)
+		}
+	default:
+		p.workNotice = "control outcome " + displaytext.SingleLine(receipt.State) + " · check result"
+		if receipt.State == "unknown" && strings.HasPrefix(receipt.Reason, "project_init_") {
+			p.workNotice += " · " + displaytext.NativeActionReason(receipt.Reason)
+		}
+		if receipt.State == "unknown" && pending.Action.Operation == "claude.background.fork" && api.ValidUUID(receipt.SavedForkRoot) {
+			writer := "writer unconfirmed"
+			if receipt.Reason == "background_writer_not_started" {
+				writer = displaytext.NativeActionReason(receipt.Reason)
+			}
+			p.workNotice = "saved fork " + receipt.SavedForkRoot + " · " + writer + " · check result"
+		}
+	}
+	return nil
+}
+
+// Put a distinguishing part of the native id within the visible line even for
+// long titles. The actual selection and its receipt always use the full id.
+func (p *passageView) taskLabel(label, id string) string {
+	name := []rune(displaytext.SingleLine(id))
+	n := min(8, len(name))
+	for _, row := range p.latest.Work {
+		if row.ID == id {
+			continue
+		}
+		other := displaytext.SingleLine(row.ID)
+		for n < len(name) && strings.HasSuffix(other, string(name[len(name)-n:])) {
+			n++
+		}
+	}
+	idLabel := string(name[len(name)-n:])
+	if n < len(name) {
+		idLabel = "…" + idLabel
+	}
+	if idLabel == "" {
+		return displaytext.SingleLine(label)
+	}
+	idLabel = ansi.Truncate(idLabel, max(1, p.textW/2), "…")
+	return ansi.Truncate(displaytext.SingleLine(label), max(1, p.textW-ansi.StringWidth(idLabel)-3), "…") + " · " + idLabel
+}
+
+func (p *passageView) paintWork(stage func(int, string)) {
+	panel := p.work
+	panel.hits = make(map[int]func() tea.Cmd)
+	if fork := p.local.Fork; panel.forkTrust && fork != nil && fork.Trust != nil && !fork.Opening {
+		for i, text := range fork.Trust.lines(p.ref.Machine, "enter opens the conversation result", p.textW, p.height-4, &panel.top) {
+			stage(2+i, text)
+		}
+		if p.workNotice != "" {
+			stage(p.height-1, displaytext.SingleLine(p.workNotice))
+		}
+		return
+	}
+	heading := map[string]string{"tasks": "tasks", "tools": "tools and settings", "queue": "queued messages"}[panel.destination]
+	if panel.detail == "usage limits" {
+		heading = "usage limits"
+	}
+	if panel.confirm != nil {
+		heading = actionOfferLabel(panel.confirm.offer)
+		if panel.destination == "tasks" {
+			heading = p.taskLabel(heading, panel.confirm.offer.Target)
+		}
+	}
+	stage(1, displaytext.SingleLine(heading))
+	rows := p.destinationRows()
+	workAt := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id })
+	end := p.height - 3
+	if panel.confirm != nil && panel.confirm.offer.Operation == "queue.edit" && panel.confirm.queueBase == "" {
+		stage(3, "reading the queued message…")
+		stage(end, "esc back")
+	} else if panel.confirm != nil {
+		if panel.confirm.queue != nil {
+			stage(end, fmt.Sprintf("alt+f files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
+			end--
+		}
+		panel.confirm.form.paint(panel.confirm.inputOffer(), stage, end, p.textW)
+	} else if panel.detail != "" {
+		var paragraphs []string
+		if panel.detail == "usage limits" {
+			stage(2, "usage limits")
+			paragraphs = panel.limits
+		} else if panel.detail == "goal" {
+			stage(2, "goal")
+			if workAt >= 0 && rows[workAt].work.Kind == "goal" {
+				goal := rows[workAt].work
+				paragraphs = []string{goal.State, "native goal id", goal.ID, "", goal.Label}
+			} else {
+				paragraphs = []string{"selected goal is no longer listed"}
+			}
+		}
+		output := wrappedParagraphs(paragraphs, p.textW)
+		height := max(1, end-3)
+		panel.top = min(panel.top, max(0, len(output)-height))
+		for i, line := range output[panel.top:min(len(output), panel.top+height)] {
+			stage(3+i, line)
+		}
+		stage(end, "↑↓ scroll · esc back")
+	} else if !p.workScope(panel.target, panel.epoch) {
+		stage(3, "source changed or unavailable · esc returns to chat")
+	} else if panel.controls {
+		if workAt >= 0 {
+			label := defaultLabel(rows[workAt].work.Label, rows[workAt].work.Kind)
+			if panel.destination == "tasks" {
+				label = p.taskLabel(label, rows[workAt].work.ID)
+			}
+			stage(2, displaytext.SingleLine(label))
+		}
+		offers := p.workOffers(panel.id)
+		at := slices.IndexFunc(offers, func(o api.ReviewAvailableAction) bool {
+			return panel.offer != nil && reflect.DeepEqual(o, *panel.offer)
+		})
+		first := max(0, at-max(1, end-5)+1)
+		for i := first; i < len(offers) && 4+i-first < end; i++ {
+			offer := offers[i]
+			prefix := "  "
+			if i == at {
+				prefix = "› "
+			}
+			label := actionOfferLabel(offer)
+			if offer.Reason != "" {
+				label += " · " + offer.Reason
+			} else if !actionFormSupported(offer) && !rootStop(p.latest, offer) {
+				label += " · control details unavailable in this client"
+			}
+			y := 4 + i - first
+			stage(y, displaytext.SingleLine(prefix+label))
+			panel.hits[y] = func() tea.Cmd {
+				if !p.workScope(panel.target, panel.epoch) {
+					return nil
+				}
+				return p.openOfferedAction(offer)
+			}
+		}
+		if len(offers) == 0 {
+			stage(4, "no actions available for this item")
+		}
+		stage(end, "↑↓ select · enter review · esc back")
+	} else {
+		at := workAt
+		first := max(0, at-max(1, end-4)+1)
+		for i := first; i < len(rows) && 2+i-first < end-1; i++ {
+			row := rows[i]
+			prefix := "  "
+			if row.work.ID == panel.id {
+				prefix = "› "
+			}
+			label := row.work.Label
+			if label == "" {
+				label = row.work.Kind
+			}
+			if row.work.State != "" {
+				label += " · " + row.work.State
+			}
+			label = prefix + strings.Repeat("  ", min(row.depth, max(0, p.textW/8))) + displaytext.SingleLine(label)
+			if (taskWorkKind(row.work.Kind) || row.work.Kind == "turn") && row.work.ID != "" {
+				label = p.taskLabel(label, row.work.ID)
+			}
+			y := 2 + i - first
+			stage(y, label)
+			panel.hits[y] = func() tea.Cmd { return p.activateWorkRow(row) }
+		}
+		if len(rows) == 0 {
+			stage(3, map[string]string{"tasks": "no tasks to show", "tools": "no tools or settings listed", "queue": "no queued messages"}[panel.destination])
+		}
+		if workAt >= 0 && (panel.destination == "tasks" || rows[workAt].work.Kind == "goal") && len(p.workOffers(panel.id)) > 0 {
+			row := rows[workAt]
+			label := "actions for " + defaultLabel(row.work.Label, row.work.Kind)
+			stage(end-1, p.taskLabel(label, row.work.ID))
+			panel.hits[end-1] = func() tea.Cmd {
+				if p.work == panel && p.workScope(panel.target, panel.epoch) && panel.id == row.work.ID {
+					p.chooseControls()
+				}
+				return nil
+			}
+		}
+		help := "↑↓ select · enter actions · esc back"
+		if panel.destination == "tasks" {
+			help = "↑↓ select · enter inspect · → actions · esc back"
+		}
+		stage(end, help)
+	}
+	if pending := p.local.WorkReceipt; pending != nil && panel.confirm == nil && (pending.Destination == panel.destination || pending.Destination == "") {
+		stage(p.height-2, displaytext.SingleLine("r check result · "+defaultLabel(pending.Label, pending.Action.Operation)+" "+pending.Action.TargetID))
+		panel.hits[p.height-2] = func() tea.Cmd {
+			if p.local.WorkReceipt != nil && p.local.WorkReceipt.ID == pending.ID {
+				return p.checkControl()
+			}
+			return nil
+		}
+	} else if p.local.Fork != nil && panel.confirm == nil {
+		stage(p.height-2, "o open conversation result")
+		panel.hits[p.height-2] = func() tea.Cmd { return p.workKey(tea.KeyPressMsg{Code: 'o'}) }
+	}
+	if !p.workCurrent && p.local.WorkReceipt == nil {
+		stage(p.height-2, "live work unavailable · controls paused")
+	}
+	if p.workNotice != "" {
+		stage(p.height-1, displaytext.SingleLine(p.workNotice))
+	} else if p.notice != "" {
+		stage(p.height-1, displaytext.SingleLine(p.notice))
+	}
+}

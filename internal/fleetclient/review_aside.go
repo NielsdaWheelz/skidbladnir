@@ -83,7 +83,8 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 		}
 		if t.Receipt == nil || r != *t.Receipt {
 			var updated api.ReviewAsideTurn
-			if err := client.Review(ctx, home, http.MethodPut, path+"/receipt", r, &updated); err != nil {
+			body := api.ReviewAsideReceiptRequest{SessionProtocol: api.ManagedSessionProtocol, ReviewReceipt: r}
+			if err := client.Review(ctx, home, http.MethodPut, path+"/receipt", body, &updated); err != nil {
 				return t, err
 			}
 			t = updated
@@ -115,7 +116,8 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 			return t, err
 		}
 		var updated api.ReviewAsideProgress
-		if err := client.Review(ctx, home, http.MethodPut, path+query, page, &updated); err != nil {
+		body := api.ReviewAsideResultWrite{SessionProtocol: api.ManagedSessionProtocol, ReviewAsidePage: page}
+		if err := client.Review(ctx, home, http.MethodPut, path+query, body, &updated); err != nil {
 			return t, err
 		}
 		if updated.Result == nil && updated.NextOffset <= t.NextOffset {
@@ -127,11 +129,12 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 	if !t.Acknowledged {
 		// The home verifies by reopening before publishing Result. A reconnect
 		// can finish either half of acknowledgement using that durable seal.
-		if err := client.Review(ctx, host, http.MethodDelete, inputPath+"/result", *t.Result, nil); err != nil {
+		ack := api.ReviewInputResultAck{SessionProtocol: api.ManagedSessionProtocol, ReviewAsideResult: *t.Result}
+		if err := client.Review(ctx, host, http.MethodDelete, inputPath+"/result", ack, nil); err != nil {
 			return t, nil // the verified home answer is readable while execution is offline
 		}
 		var updated api.ReviewAsideTurn
-		b := api.ReviewAsideBinding{Launch: *t.LaunchReceipt, Acknowledged: t.Result}
+		b := api.ReviewAsideBinding{SessionProtocol: api.ManagedSessionProtocol, Launch: *t.LaunchReceipt, Acknowledged: t.Result}
 		if err := client.Review(ctx, home, http.MethodPut, path+"/binding", b, &updated); err != nil {
 			return t, err
 		}
@@ -145,7 +148,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 	submit := literalDigest != ""
 	dest := "/v1/review-asides/" + url.PathEscape(t.AsideID)
 	admission := strings.ReplaceAll(t.AsideID, "-", "")
-	if r := t.LaunchReceipt; r != nil && (r.State == "refused" && !t.AdmissionPending || r.State == "unknown") {
+	if r := t.LaunchReceipt; r != nil && r.State == "refused" && !t.AdmissionPending {
 		return t, nil
 	}
 	var child api.ReviewAsideChild
@@ -178,7 +181,10 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 			return t, parent.Error
 		}
 		if parent.Value.(api.BranchReservation).Disposition == api.BranchReserved {
-			err = client.Review(ctx, setup.Machine, http.MethodPut, dest, t.Launch, &child)
+			body := api.ReviewAsideLaunchRequest{
+				SessionProtocol: api.ManagedSessionProtocol, Context: t.Launch.Context, Setup: setup,
+			}
+			err = client.Review(ctx, setup.Machine, http.MethodPut, dest, body, &child)
 		} else {
 			// Another client may have completed the birth after our missing GET.
 			err = client.Review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
@@ -187,24 +193,56 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 	if err != nil {
 		return t, err
 	}
-	if child.Digest != t.LaunchDigest || child.AsideID != t.AsideID {
-		return t, Failed("ReviewStale", "not_sent").Error
+	pending, cancelPending := context.WithTimeout(ctx, 12*time.Second)
+	defer cancelPending()
+	for {
+		if child.Digest != t.LaunchDigest || child.AsideID != t.AsideID {
+			return t, Failed("ReviewStale", "not_sent").Error
+		}
+		if child.State != "launching" && child.State != "unknown" {
+			break
+		}
+		// A pending birth can carry a pane without proving a writable actor.
+		// Leave the home unbound so a later read can find the same birth.
+		if !submit {
+			return t, nil
+		}
+		select {
+		case <-pending.Done():
+			return t, nil
+		case <-time.After(350 * time.Millisecond):
+		}
+		child = api.ReviewAsideChild{}
+		if err := client.Review(pending, setup.Machine, http.MethodGet, dest, nil, &child); err != nil {
+			if pending.Err() != nil {
+				return t, nil
+			}
+			return t, err
+		}
 	}
 
 	switch child.State {
-	case "launching":
-		return t, nil
-	case "unknown": // Keep the supervisor admission pending for an ambiguous birth.
 	case "refused":
 		// If tmux created a child before the worker failed, settle its birth
 		// even though no input can reach it.
+		if child.Ready != nil {
+			return t, Failed("protocol_error", "unknown").Error
+		}
 		var born *api.SessionRef
-		if child.Child != nil {
-			born = &api.SessionRef{Machine: setup.Machine, TmuxID: child.Child.TmuxID, IdentityToken: child.Child.IdentityToken}
+		pane := child.Terminal
+		if pane == nil {
+			pane = child.Child // a confirmed birth can later refuse readiness
+		}
+		if pane != nil {
+			ref := ReferenceFromTarget(setup.Machine, *pane)
+			if !ref.valid() {
+				return t, Failed("protocol_error", "unknown").Error
+			}
+			born = new(ref.SessionRef())
 		}
 		if f := client.completeAdmission(ctx, setup.Supervisor, admission, born); f != nil {
 			var out api.ReviewAsideTurn
-			if e := client.Review(ctx, home, http.MethodPut, path+"/binding", api.ReviewAsideBinding{Launch: child, AdmissionPending: true}, &out); e != nil {
+			if e := client.Review(ctx, home, http.MethodPut, path+"/binding", api.ReviewAsideBinding{SessionProtocol: api.ManagedSessionProtocol, Launch: child, AdmissionPending: true}, &out); e != nil {
 				return t, e
 			}
 			return out, f
@@ -213,8 +251,11 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		if child.Child == nil {
 			return t, Failed("protocol_error", "unknown").Error
 		}
-		ref := api.SessionRef{Machine: setup.Machine, TmuxID: child.Child.TmuxID, IdentityToken: child.Child.IdentityToken}
-		if f := client.completeAdmission(ctx, setup.Supervisor, admission, &ref); f != nil {
+		ref := ReferenceFromTarget(setup.Machine, *child.Child)
+		if !ref.valid() || ref.ConversationID != "" && ref.ConversationID != t.AsideID {
+			return t, Failed("protocol_error", "unknown").Error
+		}
+		if f := client.completeAdmission(ctx, setup.Supervisor, admission, new(ref.SessionRef())); f != nil {
 			return t, f
 		}
 	default:
@@ -222,7 +263,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 	}
 	bind := func() (api.ReviewAsideTurn, error) {
 		var out api.ReviewAsideTurn
-		b := api.ReviewAsideBinding{Launch: child, Target: child.Ready}
+		b := api.ReviewAsideBinding{SessionProtocol: api.ManagedSessionProtocol, Launch: child, Target: child.Ready}
 		if err := client.Review(ctx, home, http.MethodPut, path+"/binding", b, &out); err != nil {
 			return t, err
 		}

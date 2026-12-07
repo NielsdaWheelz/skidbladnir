@@ -1,0 +1,17 @@
+# managed antigravity
+
+skid opens stock `agy acp` directly from its python worker, using the same provider boundary as codex and claude. the release packages the adapter with the worker.
+
+the [worker adapter](../managed/src/skid_managed/_worker_antigravity.py) owns launch, subscriber checks, prompts and their projection into skid. the [acp connection](../managed/src/skid_managed/_acp.py) owns stdio, wire ids, pending requests and writes. the [history reader](../managed/src/skid_managed/_antigravity_history.py) checks that a final answer belongs to the prompt that just ran. it needs both the correlated acp reply and a fresh model step in the same native session database.
+
+the port follows t3 v0.1.13 at `bc0f04da94f64b5e487c598761a43b4cf06b2ac9`. the [antigravity setup](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/provider/acp/AntigravityAcpSupport.ts) and [shared runtime](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/provider-acp/src/server/AcpSessionRuntime.ts) describe the startup sequence, resume without replay and ordered assistant segments. the [native turn reader](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/provider/acp/AntigravityTurnOutcome.ts) supplies the native result evidence. retain the [t3 mit notice](../managed/src/skid_managed/LICENSE.t3) with the worker.
+
+the provider owns sign-in. an explicit managed start or reopen from the tui, android app or interactive cli uses the stock cli's signed-in personal account with paid credits off. changing the stock login can change the account and quota used by the next explicitly started worker. the app records the login home and exact native conversation as its scope. a viewer reconnect uses the same running worker. unattended starts, inputs and approval answers require an exact enrolled subscriber on the live connection. [stock qualification](issues/managed-antigravity-account.md)
+
+the interactive worker reads `~/.gemini/antigravity-cli/skid-managed/settings.json` using stock `--cli_dir_name skid-managed`. provision it with personal oauth, `useG1Credits: false`, terminal sandboxing, strict or review-required tool permissions, and the selected trusted workspace. the stock CLI keeps its existing login and conversation store. the managed saved picker lists skid-owned visits in this scope. reopening checks the original native thread before accepting input.
+
+an approval retains its original connection and native id. skid records it as submitted after writing the selected response. provider-side client filesystem and terminal callbacks are disabled.
+
+the qualified operations are direct input, per-request approvals and opening skid-owned conversations. a signed-in interactive worker offers still png on direct send when stock acp advertises image input. the worker verifies the staged bytes against their digest and sends them inline. stock 1.5.25 identified both colors in a staged test image. [acp image content](https://agentclientprotocol.com/protocol/v1/content#image-content)
+
+the [signed-in handset handoff](issues/managed-antigravity-handset.md) and [explicit worker close](issues/managed-antigravity-close.md) are open. queueing, steering and targeted stop still need stock-provider qualification. [shared-host acceptance](shared-session-host.md#acceptance-at-the-normal-entry-points)

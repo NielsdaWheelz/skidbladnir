@@ -15,11 +15,21 @@ import (
 // Open opens a private regular file. Callers own the directory and access it
 // only through private file producers.
 func Open(path string) (*os.File, error) {
+	return open(path, false)
+}
+
+// OpenSealed also accepts an owned attachment sealed read-only for the provider.
+func OpenSealed(path string) (*os.File, error) {
+	return open(path, true)
+}
+
+func open(path string, sealed bool) (*os.File, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+	mode := info.Mode().Perm()
+	if !info.Mode().IsRegular() || (mode != 0600 && !(sealed && mode == 0400)) {
 		return nil, errors.New("private state must be a private regular file")
 	}
 	return os.Open(path)
@@ -55,7 +65,15 @@ func Read(path string, limit int) ([]byte, error) {
 // WriteFile replaces one private file. The caller serializes competing writes.
 // An error may follow rename: callers must never interpret it as proof that the
 // replacement did not happen (in particular, when fencing an authority).
-func WriteFile(path string, data []byte) (result error) {
+func WriteFile(path string, data []byte) error {
+	return WriteStream(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteStream provides the same durable replacement for data too large to buffer.
+func WriteStream(path string, write func(io.Writer) error) (result error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create private directory: %w", err)
 	}
@@ -69,7 +87,7 @@ func WriteFile(path string, data []byte) (result error) {
 			result = errors.Join(result, fmt.Errorf("remove temporary private file: %w", err))
 		}
 	}()
-	if _, err := file.Write(data); err != nil {
+	if err := write(file); err != nil {
 		return errors.Join(err, file.Close())
 	}
 	if err := file.Sync(); err != nil {

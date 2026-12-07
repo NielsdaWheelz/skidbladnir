@@ -49,8 +49,27 @@ import kotlinx.serialization.json.put
     @Serializable(with = InstantSerializer::class) val nextExpiry: Instant? = null,
     @Serializable(with = InstantSerializer::class) val expiryAt: Instant? = null,
     val claudeUsage: ClaudeQuota? = null,
+    val antigravityUsage: AntigravityUsage? = null,
 ) {
     val accountName get() = listOfNotNull(accountLabel, workspaceLabel, plan).joinToString(" · ")
+}
+
+@Serializable internal data class AntigravityUsage(val buckets: List<AntigravityBucket>)
+
+@Serializable internal data class AntigravityBucket(
+    val id: String,
+    val remainingFraction: Double? = null,
+    val remainingAmount: Double? = null,
+    val disabled: Boolean? = null,
+    @Serializable(with = InstantSerializer::class) val resetsAt: Instant? = null,
+    @Serializable(with = InstantSerializer::class) val observedAt: Instant,
+) {
+    val balance: String get() {
+        val amount = remainingFraction?.toBigDecimal()?.movePointRight(2)?.stripTrailingZeros()?.toPlainString()?.plus("%")
+            ?: remainingAmount?.toBigDecimal()?.stripTrailingZeros()?.toPlainString()
+        return listOfNotNull("disabled".takeIf { disabled == true }, amount?.let { "$it left" })
+            .joinToString(" · ").ifEmpty { "quota unknown" }
+    }
 }
 
 @Serializable internal data class QuotaWindow(
@@ -124,7 +143,12 @@ import kotlinx.serialization.json.put
     init { require(version == 2) }
 }
 
-internal fun ForgeForm.quotaTarget(): ProfileKey? = (launch as? LaunchChoice.Agent)?.profile
+// A terminal profile shows quota only when its account binding is verified.
+internal fun ForgeForm.quotaTarget(): ProfileKey? = when (val launch = launch) {
+    is LaunchChoice.Agent -> launch.profile
+    is LaunchChoice.Terminal -> launch.profile.takeIf { launch.expectedAccount != null }
+    null -> null
+}
 
 internal data class QuotaConfirmation(
     val profile: ProfileKey, val route: ResetRoute, val grant: QuotaGrant, val requestId: String,

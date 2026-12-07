@@ -11,12 +11,28 @@ private const val MAXIMUM_WORKING_DIRECTORY_HISTORY = 32
 internal sealed interface ForgeFailure {
     data object None : ForgeFailure
     data class Definite(val rejection: GatewayFailure.Api) : ForgeFailure
+    data class Unresolved(val message: String) : ForgeFailure
+    data class InspectTerminal(val rejection: GatewayFailure.Api, val pane: PaneRef) : ForgeFailure
+}
+
+internal val ForgeFailure.launchRejection: GatewayFailure.Api? get() = when (this) {
+    is ForgeFailure.Definite -> rejection
+    is ForgeFailure.InspectTerminal -> rejection
+    else -> null
 }
 
 internal sealed interface ForgeSurface {
     data object Form : ForgeSurface
     data object Quota : ForgeSurface
+    data object UsageHistory : ForgeSurface
     data class DirectoryPicker(val picker: WorkingDirectoryPickerState) : ForgeSurface
+    data class Conversations(
+        val request: ForgeConversationRequest,
+        val result: GatewayResult<RetainedConversations>? = null,
+        val pendingAction: PendingSavedConversationAction? = null,
+        val ordering: Boolean = false,
+        val notice: String? = null,
+    ) : ForgeSurface
 }
 
 internal data class WorkingDirectoryPickerState(
@@ -140,8 +156,7 @@ internal fun cancelWorkingDirectoryPicker(forge: ForgeState): ForgeState =
 internal fun useCurrentWorkingDirectory(forge: ForgeState): ForgeState {
     val surface = forge.surface as? ForgeSurface.DirectoryPicker ?: return forge
     val view = surface.picker.actionableDirectoryView() ?: return forge
-    return forge.copy(
-        form = forge.form.copy(cwd = view.listing.directory.encoded),
+    return forge.withForm(forge.form.copy(cwd = view.listing.directory.encoded)).copy(
         failure = forge.failure.afterWorkingDirectoryChoice(),
         surface = ForgeSurface.Form,
         directorySearch = DirectorySearchState.Idle,

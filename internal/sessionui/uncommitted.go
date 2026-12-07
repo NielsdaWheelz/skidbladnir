@@ -29,12 +29,12 @@ func checkoutFiles(repo *checkout.Repository) []checkout.SizedFile {
 
 // The section's two right edges belong to the visible heading and files together.
 // Each caller supplies content cells, excluding its own outer gutters.
-func uncommittedRows(repo *checkout.Repository, files []checkout.SizedFile, width int, resolveVisible bool) []line {
+func uncommittedRows(repo *checkout.Repository, files []checkout.SizedFile, width int, resolveVisible bool, headingLabel string) []line {
 	conflict := ""
 	if repo.Conflicts > 0 && !resolveVisible && (len(files) == 0 || files[0].Code != "U") {
 		conflict = " U" + strconv.Itoa(repo.Conflicts)
 	}
-	label := "uncommitted " + strconv.Itoa(repo.Changed)
+	label := headingLabel + " " + strconv.Itoa(repo.Changed)
 	// The fleet decoder has already validated coverage, pairs and reasons.
 	titleNumbers := repo.LineCountCoverage == "complete"
 	type column struct {
@@ -102,7 +102,7 @@ func uncommittedRows(repo *checkout.Repository, files []checkout.SizedFile, widt
 		}
 		col.width, col.format = col.shortWidth, shortCount
 	}
-	longLabel := "uncommitted " + strconv.Itoa(repo.Changed)
+	longLabel := headingLabel + " " + strconv.Itoa(repo.Changed)
 	if titleNumbers && len(longLabel)+len(conflict)+1+added.width+removed.width+4 <= width {
 		label = longLabel
 	}

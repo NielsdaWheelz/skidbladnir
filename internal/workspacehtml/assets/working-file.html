@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Working file</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  nav { flex: none; display: flex; gap: .3rem; padding: .45rem .7rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 25%, Canvas); }
+  label { display: inline-flex; align-items: center; gap: .4rem; padding: .4rem .65rem; border-radius: .35rem; cursor: pointer; }
+  label:has(input:checked) { background: color-mix(in srgb, Highlight 18%, Canvas); font-weight: 600; }
+  label:focus-within { outline: 2px solid Highlight; }
+  input { margin: 0; }
+  dialog { max-width: min(28rem, 90%); padding: 1.2rem; border: 1px solid GrayText; border-radius: .6rem; }
+  dialog::backdrop { background: #0006; }
+  dialog h2 { margin: 0; font-size: 1.1rem; }
+  dialog p { overflow-wrap: anywhere; }
+  dialog footer { display: flex; justify-content: flex-end; gap: 1rem; align-items: center; }
+  dialog button, dialog a { padding: .45rem .65rem; font: inherit; }
+  @media (pointer: coarse) {
+    dialog button, dialog a { display: inline-flex; align-items: center; justify-content: center;
+      min-height: 48px; min-width: 64px; padding: 0 16px; border: 1px solid ButtonBorder; border-radius: .4rem; }
+    dialog a { background: Highlight; color: HighlightText; border-color: Highlight; text-decoration: none; }
+  }
+  aside { flex: none; padding: .4rem .9rem; }
+  iframe { display: block; flex: 1 1 0; min-height: 0; width: 100%; height: 0; border: 0; background: Canvas; }
+  body:has(#page:checked) aside, body:has(#page:checked) .source, body:has(#source:checked) .page { display: none; }
+</style>
+<body>
+<nav aria-label="File view">
+  <label><input type="radio" id="page" name="view" checked>Rendered page</label>
+  <label><input type="radio" id="source" name="view">HTML source</label>
+</nav>
+<iframe class="page" title="Rendered page" sandbox="allow-scripts allow-forms allow-popups allow-downloads"></iframe>
+<aside id="limited" hidden>Showing the first 1 MiB of this file.</aside>
+<iframe class="source" title="HTML source" sandbox></iframe>
+<dialog id="outside" aria-labelledby="link-title">
+  <h2 id="link-title">Open link in your browser?</h2>
+  <p id="destination"></p>
+  <footer><button id="cancel-link" autofocus>Cancel</button><a id="open-link" rel="noopener noreferrer">Open link</a></footer>
+</dialog>
+<!-- site-access -->
+<!-- app-host -->
+<script>
+  const options = new URL(location.href).searchParams;
+  const name = options.get("file");
+  document.getElementById("limited").hidden = !options.has("partialSource");
+  document.getElementById("source").addEventListener("change", () => {
+    const source = document.querySelector(".source");
+    if (!source.hasAttribute("src")) source.src = name ? "source?file="+encodeURIComponent(name) : "source";
+  });
+  document.title = name;
+  const page = document.querySelector(".page");
+  if (!page.hasAttribute("data-site-check")) page.src = "files/" + encodeURIComponent(name);
+  const dialog = document.getElementById("outside");
+  const open = document.getElementById("open-link");
+  open.target = options.has("nativeLinks") ? "_self" : "_blank";
+  document.getElementById("cancel-link").onclick = () => dialog.close();
+  open.onclick = () => setTimeout(() => dialog.close(), 0);
+  window.addEventListener("message", event => {
+    if (!page.sandbox.contains("allow-popups") || event.source !== page.contentWindow || event.origin !== "null" || dialog.open ||
+        !document.getElementById("page").checked || !navigator.userActivation.isActive ||
+        event.data?.type !== "working-file-link" || typeof event.data.url !== "string") return;
+    let url;
+    try { url = new URL(event.data.url); } catch { return; }
+    if (!["https:", "http:"].includes(url.protocol) || url.origin === location.origin) return;
+    document.getElementById("destination").textContent = url.href;
+    open.href = url.href;
+    dialog.showModal();
+  });
+</script>
+</body>
+</html>

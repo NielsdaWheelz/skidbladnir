@@ -1,5 +1,5 @@
 // Package api declares the gateway's json documents and the vocabulary they carry:
-// terminal status, displayed usage and footer, name mode, recovery and account quota, with
+// managed terminal status, name mode, recovery and account quota, with
 // the host's copy of status and recovery. It is the one shape the gateway encodes and go
 // clients decode. A struct's field order is its key order on the wire; instants are UTC.
 // Producers own the values' invariants; consumers decode tolerantly and check only what
@@ -8,6 +8,8 @@
 package api
 
 import (
+	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,24 +25,13 @@ type Machine struct {
 
 // Inventory answers GET /v1/sessions. Profiles and Sessions are never null; Sessions are
 // ordered by numeric tmux id.
-type AgentInterface string
-
-const (
-	InterfaceAuto    AgentInterface = "auto"
-	InterfaceManaged AgentInterface = "managed"
-	InterfaceNative  AgentInterface = "native"
-)
-
-func (choice AgentInterface) Valid() bool {
-	return choice == InterfaceAuto || choice == InterfaceManaged || choice == InterfaceNative
-}
-
 type Inventory struct {
-	Machine    Machine           `json:"machine"`
-	ObservedAt time.Time         `json:"observedAt"`
-	Recovery   InventoryRecovery `json:"recovery"`
-	Profiles   []Profile         `json:"profiles"`
-	Sessions   []Session         `json:"sessions"`
+	TerminalUnavailable bool              `json:"terminalUnavailable,omitempty"`
+	Machine             Machine           `json:"machine"`
+	ObservedAt          time.Time         `json:"observedAt"`
+	Recovery            InventoryRecovery `json:"recovery"`
+	Profiles            []Profile         `json:"profiles"`
+	Sessions            []Session         `json:"sessions"`
 }
 
 // InventoryRecovery is the host's recovery fact with its wording of it, Recovery.Notice, for
@@ -50,35 +41,85 @@ type InventoryRecovery struct {
 	HostNotice *RecoveryNotice `json:"notice,omitempty"`
 }
 
+type LaunchMode string
+
+const (
+	LaunchNative  LaunchMode = "native"
+	LaunchManaged LaunchMode = "managed"
+)
+
 type Profile struct {
-	Managed      bool   `json:"managed"`
-	AccountScope string `json:"accountScope,omitempty"`
-	Key          string `json:"key"`
-	Label        string `json:"label"`
-	Provider     string `json:"provider,omitempty"`
+	Interfaces          []LaunchMode `json:"interfaces"`
+	AccountScope        string       `json:"accountScope,omitempty"`
+	ManagedAccountScope string       `json:"managedAccountScope,omitempty"`
+	Key                 string       `json:"key"`
+	Label               string       `json:"label"`
+	Provider            string       `json:"provider,omitempty"`
+}
+
+// RetainedAccountScope selects the provider scope used by the managed picker.
+func (profile Profile) RetainedAccountScope() string {
+	if profile.ManagedAccountScope != "" {
+		return profile.ManagedAccountScope
+	}
+	return profile.AccountScope
+}
+
+func (mode LaunchMode) Valid() bool { return mode == LaunchNative || mode == LaunchManaged }
+
+func (profile Profile) Supports(mode LaunchMode) bool {
+	return slices.Contains(profile.Interfaces, mode)
+}
+
+// RawPane binds an outer workspace pane to a shell that Skid has owned since birth.
+// TerminalGrid is the selected raw pane's visible tmux screen. Wrapped rows
+// continue on the following row without a newline.
+type TerminalGrid struct {
+	Generation string   `json:"generation"`
+	Rows       []string `json:"rows"`
+	Wrapped    []bool   `json:"wrapped"`
+}
+
+type RawPane struct {
+	PaneID      string `json:"paneId"`
+	Generation  string `json:"generation"`
+	WindowID    string `json:"windowId"`
+	WindowIndex int    `json:"windowIndex"`
+	PaneIndex   int    `json:"paneIndex"`
+	CWD         string `json:"cwd"`
+	Command     string `json:"command"`
+}
+
+// SessionOpen names the surface the gateway can actually open for this row.
+type SessionOpen struct {
+	Kind       string  `json:"kind"`
+	Target     *Target `json:"target,omitempty"`
+	PaneID     string  `json:"paneId,omitempty"`
+	Generation string  `json:"generation,omitempty"`
 }
 
 type Session struct {
-	TerminalStatus   TerminalStatus  `json:"terminalStatus"`
-	TerminalFooter   *TerminalFooter `json:"terminalFooter,omitempty"`
-	TmuxID           string          `json:"tmuxId"`
-	ActivePaneID     string          `json:"activePaneId"`
-	TmuxName         string          `json:"tmuxName"`
-	NameMode         NameMode        `json:"nameMode"`
-	IdentityToken    string          `json:"identityToken"`
-	Character        Character       `json:"character"`
-	LaunchProfile    string          `json:"launchProfile,omitempty"`
-	Agent            *Agent          `json:"agent,omitempty"`
-	Connection       *Connection     `json:"connection,omitempty"`
-	Objective        string          `json:"objective,omitempty"`
-	Group            string          `json:"group,omitempty"`
-	Parent           *SessionRef     `json:"parent,omitempty"`
-	ParentRevision   string          `json:"parentRevision,omitempty"`
-	ParentUnresolved bool            `json:"parentUnresolved,omitempty"`
-	Previous         []SessionRef    `json:"previous,omitempty"`
-	CWD              string          `json:"cwd,omitempty"`
-	ActiveCommand    string          `json:"activeCommand,omitempty"`
-	AttachedClients  int             `json:"attachedClients"`
+	Open             SessionOpen    `json:"open"`
+	RawPanes         []RawPane      `json:"rawPanes,omitempty"`
+	TerminalStatus   TerminalStatus `json:"terminalStatus"`
+	TmuxID           string         `json:"tmuxId"`
+	ActivePaneID     string         `json:"activePaneId"`
+	TmuxName         string         `json:"tmuxName"`
+	NameMode         NameMode       `json:"nameMode"`
+	IdentityToken    string         `json:"identityToken"`
+	Character        Character      `json:"character"`
+	LaunchProfile    string         `json:"launchProfile,omitempty"`
+	Agent            *Agent         `json:"agent,omitempty"`
+	Connection       *Connection    `json:"connection,omitempty"`
+	Objective        string         `json:"objective,omitempty"`
+	Group            string         `json:"group,omitempty"`
+	Parent           *SessionRef    `json:"parent,omitempty"`
+	ParentRevision   string         `json:"parentRevision,omitempty"`
+	ParentUnresolved bool           `json:"parentUnresolved,omitempty"`
+	Previous         []SessionRef   `json:"previous,omitempty"`
+	CWD              string         `json:"cwd,omitempty"`
+	ActiveCommand    string         `json:"activeCommand,omitempty"`
+	AttachedClients  int            `json:"attachedClients"`
 
 	// Status is the host's copy of TerminalStatus, PresentStatus, for the phone; go clients
 	// render it themselves.
@@ -97,14 +138,15 @@ type Character struct {
 	DisplayName string `json:"displayName"`
 }
 
+// Agent identifies the qualified managed foreground of a session.
 type Agent struct {
-	Interface     AgentInterface `json:"interface"`
-	PaneID        string         `json:"paneId"`
-	StartIdentity string         `json:"startIdentity"`
-	Provider      string         `json:"provider"`
-	PID           int64          `json:"pid"`
-	Profile       string         `json:"profile,omitempty"`
-	Label         string         `json:"label,omitempty"` // Profile's configured label
+	SessionProtocol string `json:"sessionProtocol,omitempty"`
+	PaneID          string `json:"paneId"`
+	StartIdentity   string `json:"startIdentity"`
+	Provider        string `json:"provider"`
+	PID             int64  `json:"pid"`
+	Profile         string `json:"profile,omitempty"`
+	Label           string `json:"label,omitempty"` // Profile's configured label
 }
 
 type Connection struct {
@@ -125,8 +167,7 @@ type Inspect struct {
 	Diagnostics    *Diagnostics    `json:"diagnostics,omitempty"`
 }
 
-// Diagnostics name the grammar rules that decided one inspect sample, in decision order; Rules is
-// never null on the wire.
+// Diagnostics identify the source of the inspect sample. Rules is never null.
 type Diagnostics struct {
 	Rules []string `json:"rules"`
 }
@@ -175,9 +216,8 @@ func (r ReadResult) EncodeWithin(limit int, envelope func(ReadResult) any) []byt
 }
 
 type WriteResult struct {
-	Method               string `json:"method"`
-	Outcome              string `json:"outcome"`
-	ReplyAddressIncluded *bool  `json:"replyAddressIncluded,omitempty"`
+	Method  string `json:"method"`
+	Outcome string `json:"outcome"`
 }
 
 type CloseResult struct {
@@ -198,7 +238,7 @@ type ContextAgent struct {
 	Label    string `json:"label,omitempty"` // Profile's configured label
 }
 
-// QuotaWindow is one displayed or native account quota window.
+// QuotaWindow is one account quota window.
 type QuotaWindow struct {
 	UsedPercent float64    `json:"usedPercent"`
 	ResetsAt    *time.Time `json:"resetsAt,omitempty"`
@@ -222,22 +262,36 @@ type QuotaReport struct {
 // effect may have happened, never replay; absent: the client infers. Target names a created
 // terminal whose creation follow-up failed.
 type Error struct {
+	ActionID string  `json:"actionId,omitempty"`
+	Reason   string  `json:"reason,omitempty"`
 	Target   *Target `json:"target,omitempty"`
 	Dispatch string  `json:"dispatch,omitempty"`
 	Code     string  `json:"code"`
 	Message  string  `json:"message"`
 }
 
-// TerminalInputBlocked messages name why a guarded send was refused. The gateway
-// sends them; skid start's readiness check refuses locally with the same words.
-const (
-	InputBlockedDraft    = "terminal contains a draft. open it before sending."
-	InputBlockedDialog   = "respond to the dialog in the terminal."
-	InputBlockedNotReady = "the requested agent is not ready for its initial prompt. inspect the terminal before sending."
-)
-
 type Target struct {
-	TmuxID        string `json:"tmuxId"`
-	IdentityToken string `json:"identityToken"`
-	PaneID        string `json:"paneId"`
+	ConversationID string `json:"conversationId,omitempty"`
+	TmuxID         string `json:"tmuxId"`
+	IdentityToken  string `json:"identityToken"`
+	PaneID         string `json:"paneId"`
+	Root           string `json:"root,omitempty"`
+}
+
+// CompareSessionAddresses orders terminal slots first, then managed conversations.
+func CompareSessionAddresses(a, b Target) int {
+	if a.ConversationID != "" || b.ConversationID != "" {
+		return strings.Compare(a.ConversationID, b.ConversationID)
+	}
+	return CompareTerminalIDs(a.TmuxID, b.TmuxID)
+}
+
+// CompareTerminalIDs compares ids of the same kind by number, then by spelling.
+func CompareTerminalIDs(a, b string) int {
+	if len(a) < 2 || len(b) < 2 {
+		return strings.Compare(a, b)
+	}
+	left := strings.TrimLeft(a[1:], "0")
+	right := strings.TrimLeft(b[1:], "0")
+	return cmp.Or(cmp.Compare(len(left), len(right)), strings.Compare(left, right), strings.Compare(a, b))
 }

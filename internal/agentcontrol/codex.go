@@ -137,7 +137,7 @@ func codexPress(screen screen, end int) (reading, bool) {
 		marker := codexRow(screen, selected)
 		if marker.presence == rowParsed && marker.cell(0).text == ">" && marker.cell(0).style.dim &&
 			marker.cell(0).style.fg == codexCyan && marker.cell(1).text == " " {
-			return codexOverlay(api.InteractionSetup, "codex.setup.login"), true
+			return codexOverlay("setup", "codex.setup.login"), true
 		}
 	}
 	return reading{}, false
@@ -173,7 +173,7 @@ func codexForm(screen screen, end int) (reading, bool) {
 	case mcp && !fields && codexApprovalActions(screen, first-1):
 		return codexOverlay(api.InteractionPermission, "codex.permission.mcp_approval"), true
 	case mcp:
-		return codexOverlay(api.InteractionInput, "codex.input.mcp_form"), true
+		return codexOverlay("input", "codex.input.mcp_form"), true
 	default:
 		return reading{}, false
 	}
@@ -289,7 +289,7 @@ func codexResume(screen screen, end int) (reading, bool) {
 	key := codexKey(first)
 	switch label := cellText(first[key:]); {
 	case key > 0 && (label == " resume" || label == " fork" || label == " restore"):
-		return codexOverlay(api.InteractionMenu, "codex.menu.resume"), true
+		return codexOverlay("menu", "codex.menu.resume"), true
 	default:
 		return reading{}, false
 	}
@@ -322,9 +322,9 @@ func codexPager(screen screen, end int) (reading, bool) {
 	case "E X E C", "P A T C H", "P E R M I S S I O N S", "E L I C I T A T I O N", "U S E R  V E R I F I C A T I O N":
 		return codexOverlay(api.InteractionPermission, "codex.permission.details_pager"), true
 	case "What we detected":
-		return codexOverlay(api.InteractionConfirmation, "codex.confirmation.details_pager"), true
+		return codexOverlay("confirmation", "codex.confirmation.details_pager"), true
 	default:
-		return codexOverlay(api.InteractionMenu, "codex.menu.pager"), true
+		return codexOverlay("menu", "codex.menu.pager"), true
 	}
 }
 
@@ -355,7 +355,7 @@ func codexWarnings(screen screen, end int) (reading, bool) {
 	if len(labels) < 2 || labels[0] != " keep & next" || labels[1] != " dismiss & close" {
 		return reading{}, false
 	}
-	return codexOverlay(api.InteractionMenu, "codex.menu.warnings"), true
+	return codexOverlay("menu", "codex.menu.warnings"), true
 }
 
 // codexPicker is rule 9 (2.6): an option scan from E finds the selected row,
@@ -399,7 +399,7 @@ func codexPicker(screen screen, end int) (reading, bool) {
 	}
 	if !footered {
 		if titled("Background server has incompatible feature settings", "Cannot use the background server") {
-			return codexOverlay(api.InteractionSetup, "codex.setup.daemon_recovery"), true
+			return codexOverlay("setup", "codex.setup.daemon_recovery"), true
 		}
 		// Precaution, safety buffering, usage progress and reserve fall
 		// through; the composer rule rejects their selected row.
@@ -407,19 +407,19 @@ func codexPicker(screen screen, end int) (reading, bool) {
 	}
 	switch {
 	case titled("Implement this plan?"):
-		return codexOverlay(api.InteractionConfirmation, "codex.confirmation.plan"), true
+		return codexOverlay("confirmation", "codex.confirmation.plan"), true
 	case titled("Approaching rate limits", "Resume paused goal?", "Usage limit reached", "You've reached your workspace credit limit"):
-		return codexOverlay(api.InteractionConfirmation, "codex.confirmation.provider_picker"), true
+		return codexOverlay("confirmation", "codex.confirmation.provider_picker"), true
 	case titled("Folder access"):
-		return codexOverlay(api.InteractionSetup, "codex.setup.trust"), true
+		return codexOverlay("setup", "codex.setup.trust"), true
 	case titled("Update available"):
-		return codexOverlay(api.InteractionSetup, "codex.setup.update"), true
+		return codexOverlay("setup", "codex.setup.update"), true
 	case titled("Codex just got an upgrade"):
-		return codexOverlay(api.InteractionSetup, "codex.setup.migration"), true
+		return codexOverlay("setup", "codex.setup.migration"), true
 	case titled("Hooks need review"):
-		return codexOverlay(api.InteractionSetup, "codex.setup.hooks_review"), true
+		return codexOverlay("setup", "codex.setup.hooks_review"), true
 	default:
-		return codexOverlay(api.InteractionMenu, "codex.menu.picker"), true
+		return codexOverlay("menu", "codex.menu.picker"), true
 	}
 }
 
@@ -591,12 +591,6 @@ func codexComposer(screen screen, end int) (reading, bool) {
 	band.main, band.side = showing("Ask Codex to do anything"), showing("Ask a follow-up question")
 
 	read := reading{composer: codexComposerState(band)}
-	if glyph.text == "›" && band.enabled && !band.images && !band.side && !band.editor && !band.disconnected {
-		read.inputFirst, read.inputEnd = inputRow, padding
-	}
-	if !band.side && !band.editor && !band.disconnected && screen.rows[footerFirst].presence == rowParsed {
-		read.footer = codexReadStatusline(screen.rows[footerFirst], screen.width)
-	}
 	if band.side {
 		read.rules = append(read.rules, "codex.scope.side")
 	}
@@ -648,9 +642,9 @@ func codexInteraction(scan codexTranscript, band codexBand) (api.Interaction, st
 	case scan.questions:
 		return api.InteractionQuestion, "codex.question.async_collapsed"
 	case scan.banner:
-		return api.InteractionConfirmation, "codex.confirmation.inline_banner"
+		return "confirmation", "codex.confirmation.inline_banner"
 	case band.dimmed:
-		return api.InteractionMenu, "codex.menu.transcript_footer"
+		return "menu", "codex.menu.transcript_footer"
 	case scan.information:
 		return api.InteractionUnknown, ""
 	default:
@@ -680,7 +674,7 @@ func codexActivity(scan codexTranscript, band codexBand, screen screen) (activit
 	case scan.status || state == codexWorking:
 		activity = api.ActivityWorking
 	case state == codexStarting:
-		activity = api.ActivityStarting
+		activity = "starting"
 	case !band.enabled && !band.dimmed || !band.main || band.editor:
 		// No idle without the composer qualifications (3 step 4.1, 4.2).
 	case band.statusLine >= 0 && codexGoalActive(screen.rows[band.statusLine]):
@@ -849,15 +843,15 @@ func codexTerminator(row row) bool {
 // codexNotice is the notice a terminator stop shows (2.9): codex draws an
 // error cell's `■` red and the interruption cell's in the default colour.
 // Other notice cells, such as the goal budget, are no notice (zero).
-func codexNotice(row row) api.Notice {
+func codexNotice(row row) string {
 	glyph := row.cell(0)
 	switch {
 	case glyph.text != "■":
 		return ""
 	case glyph.style.fg == codexRed:
-		return api.NoticeError
+		return "error"
 	case strings.HasPrefix(cellText(row.cells), "■ Conversation interrupted"):
-		return api.NoticeInterrupted
+		return "interrupted"
 	}
 	return ""
 }

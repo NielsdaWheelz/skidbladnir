@@ -40,6 +40,7 @@ internal class TerminalConnection(
     private val client: GatewayClient,
     private val credential: MachineCredential,
     private val target: SessionTarget,
+    private val pane: TerminalBinding,
     initialViewport: TerminalViewport.Fitted,
     private val page: TerminalPage,
     private val observer: TerminalConnectionObserver,
@@ -58,7 +59,7 @@ internal class TerminalConnection(
     fun start() {
         // Holding the monitor keeps a fast fail() from running before `socket` is set.
         synchronized(monitor) {
-            socket = client.http.newWebSocket(client.terminalRequest(credential, target), this)
+            socket = client.http.newWebSocket(client.terminalRequest(credential, target, pane), this)
         }
     }
 
@@ -66,6 +67,12 @@ internal class TerminalConnection(
         synchronized(monitor) {
             if (stopped.get()) {
                 webSocket.cancel()
+                return
+            }
+            if (response.headers.values("Skidbladnir-Pane-Id") != listOf(pane.paneId) ||
+                response.headers.values(pane.header) != listOf(pane.value)
+            ) {
+                fail(gatewayApiFailure("TerminalTargetChanged", "The host did not confirm the selected pane."))
                 return
             }
             opened = true

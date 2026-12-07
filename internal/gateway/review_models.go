@@ -23,7 +23,7 @@ func (g *Gateway) reviewModels(w http.ResponseWriter, r *http.Request) {
 	}
 	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(key))
 	current, err := agentruntime.AccountScope(profile)
-	if !ok || !profile.Managed || err != nil || account != current {
+	if !ok || profile.Provider == "" || err != nil || account != current {
 		reviewError(w, review.ErrStale)
 		return
 	}

@@ -1,0 +1,89 @@
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<script>
+(() => {
+  let allowed = new Set();
+  const blocked = new Set();
+  function outside(value) {
+    try {
+      const url = new URL(value, document.baseURI);
+      if (["https:","http:"].includes(url.protocol) && url.origin !== location.origin) return url;
+    } catch {}
+  }
+  function request(url) {
+    if (url) parent.postMessage({type:"working-file-site",site:url.origin},"*");
+  }
+  addEventListener("securitypolicyviolation", event => {
+    if (event.disposition !== "enforce" || !/^https?:\/\//i.test(event.blockedURI)) return;
+    const url = outside(event.blockedURI);
+    if (!url) return;
+    blocked.add(url.origin);
+    if (allowed.has(url.origin)) parent.postMessage({type:"working-file-site-blocked", site:url.origin},"*");
+    else request(url);
+  });
+  addEventListener("message", event => {
+    if (event.source === parent && event.data?.type === "working-file-sites" && Array.isArray(event.data.allowed)) {
+      allowed = new Set(event.data.allowed);
+      for (const site of blocked) if (allowed.has(site)) parent.postMessage({type:"working-file-site-blocked",site},"*");
+    }
+  });
+  parent.postMessage({type:"working-file-site-ready"},"*");
+  // Native content blockers may stop a load before a browser policy event.
+  // Listing an authored site never fetches it, and permits approval before form entry.
+  addEventListener("DOMContentLoaded", () => {
+    for (const element of document.querySelectorAll("form[action], [formaction]"))
+      request(outside(element.getAttribute("formaction") || element.getAttribute("action")));
+    for (const element of document.querySelectorAll("script[src], img, audio[src], video[src], source[src], link[href]")) {
+      if (element instanceof HTMLLinkElement && ![...element.relList].some(rel =>
+        ["stylesheet","icon","preload","modulepreload","prefetch","preconnect","dns-prefetch"].includes(rel))) continue;
+      const value = element.currentSrc || element.getAttribute("src") || element.getAttribute("href");
+      if (value) request(outside(value));
+    }
+  });
+  addEventListener("submit", async event => {
+    if (event.defaultPrevented || !(event.target instanceof HTMLFormElement)) return;
+    const form = event.target, submitter = event.submitter;
+    const url = outside(submitter?.getAttribute("formaction") || form.action);
+    if (!url) return;
+    event.preventDefault();
+    let status = form.querySelector("output[data-skid-form-result]");
+    if (!status) {
+      status = document.createElement("output");
+      status.dataset.skidFormResult = "";
+      status.setAttribute("aria-live","polite");
+      const line = document.createElement("p");
+      line.append(status);
+      form.append(line);
+    }
+    if (!allowed.has(url.origin)) {
+      request(url);
+      status.textContent = "Allow this site in the preview before submitting.";
+      return;
+    }
+    if (!event.isTrusted || !navigator.userActivation.isActive || form.hasAttribute("data-skid-submitting")) return;
+    const method = (submitter?.getAttribute("formmethod") || form.method).toUpperCase();
+    if (method !== "GET" && method !== "POST") { status.textContent = "This form method is unavailable."; return; }
+    const values = new FormData(form, submitter);
+    const opts = {method, mode:"cors", credentials:"omit", redirect:"error", referrerPolicy:"no-referrer"};
+    const enc = submitter?.getAttribute("formenctype") || form.enctype;
+    const text = value => String(value).replace(/\r\n|\r|\n/g,"\r\n");
+    if (method === "POST" && enc === "multipart/form-data") opts.body = values;
+    else {
+      const fields = Array.from(values, ([k,v]) => [text(k),text(v instanceof File ? v.name : v)]);
+      if (method === "GET") url.search = new URLSearchParams(fields).toString();
+      else if (enc === "text/plain") {
+        opts.headers = {"Content-Type":"text/plain"};
+        opts.body = fields.map(([k,v]) => k+"="+v+"\r\n").join("");
+      } else opts.body = new URLSearchParams(fields);
+    }
+    form.setAttribute("data-skid-submitting","");
+    status.textContent = "Sending to "+url.origin+"…";
+    try {
+      // Never navigate into an outside reply or replay input to a redirected site.
+      const response = await fetch(url,opts);
+      status.textContent = "Response from "+url.origin+" · HTTP "+response.status;
+    } catch {
+      status.textContent = "Could not confirm a response from "+url.origin+". Check the site before sending again.";
+    } finally { form.removeAttribute("data-skid-submitting"); }
+  });
+})();
+</script>

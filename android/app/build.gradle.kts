@@ -35,6 +35,7 @@ kotlin {
 android {
     namespace = "dev.niels.skidbladnir"
     compileSdk = 36
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("../internal/workspacehtml/assets"))
 
     defaultConfig {
         applicationId = "dev.niels.skidbladnir"
@@ -152,4 +153,6 @@ dependencies {
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.commonmark:commonmark:0.33.0")
+    testImplementation("junit:junit:4.13.2")
 }

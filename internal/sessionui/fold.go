@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,10 +22,13 @@ const (
 	foldRename
 	foldGroup
 	foldDraft
+	foldConversations
 	foldTerminal
+	foldLiveActions
 	foldKeys
 	foldDetails
 	foldQuota
+	foldUsageHistory
 )
 
 type fold struct {
@@ -35,8 +37,16 @@ type fold struct {
 	name, machine string
 	seeded        bool
 	branch        *branchDialog
+	usageHistory  *usageHistoryView
+	conversations *conversationPicker
+	browser       browserRowKey
+	actionIndex   int
 	lost          *lostDraft
 	ownsNotice    bool // a deliberate save supersedes this opening's previous verdict
+}
+
+func (f fold) savedConversationPicker() bool {
+	return f.kind == foldConversations && f.conversations != nil && f.conversations.worktrees == nil
 }
 
 func (f fold) metadata() bool {
@@ -57,6 +67,8 @@ func (m *model) reconcileRowLoss(lostMachine string) {
 			}
 		case foldDraft:
 			m.fold.seeded = false
+		case foldConversations:
+			m.fold.conversations.draft.seeded = false
 		}
 	}
 	if editor := m.metadata; editor != nil && m.parkedWrite == nil && !m.fold.metadata() && m.rowForReference(editor.request.Ref) == nil {
@@ -74,7 +86,7 @@ func (f fold) confirmationText() (question, effect string) {
 }
 
 func (f fold) capacity(body int) int {
-	if f.kind == foldQuota {
+	if f.kind == foldQuota || f.kind == foldUsageHistory {
 		return body
 	}
 	if f.foot() {
@@ -109,8 +121,12 @@ func (m *model) foldRoom(f fold) string {
 		if !f.seeded {
 			count++
 		}
+	case foldConversations:
+		count, cells, action = 3, len("saved conversations"), "for saved conversations"
 	case foldTerminal:
 		count, cells, action = 5, len("directory  ")+8, "for the terminal chooser"
+	case foldLiveActions:
+		count, cells, action = 2, len("row actions"), "to choose a row action"
 	default:
 		panic("size predicate without an effect")
 	}
@@ -169,7 +185,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldKeys || f.kind == foldDraft && !f.seeded
+	return f.kind == foldUsageHistory || f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -219,6 +235,13 @@ func (m *model) foldLines(capacity, columns int) []line {
 		}
 	case m.fold.kind == foldDetails:
 		lines = m.historyWindow(capacity, width).appendTo(nil, m.detailOffset)
+	case m.fold.kind == foldUsageHistory:
+		v := m.fold.usageHistory
+		header, window := v.window(capacity, width)
+		lines = window.appendTo(header, v.offset)
+		for len(lines) < capacity {
+			lines = append(lines, nil)
+		}
 	case m.fold.kind == foldQuota:
 		header, window := m.quotaWindow(capacity, width)
 		lines = window.appendTo(header, m.quotaDetails.offset)
@@ -268,6 +291,11 @@ func (m *model) foldLines(capacity, columns int) []line {
 	case m.fold.kind == foldDraft:
 		background = m.ground.forge
 		lines = m.draftLines(capacity, width)
+	case m.fold.kind == foldConversations:
+		background = m.ground.forge
+		lines = m.conversationLines(capacity, width)
+	case m.fold.kind == foldLiveActions:
+		lines = m.liveActionLines(capacity)
 	case m.fold.kind == foldTerminal:
 		lines = []line{
 			{{text: "new terminal", bold: true}},
@@ -295,6 +323,9 @@ func (m *model) foldLines(capacity, columns int) []line {
 			continue
 		}
 		spine := line{{text: "▌", role: goldRole}, {text: strings.Repeat(" ", min(rowNameStart-1, columns-1))}}
+		if m.fold.savedConversationPicker() || m.fold.kind == foldUsageHistory {
+			spine[0] = span{text: " "}
+		}
 		lines[index] = append(spine, lines[index]...).filled(background, columns)
 	}
 	return lines
@@ -343,13 +374,16 @@ func (m *model) groupCandidate(draft string, selection *groupSelection, width in
 
 func sessionFormField(name, value string, width int, focused, choice, keepTail bool) line {
 	value = cmp.Or(displaytext.SingleLine(value), "—")
-	room := width - 11
-	label, role := fmt.Sprintf("%-9s  ", name), inkRole
+	nameWidth := ansi.StringWidth(name)
+	labelWidth := max(9, nameWidth+1)
+	name += strings.Repeat(" ", labelWidth-nameWidth)
+	room := width - labelWidth - 2
+	label, role := name+"  ", inkRole
 	if choice {
 		// Leave the same room for the value whether or not its arrows show.
 		value = ansi.Truncate(value, room-2, "…")
 		if focused {
-			label, value, role = fmt.Sprintf("%-9s", name), "‹ "+value+" ›", goldRole
+			label, value, role = name, "‹ "+value+" ›", goldRole
 		}
 	} else if keepTail {
 		value = trimField(value, room, true)
@@ -358,40 +392,76 @@ func sessionFormField(name, value string, width int, focused, choice, keepTail b
 }
 
 func (m *model) draftLines(capacity, width int) []line {
+	if trust := m.form.trust; trust != nil {
+		if trust.view == nil {
+			return []line{{{text: "checking the selected workspace…"}}}
+		}
+		details := trust.view.lines(m.form.machine.Label, "enter "+m.draftCreateLabel(), width, capacity, &m.form.trustOffset)
+		var result []line
+		for _, text := range details {
+			result = append(result, line{{text: text}})
+		}
+		return result
+	}
+	if v := m.form.defaults; v != nil && v.editor != nil {
+		return m.newThreadEditorLines(width)
+	}
+	if p := m.form.send; p != nil && p.open {
+		return m.initialPromptLines(capacity, width)
+	}
 	var title []line
 	if !m.fold.seeded {
 		title = []line{{{text: "new session", bold: true}}}
 		capacity--
 	}
-	agentInterface := string(m.form.agentInterface)
-	if agentInterface == "" || m.form.agentInterface == api.InterfaceAuto {
-		agentInterface = "auto · native"
-		if m.managedAvailable() {
-			agentInterface = "auto · managed"
-		}
-	}
-	if m.form.launch.kind == fleetclient.LaunchTerminal {
-		agentInterface = "—"
-	}
 	nameDraft := m.form.name
 	if nameDraft != "" {
 		nameDraft = sessionNameDraftDisplay(nameDraft)
 	}
-	names := [...]string{"machine", "launch", "interface", "name", "directory", "group", "parent"}
-	values := [...]string{m.form.machine.Label, m.form.launch.label(), agentInterface, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
+	names := [...]string{"machine", "launch", "name", "directory", "group", "parent", "extra dirs"}
+	if m.form.newWorktree {
+		names[formAdditionalDirectories] = "repos"
+	}
+	values := [...]string{m.form.machine.Label, m.form.launch.label(), nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, m.form.additionalDirectory}
+	if m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
+		values[formLaunch] = m.newThreadLabel()
+	}
+	if selected := m.form.retained; selected != nil {
+		values[formLaunch] += " · " + retainedLabel(selected.row)
+	}
 	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""
 	noteRole := quietRole
 	for field, name := range names {
+		if scope, _ := m.retainedScope(); field == formAdditionalDirectories && scope.provider == "" {
+			continue
+		}
 		value := cmp.Or(displaytext.SingleLine(values[field]), "—")
 		focused := m.field == field
 		switch field {
+		case formAdditionalDirectories:
+			if len(m.form.additionalDirectories) != 0 {
+				kept := strings.Join(m.form.additionalDirectories, " · ")
+				if values[field] != "" {
+					kept += " · " + values[field]
+				}
+				value = displaytext.SingleLine(kept)
+			}
+			if m.form.trustAdditionalDirs {
+				value += " · trust for this launch"
+			}
 		case formName:
 			if focused && m.form.name == "" {
 				note = "—: follows the title"
 			}
 		case formDirectory:
+			if m.form.scratch {
+				value = "No project · new scratch folder"
+			}
+			if m.form.newWorktree {
+				value += " · new worktree"
+			}
 			if focused {
 				note = m.directoryStatus()
 				if choice, _, selected := m.directorySelection.current(m.searchDirectories); selected {
@@ -436,8 +506,17 @@ func (m *model) draftLines(capacity, width int) []line {
 		}
 		lines = append(lines, sessionFormField(name, value, width, focused, field == formMachine || field == formLaunch, field >= formName))
 	}
-	lines = append(lines, line{{text: "create", bold: m.field == formCreate}})
+	button := m.draftCreateLabel()
+	if m.form.launch.kind == fleetclient.LaunchAgent && m.form.send.hasDraft() {
+		button = "create and send"
+	}
+	if m.form.agentLaunch != nil {
+		button = "check launch"
+	}
+	lines = append(lines, line{{text: button, bold: m.field == formCreate}})
 	switch {
+	case m.busy && m.pending.Observe:
+		note = "checking launch…"
 	case m.busy:
 		note, noteRole = "creating session…", quietRole
 	case m.noticeFailure:

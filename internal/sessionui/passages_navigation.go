@@ -19,7 +19,7 @@ type passageBindings struct {
 }
 
 func (p *passageView) readBindings() tea.Cmd {
-	if p.window.Conversation == nil {
+	if p.window.Conversation == nil || p.window.WorkID != "" {
 		return nil
 	}
 	scope := *p.window.Conversation
@@ -27,7 +27,7 @@ func (p *passageView) readBindings() tea.Cmd {
 	seen := make(map[api.ReviewBindingItem]bool)
 	for _, block := range p.window.Blocks {
 		s := block.Source
-		if s.ItemKind != "user" && s.ItemKind != "userMessage" {
+		if s.ItemKind != "user" && s.ItemKind != "userMessage" && s.ItemKind != "user_message" {
 			continue
 		}
 		item := api.ReviewBindingItem{Turn: s.Turn, Item: s.Item}
@@ -102,12 +102,13 @@ func (p *passageView) resolveCitation(citation api.ReviewCitation) tea.Cmd {
 				sessions[0], sessions[i] = sessions[i], sessions[0]
 			}
 			for _, session := range sessions {
-				if session.Agent == nil || session.Agent.Interface != api.InterfaceManaged || !strings.EqualFold(session.Agent.Provider, expected.Provider) {
+				if session.Agent == nil || !strings.EqualFold(session.Agent.Provider, expected.Provider) {
 					continue
 				}
 				ref := session.Ref.Reference
 				request := pageRequest(ref, "conversation", nil, "")
 				request.Conversation = expected
+				request.WorkID = citation.WorkID
 				request.Seek = &api.ReviewSeek{Parts: citation.Parts}
 				for ctx.Err() == nil {
 					var page api.ReviewPage
@@ -118,6 +119,12 @@ func (p *passageView) resolveCitation(citation api.ReviewCitation) tea.Cmd {
 							result.err = err
 							return result
 						}
+						break
+					}
+					if page.WorkID != citation.WorkID || page.Conversation == nil ||
+						!page.Conversation.MatchesAccount(expected.Provider, expected.Account) || page.Conversation.Thread != expected.Thread ||
+						page.Session != ref.SessionRef() || citation.WorkID != "" &&
+						slices.ContainsFunc(page.Blocks, func(block api.ReviewBlock) bool { return block.WorkID != citation.WorkID }) {
 						break
 					}
 					if page.SeekState == "finding" && page.Continuation != "" {
@@ -146,15 +153,14 @@ func (p *passageView) cancelSeek() tea.Cmd {
 		return nil
 	}
 	p.seekCancel()
-	view, seek := p.latest.Conversation, p.seekID
-	p.seekID, p.seekCancel = nil, nil
+	request := *p.seekRequest
+	p.seekRequest, p.seekCancel = nil, nil
+	p.quoteDraft = nil
 	p.searching = false
-	if seek == nil || seek.Continuation == "" || view == nil {
+	if request.Seek == nil || request.Seek.Continuation == "" || request.Conversation == nil {
 		return nil
 	}
-	request := pageRequest(p.ref, "conversation", nil, "")
-	request.Conversation = view
-	request.Seek = &api.ReviewSeek{Cancel: true, Continuation: seek.Continuation}
+	request.Seek = &api.ReviewSeek{Cancel: true, Continuation: request.Seek.Continuation}
 	machine := p.ref.Machine
 	return func() tea.Msg {
 		var ignored api.ReviewPage

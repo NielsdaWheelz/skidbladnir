@@ -21,43 +21,108 @@ const (
 
 // Request is shared by command parsing and the session browser. It is never a wire DTO.
 type Request struct {
-	Operation      string
-	Name           string
-	Handle         string
-	Machine        string
-	MachineID      machine.Handle  // start by captured identity
-	Parent         *api.SessionRef // exact selection, independent of pane
-	ParentEdit     *api.ParentEdit
-	ParentGrant    *api.ParentGrant
-	ParentHandle   string     // explicit CLI selection to resolve
-	Ref            Reference  // the exact captured target; zero means resolve Handle
-	ReplyTo        Reference  // an explicit return destination
-	PeerSource     PeerSource // automatic return destination
-	ReplyAddress   ReplyAddress
-	Kind           LaunchKind
-	Interface      api.AgentInterface
-	Profile        string
-	Model          *string
-	Effort         *string
-	CWD            string
-	Text           string
-	Keys           []string
-	TerminalOnly   bool
-	Explain        bool
-	State          string
-	WaitTimeout    time.Duration
-	MaxBytes       int
-	Group          group.Label
-	GroupFilter    *group.Label // nil lists all groups; the empty label selects unassigned
-	ExpectedNaming *Naming
-	Naming         *Naming
+	Interface            api.LaunchMode `json:"interface,omitempty"`
+	PullRequestUntil     string
+	PullRequestSelection *api.PullWatchSelection
+	PullRequestHistory   bool
+	PullRequestCursor    string
+	PullRequestEvent     string
+	PullRequestOperation string
+	PullRequestReference string
+	PullRequests         []api.PullRequestContext
+	SavedConversations   *api.AgentConversationsRequest
+	Delegate             bool
+	Interactive          bool
+	DelegationModes      *api.DelegationModes
+	Assignment           *api.NativeAssignment // start, observe or stop the birth api.AssignmentLaunchID names in ID
+	StopID               string
+	AfterAttention       *int                     // a result read first pages assignment notices after this cursor
+	DelegatedAssignment  *api.DelegatedAssignment // a delegated agy task's corpus and funding
+	CompactBeforeSend    string                   // exact native context item selected by the caller
+
+	Lifecycle        *api.AppLifecycleChange
+	Operation        string
+	LayoutVerb       string
+	ProjectAction    string
+	TrustVerb        string
+	TrustLaunchID    string
+	ID               string
+	AnswerActionID   string
+	Epoch            string
+	Mode             string
+	Observe          bool
+	WantResult       bool
+	FreshContext     bool
+	Objective        string
+	Conversation     *api.ReviewConversation
+	RestoreArchive   bool
+	SelectedRetained bool
+	ForkFrom         *api.AgentConversation
+	Scratch          bool
+	NewWorktree      bool
+	ResumeFrom       string
+	ExpectedAccount  string
+	HistoryScope     string
+	UsageLimits      bool
+	WorkID           string
+	Prompt           *api.ReviewBindingItem
+	ReviewForeground *api.PeerForeground
+	ReviewTarget     *api.ReviewTarget
+	EnvironmentID    string
+	ThroughTurn      string
+	ContextID        string
+	ReferenceAfter   string
+	QueueParts       map[int]int // final position to index in the selected pending run
+	Attachments      []*ReviewAttachmentFile
+	ThreadReferences []api.ReviewThreadRef
+	ThreadRecords    []api.ReviewThreadReference
+	Name             string
+	Handle           string
+	Machine          string
+	MachineID        machine.Handle  // start by captured identity
+	Parent           *api.SessionRef // exact selection, independent of pane
+	ParentEdit       *api.ParentEdit
+	ParentGrant      *api.ParentGrant
+	ParentHandle     string     // explicit CLI selection to resolve
+	Ref              Reference  // the exact captured target; zero means resolve Handle
+	ReplyTo          Reference  // an explicit return destination
+	PeerSource       PeerSource // automatic return destination
+	ReplyAddress     ReplyAddress
+	Kind             LaunchKind
+	Profile          string
+	DefaultsRevision string
+	Model            *string
+	Effort           *string
+	CWD              string
+	Text             string
+	Keys             []string
+	TerminalOnly     bool
+	Explain          bool
+	State            string
+	WaitTimeout      time.Duration
+	MaxBytes         int
+	Group            group.Label
+	GroupFilter      *group.Label // nil lists all groups; the empty label selects unassigned
+	ExpectedNaming   *Naming
+	Naming           *Naming
+
+	DelegatedWorktree     *api.DelegatedWorktree
+	WorktreeRepositories  []string
+	WorktreeBranch        string
+	WorktreeBaseRef       string
+	RequireGitProject     bool
+	AdditionalDirectories []string
+	TrustAdditionalDirs   bool
 }
 
 type Reference struct {
-	Machine       string `json:"machine"`
-	TmuxID        string `json:"tmuxId"`
-	IdentityToken string `json:"identityToken"`
-	PaneID        string `json:"paneId"`
+	Generation     string `json:"generation,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
+	Machine        string `json:"machine"`
+	TmuxID         string `json:"tmuxId"`
+	IdentityToken  string `json:"identityToken"`
+	PaneID         string `json:"paneId"`
+	Root           string `json:"root,omitempty"`
 }
 
 // DecodeReference admits exactly what Encode produced: a reference is valid when it re-encodes
@@ -80,18 +145,31 @@ func (ref Reference) Encode() string {
 // address, for cli input and gateway documents alike.
 func (ref Reference) valid() bool {
 	_, err := machine.Parse(ref.Machine)
-	return err == nil && tmux.ValidID(ref.TmuxID, '$') && ref.IdentityToken != "" && tmux.ValidID(ref.PaneID, '%')
+	if ref.ConversationID != "" {
+		return err == nil && api.ValidUUID(ref.ConversationID) &&
+			ref.TmuxID == "" && ref.IdentityToken == "" && ref.PaneID == "" && ref.Root == "" && ref.Generation == ""
+	}
+	return err == nil && (ref.Generation == "" || api.ValidUUID(ref.Generation) && ref.Root == "") && tmux.ValidID(ref.TmuxID, '$') && ref.IdentityToken != "" && tmux.ValidID(ref.PaneID, '%')
+}
+
+func ReferenceFromTarget(machine string, target api.Target) Reference {
+	return Reference{Machine: machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID,
+		IdentityToken: target.IdentityToken, PaneID: target.PaneID, Root: target.Root}
+}
+
+func (ref Reference) Target() api.Target {
+	return api.Target{ConversationID: ref.ConversationID, TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Root: ref.Root}
 }
 
 func (ref Reference) Handle() string { return ref.SessionRef().Handle() }
 
 func (ref Reference) SessionRef() api.SessionRef {
-	return api.SessionRef{Machine: ref.Machine, TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken}
+	return ref.Target().SessionRef(ref.Machine)
 }
 
 // SessionEqual compares session lifetime, independently of pane selection and name.
 func (ref Reference) SessionEqual(other Reference) bool {
-	return ref.TmuxID != "" && ref.Machine == other.Machine && ref.TmuxID == other.TmuxID && ref.IdentityToken == other.IdentityToken
+	return (ref.TmuxID != "" || ref.ConversationID != "") && ref.SessionRef() == other.SessionRef()
 }
 
 func (ref Reference) IsZero() bool { return ref == Reference{} }

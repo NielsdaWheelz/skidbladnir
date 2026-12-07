@@ -1,0 +1,19 @@
+# qualify the mixed inventory before publishing agy
+
+the old jarvis reader rejects a fleet response that includes one agy profile. the candidate also changes profile opening from a boolean to an explicit surface. an old reader can lose its codex, claude and shell rows when just one gateway changes.
+
+keep the optional hub marker `~/.config/dev-server/skidbladnir-agy-fleet-account` absent until the coordinated change. record the actual desktop, android, jarvis and gateway revisions. drain or preserve each existing assignment under its original id before replacing its reader. an offline device must be updated before it can rejoin. use the existing managed-session cutover procedure and keep the ordinary terminal service running.
+
+resolve after every active reader opens the same mixed inventory through normal ingress, the phone opens the exact agy pane, external sessions stay observation-only, and previously admitted work remains recoverable. the macbook enrollment selects the signed-in starter account's included quota with paid credits off. no fleet profile was enabled during private qualification. [acceptance contract](../agy-native-sessions.md)
+
+the owner chose to preserve ordinary controls. the december 5 inventory held 34 native terminals and eleven managed sessions across two online hosts. the other two hosts were offline. the direct surface binds an ordinary shell or native codex/claude process to its selected pane. fresh manual agy discovery remains observation-only. the macbook private gateway, normal cli and jarvis reader exercised real codex, claude, agy and shell processes together. a respawn kept its pane id and invalidated the earlier reference.
+
+the earlier joined s22 proof covered a skid-owned agy child. desktop streamed the child, the owner answered the permission on the s22 and the exact result survived reconnect. its private network route was retired. the direct surface for ordinary terminals has separate verification and lacks a physical reconnect receipt. record source revisions, behavioral receipts and released readers separately before enabling the fleet profile.
+
+the isolated mac rehearsal used skid `9eef05f8`, jarvis `7a0aa2d4` and dev-server `14ea10a6`. the installed cli and jarvis reader both returned a complete inventory from the fixture peer with live shell, codex, claude and antigravity processes. stock antigravity without a verified account stayed observation-only. the profile separately advertised native and managed launch. the projected receipt `matched-native-release/jarvis-inventory.json` has sha256 `8829f0e7b1eb259aa96f28d0a06459b9536dbc67b7a3764447f51918eba129d7`. fleet-wide compatibility and handset inventory still need the installed release check.
+
+the isolated home reached the sign-in screen in both native assignment routes and held input. receipt `stock-native-auth-and-assignment-finality.json` sha256 `481cb89c89b15061916bcf2d99da80d7d45fed8771bb8380ddba87c1714a2103`.
+
+with the existing signed-in mac account, the direct route proved the enrolled identity, accepted the test input once and returned the exact answer. acknowledgement retired the pane and staged files and retained the native transcript. receipt `signed-native-release/host-evidence/direct-retirement.json` sha256 `172116d120038e20c8f058af6aaab3601c872e6b7d1cc5b65c90104e23d70637`.
+
+a managed stock codex parent using loopback inference launched a signed-in native antigravity child through the ordinary cli. stock returned capacity errors on the first assignment. the reader reported an unknown outcome and delivered one notice. a separate assignment accepted one input, returned the exact expected answer, woke the parent once and automatically acknowledged and retired its child. receipt `signed-native-release/host-evidence/parent-child-retirement.json` sha256 `142f0f2d3f0e4e2977ea04ff991d1142405952ff181ece3e9842116d53d525fc`.

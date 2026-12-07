@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
-	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // Row is one session with its owning machine and availability.
@@ -30,7 +30,7 @@ func ObservedGroups(peers []Peer) []group.Label {
 	return slices.SortedFunc(maps.Keys(labels), group.Compare)
 }
 
-// CompareSessions orders sessions by numeric tmux id.
+// CompareSessions uses the ordering shared by the inventory's producers and readers.
 func CompareSessions(a, b Session) int {
-	return tmux.CompareIDNumber(a.Ref.TmuxID, b.Ref.TmuxID)
+	return api.CompareSessionAddresses(a.Ref.Target(), b.Ref.Target())
 }
