@@ -197,7 +197,6 @@ class AntigravityWorker:
             self._unknown = True
             if self._action:
                 await self._events.put({"event": "disconnected"})
-            self.session.changed()
         finally:
             for task in self._answers.values():
                 task.cancel()
