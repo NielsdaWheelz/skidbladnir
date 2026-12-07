@@ -18,7 +18,7 @@ var (
 	ErrSessionDeleteUnknown         = errors.New("session deletion is unknown")
 	ErrManagedCloseUnconfirmed      = errors.New("could not confirm the native stop. the terminal remains open; inspect current work before closing again.")
 	ErrManagedWriterExitUnconfirmed = errors.New("the terminal closed, but the local agent has not confirmed exit. check the saved conversation before reopening.")
-	ErrManagedCloseBlocked          = errors.New("the agent could not confirm it stopped. inspect current work, then close the session.")
+	ErrManagedCloseBlocked          = errors.New("the session cannot close safely. check current work and recent results.")
 )
 
 type TerminalTarget struct {
