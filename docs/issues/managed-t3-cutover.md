@@ -16,7 +16,7 @@ a packaged mac rehearsal created and reopened a headless side chat with its orig
 
 the packaged worker and ordinary cli and tui passed a signed-in managed agy launch, view exit during an approval, and a cold reopen that kept the original conversation. the isolated linux systemd upgrade kept the native shell and codex pane while replacing the gateway. the original caller saved and acknowledged its stock answer before switching. the installer retained an old draft whose exact conversation could not be proved.
 
-hold fleet publication until the [shared host gate](../shared-session-host.md#acceptance-at-the-normal-entry-points), the matched reader and release pins, the [stock agy handset handoff](managed-antigravity-handset.md), and safe close for [claude](managed-claude-session-close.md) and [antigravity](managed-antigravity-close.md) pass. [agy account proof](managed-antigravity-account.md) · [stock result continuity](stock-unacknowledged-result-upgrade.md)
+the owner approved the `v0.38.0` cutover with the [stock agy handset handoff](managed-antigravity-handset.md) and safe close for [claude](managed-claude-session-close.md) and [antigravity](managed-antigravity-close.md) still open. use the matched reader and installer pins. keep the optional antigravity fleet profile off until the installed readers pass the mixed inventory check. [shared host acceptance](../shared-session-host.md#acceptance-at-the-normal-entry-points) · [agy account proof](managed-antigravity-account.md) · [stock result continuity](stock-unacknowledged-result-upgrade.md)
 
 ## matched candidate rehearsal
 
