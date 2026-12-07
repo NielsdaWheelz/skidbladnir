@@ -70,6 +70,7 @@ class _Prompt:
     stream_closed: bool = False
     tools: set[str] = field(default_factory=set)
     seen_tools: set[str] = field(default_factory=set)
+    plan_tools: set[str] = field(default_factory=set)
 
 
 class AntigravityWorker:
@@ -315,13 +316,25 @@ class AntigravityWorker:
             tool_id = update.get("toolCallId")
             if not isinstance(tool_id, str) or not tool_id:
                 raise ProtocolDefect("The ACP update has no native tool id")
+            status = update.get("status")
+            settled = status in ("completed", "failed")
+            # agy sends checklist updates as a tool call, including followups
+            # that contain only its id. T3 projects this native call as a plan.
+            if tool_id in turn.plan_tools or (
+                update.get("title") == "Run update_steps" and update.get("kind") in (None, "other")
+            ):
+                if settled:
+                    turn.plan_tools.discard(tool_id)
+                else:
+                    turn.plan_tools.add(tool_id)
+                return
             if tool_id not in turn.seen_tools:
                 turn.seen_tools.add(tool_id)
                 turn.next_segment = True
                 turn.tools.add(tool_id)
-            if update.get("status") in ("completed", "failed"):
+            if settled:
                 turn.tools.discard(tool_id)
-            elif update.get("status") in ("pending", "in_progress"):
+            elif status in ("pending", "in_progress"):
                 turn.tools.add(tool_id)
             return
         if kind != "agent_message_chunk":
@@ -411,6 +424,8 @@ class AntigravityWorker:
 
         try:
             cursor = await asyncio.to_thread(begin_prompt, self._home / ".gemini", self.thread_id)
+            if not self.connected or self._acp.has_pending_requests:
+                return Outcome("failed", "busy" if self.connected else "unavailable")
             _, reply = await self._acp.request("session/prompt", {
                 "sessionId": self.thread_id, "prompt": [{"type": "text", "text": text}],
             }, on_id=identify, on_reply=seal)
