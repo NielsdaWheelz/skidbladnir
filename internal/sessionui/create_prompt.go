@@ -294,10 +294,6 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 		p.notice = "choose a git project and a base branch for isolated models"
 		return nil
 	}
-	if isolated && len(request.AdditionalDirectories) > 0 {
-		p.notice = "select new worktree on the directory field, then confirm its repos"
-		return nil
-	}
 	if _, side := sideChatQuestion([]api.ReviewSegment{{Text: &p.text}}); side {
 		p.notice = "open a conversation before starting a side chat"
 		return nil
@@ -628,9 +624,9 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 			add("isolated · "+strings.Join(labels, ", "), false)
 			add("base · "+cmp.Or(p.base, "choose with ctrl-g"), false)
 			if m.form.newWorktree {
-				repos := slices.Clone(m.form.additionalDirectories)
-				if m.form.additionalDirectory != "" {
-					repos = append(repos, m.form.additionalDirectory)
+				repos := slices.Clone(m.form.repositories)
+				if m.form.repository != "" {
+					repos = append(repos, m.form.repository)
 				}
 				if len(repos) > 0 {
 					add("repos · "+strings.Join(repos, ", "), false)

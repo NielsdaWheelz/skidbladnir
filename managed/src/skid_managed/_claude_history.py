@@ -551,6 +551,7 @@ class ClaudeHistory:
         self.figure_results: dict[tuple[str, str], dict[str, Any]] = {}
         self.finished: dict[str, list[int]] = {}
         self.goal: dict[str, Any] | None = None
+        self.custom_title = self.ai_title = ""
         self.command_effects: dict[str, dict[str, Any]] = {}
         self.compact_receipts: dict[str, str] = {}
         self.last_cut: tuple[int, str] | None = None
@@ -575,6 +576,7 @@ class ClaudeHistory:
             self.figure_results.clear()
             self.finished.clear()
             self.goal = None
+            self.custom_title = self.ai_title = ""
             self.command_effects.clear()
             self.compact_receipts.clear()
             self.last_cut = None
@@ -596,6 +598,11 @@ class ClaudeHistory:
             if not isinstance(row, dict):
                 raise SessionMismatch("Claude returned an invalid native record")
             kind = row.get("type")
+            if row.get("sessionId") == self.thread and not row.get("isSidechain"):
+                if kind == "custom-title" and isinstance(title := row.get("customTitle"), str):
+                    self.custom_title = title
+                elif kind == "ai-title" and isinstance(title := row.get("aiTitle"), str):
+                    self.ai_title = title
             if (
                 kind == "last-prompt"
                 and row.get("sessionId") == self.thread

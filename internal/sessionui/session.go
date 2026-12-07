@@ -503,7 +503,7 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	if operation == "start" && result.OK {
 		created := result.Value.(fleetclient.StartResult)
 		if m.form.agentLaunch != nil && m.form.agentLaunch.ID == created.LaunchID &&
-			(created.Failure == nil || created.Failure.Dispatch != "unknown") {
+			(created.Failure == nil || created.Creation == "not_sent") {
 			m.form.agentLaunch = nil
 			m.form.inspection = created.InspectionRef
 		}
@@ -583,6 +583,12 @@ func (m *model) onActionFailure(operation, subject string, failure *fleetclient.
 	}
 	if operation == "start" && m.pending.ID != "" && failure.Dispatch == "unknown" {
 		text = "launch outcome unknown · check launch " + m.pending.ID
+	}
+	switch failure.Code {
+	case "launch_open_pending":
+		text = "session created · waiting for it to appear · enter to check"
+	case "launch_parent_unconfirmed":
+		text = "session created · parent registration unconfirmed · enter to check"
 	}
 	if operation == "start" && failure.Code == "launch_refused" {
 		text = "agent launch refused · " + displaytext.SingleLine(failure.Message)

@@ -87,6 +87,7 @@ type ClaudeMemorySource struct {
 }
 
 type Response struct {
+	DisplayTitle            string                   `json:"display_title"`
 	ClaudeMemorySource      *ClaudeMemorySource      `json:"claude_memory_source,omitempty"`
 	MCPAppResult            json.RawMessage          `json:"mcp_app_result"`
 	ShellBlock              *api.ReviewShellCommand  `json:"shell_block,omitempty"`

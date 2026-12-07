@@ -136,7 +136,7 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	i := m.peerIndex(r.scope.machine)
 	m.form = createDraft{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},
 		launch: launchChoice{kind: fleetclient.LaunchAgent, profile: r.scope.profile}, directory: r.row.CWD, retained: &r}
-	m.field, m.fold = formLaunch, fold{kind: foldDraft}
+	m.field, m.fold = formInterface, fold{kind: foldDraft}
 	m.startCandidate()
 	return nil
 }

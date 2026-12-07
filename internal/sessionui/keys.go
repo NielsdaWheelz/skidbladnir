@@ -365,10 +365,8 @@ func (m *model) tableKeys() []key {
 					m.parkedLaunch = nil
 					return m.openDraft(*saved, formCreate, false)
 				}
-				if i := m.peerIndex(defaultMachine.Handle); i >= 0 {
-					draft.launch = launchChoices(&m.peers[i])[0]
-				}
-				return m.openDraft(draft, formMachine, false)
+				draft.launch = launchChoice{kind: fleetclient.LaunchAgent}
+				return m.openDraft(draft, formProfile, false)
 			}},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
 			can: func(m *model) string { return m.foldRoom(fold{kind: foldTerminal}) },

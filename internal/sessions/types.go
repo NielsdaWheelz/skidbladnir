@@ -45,6 +45,7 @@ type createInput struct {
 }
 
 type workerLaunch struct {
+	AutomaticTitle                         bool
 	SideChatFrom                           *api.ReviewSideChatFrom
 	SwitchThread                           string
 	ForkNative, ForkTurn                   string
