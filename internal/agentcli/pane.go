@@ -174,6 +174,9 @@ func stageOutcome(result terminalclient.Result) compositor.StageOutcome {
 	out := compositor.StageOutcome{Kind: compositor.StageOther}
 	var failure *fleetclient.Failure
 	switch {
+	case errors.Is(result.Err, terminalclient.ErrCloseRequested) && result.RestoreErr == nil:
+		out.Kind = compositor.StageCloseRequested
+		out.Summary = "session close requested"
 	case result.Err == nil:
 		out.Kind = compositor.StageDetached
 		out.Summary = "terminal detached"

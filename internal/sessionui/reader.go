@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -98,6 +99,24 @@ func (p *passageView) visible() bool {
 	return p.browser != nil && p.browser.managed == p && !p.browser.terminalLent
 }
 
+func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget) tea.Cmd {
+	if !p.visible() {
+		return nil
+	}
+	ref, name := p.ref, p.name
+	if terminal != nil {
+		ref, name = terminal.Reference, terminal.Handle()
+		if row := p.browser.rowForReference(ref); row != nil {
+			name = row.Session.Name
+		}
+	}
+	label := ref.Machine
+	if index := p.browser.peerIndex(ref.Machine); index >= 0 {
+		label = p.browser.peers[index].Label
+	}
+	return p.browser.openCloseTarget(ref, name, label, terminal)
+}
+
 func (m *model) closeReaders() {
 	for _, p := range m.managedViews {
 		p.closeHostTerminal()
@@ -111,6 +130,9 @@ func (m *model) hideReader() {
 	m.cancelReaderOpen()
 	m.rail.unlistedReaderTab = 0
 	if p := m.managed; p != nil {
+		if d := m.fold.branch; d != nil && d.reader == p && m.closing != d {
+			m.closeFold()
+		}
 		p.lastEscape = time.Time{}
 		p.sendAfterEdit, p.drag = nil, false
 		p.retireCheckout()
@@ -373,6 +395,36 @@ func (m *model) visitReaderFamily(event passageFamilyVisit) tea.Cmd {
 
 func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	p := m.managed
+	switch event := message.(type) {
+	case branchPreviewMsg:
+		if event.dialog.reader != nil {
+			m.onPreview(event)
+			return nil, true
+		}
+	case branchClosedMsg:
+		if event.dialog.reader != nil {
+			return m.onBranchClosed(event), true
+		}
+	}
+	if d := m.fold.branch; d != nil && d.reader != nil && d.reader == p {
+		switch input := message.(type) {
+		case tea.KeyPressMsg:
+			if !m.busy {
+				for _, entry := range m.branchKeys() {
+					if slices.Contains(entry.keys, input.String()) {
+						if entry.refusal(m) != "" {
+							return nil, true
+						}
+						return entry.act(m), true
+					}
+				}
+				return m.cancelBranch(), true
+			}
+			return nil, true
+		case tea.MouseMsg, tea.PasteMsg:
+			return nil, true
+		}
+	}
 	if open := m.rail.waitingReader; open != nil {
 		switch input := message.(type) {
 		case tea.KeyPressMsg:

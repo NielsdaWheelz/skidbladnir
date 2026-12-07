@@ -73,6 +73,21 @@ type closeObservation struct {
 	obsolete []api.BranchRegistration
 }
 
+// Branch nodes identify the session, pane and direct process. Inventory also
+// supplies the owned shell's generation, which confirmation must recheck.
+func (inventory Peer) branchSession(ref Reference) (Session, *Failure) {
+	if !inventory.OK || inventory.TerminalUnavailable && ref.ConversationID == "" {
+		return Session{}, Failed("inventory_incomplete", "not_sent").Error
+	}
+	for _, row := range inventory.Sessions {
+		current := row.Ref.Reference
+		if current.Machine == ref.Machine && current.Target() == ref.Target() && (ref.Generation == "" || current.Generation == ref.Generation) {
+			return row, nil
+		}
+	}
+	return Session{}, Failed("SessionIdentityMismatch", "not_sent").Error
+}
+
 // NewBranchID mints an id for a parent edit, creation admission or close fence.
 func NewBranchID() string {
 	var id [16]byte
@@ -167,6 +182,9 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 			if !ref.SessionEqual(root.ref) || ref.Root != root.ref.Root || (!request.TerminalOnly || ref.Root != "") && ref.PaneID != root.ref.PaneID {
 				return -1, Failed("BranchChanged", "not_sent").Error
 			}
+			if !request.TerminalOnly {
+				ref.Generation = root.ref.Generation
+			}
 		} else {
 			if lifetime != edge.Child && !slices.Contains(node.Previous, edge.Child) {
 				return -1, Failed("BranchUnresolved", "not_sent").Error
@@ -203,12 +221,12 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 		if ref.ConversationID != "" && plan.TerminalOnly {
 			return -1, Failed("TerminalSurfaceUnavailable", "not_sent").Error
 		}
-		target := CloseTarget{Ref: ref, Name: node.Name, Label: host.Label}
-		selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
+		row, failure := client.inventoryPeer(ctx, host).branchSession(ref)
 		if failure != nil {
 			return -1, failure
 		}
-		target.Managed, failure = client.controlForeground(ctx, selected, plan.TerminalOnly)
+		target := CloseTarget{Ref: row.Ref.Reference, Name: node.Name, Label: host.Label}
+		target.Managed, failure = row.controlForeground(plan.TerminalOnly)
 		if failure != nil {
 			return -1, failure
 		}

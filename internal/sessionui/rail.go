@@ -209,16 +209,8 @@ func (m *model) tabRow(key browserRowKey) *fleetclient.Row {
 			return row
 		}
 	case browserRaw:
-		if key.ref.Root != "" {
-			if row.Session.Open.Kind == "direct" && key.id == "" && key.ref == row.Session.Ref.Reference {
-				return row
-			}
-			return nil
-		}
-		for _, pane := range row.Session.RawPanes {
-			if pane.PaneID == key.ref.PaneID && pane.Generation == key.id {
-				return row
-			}
+		if row.Session.HasTerminal(fleetclient.RawTerminalTarget{Reference: key.ref, Generation: key.id}) {
+			return row
 		}
 	}
 	return nil
@@ -497,6 +489,13 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			outcome = compositor.StageOutcome{Kind: compositor.StageOther, Summary: "attachment ended; its outcome could not be read"}
 		} else if err != nil {
 			outcome.Diagnostics = append(outcome.Diagnostics, "visit outcome could not be retired")
+		}
+		if outcome.Kind == compositor.StageCloseRequested && m.managed == nil && m.fold.kind == foldNone && !m.busy && (attempt == nil || attempt == current) {
+			target := fleetclient.RawTerminalTarget{Reference: current.ref, Generation: current.generation}
+			m.selectVisit(current.ref)
+			preview := m.openCloseTarget(current.ref, current.name, current.host, &target)
+			m.fold.branch.onCancel = func() tea.Cmd { return m.restoreVisit(current, true) }
+			return tea.Batch(resized, m.refresh(true), preview)
 		}
 		m.finishVisit(current, outcome)
 		if !current.presented && current.restoreNotice != "" {

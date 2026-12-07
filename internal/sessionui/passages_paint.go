@@ -17,6 +17,25 @@ func (p *passageView) View() tea.View {
 	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
+	if m := p.browser; m != nil && m.fold.branch != nil && m.fold.branch.reader == p {
+		d := m.fold.branch
+		capacity, width := m.branchSpace(d)
+		header, _ := d.text(width)
+		hint := "esc cancel"
+		lines := d.lines(capacity, width)
+		switch {
+		case m.closing == d:
+			hint = "closing…"
+		case width < 8 || len(header)+1 > capacity:
+			lines = []line{{{text: "enlarge the window to review this close"}}}
+		case d.plan != nil:
+			hint = "enter or y close · esc or n cancel"
+		}
+		lines = append(lines, line{{text: hint, role: quietRole}})
+		view := tea.NewView(m.render(lines))
+		view.AltScreen, view.ReportFocus = true, true
+		return view
+	}
 	if p.diff != nil {
 		p.paintCodeQuotes()
 		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), p.editorStatus())

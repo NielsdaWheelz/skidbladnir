@@ -189,6 +189,7 @@ func (client *Client) whileLive(visit, action string) error {
 const (
 	PostReadyDisconnect = "post_ready_disconnect"
 	StageDetached       = "detached"
+	StageCloseRequested = "close_requested"
 	StageOther          = "other"
 )
 
@@ -215,7 +216,10 @@ func WriteHandoff(path string, data []byte) error {
 }
 
 func (client *Client) Outcome(visit string) (StageOutcome, error) {
-	path := filepath.Join(client.directory, "outcome-"+visit)
+	return readStageOutcome(filepath.Join(client.directory, "outcome-"+visit))
+}
+
+func readStageOutcome(path string) (StageOutcome, error) {
 	data, err := privatefile.Read(path, 4096)
 	if errors.Is(err, os.ErrNotExist) {
 		return StageOutcome{}, nil
@@ -228,7 +232,7 @@ func (client *Client) Outcome(visit string) (StageOutcome, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return StageOutcome{}, errors.Join(err, removeErr)
 	}
-	if (out.Kind != PostReadyDisconnect && out.Kind != StageDetached && out.Kind != StageOther) || out.Summary == "" {
+	if (out.Kind != PostReadyDisconnect && out.Kind != StageDetached && out.Kind != StageCloseRequested && out.Kind != StageOther) || out.Summary == "" {
 		return StageOutcome{}, errors.Join(errors.New("invalid stage outcome"), removeErr)
 	}
 	return out, removeErr

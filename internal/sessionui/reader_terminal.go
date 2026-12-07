@@ -68,7 +68,10 @@ func (t *readerTerminal) restore() error {
 	return t.program.RestoreTerminal()
 }
 
-type readerTerminalEnded terminalclient.Result
+type readerTerminalEnded struct {
+	terminalclient.Result
+	target fleetclient.RawTerminalTarget
+}
 
 func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, row *fleetclient.Session, input, output *os.File) error {
 	tty := &readerTerminal{input: input, output: output, savedOnly: row == nil}
@@ -133,7 +136,7 @@ func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
 	}
 	done := make(chan readerTerminalEnded, 1)
 	tty.done.Go(func() {
-		done <- readerTerminalEnded(terminalclient.Run(m.ctx, m.client, target, tty.input, tty.output))
+		done <- readerTerminalEnded{terminalclient.Run(m.ctx, m.client, target, tty.input, tty.output), target}
 	})
 	return func() tea.Msg { return <-done }
 }
@@ -145,11 +148,18 @@ func (m *model) restoreReaderTerminal(result readerTerminalEnded) tea.Cmd {
 		return tea.Quit
 	}
 	p := m.managed
+	m.terminalLent = false
+	if errors.Is(result.Err, terminalclient.ErrCloseRequested) && result.RestoreErr == nil {
+		cmd := p.closeViewedSession(&result.target)
+		if cmd != nil {
+			m.fold.branch.onCancel = func() tea.Cmd { return m.directTerminal(result.target) }
+		}
+		return cmd
+	}
 	if err := errors.Join(result.Err, result.RestoreErr); err != nil {
 		p.notice = reviewError(err)
 	} else if result.NotificationErr != nil {
 		p.notice = "notifications unavailable"
 	}
-	m.terminalLent = false
 	return m.resumeReader(p)
 }

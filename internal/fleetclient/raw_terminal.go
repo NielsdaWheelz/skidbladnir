@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -21,6 +22,33 @@ func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
 	ref := row.Ref.Reference
 	ref.PaneID = pane.PaneID
 	return RawTerminalTarget{Reference: ref, Generation: pane.Generation}
+}
+
+func (row Session) HasTerminal(target RawTerminalTarget) bool {
+	if !row.Ref.SessionEqual(target.Reference) {
+		return false
+	}
+	if target.Root != "" {
+		return row.Open.Kind == "direct" && target.Generation == "" && row.Ref.Reference == target.Reference
+	}
+	return slices.ContainsFunc(row.RawPanes, func(pane api.RawPane) bool {
+		return pane.PaneID == target.PaneID && pane.Generation == target.Generation
+	})
+}
+
+// The viewer can be on a different pane from the workspace's active pane.
+// Verify its original binding, then preview closure of the owning session.
+func (client *Client) PreviewTerminalClose(ctx context.Context, target RawTerminalTarget) (ClosePlan, *Failure) {
+	inventory := client.InventoryMachine(ctx, target.Machine)
+	if !inventory.OK {
+		return ClosePlan{}, inventory.Error
+	}
+	for _, row := range inventory.Value.(Peer).Sessions {
+		if row.HasTerminal(target) {
+			return client.PreviewClose(ctx, Request{Operation: "close", Ref: row.Ref.Reference})
+		}
+	}
+	return ClosePlan{}, Failed("TerminalTargetChanged", "not_sent").Error
 }
 
 func (target RawTerminalTarget) valid() bool {

@@ -26,7 +26,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
-	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"golang.org/x/term"
 )
@@ -160,6 +159,7 @@ var commandHelp = [...]struct{ name, text string }{
   shift+r shows closed chats. / searches, space previews and enter resumes.
   shift+u shows usage and its history. click a changed file to read its diff.
   e opens the folder in your editor. ctrl+b then d detaches from the terminal.
+  ctrl+b then x reviews closing the viewed session and its descendants.
   from the list, ctrl-d detaches the terminal. ? lists the keys.
 `},
 	{"list", `skid list [--machine HOST] [--group LABEL | --unassigned]
@@ -240,6 +240,7 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   ctrl+b then d detaches the whole visit and leaves the agent running.
   ctrl-] goes back from a quote or side chat, or leaves the main chat.
   in a skid shell, ctrl+b then d detaches. ctrl-] then d also works.
+  ctrl+b then x in a chat or shell asks to close the session and its descendants.
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
@@ -1658,16 +1659,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			if parsed.shellPane != "" || row.Ref.Reference != ref {
 				return report(fleetclient.Failed("TerminalTargetChanged", "not_sent"))
 			}
-			io.WriteString(stderr, "ctrl+b then d detaches\n")
-			result := terminalclient.Run(ctx, client, fleetclient.RawTerminalTarget{Reference: ref}, input, output)
-			if result.NotificationErr != nil {
-				fmt.Fprintln(stderr, "notifications unavailable")
-			}
-			if err := errors.Join(result.Err, result.RestoreErr); err != nil {
-				fmt.Fprintln(stderr, err)
-				return 1
-			}
-			return 0
+			return enterRawTerminal(ctx, client, fleetclient.RawTerminalTarget{Reference: ref}, input, output, stderr)
 		}
 		if row.Open.Kind == "unsupported" {
 			fmt.Fprintln(stderr, "unsupported session")
@@ -1705,16 +1697,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				return 1
 			}
 		}
-		io.WriteString(stderr, "ctrl+b then d detaches\n")
-		result := terminalclient.Run(ctx, client, row.RawTerminal(panes[selected-1]), input, output)
-		if result.NotificationErr != nil {
-			fmt.Fprintln(stderr, "notifications unavailable")
-		}
-		if err := errors.Join(result.Err, result.RestoreErr); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		return 0
+		return enterRawTerminal(ctx, client, row.RawTerminal(panes[selected-1]), input, output, stderr)
 	}
 	if parsed.delegate {
 		source, err := delegateParent(ctx, client)

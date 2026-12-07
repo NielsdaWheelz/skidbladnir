@@ -3,6 +3,7 @@ package sessionui
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -175,6 +176,23 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 		return nil
 	}
 	if event.err != nil {
+		if errors.Is(event.err, compositor.ErrCloseRequested) {
+			choice := d.choice
+			if d.stage != nil {
+				d.stage.Close()
+			}
+			d.stage, d.mode = nil, "choose"
+			cmd := p.closeViewedSession(&choice.target)
+			if cmd != nil {
+				p.browser.fold.branch.onCancel = func() tea.Cmd {
+					if p.visible() && p.terminalDrawer == d {
+						return p.visitShell(choice)
+					}
+					return nil
+				}
+			}
+			return cmd
+		}
 		p.notice = "host terminal unavailable · " + displaytext.SingleLine(event.err.Error())
 		p.closeHostTerminal()
 		return nil
