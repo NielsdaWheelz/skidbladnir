@@ -288,7 +288,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	// whatever the view shows: an unreachable machine's rows stay listed.
 	for index, ref := range m.rail.tabs {
 		if m.tree[ref.ref.SessionRef()] == nil {
-			m.rail.tabs[index] = browserRowKey{}
+			m.writeTab(index+1, browserRowKey{})
 		}
 	}
 	if n := m.rail.unlistedReaderTab; n != 0 && m.managed != nil && m.tree[m.managed.ref.SessionRef()] != nil {

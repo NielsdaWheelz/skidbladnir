@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -25,14 +26,18 @@ const (
 	terminalData
 	focusOut
 	bracketedPaste
+	pasteBody
+	mousePress
+	mouseRelease
+	mouseMotion
 )
 
-type key uint8
+type key = compositor.NavKey
 
 const (
-	otherKey key = iota
-	escapePrefix
-	detachSuffix
+	otherKey     = compositor.NavOther
+	escapePrefix = compositor.NavPrefixKey
+	detachSuffix = compositor.NavDetachKey
 )
 
 type inputToken struct {
@@ -58,15 +63,20 @@ func (k *visitKeys) flushFraming() []byte {
 	return wire
 }
 
-func (k *visitKeys) expire() []byte {
+func (k *visitKeys) expired() inputToken {
 	wire := k.flushFraming()
-	if len(wire) == 1 || len(wire) == 2 && wire[1] != '[' && wire[1] != 'O' {
-		// A lone Escape and an incomplete legacy Alt chord resolve as keys.
-		// A partial control response remains opaque.
-		out, _ := k.accept(nil, inputToken{keyPress, otherKey, wire})
-		return out
+	if len(wire) == 1 && wire[0] == ansi.ESC {
+		return inputToken{keyPress, compositor.NavEscape, wire}
 	}
-	return wire
+	if len(wire) == 2 && wire[1] != '[' && wire[1] != 'O' {
+		return inputToken{keyPress, otherKey, wire}
+	}
+	return inputToken{terminalData, otherKey, wire}
+}
+
+func (k *visitKeys) expire() []byte {
+	out, _ := k.accept(nil, k.expired())
+	return out
 }
 
 func (k *visitKeys) finish() []byte {
@@ -82,17 +92,29 @@ func (k *visitKeys) read(input []byte, now time.Time) (out []byte, detach bool) 
 	if len(k.framing) == 0 && !k.pasting && len(k.prefix) == 0 && bytes.IndexAny(input, "\x1b\x1d") < 0 {
 		return input, false
 	}
+	k.scan(input, now, func(token inputToken) bool {
+		out, detach = k.accept(out, token)
+		return detach
+	})
+	return out, detach
+}
+
+// scan yields whole tokens, leaving the unread part of a read with its owner.
+func (k *visitKeys) scan(input []byte, now time.Time, stop func(inputToken) bool) []byte {
 	var deadline time.Time
 	if len(k.framing) != 0 {
 		deadline = k.deadline
 		if now.Before(deadline) {
 			input = append(k.flushFraming(), input...)
 		} else {
-			out = k.expire()
 			deadline = time.Time{}
+			if stop(k.expired()) {
+				return input
+			}
 		}
 	}
 	for len(input) != 0 {
+		var token inputToken
 		if k.pasting {
 			n := 0
 			for n < len(input) && k.pasting {
@@ -110,23 +132,24 @@ func (k *visitKeys) read(input []byte, now time.Time) (out []byte, detach bool) 
 					k.pasteMatch = 0
 				}
 			}
-			out = append(out, input[:n]...)
-			input, deadline = input[n:], time.Time{}
-			continue
-		}
-		token := nextInput(input)
-		if len(token.wire) == 0 {
-			k.framing = append(k.framing, input...)
-			k.deadline = framingDeadline(now, deadline)
-			break
+			token = inputToken{pasteBody, otherKey, input[:n]}
+		} else {
+			token = nextInput(input)
+			if len(token.wire) == 0 {
+				k.framing = append(k.framing, input...)
+				k.deadline = framingDeadline(now, deadline)
+				return nil
+			}
+			if token.kind == bracketedPaste {
+				k.pasting = true
+			}
 		}
 		input, deadline = input[len(token.wire):], time.Time{}
-		out, detach = k.accept(out, token)
-		if detach {
-			return out, true
+		if stop(token) {
+			return input
 		}
 	}
-	return out, false
+	return nil
 }
 
 func framingDeadline(now, pending time.Time) time.Time {
@@ -142,7 +165,6 @@ func (k *visitKeys) accept(out []byte, token inputToken) ([]byte, bool) {
 		k.suppressUp = k.suppressUp || len(k.prefix) != 0 && len(k.release) == 0
 		k.prefix, k.release = nil, nil
 	case bracketedPaste:
-		k.pasting = true
 		out = append(append(out, k.prefix...), k.release...)
 		k.prefix, k.release = nil, nil
 	case keyPress:
@@ -188,6 +210,10 @@ func nextInput(input []byte) inputToken {
 			code = escapePrefix
 		case 'd':
 			code = detachSuffix
+		case '\t':
+			code = compositor.NavTab
+		case '\r':
+			code = compositor.NavEnter
 		}
 		return inputToken{keyPress, code, input[:1]}
 	}
@@ -200,7 +226,7 @@ func nextInput(input []byte) inputToken {
 		if len(input) < 3 {
 			return inputToken{}
 		}
-		return inputToken{keyPress, otherKey, input[:3]}
+		return inputToken{keyPress, cursorKey(input[2]), input[:3]}
 	case ']', 'P', 'X', '^', '_':
 		// An OSC begins with its numeric selector. Alt+] followed by an
 		// ordinary key must not absorb the next key in escape framing.
@@ -228,12 +254,12 @@ func nextInput(input []byte) inputToken {
 			if len(input) < 6 {
 				return inputToken{}
 			}
-			return inputToken{terminalData, otherKey, input[:6]}
+			return inputToken{mouseKind(int(input[3])-32, input[3]&3 == 3), compositor.NavWorkClick, input[:6]}
 		}
 		return csiInput(seq)
 	default:
 		if input[1] == ansi.ESC {
-			return inputToken{keyPress, otherKey, input[:1]}
+			return inputToken{keyPress, compositor.NavEscape, input[:1]}
 		}
 		return inputToken{keyPress, otherKey, input[:2]}
 	}
@@ -251,6 +277,11 @@ func csiInput(wire []byte) inputToken {
 	if len(p) == 0 && end == 'O' {
 		return inputToken{focusOut, otherKey, wire}
 	}
+	if len(p) > 0 && p[0] == '<' && (end == 'M' || end == 'm') {
+		button, _, _ := bytes.Cut(p[1:], []byte(";"))
+		b, _ := strconv.Atoi(string(button))
+		return inputToken{mouseKind(b, end == 'm'), compositor.NavWorkClick, wire}
+	}
 	if len(p) == 0 && end == 'I' || len(p) > 0 && (p[0] >= '<' && p[0] <= '?' || end == 'R' || end == 'c' || end == 'n' || end == 't' || end == 'y') {
 		return inputToken{terminalData, otherKey, wire}
 	}
@@ -258,7 +289,42 @@ func csiInput(wire []byte) inputToken {
 		code, mods, event := extendedKey(p, end == '~')
 		return inputToken{event, classifyKey(code, mods), wire}
 	}
+	if nav := cursorKey(end); nav != otherKey {
+		code, mods, event := extendedKey(p, false)
+		if len(p) == 0 || code == 1 && (mods == 1 || mods == 2 && nav == compositor.NavBackTab) {
+			return inputToken{event, nav, wire}
+		}
+		return inputToken{event, otherKey, wire}
+	}
 	return inputToken{keyPress, otherKey, wire}
+}
+
+func cursorKey(end byte) key {
+	switch end {
+	case 'A':
+		return compositor.NavUp
+	case 'B':
+		return compositor.NavDown
+	case 'C':
+		return compositor.NavRight
+	case 'D':
+		return compositor.NavLeft
+	case 'Z':
+		return compositor.NavBackTab
+	default:
+		return otherKey
+	}
+}
+
+func mouseKind(button int, up bool) inputKind {
+	switch {
+	case up:
+		return mouseRelease
+	case button&0x60 != 0:
+		return mouseMotion
+	default:
+		return mousePress
+	}
 }
 
 func extendedKey(p []byte, modifyOther bool) (code, mods int, event inputKind) {
@@ -294,8 +360,28 @@ func classifyKey(code, mods int) key {
 	switch {
 	case code == ']' && mods == 5:
 		return escapePrefix
-	case code == 'd' && mods == 1:
+	case code == 9 && mods == 2:
+		return compositor.NavBackTab
+	case mods != 1:
+		return otherKey
+	}
+	switch code {
+	case 'd':
 		return detachSuffix
+	case 9:
+		return compositor.NavTab
+	case 13:
+		return compositor.NavEnter
+	case 27:
+		return compositor.NavEscape
+	case 57350:
+		return compositor.NavLeft
+	case 57351:
+		return compositor.NavRight
+	case 57352:
+		return compositor.NavUp
+	case 57353:
+		return compositor.NavDown
 	default:
 		return otherKey
 	}

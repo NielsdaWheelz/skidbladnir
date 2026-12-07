@@ -112,6 +112,13 @@ type model struct {
 	pendingReadyByPaneRef map[fleetclient.Reference]*attention.Foreground
 	notificationFailed    bool
 	rail                  rail
+	nav                   *paneSelection
+	navFrame              navFrame
+	navRoute              *paneStageNavigation
+	navActivation         navTarget
+	navOpening            *paneOpening
+	navSequence           uint64
+	navOutput             *paneOutput
 	managed               *passageView
 	managedViews          map[fleetclient.Reference]*passageView
 	detachFrom            *passageView
@@ -160,7 +167,8 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.recapFocus = startDesktopReviewFocus(browserContext, client)
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
-	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile)).Run()
+	m.navOutput = &paneOutput{File: output}
+	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile)).Run()
 	m.recapFocus.close()
 	cancel()
 	m.rail.mutations.Wait()
@@ -178,7 +186,7 @@ func (m *model) Init() tea.Cmd {
 	if m.readerTTY != nil {
 		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor())
+	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -218,7 +226,17 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 	}
 }
 
-func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if route := m.navRoute; route != nil {
+		defer func() {
+			if m.navRoute == route {
+				next = tea.Batch(next, m.restorePaneStage())
+			}
+		}()
+	}
+	if command, handled := m.updatePaneInput(message); handled {
+		return m, command
+	}
 	if _, blurred := message.(tea.BlurMsg); blurred {
 		m.leaveStatusQuestion()
 	}

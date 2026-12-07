@@ -23,6 +23,12 @@ func (m *model) statusForeground() statusForeground {
 	if phase := m.actionStatus(); phase != nil {
 		return phase
 	}
+	if tty := m.readerTTY; tty != nil && tty.loan != nil {
+		return statusWorking{tty.loan.progress}
+	}
+	if phase := m.paneForeground(); phase != nil {
+		return phase
+	}
 	if m.managed != nil {
 		return m.managed.statusForeground()
 	}

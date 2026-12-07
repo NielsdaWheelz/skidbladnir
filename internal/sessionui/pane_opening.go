@@ -1,0 +1,308 @@
+package sessionui
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"strconv"
+	"sync/atomic"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type paneDestination interface {
+	paneDestination()
+	name() string
+}
+
+type paneNativeOpening struct{ visit *visit }
+type paneManagedOpening struct{ request *readerOpen }
+
+func (paneNativeOpening) paneDestination()  {}
+func (paneManagedOpening) paneDestination() {}
+func (o paneNativeOpening) name() string    { return o.visit.name }
+func (o paneManagedOpening) name() string   { return o.request.reader.name }
+
+type paneOpening struct {
+	destination paneDestination
+	tab         navPointer
+	source      compositor.NavEvent
+	sequence    uint64
+	ignored     bool
+	revoked     bool
+	refusal     string
+	ready       *compositor.NavEvent
+	readerActor api.PeerForeground
+	readerGrant *navManaged
+	start       func() tea.Cmd
+}
+
+func (m *model) beginPaneOpening(destination paneDestination) bool {
+	if m.nav == nil {
+		return false
+	}
+	m.navSequence++
+	open := &paneOpening{destination: destination, sequence: m.navSequence}
+	if reader, managed := destination.(paneManagedOpening); managed {
+		open.readerActor = reader.request.reader.tabWriter
+	}
+	if tab, yes := m.navActivation.(navPointer); yes && tab.target.kind == pointerTab {
+		open.tab = tab
+	}
+	if route := m.navRoute; route != nil {
+		open.source = route.origin
+		if v := m.rail.visit; v != nil {
+			v.returnTo = nil
+		}
+	}
+	m.navOpening = open
+	m.endPaneRoute(compositor.NavYield)
+	return true
+}
+
+func (m *model) schedulePaneOpening(start func() tea.Cmd) tea.Cmd {
+	if o := m.navOpening; o != nil && o.source.Anchor.Visit != "" {
+		o.start = start
+		return nil
+	}
+	return start()
+}
+
+func (m *model) retirePaneSource(event compositor.NavEvent) tea.Cmd {
+	o := m.navOpening
+	if o == nil || !o.source.SameWire(event) || event.Anchor != o.source.Anchor || o.start == nil {
+		return nil
+	}
+	start := o.start
+	o.start = nil
+	if !o.revoked {
+		return start()
+	}
+	m.finishPaneOpening(o)
+	if v := m.rail.visit; v != nil && v.id == event.Anchor.Visit {
+		err := m.rail.client.Table(v.id)
+		command := m.readRail(nil)
+		if err != nil && m.rail.visit == v {
+			m.fail("could not retire " + v.subject())
+		}
+		return command
+	}
+	return nil
+}
+
+func (m *model) failPaneNative(v *visit) {
+	o := m.navOpening
+	if o == nil || o.destination != (paneNativeOpening{v}) {
+		return
+	}
+	v.ignoredPaneInput = o.ignored
+	m.finishPaneOpening(o)
+}
+
+func (m *model) failPaneReader(open *readerOpen, message string) {
+	if o := m.navOpening; o != nil && o.destination == (paneManagedOpening{open}) {
+		o.revoked, o.refusal = true, message
+		if o.start == nil {
+			m.finishPaneOpening(o)
+			m.hideReader()
+			if m.readerTTY != nil && o.refusal != "" {
+				m.readerTTY.err = errors.New(o.refusal)
+			}
+		}
+	} else if message != "" {
+		m.fail(message)
+	}
+}
+
+func (m *model) paneTabCurrent(o *paneOpening) bool {
+	return o.tab.target.tab == 0 || m.exactPaneTab(o.tab)
+}
+
+func (m *model) exactPaneTab(target navPointer) bool {
+	t := target.target
+	return m.rail.tabs[t.tab-1] == t.browser && m.rail.tabRevision[t.tab-1] == target.revision
+}
+
+func (m *model) finishPaneOpening(o *paneOpening) {
+	m.navOpening = nil
+	if o.ready != nil {
+		m.replyPane(*o.ready, compositor.NavYield)
+	}
+	if o.refusal != "" {
+		if o.ignored {
+			o.refusal += " · early input ignored"
+		}
+		m.fail(o.refusal)
+	} else if o.ignored {
+		m.inform("early input ignored")
+	}
+}
+
+func (m *model) revokePaneOpening() {
+	o := m.navOpening
+	if o == nil || m.admitPaneOpening() {
+		return
+	}
+	o.revoked = true
+	if o.start != nil {
+		return
+	}
+	switch destination := o.destination.(type) {
+	case paneManagedOpening:
+		m.failPaneReader(destination.request, "opening canceled · window lost focus")
+	}
+}
+
+func (m *model) readyPaneNative(event compositor.NavEvent) {
+	o := m.navOpening
+	if o == nil {
+		m.replyPane(event, compositor.NavYield)
+		return
+	}
+	destination, ok := o.destination.(paneNativeOpening)
+	if !ok || destination.visit.id != event.Anchor.Visit {
+		m.replyPane(event, compositor.NavYield)
+		return
+	}
+	v := destination.visit
+	if m.rail.moving {
+		if o.ready == nil {
+			o.ready = &event
+		} else {
+			m.replyPane(event, compositor.NavYield)
+		}
+		return
+	}
+	state := m.rail.state
+	if m.rail.err != nil || m.rail.visit != v || state.Visit != v.id || !state.Live ||
+		!state.Focused || !state.StageKeys || o.revoked || !m.paneTabCurrent(o) {
+		if m.rail.visit == v {
+			if !m.paneTabCurrent(o) {
+				o.refusal = "the selected tab changed"
+				v.restoreNotice = o.refusal
+			}
+			m.failPaneNative(v)
+		}
+		m.replyPane(event, compositor.NavYield)
+		return
+	}
+	m.finishPaneOpening(o)
+	m.replyPane(event, compositor.NavResume)
+}
+
+func (o *paneOpening) readerChanged(p *passageView) bool {
+	return o.readerActor != (api.PeerForeground{}) && p.latest.Target != nil && p.latest.Target.Foreground != o.readerActor
+}
+
+func (m *model) paneReaderReady(o *paneOpening) bool {
+	d, managed := o.destination.(paneManagedOpening)
+	p := m.managed
+	if !managed || p == nil || d.request.reader != p || o.revoked || m.terminalLent ||
+		p.width < 12 || p.height < readerRows || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
+		return false
+	}
+	return (o.readerActor == (api.PeerForeground{}) || p.latest.Target != nil && !o.readerChanged(p)) &&
+		(o.readerGrant == nil || m.samePaneReader(*o.readerGrant))
+}
+
+func (m *model) admitPaneOpening() bool {
+	o := m.navOpening
+	if o == nil {
+		return true
+	}
+	if m.navOutput != nil && m.paneReaderReady(o) && m.navOutput.written.Load() == o.sequence {
+		m.finishPaneOpening(o)
+		return true
+	}
+	return false
+}
+
+func (m *model) paneForeground() statusForeground {
+	o := m.navOpening
+	if o == nil {
+		return nil
+	}
+	if m.paneReaderReady(o) {
+		if o.ignored {
+			return statusWorking{"early input ignored"}
+		}
+		return nil
+	}
+	message := "opening " + o.destination.name() + " · input paused"
+	if o.ignored {
+		message += " · early input ignored"
+	}
+	return statusWorking{message}
+}
+
+const paneFrameTitle = "skid-private-pane-frame:"
+
+// Bubble Tea schedules its writes separately from Update and View. A private
+// title record marks the exact ready frame in that write. Strip the record from
+// the terminal bytes, then admit keys only once the write has succeeded.
+type paneOutput struct {
+	*os.File
+	written      atomic.Uint64
+	failed       atomic.Uint64
+	lendingFocus atomic.Bool
+}
+
+func (output *paneOutput) Write(data []byte) (int, error) {
+	length := len(data)
+	if output.lendingFocus.Load() && bytes.Contains(data, []byte(ansi.ResetModeFocusEvent)) {
+		// The native opening still consumes focus-out across this handoff.
+		data = bytes.ReplaceAll(data, []byte(ansi.ResetModeFocusEvent), nil)
+	}
+	head, frame, marked := bytes.Cut(data, []byte("\x1b]2;"+paneFrameTitle))
+	if !marked {
+		reset := []byte(ansi.SetWindowTitle(""))
+		visible := data
+		if bytes.Contains(data, reset) {
+			visible = bytes.ReplaceAll(data, reset, nil)
+		}
+		n, err := output.File.Write(visible)
+		if err == nil && n == len(visible) {
+			return length, nil
+		}
+		if err == nil {
+			err = io.ErrShortWrite
+		}
+		return 0, err
+	}
+	sequence, tail, complete := bytes.Cut(frame, []byte("\x07"))
+	if !complete {
+		return 0, io.ErrShortWrite
+	}
+	ioData := append(bytes.Clone(head), tail...)
+	n, err := output.File.Write(ioData)
+	id, parseErr := strconv.ParseUint(string(sequence), 10, 64)
+	if err == nil && n != len(ioData) {
+		err = io.ErrShortWrite
+	}
+	if parseErr == nil {
+		if err == nil {
+			output.written.Store(id)
+		} else {
+			output.failed.Store(id)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	return length, nil
+}
+
+func (m *model) panePaint(view tea.View) tea.View {
+	if o := m.navOpening; o != nil && m.paneReaderReady(o) {
+		if o.readerGrant == nil {
+			binding := m.currentPaneBinding().(navManaged)
+			o.readerGrant = &binding
+		}
+		view.WindowTitle = paneFrameTitle + strconv.FormatUint(o.sequence, 10)
+	}
+	return view
+}

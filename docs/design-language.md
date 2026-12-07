@@ -619,6 +619,22 @@ and a press raises the pressed control until release or a drag off its row.
 the sidebar keeps its ink while the stage has the keys. under `NO_COLOR`
 position and signs carry the same layout.
 
+press `ctrl-]` in a session to highlight the work pane when another usable
+region is visible. tab and shift+tab move the highlight through the visible
+browser, work pane, sidebar and tab bar. use up/down on browser rows or
+sidebar actions and left/right on tabs. the solid gold divider leans into
+its focused region. a separate `›` or double underline marks the action.
+where a compact tab has no cell to spare, the solid mark and its number
+appear in the hint row. the active tab
+keeps its heavy corners or compact mark while another tab has keyboard focus.
+
+the last row names the immediate action, such as `enter to type` or
+`enter to push`, before secondary shortcuts. esc returns to the pane that
+yielded. a changed action loses its mark until an arrow selects it again.
+the status row retains questions and action results. a cold destination shows
+`opening <name> · input paused` and reports `early input ignored` if keys
+arrived before its first interactive frame.
+
 a quiet `↑ parent` and a name in ink sit above the branch when the shown
 session has a reachable parent. direct children follow checkout sharing.
 each child's name and status sign align with the sharers. a remote relative's

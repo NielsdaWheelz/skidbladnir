@@ -92,7 +92,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 		name, value := args[i], args[i+1]
 		switch name {
 		case "--config", first, second:
-		case "--visit", "--ready":
+		case "--visit", "--ready", "--opening":
 			if pane != "stage" {
 				return 2
 			}
@@ -116,7 +116,11 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 			}
 			visit = n
 		}
-		return runStage(ctx, flags["--config"], flags["--outcome"], flags["--ref"], flags["--ready"], visit, input, output)
+		opening := flags["--opening"]
+		if opening != "" && (opening != "1" || visit == 0) {
+			return 2
+		}
+		return runStage(ctx, flags["--config"], flags["--outcome"], flags["--ref"], flags["--ready"], visit, opening == "1", input, output)
 	}
 
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -143,7 +147,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 	return 0
 }
 
-func runStage(ctx context.Context, config, outcome, encodedRef, readyPath string, visit int, input, output *os.File) int {
+func runStage(ctx context.Context, config, outcome, encodedRef, readyPath string, visit int, opening bool, input, output *os.File) int {
 	var result terminalclient.Result
 	target, err := fleetclient.DecodeRawTerminalTarget(encodedRef)
 	if err != nil {
@@ -155,9 +159,15 @@ func runStage(ctx context.Context, config, outcome, encodedRef, readyPath string
 			result = terminalclient.RunReaderStage(ctx, client, target, input, output,
 				func() error { return compositor.WriteHandoff(readyPath, []byte("ready\n")) })
 		} else {
-			result = terminalclient.RunStage(ctx, client, target, input, output, nil,
-				func() error { return compositor.PresentStage(outcome, visit) },
-				func(rejected bool) error { return compositor.ReportStageSize(outcome, visit, rejected) })
+			wire, err := compositor.ConnectNavigation(ctx, filepath.Dir(outcome), strconv.Itoa(visit))
+			if err != nil {
+				result.Err = errors.New("desktop keyboard connection unavailable")
+			} else {
+				defer wire.Close()
+				result = terminalclient.RunStage(ctx, client, target, input, output, wire, opening,
+					func() error { return compositor.PresentStage(outcome, visit) },
+					func(rejected bool) error { return compositor.ReportStageSize(outcome, visit, rejected) })
+			}
 		}
 	}
 	data, err := json.Marshal(stageOutcome(result))

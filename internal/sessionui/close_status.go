@@ -104,7 +104,7 @@ func (m *model) actionStatus() statusForeground {
 			return statusWorking{"closing " + d.name + "…"}
 		}
 	}
-	if open := m.rail.waitingReader; open != nil {
+	if open := m.rail.waitingReader; open != nil && m.navOpening == nil {
 		return statusWorking{"opening " + open.reader.name + "… · esc cancel"}
 	}
 	if m.managed != nil {

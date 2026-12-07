@@ -3,6 +3,7 @@ package sessionui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -14,6 +15,7 @@ import (
 )
 
 func (p *passageView) View() tea.View {
+	p.familyShelf.paneWork = false
 	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
@@ -103,6 +105,7 @@ func (p *passageView) paint() string {
 	p.shelfX, p.composerY = -1, -1
 	p.readButtons = nil
 	p.familyShelf.hits = nil // the last flushed view retains its own hit map
+	p.familyShelf.paneItems, p.familyShelf.paneWork, p.familyShelf.paneHeading = nil, false, -1
 	p.rows, p.chips, p.shelfRows = nil, nil, 0
 	p.startX, p.startY = 0, 1
 	rail := 0
@@ -281,6 +284,7 @@ func (p *passageView) paint() string {
 		}
 	}
 	panel := p.bottomPanel()
+	p.familyShelf.paneWork = true
 	bottom := p.height - 2
 	var footer string
 	if panel != nil {
@@ -392,6 +396,7 @@ func (p *passageView) paint() string {
 		}
 	}
 	if p.shelfX >= 0 {
+		_, _, navigating := p.browser.paneFocus()
 		width := p.shelfWidth()
 		shelfLine := func(y int, text string) { place(p.shelfX, y, width, ansi.Truncate(text, width, "…")) }
 		header, bottom := 1, bottom
@@ -411,8 +416,16 @@ func (p *passageView) paint() string {
 		p.shelfFirst = max(0, p.row-p.shelfRows+1)
 		for i := range p.shelfRows {
 			index := p.shelfFirst + i
-			label := fmt.Sprintf("%d  %s", index+1, displaytext.SingleLine(p.shelf[index].Text))
-			if index == p.row && p.focus == passageShelf && p.familyShelf.selected.kind == 0 {
+			citation := p.shelf[index]
+			words := displaytext.SingleLine(citation.Text)
+			label := fmt.Sprintf("%d  %s", index+1, words)
+			if citation.ID != "" && len(citation.Parts) > 0 && width > len(strconv.Itoa(index+1))+2 && strings.TrimSpace(words) != "" {
+				p.familyShelf.paneItems = append(p.familyShelf.paneItems, navItem{
+					target: navCitation{reader: p, id: citation.ID}, verb: "jump",
+					preferred: index == p.row && p.familyShelf.selected.kind == 0,
+				})
+			}
+			if !navigating && index == p.row && p.focus == passageShelf && p.familyShelf.selected.kind == 0 {
 				label = p.ground.renderLine(line{{text: label, inverse: true}})
 				if p.browser != nil && p.browser.ground.noColor {
 					place(p.shelfX-1, p.shelfY+i, 1, "▌")
@@ -723,6 +736,9 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 		identity = short
 	}
 	width := p.textW - (x - p.startX)
+	if width >= 2 {
+		p.familyShelf.paneHeading = x + 1
+	}
 	place(x, 0, width, p.ground.renderLine(frameLine(left, identity, width)))
 }
 

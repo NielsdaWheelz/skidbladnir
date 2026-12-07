@@ -24,18 +24,15 @@ func (h passageHit) contains(x, y int) bool { return y == h.y && x >= h.x && x <
 
 type passageFamilyShelf struct {
 	hits         []passageHit
+	paneItems    []navItem
+	paneWork     bool
+	paneHeading  int
 	press        passageHit
 	painted      passageHit
 	pressChanged bool
 	selected     pointerTarget // zero when the shelf cursor is on a citation
 	tree         *model        // independent rail selection and disclosures while overflow is open
 	treeSource   *treeNode
-}
-
-type passageFamilyVisit struct {
-	from     *passageView
-	target   pointerTarget
-	overflow bool
 }
 
 func (p *passageView) shelfWidth() int {
@@ -69,6 +66,7 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 	if !shelf {
 		limit = min(limit, ansi.StringWidth(strings.TrimRight(ansi.Strip(p.ground.renderLine(row)), " ")))
 	}
+	navigating := p.browser != nil && p.browser.nav != nil && !p.browser.paneModal()
 	left := 0
 	for i, part := range row {
 		if control := part.pointer; control != nil && left < limit {
@@ -84,7 +82,11 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 				}
 			}
 			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x + left, y, min(control.cells, limit-left), target, nil})
-			if shelf && p.focus == passageShelf && p.familyShelf.selected == target {
+			if verb := paneVerb(target); shelf && verb != "" && y < p.height-2 && control.cells <= limit-left {
+				p.familyShelf.paneItems = append(p.familyShelf.paneItems,
+					navItem{target: navShelf{reader: p, target: target}, verb: verb, preferred: p.familyShelf.selected == target})
+			}
+			if shelf && !navigating && p.focus == passageShelf && p.familyShelf.selected == target {
 				if p.ground.noColor {
 					place(x-1, y, 1, "▌")
 				}
@@ -402,29 +404,25 @@ func (p *passageView) activateFamily(target pointerTarget) tea.Cmd {
 			}
 		}
 	case pointerAttach, pointerFamilyParent, pointerFamilyChild:
-		visit := passageFamilyVisit{p, target, p.familyShelf.tree != nil}
-		if p.admitsFamilyVisit(visit) {
-			return func() tea.Msg { return visit }
-		}
+		return p.browser.visitReaderFamily(p, target)
 	}
 	p.fail(listingChanged)
 	return nil
 }
 
-func (p *passageView) admitsFamilyVisit(v passageFamilyVisit) bool {
-	if p.browser == nil || v.from != p || v.target.source != p.ref {
+func (p *passageView) admitsFamilyVisit(target pointerTarget) bool {
+	if p.browser == nil || target.source != p.ref {
 		return false
 	}
 	if source := p.browser.rowForReference(p.ref); source == nil || source.Session.Ref.Reference != p.ref {
 		return false
 	}
-	if v.overflow {
-		t := p.familyShelf.tree
-		if t == nil || v.target.kind != pointerAttach || t.rowIndex(v.target.ref) < 0 {
+	if t := p.familyShelf.tree; t != nil {
+		if target.kind != pointerAttach || t.rowIndex(target.ref) < 0 {
 			return false
 		}
-	} else if v.target.kind == pointerAttach {
-		if p.checkout == nil || p.checkout.Repository == nil || !slices.Contains(p.checkout.Repository.SharedWith, v.target.ref.SessionRef()) {
+	} else if target.kind == pointerAttach {
+		if p.checkout == nil || p.checkout.Repository == nil || !slices.Contains(p.checkout.Repository.SharedWith, target.ref.SessionRef()) {
 			return false
 		}
 	}

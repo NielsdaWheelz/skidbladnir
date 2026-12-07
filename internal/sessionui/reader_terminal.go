@@ -3,20 +3,24 @@ package sessionui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/cancelreader"
 )
 
 type readerTerminal struct {
 	savedOnly     bool
 	program       *tea.Program
+	loan          *readerTerminalLoan
 	input, output *os.File
 	inputMu       sync.RWMutex
 	source        cancelreader.CancelReader
@@ -68,6 +72,19 @@ func (t *readerTerminal) restore() error {
 	return t.program.RestoreTerminal()
 }
 
+type readerTerminalLoan struct {
+	source   navManaged
+	target   fleetclient.RawTerminalTarget
+	progress string
+	ignored  bool
+	revoked  bool
+}
+
+type readerTerminalReleased struct {
+	loan *readerTerminalLoan
+	err  error
+}
+
 type readerTerminalEnded struct {
 	terminalclient.Result
 }
@@ -100,7 +117,8 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient
 		return err
 	}
 	m.recapFocus = startDesktopReviewFocus(ctx, client)
-	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(tty), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile))
+	m.navOutput = &paneOutput{File: output}
+	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(tty), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
 	_, err := tty.program.Run()
 	m.recapFocus.close()
 	cancel()
@@ -112,18 +130,70 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient
 // Release only the terminal. The event loop stays alive to settle outstanding
 // reader writes while the native client owns input and output.
 func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
-	tty, p := m.readerTTY, m.managed
+	tty := m.readerTTY
 	if err := tty.Close(); err != nil {
 		tty.err = err
 		return tea.Quit
 	}
-	if err := tty.program.ReleaseTerminal(); err != nil {
-		p.fail("could not release the reader terminal")
+	if m.nav == nil {
+		return m.lendReaderTerminal(target, nil, tty.program.ReleaseTerminal())
+	}
+	name := target.Handle()
+	if row := m.rowForReference(target.Reference); row != nil && row.Session.Name != "" {
+		name = displaytext.SingleLine(row.Session.Name)
+	}
+	source, current := m.currentPaneBinding().(navManaged)
+	if !current {
+		tty.err = errors.New("the reader that yielded has ended")
+		return tea.Quit
+	}
+	loan := &readerTerminalLoan{source: source, target: target, progress: "opening " + name + " · input paused"}
+	tty.loan, m.nav = loan, nil
+	// The model must discard messages already decoded from the departing read
+	// while ReleaseTerminal joins that reader.
+	released := make(chan readerTerminalReleased, 1)
+	m.navOutput.lendingFocus.Store(true)
+	tty.done.Go(func() {
+		err := tty.program.ReleaseTerminal()
+		m.navOutput.lendingFocus.Store(false)
+		released <- readerTerminalReleased{loan, err}
+	})
+	return func() tea.Msg { return <-released }
+}
+
+func (m *model) lendReaderTerminal(target fleetclient.RawTerminalTarget, loan *readerTerminalLoan, releaseErr error) tea.Cmd {
+	tty, p := m.readerTTY, m.managed
+	if loan != nil {
+		tty.loan = nil
+		if releaseErr == nil && (loan.revoked || !m.samePaneReader(loan.source)) {
+			releaseErr = errors.New("session opening canceled")
+		}
+	}
+	if releaseErr != nil {
+		if p == nil {
+			_, resetErr := tty.output.WriteString(ansi.ResetModeFocusEvent)
+			tty.err = errors.Join(releaseErr, resetErr)
+			return tea.Quit
+		}
+		message := reviewError(releaseErr)
+		if loan != nil && loan.ignored {
+			message += " · early input ignored"
+		}
+		p.fail(message)
 		if err := tty.restore(); err != nil {
 			tty.err = err
 			return tea.Quit
 		}
 		return nil
+	}
+	run := terminalclient.Run
+	var ignored bool
+	if loan != nil {
+		run, ignored = terminalclient.RunHandoff, loan.ignored
+		if _, err := fmt.Fprintln(tty.output, loan.progress); err != nil {
+			tty.err = err
+			return tea.Quit
+		}
 	}
 	p.sendAfterEdit = nil
 	p.drag = false
@@ -136,7 +206,9 @@ func (m *model) directTerminal(target fleetclient.RawTerminalTarget) tea.Cmd {
 	}
 	done := make(chan readerTerminalEnded, 1)
 	tty.done.Go(func() {
-		done <- readerTerminalEnded{terminalclient.Run(m.ctx, m.client, target, tty.input, tty.output)}
+		result := run(m.ctx, m.client, target, tty.input, tty.output)
+		result.EarlyInputIgnored = result.EarlyInputIgnored || ignored
+		done <- readerTerminalEnded{result}
 	})
 	return func() tea.Msg { return <-done }
 }
@@ -150,7 +222,13 @@ func (m *model) restoreReaderTerminal(result readerTerminalEnded) tea.Cmd {
 	p := m.managed
 	m.terminalLent = false
 	if err := errors.Join(result.Err, result.RestoreErr); err != nil {
-		p.fail(reviewError(err))
+		message := reviewError(err)
+		if result.EarlyInputIgnored {
+			message += " · early input ignored"
+		}
+		p.fail(message)
+	} else if result.EarlyInputIgnored {
+		p.inform("early input ignored")
 	} else if result.NotificationErr != nil {
 		p.fail("notifications unavailable")
 	}
