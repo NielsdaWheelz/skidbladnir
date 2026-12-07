@@ -2019,27 +2019,14 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     private suspend fun deliver(send: PendingSend, submit: Boolean, exactText: String? = null,
         outboxEntry: OutboxMessage? = null): ReviewReceipt {
-        suspend fun retryOriginal(): ReviewReceipt {
-            val live = outboxPage()
-            if (live.session != pane.lifetime || live.target != send.request.objectAt("target") ||
-                live.epoch != send.request.word("epoch") || MANAGED_SESSION_PROTOCOL !in live.capabilities) {
-                throw ReviewCallFailure(409, "the original provider visit still owns this delivery")
-            }
-            return deliver(send, submit = true, exactText, outboxEntry)
-        }
         val delivery = try {
             api.read<ReviewDelivery>(pane.lifetime.machine, if (submit) "PUT" else "GET",
                 deliveryPath(send.id), if (submit) send.request else null)
         } catch (failure: ReviewCallFailure) {
-            if (!submit && failure.missing && (exactText != null || outboxEntry != null)) {
-                return retryOriginal()
-            }
             if (!submit && failure.missing) throw ReviewCallFailure(null, "no receipt · inspect the conversation before starting fresh")
             throw failure
         }
-        val receipt = delivery.receipt ?: if (!submit && outboxEntry != null) {
-            return retryOriginal()
-        } else throw ReviewCallFailure(null, "awaiting receipt · check again")
+        val receipt = delivery.receipt ?: throw ReviewCallFailure(null, "awaiting receipt · check again")
         if (delivery.id != send.id || receipt.actionId != send.id || receipt.digest.isBlank() ||
             receipt.digest != delivery.digest || receipt.target != send.request.objectAt("target") ||
             send.request.word("sessionProtocol") == MANAGED_SESSION_PROTOCOL && receipt.epoch != send.request.word("epoch")) {
@@ -2249,7 +2236,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     var outboxWait by mutableStateOf<Pair<String, String>?>(null)
         private set
 
-    /** Uploads may restart at offset zero. After submission, only the frozen request may fill a missing receipt. */
+    /** Uploads may restart at offset zero. After possible submission, only observe the original receipt. */
     suspend fun replayOnPhone(): ReviewReceipt? {
         if (priorVisitDraft != null) return null
         var entry = outbox.firstOrNull { it.failure == null } ?: return null
