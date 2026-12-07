@@ -12,6 +12,13 @@ from typing import Any
 from ._process import ManagedProcess
 from .errors import ProtocolDefect
 
+_SIGN_IN_PREFIXES = (
+    b"Open the following link to authenticate the ACP server:",
+    b"Open this URL in your browser:",
+)
+_STDERR_PREFIXES = tuple(b"\n" + prefix for prefix in _SIGN_IN_PREFIXES)
+_STDERR_OVERLAP = max(map(len, _STDERR_PREFIXES)) - 1
+
 
 class AcpResponseError(Exception):
     """The agent returned a JSON-RPC error for this exact outbound request."""
@@ -80,6 +87,7 @@ class AcpConnection:
         self._seen: set[int | str] = set()
         self._handlers: set[asyncio.Task[None]] = set()
         self._writer = asyncio.Lock()
+        self._stderr_tail = b"\n"
         self._reader: asyncio.Task[None] | None = None
         self._shutdown: asyncio.Task[None] | None = None
 
@@ -98,9 +106,17 @@ class AcpConnection:
             raise RuntimeError("The ACP connection was already started or closed")
         self._reader = asyncio.create_task(self._read(on_notification, on_request))
         try:
-            yield
+            with self._process.observe_stderr(self._on_stderr):
+                yield
         finally:
             await self.close()
+
+    def _on_stderr(self, chunk: bytes) -> None:
+        # Preserve only the overlap a line prefix can span across two pipe reads.
+        data = self._stderr_tail + chunk
+        if any(prefix in data for prefix in _STDERR_PREFIXES):
+            self._stop(AcpSignInRequired("The ACP agent requires sign-in"))
+        self._stderr_tail = data[-_STDERR_OVERLAP:]
 
     async def request(
         self,
@@ -172,12 +188,7 @@ class AcpConnection:
                 line = await self._process.stdout.readline()
                 if not line:
                     raise ProtocolDefect("The agent closed its ACP output")
-                if line.startswith(
-                    (
-                        b"Open the following link to authenticate the ACP server:",
-                        b"Open this URL in your browser:",
-                    )
-                ):
+                if line.startswith(_SIGN_IN_PREFIXES):
                     raise AcpSignInRequired("The ACP agent requires sign-in")
                 if line.strip():
                     self._receive(json.loads(line.decode("utf-8")), notify, handle)

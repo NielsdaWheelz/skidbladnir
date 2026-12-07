@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -100,6 +101,7 @@ class ManagedProcess:
         self._group = ProcessGroup.pin(process.pid)
         self._stderr_limit_reached = asyncio.Event()
         self._stderr_output = bytearray()
+        self._stderr_observer: Callable[[bytes], None] | None = None
         # The task is owned by this process and joined by wait/close on every path.
         self._stderr_task = asyncio.create_task(self._drain_stderr())
         self._exit: ProcessExit | None = None
@@ -166,6 +168,22 @@ class ManagedProcess:
         if stream is None:
             raise RuntimeError("managed process stdout pipe is missing")
         return stream
+
+    @contextmanager
+    def observe_stderr(self, observer: Callable[[bytes], None]) -> Iterator[None]:
+        """Deliver retained diagnostics, then live chunks from the existing drain.
+
+        The transport's observer runs synchronously and must not block or raise.
+        """
+        if self._stderr_observer is not None:
+            raise RuntimeError("The process already has a stderr observer")
+        self._stderr_observer = observer
+        try:
+            if self._stderr_output:
+                observer(bytes(self._stderr_output))
+            yield
+        finally:
+            self._stderr_observer = None
 
     @property
     def returncode(self) -> int | None:
@@ -254,6 +272,8 @@ class ManagedProcess:
                 self._stderr_output.extend(chunk[:remaining])
             if len(chunk) > remaining:
                 self._stderr_limit_reached.set()
+            if self._stderr_observer is not None:
+                self._stderr_observer(chunk)
         return bytes(self._stderr_output)
 
     async def _collect_stderr(self) -> bytes:
