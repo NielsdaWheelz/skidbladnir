@@ -59,7 +59,8 @@ internal fun reviewAttachmentLimitError(provider: String?, parts: List<ReviewAtt
 
 @Serializable internal data class ReviewAttachmentSource(val action: String, val index: Int, val edit: String? = null, val queue: Boolean = false)
 @Serializable internal data class PickedAttachment(val id: String, val descriptor: ReviewAttachment,
-    val source: ReviewAttachmentSource? = null, val sourceName: String? = null, val fileOnly: Boolean = false) {
+    val source: ReviewAttachmentSource? = null, val sourceName: String? = null, val fileOnly: Boolean = false,
+    val shareWith: JsonObject? = null) {
     val displayLabel: String get() = when {
         fileOnly -> "${descriptor.name} · file only"
         sourceName != null -> "$sourceName · prepared as ${descriptor.mediaType.substringAfter('/')}"

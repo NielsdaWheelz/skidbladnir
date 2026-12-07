@@ -176,14 +176,16 @@ internal fun codeNoteProblem(note: String): String? = when {
 }
 @Serializable internal data class ReviewRecalledInput(val actionId: String,
     val threadReferences: List<ReviewThreadReference> = emptyList(), val freshContext: Boolean = false)
-@Serializable internal data class ReviewRestoredFiles(val edit: String, val source: String, val files: List<ReviewAttachment>)
+@Serializable internal data class ReviewRestoredFiles(val edit: String, val source: String, val files: List<ReviewAttachment>, val removed: List<Int> = emptyList())
 @Serializable internal data class ReviewPromptEdit(val attachmentCount: Int = 0, val restoreFiles: Boolean = false)
 @Serializable internal data class ReviewEditor(val id: String, val revision: Long, val segments: List<ReviewSegment>,
     val pending: String? = null, val pendingClaimed: Boolean = false, val unknownAction: String? = null,
     val restoredFiles: List<ReviewRestoredFiles> = emptyList(), val recalledInput: ReviewRecalledInput? = null, val threadReferences: List<ReviewThreadReference> = emptyList())
+@Serializable internal data class ReviewEditorUpload(val upload: String, val files: List<ReviewAttachment>)
 @Serializable internal data class ReviewEditorEdit(val target: JsonObject, val epoch: String, val editor: String,
     val expectedRevision: Long, val start: Int, val end: Int, val caret: Int, val segments: List<ReviewSegment>,
-    val requireIdle: Boolean = false, val threadReferences: List<ReviewThreadReference> = emptyList())
+    val requireIdle: Boolean = false, val threadReferences: List<ReviewThreadReference> = emptyList(),
+    val attach: ReviewEditorUpload? = null, val removeAttachment: ReviewAttachmentSource? = null)
 @Serializable internal data class ReviewEditorResult(val state: String, val editor: ReviewEditor, val caret: Int, val appliedRevision: Long? = null)
 @Serializable internal data class ReviewBindingItem(val turn: String, val item: String)
 /** A sent message's accepted user item and the numbered citations it carried, the same on every device. */

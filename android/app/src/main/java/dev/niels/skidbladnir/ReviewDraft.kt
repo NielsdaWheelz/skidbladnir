@@ -111,7 +111,7 @@ private fun diff(base: List<ReviewSegment>, local: List<ReviewSegment>,
 }
 
 @Serializable internal data class LocalText(val segments: List<ReviewSegment> = emptyList(), val anchor: Int = 0, val focus: Int = 0)
-@Serializable internal data class PendingEdit(val id: String, val request: ReviewEditorEdit)
+@Serializable internal data class PendingEdit(val id: String, val request: ReviewEditorEdit, val localFiles: List<String> = emptyList())
 @Serializable internal data class LostWords(val baseRevision: Long, val segments: List<ReviewSegment>,
     val references: DraftThreadReferences? = null)
 @Serializable internal data class PendingSend(val id: String, val request: JsonObject, val freshArm: String? = null)
@@ -232,7 +232,6 @@ internal data class InteractionAnswerFeedback(val id: String, val target: JsonOb
     val noteAttachments: List<PickedAttachment> = emptyList(),
     val queuedAttachments: List<QueuedAttachments> = emptyList(),
     val handledRecalledNotes: List<String> = emptyList(),
-    val handledPromptEdits: List<String> = emptyList(),
     val mainThreadReferences: List<ReviewThreadReference> = emptyList(),
     val noteThreadReferences: DraftThreadReferences? = null,
     val answers: Map<String, InteractionAnswerAttempt> = emptyMap(),
@@ -474,17 +473,9 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             if (context != journal.queueContext) persist { copy(queueContext = context) }
         }
         val editor = next.editor ?: return
-        if (journal.mainSend == null && !flushing && (editor.restoredFiles.isNotEmpty() || journal.handledPromptEdits.isNotEmpty())) {
-            val offered = editor.restoredFiles.map { it.edit }
-            val restored = editor.restoredFiles.filter { it.edit !in journal.handledPromptEdits }.flatMap { group ->
-                group.files.mapIndexed { index, file ->
-                    PickedAttachment(reviewId(), file, ReviewAttachmentSource(group.source, index, group.edit))
-                }
-            }
-            val kept = journal.mainAttachments.filter { it.source?.edit == null || it.source.edit in offered }
-            if (offered != journal.handledPromptEdits || restored.isNotEmpty() || kept != journal.mainAttachments) {
-                persist { copy(mainAttachments = kept + restored, handledPromptEdits = offered) }
-            }
+        if (journal.mainSend == null && !flushing && journal.edit?.request?.attach == null) {
+            val files = editorFiles(editor, journal.mainAttachments)
+            if (files != journal.mainAttachments) persist { copy(mainAttachments = files) }
         }
         val recalled = editor.recalledInput
         if (recalled?.freshContext == true && recalled.actionId.isNotEmpty() && FRESH_CONTEXT_CAPABILITY in next.capabilities) {
@@ -598,7 +589,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             if (attachmentPick(note, pick.onPhone) != pick || field.segments != original || attachments(note) != files ||
                 (if (note) notePending else mainPending)) throw ReviewCallFailure(null, "draft changed · paste again")
             val next = original.fieldText().removeRange(range.min, range.max)
-            editComposer(note, TextFieldValue(next, TextRange(range.min)), PickedAttachment(id, descriptor))
+            editComposer(note, TextFieldValue(next, TextRange(range.min)),
+                PickedAttachment(id, descriptor, shareWith = if (note) null else pick.target))
             published = true
             return name
         } finally { if (!published) path.delete() }
@@ -909,6 +901,18 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (!command.note) flush()
     }
 
+    private fun editorFiles(editor: ReviewEditor, local: List<PickedAttachment>): List<PickedAttachment> {
+        val retained = local.associateBy { it.source }
+        return local.filter { it.source?.edit == null } + editor.restoredFiles.flatMap { group ->
+            group.files.mapIndexedNotNull { index, file ->
+                if (index in group.removed) null else {
+                    val ref = ReviewAttachmentSource(group.source, index, group.edit)
+                    retained[ref]?.takeIf { it.descriptor == file } ?: PickedAttachment(reviewId(), file, ref)
+                }
+            }
+        }
+    }
+
     fun attachments(note: Boolean) = if (note) journal.noteAttachments else journal.mainAttachments
 
     suspend fun readAttachmentPreview(part: PickedAttachment, binding: ConversationPage?, output: java.io.OutputStream) {
@@ -1076,7 +1080,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             main.selection = TextRange(main.value.text.length)
         }
         try {
-            persist { copy(mainAttachments = prior + additions, importedShare = share.id) }
+            persist { copy(mainAttachments = prior + additions.map { it.copy(shareWith = pick.target) }, importedShare = share.id) }
         } catch (failure: IOException) {
             main.restore(original, composing)
             throw failure
@@ -1415,7 +1419,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             // A failed directory sync may follow an atomic journal rename. Recovery owns those files.
             attemptedJournalWrite = true
             if (prompt == null) {
-                saveAttachments(note, files + added)
+                saveAttachments(note, files + if (note) added else added.map { it.copy(shareWith = pick.target) })
+                if (!note && !pick.onPhone) flush()
             } else {
                 val current = requireNotNull(questionDraft(prompt))
                 persist { copy(questions = questions + (prompt.id to current.withFiles(ordinal, files + added))) }
@@ -1425,8 +1430,22 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
     }
 
-    fun removeAttachment(note: Boolean, attachment: PickedAttachment) {
+    suspend fun removeAttachment(note: Boolean, attachment: PickedAttachment) {
         if (if (note) notePending else mainPending) return
+        if (!note && attachment.source?.edit != null) {
+            flush()
+            val actor = page?.target ?: throw ReviewCallFailure(null, "Reconnect to remove this shared attachment")
+            val editor = journal.base ?: return
+            if (flushing || journal.edit != null) throw ReviewCallFailure(null, "Wait for the current edit")
+            val edit = ReviewEditorEdit(actor, requireNotNull(journal.epoch), editor.id, editor.revision, 0, 0, 0,
+                emptyList(), removeAttachment = attachment.source)
+            persist { copy(edit = PendingEdit(reviewId(), edit)) }
+            flush()
+            return
+        }
+        if (!note && attachment.id in journal.edit?.localFiles.orEmpty()) {
+            throw ReviewCallFailure(null, "Attachment is still being saved")
+        }
         saveAttachments(note, attachments(note) - attachment)
         File(attachmentDir, attachment.id).delete()
     }
@@ -1495,12 +1514,16 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     if (base.pending != null) return // a frozen send keeps newly typed words local
                     val threads = mainThreadReferences()
                     main.segments.checkPrompt()
-                    val change = diff(base.segments, main.segments, threads) ?: return
                     val target = journal.target ?: return
-                    val caret = main.segments.unitAt(main.selection.end)
-                    PendingEdit(reviewId(), ReviewEditorEdit(target, requireNotNull(journal.epoch), base.id, base.revision,
-                        change.start, change.end, caret, change.insert,
-                        threadReferences = threads.usedIn(change.insert.fieldText()))).also { persist { copy(edit = it) } }
+                    val epoch = requireNotNull(journal.epoch)
+                    val change = diff(base.segments, main.segments, threads)
+                    val files = journal.mainAttachments.filter { it.source == null && it.shareWith?.sameComposerAs(target) == true }
+                    if (change == null && files.isEmpty()) return
+                    val upload = files.takeIf { it.isNotEmpty() }?.let { ReviewEditorUpload(reviewId(), it.map { part -> part.descriptor }) }
+                    val insert = change?.insert.orEmpty()
+                    val request = ReviewEditorEdit(target, epoch, base.id, base.revision, change?.start ?: 0, change?.end ?: 0,
+                        main.segments.unitAt(main.selection.end), insert, threadReferences = threads.usedIn(insert.fieldText()), attach = upload)
+                    PendingEdit(reviewId(), request, files.map { it.id }).also { persist { copy(edit = it) } }
                 }
                 val origin = pending.request.target
                 val active = page?.target ?: origin
@@ -1516,8 +1539,29 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 // Only the live routing identity changes after a restart. The
                 // original worker edit id, epoch, range and body remain frozen.
                 val request = pending.request.copy(target = active)
-                val result = try { writeEditor(pending.copy(request = request)) }
+                val result = try {
+                    val edit = pending.copy(request = request)
+                    val fileEdit = request.attach != null || request.removeAttachment != null
+                    val receipt = if (previous != null && fileEdit) writeEditor(edit, observe = true) else null
+                    if (receipt != null && receipt.state != "absent") receipt else {
+                        request.attach?.let { upload ->
+                            require(upload.files.size == pending.localFiles.size)
+                            for ((index, id) in pending.localFiles.withIndex()) {
+                                api.uploadAttachment(pane.lifetime.machine, upload.upload, active, request.epoch, index,
+                                    upload.files[index], File(attachmentDir, id))
+                            }
+                        }
+                        writeEditor(edit)
+                    }
+                }
                 catch (failure: ReviewCallFailure) {
+                    if ((request.attach != null || request.removeAttachment != null) && failure.notSent &&
+                        failure.status in listOf(400, 413)) {
+                        persist { copy(edit = null, mainAttachments = mainAttachments.map {
+                            if (it.id in pending.localFiles) it.copy(shareWith = null) else it
+                        }) }
+                        throw ReviewCallFailure(failure.status, "Shared attachment refused · draft kept on this phone", notSent = true)
+                    }
                     if (failure.status == 413 && failure.notSent) {
                         if (previous != null) throw ReviewCallFailure(413, "Earlier edit outcome unconfirmed · checking the original request")
                         persist { copy(edit = null) }
@@ -1542,14 +1586,19 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                             preserve(result.appliedRevision ?: old.revision, applied)
                             main.reset(result.editor.segments)
                         }
+                        val local = journal.mainAttachments.filterNot { it.id in pending.localFiles }
+                        val files = editorFiles(result.editor, local)
                         persist { copy(base = result.editor, target = active, epoch = page?.epoch ?: epoch, edit = null,
-                            mainThreadReferences = if (changed) emptyList() else mainThreadReferences) }
+                            mainAttachments = files, mainThreadReferences = if (changed) emptyList() else mainThreadReferences) }
                     }
                     "conflict" -> {
                         preserve(pending.request.expectedRevision, old.segments)
                         main.reset(result.editor.segments)
+                        val local = journal.mainAttachments.map { if (it.id in pending.localFiles) it.copy(shareWith = null) else it }
                         persist { copy(base = result.editor, target = active, epoch = page?.epoch ?: epoch, edit = null,
-                            mainThreadReferences = emptyList()) }
+                            mainAttachments = editorFiles(result.editor, local), mainThreadReferences = emptyList()) }
+                        if (request.attach != null || request.removeAttachment != null)
+                            throw ReviewCallFailure(409, "Shared draft changed · review the attachments")
                         return
                     }
                     "pending" -> return
@@ -1559,7 +1608,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         } finally { flushing = false }
     }
 
-    private suspend fun writeEditor(edit: PendingEdit) = api.read<ReviewEditorResult>(pane.lifetime.machine, "PUT",
+    private suspend fun writeEditor(edit: PendingEdit, observe: Boolean = false) = api.read<ReviewEditorResult>(
+        pane.lifetime.machine, if (observe) "POST" else "PUT",
         listOf("sessions", pane.lifetime.address, "managed", "editor", edit.id),
         JsonObject((productJson.encodeToJsonElement(edit.request) as JsonObject) +
             ("sessionProtocol" to JsonPrimitive(MANAGED_SESSION_PROTOCOL))), conflictBody = true)
