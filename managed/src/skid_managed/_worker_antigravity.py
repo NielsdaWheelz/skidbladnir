@@ -41,7 +41,7 @@ class AntigravityWorker:
         self.effort: str = opened.get("effort") or ""
         self._active = False
         self._unknown = False
-        self._last_result: tuple[str, Outcome] | None = None
+        self._last_result: tuple[str, str, Outcome] | None = None
         self.permits: Callable[[str], bool] = lambda _operation: False
 
     @property
@@ -87,8 +87,8 @@ class AntigravityWorker:
         return {"blocks": [], "next_cursor": "", "gaps": ["native_history_unavailable"]}
 
     async def result_for_turn(self, root: str, /) -> Outcome:
-        if self._last_result and self._last_result[0] == root:
-            return self._last_result[1]
+        if self._last_result and self._last_result[1] == root:
+            return self._last_result[2]
         return Outcome("unknown", "provider_lost")
 
     async def fork_point(self) -> dict[str, object]:
@@ -100,6 +100,23 @@ class AntigravityWorker:
     async def prepare_restart(self) -> None:
         if self.busy():
             raise UnsupportedCapability("The active ACP prompt still owns its connection")
+
+    async def refresh_restart_catalog(self, executable: Path) -> None:
+        # An ACP model catalog belongs to an open connection.
+        pass
+
+    async def delivery_position(
+        self, action: str, expected: ComposedInput | None = None, root_hint: str = "", /
+    ) -> tuple[str, str] | None:
+        if self._last_result and self._last_result[0] == action:
+            root = self._last_result[1]
+            return (root, root) if not root_hint or root_hint == root else None
+        return None
+
+    async def delivery_status(
+        self, action: str, root: str, expected: ComposedInput | None = None, /
+    ) -> str | None:
+        return "accepted" if await self.delivery_position(action, expected, root) else None
 
     async def retire_if_idle(self) -> bool:
         return not self.busy()
@@ -140,7 +157,7 @@ class AntigravityWorker:
                     if event["stopReason"] != "end_turn" or not event.get("item"):
                         return Outcome("unknown", "provider_outcome_unconfirmed")
                     result = Outcome("answered", answer=event["text"])
-                    self._last_result = wire, result
+                    self._last_result = action, wire, result
                     admitted(wire, wire)
                     self.session.review_view.observe(
                         block("antigravity", self.thread_id, wire, event["item"], "assistant",
