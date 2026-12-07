@@ -29,13 +29,15 @@ var (
 )
 
 type agentBirth struct {
-	Digest       string                 `json:"digest"`
-	Provider     string                 `json:"provider,omitempty"`
-	Account      string                 `json:"account,omitempty"`
-	Conversation *api.AgentConversation `json:"conversation,omitempty"`
-	Settings     *agentLaunchSettings   `json:"settings,omitempty"`
-	Assignment   *assignmentClaim       `json:"assignment,omitempty"`
-	Receipt      api.AgentLaunchReceipt `json:"receipt"`
+	RestoreNative bool                   `json:"restoreNative,omitempty"`
+	ResumeThread  string                 `json:"resumeThread,omitempty"` // native address submitted by this specific raw launch
+	Digest        string                 `json:"digest"`
+	Provider      string                 `json:"provider,omitempty"`
+	Account       string                 `json:"account,omitempty"`
+	Conversation  *api.AgentConversation `json:"conversation,omitempty"`
+	Settings      *agentLaunchSettings   `json:"settings,omitempty"`
+	Assignment    *assignmentClaim       `json:"assignment,omitempty"`
+	Receipt       api.AgentLaunchReceipt `json:"receipt"`
 }
 
 // The digest binds the whole request; the claim keeps what later reads check.
@@ -57,6 +59,7 @@ type assignmentClaim struct {
 
 // Settings belong to the birth, independent of the mutable writer lease.
 type agentLaunchSettings struct {
+	NativeCodexExplicitBypass bool `json:"nativeCodexExplicitBypass,omitempty"` // observed on this selected native birth
 	// A birth can pin its window even when replaying its workspace trust is forbidden.
 	OneLaunchWorkspaceTrust bool    `json:"oneLaunchWorkspaceTrust,omitempty"`
 	AutoCompactWindow       int     `json:"autoCompactWindow,omitempty"` // zero leaves Claude in charge of its window
@@ -208,6 +211,9 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 			birth.Receipt.Interface = api.LaunchManaged
 		}
 	}
+	if birth.ResumeThread != "" && (birth.Receipt.Interface != api.LaunchNative || birth.Conversation == nil || !api.ValidUUID(birth.ResumeThread)) {
+		return birth, errors.New("invalid native resume binding")
+	}
 	if !birth.Receipt.Interface.Valid() {
 		return birth, errors.New("invalid saved launch interface")
 	}
@@ -301,27 +307,124 @@ func (manager *Manager) observeAgentBirth(ctx context.Context, birth agentBirth)
 	return manager.observeBirth(ctx, birth)
 }
 
+// Progress is written by the restoring worker and names both identities of its selected visit.
+func (manager *Manager) readArchiveProgress(birth agentBirth) (state, native string) {
+	if birth.Conversation == nil || birth.Settings == nil || birth.Provider != "Codex" {
+		return "", ""
+	}
+	id := birth.Receipt.LaunchID
+	data, err := privatefile.Read(filepath.Join(managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "launch-"+id+".native-archive"), 1<<15)
+	var progress struct {
+		Launch  string `json:"launch"`
+		Public  string `json:"public"`
+		Native  string `json:"native"`
+		Account string `json:"account"`
+		CWD     string `json:"cwd"`
+		Profile string `json:"profile"`
+		State   string `json:"state"`
+	}
+	if err != nil || strictjson.Decode(data, &progress) != nil || progress.Launch != id ||
+		progress.Public != birth.Conversation.Thread || !api.ValidUUID(progress.Native) || progress.Account != birth.Account ||
+		progress.CWD != birth.Settings.CWD || progress.Profile != birth.Settings.Profile {
+		return "", ""
+	}
+	switch progress.State {
+	case "requested", "restored", "restored_already_open":
+		return progress.State, progress.Native
+	}
+	return "", ""
+}
+
+func (manager *Manager) nativeRestoreObserved(ctx context.Context, birth agentBirth, native string) bool {
+	c := *birth.Conversation
+	profile, found := manager.Profile(agentruntime.ProfileKey(birth.Settings.Profile))
+	if !found {
+		return false
+	}
+	app, current, err := manager.conversationIDs(ctx, c.Provider, c.Account, birth.Settings.CWD, c.Thread, false)
+	if err != nil || current != native || app != c.Thread {
+		return false
+	}
+	page, err := manager.readAgentConversations(ctx, profile, birth.Settings.CWD, "", c.Thread)
+	if err != nil || page.Truncated || len(page.PartialReasons) != 0 || len(page.Conversations) != 1 {
+		return false
+	}
+	row := page.Conversations[0]
+	if row.Conversation != c || row.AppOnly || row.NativeArchived {
+		return false
+	}
+	app, current, err = manager.conversationIDs(ctx, c.Provider, c.Account, birth.Settings.CWD, c.Thread, false)
+	return err == nil && current == native && app == c.Thread
+}
+
 // A pending birth can acquire proof after tmux accepted it but the gateway
 // lost its final receipt. Only the original generation may settle that birth.
 func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.AgentLaunchReceipt {
 	if birth.Receipt.State != "unknown" {
 		return manager.currentLaunchOpen(ctx, birth)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	id := birth.Receipt.LaunchID
 	var held agentWriter
 	var err error
 	socket := manager.AgentLaunchSocket(id)
-	if birth.Conversation != nil {
+	var archiveState, archiveNative string
+	if birth.RestoreNative {
+		archiveState, archiveNative = manager.readArchiveProgress(birth)
+		birth.Receipt.NativeArchiveRestored = archiveState == "restored" || archiveState == "restored_already_open"
+	}
+
+	timeout := 3 * time.Second
+	if archiveState == "requested" {
+		// The native catalog read has its own six-second budget, between two alias checks.
+		timeout = 9 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	reason, message := "", ""
+	// The worker recorded the provider’s exact busy response. Its processes
+	// may still be exiting; the writer lease separately guards a later start.
+	if archiveState == "restored_already_open" {
+		reason = archiveState
+	}
+	superseded := false
+	if reason == "" && birth.Conversation != nil {
 		held, err = manager.readWriter(*birth.Conversation)
-		if err != nil || held.LaunchID != id {
+		if err != nil {
+			return birth.Receipt
+		}
+		superseded = held.LaunchID != id
+		if superseded && archiveState == "" {
 			return birth.Receipt
 		}
 		socket = held.Socket
 	}
-	reason, message, failureErr := manager.launchFailure(id, socket)
-	if failureErr != nil {
+	if reason == "" && !superseded {
+		var failureErr error
+		reason, message, failureErr = manager.launchFailure(id, socket)
+		if failureErr != nil {
+			return birth.Receipt
+		}
+	}
+	if reason == "" && archiveState == "requested" {
+		// The worker durably advances the original launch before resume. After
+		// its lease ends a still-requested marker proves resume was never sent.
+		exited := superseded
+		if !exited {
+			generation, err := manager.releasedWorkerGeneration(socket)
+			exited = err == nil && generation == id
+		}
+		if exited {
+			stage, native := manager.readArchiveProgress(birth)
+			switch {
+			case stage == "restored_already_open":
+				reason, birth.Receipt.NativeArchiveRestored = stage, true
+			case stage == "requested" && native == archiveNative && manager.nativeRestoreObserved(ctx, birth, native):
+				reason, birth.Receipt.NativeArchiveRestored = "restored_resume_not_sent", true
+			}
+		}
+	}
+	if superseded && reason == "" {
 		return birth.Receipt
 	}
 	if reason != "" || held.NotStarted && birth.Receipt.Target == nil {
@@ -782,6 +885,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 						input.Worker.RestoreArchive = "both"
 					}
 				}
+				birth.RestoreNative = input.Worker.RestoreArchive == "1" || input.Worker.RestoreArchive == "both"
 			}
 		}
 	}

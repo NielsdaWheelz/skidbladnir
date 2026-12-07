@@ -49,7 +49,7 @@ internal sealed interface GatewayResult<out Value> {
     data class Failure(val failure: GatewayFailure) : GatewayResult<Nothing>
 }
 
-internal enum class MutationDispatch { NotSent, Unknown }
+internal enum class MutationDispatch { NotSent, Unknown, PartiallyApplied }
 
 internal sealed interface GatewayFailure {
     /** A gateway error; [message] is the gateway's copy. [dispatch] is null where the gateway did not say. */
@@ -170,6 +170,8 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
     @kotlinx.serialization.SerialName("interface") val mode: String? = null,
     val launchId: String, val state: String, val target: BranchTarget? = null, val reason: String? = null,
     val terminal: BranchTarget? = null,
+    val nativeArchiveRestored: Boolean = false,
+    val open: SessionOpen? = null,
     val attention: AgentLaunchAttention? = null,
     val message: String? = null,
 ) {
@@ -177,7 +179,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         if (state != "refused") return null
         val fallback = checkNotNull(reason)
         val copy = message?.takeIf(String::isNotBlank) ?: attention?.description() ?: fallback
-        return GatewayFailure.Api(ApiErrorCode.InvalidRequest, copy, MutationDispatch.NotSent,
+        return GatewayFailure.Api(ApiErrorCode.InvalidRequest, copy, if (nativeArchiveRestored) MutationDispatch.PartiallyApplied else MutationDispatch.NotSent,
             wireCode = fallback, launchAttention = attention)
     }
 }
@@ -284,11 +286,19 @@ internal object GatewayClient {
 
     suspend fun agentConversations(credential: MachineCredential, request: ForgeConversationRequest, move: ConversationMove? = null): GatewayResult<RetainedConversations> {
         if (request.worktrees) return agentWorktrees(credential, request)
-        return call(
+        val result = call(
             credential, "POST", listOf("v1", "agent-conversations"),
             productJson.encodeToString(AgentConversationsRequest(request.scope.profile.encoded, request.cwd, request.query.trim().ifEmpty { null }, request.shelf, move)),
-            200, { productJson.decodeFromString<RetainedConversations>(it) }, maximumResponseBytes = 1024 * 1024,
+            200, { it }, maximumResponseBytes = 1024 * 1024,
         )
+        return when (result) {
+            is GatewayResult.Failure -> result
+            is GatewayResult.Success -> try {
+                GatewayResult.Success(productJson.decodeFromString<RetainedConversations>(result.value))
+            } catch (_: IllegalArgumentException) {
+                GatewayResult.Failure(gatewayApiFailure("CatalogProtocolInvalid", "The machine returned an invalid catalog page."))
+            }
+        }
     }
 
     private suspend fun agentWorktrees(credential: MachineCredential, request: ForgeConversationRequest): GatewayResult<RetainedConversations> {
@@ -314,7 +324,7 @@ internal object GatewayClient {
             }
             rows += page.worktrees
             if (page.next.isEmpty()) {
-                return GatewayResult.Success(RetainedConversations(emptyList(), worktrees = rows, worktreeSource = page.cwd))
+                return GatewayResult.Success(RetainedConversations(emptyList(), emptyList(), worktrees = rows, worktreeSource = page.cwd))
             }
             if (page.next != last || last <= after) return GatewayResult.Failure(GatewayFailure.Transport)
             after = last

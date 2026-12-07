@@ -4,14 +4,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"net/http"
 )
 
 type conversationOrderMsg struct {
 	picker             *conversationPicker
 	thread, query, cwd string
 	page               api.AgentConversationPage
-	err                error
+	ok                 bool
 }
 
 func sameOrderSection(row, other api.AgentConversationRow) bool {
@@ -28,9 +27,9 @@ func (m *model) moveConversation(p *conversationPicker, row, other api.AgentConv
 	input := api.AgentConversationsRequest{Profile: p.scope.profile, CWD: p.cwd, Query: p.query, Shelf: "active", Move: &api.ConversationMove{Thread: row.Conversation.Thread, Neighbor: other.Conversation.Thread, Visible: visible}}
 	p.planning = true
 	return func() tea.Msg {
-		var page api.AgentConversationPage
-		err := m.client.Review(m.ctx, p.scope.machine, http.MethodPost, api.AgentConversationsPath, input, &page)
-		return conversationOrderMsg{p, input.Move.Thread, input.Query, input.CWD, page, err}
+		result := m.client.ConversationPage(m.ctx, p.scope.machine, input)
+		page, ok := result.Value.(api.AgentConversationPage)
+		return conversationOrderMsg{p, input.Move.Thread, input.Query, input.CWD, page, result.OK && ok}
 	}
 }
 
@@ -43,7 +42,7 @@ func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
 	if p.query != msg.query || p.cwd != msg.cwd || p.worktrees != nil || p.screen != "order" || m.conversationScopeProblem() != "" {
 		return nil
 	}
-	if msg.err != nil || len(msg.page.OrderPlan) == 0 {
+	if !msg.ok || len(msg.page.OrderPlan) == 0 {
 		m.inform("conversation order changed or move unavailable")
 		return m.readSavedOrder(p)
 	}
@@ -80,6 +79,7 @@ func (m *model) readSavedOrder(p *conversationPicker) tea.Cmd {
 		return nil
 	}
 	p.screen, p.planning, p.choice, p.problem = "order", true, "", ""
+	p.page, p.cursor = api.AgentConversationPage{}, -1
 	p.cwd, p.query = p.target.row.CWD, m.savedBrowser.query
 	client, ctx, scope, cwd, query := m.client, m.ctx, p.scope, p.cwd, p.query
 	return func() tea.Msg {
@@ -98,6 +98,10 @@ func (m *model) acceptSavedOrder(msg savedOrderRead) tea.Cmd {
 	}
 	p.page = msg.result.Value.(api.AgentConversationPage)
 	p.cursor = -1
+	if p.page.Truncated || len(p.page.PartialReasons) != 0 {
+		p.problem = "reordering needs a complete active list"
+		return nil
+	}
 	for i, row := range p.page.Conversations {
 		if !row.Conversation.MatchesAccount(p.scope.provider, p.scope.account) || row.CWD != p.cwd {
 			p.page = api.AgentConversationPage{}

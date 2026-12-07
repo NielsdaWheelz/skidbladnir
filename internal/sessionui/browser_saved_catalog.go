@@ -27,6 +27,7 @@ type savedSource struct {
 	scope   retainedScope
 	problem string
 	rows    []savedRecord
+	partial []api.CatalogPartialReason
 	// Unread rows are at most as recent as through. Before the first
 	// nonempty page there is no bound.
 	through         time.Time
@@ -36,6 +37,7 @@ type savedSource struct {
 }
 
 type savedCatalog struct {
+	closedOnly   bool
 	roster       []savedEnrollment
 	started      time.Time
 	shelf, query string
@@ -46,11 +48,23 @@ type savedCatalog struct {
 
 func (c *savedCatalog) complete() bool {
 	return c != nil && len(c.sources) > 0 && !slices.ContainsFunc(c.sources, func(s *savedSource) bool {
-		return !s.loaded || s.next != "" || s.problem != ""
+		return !s.loaded || s.next != "" || s.problem != "" || len(s.partial) > 0
 	})
 }
 
-func (s *savedSource) accept(rows []api.AgentConversationRow, next string, truncated bool, shelf string) {
+func catalogNotice(reason api.CatalogPartialReason) string {
+	switch reason {
+	case api.CatalogWriterStateUnknown:
+		return "some chats omitted · writer status unknown"
+	case api.CatalogThreadMetadataUnresolved:
+		return "some chats omitted · thread metadata unresolved"
+	default:
+		return "catalog read incomplete"
+	}
+}
+
+func (s *savedSource) accept(page api.AgentConversationPage, shelf string) {
+	rows, next := page.Conversations, page.NextCursor
 	s.loaded, s.loading = true, false
 	if next != "" && s.cursors[next] {
 		s.problem = "catalog continuation repeated"
@@ -82,6 +96,11 @@ func (s *savedSource) accept(rows []api.AgentConversationRow, next string, trunc
 			admitted = append(admitted, savedRecord{retainedSelection{s.scope, row}, at})
 		}
 	}
+	for _, reason := range page.PartialReasons {
+		if !slices.Contains(s.partial, reason) {
+			s.partial = append(s.partial, reason)
+		}
+	}
 	s.rows = append(s.rows, admitted...)
 	s.through, s.next = through, next
 	if next != "" {
@@ -89,7 +108,7 @@ func (s *savedSource) accept(rows []api.AgentConversationRow, next string, trunc
 			s.cursors = make(map[string]bool)
 		}
 		s.cursors[next] = true
-	} else if truncated {
+	} else if page.Truncated && len(page.PartialReasons) == 0 {
 		s.problem = "partial catalog · host supplied no continuation"
 	}
 }

@@ -209,6 +209,16 @@ func (manager *Manager) previousWriterExited(held agentWriter, boot string) bool
 		}
 	}
 	if held.NativeGeneration != "" {
+		if held.Conversation.Provider == agentruntime.ProviderCodex.String() && held.PID == 0 && !held.NotStarted {
+			pid, reason := manager.nativeCodexRoute(held.NativeGeneration)
+			if reason != "" {
+				return true
+			}
+			if pid > 0 {
+				_, err := processinfo.Observe(pid)
+				return errors.Is(err, processinfo.ErrProcessAbsent)
+			}
+		}
 		return held.NotStarted || held.PID > 0
 	}
 	generation, err := manager.releasedWorkerGeneration(held.Socket)
@@ -377,27 +387,41 @@ func (manager *Manager) CheckConversationWriter(ctx context.Context, target api.
 	}
 }
 
+// A handoff owns both visits until it either commits or returns the source.
+// Only its own managed continuation may start in the intervening phases.
+func (manager *Manager) writerHandoff(c api.AgentConversation, continuation string) (newSocket bool, err error) {
+	transfer, err := manager.threadHandoff(c.Thread)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch transfer.Phase {
+	case "committed":
+		if !c.MatchesAccount(transfer.Destination.Provider, transfer.Destination.Account) {
+			return false, errors.New("this app conversation now uses a different provider")
+		}
+	case "closing", "released", "starting":
+		if continuation != transfer.ID {
+			return false, ErrConversationTransition
+		}
+		return transfer.Destination.Native == "" || transfer.Request.Worktree != nil, nil
+	case "failed", "blocked":
+		if !c.MatchesAccount(transfer.Source.Provider, transfer.Source.Account) {
+			return false, errors.New("the provider switch did not complete")
+		}
+	default:
+		return false, ErrConversationTransition
+	}
+	return false, nil
+}
+
 // claimConversation runs under the host mutation gate. It returns a verified
 // live target to reattach, or a durable reservation for a new worker.
 func (manager *Manager) claimConversation(ctx context.Context, id string, c api.AgentConversation, expected *api.ReviewTarget, beforeReserve func() error, recoveryOf string) (agentWriter, error) {
-	newSocket := false
-	if transfer, err := manager.threadHandoff(c.Thread); err == nil {
-		switch transfer.Phase {
-		case "committed":
-			if !c.MatchesAccount(transfer.Destination.Provider, transfer.Destination.Account) {
-				return agentWriter{}, errors.New("this app conversation now uses a different provider")
-			}
-		case "closing", "released", "starting":
-			if id != transfer.ID {
-				return agentWriter{}, ErrConversationTransition
-			}
-			newSocket = transfer.Destination.Native == "" || transfer.Request.Worktree != nil
-		case "failed", "blocked":
-			if !c.MatchesAccount(transfer.Source.Provider, transfer.Source.Account) {
-				return agentWriter{}, errors.New("the provider switch did not complete")
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	newSocket, err := manager.writerHandoff(c, id)
+	if err != nil {
 		return agentWriter{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -658,6 +682,11 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 		if account != c.Account {
 			continue
 		}
+		if socket == "" && provider == agentruntime.ProviderCodex {
+			// A native process may own multiple threads. The home-wide
+			// writer protocol also accounts for clients outside tmux.
+			continue
+		}
 		if socket == "" {
 			if thread != "" && thread != c.Thread && nativeID == "" {
 				_, nativeID, err = manager.nativeConversationIDs(ctx, c, "", false)
@@ -744,6 +773,46 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 			return nil, fmt.Errorf("a managed worker and native pane %s may both hold this conversation", names)
 		}
 		return nil, fmt.Errorf("native pane %s may hold this conversation; close it before resuming", names)
+	}
+	if c.Provider == agentruntime.ProviderCodex.String() && freshSocket == "" {
+		// The socket already proved the exact managed writer. A reader of its
+		// existing session needs neither a second metadata connection nor a
+		// competing lock probe against the provider's own writer.
+		if found != nil {
+			return found, nil
+		}
+		var home string
+		for _, profile := range manager.Profiles() {
+			if profile.Provider != agentruntime.ProviderCodex {
+				continue
+			}
+			if profile.AuthHome != "" {
+				profile.Home = profile.AuthHome
+			}
+			if account, e := retainedAccountScope(profile); e == nil && account == c.Account {
+				home, e = filepath.EvalSymlinks(profile.Home)
+				if e != nil {
+					return nil, errWriterUnavailable
+				}
+				break
+			}
+		}
+		if home == "" || !manager.codexWriterCoverage(ctx, home) {
+			return nil, errWriterUnavailable
+		}
+		_, native, e := manager.nativeConversationIDs(ctx, c, "", false)
+		if e != nil || !api.ValidUUID(native) {
+			return nil, errWriterUnavailable
+		}
+		locks := probeCodexLocks(ctx, home)
+		if !locks.complete || locks.unknown[native] {
+			return nil, errWriterUnavailable
+		}
+		// A verified managed socket can be reached while its Codex writer
+		// owns the native lock. Occupancy alone never identifies a raw pane.
+		if locks.held[native] {
+			return nil, errors.New("this conversation already has a native writer")
+		}
 	}
 	return found, nil
 }

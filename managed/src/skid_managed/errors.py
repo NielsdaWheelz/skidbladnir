@@ -62,7 +62,7 @@ class CredentialRejected(AgentRuntimeError):
 
 
 class LaunchRefused(AgentRuntimeError):
-    """Native conversation admission and mutation have not occurred."""
+    """This launch has no writer. A restore can complete before admission is refused."""
 
     def __init__(self, reason: str, *, retained_root: Path | None = None) -> None:
         message = f"{reason} · inspect the project worktree location at {retained_root}" if retained_root else reason

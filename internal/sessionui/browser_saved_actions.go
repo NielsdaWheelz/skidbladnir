@@ -107,8 +107,10 @@ func (m *model) savedBrowserKeys() []key {
 			label = "check again"
 		} else {
 			switch row.key.id {
-			case "waiting":
+			case "waiting", string(api.CatalogReadIncomplete), string(api.CatalogThreadMetadataUnresolved):
 				return keys
+			case string(api.CatalogWriterStateUnknown):
+				label = "show saved chats"
 			case "settled":
 				label = "expand"
 				if b.settledExpanded {
@@ -170,7 +172,12 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 		case "settled":
 			return m.toggleDisclosure()
 		case "history":
-			return m.openAgentHistory("settled")
+			return m.openAgentHistory("settled", true)
+		case string(api.CatalogWriterStateUnknown):
+			if m.view.kind != viewResume {
+				return m.openAgentHistory("settled", false)
+			}
+			return m.setHistoryFilter(m.savedBrowser.shelf, false)
 		case "more":
 			return m.moreSaved()
 		case "filters":
@@ -220,12 +227,14 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 	var options []savedOption
 	switch p.screen {
 	case "filters":
+		options = append(options, option("c", "closed only", func(m *model) tea.Cmd {
+			m.closeSavedDetail(p)
+			return m.setHistoryFilter(m.savedBrowser.shelf, !m.savedBrowser.closedOnly)
+		}))
 		for i, s := range []string{"recent", "snoozed", "archived", "settled"} {
 			options = append(options, option(fmt.Sprint(i+1), savedShelfLabel(s), func(m *model) tea.Cmd {
-				m.savedBrowser.shelf, m.savedBrowser.limit = s, savedPageSize
-				m.savedBrowser.landAfter = &browserRowKey{}
 				m.closeSavedDetail(p)
-				return m.refreshSavedBrowser()
+				return m.setHistoryFilter(s, m.savedBrowser.closedOnly)
 			}))
 		}
 	case "restore":
@@ -411,4 +420,11 @@ func (m *model) clickSavedOption(target pointerTarget) tea.Cmd {
 		return o.act(m)
 	}
 	return nil
+}
+
+func (m *model) setHistoryFilter(shelf string, closedOnly bool) tea.Cmd {
+	b := &m.savedBrowser
+	b.shelf, b.closedOnly, b.limit = shelf, closedOnly, savedPageSize
+	b.selected, b.focusing, b.landAfter = nil, false, &browserRowKey{}
+	return m.refreshSavedBrowser()
 }

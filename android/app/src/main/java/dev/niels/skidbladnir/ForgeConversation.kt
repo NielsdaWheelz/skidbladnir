@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -57,13 +58,28 @@ internal data class ConversationMove(val thread: String, val neighbor: String, v
 internal data class OrderAssignment(val thread: String, val key: String, val previous: String)
 
 @Serializable
+internal enum class CatalogPartialReason(val notice: String) {
+    @SerialName("writer_state_unknown") WriterStateUnknown("Some chats were omitted because their writer status could not be verified."),
+    @SerialName("thread_metadata_unresolved") MetadataUnresolved("Some chats were omitted because their metadata could not be verified."),
+    @SerialName("catalog_read_incomplete") ReadIncomplete("The catalog read was incomplete."),
+}
+
+@Serializable
 internal data class RetainedConversations(
     val conversations: List<RetainedConversation>,
+    val partialReasons: List<CatalogPartialReason>,
     val truncated: Boolean = false,
     val orderPlan: List<OrderAssignment> = emptyList(),
     @kotlinx.serialization.Transient val worktrees: List<ForgeWorktree>? = null,
     @kotlinx.serialization.Transient val worktreeSource: String? = null,
-)
+) {
+    val canReorder get() = !truncated && partialReasons.isEmpty()
+
+    init {
+        require(conversations.size <= 60 && partialReasons.size <= CatalogPartialReason.entries.size &&
+            partialReasons.distinct().size == partialReasons.size && (orderPlan.isEmpty() || canReorder))
+    }
+}
 
 @Serializable
 internal data class SavedConversationAction(
@@ -122,10 +138,11 @@ internal fun ForgeState.completeConversations(
     val scoped = when (result) {
         is GatewayResult.Success -> result.value.let { page ->
             if (request.worktrees != (page.worktrees != null) ||
-                page.worktrees.orEmpty().any { !it.matches(request.scope) }) {
-                GatewayResult.Failure(GatewayFailure.Transport)
-            } else GatewayResult.Success(page.copy(conversations = page.conversations.filter(request.scope::accepts)
-                .distinctBy(RetainedConversation::conversation)))
+                page.worktrees.orEmpty().any { !it.matches(request.scope) } ||
+                page.conversations.any { !request.scope.accepts(it) } ||
+                page.conversations.distinctBy(RetainedConversation::conversation).size != page.conversations.size) {
+                GatewayResult.Failure(gatewayApiFailure("CatalogScopeChanged", "The conversation catalog scope changed."))
+            } else GatewayResult.Success(page)
         }
         is GatewayResult.Failure -> result
     }

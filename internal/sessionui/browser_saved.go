@@ -23,6 +23,7 @@ const settledPreviewSize = 10
 const settledMoreSize = 25
 
 type savedBrowser struct {
+	closedOnly                    bool
 	backIndex                     int
 	backTyping                    bool
 	settledExpanded               bool
@@ -46,7 +47,7 @@ type savedEnrollment struct {
 	problem, inventory string
 }
 
-func savedEnrollments(peers []fleetclient.Peer) []savedEnrollment {
+func savedEnrollments(peers []fleetclient.Peer, closedOnly bool) []savedEnrollment {
 	var result []savedEnrollment
 	seen := make(map[string]bool)
 	for _, peer := range peers {
@@ -63,21 +64,25 @@ func savedEnrollments(peers []fleetclient.Peer) []savedEnrollment {
 			result = append(result, savedEnrollment{scope: host, problem: problem})
 			continue
 		}
-		// This signature ignores inventory clocks and activity ticks. A new
-		// pane or writer invalidates the host's prior closed-list observation.
-		var inventory strings.Builder
-		for _, s := range peer.Sessions {
-			fmt.Fprintf(&inventory, "%q/%q/%q", s.Ref.TmuxID, s.Ref.IdentityToken, s.Ref.PaneID)
-			if a := s.Agent; a != nil {
-				fmt.Fprintf(&inventory, "/%q/%d/%q", a.Profile, a.PID, a.StartIdentity)
-			}
-		}
+
 		before := len(result)
 		for _, p := range peer.Profiles {
 			if !p.Supports(api.LaunchManaged) {
 				continue
 			}
-			e := savedEnrollment{scope: retainedScope{peer.Machine, p.Key, p.Provider, p.RetainedAccountScope()}, inventory: inventory.String()}
+			e := savedEnrollment{scope: retainedScope{peer.Machine, p.Key, p.Provider, p.RetainedAccountScope()}}
+			if closedOnly {
+				// A writer change can age a closed observation of this account.
+				// Ordinary history depends only on the enrolled scope.
+				var inventory strings.Builder
+				for _, session := range peer.Sessions {
+					a := session.Agent
+					if a != nil && strings.EqualFold(a.Provider, p.Provider) && (a.Profile == "" || a.Profile == p.Key) {
+						fmt.Fprintf(&inventory, "%q/%d/%q", session.Ref.IdentityToken, a.PID, a.StartIdentity)
+					}
+				}
+				e.inventory = inventory.String()
+			}
 			if p.Key == "" || p.Provider == "" || !api.ValidSHA256(e.scope.account) {
 				e.problem = "profile account unavailable"
 			}
@@ -217,7 +222,7 @@ func (m *model) fetchSavedPages() tea.Cmd {
 					return nil
 				}
 			}
-			return savedPageRead{c, s, cursor, client.ResumeConversations(ctx, scope.machine, scope.profile, "", c.query, c.shelf, cursor)}
+			return savedPageRead{c, s, cursor, client.ConversationPage(ctx, scope.machine, api.AgentConversationsRequest{View: api.ConversationHistory, Profile: scope.profile, Query: c.query, Shelf: c.shelf, ClosedOnly: c.closedOnly, Cursor: cursor})}
 		})
 	}
 	return tea.Batch(commands...)
@@ -233,15 +238,16 @@ func (m *model) refreshSavedBrowser() tea.Cmd {
 	if m.view.kind == viewResume {
 		shelf, query = cmp.Or(b.shelf, "recent"), b.query
 	}
-	roster := savedEnrollments(m.peers)
+	closedOnly := m.view.kind != viewResume || b.closedOnly
+	roster := savedEnrollments(m.peers, closedOnly)
 	c := b.catalog
-	fresh := c == nil || c.shelf != shelf || c.query != query || time.Since(c.started) > time.Minute && !slices.ContainsFunc(c.sources, func(s *savedSource) bool { return s.loading })
+	fresh := c == nil || c.closedOnly != closedOnly || c.shelf != shelf || c.query != query || time.Since(c.started) > time.Minute && !slices.ContainsFunc(c.sources, func(s *savedSource) bool { return s.loading })
 	if fresh {
 		if c != nil && c != b.previous {
 			c.cancel()
 		}
 		ctx, cancel := context.WithCancel(m.ctx)
-		c = &savedCatalog{shelf: shelf, query: query, ctx: ctx, cancel: cancel, started: time.Now()}
+		c = &savedCatalog{closedOnly: closedOnly, shelf: shelf, query: query, ctx: ctx, cancel: cancel, started: time.Now()}
 		b.catalog = c
 	}
 	changed := !slices.Equal(c.roster, roster)
@@ -289,12 +295,13 @@ func (m *model) invalidateSavedCatalog() tea.Cmd {
 	return m.refreshSavedBrowser()
 }
 
-func (m *model) openAgentHistory(shelf string) tea.Cmd {
+func (m *model) openAgentHistory(shelf string, closedOnly bool) tea.Cmd {
 	if m.view.kind == viewResume {
 		return m.refreshSavedBrowser()
 	}
 	b := &m.savedBrowser
 	b.back, b.previous = m.view, b.catalog
+	b.closedOnly = closedOnly
 	b.backIndex, b.backTyping = m.cursor, m.sessionSearch.typing
 	m.sessionSearch.typing = false
 	if r := m.selectedEntry(); r != nil {
@@ -304,7 +311,7 @@ func (m *model) openAgentHistory(shelf string) tea.Cmd {
 	}
 	b.shelf, b.query, b.limit, b.typing, b.focusing = shelf, "", savedPageSize, false, false
 	b.landAfter = &browserRowKey{}
-	if shelf == "settled" {
+	if shelf == "settled" && closedOnly {
 		b.limit = settledPreviewSize + settledMoreSize
 		for _, row := range slices.Backward(m.rows) {
 			if row.saved != nil {
@@ -315,7 +322,7 @@ func (m *model) openAgentHistory(shelf string) tea.Cmd {
 	} else if m.view.kind == viewSearch {
 		b.query = m.view.words
 	}
-	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != b.query) {
+	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != b.query || b.catalog.closedOnly != b.closedOnly) {
 		b.catalog = nil
 	}
 	m.fold = fold{}
@@ -564,6 +571,19 @@ func (m *model) savedBrowserRows() []browserRow {
 					source("unavailable", title, "", scope)
 				}
 			}
+			for _, s := range group {
+				if s.problem != "" || m.savedScopeProblem(s.scope) != "" {
+					continue
+				}
+				for _, reason := range s.partial {
+					hasStatus = true
+					detail := ""
+					if reason == api.CatalogWriterStateUnknown {
+						detail = "enter to show saved chats"
+					}
+					source(string(reason), host+" / "+s.scope.profile+" · "+catalogNotice(reason), detail, s.scope)
+				}
+			}
 		}
 	}
 	if full && len(visible) == 0 && !hasStatus {
@@ -572,8 +592,10 @@ func (m *model) savedBrowserRows() []browserRow {
 			source("waiting", "checking saved chats…", "", retainedScope{})
 		case len(b.catalog.sources) == 0:
 			source("empty", "no enrolled machines", "", retainedScope{})
-		default:
+		case b.closedOnly:
 			source("empty", "no matching closed chats", "", retainedScope{})
+		default:
+			source("empty", "no matching saved chats", "", retainedScope{})
 		}
 	} else if full && len(visible) > 0 && len(need) == 0 && more {
 		detail := "next page by last activity"
@@ -583,7 +605,11 @@ func (m *model) savedBrowserRows() []browserRow {
 		source("more", "more chats", detail, retainedScope{})
 	}
 	if full {
-		source("filters", "filters · "+savedShelfLabel(b.shelf), "visible (active and settled) · settled · snoozed · archived", retainedScope{})
+		filter := "closed only off"
+		if b.closedOnly {
+			filter = "closed only on"
+		}
+		source("filters", "filters · "+savedShelfLabel(b.shelf)+" · "+filter, "", retainedScope{})
 	}
 	if b.pendingProblem != "" {
 		source("reminders", "pending changes unavailable", b.pendingProblem, retainedScope{})

@@ -133,7 +133,7 @@ internal class CloseActions {
         }
     }
 }
-internal data class CreatedChild(val session: TmuxSession, val warning: String? = null, val refusal: GatewayFailure.Api? = null)
+internal data class CreatedChild(val session: TmuxSession?, val warning: String? = null, val refusal: GatewayFailure.Api? = null)
 
 private fun operationId() = UUID.randomUUID().toString().replace("-", "")
 private class BranchFailure(val failure: GatewayFailure) : Exception(gatewayFailureMessage(failure))
@@ -245,8 +245,9 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         val choice = draft.launch as LaunchChoice.Agent
         val admission = launchId.replace("-", "")
         var observing = observe
+        var restored = false
         fun unknown() = GatewayResult.Failure(gatewayApiFailure("AgentLaunchUnresolved",
-            "Launch outcome unknown · check launch $launchId", MutationDispatch.Unknown))
+            (if (restored) "Native archive restored. " else "") + "Launch outcome unknown · check launch $launchId", MutationDispatch.Unknown))
         suspend fun complete(child: SessionLifetime?) {
             if (parent == null) return
             settle(parent) { current -> change(current, BranchRequest(
@@ -283,6 +284,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         }
         var result = GatewayClient.agentLaunch(destination, launchId,
             draft.takeUnless { observe }, admission.takeIf { parent != null && !observe })
+        restored = (result as? GatewayResult.Success)?.value?.let { it.mode == choice.mode.wire && it.nativeArchiveRestored } == true
         if (!observe) {
             val rejection = (result as? GatewayResult.Failure)?.failure as? GatewayFailure.Api
             if (rejection != null && (gatewayRefusedBeforeDispatch(rejection) ||
@@ -303,6 +305,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         val receipt = withTimeoutOrNull(12_000L) {
             var current = (result as? GatewayResult.Success)?.value
             while (current?.mode == choice.mode.wire && current.state in setOf("claimed", "unknown")) {
+                if (current.nativeArchiveRestored) restored = true
                 delay(300)
                 current = (GatewayClient.agentLaunch(destination, launchId) as? GatewayResult.Success)?.value
             }
@@ -316,6 +319,10 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             return GatewayResult.Failure(refusal.copy(message = refusal.message + warning))
         }
         val target = receipt.target ?: receipt.terminal ?: return unknown()
+        if (receipt.mode == LaunchMode.Native.wire && receipt.open?.kind == "unsupported") {
+            val registration = if (parent != null) " Parent registration is unconfirmed." else ""
+            return GatewayResult.Success(CreatedChild(null, "Session created. The terminal’s current conversation could not be verified.$registration"))
+        }
         val child = target.lifetime(machine)
         return try {
             if (parent != null) {

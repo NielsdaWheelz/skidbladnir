@@ -1,7 +1,6 @@
 package fleetclient
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -147,20 +146,27 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	}
 	birth := launch.Value.(ManagedLaunch)
 	value.Target, value.Handle, value.AdmissionFailure = birth.Ref, birth.Handle, birth.AdmissionFailure
-	value.InspectionRef, value.LaunchReason = birth.InspectionRef, birth.Reason
+	value.InspectionRef, value.LaunchReason, value.NativeArchiveRestored = birth.InspectionRef, birth.Reason, birth.NativeArchiveRestored
 	switch birth.State {
 	case "created", "reattached":
 		value.Creation = "created"
 	case "refused":
-		value.Failure = &Failure{Code: "launch_refused", Dispatch: "not_sent", Message: cmp.Or(birth.Message, birth.Reason)}
+		value.Failure = birth.Refusal()
 		return success(value)
 	default:
 		value.Creation = "unknown"
 		value.Failure = Failed("launch_unresolved", "unknown").Error
+		value.Failure.Message = birth.Message
 		return success(value)
 	}
 	if value.AdmissionFailure != nil {
 		value.Failure = value.AdmissionFailure
+		return success(value)
+	}
+	if birth.Ref.IsZero() {
+		if request.Text != "" {
+			value.Failure = Failed("native_target_unverified", "not_sent").Error
+		}
 		return success(value)
 	}
 	ref := birth.Ref.Reference

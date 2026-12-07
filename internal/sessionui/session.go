@@ -583,6 +583,9 @@ func (m *model) onActionFailure(operation, subject string, failure *fleetclient.
 	}
 	if operation == "start" && m.pending.ID != "" && failure.Dispatch == "unknown" {
 		text = "launch outcome unknown · check launch " + m.pending.ID
+		if failure.Code == "launch_unresolved" && failure.Message != "" {
+			text = displaytext.SingleLine(failure.Message) + " · " + text
+		}
 	}
 	switch failure.Code {
 	case "launch_open_pending":

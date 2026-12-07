@@ -3,6 +3,7 @@ package agentcli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -159,7 +160,8 @@ var commandHelp = [...]struct{ name, text string }{
   detaches. from 162 columns the shown checkout has a right sidebar.
   space expands a live row. enter opens the selected chat, task or terminal.
   expand settled for recent settlements. show more opens that group's agent history.
-  shift+r opens agent history. / searches, space previews and enter resumes.
+  shift+r opens saved agent history. f filters by lifecycle or closed only.
+  / searches, space previews and enter revalidates and opens the selection.
   shift+u shows usage and its history. click a changed file to read its diff.
   e opens the folder in your editor. ctrl+b then d detaches from the terminal.
   ctrl+b then x reviews closing the viewed session and its descendants.
@@ -360,7 +362,8 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   log selection after saving the archive locally.
 `},
 	{"saved-conversations", `skid saved-conversations --machine-id HOST --profile PROFILE [--cwd DIRECTORY] [--query TEXT] [--move THREAD --neighbor THREAD --visible UUID,UUID,...] --json
-  read the active picker. to plan an adjacent move, supply its displayed pinned or unpinned ids in order.
+  read the active picker. incomplete reads retain verified rows and partialReasons and exit 1.
+  to plan an adjacent move, supply its displayed pinned or unpinned ids in order.
   each assignment names its thread, new key and previous stored key. apply it through lifecycle.`},
 	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation delete --confirm | --id UUID --operation pin|unpin|regenerate-title|archive|restore|mark-read|mark-unread|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never|reorder-pinned|reorder-active [--profile P --expected-account SHA --cwd DIR --order-key K [--previous-order-key K]] [--until RFC3339] [--turn ID] [--expected-triage SHA256] [--completed-revision SHA256] [--undo-of UUID] | --id UUID --observe] --json
   change a saved conversation's pin or visibility. restore returns it to the picker. archive closes its idle writer.
@@ -1419,6 +1422,10 @@ func waitStatus(stdout, stderr io.Writer, message string) func() {
 	if terminalFile(stdout) == nil || terminalFile(stderr) == nil {
 		return func() {}
 	}
+	return delayedStatus(stderr, message)
+}
+
+func delayedStatus(stderr io.Writer, message string) func() {
 	printed := make(chan struct{})
 	status := time.AfterFunc(75*time.Millisecond, func() {
 		fmt.Fprintln(stderr, message)
@@ -1596,8 +1603,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		parsed.request.Attachments = append(parsed.request.Attachments, attachment)
 	}
 	stopStatus := func() {}
-	if op := parsed.request.Operation; (op == "list" || op == "info") && !parsed.json {
+	switch op := parsed.request.Operation; {
+	case (op == "list" || op == "info") && !parsed.json:
 		stopStatus = waitStatus(stdout, stderr, "waiting for session data...")
+	case op == "saved-conversations":
+		stopStatus = delayedStatus(stderr, "reading saved chats…")
+	case op == "start" && (parsed.request.Conversation != nil || parsed.request.ResumeFrom != ""):
+		stopStatus = delayedStatus(stderr, "opening saved chat…")
 	}
 	report := func(result fleetclient.Result) int {
 		stopStatus()
@@ -2036,7 +2048,11 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			case "readiness_timeout":
 				fmt.Fprintln(stderr, "initial input readiness was not observed within the remaining launch budget")
 			case "launch_refused":
-				fmt.Fprintln(stderr, value.LaunchReason)
+				fmt.Fprintln(stderr, cmp.Or(failure.Message, value.LaunchReason))
+			case "launch_unresolved":
+				if value.NativeArchiveRestored {
+					fmt.Fprintln(stderr, failure.Message)
+				}
 			default:
 				if message := fleetview.NamingErrorMessage(*failure); value.Creation == "not_sent" && message != "" {
 					fmt.Fprintln(stderr, message)

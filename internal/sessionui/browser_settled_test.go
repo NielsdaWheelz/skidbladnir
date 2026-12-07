@@ -44,11 +44,11 @@ func TestSettledSectionOpensScopedHistory(t *testing.T) {
 		}
 		page = append(page, r)
 	}
-	src.accept(page, "", false, "settled")
+	src.accept(api.AgentConversationPage{Conversations: page}, "settled")
 	if src.problem != "" {
 		t.Fatal(src.problem)
 	}
-	m.savedBrowser.catalog = &savedCatalog{shelf: "settled", started: time.Now(), roster: savedEnrollments(m.peers), sources: []*savedSource{src}}
+	m.savedBrowser.catalog = &savedCatalog{closedOnly: true, shelf: "settled", started: time.Now(), roster: savedEnrollments(m.peers, true), sources: []*savedSource{src}}
 	press := func(key string) {
 		t.Helper()
 		for _, k := range m.keys() {

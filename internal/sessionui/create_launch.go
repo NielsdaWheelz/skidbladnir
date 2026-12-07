@@ -1,7 +1,6 @@
 package sessionui
 
 import (
-	"cmp"
 	"context"
 	"time"
 
@@ -20,7 +19,9 @@ func createAgent(ctx context.Context, client *fleetclient.Client, request fleetc
 		if !result.OK {
 			return result.Error.Dispatch == "unknown" || request.Observe && !accessRejected(result.Error)
 		}
-		switch result.Value.(fleetclient.ManagedLaunch).State {
+		birth := result.Value.(fleetclient.ManagedLaunch)
+		out.NativeArchiveRestored = out.NativeArchiveRestored || birth.NativeArchiveRestored
+		switch birth.State {
 		case "created", "reattached", "refused":
 			return false
 		default:
@@ -41,6 +42,9 @@ func createAgent(ctx context.Context, client *fleetclient.Client, request fleetc
 	lost := func() fleetclient.Result {
 		out.Creation = "unknown"
 		out.Failure = fleetclient.Failed("launch_unresolved", "unknown").Error
+		if out.NativeArchiveRestored {
+			out.Failure.Message = "native archive restored"
+		}
 		return finish()
 	}
 	if !result.OK {
@@ -51,18 +55,23 @@ func createAgent(ctx context.Context, client *fleetclient.Client, request fleetc
 		return finish()
 	}
 	birth := result.Value.(fleetclient.ManagedLaunch)
+	out.LaunchReason = birth.Reason
 	switch birth.State {
 	case "refused":
 		if birth.AdmissionFailure != nil {
 			return lost()
 		}
 		out.InspectionRef = birth.InspectionRef
-		out.Failure = &fleetclient.Failure{Code: "launch_refused", Dispatch: "not_sent", Message: cmp.Or(birth.Message, birth.Reason)}
+		out.Failure = birth.Refusal()
 		return finish()
 	case "created", "reattached":
 		out.Creation, out.Target, out.Handle = "created", birth.Ref, birth.Handle
 		if birth.AdmissionFailure != nil {
 			out.Failure = fleetclient.Failed("launch_parent_unconfirmed", "not_sent").Error
+			return finish()
+		}
+		if birth.Ref.IsZero() {
+			out.Failure = fleetclient.Failed("native_target_unverified", "not_sent").Error
 			return finish()
 		}
 		out.Terminal = observeCreatedSession(ctx, client, birth.Ref.Reference, birth.Interface)

@@ -269,6 +269,15 @@ func (manager *Manager) managedPredecessor(ctx context.Context, thread string) (
 // proven migration to a live writer without starting or changing either visit.
 func (manager *Manager) currentLaunchOpen(ctx context.Context, birth agentBirth) api.AgentLaunchReceipt {
 	receipt := birth.Receipt
+	if receipt.Interface == api.LaunchNative && birth.Conversation != nil && birth.Provider == agentruntime.ProviderCodex.String() && (receipt.State == "created" || receipt.State == "reattached") {
+		if birth.ResumeThread == "" {
+			// An older pane-only receipt never established acquisition by this launch.
+			receipt.State, receipt.Target, receipt.Open = "unknown", nil, nil
+		} else {
+			receipt.Open = &api.SessionOpen{Kind: "unsupported"}
+		}
+		return receipt
+	}
 	old := receipt.Target
 	if receipt.Interface != api.LaunchManaged || receipt.State != "created" && receipt.State != "reattached" ||
 		old == nil || old.TmuxID == "" || birth.Conversation == nil || !birth.matchesConversation(*birth.Conversation) {

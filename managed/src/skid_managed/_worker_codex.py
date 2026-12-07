@@ -280,6 +280,7 @@ class CodexWorker:
         owner_fd: int | None = None,
         output: WorkflowOutput | None = None,
         on_native_start: Callable[[int, str, Path], None] | None = None,
+        archive_progress: Callable[[str], None] | None = None,
     ) -> AsyncIterator[CodexWorker]:
         environment = {
             key: value for key, value in os.environ.items() if key not in LAUNCH_ENVIRONMENT
@@ -363,7 +364,8 @@ class CodexWorker:
                 if len(rows) != 1 or rows[0]["archived"] != restore_archive:
                     raise controls.ArchiveSelectionUnavailable("retained_selection_changed")
             if resume:
-                await controls.read_before_resume(client, resume, cwd, restore=restore_archive)
+                await controls.read_before_resume(client, resume, cwd, restore=restore_archive,
+                                                 archive_progress=archive_progress)
             try:
                 if resume:
                     thread = await client.thread_resume(resume, **settings)
@@ -392,11 +394,14 @@ class CodexWorker:
                 if (
                     resume
                     and not fork_from
-                    and not restore_archive
                     and error.method == "thread/resume"
                     and error.code == -32600
                     and error.detail == f"thread {resume} already has an active writer"
                 ):
+                    if restore_archive:
+                        if archive_progress:
+                            archive_progress("restored_already_open")
+                        raise LaunchRefused("restored_already_open") from None
                     raise LaunchRefused("native_writer_active") from None
                 data = error.data
                 if (
@@ -1372,7 +1377,7 @@ class CodexWorker:
 
         catalog = await codex_rows(self.client, account, "", "", "", included_threads=set(threads))
         matches: list[TimedInput] = []
-        partial = catalog["truncated"]
+        partial = catalog["truncated"] or bool(catalog["partialReasons"])
         for row in catalog["conversations"]:
             thread = row["conversation"]["thread"]
             actions = threads[thread].copy()
