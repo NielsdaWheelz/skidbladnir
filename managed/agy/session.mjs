@@ -331,6 +331,17 @@ async function request(msg) {
       !pending.options.some((o) => o.optionId === msg.choice)
     )
       throw Error("stale_permission");
+    try {
+      policy(connection.options);
+    } catch {
+      // A provider permission can sit open across a funding or workspace change.
+      // Cancel the callback on its own connection without recording an allowed write.
+      decisions.delete(msg.request);
+      pending.resolve(null);
+      emit({ event: "unknown", action: msg.action, thread: connection.thread });
+      await close();
+      return;
+    }
     decisions.delete(msg.request);
     repliesBeingWritten.set(pending.nativeId, pending.action);
     pending.resolve(msg.choice);
@@ -360,17 +371,18 @@ async function request(msg) {
     );
     await run(connection.runtime.drainEvents);
     const failure = await run(checkOutcome(result));
+    if (!turn.requestId) throw Error("unconfirmed_prompt");
     if (failure) {
       emit({
         event: "failed",
         action: turn.id,
         thread: connection.thread,
+        prompt: turn.requestId,
         reason: "provider_error",
       });
       return;
     }
     if (
-      !turn.requestId ||
       turn.overflow ||
       turn.tools.size ||
       Array.from(decisions.values()).some((d) => d.action === turn.id)

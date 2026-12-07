@@ -165,8 +165,14 @@ class AntigravityWorker:
                         retain=True, rendered=True,
                     )
                     return result
-                elif kind in ("refused", "failed"):
-                    return Outcome("failed", "provider_refused" if kind == "refused" else "provider_error")
+                elif kind == "failed" and event.get("thread") == self.thread_id:
+                    wire = event["prompt"]
+                    result = Outcome("failed", "provider_error")
+                    self._last_result = action, wire, result
+                    admitted(wire, wire)
+                    return result
+                elif kind == "refused":
+                    return Outcome("failed", "provider_refused")
                 else:
                     self._unknown = True
                     return Outcome("unknown", "provider_lost")
