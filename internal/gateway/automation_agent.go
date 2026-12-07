@@ -18,7 +18,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 type stepTurn struct {
@@ -101,7 +100,7 @@ func (g *Gateway) interruptWorkflowAgent(ctx context.Context, turn stepTurn) (st
 	if what == "" || !slices.ContainsFunc(c.AvailableActions, func(a api.ReviewAvailableAction) bool { return a.Operation == op && a.Target == what && a.Reason == "" }) {
 		return "", errors.New("the exact native input cannot currently be stopped")
 	}
-	session, _, e := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID})
+	session, _, e := g.reviewDestination(ctx, target.Address())
 	if e != nil || session.Agent == nil {
 		return "", review.ErrStale
 	}

@@ -1762,7 +1762,6 @@ class ClaudeWorker:
             root.bound = True
             if self.root is root:
                 self.session.review_view.observe_run(self.thread_id, root.id, "running")
-                self.session.changed()
         return True
 
     async def _await_native_root(self, item: str = "", pending: _Root | None = None) -> None:
@@ -1785,7 +1784,6 @@ class ClaudeWorker:
                         return
                     if active and active[0] not in self.completed:
                         self._observe_root(*active)
-                        self.session.changed()
                         return
                 await asyncio.sleep(0.15)
         except _INIT_JOURNAL_ERRORS:
@@ -1875,7 +1873,6 @@ class ClaudeWorker:
                     and not message.get("agent_id") and text
                 ):
                     self.prompt_suggestion = (suggestion_root, text)
-                    self.session.changed()
                 continue
             if kind == "user" and not message.get("isReplay"):
                 guidance.tool_result(message)
@@ -2173,7 +2170,6 @@ class ClaudeWorker:
             self.history.goal_after_turn, error_item if failed else ""
         )
         if warning:
-            self.session.show(warning["visibleText"])
             self.session.review_view.observe(warning, retain=True, rendered=True)
         if not self.goal or self.goal["state"] != "active":
             self.deferred_goal = self.failed_goal_turn = None
@@ -2270,7 +2266,6 @@ class ClaudeWorker:
                     self.attention = {"kind": "work_failure", "reason": "provider_failed"}
 
     def _show_output(self, text: str, work_id: str = "") -> None:
-        self.session.show(text)
         self.session.review_view.observe_output("claude", self.thread_id, work_id, text)
 
     async def command_response(
@@ -2318,7 +2313,6 @@ class ClaudeWorker:
         if not turn:
             raise ProtocolDefect("Claude did not identify the report's conversation position")
         row = command_block(self.thread_id, turn, identifier, output)
-        self.session.show(row["visibleText"])
         self.session.review_view.observe(row, retain=True, rendered=True)
         return identifier, row["visibleText"]
 
@@ -2400,8 +2394,6 @@ class ClaudeWorker:
                 rendered = item_kind != "user" and not message.get("isReplay")
                 if isinstance(row, _reply_figures.ReplyMarkdown) and row.files:
                     row.completed_here = rendered and not (owner or agent or message.get("parent_tool_use_id"))
-                if rendered:
-                    self.session.show(row["visibleText"])
                 if rendered and item_kind == "assistant":
                     texts.append(row["visibleText"])
                 if view:
@@ -2441,11 +2433,8 @@ class ClaudeWorker:
             private_output = message.get("local_command") == "heapdump"
             answer = None if private_output else message.get("result")
             previous = self.last_assistant.pop(scope, None)
-            if isinstance(answer, str) and answer and answer != previous:
-                if answer == projected_final:
-                    self.session.show(answer)
-                else:
-                    self._show_output(answer, work_id)
+            if isinstance(answer, str) and answer and answer != previous and answer != projected_final:
+                self._show_output(answer, work_id)
             reason = message.get("terminal_reason")
             subtype = message.get("subtype")
             if not private_output and (
@@ -2520,7 +2509,6 @@ class ClaudeWorker:
         if subtype == "compact_boundary":
             if not message.get("isReplay"):
                 row = compaction_block(self.thread_id, item)
-                self.session.show(row["visibleText"])
                 view.observe(row, retain=True, rendered=True)
             return
         elif subtype in ("hook_started", "hook_progress", "hook_response"):

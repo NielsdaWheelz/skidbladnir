@@ -40,6 +40,13 @@ type ReviewTarget struct {
 	Thread     string         `json:"thread,omitempty"`
 }
 
+func (target ReviewTarget) Address() Target {
+	return Target{
+		ConversationID: target.Session.ConversationID, TmuxID: target.Session.TmuxID,
+		IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID,
+	}
+}
+
 type ReviewControls struct {
 	EnvironmentID       string                  `json:"environmentId,omitempty"`
 	Capabilities        []string                `json:"capabilities,omitempty"`

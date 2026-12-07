@@ -3,22 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import re
-import shlex
-import shutil
-import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from ._action_forms import field, form
 from ._claude_import import account_paths
 from ._review_items import visible_text
-from ._review_view import _pane_lifetime
 from .errors import AgentRuntimeError, InvalidAgentRequest, ProtocolDefect, UnsupportedCapability
 
 if TYPE_CHECKING:
@@ -26,7 +19,6 @@ if TYPE_CHECKING:
 
 INSPECT = "claude.memory.inspect"
 SET = "claude.memory.set"
-OPEN = "claude.memory.open"
 
 
 @dataclass(frozen=True)
@@ -47,17 +39,6 @@ class Dialog:
     toggleable: bool
     status: str
     sources: tuple[Source, ...]
-
-
-def _editor() -> list[str]:
-    # Only the host operator's editor may supply arguments. Source paths never
-    # enter shell text. Keep the normal terminal editor available on headless hosts.
-    try:
-        argv = shlex.split(os.getenv("VISUAL") or os.getenv("EDITOR") or "vi")
-    except ValueError:
-        return []
-    program = shutil.which(argv[0]) if argv else None
-    return [program, *argv[1:]] if program else []
 
 
 def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
@@ -95,26 +76,6 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
                             "boolean",
                             required=True,
                             mustBeTrue=True,
-                        ),
-                    )
-                ],
-            }
-        )
-    if dialog.sources and worker.session.review_view.window is not None and _editor():
-        actions.append(
-            {
-                "operation": OPEN,
-                "label": "Open a memory source in the host editor",
-                "target": thread,
-                "forms": [
-                    form(
-                        reviewed,
-                        field(
-                            "path",
-                            "Instruction file or memory folder",
-                            "choice",
-                            required=True,
-                            choices=list(dict.fromkeys(s.path for s in dialog.sources)),
                         ),
                     )
                 ],
@@ -184,98 +145,6 @@ def _show(worker: ClaudeWorker, dialog: Dialog) -> None:
     worker._show_output(visible_text("\n".join(lines)))
 
 
-def _open_source(source: Source, workspace: str) -> str:
-    lifetime = _pane_lifetime()
-    argv = _editor()
-    if lifetime is None or not argv:
-        raise UnsupportedCapability("A verified Skid terminal and host editor are required")
-    _, epoch, pid, start, session, pane = lifetime[0]
-    socket = os.environ["TMUX"].rsplit(",", 2)[0]
-    path = Path(source.path)
-    name = "instructions-" + uuid4().hex[:12]
-    command = [
-        "new-session",
-        "-d",
-        "-P",
-        "-F",
-        "#{session_id} #{pane_id}",
-        "-s",
-        name,
-        "--",
-        *argv,
-        source.path,
-    ]
-    # tmux parses the if-shell branch as tmux tokens. Literal quoting keeps the
-    # separately passed editor argv intact, including spaces and apostrophes.
-    branch = " ".join("'" + arg.replace("'", "'\\''") + "'" for arg in command)
-    observed = "|".join(
-        ("#{@skid_server_epoch}", "#{pid}", "#{start_time}", "#{session_id}", "#{pane_id}")
-    )
-    expected = "|".join(map(str, (epoch, pid, start, session, pane)))
-    condition = "#{==:" + observed + "," + expected + "}"
-    created = False
-    try:
-        if source.exists is False:
-            with path.open("xb"):
-                created = True
-        elif source.exists is True and not path.is_file():
-            raise UnsupportedCapability(
-                "The selected instruction file changed. Inspect memory again."
-            )
-        elif source.exists is None and not path.is_dir():
-            try:
-                path.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                raise ProtocolDefect(
-                    "Creation of the selected memory folder could not be confirmed"
-                ) from None
-            created = True
-    except FileExistsError:
-        raise UnsupportedCapability(
-            "The selected instruction file changed. Inspect memory again."
-        ) from None
-    except OSError:
-        raise UnsupportedCapability(
-            "The selected instruction source could not be opened."
-        ) from None
-    try:
-        result = subprocess.run(
-            [
-                "tmux",
-                "-N",
-                "-S",
-                socket,
-                "if-shell",
-                "-F",
-                "-t",
-                str(pane),
-                condition,
-                branch,
-                "display-message -p -l changed",
-            ],
-            # tmux treats -c as a format string. The client cwd is literal.
-            cwd=workspace,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            check=True,
-            timeout=3,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        raise ProtocolDefect(
-            "The editor terminal could not be confirmed. Inspect the source and sessions."
-        ) from None
-    target = result.stdout.strip()
-    if not re.fullmatch(r"\$[0-9]+ %[0-9]+", target):
-        if target == "changed" and not created:
-            raise UnsupportedCapability("The source terminal changed. Inspect memory again.")
-        raise ProtocolDefect(
-            "The editor terminal could not be confirmed. Inspect the source and sessions."
-        )
-    return f"Editor terminal · {name} ({target})\n{source.path}"
-
-
 async def apply(
     worker: ClaudeWorker,
     operation: str,
@@ -294,37 +163,18 @@ async def apply(
     saved = state.memory
     if not saved or args.get("review_id") != saved.id:
         raise UnsupportedCapability("Inspect memory again")
-    if operation == SET:
-        if (
-            set(args) != {"review_id", "enabled", "confirm"}
-            or type(args["enabled"]) is not bool
-            or args["confirm"] is not True
-        ):
-            raise InvalidAgentRequest("Confirm the auto-memory preference for this account")
-    elif set(args) != {"review_id", "path"} or not isinstance(args["path"], str):
-        raise InvalidAgentRequest("Choose one inspected memory source")
+    if (
+        operation != SET
+        or set(args) != {"review_id", "enabled", "confirm"}
+        or type(args["enabled"]) is not bool
+        or args["confirm"] is not True
+    ):
+        raise InvalidAgentRequest("Confirm the auto-memory preference for this account")
     current = await _read(worker)
     if (saved.workspace, saved.account) != (current.workspace, current.account):
         raise UnsupportedCapability("The active memory scope changed. Inspect memory again.")
     if not worker.connected or not worker.permits(operation):
         raise UnsupportedCapability("Memory control is unavailable for this profile")
-    if operation == OPEN:
-        selected = next((s for s in saved.sources if s.path == args["path"]), None)
-        if selected is None or selected not in current.sources:
-            raise UnsupportedCapability("The selected memory source changed. Inspect memory again.")
-        state.memory = None
-        message = await asyncio.to_thread(_open_source, selected, current.workspace)
-        # The initiating dialog still authorizes the same paths. Its own creation
-        # of a default changes that path's existence, and no other selection.
-        if selected.exists is False:
-            sources = tuple(
-                replace(source, exists=True) if source == selected else source
-                for source in saved.sources
-            )
-            saved = replace(saved, sources=sources)
-        state.memory = saved
-        worker._show_output(visible_text(message))
-        return current.id
     if not current.toggleable or current.enabled != saved.enabled:
         state.memory = current
         _show(worker, current)

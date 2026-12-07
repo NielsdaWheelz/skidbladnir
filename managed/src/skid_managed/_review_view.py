@@ -6,9 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
-import re
 import stat
-import subprocess
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
@@ -90,59 +88,6 @@ class Seek:
     context: list[dict] | None = field(default_factory=list)
     context_left: int = VIEW_BUDGET
     running: bool = False
-
-
-def _pane_lifetime() -> tuple[list[str | int], int] | None:
-    """Verify the inherited pane against both the server and this process's tty."""
-    environment = os.getenv("TMUX", "").rsplit(",", 2)
-    pane = os.getenv("TMUX_PANE", "")
-    if len(environment) != 3 or not re.fullmatch(r"%[0-9]+", pane):
-        return None
-    socket, expected_pid, session_number = environment
-    if not Path(socket).is_absolute() or not session_number.isdecimal():
-        return None
-    try:
-        owner = os.stat(socket)
-        if owner.st_uid != os.getuid() or not stat.S_ISSOCK(owner.st_mode):
-            return None
-        result = subprocess.run(
-            [
-                "tmux",
-                "-N",
-                "-S",
-                socket,
-                "display-message",
-                "-p",
-                "-t",
-                pane,
-                "#{@skid_server_epoch}|#{pid}|#{start_time}|#{session_id}|#{pane_id}|"
-                "#{pane_tty}|#{history_limit}|#{pane_height}",
-            ],
-            stdin=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            text=True,
-            timeout=1,
-            check=True,
-        )
-        epoch, pid, start, session, actual_pane, tty, depth, height = result.stdout.rstrip(
-            "\n"
-        ).split("|")
-        if (
-            not re.fullmatch(r"v1-[0-9a-f]{32}", epoch)
-            or pid != expected_pid
-            or not start.isdecimal()
-            or session != "$" + session_number
-            or actual_pane != pane
-            or tty != os.ttyname(0)
-        ):
-            return None
-        lines = int(depth) + int(height)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    if lines < 1:
-        return None
-    return [os.getuid(), epoch, pid, start, session, pane], lines
 
 
 @dataclass(frozen=True)
@@ -653,22 +598,6 @@ class ReviewView:
             native_run(self.history, native, root, phase, limit, reset)
             if self.run_changed is not None:
                 self.run_changed(native, root, phase)
-
-    def bind_window(
-        self,
-        results: Path,
-        socket: Path,
-        *,
-        resumed: bool,
-        recap_scope: tuple[str, str] | None = None,
-    ) -> None:
-        if self.window_bound:
-            return
-        self.window_bound = True
-        if proof := _pane_lifetime():
-            self.window = PaneWindow(results, socket.name, *proof, resumed, recap_scope=recap_scope)
-        elif resumed:
-            self.note_gap("native_window_unavailable")
 
     def bind_session_window(
         self, results: Path, socket: Path, environment: str, app: str, provider: str,

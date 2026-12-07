@@ -28,7 +28,7 @@ func scheduleOperation(op string) bool {
 func scheduleScope(target api.ReviewTarget) automation.Scope {
 	return automation.Scope{
 		Provider: target.Foreground.Provider, Profile: target.Profile, Account: target.Account, Thread: target.Thread,
-		Terminal: api.Target{TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID},
+		Terminal: target.Address(),
 	}
 }
 

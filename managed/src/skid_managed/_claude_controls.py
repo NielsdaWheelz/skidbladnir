@@ -1014,7 +1014,6 @@ def observe(worker: ClaudeWorker, message: dict[str, Any]) -> None:
             and summary.strip()
         ):
             row = away_summary_block(worker.thread_id, identifier, summary)
-            worker.session.show(row["visibleText"])
             worker.session.review_view.observe(row, retain=True, rendered=True)
         _observe_schedules(worker, message)
         if (
@@ -2841,7 +2840,7 @@ async def apply(
             return await state.sign_ins.apply(worker, operation, target, arguments)
         if not _idle(worker):
             raise UnsupportedCapability("Claude has active work")
-        if operation in (_claude_memory.INSPECT, _claude_memory.SET, _claude_memory.OPEN):
+        if operation in (_claude_memory.INSPECT, _claude_memory.SET):
             return await _claude_memory.apply(worker, operation, arguments, on_native_reply)
         if operation == "claude.cwd.set":
             return await _change_workspace(worker, arguments)

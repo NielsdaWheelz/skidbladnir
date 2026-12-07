@@ -93,7 +93,7 @@ func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error)
 		}
 		return held, nil
 	}
-	if _, err = managedworker.InputKeyPath(filepath.Dir(manager.recovery.path), held.Socket); err != nil {
+	if _, err = managedworker.SocketKey(filepath.Dir(manager.recovery.path), held.Socket); err != nil {
 		return held, err
 	}
 	return held, nil
@@ -638,7 +638,7 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 				nativePanes = append(nativePanes, pane.PaneID)
 			}
 		} else {
-			if _, err := managedworker.InputKeyPath(filepath.Dir(manager.recovery.path), socket); err != nil {
+			if _, err := managedworker.SocketKey(filepath.Dir(manager.recovery.path), socket); err != nil {
 				return nil, errors.New("a live worker could not be attributed to this host")
 			}
 			thread, err = liveWorkerThread(ctx, socket)

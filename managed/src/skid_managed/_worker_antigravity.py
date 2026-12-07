@@ -133,7 +133,6 @@ class AntigravityWorker:
                         block("antigravity", self.thread_id, event["prompt"], item, "assistant", None, item_text),
                         retain=True, rendered=True,
                     )
-                    self.session.changed()
                 elif kind == "finished" and event.get("thread") == self.thread_id:
                     # The provider's response to this exact wire request proves
                     # acceptance. Its connection-scoped address cannot resume or stop a later turn.

@@ -37,7 +37,7 @@ func (manager *Manager) startManagedProcess(cwd string, profile agentruntime.Pro
 	child := exec.Command(shell, args...)
 	child.Dir = cwd
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	child.Env = append(os.Environ(), "TMUX=", "TMUX_PANE=", "SKID_MANAGED_HEADLESS=1")
+	child.Env = append(os.Environ(), "TMUX=", "TMUX_PANE=")
 	if err := child.Start(); err != nil {
 		return err
 	}

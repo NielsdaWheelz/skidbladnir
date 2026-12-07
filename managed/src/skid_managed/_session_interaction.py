@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 from uuid import uuid4
 
 from ._question_history import QuestionFiles
@@ -14,12 +14,6 @@ from ._worker_review import ReviewInputs
 
 type Interaction = Literal["approval", "question"]
 ANSWER_UNAVAILABLE = "answer not verified for this request on this provider build and profile"
-
-
-class SessionObserver(Protocol):
-    def show(self, message: str) -> None: ...
-    def changed(self, *, restored_draft: bool = False) -> None: ...
-    def active_prompt_changed(self, *, was_empty: bool) -> None: ...
 
 
 @dataclass
@@ -47,7 +41,6 @@ class PendingPrompt:
 
 class SessionInteraction:
     def __init__(self) -> None:
-        self.observer: SessionObserver | None = None
         self.review_epoch = ""
         self.review_view = ReviewView()
         self.bind_native_view: Callable[[str], None] | None = None
@@ -61,14 +54,6 @@ class SessionInteraction:
     @property
     def prompts(self) -> Sequence[PendingPrompt]:
         return self._prompts
-
-    def show(self, message: str) -> None:
-        if self.observer:
-            self.observer.show(message)
-
-    def changed(self, *, restored_draft: bool = False) -> None:
-        if self.observer:
-            self.observer.changed(restored_draft=restored_draft)
 
     def bind_editor(self, editor: ReviewInputs) -> None:
         self._editor = editor
@@ -176,16 +161,10 @@ class SessionInteraction:
             allows_skip,
             form,
         )
-        first = not self._prompts
         self._prompts.append(prompt)
         try:
             self.requests_changed()
-            if first and self.observer:
-                self.observer.active_prompt_changed(was_empty=True)
             return await prompt.answer
         finally:
-            active = self._prompts[0] is prompt
             self._prompts.remove(prompt)
             self.requests_changed()
-            if active and self.observer:
-                self.observer.active_prompt_changed(was_empty=False)

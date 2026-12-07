@@ -19,7 +19,9 @@ func (g *Gateway) reviewFocus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := in.Target
-	if !sessions.ValidSessionRef(t.Session) || !tmux.ValidID(t.PaneID, '%') || !api.ValidPeerForeground(t.Foreground) ||
+	paneBound := t.Session.ConversationID == "" && tmux.ValidID(t.PaneID, '%')
+	conversationBound := t.Session.ConversationID != "" && t.Session.ConversationID == t.Thread && t.PaneID == ""
+	if !sessions.ValidSessionRef(t.Session) || !paneBound && !conversationBound || !api.ValidPeerForeground(t.Foreground) ||
 		t.Profile == "" || len(t.Profile) > 32 || !api.ValidSHA256(t.Account) || !api.ValidReviewWorkID(t.Thread) ||
 		!api.ValidUUID(in.Epoch) || !api.ValidUUID(in.Viewer) || in.Sequence < 0 || in.Sequence >= 1<<53 ||
 		in.Focus != "focused" && in.Focus != "blurred" && in.Focus != "closed" {

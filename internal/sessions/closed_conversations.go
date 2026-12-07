@@ -122,7 +122,7 @@ func (manager *Manager) liveAccountThreads(ctx context.Context, provider agentru
 		}
 		var thread string
 		if socket := agent.WorkerSocket; socket != "" {
-			if _, err := managedworker.InputKeyPath(filepath.Dir(manager.recovery.path), socket); err != nil {
+			if _, err := managedworker.SocketKey(filepath.Dir(manager.recovery.path), socket); err != nil {
 				return nil, err
 			}
 			if err := managedworker.CheckSessionProtocol(ctx, socket); err != nil {

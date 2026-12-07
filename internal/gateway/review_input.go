@@ -171,11 +171,8 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 	// Once the claim commits, finish this single bounded call even if the client leaves.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	t := input.Target
-	session, actual, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID})
-	actual.Thread = t.Thread // the worker itself compares its thread under the input lock
-	if err != nil || actual != t || session.Agent == nil || session.Agent.WorkerSocket != socket {
-		receipt.State, receipt.Reason = "conflict", "destination changed. reopen the terminal."
+	if current, err := g.resolveManagedActor(ctx, input.Target); err != nil || current != socket {
+		receipt.State, receipt.Reason = "conflict", "the destination writer changed"
 		return g.reviews.FinishInput(receipt)
 	}
 	return g.submitWorkerReviewInput(ctx, socket, input, receipt, source, offsets)
@@ -376,9 +373,7 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 			// A resumed launch can prove the prior item's association from history.
 			// This observation has no dispatch authority.
 			readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			session, actual, observeErr := g.reviewActor(readCtx, sessions.TerminalTarget{
-				TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID,
-			})
+			session, actual, observeErr := g.reviewDestination(readCtx, t.Address())
 			if observeErr == nil && session.Agent != nil && session.Agent.WorkerSocket == claim.Socket &&
 				actual.Account == t.Account && actual.Foreground.Provider == t.Foreground.Provider {
 				resumed, observeErr := managedworker.Call(readCtx, claim.Socket, managedworker.Request{

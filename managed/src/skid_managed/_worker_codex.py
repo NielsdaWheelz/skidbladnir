@@ -670,7 +670,6 @@ class CodexWorker:
                 observe(item, turn_id if final else None)
         if turn_id in self._active and final:
             self._event("turn/completed", {"threadId": child, "turn": native}, archival=True)
-        self.session.changed()
 
     def live_blocks(self) -> list[dict[str, Any]]:
         rows = []
@@ -989,7 +988,6 @@ class CodexWorker:
                 on_native_reply(native)
 
             state.blocks_input = True
-            self.session.changed()
             try:
                 # This is the pinned TUI's /init asset and ordinary user-turn placement.
                 prompt = (
@@ -1008,7 +1006,6 @@ class CodexWorker:
                 return _project_init.readback(path, before, outcome, item)
             finally:
                 state.blocks_input = False
-                self.session.changed()
 
     async def compact_boundary(self, action: str) -> str | None:
         # The native compact request accepts a thread id only. Its archived turns cannot
@@ -1648,7 +1645,6 @@ class CodexWorker:
                         except CodexAppServerResponseError:
                             # A failed child-history read must not discard the root's input receipts.
                             self.view.note_gap("native_window_unavailable")
-                            self.session.changed()
         except (
             AgentRuntimeError,
             AgentRuntimeDefect,
@@ -1702,7 +1698,6 @@ class CodexWorker:
         self, text: str, work_id: str = "", *, progress_kind: Literal["usage", "diff"] | None = None
     ) -> None:
         text = visible_text(text)
-        self.session.show(text)
         self.view.observe_output("codex", self.thread_id, work_id, text, progress_kind=progress_kind)
 
     def _observe_hook(self, thread: str, params: dict[str, Any], *, completed: bool) -> None:
@@ -1741,7 +1736,6 @@ class CodexWorker:
                 self._show_output(
                     "\n".join([f"hook {run['status']} · {label}", *entries]), scope or thread
                 )
-        self.session.changed()
 
     def _event(self, method: str, params: dict[str, Any], *, archival: bool = False) -> None:
         if method == "mcpServer/startupStatus/updated" and params.get("threadId") == self.thread_id:
@@ -1800,17 +1794,14 @@ class CodexWorker:
                     root = thread == self.thread_id
                     if root:
                         self.warnings.append((method, message))
-                    self.session.show(message)
                     self.view.observe_output(
                         "codex", self.thread_id, thread, message, warning=method if root else ""
                     )
-                    self.session.changed()
             return
         if method in ("modelProvider/authRecoveryStarted", "modelProvider/authRecoveryCompleted"):
             self._show_output(
                 params["message"], params["turnId"] if thread == self.thread_id else thread
             )
-            self.session.changed()
             return
         if method in ("hook/started", "hook/completed"):
             self._observe_hook(thread, params, completed=method == "hook/completed")
@@ -1830,7 +1821,6 @@ class CodexWorker:
                 else "goal cleared",
                 thread,
             )
-            self.session.changed()
             return
         native = params.get("turn")
         if method in ("turn/started", "turn/completed"):
@@ -1874,7 +1864,6 @@ class CodexWorker:
                 # points to the review that owns the items and terminal event.
                 review.review_delegate = turn_id
                 self._stop_lineage.turns[(thread, turn_id)] = review.scope
-                self.session.changed()
                 return
             if turn_id in self._active:
                 if self._active[turn_id].thread != thread:
@@ -1891,7 +1880,6 @@ class CodexWorker:
                 self.root_id = turn_id
                 if not archival:
                     self.view.observe_run(thread, turn_id, "running")
-            self.session.changed()
             return
         if method in ("item/started", "item/completed") and isinstance(item, dict):
             self._observe_stop_item(thread, turn_id, item)
@@ -1901,7 +1889,6 @@ class CodexWorker:
         scope = turn_id if thread == self.thread_id else thread
         if method == "autoApprovalReview/strictReviewRequired":
             self._show_output("additional safety checks may delay this tool call", scope)
-            self.session.changed()
             return
         if method in ("item/autoApprovalReview/started", "item/autoApprovalReview/completed"):
             key = "review/" + params["reviewId"]
@@ -1922,7 +1909,6 @@ class CodexWorker:
                     )
                 elif state not in ("approved", "aborted"):
                     self.view.note_gap("provider_projection_unverified")
-            self.session.changed()
             return
         if method == "item/commandExecution/terminalInteraction":
             subject = f"background terminal {params['processId']}"
@@ -1931,7 +1917,6 @@ class CodexWorker:
                 turn.progress.pop("terminal", None)
             else:
                 turn.progress["terminal"] = "waiting for " + subject
-            self.session.changed()
             return
         if method == "turn/completed" and isinstance(native, dict):
             unfinished = turn.items.get(turn.final_item, {})
@@ -1991,7 +1976,6 @@ class CodexWorker:
             ):
                 error = native.get("error") or {}
                 self._show_output(str(error.get("message") or outcome.reason), scope)
-            self.session.changed()
             return
         if method in ("item/started", "item/completed") and isinstance(item, dict):
             item_id = item["id"]
@@ -2000,8 +1984,6 @@ class CodexWorker:
                 turn.items[item_id] = item
                 if message == "final":
                     turn.final_item = item_id
-                if item.get("type") == "commandExecution":
-                    self.session.show(visible_text(f"running · {item.get('command', '')}"))
             else:
                 turn.items.pop(item_id, None)
                 if thread == self.thread.id and item.get("type") == "userMessage":
@@ -2059,7 +2041,6 @@ class CodexWorker:
             self._show_output(str(params["error"]["message"]), scope)
         elif method.startswith("turn/") and method != "turn/moderationMetadata":
             self.view.note_gap("provider_projection_unverified")
-        self.session.changed()
 
     def _observe_stop_item(
         self, thread: str, turn_id: str, item: dict[str, Any], *, legacy: bool = False
@@ -2082,8 +2063,6 @@ class CodexWorker:
             row.completed_here = not live and not archival and turn.thread == self.thread_id
         if row is not None:
             rendered = not live and item["type"] != "userMessage"
-            if rendered:
-                self.session.show(row["visibleText"])
             self.view.observe(
                 row,
                 retain=live

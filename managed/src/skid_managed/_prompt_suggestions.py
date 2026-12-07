@@ -72,4 +72,3 @@ async def sample_codex(worker: Worker, provider: CodexWorker, root: str) -> None
     text = hint_text(result.get("text"))
     if text and not text.startswith("Delegated task"):
         provider.prompt_suggestion = (root, text)
-        provider.session.changed()

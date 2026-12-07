@@ -589,7 +589,7 @@ def _blocker(worker: Worker, operation: str) -> str:
         return "send or remove the queued message first"
     if operation == "snooze":
         return ""
-    if worker.provider.busy() or worker.turn or worker.steering or worker.tty_submission:
+    if worker.provider.busy() or worker.turn or worker.steering:
         return "the turn is still running"
     if worker.provider.input_blocked() or worker.session_background_work():
         return "this session still owns running work"

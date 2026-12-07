@@ -39,7 +39,7 @@ func ValidateAttachments(provider string, attachments []api.ReviewAttachment) er
 
 func (s *Store) attachmentDir(socket string) (string, error) {
 	stateDir := filepath.Dir(s.path)
-	if _, err := managedworker.InputKeyPath(stateDir, socket); err != nil {
+	if _, err := managedworker.SocketKey(stateDir, socket); err != nil {
 		return "", ErrStale
 	}
 	return filepath.Join(s.attachmentRoot(), filepath.Base(socket)), nil

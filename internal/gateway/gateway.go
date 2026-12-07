@@ -219,12 +219,6 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writeError(tracked, errorInvalidRequest)
 		return
 	}
-	if path == managedSubmitPath {
-		route = managedSubmitPath
-		tracked.dispatch = "not_sent"
-		gateway.managedSubmit(tracked, request)
-		return
-	}
 	// Fleet authenticates its own requests.
 	if path == "/v1/fleet" || strings.HasPrefix(path, "/v1/fleet/") || strings.HasPrefix(path, "/v1/local/") {
 		route = "/v1/fleet/{operation}"

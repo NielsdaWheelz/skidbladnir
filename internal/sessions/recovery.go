@@ -804,7 +804,7 @@ func (manager *Manager) observeRecoveryAgents(ctx context.Context, workspace tmu
 			if !ok {
 				continue
 			}
-			if _, e := managedworker.InputKeyPath(filepath.Dir(manager.recovery.path), worker.WorkerSocket); e != nil {
+			if _, e := managedworker.SocketKey(filepath.Dir(manager.recovery.path), worker.WorkerSocket); e != nil {
 				continue
 			}
 			observation := recoveryAgentObservation{pane: pane, foreground: foreground, environment: environment, socket: worker.WorkerSocket, provider: worker.Provider}

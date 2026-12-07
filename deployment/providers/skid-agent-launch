@@ -68,7 +68,7 @@ main() {
     [[ "$#" -ge 2 && "$1" == "$native" && "$2" == "$worker" ]] || return 78
     shift 2
     [[ "${SKID_MANAGED_SOCKET:-}" == /* && "${SKID_MANAGED_RESULTS:-}" == /* &&
-      "${SKID_MANAGED_INPUT_KEY_FILE:-}" == /* && -n "${SKID_LAUNCH_ID:-}" ]] || return 78
+      -n "${SKID_LAUNCH_ID:-}" ]] || return 78
     if [[ -n "${SKID_RESUME_THREAD:-}" ]]; then resume=(--resume); fi
   elif [[ "${1:-}" == --resume ]]; then
     resume=(--resume)
@@ -191,7 +191,7 @@ main() {
     preflight=(--workspace "$workspace")
   fi
   (
-    unset SKID_RESUME_THREAD SKID_MANAGED_SOCKET SKID_MANAGED_RESULTS SKID_MANAGED_INPUT_KEY_FILE SKID_LAUNCH_ID
+    unset SKID_RESUME_THREAD SKID_MANAGED_SOCKET SKID_MANAGED_RESULTS SKID_LAUNCH_ID
     "$worker" --check-executable "$provider" "$native" "${resume[@]}" "${preflight[@]}" "${options[@]}"
   ) </dev/null >/dev/null 2>&1 || {
     local code=$?

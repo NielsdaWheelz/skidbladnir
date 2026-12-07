@@ -451,38 +451,6 @@ func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.Age
 	return m.ObserveSwitch(ctx, id)
 }
 
-func (m *Manager) createProviderWindow(ctx context.Context, from api.ReviewTarget, cwd string, profile agentruntime.ProfileKey, worker *workerLaunch, confirmed *tmux.ServerIdentity) (*api.Target, error) {
-	server, err := parseLifetime(from.Session.TmuxID, from.Session.IdentityToken)
-	if err != nil {
-		return nil, err
-	}
-	if err := m.RequireServer(ctx, server); err != nil {
-		return nil, err
-	}
-	client := m.tmux.WithShell(m.settings.Load().shellPath)
-	terminal, err := m.agentTerminalCommand(client, cwd, profile, worker)
-	if err != nil {
-		return nil, err
-	}
-	source := tmux.PaneTarget{SessionID: from.Session.TmuxID, PaneID: from.PaneID, Server: server}
-	pane, sent, err := client.CreateAgentWindow(ctx, cwd, source, string(profile), terminal)
-	if !sent {
-		if err != nil {
-			return nil, err
-		}
-		return nil, sessionIdentityMismatch()
-	}
-	if !tmux.ValidID(pane, '%') {
-		return nil, errors.Join(ErrCreateDispatchUnknown, err)
-	}
-	target := &api.Target{TmuxID: source.SessionID, IdentityToken: from.Session.IdentityToken, PaneID: pane}
-	if err != nil {
-		return target, err
-	}
-	*confirmed = server
-	return target, nil
-}
-
 func (m *Manager) ObserveSwitch(ctx context.Context, id string) (api.AgentSwitchReceipt, error) {
 	if err := m.acquire(ctx); err != nil {
 		return api.AgentSwitchReceipt{}, err

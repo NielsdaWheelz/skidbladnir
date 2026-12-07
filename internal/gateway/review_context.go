@@ -12,7 +12,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 var errContextEndpoint = errors.New("finished context endpoint unavailable")
@@ -97,19 +96,17 @@ func (g *Gateway) reviewAsideInput(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) writeReviewHistory(ctx context.Context, out io.Writer, r api.ReviewContextRange) (api.ReviewContextBounds, error) {
 	t := r.Target
-	pane := sessions.TerminalTarget{TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID}
-	source, actor, err := g.reviewActor(ctx, pane)
-	actor.Thread = t.Thread
-	if err != nil || actor != t || source.Agent == nil || source.Agent.WorkerSocket == "" {
-		return api.ReviewContextBounds{}, review.ErrStale
+	socket, err := g.resolveManagedActor(ctx, t)
+	if err != nil {
+		return api.ReviewContextBounds{}, err
 	}
-	if err := managedworker.CheckPassageProtocol(ctx, source.Agent.WorkerSocket); err != nil {
+	if err := managedworker.CheckPassageProtocol(ctx, socket); err != nil {
 		return api.ReviewContextBounds{}, err
 	}
 	return writeHistoryRange(out, r, func(cursor string) (managedworker.Page, error) {
 		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return managedworker.ReviewPage(readCtx, source.Agent.WorkerSocket, cursor, t.Thread)
+		return managedworker.ReviewPage(readCtx, socket, cursor, t.Thread)
 	})
 }
 

@@ -1910,7 +1910,6 @@ def _schedule_background(worker: CodexWorker, state: _Controls) -> None:
                 state.background_available = False
                 state.terminals.clear()
                 break
-        worker.session.changed()
 
     state.refresh_task = asyncio.create_task(refresh())
 
@@ -2013,7 +2012,6 @@ def observe(worker: CodexWorker, method: str, params: _Args) -> None:
                     }
                     if len(state.denials) > 10:
                         del state.denials[next(iter(state.denials))]
-                    worker.session.changed()
     elif method == "thread/attachment/updated" and state.attachments is not None:
         aid = _id(params.get("attachmentId"))
         if params.get("operation") == "created":
@@ -2023,13 +2021,11 @@ def observe(worker: CodexWorker, method: str, params: _Args) -> None:
             }
         elif params.get("operation") == "deleted":
             state.attachments.pop(aid, None)
-        worker.session.changed()
     if method == "mcpServer/startupStatus/updated" and params.get("failureReason") == "reauthenticationRequired":
         server = state.oauth_servers.get(params.get("name", ""))
         if (server and server.attempt and server.attempt.outcome in ("authenticated", "connected")
                 and server.attempt.environment == params.get("environmentId")):
             server.attempt = None
-            worker.session.changed()
     if method == "mcpServer/oauthLogin/completed":
         name = params.get("name")
         if isinstance(name, str) and (server := state.oauth_servers.get(name)):
@@ -2041,7 +2037,6 @@ def observe(worker: CodexWorker, method: str, params: _Args) -> None:
                 if not params["success"]:
                     attempt.outcome = "failed"
                     attempt.url = attempt.state = attempt.redirect = ""
-                worker.session.changed()
     if state.observing is not None:
         state.observing(method, params)
 
@@ -2744,7 +2739,6 @@ async def _thread_lifecycle(
             # Native removal unloads the writer and can take effect even if
             # the response is lost. This worker cannot accept further work.
             state.removal_dispatched = True
-            worker.session.changed()
 
     ids: list[int] = []
     try:
@@ -3223,7 +3217,6 @@ async def _recap(
     on_native_reply: Callable[[str], None] | None = None,
 ) -> str:
     state.recap_running = True
-    worker.session.changed()
     try:
         parent_turn = state.latest_turn
         revision = state.away_recap.revision
@@ -3427,14 +3420,12 @@ async def _recap(
                 recap=(parent_turn, item_id),
             ):
                 raise OSError("The pane could not retain the recap")
-            worker.session.show(_RECAP_HEADING + text)
         else:
             worker._show_output(_RECAP_HEADING + text, turn_id)
         state.recap = (turn_id, item_id, text)
         return turn_id
     finally:
         state.recap_running = False
-        worker.session.changed()
 
 
 async def apply(
@@ -3508,8 +3499,6 @@ async def apply(
                         "the saved command's native action became unavailable"
                     )
             state.blocks_input = operation in _IDLE_CONTROL or via_preset and operation != _RECAP
-            if state.blocks_input:
-                worker.session.changed()
             return await _dispatch(
                 worker,
                 state,
@@ -3527,7 +3516,6 @@ async def apply(
             ) from None
         finally:
             state.blocks_input = False
-            worker.session.changed()
 
 
 async def _dispatch(

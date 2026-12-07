@@ -84,7 +84,6 @@ def completed(worker: CodexWorker, row: dict[str, Any], item: dict[str, Any]) ->
                     registration=registration,
                 ):
                     worker.view.observe(row, retain=False, conversation=worker.thread_id)
-                    worker.session.changed()
         except (
             TimeoutError,
             CodexAppServerResponseError,

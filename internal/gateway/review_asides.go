@@ -250,7 +250,7 @@ func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideCh
 		} else if failed != "" {
 			reason = "child opened · question not sent. " + failed
 		} else {
-			session, target, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.TmuxID, IdentityToken: t.IdentityToken, PaneID: t.PaneID})
+			session, target, err := g.reviewDestination(ctx, *t)
 			var typed *sessions.Error
 			switch {
 			case errors.As(err, &typed) && (typed.Code == sessions.ErrorSessionNotFound || typed.Code == sessions.ErrorSessionIdentityMismatch):

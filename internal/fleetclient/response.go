@@ -155,7 +155,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	}
 	switch open.Kind {
 	case "direct", "managed":
-		if open.Kind == "managed" && wire.Agent == nil || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != (api.Target{Root: ref.Root, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}) || open.PaneID != "" || open.Generation != "" {
+		if open.Kind == "managed" && wire.Agent == nil || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != ref.Target() || open.PaneID != "" || open.Generation != "" {
 			return Session{}, false
 		}
 	case "terminal":
@@ -229,10 +229,11 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		ids := make(map[string]bool, len(value.Sessions))
 		for index, wire := range value.Sessions {
 			row, ok := clientSession(wire, target.Machine)
-			if !ok || ids[wire.TmuxID] {
+			address := row.Ref.SessionRef().Address()
+			if !ok || ids[address] {
 				return nil, false
 			}
-			ids[wire.TmuxID] = true
+			ids[address] = true
 			observed.Sessions[index] = row
 		}
 		slices.SortStableFunc(observed.Sessions, CompareSessions)

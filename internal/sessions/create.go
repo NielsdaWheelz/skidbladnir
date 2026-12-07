@@ -87,9 +87,6 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	if err != nil {
 		return ObservedSession{}, err
 	}
-	if input.Worker != nil && input.Worker.ProfileCommand == "" {
-		return ObservedSession{}, errors.New("managed launch setup required: no qualified provider command")
-	}
 	native := input.nativeLaunch
 	if native == "" && input.NativeProfile != "" {
 		native, err = manager.nativeCommand(ctx, profile, input.TerminalInput)
@@ -152,17 +149,11 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	character := selectCharacter(scan.characterUse, server.Epoch+"\x00"+name)
 	commandArgs := []string{"-d", "-P", "-F", "#{session_id}", "-s", name}
 	client := manager.tmux.WithShell(manager.settings.Load().shellPath)
-	var terminal []string
-	generation := ""
-	if input.Worker == nil {
-		generation = input.nativeGeneration
-		if generation == "" {
-			generation = api.NewUUID()
-		}
-		terminal, err = client.RawTerminalCommand(cwd, generation, native, input.holdInput)
-	} else {
-		terminal, err = manager.agentTerminalCommand(client, cwd, profile.Key, input.Worker)
+	generation := input.nativeGeneration
+	if generation == "" {
+		generation = api.NewUUID()
 	}
+	terminal, err := client.RawTerminalCommand(cwd, generation, native, input.holdInput)
 	if err != nil {
 		return ObservedSession{}, err
 	}
@@ -256,17 +247,6 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	return observed, nil
 }
 
-// agent-exec decodes the command in the initialized shell. The launch stays
-// opaque to tmux and to the shell used to start the pane.
-func (manager *Manager) agentTerminalCommand(client tmuxclient.Client, cwd string, profile agentruntime.ProfileKey, worker *workerLaunch) ([]string, error) {
-	command, err := worker.command(filepath.Dir(manager.recovery.path), manager.recovery.machine.String(), profile, worker.ProfileCommand)
-	if err != nil {
-		return nil, err
-	}
-	command = "SKID_PROJECT_TERMINAL=" + quoteLaunchArgument(manager.projectTerminalHost()) + " " + command
-	return client.TerminalCommand(cwd, base64.RawURLEncoding.EncodeToString([]byte(command)))
-}
-
 func mapWorkingDirectoryError(err error) error {
 	switch code, _ := errors.AsType[workdir.Error](err); code {
 	case workdir.Invalid:
@@ -304,14 +284,9 @@ func (launch *workerLaunch) command(stateDir, environment string, profile agentr
 	if err := os.MkdirAll(results, 0700); err != nil {
 		return "", err
 	}
-	inputKey, err := managedworker.PrepareInputKey(stateDir, socket)
-	if err != nil {
-		return "", err
-	}
 	assignments := []string{
 		"SKID_MANAGED_EXECUTION=" + quoteLaunchArgument(managedworker.ExecutionBackend),
 		"SKID_LAUNCH_ID=" + quoteLaunchArgument(launch.LaunchID),
-		"SKID_MANAGED_INPUT_KEY_FILE=" + quoteLaunchArgument(inputKey),
 		"SKID_MANAGED_SOCKET=" + quoteLaunchArgument(socket),
 		"SKID_MANAGED_PROFILE=" + quoteLaunchArgument(string(profile)),
 		"SKID_MANAGED_RESULTS=" + quoteLaunchArgument(results),

@@ -9,7 +9,7 @@ type PeerForeground struct {
 }
 
 func ValidPeerForeground(foreground PeerForeground) bool {
-	return (foreground.Provider == "Codex" || foreground.Provider == "Claude") && foreground.ValidProcess()
+	return (foreground.Provider == "Codex" || foreground.Provider == "Claude" || foreground.Provider == "Antigravity") && foreground.ValidProcess()
 }
 
 func (foreground PeerForeground) ValidProcess() bool {
