@@ -300,7 +300,7 @@ func (m *model) tableKeys() []key {
 					return "no open tab to close."
 				}
 				return ""
-			}, act: (*model).closeTab},
+			}, act: func(m *model) tea.Cmd { return m.closeTab(m.rail.activeTab) }},
 	}
 	// A single key-map entry represents the nine numbered shortcuts.
 	shown := false
@@ -589,7 +589,8 @@ func (m *model) newTabKey() key {
 		}}
 }
 
-// A bar click uses the numbered shortcut's action and admission rules.
+// Both parts of a tab follow the numbered shortcut's modal rules. Closing a
+// background tab needs no connection to its session.
 func (m *model) tabKey(target pointerTarget) (key, bool) {
 	if target.tab < 1 || target.tab > len(m.rail.tabs) || m.rail.tabs[target.tab-1] != target.browser || m.quotaDetails.pending != nil {
 		return key{}, false
@@ -597,6 +598,17 @@ func (m *model) tabKey(target pointerTarget) (key, bool) {
 	shortcut := "alt+" + strconv.Itoa(target.tab)
 	for _, entry := range m.keys() {
 		if slices.Contains(entry.keys, shortcut) {
+			if target.kind == pointerCloseTab {
+				if m.rail.waitingReader != nil || m.rail.visit != nil && !m.rail.visit.presented {
+					return key{}, false
+				}
+				return key{act: func(m *model) tea.Cmd {
+					if m.managed == nil && m.fold.kind == foldKeys {
+						m.fold = fold{}
+					}
+					return m.closeTab(target.tab)
+				}}, true
+			}
 			return entry, true
 		}
 	}

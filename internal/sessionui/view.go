@@ -55,12 +55,13 @@ const (
 	pointerAttachPasted
 	pointerPassagePull
 	pointerTab
+	pointerCloseTab
 )
 
 type pointerTarget struct {
 	kind                   pointerKind
 	browser                browserRowKey
-	tab                    int // 1–9 for pointerTab
+	tab                    int // 1–9 for a tab or its close button
 	ref, source            fleetclient.Reference
 	modelScope             passageModelScope
 	parent                 api.SessionRef
@@ -607,101 +608,116 @@ func strip(options []stripView, current, room int, raise color.Color) line {
 	return result
 }
 
-// tabBar keeps the active slot visible, including when the list has focus
-// or another slot holds the very same session.
+// A tab's body and close button each own their painted cells and exact slot.
 func (m *model) tabBar(width int, keys bool) line {
-	var tabs []int // the indexes of the numbers in use
-	here := -1
+	var slots []int
+	active := 0
 	for index, key := range m.rail.tabs {
-		if m.tabRow(key) == nil {
-			continue
-		}
-		if index+1 == m.rail.activeTab {
-			here = len(tabs)
-		}
-		tabs = append(tabs, index)
-	}
-	active := span{text: "▐", role: quietRole, bare: true}
-	if keys {
-		active.role = goldRole
-	}
-	room, nameless := 20, make([]bool, len(tabs))
-	draw := func() line {
-		bar := line{{text: " "}}
-		for i, index := range tabs {
-			if i > 0 {
-				bar = append(bar, span{text: "  "})
+		if m.tabRow(key) != nil {
+			if index+1 == m.rail.activeTab {
+				active = len(slots)
 			}
-			key := m.rail.tabs[index]
-			node := m.tree[key.ref.SessionRef()]
-			sign := m.rowSign(node.row)
-			if key.kind == browserRaw && m.rowAttachable(node.row) {
-				sign = signSpan(api.SignTerminal)
-			}
-			tab := line{{text: strconv.Itoa(index + 1), role: quietRole}, {text: " "}, sign}
-			if !nameless[i] {
-				cells := room
-				if i == here {
-					cells = 20
-				}
-				session := node.row.Session
-				label := session.Name
-				if key.kind == browserRaw && (key.ref.PaneID != session.Ref.PaneID || len(session.RawPanes) > 1) {
-					label = key.ref.PaneID + " " + label
-				}
-				name := span{text: cutName(displaytext.SingleLine(label), session.NameMode, cells), bold: node.queueRank >= 0}
-				if !m.rowAttachable(node.row) {
-					name.role = quietRole
-				}
-				for j := range tab {
-					tab[j].bare = true
-				}
-				tab = append(tab, span{text: " ", bare: true}, name)
-			}
-			if i == here {
-				tab = append(tab, active)
-			} else if !nameless[i] {
-				tab = append(tab, span{text: " ", bare: true})
-			}
-			tab.mark(pointerTarget{kind: pointerTab, tab: index + 1, browser: key})
-			bar = append(bar, tab...)
-		}
-		return bar
-	}
-	fits := func() bool { return draw().width() <= width }
-	for room > 7 && !fits() {
-		room--
-	}
-	anchor := max(here, 0)
-	for distance := len(tabs) - 1; distance >= 0; distance-- {
-		for _, i := range [...]int{anchor + distance, anchor - distance} {
-			if i >= 0 && i < len(tabs) && !fits() {
-				nameless[i] = true
-			}
+			slots = append(slots, index)
 		}
 	}
-	bar := draw()
-	if bar.width() <= width {
-		return bar
+	if len(slots) == 0 || width < 1 {
+		return nil
+	}
+	// Nine digit/close pairs and the active edge fit in the 20-cell stage.
+	// Below that, keep a contiguous run containing the active tab.
+	count := min(len(slots), max(1, (width-1)/2))
+	first := min(max(0, active-count/2), len(slots)-count)
+	slots = slots[first : first+count]
+	// Use compact tabs before their corners and padding crowd out their names.
+	compact, gap := width < 14*count, width >= 3*count
+
+	type tab struct {
+		body, button line
+		target       pointerTarget
+		name         span
+		mode         string
+		nameWidth    int // includes the leading space
+		fill         color.Color
+	}
+	tabs := make([]tab, count)
+	room := width
+	if gap {
+		room -= count - 1
+	}
+	for i, index := range slots {
+		t := &tabs[i]
+		key := m.rail.tabs[index]
+		node := m.tree[key.ref.SessionRef()]
+		row := node.row
+		t.target = pointerTarget{kind: pointerTab, tab: index + 1, browser: key}
+		selected := index+1 == m.rail.activeTab
+		left, right, cross := "╭ ", "╮", " × "
+		edge := quietRole
+		t.fill = m.ground.raise
+		if selected {
+			left, right, t.fill = "┏ ", "┓", m.ground.forge
+			if keys {
+				edge = goldRole
+			}
+		}
+		if compact {
+			left, right, cross = "", "", "×"
+			if selected && width > 2 {
+				left = "▌"
+			}
+		}
+		t.body = line{{text: left, role: edge, bare: true}, {text: strconv.Itoa(index + 1), role: edge, bold: selected}}
+		if width > 1 {
+			t.button = line{{text: cross, role: quietRole}, {text: right, role: edge, bare: true}}
+			t.button.mark(pointerTarget{kind: pointerCloseTab, tab: index + 1, browser: key})
+		}
+		available := m.rowAttachable(row)
+		if width >= 5*count && (key.kind != browserRaw || !available) {
+			if sign := m.rowSign(row); sign.text != "$" {
+				sign.text = " " + sign.text
+				t.body = append(t.body, sign)
+			}
+		}
+		name := row.Session.Name
+		if key.kind == browserRaw && (key.ref.PaneID != row.Session.Ref.PaneID || len(row.Session.RawPanes) > 1) {
+			name = key.ref.PaneID + " " + name
+		}
+		t.mode = row.Session.NameMode
+		t.name = span{text: displaytext.SingleLine(name), bold: node.queueRank >= 0}
+		if !available {
+			t.name.role = quietRole
+		}
+		t.nameWidth = 1 + min(20, ansi.StringWidth(t.name.text))
+		room -= t.body.width() + t.button.width() + t.nameWidth
+	}
+	// Shrink the longest label first. Short names leave room for long ones.
+	for room < 0 {
+		widest := 0
+		for i := range tabs {
+			if tabs[i].nameWidth > tabs[widest].nameWidth || (tabs[i].nameWidth == tabs[widest].nameWidth && widest == active-first) {
+				widest = i
+			}
+		}
+		tabs[widest].nameWidth--
+		room++
 	}
 
-	// In a narrow window the shortcut and its active mark take priority over
-	// the status sign. Nine numbers, their spaces and a mark fit in 18 cells.
-	bar = nil
-	for i, index := range tabs {
-		if i > 0 {
+	var bar line
+	for i, t := range tabs {
+		if i > 0 && gap {
 			bar = append(bar, span{text: " "})
 		}
-		key := m.rail.tabs[index]
-		number := line{{text: strconv.Itoa(index + 1), role: quietRole}}
-		if i == here {
-			number = append(number, active)
+		if t.nameWidth > 1 {
+			t.name.text = " " + cutName(t.name.text, t.mode, t.nameWidth-1)
+			t.body = append(t.body, t.name)
 		}
-		number.mark(pointerTarget{kind: pointerTab, tab: index + 1, browser: key})
-		if 2*len(tabs) > width && i == here {
-			return number
+		t.body.mark(t.target)
+		start := len(bar)
+		bar = append(bar, t.body...)
+		bar = append(bar, t.button...)
+		for j := start; j < len(bar); j++ {
+			bar[j].background = t.fill
 		}
-		bar = append(bar, number...)
 	}
 	return bar
 }
