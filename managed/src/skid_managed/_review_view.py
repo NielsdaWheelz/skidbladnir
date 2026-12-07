@@ -136,7 +136,7 @@ class ConversationWindow:
         self,
         results: Path,
         socket: str,
-        lifetime: list[str | int],
+        lifetime: list[str],
         resumed: bool,
     ) -> None:
         lifetime_hash = hashlib.sha256("\0".join(map(str, lifetime)).encode()).hexdigest()
@@ -506,7 +506,6 @@ class ReviewView:
         self.window: ConversationWindow | None = None
         self.window_bound = False
         self.context: tuple[str, str] | None = None
-        self.provider_account: tuple[str, str] | None = None
         self.gaps: set[str] = set()
         self.generation = 0
         self.turns: OrderedDict[tuple[str, str], dict] = OrderedDict()
@@ -573,7 +572,7 @@ class ReviewView:
     ) -> None:
         # Native request and item ids are scoped to this particular provider visit.
         # A replacement socket can read that visit; a different visit cannot.
-        lifetime: list[str | int] = [environment, app, provider, account, native]
+        lifetime = [environment, app, provider, account, native]
         if self.window_bound:
             if self.window is None or self.window.lifetime != lifetime:
                 raise SessionMismatch("managed review window belongs to another visit")
@@ -838,34 +837,8 @@ class ReviewView:
             if retain:
                 self.note_gap("retention_store_unavailable")
             return None
-        provider = position[0]
-        if self.provider_account is None:
-            # The gateway keys a profile's account by the provider and canonical
-            # profile home observed on this worker process.
-            paths = {
-                "codex": ("Codex", "CODEX_HOME", ".codex"),
-                "claude": ("Claude", "CLAUDE_CONFIG_DIR", ".claude"),
-            }
-            if provider not in paths:
-                self.note_gap("provider_projection_unverified")
-                return None
-            label, variable, default = paths[provider]
-            try:
-                root = (
-                    Path(os.environ[variable]) if variable in os.environ else Path.home() / default
-                )
-                if not root.is_absolute():
-                    raise ValueError("provider profile home is not absolute")
-                home = root.resolve(strict=True)
-            except (OSError, RuntimeError, ValueError):
-                self.note_gap("retention_store_unavailable")
-                return None
-            self.provider_account = (
-                provider,
-                hashlib.sha256(f"{label}\0{home}".encode()).hexdigest(),
-            )
-        observed_provider, account = self.provider_account
-        if observed_provider != provider or self.context and self.context != (account, position[1]):
+        provider, account, native = self.window.lifetime[2:]
+        if position[:2] != (provider, native) or self.context and self.context != (account, native):
             self.note_gap("provider_projection_unverified")
             return None
         if self.window.account and self.window.account != account:
