@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
-from . import _provider_controls as native_controls
 from . import (
     _app_lifecycle,
     _goal_delivery,
@@ -40,6 +39,7 @@ from . import (
     _workspace_write,
     _worktrees,
 )
+from . import _provider_controls as native_controls
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
 from ._claude_resume_dialog import ClaudeResumeDialogs
@@ -60,7 +60,7 @@ from ._input_attachments import (
     valid_attachment_request,
 )
 from ._input_history import CAPABILITY as _INPUT_HISTORY_PROTOCOL
-from ._input_history import InputBindings, TimedInput, read_admissions, read_history
+from ._input_history import TimedInput, read_admissions, read_history
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._project_init import OPERATION as PROJECT_INIT
 from ._prompt_text import (
