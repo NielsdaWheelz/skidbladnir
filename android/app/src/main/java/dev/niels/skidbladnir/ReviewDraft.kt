@@ -1610,7 +1610,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     private suspend fun writeEditor(edit: PendingEdit, observe: Boolean = false) = api.read<ReviewEditorResult>(
         pane.lifetime.machine, if (observe) "POST" else "PUT",
-        listOf("sessions", pane.lifetime.address, "managed", "editor", edit.id),
+        listOf("sessions", pane.lifetime.address, "managed", "editor", edit.id) + if (observe) listOf("receipt") else emptyList(),
         JsonObject((productJson.encodeToJsonElement(edit.request) as JsonObject) +
             ("sessionProtocol" to JsonPrimitive(MANAGED_SESSION_PROTOCOL))), conflictBody = true)
 
