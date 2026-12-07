@@ -39,7 +39,9 @@ class AntigravityWorker:
         self.thread_id: str = opened["thread"]
         self.model: str = opened.get("model") or ""
         self.effort: str = opened.get("effort") or ""
-        self._active = False
+        self._action: str | None = None
+        self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=8)
+        self._answers: dict[str, asyncio.Task[None]] = {}
         self._unknown = False
         self._last_result: tuple[str, str, Outcome] | None = None
         self.permits: Callable[[str], bool] = lambda _operation: False
@@ -49,7 +51,7 @@ class AntigravityWorker:
         return not self._unknown and self.process.returncode is None
 
     def busy(self) -> bool:
-        return self._active
+        return self._action is not None or bool(self._answers)
 
     def input_blocked(self) -> bool:
         return not self.connected
@@ -126,23 +128,15 @@ class AntigravityWorker:
             return Outcome("failed", "busy" if self.busy() else "unavailable")
         self.validate_input(text, "send")
         text = text.text if isinstance(text, ComposedInput) else text
-        self._active = True
-        answers: set[asyncio.Task[None]] = set()
+        self._action = action
         item = ""
         item_text = ""
         try:
             await _send(self.process, {"op": "prompt", "action": action, "text": text})
             while True:
-                event = await _event(self.process)
-                if event.get("action") != action:
-                    raise ProtocolDefect("Antigravity reported an unrelated action")
+                event = await self._events.get()
                 kind = event["event"]
-                if kind == "permission":
-                    task = asyncio.create_task(self._answer(action, event))
-                    answers.add(task)
-                elif kind == "answer_written":
-                    self.session.answer_submitted(event["request"])
-                elif kind == "text":
+                if kind == "text":
                     if item != event["item"]:
                         item, item_text = event["item"], ""
                     item_text += event["text"]
@@ -180,12 +174,37 @@ class AntigravityWorker:
             self._unknown = True
             return Outcome("unknown", "provider_lost")
         finally:
-            self._active = False
-            for task in answers:
-                task.cancel()
-            await asyncio.gather(*answers, return_exceptions=True)
+            self._action = None
 
-    async def _answer(self, action: str, event: dict[str, Any]) -> None:
+    async def receive(self) -> None:
+        try:
+            while True:
+                event = await _event(self.process)
+                kind = event["event"]
+                if kind == "permission" and event.get("thread") == self.thread_id:
+                    key = event["request"]
+                    if key in self._answers:
+                        raise ProtocolDefect("Antigravity repeated an outstanding request")
+                    self._answers[key] = asyncio.create_task(self._answer(event))
+                elif kind == "answer_written" and event["request"] in self._answers:
+                    self._answers.pop(event["request"])
+                    self.session.answer_submitted(event["request"])
+                elif self._action and event.get("action") == self._action:
+                    await self._events.put(event)
+                else:
+                    raise ProtocolDefect("Antigravity reported an unrelated connection event")
+        except (ProtocolDefect, OSError, RuntimeError, ValueError, KeyError):
+            self._unknown = True
+            if self._action:
+                await self._events.put({"event": "disconnected"})
+            self.session.changed()
+        finally:
+            for task in self._answers.values():
+                task.cancel()
+            await asyncio.gather(*self._answers.values(), return_exceptions=True)
+            self._answers.clear()
+
+    async def _answer(self, event: dict[str, Any]) -> None:
         options = event["options"]
         choices = tuple(option["optionId"] for option in options)
         labels = " · ".join(f"{o['optionId']} ({o['name']})" for o in options)
@@ -195,7 +214,7 @@ class AntigravityWorker:
                 operation="request.answer", request_id=event["request"], choices=choices,
             )
             await _send(self.process, {
-                "op": "answer", "action": action, "request": event["request"], "choice": choice,
+                "op": "answer", "request": event["request"], "choice": choice,
             })
         except (OSError, RuntimeError):
             self._unknown = True
@@ -252,7 +271,13 @@ async def open_antigravity(
             raise ProtocolDefect("Antigravity resumed a different conversation")
         if session.bind_native_view:
             session.bind_native_view(opened["thread"])
-        yield AntigravityWorker(process, session, cwd, opened)
+        provider = AntigravityWorker(process, session, cwd, opened)
+        reader = asyncio.create_task(provider.receive())
+        try:
+            yield provider
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
     finally:
         try:
             if process.returncode is None:

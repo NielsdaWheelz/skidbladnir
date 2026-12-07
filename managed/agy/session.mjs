@@ -36,7 +36,7 @@ let opening = false;
 let active;
 let closing = false;
 const decisions = new Map();
-const repliesBeingWritten = new Map();
+const repliesBeingWritten = new Set();
 const requestIds = new Set();
 const visit = randomUUID();
 
@@ -131,7 +131,6 @@ function open(options) {
                 emit({
                   event: "answer_written",
                   request: visit + ":" + requestId,
-                  action: repliesBeingWritten.get(requestId),
                 });
                 repliesBeingWritten.delete(requestId);
               }
@@ -240,14 +239,16 @@ function open(options) {
     yield* runtime.handleRequestPermission((request, context) =>
       Effect.promise(async () => {
         if (
-          !active ||
+          !connection ||
+          closing ||
           request.sessionId !== thread ||
           isAntigravityUserInputRequest(request) ||
           requestIds.has(visit + ":" + context.requestId)
         )
           return { outcome: { outcome: "cancelled" } };
-        const action = active.id,
-          key = visit + ":" + context.requestId;
+        // ACP identifies this session, tool call and JSON-RPC request. It
+        // supplies no parent prompt for an asynchronous permission callback.
+        const key = visit + ":" + context.requestId;
         const options = request.options.filter(
           (o) => o.kind === "allow_once" || o.kind === "reject_once",
         );
@@ -255,7 +256,6 @@ function open(options) {
         requestIds.add(key);
         const result = new Promise((resolve) =>
           decisions.set(key, {
-            action,
             resolve,
             options,
             nativeId: context.requestId,
@@ -263,7 +263,8 @@ function open(options) {
         );
         emit({
           event: "permission",
-          action,
+          thread,
+          toolCall: request.toolCall.toolCallId,
           request: key,
           tool: request.toolCall.title ?? "",
           options,
@@ -327,7 +328,6 @@ async function request(msg) {
     const pending = decisions.get(msg.request);
     if (
       !pending ||
-      pending.action !== msg.action ||
       !pending.options.some((o) => o.optionId === msg.choice)
     )
       throw Error("stale_permission");
@@ -338,18 +338,20 @@ async function request(msg) {
       // Cancel the callback on its own connection without recording an allowed write.
       decisions.delete(msg.request);
       pending.resolve(null);
-      emit({ event: "unknown", action: msg.action, thread: connection.thread });
+      emit({ event: "disconnected", thread: connection.thread });
       await close();
       return;
     }
     decisions.delete(msg.request);
-    repliesBeingWritten.set(pending.nativeId, pending.action);
+    repliesBeingWritten.add(pending.nativeId);
     pending.resolve(msg.choice);
     return;
   }
   if (
     msg.op !== "prompt" ||
     active ||
+    decisions.size ||
+    repliesBeingWritten.size ||
     typeof msg.action !== "string" ||
     !msg.action ||
     typeof msg.text !== "string" ||
@@ -384,8 +386,7 @@ async function request(msg) {
     }
     if (
       turn.overflow ||
-      turn.tools.size ||
-      Array.from(decisions.values()).some((d) => d.action === turn.id)
+      turn.tools.size
     )
       throw Error("unsettled_prompt");
     emit({
