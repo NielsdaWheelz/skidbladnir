@@ -238,12 +238,15 @@ func (m *model) goToTab(number int) tea.Cmd {
 	return m.openManagedTab(row, number, nil)
 }
 
-func (m *model) closeTab() tea.Cmd {
-	m.cancelReaderOpen()
-	n := m.rail.activeTab
+func (m *model) closeTab(n int) tea.Cmd {
 	if n == 0 {
 		return nil
 	}
+	if n != m.rail.activeTab {
+		m.rail.tabs[n-1] = browserRowKey{}
+		return nil
+	}
+	m.cancelReaderOpen()
 	// Detaching a visit can fail. Retire the tab only after the visit ends.
 	if v := m.rail.visit; v != nil {
 		if err := m.rail.client.Table(v.id); err != nil {

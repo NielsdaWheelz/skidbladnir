@@ -1655,9 +1655,9 @@ the frame budgets rows for the transcript, composer or request panel, and curren
   its visible direct children. Each complete click on the same disclosure toggles once even
   before the arrow repaints. Another view in the strip and a group heading
   select the exact view and keep a surviving selection or pick the first row.
-  A click anywhere on a tab of the tab bar, from its digit to its mark cell,
-  selects that tab number wherever its option shortcut is available, so from the key
-  map it closes the map and acts, and with its refusals and notices. The current view, blank cells
+  Clicking the body of a numbered tab selects it. Clicking its `×` closes that
+  slot, including when the tab is in the background. Both controls use the
+  numbered shortcut's modal rules and check the slot's target on release. The current view, blank cells
   outside a control, metadata, status signs and overflow counts are inert.
 - The painted frame owns pane-cell hit areas, including clipping and overlays.
   A release cannot redirect a press to a replacement. A key or paste that
@@ -1667,9 +1667,8 @@ the frame budgets rows for the transcript, composer or request panel, and curren
   or disabled actions cannot dispatch.
 - Pointer motion with no button and no modifier underlines the control a
   primary click on its cell would act on: a session name, a disclosure, another
-  view in the strip, a group heading, a tab on the tab bar, whose name, or
-  without one its digit to its sign, is underlined wherever on the tab it
-  rests, or a control of the right sidebar.
+  view in the strip, a group heading, a tab label, its close button, or a
+  control of the right sidebar.
   Over a managed reader no tab is underlined: the reader asks
   the terminal for motion only while a button is held. One
   control is underlined at most, and only while the terminal has focus, no
@@ -2026,15 +2025,13 @@ strip, or the search box in its place, from five rows wherever the strip is draw
 every table line, it leaves the last column blank. the rail beside a visit
 has none. over a managed reader it is the window's first line at every width
 in windows of 9 rows or more, a reader needing 8, and the reader below it is
-one row shorter; a reader run alone has none. after a one-cell margin each
-tab, in number order, is its digit, a blank, its status sign as the table
-draws it, a blank, its name, one cell for the mark and two blanks. the name
-is cut as the table cuts names, to at most 20 cells, without the table's
-suffixes, and is quiet where the table's is. the active number keeps its
-`▐` while the list has focus and when several tabs show the same session.
-names shorten, then disappear starting farthest from the active tab. if
-the signs still do not fit, the bar shows just the numbers and the active
-mark. selecting a tab by click and by option-number uses the same action.
+one row shorter; a reader run alone has none. tabs appear in number order.
+each has a number, a name of up to 20 cells and a padded `×`. agent status
+signs and stale indicators appear when space permits. shell tabs omit the
+shell prompt sign. rounded upper corners enclose each tab, and the active
+tab uses heavy corners. narrow bars shorten names and use a compact
+number and close button, with `▌` on the active tab. all nine numbers and
+close buttons fit in 20 cells. clicking a tab body follows option-number.
 over a reader a press on the bar is the
 browser's, and so is what follows while the browser holds that press, which
 a motion ends; every other pointer event is the reader's, one row up, so its
@@ -2243,8 +2240,10 @@ draft and reading position and adds no entry to its back history. ordinary
 reader links and back still navigate within the active tab. a standalone
 `skid enter` has no tab bar.
 
-in the list, `t` closes the active numbered tab and returns to the list.
-the session keeps running. the lowest surviving number becomes active.
+clicking the active tab’s `×`, or pressing `t` in the list, closes that tab
+and returns to the list. the lowest surviving number becomes active.
+clicking a background tab’s `×` keeps the current view and focus.
+closing a tab leaves its session running.
 surviving tab numbers stay put. the final close
 leaves the list ready to open tab 1 again. a session removed from the fleet
 loses all its slots. filtering it out or losing contact with its machine

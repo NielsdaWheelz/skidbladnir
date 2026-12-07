@@ -102,7 +102,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 			return nil
 		}
 	}
-	if release && press.pressed.kind == pointerTab && mouse.X == press.x && mouse.Y == press.y &&
+	if release && press.pressed.tab != 0 && mouse.X == press.x && mouse.Y == press.y &&
 		m.currentPointer(mouse.X, mouse.Y).target != press.pressed {
 		m.refuse(listingChanged)
 		return tea.ClearScreen
@@ -166,7 +166,7 @@ func (m *model) foldClick(t pointerTarget) bool {
 // A row click may park a lost draft and act on the clicked row. A click on a
 // tab follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
-	if target.kind == pointerTab {
+	if target.tab != 0 {
 		_, admitted := m.tabKey(target)
 		return admitted
 	}
@@ -180,7 +180,7 @@ func (m *model) admitsClick(target pointerTarget) bool {
 // sidebar's.
 func (m *model) click(target pointerTarget) tea.Cmd {
 	m.browserNavigated = true
-	if target.kind == pointerTab {
+	if target.tab != 0 {
 		if entry, admitted := m.tabKey(target); admitted {
 			return m.press(entry)
 		}
