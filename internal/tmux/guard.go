@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
@@ -57,10 +58,13 @@ func (client Client) guarded(ctx context.Context, id string, server ServerIdenti
 
 // kill-session runs before the applied marker in the same queue, so the marker
 // proves the kill completed.
-func (client Client) KillSessionIfIdentity(ctx context.Context, id string, server ServerIdentity, pane string) (bool, error) {
+func (client Client) KillSessionIfIdentity(ctx context.Context, id string, server ServerIdentity, pane string, rootPID int) (bool, error) {
 	var conditions []string
 	if pane != "" {
 		conditions = []string{"#{==:#{pane_id}," + pane + "}"}
+	}
+	if rootPID > 0 {
+		conditions = append(conditions, "#{==:#{pane_pid},"+strconv.Itoa(rootPID)+"}", soleSessionPane)
 	}
 	return client.guarded(ctx, id, server, conditions, commandText("kill-session", "-t", id))
 }

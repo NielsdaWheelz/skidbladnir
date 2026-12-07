@@ -27,6 +27,8 @@ type Config struct {
 }
 
 type TerminalInput struct {
+	NativeProfile, ExpectedAccount              string
+	Model, Effort                               *string
 	CWD, OptionalTmuxName, Admission, Objective string
 	Parent                                      *api.SessionRef
 	Group                                       group.Label
@@ -34,9 +36,11 @@ type TerminalInput struct {
 
 type createInput struct {
 	TerminalInput
-	Profile       string
-	Model, Effort *string
-	Worker        *workerLaunch
+	Profile              string
+	Model, Effort        *string
+	Worker               *workerLaunch
+	assignmentGeneration string
+	assignmentLaunch     string // a qualified assignment command replaces the ordinary native launch
 }
 
 type workerLaunch struct {
@@ -88,6 +92,8 @@ type RenameInput struct {
 }
 
 type Session struct {
+	directRoot       string
+	directPID        int // observed root of an ordinary pane on the admitted tmux server
 	activeRawOwner   *tmuxclient.RawOwner
 	RawPanes         []api.RawPane
 	foreground       *processinfo.Observation
@@ -112,6 +118,31 @@ type Session struct {
 	ParentRevision   string
 	ParentUnresolved bool
 	Previous         []api.SessionRef
+}
+
+// Open describes the surface this captured session owns. An identified agent
+// opens only its own pane; an unrelated owned shell cannot admit that agent.
+func (session Session) Open() api.SessionOpen {
+	open := api.SessionOpen{Kind: "external"}
+	switch {
+	case session.Agent != nil && session.Agent.WorkerSocket != "":
+		open = api.SessionOpen{Kind: "managed", Target: &api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
+	case session.Agent != nil:
+		for _, p := range session.RawPanes {
+			if p.PaneID == session.ActivePaneID {
+				open = api.SessionOpen{Kind: "terminal", PaneID: p.PaneID, Generation: p.Generation}
+				break
+			}
+		}
+	case len(session.RawPanes) == 1:
+		pane := session.RawPanes[0]
+		open = api.SessionOpen{Kind: "terminal", PaneID: pane.PaneID, Generation: pane.Generation}
+	case len(session.RawPanes) > 1:
+		open = api.SessionOpen{Kind: "choosePane"}
+	case session.directPID > 0:
+		open = api.SessionOpen{Kind: "direct", Target: &api.Target{Root: session.directRoot, TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
+	}
+	return open
 }
 
 // ForegroundFailed reports that this sample could not identify the pane's
@@ -143,17 +174,18 @@ func (created *ObservedSession) Target() *api.Target {
 type ErrorCode string
 
 const (
-	ErrorWorkingDirectoryInvalid     ErrorCode = "WorkingDirectoryInvalid"
-	ErrorWorkingDirectoryUnavailable ErrorCode = "WorkingDirectoryUnavailable"
-	ErrorProfileUnknown              ErrorCode = "ProfileUnknown"
-	ErrorLaunchOptionsInvalid        ErrorCode = "LaunchOptionsInvalid"
-	ErrorSessionNameInvalid          ErrorCode = "SessionNameInvalid"
-	ErrorObjectiveInvalid            ErrorCode = "ObjectiveInvalid"
-	ErrorSessionNameChanged          ErrorCode = "SessionNameChanged"
-	ErrorSessionNameConflict         ErrorCode = "SessionNameConflict"
-	ErrorSessionNotFound             ErrorCode = "SessionNotFound"
-	ErrorSessionIdentityMismatch     ErrorCode = "SessionIdentityMismatch"
-	ErrorTerminalServiceUnavailable  ErrorCode = "TerminalServiceUnavailable"
+	ErrorWorkingDirectoryInvalid         ErrorCode = "WorkingDirectoryInvalid"
+	ErrorWorkingDirectoryUnavailable     ErrorCode = "WorkingDirectoryUnavailable"
+	ErrorProfileUnknown                  ErrorCode = "ProfileUnknown"
+	ErrorLaunchOptionsInvalid            ErrorCode = "LaunchOptionsInvalid"
+	ErrorSessionNameInvalid              ErrorCode = "SessionNameInvalid"
+	ErrorObjectiveInvalid                ErrorCode = "ObjectiveInvalid"
+	ErrorSessionNameChanged              ErrorCode = "SessionNameChanged"
+	ErrorSessionNameConflict             ErrorCode = "SessionNameConflict"
+	ErrorSessionNotFound                 ErrorCode = "SessionNotFound"
+	ErrorSessionIdentityMismatch         ErrorCode = "SessionIdentityMismatch"
+	ErrorTerminalCloseRequiresSinglePane ErrorCode = "TerminalCloseRequiresSinglePane"
+	ErrorTerminalServiceUnavailable      ErrorCode = "TerminalServiceUnavailable"
 )
 
 type Error struct {

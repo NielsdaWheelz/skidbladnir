@@ -24,7 +24,7 @@ func Project(profiles []api.QuotaProfile, bindings []api.QuotaBinding, evidence 
 		claude[reading.Account] = reading
 	}
 	for _, profile := range profiles {
-		if profile.Provider != string(agentruntime.ProviderCodex) && profile.Provider != string(agentruntime.ProviderClaude) {
+		if profile.Provider != string(agentruntime.ProviderCodex) && profile.Provider != string(agentruntime.ProviderClaude) && profile.Provider != string(agentruntime.ProviderAntigravity) {
 			continue
 		}
 		row := api.QuotaProfileView{QuotaProfile: profile, State: api.QuotaUnavailable}
@@ -39,6 +39,10 @@ func Project(profiles []api.QuotaProfile, bindings []api.QuotaBinding, evidence 
 				if reading.HasReading() {
 					row.State = api.QuotaReady
 					row.ClaudeUsage = &api.QuotaClaudeView{FiveHour: reading.FiveHour, SevenDay: reading.SevenDay, FableSevenDay: reading.FableSevenDay}
+				}
+			} else if profile.Provider == string(agentruntime.ProviderAntigravity) {
+				if r, ok := evidence.Antigravity[binding.Account]; ok && r.Valid() && len(r.Buckets) > 0 {
+					row.State, row.AntigravityUsage = api.QuotaReady, &r
 				}
 			} else {
 				projectCodex(&row, evidence.Codex[binding.Account], now)

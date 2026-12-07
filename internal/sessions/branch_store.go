@@ -61,6 +61,8 @@ func decodeFamily(encoded string) (sessionFamily, error) {
 }
 
 type closeFence struct {
+	Root        string `json:"root,omitempty"`
+	PanePID     int    `json:"panePid,omitempty"` // direct terminal root observed when confirmed
 	ID          string `json:"id"`
 	Mode        string `json:"mode"`
 	PaneID      string `json:"paneId,omitempty"`

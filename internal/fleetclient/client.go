@@ -36,6 +36,7 @@ type Failure struct {
 	PendingGrant      *api.ParentGrant        `json:"-"`
 	Message           string                  `json:"-"`
 	Code              string                  `json:"code"`
+	Reason            string                  `json:"reason,omitempty"`
 	Dispatch          string                  `json:"dispatch"`
 	ActionID          string                  `json:"actionId,omitempty"`
 	Target            Ref                     `json:"target,omitzero"`
@@ -165,11 +166,41 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.workspaceTrust(ctx, request)
 	case "list":
 		return client.list(ctx, request.Machine, request.GroupFilter)
+	case "stop":
+		if request.Assignment != nil {
+			return client.stopAssignment(ctx, request)
+		}
 	case "start":
-		if request.ID != "" {
+		if request.ID != "" && !request.Delegate {
 			return client.managedStart(ctx, request)
 		}
 		if request.Kind == LaunchAgent {
+			if request.Profile != "" && !request.Delegate {
+				host, ok := client.managedPeer(request)
+				if !ok {
+					return Failed("machine_unknown", "not_sent")
+				}
+				r := client.InventoryMachine(ctx, host.Machine)
+				if !r.OK {
+					return r
+				}
+				for _, p := range r.Value.(Peer).Profiles {
+					if p.Key == request.Profile && p.Surface == "unsupported" {
+						return Failed("unsupported_profile", "not_sent")
+					}
+					if p.Key != request.Profile || p.Surface != api.SurfaceTerminal {
+						continue
+					}
+					if request.Text != "" || request.Scratch || request.NewWorktree || request.ResumeFrom != "" || request.Conversation != nil || request.ForkFrom != nil || len(request.AdditionalDirectories) != 0 {
+						return Failed("native_launch_options_unsupported", "not_sent")
+					}
+					request.Kind = LaunchTerminal
+					if request.ExpectedAccount == "" {
+						request.ExpectedAccount = p.AccountScope
+					}
+					return client.startTerminal(ctx, request)
+				}
+			}
 			return client.startManaged(ctx, request)
 		}
 		return client.startTerminal(ctx, request)
@@ -235,7 +266,7 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			selection = exact.observed
 		}
 		agent := selection.Session.Agent
-		if agent == nil {
+		if selection.Session.Open.Kind != "managed" || agent == nil {
 			return Failed("ManagedSessionProtocolMismatch", "not_sent")
 		}
 		text, _, failure := client.withReplyAddress(ctx, request)
@@ -271,6 +302,9 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	case operation == "shell":
 	default: // operations on the exact selected pane
 		body["paneId"] = ref.PaneID
+		if ref.Root != "" {
+			body["root"] = ref.Root
+		}
 		operation = "terminal_" + operation
 		switch request.Operation {
 		case "read":
@@ -513,7 +547,7 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 		observed.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		observed.Session.TerminalStatus, observed.Diagnostics = value.TerminalStatus, value.Diagnostics
 	}
-	if observed.Session.Agent != nil {
+	if observed.Session.Open.Kind == "managed" {
 		if view, err := client.managedView(ctx, resolved.ref, nil, ""); err == nil {
 			if request.UsageLimits {
 				target := view.Target
@@ -569,7 +603,11 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	headers.Set("Skidbladnir-Machine", selected.Machine)
 	headers.Set("Skidbladnir-Session-Identity", ref.IdentityToken)
 	headers.Set("Skidbladnir-Pane-Id", ref.PaneID)
-	headers.Set("Skidbladnir-Pane-Generation", target.Generation)
+	bindingHeader, bindingValue := "Skidbladnir-Pane-Generation", target.Generation
+	if target.Root != "" {
+		bindingHeader, bindingValue = "Skidbladnir-Pane-Process", target.Root
+	}
+	headers.Set(bindingHeader, bindingValue)
 	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+"/v1/sessions/"+ref.TmuxID+"/terminal", &websocket.DialOptions{HTTPClient: client.http, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		if response != nil && response.Body != nil {
@@ -585,7 +623,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 		return nil, &Failure{Code: "terminal_unavailable", Dispatch: "not_sent"}
 	}
 	if !slices.Equal(response.Header.Values("Skidbladnir-Pane-Id"), []string{ref.PaneID}) ||
-		!slices.Equal(response.Header.Values("Skidbladnir-Pane-Generation"), []string{target.Generation}) {
+		!slices.Equal(response.Header.Values(bindingHeader), []string{bindingValue}) {
 		connection.CloseNow()
 		return nil, Failed("TerminalTargetChanged", "not_sent").Error
 	}
@@ -594,7 +632,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 
 // A cold legacy agent row cannot authorize a raw fallback. The current
 // gateway separately checks the actual foreground at terminal admission.
-func (client *Client) managedTerminal(ctx context.Context, target resolved) (api.PeerForeground, *Failure) {
+func (client *Client) controlForeground(ctx context.Context, target resolved, terminalOnly bool) (api.PeerForeground, *Failure) {
 	if target.observed.Machine == "" {
 		observed, failure := client.resolve(ctx, Request{Operation: "info", Ref: target.ref})
 		if failure != nil {
@@ -603,17 +641,23 @@ func (client *Client) managedTerminal(ctx context.Context, target resolved) (api
 		target = observed
 	}
 	row := target.observed.Session
+	if row.Open.Kind == "unsupported" || row.Open.Kind == "external" {
+		return api.PeerForeground{}, Failed("TerminalSurfaceUnavailable", "not_sent").Error
+	}
+	if terminalOnly {
+		return api.PeerForeground{}, nil
+	}
 	if row.unqualifiedAgent {
 		return api.PeerForeground{}, Failed("ManagedSessionProtocolMismatch", "not_sent").Error
 	}
-	if a := row.Agent; a != nil {
+	if a := row.Agent; row.Open.Kind == "managed" && a != nil {
 		return api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}, nil
 	}
 	return api.PeerForeground{}, nil
 }
 
 func (client *Client) requireRawTerminal(ctx context.Context, target resolved) *Failure {
-	managed, failure := client.managedTerminal(ctx, target)
+	managed, failure := client.controlForeground(ctx, target, false)
 	if failure != nil {
 		return failure
 	}
@@ -803,6 +847,12 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 		dispatch = "not_sent"
 	}
 	failure := &Failure{fromGateway: true, Code: envelope.Code, Dispatch: dispatch, Message: envelope.Message}
+	if envelope.Code == "AssignmentRefused" || envelope.Code == "AssignmentUnresolved" {
+		if !api.ValidUUID(envelope.ActionID) || envelope.Reason == "" || len(envelope.Reason) > 128 || strings.Trim(envelope.Reason, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" || envelope.Code == "AssignmentRefused" && envelope.Dispatch != "not_sent" || envelope.Code == "AssignmentUnresolved" && envelope.Dispatch != "unknown" {
+			return nil
+		}
+		failure.ActionID, failure.Reason = envelope.ActionID, envelope.Reason
+	}
 	if envelope.Code == "ReviewEditorConflict" {
 		var editor api.ReviewEditorResult
 		if json.Unmarshal(encoded, &editor) != nil || editor.Editor.ID == "" ||
@@ -932,7 +982,13 @@ func (result Result) ExitCode(operation string) int {
 	switch operation {
 	case "start":
 		value := result.Value.(StartResult)
-		if value.Creation != "created" || value.Prompt != "not_requested" && value.Prompt != "accepted" && value.Prompt != "steered" || value.Failure != nil || value.AdmissionFailure != nil {
+		if value.Creation != "created" || value.Failure != nil || value.AdmissionFailure != nil {
+			return 1
+		}
+		if value.NativeTaskAdmitted && value.Prompt == "unknown" {
+			return 0
+		}
+		if value.Prompt != "not_requested" && value.Prompt != "accepted" && value.Prompt != "steered" {
 			return 1
 		}
 	case "list":

@@ -59,14 +59,18 @@ func (client *Client) startTerminal(ctx context.Context, request Request) Result
 		admission = NewBranchID()
 	}
 	body, _ := json.Marshal(struct {
-		Kind      LaunchKind      `json:"kind"`
-		CWD       string          `json:"cwd"`
-		Name      string          `json:"optionalTmuxName,omitempty"`
-		Group     string          `json:"group,omitempty"`
-		Parent    *api.SessionRef `json:"parent,omitempty"`
-		Admission string          `json:"admission,omitempty"`
-		Protocol  int             `json:"protocol,omitempty"`
-	}{LaunchTerminal, cwd, request.Name, request.Group.String(), parent, admission, protocol})
+		Profile         string          `json:"profile,omitempty"`
+		ExpectedAccount string          `json:"expectedAccount,omitempty"`
+		Model           *string         `json:"model,omitempty"`
+		Effort          *string         `json:"effort,omitempty"`
+		Kind            LaunchKind      `json:"kind"`
+		CWD             string          `json:"cwd"`
+		Name            string          `json:"optionalTmuxName,omitempty"`
+		Group           string          `json:"group,omitempty"`
+		Parent          *api.SessionRef `json:"parent,omitempty"`
+		Admission       string          `json:"admission,omitempty"`
+		Protocol        int             `json:"protocol,omitempty"`
+	}{request.Profile, request.ExpectedAccount, request.Model, request.Effort, LaunchTerminal, cwd, request.Name, request.Group.String(), parent, admission, protocol})
 	if len(body) > MaximumInputBytes {
 		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
 		return finish()
@@ -116,10 +120,14 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	request.ID = newActionID()
 	if request.Delegate {
+		// The caller may name the task so it can observe it after a lost answer.
+		if request.ID == "" {
+			request.ID = newActionID()
+		}
 		return client.startDelegation(ctx, request, host)
 	}
+	request.ID = newActionID()
 	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: request.ID, Creation: "not_sent", Prompt: "not_requested"}
 	if request.Text != "" {
 		value.Prompt = "not_sent"
@@ -198,11 +206,40 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 
 // The parent gateway owns the task, including its result and exactly one return input.
 func (client *Client) startDelegation(ctx context.Context, req Request, host peer) Result {
-	// Normalize the task before transport. JSON can double the byte length
-	// of surrounding tabs even when the provider turn fits its text limit.
-	req.Text = api.TrimPromptText(req.Text)
 	if req.Parent == nil {
 		return Failed("ParentUnavailable", "not_sent")
+	}
+	var task api.AgentDelegation
+	if req.Observe {
+		// The parent's own gateway owns the task record. Reading it starts nothing.
+		if err := client.Review(ctx, req.Parent.Machine, "GET", api.AgentDelegationsPath+req.ID, nil, &task); err != nil {
+			return reviewFailure(err)
+		}
+		return delegationResult(req, host, task)
+	}
+	// Normalize the task before transport. JSON can double the byte length
+	// of surrounding tabs even when the provider turn fits its text limit.
+	if req.DelegatedAssignment == nil {
+		req.Text = api.TrimPromptText(req.Text)
+	} else {
+		inventory := client.InventoryMachine(ctx, host.Machine)
+		if !inventory.OK {
+			return inventory
+		}
+		var scope string
+		for _, profile := range inventory.Value.(Peer).Profiles {
+			if profile.Key == req.Profile && profile.Provider == "Antigravity" && profile.Surface == api.SurfaceTerminal {
+				scope = profile.AccountScope
+				break
+			}
+		}
+		if !api.ValidSHA256(scope) {
+			return Failed("native_profile_unavailable", "not_sent")
+		}
+		if req.ExpectedAccount != "" && req.ExpectedAccount != scope {
+			return Failed("account_changed", "not_sent")
+		}
+		req.ExpectedAccount = scope
 	}
 	selected, failure := client.resolve(ctx, Request{Operation: "info", Handle: req.Parent.Handle()})
 	if failure != nil {
@@ -218,16 +255,33 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 	if parent.CurrentRoot == "" {
 		return Failed("ParentNotActive", "not_sent")
 	}
-	in := api.AgentDelegationRequest{SessionProtocol: api.ManagedSessionProtocol, Parent: *parent.Target, Epoch: parent.Epoch, Run: parent.CurrentRoot, Machine: host.Machine, CWD: req.CWD, Profile: req.Profile, Prompt: req.Text, Name: req.Name, Model: req.Model, Effort: req.Effort, NewWorktree: req.NewWorktree, Group: req.Group.String(), Scratch: req.Scratch, ExpectedAccount: req.ExpectedAccount, AdditionalDirectories: req.AdditionalDirectories, TrustAdditionalDirs: req.TrustAdditionalDirs}
-	var task api.AgentDelegation
+	in := api.AgentDelegationRequest{SessionProtocol: api.ManagedSessionProtocol, Parent: *parent.Target, Epoch: parent.Epoch, Run: parent.CurrentRoot, Machine: host.Machine, CWD: req.CWD, Profile: req.Profile, Prompt: req.Text, Name: req.Name, Model: req.Model, Effort: req.Effort, NewWorktree: req.NewWorktree, Group: req.Group.String(), Scratch: req.Scratch, ExpectedAccount: req.ExpectedAccount, AdditionalDirectories: req.AdditionalDirectories, TrustAdditionalDirs: req.TrustAdditionalDirs, Assignment: req.DelegatedAssignment}
 	err = client.Review(ctx, req.Parent.Machine, "PUT", api.AgentDelegationsPath+req.ID, in, &task)
 	if err != nil {
 		return reviewFailure(err)
 	}
-	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: task.ID, InputID: task.InputID, Creation: "unknown", Prompt: "unknown", Input: task.Input}
+	return delegationResult(req, host, task)
+}
+
+func delegationResult(req Request, host peer, task api.AgentDelegation) Result {
+	if task.ID != req.ID || task.Machine != host.Machine || task.Parent.Session != *req.Parent ||
+		!req.Observe && (req.DelegatedAssignment != nil) != (task.Assignment != nil) ||
+		task.Assignment != nil && task.InputID != api.WorkflowID("delegated input", req.ID) {
+		if req.Observe {
+			return Failed("DelegationMismatch", "not_sent")
+		}
+		return Failed("DelegationMismatch", "unknown")
+	}
+	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: task.ID, InputID: task.InputID, Creation: "unknown", Prompt: "unknown", Input: task.Input, Task: task.State}
 	if task.Child != nil {
 		value.Target = Ref{Reference{Machine: host.Machine, TmuxID: task.Child.TmuxID, IdentityToken: task.Child.IdentityToken, PaneID: task.Child.PaneID}}
 		value.Handle, value.Creation = value.Target.Handle(), "created"
+		// A native birth has no managed prompt receipt. The parent does record
+		// the task and exact child before it advances to running.
+		switch task.State {
+		case "running", "returning", "waking", "delivered":
+			value.NativeTaskAdmitted = task.Assignment != nil && task.InputAttempted && value.Target.valid()
+		}
 	}
 	if task.Input != nil {
 		value.Prompt = task.Input.State

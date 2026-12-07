@@ -40,7 +40,7 @@ type browserWorkRead struct {
 }
 
 func (m *model) readBrowserWork(row *fleetclient.Row) tea.Cmd {
-	if row == nil || !row.Available || row.Session.Agent == nil || row.Session.Connection != nil {
+	if row == nil || !row.Available || !managedSession(row.Session) || row.Session.Connection != nil {
 		return nil
 	}
 	key := sessionBrowserRow(row).key
@@ -188,6 +188,11 @@ func (m *model) browserAttachGuard() string {
 		return "choose a row to open"
 	}
 	if row.owner != nil {
+		if row.key.kind == browserSession && row.owner.Available {
+			if reason := sessionSurfaceRefusal(row.owner); reason != "" {
+				return reason
+			}
+		}
 		return m.attachGuard(*row.owner)
 	}
 	return ""
@@ -239,13 +244,13 @@ func (m *model) appendLiveRow(node *treeNode, depth int) {
 	row.depth = depth
 	row.section = fleetview.GroupHeading(node.heading)
 	s := node.row.Session
-	hasShellChildren := len(s.RawPanes) > 1 || len(s.RawPanes) > 0 && (s.Agent != nil || s.RawPanes[0].PaneID != s.Ref.PaneID)
+	hasShellChildren := len(s.RawPanes) > 1 || len(s.RawPanes) > 0 && (managedSession(s) || s.RawPanes[0].PaneID != s.Ref.PaneID)
 	page := m.workCatalog[row.key]
 	decision := s.TerminalStatus.Decision
 	if page != nil && decision.Valid() && page.epoch != decision.Epoch {
 		page = nil
 	}
-	canRead := node.row.Available && s.Agent != nil && s.Connection == nil
+	canRead := node.row.Available && managedSession(s) && s.Connection == nil
 	disclosed := m.rowDisclosed(row)
 	row.hasChildren = node.visibleChildren > 0 || hasShellChildren || canRead && (page == nil || page.err != nil || page.reading || len(page.tasks)+len(page.decisions) > 0 || s.TerminalStatus.Decision.Valid())
 	if !disclosed && node.childDecisions > 0 {
@@ -353,7 +358,7 @@ func (m *model) openBrowserTab(row browserRow, number int) tea.Cmd {
 		m.fail("the selected shell has changed. choose a current pane.")
 		return nil
 	}
-	if row.key.actor != sessionBrowserRow(owner).key.actor || row.key.ref != owner.Session.Ref.Reference || owner.Session.Agent == nil {
+	if row.key.actor != sessionBrowserRow(owner).key.actor || row.key.ref != owner.Session.Ref.Reference || !managedSession(owner.Session) {
 		m.fail("the selected writer has changed")
 		return nil
 	}

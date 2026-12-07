@@ -534,6 +534,10 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	}
 	switch operation {
 	case "start", "shell":
+		if m.fold.kind == foldDraft && m.form.send != nil {
+			m.form.send.releaseFiles()
+			m.form.send = nil
+		}
 		m.fold = fold{}
 		m.clearDirectorySearch()
 		value := result.Value.(fleetclient.ObservedSession)

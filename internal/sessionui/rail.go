@@ -203,6 +203,12 @@ func (m *model) tabRow(key browserRowKey) *fleetclient.Row {
 			return row
 		}
 	case browserRaw:
+		if key.ref.Root != "" {
+			if row.Session.Open.Kind == "direct" && key.id == "" && key.ref == row.Session.Ref.Reference {
+				return row
+			}
+			return nil
+		}
 		for _, pane := range row.Session.RawPanes {
 			if pane.PaneID == key.ref.PaneID && pane.Generation == key.id {
 				return row
@@ -258,19 +264,28 @@ func (m *model) openTab(ref fleetclient.Reference, number int) tea.Cmd {
 		m.fail("session no longer listed at that pane; nothing was sent.")
 		return nil
 	}
-	if managedSession(row.Session) {
-		return m.openManagedTab(row, number, nil)
-	}
-	for _, pane := range row.Session.RawPanes {
-		if pane.PaneID == ref.PaneID {
-			return m.openShellTab(row, pane, number)
+	switch open := row.Session.Open; open.Kind {
+	case "managed":
+		if managedSession(row.Session) {
+			return m.openManagedTab(row, number, nil)
 		}
-	}
-	if len(row.Session.RawPanes) > 0 && m.readerTTY == nil {
+		m.fail("the host did not offer a supported conversation")
+	case "direct":
+		return m.openShellTarget(row, fleetclient.RawTerminalTarget{Reference: ref}, number)
+	case "terminal":
+		for _, pane := range row.Session.RawPanes {
+			if pane.PaneID == open.PaneID && pane.Generation == open.Generation {
+				return m.openShellTab(row, pane, number)
+			}
+		}
+		m.fail("the selected terminal changed. refresh sessions.")
+	case "choosePane":
 		m.setExpanded(ref.SessionRef(), true)
 		m.inform("choose the terminal to open")
-	} else {
-		m.fail("no skid-owned shell at this pane. use ssh or mosh for unmanaged shells.")
+	case "external", "unsupported":
+		m.fail(sessionSurfaceRefusal(row))
+	default:
+		m.fail("unsupported session")
 	}
 	return nil
 }

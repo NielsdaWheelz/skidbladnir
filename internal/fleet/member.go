@@ -106,10 +106,14 @@ func (s *Service) sync(ctx context.Context) error {
 // adopt replaces the cached membership and settings with the hub's state.
 func (s *Service) adopt(current state) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	next := s.draft()
 	next.Fleet.State = current
-	return s.commit(next)
+	err := s.commit(next)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.reconcileObserver(false)
 }
 
 func (s *Service) hubTarget() (Target, error) {
@@ -176,6 +180,9 @@ func (s *Service) localApply(ctx context.Context) (Status, error) {
 	}
 	var status Status
 	if err := hubCall(ctx, hub, "POST", "/v1/fleet/apply", nil, &status); err != nil {
+		return Status{}, err
+	}
+	if err := s.reconcileObserver(true); err != nil {
 		return Status{}, err
 	}
 	s.followNow()

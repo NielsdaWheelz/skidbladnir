@@ -71,7 +71,7 @@ func (g *Gateway) resumeAtReset(ctx context.Context, c sessions.UsageRecoveryCan
 		// A later writer that also exited gets a distinct birth under the same arm.
 		owner.Thread = c.Native
 		request := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Conversation: &owner, ResumeFrom: source}
-		id := workflowID("usage reset visit", c.RequestID+"/"+source)
+		id := api.WorkflowID("usage reset visit", c.RequestID+"/"+source)
 		target, controls, err = g.launchAutomationDestination(ctx, id, request, scope)
 		if err != nil {
 			return err

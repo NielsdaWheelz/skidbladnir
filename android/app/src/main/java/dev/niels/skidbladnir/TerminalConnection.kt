@@ -40,7 +40,7 @@ internal class TerminalConnection(
     private val client: GatewayClient,
     private val credential: MachineCredential,
     private val target: SessionTarget,
-    private val pane: RawPane,
+    private val pane: TerminalBinding,
     initialViewport: TerminalViewport.Fitted,
     private val page: TerminalPage,
     private val observer: TerminalConnectionObserver,
@@ -70,7 +70,7 @@ internal class TerminalConnection(
                 return
             }
             if (response.headers.values("Skidbladnir-Pane-Id") != listOf(pane.paneId) ||
-                response.headers.values("Skidbladnir-Pane-Generation") != listOf(pane.generation)
+                response.headers.values(pane.header) != listOf(pane.value)
             ) {
                 fail(gatewayApiFailure("TerminalTargetChanged", "The host did not confirm the selected pane."))
                 return

@@ -216,7 +216,7 @@ func readerRow(message tea.MouseMsg) tea.MouseMsg {
 }
 
 func managedSession(s fleetclient.Session) bool {
-	return s.Agent != nil
+	return s.Open.Kind == "managed" && s.Agent != nil
 }
 
 // A cold reader has no usable page yet. Keep its destination uncommitted
@@ -461,7 +461,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 		if source.visible() {
 			next := m.reader(event.ref, event.name, event.cwd, event.profile)
-			if row := m.rowForReference(event.ref); row != nil && row.Session.Ref.Reference == event.ref && row.Session.Agent != nil && row.Session.Agent.Profile == event.profile {
+			if row := m.rowForReference(event.ref); row != nil && row.Session.Ref.Reference == event.ref && managedSession(row.Session) && row.Session.Agent.Profile == event.profile {
 				next = m.readerForSession(row)
 			}
 			if next.latest.Conversation == nil {
@@ -539,7 +539,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			switch {
 			case event.err != nil:
 				failure = reviewError(event.err)
-			case row == nil && !open.created || row != nil && (row.Session.Ref.Reference != event.view.ref || row.Session.Agent == nil ||
+			case row == nil && !open.created || row != nil && (row.Session.Ref.Reference != event.view.ref || !managedSession(row.Session) ||
 				event.view.tabWriter != (api.PeerForeground{}) && sessionBrowserRow(row).key.actor != event.view.tabWriter):
 				failure = listingChanged
 			case event.page.Conversation == nil:

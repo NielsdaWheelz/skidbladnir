@@ -49,6 +49,10 @@ type draftPromptRead struct {
 	captureCWD   string
 }
 
+func (p *createPrompt) hasDraft() bool {
+	return p != nil && (p.text != "" || len(p.files) > 0 || len(p.selected) > 0)
+}
+
 func (p *createPrompt) releaseFiles() {
 	for _, f := range p.files {
 		_ = f.Close()
@@ -138,7 +142,7 @@ func (m *model) loadDraftModels() tea.Cmd {
 		defer cancel()
 		result := draftPromptRead{owner: p, models: []draftModel{}}
 		for _, profile := range profiles {
-			if !profile.Managed || !api.ValidSHA256(profile.AccountScope) {
+			if profile.Surface != api.SurfaceManaged || !api.ValidSHA256(profile.AccountScope) {
 				continue
 			}
 			models, err := client.AsideModels(ctx, host, profile.Key, profile.AccountScope)
@@ -315,7 +319,7 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 			return nil
 		}
 		if t.machine != scope.machine || !slices.ContainsFunc(m.draftPeer().Profiles, func(profile api.Profile) bool {
-			return profile.Managed && profile.Key == t.profile && profile.Provider == t.provider && profile.AccountScope == t.account && api.ValidSHA256(t.account)
+			return profile.Surface == api.SurfaceManaged && profile.Key == t.profile && profile.Provider == t.provider && profile.AccountScope == t.account && api.ValidSHA256(t.account)
 		}) {
 			p.notice = "selected provider account changed · choose the models again"
 			return nil
@@ -377,7 +381,7 @@ func (m *model) checkNextDraftWorkspace() tea.Cmd {
 		}
 		profile := cmp.Or(req.Profile, m.resolvedDraftProfile())
 		i := slices.IndexFunc(peer.Profiles, func(t api.Profile) bool {
-			return t.Managed && t.Key == profile && t.AccountScope == req.ExpectedAccount
+			return t.Surface == api.SurfaceManaged && t.Key == profile && t.AccountScope == req.ExpectedAccount
 		})
 		if i < 0 {
 			p.notice = "selected provider account changed"

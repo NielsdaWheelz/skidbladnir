@@ -357,8 +357,8 @@ func (m *model) tableKeys() []key {
 					m.parkedLaunch = nil
 					return m.openDraft(*saved, formCreate, false)
 				}
-				if i := m.peerIndex(defaultMachine.Handle); i >= 0 && len(m.peers[i].Profiles) > 0 {
-					draft.launch = launchChoice{kind: fleetclient.LaunchAgent}
+				if i := m.peerIndex(defaultMachine.Handle); i >= 0 {
+					draft.launch = launchChoices(&m.peers[i])[0]
 				}
 				return m.openDraft(draft, formMachine, false)
 			}},
@@ -382,13 +382,13 @@ func (m *model) tableKeys() []key {
 			},
 			act: (*model).seededDraft},
 		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
-			can: rowGuard("close", false), act: (*model).openClose},
+			can: rowGuard("close"), act: (*model).openClose},
 		{keys: []string{"s"}, show: "s", label: "interrupt…", group: "session", rank: 9,
 			can: func(m *model) string {
-				if refusal := rowGuard("interrupt", false)(m); refusal != "" {
+				if refusal := rowGuard("interrupt")(m); refusal != "" {
 					return refusal
 				}
-				if m.selectedRow().Session.Agent != nil {
+				if managedSession(m.selectedRow().Session) {
 					return "open the conversation to see its available controls."
 				}
 				return m.foldRoom(m.interruption())
@@ -524,14 +524,16 @@ func (m *model) usageKey(rank int) key {
 		}}
 }
 
-func rowGuard(action string, attach bool) func(*model) string {
+func rowGuard(action string) func(*model) string {
 	return func(m *model) string {
 		row := m.selectedRow()
 		if row == nil {
 			return "no session selected; nothing was sent."
 		}
-		if attach {
-			return m.attachGuard(*row)
+		if row.Available && (row.Session.Open.Kind == "unsupported" || action == "interrupt" || action == "close") {
+			if reason := sessionSurfaceRefusal(row); reason != "" {
+				return reason
+			}
 		}
 		if row.Available {
 			return ""
@@ -602,7 +604,7 @@ func (m *model) tabKey(target pointerTarget) (key, bool) {
 }
 
 func localRowGuard(action string) func(*model) string {
-	available := rowGuard(action, false)
+	available := rowGuard(action)
 	return func(m *model) string {
 		if refusal := available(m); refusal != "" {
 			return refusal

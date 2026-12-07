@@ -3,9 +3,44 @@
 # resolve the same provider executable and the worker from this skid release.
 set -eo pipefail
 
+# Native profiles share the ordinary agy entry point with manual sessions.
+native_agy() {
+  local operation="$1" profile="$2" provider="$3" account="$4"
+  shift 4
+  [[ "$provider" == antigravity && -n "$profile" && -d "$HOME/.gemini" && "$(realpath "$account")" == "$(realpath "$HOME/.gemini")" ]] || return 78
+  local native wrapper digest
+  wrapper="$HOME/bin/agy"
+  native="$(realpath "$HOME/.local/bin/agy")" || return 78
+  [[ -f "$native" && -x "$native" && -f "$wrapper" && -x "$wrapper" ]] || return 78
+  digest="$(shasum -a 256 < "$native")" || return 78
+  digest="${digest%% *}"
+  if [[ "$operation" == launch-native ]]; then
+    [[ "$#" -ge 2 && "$1" == "$native" && "$2" == "$digest" ]] || return 78
+    shift 2
+  fi
+  local -a options=()
+  while (($#)); do
+    case "$1" in
+      --model|--effort) [[ -n "${2:-}" && "$2" != -* ]] || return 64 ;;
+      *) return 64 ;;
+    esac
+    options+=("$1" "$2")
+    shift 2
+  done
+  if [[ "$operation" == check-native ]]; then
+    printf '%s\n' "$native" "$digest"
+    return
+  fi
+  unset SKID_REPLY_TO SKID_MANAGED_PROVIDER SKID_MANAGED_SOCKET SKID_LAUNCH_ID
+  export SKID_AGY_EXECUTABLE="$native" SKID_AGY_SHA256="$digest"
+  export JARVIS_MEMORY_PROFILE=antigravity-personal
+  exec "$wrapper" "${options[@]}"
+}
+
 main() {
   (($# >= 4)) || return 64
   local operation="$1" profile="$2" provider="$3" account="$4"
+  if [[ "$operation" == check-native || "$operation" == launch-native ]]; then native_agy "$@"; return; fi
   shift 4
   [[ "$operation" == check || "$operation" == launch ]] || return 64
   [[ "$provider" == codex || "$provider" == claude ]] || return 64

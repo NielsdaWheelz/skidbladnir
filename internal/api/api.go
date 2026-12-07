@@ -38,12 +38,19 @@ type InventoryRecovery struct {
 	HostNotice *RecoveryNotice `json:"notice,omitempty"`
 }
 
+type ProfileSurface string
+
+const (
+	SurfaceTerminal ProfileSurface = "terminal"
+	SurfaceManaged  ProfileSurface = "managed"
+)
+
 type Profile struct {
-	Managed      bool   `json:"managed"`
-	AccountScope string `json:"accountScope,omitempty"`
-	Key          string `json:"key"`
-	Label        string `json:"label"`
-	Provider     string `json:"provider,omitempty"`
+	Surface      ProfileSurface `json:"surface"`
+	AccountScope string         `json:"accountScope,omitempty"`
+	Key          string         `json:"key"`
+	Label        string         `json:"label"`
+	Provider     string         `json:"provider,omitempty"`
 }
 
 // RawPane binds an outer workspace pane to a shell that Skid has owned since birth.
@@ -65,7 +72,16 @@ type RawPane struct {
 	Command     string `json:"command"`
 }
 
+// SessionOpen names the surface the gateway can actually open for this row.
+type SessionOpen struct {
+	Kind       string  `json:"kind"`
+	Target     *Target `json:"target,omitempty"`
+	PaneID     string  `json:"paneId,omitempty"`
+	Generation string  `json:"generation,omitempty"`
+}
+
 type Session struct {
+	Open             SessionOpen    `json:"open"`
 	RawPanes         []RawPane      `json:"rawPanes,omitempty"`
 	TerminalStatus   TerminalStatus `json:"terminalStatus"`
 	TmuxID           string         `json:"tmuxId"`
@@ -106,7 +122,7 @@ type Character struct {
 
 // Agent identifies the qualified managed foreground of a session.
 type Agent struct {
-	SessionProtocol string `json:"sessionProtocol"`
+	SessionProtocol string `json:"sessionProtocol,omitempty"`
 	PaneID          string `json:"paneId"`
 	StartIdentity   string `json:"startIdentity"`
 	Provider        string `json:"provider"`
@@ -228,6 +244,8 @@ type QuotaReport struct {
 // effect may have happened, never replay; absent: the client infers. Target names a created
 // terminal whose creation follow-up failed.
 type Error struct {
+	ActionID string  `json:"actionId,omitempty"`
+	Reason   string  `json:"reason,omitempty"`
 	Target   *Target `json:"target,omitempty"`
 	Dispatch string  `json:"dispatch,omitempty"`
 	Code     string  `json:"code"`
@@ -238,4 +256,5 @@ type Target struct {
 	TmuxID        string `json:"tmuxId"`
 	IdentityToken string `json:"identityToken"`
 	PaneID        string `json:"paneId"`
+	Root          string `json:"root,omitempty"`
 }

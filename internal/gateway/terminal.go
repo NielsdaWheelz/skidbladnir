@@ -49,7 +49,17 @@ func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.R
 	identityToken := identityValues[0]
 	paneValues := request.Header.Values(terminalPaneHeader)
 	generations := request.Header.Values(terminalGenerationHeader)
-	if len(paneValues) != 1 || !tmux.ValidID(paneValues[0], '%') || len(generations) != 1 || !api.ValidUUID(generations[0]) {
+	roots := request.Header.Values("Skidbladnir-Pane-Process")
+	direct := len(roots) == 1 && roots[0] != "" && len(generations) == 0
+	root := ""
+	if direct {
+		root = roots[0]
+	}
+	generation := ""
+	if !direct && len(roots) == 0 && len(generations) == 1 && api.ValidUUID(generations[0]) {
+		generation = generations[0]
+	}
+	if len(paneValues) != 1 || !tmux.ValidID(paneValues[0], '%') || !direct && generation == "" {
 		writeError(writer, errorInvalidRequest)
 		return
 	}
@@ -77,8 +87,11 @@ func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.R
 			writeError(writer, errorTerminalUnavailable)
 			return
 		}
+		if open := session.Open(); direct && open.Kind == "direct" && open.Target.Root == root && open.Target.PaneID == paneValues[0] {
+			admittedPane = session.ActivePaneID
+		}
 		for _, owner := range session.RawPanes {
-			if owner.PaneID == paneValues[0] && owner.Generation == generations[0] {
+			if !direct && owner.PaneID == paneValues[0] && owner.Generation == generation {
 				admittedPane = owner.PaneID
 				break
 			}
@@ -96,7 +109,11 @@ func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.R
 	// A client can distinguish an admitted pane from an older gateway that
 	// accepted the upgrade while ignoring its pane headers, before sending input.
 	writer.Header().Set(terminalPaneHeader, admittedPane)
-	writer.Header().Set(terminalGenerationHeader, generations[0])
+	if direct {
+		writer.Header().Set("Skidbladnir-Pane-Process", root)
+	} else {
+		writer.Header().Set(terminalGenerationHeader, generation)
+	}
 	connection, err := websocket.Accept(writer, request, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		writer.(*trackedResponseWriter).errorCode = errorInvalidRequest.Code
@@ -118,8 +135,8 @@ func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.R
 		return
 	}
 	cleanupErr = gateway.runTerminal(ctx, connection, sessions.OpenTerminalInput{
-		TerminalTarget: sessions.TerminalTarget{TmuxID: id, IdentityToken: identityToken, PaneID: admittedPane},
-		Generation:     generations[0], Columns: initial.Columns, Rows: initial.Rows,
+		TerminalTarget: sessions.TerminalTarget{Root: root, TmuxID: id, IdentityToken: identityToken, PaneID: admittedPane},
+		Generation:     generation, Columns: initial.Columns, Rows: initial.Rows,
 	})
 }
 

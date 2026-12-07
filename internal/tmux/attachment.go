@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ var (
 )
 
 type attachmentSpec struct {
+	Direct          bool
 	Workspace       Client
 	WorkspaceTarget PaneTarget
 	Shell           PaneTarget
@@ -36,6 +38,7 @@ type attachmentSpec struct {
 }
 
 type Attachment struct {
+	lifetime      context.Context
 	client        Client
 	spec          attachmentSpec
 	pty           *os.File
@@ -43,9 +46,15 @@ type Attachment struct {
 	processDone   chan struct{}
 	startupOutput bytes.Buffer
 	clientTTY     string
+	display       directDisplay
 
 	ptyMutex  sync.Mutex
 	ptyClosed bool
+}
+
+// AttachDirect renders the original tmux session, with input confined to the admitted pane.
+func (client Client) AttachDirect(lifetime, startup context.Context, target PaneTarget, cols, rows int) (*Attachment, error) {
+	return client.startAttachment(lifetime, startup, attachmentSpec{Direct: true, Workspace: client, WorkspaceTarget: target, Shell: target, Columns: cols, Rows: rows})
 }
 
 func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, spec attachmentSpec) (*Attachment, error) {
@@ -55,11 +64,16 @@ func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, sp
 	if err := lifetimeCtx.Err(); err != nil {
 		return nil, err
 	}
-	attachment := &Attachment{client: client, spec: spec, processDone: make(chan struct{})}
+	attachment := &Attachment{lifetime: lifetimeCtx, client: client, spec: spec, processDone: make(chan struct{})}
 	// Resolve the current pane and attach in the same tmux queue. A resize
 	// arriving after navigation cannot attach to a newly selected pane.
 	target := spec.Shell
 	options := "#{&&:#{==:#{window-size},latest},#{&&:#{==:#{destroy-unattached},off},#{==:#{detach-on-destroy},on}}}"
+	if spec.Direct && !target.originalProcess() {
+		return nil, ErrAttachmentIdentityMismatch
+	}
+	// Direct connections only read the renderer PTY. Its tmux client must
+	// admit send-keys, which runs separately against the guarded pane.
 	attach := commandText("if-shell", "-F", "-t", spec.Shell.SessionID, options,
 		commandText("attach-session", "-E", "-t", spec.Shell.SessionID), commandText("display-message", "-p", "-l", attachmentConfigurationMarker))
 	// Tmux renders through the terminal descriptor inherited as stdin. Ordinary
@@ -87,9 +101,32 @@ func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, sp
 }
 
 func (attachment *Attachment) Read(contents []byte) (int, error) {
+	if attachment.spec.Direct {
+		return attachment.display.read(attachment.pty, contents)
+	}
 	return attachment.pty.Read(contents)
 }
 func (attachment *Attachment) Write(contents []byte) (int, error) {
+	if attachment.spec.Direct {
+		ctx, cancel := context.WithTimeout(attachment.lifetime, 5*time.Second)
+		defer cancel()
+		target := attachment.spec.Shell
+		written := 0
+		// Literal hexadecimal keys preserve all bytes across tmux versions.
+		// A chunk stays below tmux's command-message size limit after encoding.
+		for chunk := range slices.Chunk(contents, 2048) {
+			var keys strings.Builder
+			keys.WriteString(commandText("send-keys", "-H", "-t", target.PaneID))
+			for _, key := range chunk {
+				fmt.Fprintf(&keys, " %02x", key)
+			}
+			if err := attachment.client.write(ctx, target, keys.String()); err != nil {
+				return written, err
+			}
+			written += len(chunk)
+		}
+		return written, nil
+	}
 	return attachment.pty.Write(contents)
 }
 
@@ -107,6 +144,18 @@ func (attachment *Attachment) Resize(columns, rows int) error {
 // tmux clients and viewers of any owned pane. Its internal anchors count zero.
 func (attachment *Attachment) AttachedClients(ctx context.Context) (int, error) {
 	target := attachment.spec.WorkspaceTarget
+	if attachment.spec.Direct {
+		if !target.originalProcess() {
+			return 0, ErrAttachmentIdentityMismatch
+		}
+		count, err := attachment.client.Output(ctx, "check-direct-pane", "if-shell", "-F", "-t", target.SessionID, target.condition(),
+			commandText("display-message", "-p", "-t", target.SessionID, "#{session_attached}"),
+			commandText("display-message", "-p", "-l", identityMismatchMarker))
+		if err != nil || count == identityMismatchMarker {
+			return 0, ErrAttachmentIdentityMismatch
+		}
+		return strconv.Atoi(count)
+	}
 	owners, err := attachment.spec.Workspace.readRawPanes(ctx, target.Server, attachment)
 	if err != nil {
 		return 0, err

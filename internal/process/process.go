@@ -59,14 +59,23 @@ func ObserveForeground(panePID PID) (Observation, error) {
 // running a script, including a script which is itself the pane root. The
 // installer separately requires the operator to finish work at the prompt.
 func InteractiveRootShell(panePID PID, fg Observation, configured string) bool {
-	if panePID != fg.PID || fg.ProcessGroup != panePID || fg.SessionID != panePID {
+	if panePID != fg.PID || !InteractiveShellProcess(fg, configured) {
+		return false
+	}
+	after, err := ObserveForeground(panePID)
+	return err == nil && after == fg
+}
+
+// InteractiveShellProcess recognizes the shell which owns a pane even while a child command has the tty.
+func InteractiveShellProcess(root Observation, configured string) bool {
+	if root.ProcessGroup != root.PID || root.SessionID != root.PID {
 		return false
 	}
 	shell, err := filepath.EvalSymlinks(configured)
-	if err != nil || shell != fg.Executable {
+	if err != nil || shell != root.Executable {
 		return false
 	}
-	raw, err := observeArguments(panePID)
+	raw, err := observeArguments(root.PID)
 	if err != nil || len(raw) == 0 || raw[len(raw)-1] != 0 {
 		return false
 	}
@@ -83,8 +92,8 @@ func InteractiveRootShell(panePID PID, fg Observation, configured string) bool {
 			return false
 		}
 	}
-	after, err := ObserveForeground(panePID)
-	return err == nil && after == fg
+	after, err := Observe(root.PID)
+	return err == nil && after == root
 }
 
 // ObserveForegroundEnvironment reads expected.PID's allowlisted environment,

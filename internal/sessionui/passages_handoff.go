@@ -41,7 +41,7 @@ func (p *passageView) switchOptions() []api.Profile {
 	}
 	var result []api.Profile
 	for _, profile := range p.browser.peers[peer].Profiles {
-		if profile.Managed && profile.Key != p.latest.Target.Profile && api.ValidSHA256(profile.AccountScope) {
+		if profile.Surface == api.SurfaceManaged && profile.Key != p.latest.Target.Profile && api.ValidSHA256(profile.AccountScope) {
 			result = append(result, profile)
 		}
 	}
@@ -147,7 +147,7 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	target := receipt.Target
 	ref := fleetclient.Reference{Machine: p.ref.Machine, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 	next := m.reader(ref, p.name, p.cwd, attempt.Profile)
-	if row := m.rowForReference(ref); row != nil && row.Session.Ref.Reference == ref && row.Session.Agent != nil && row.Session.Agent.Profile == attempt.Profile {
+	if row := m.rowForReference(ref); row != nil && row.Session.Ref.Reference == ref && managedSession(row.Session) && row.Session.Agent.Profile == attempt.Profile {
 		next = m.readerForSession(row)
 	}
 	if err := next.receiveSwitch(attempt.ID, p); err != nil {

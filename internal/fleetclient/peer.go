@@ -72,7 +72,7 @@ func (client *Client) reply(ctx context.Context, request Request) Result {
 	var matched Session
 	var foreground api.PeerForeground
 	for _, row := range inventory.Value.(Peer).Sessions {
-		if row.Agent == nil || row.Connection != nil {
+		if row.Open.Kind != "managed" || row.Agent == nil || row.Connection != nil {
 			continue
 		}
 		actor := api.PeerForeground{Provider: row.Agent.Provider, PID: row.Agent.PID, StartIdentity: row.Agent.StartIdentity}

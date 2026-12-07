@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -213,6 +214,15 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 	if c.Unresolved || c.Fence == nil || !c.Fence.Dispatching || c.Fence.PreCut || c.Fence.ID != input.CloseID || len(c.Children) != 0 || c.pending() {
 		return branchChanged()
 	}
+	if input.Managed == nil {
+		surface, err := manager.closeSurface(ctx, input.TmuxID, input.IdentityToken)
+		if err != nil {
+			return err
+		}
+		if c.Fence.Root != surface.directRoot {
+			return ErrTerminalTargetChanged
+		}
+	}
 	var held agentWriter
 	if (input.Managed != nil) != (c.Fence.Mode == "managed") {
 		return branchChanged()
@@ -223,7 +233,7 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 			return err
 		}
 	}
-	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID)
+	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID, c.Fence.PanePID)
 	if errors.Is(err, tmuxclient.ErrDispatchUnknown) {
 		return ErrSessionDeleteUnknown
 	}
@@ -264,6 +274,18 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 	row, active := rawForeground(row, owners)
 	session := enrichSession(server, row, settings)
 	session.activeRawOwner = active
+	if len(owners) == 0 && session.Agent == nil && session.Connection == nil && session.foreground != nil {
+		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
+		foreground := *session.foreground
+		if err == nil && foreground.SessionID == root.SessionID && foreground.TerminalDevice == root.TerminalDevice {
+			native, recognized := agentruntime.Classify(foreground)
+			if (recognized && (native.Provider == agentruntime.ProviderCodex || native.Provider == agentruntime.ProviderClaude)) ||
+				processinfo.InteractiveShellProcess(root, settings.shellPath) {
+				session.directPID = row.PanePID
+				session.directRoot = strconv.Itoa(row.PanePID) + "." + string(root.StartIdentity)
+			}
+		}
+	}
 	for _, owner := range owners {
 		session.RawPanes = append(session.RawPanes, owner.RawPane)
 		session.AttachedClients += owner.Viewers

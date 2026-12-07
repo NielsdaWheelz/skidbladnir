@@ -30,7 +30,7 @@ private val branchJson = Json(productJson) { explicitNulls = true }
     val id: String, val child: SessionLifetime, val expected: Relationship, val parent: SessionLifetime?,
 )
 @Serializable private data class EditReceipt(val disposition: String, val edit: ParentEdit? = null)
-@Serializable internal data class BranchTarget(val tmuxId: String, val identityToken: String, val paneId: String)
+@Serializable internal data class BranchTarget(val tmuxId: String, val identityToken: String, val paneId: String, val root: String? = null)
 @Serializable internal data class BranchNode(
     val target: BranchTarget, val name: String,
     val relationship: Relationship, val children: List<Registration>,
@@ -396,7 +396,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             if (inbound == null && current != ref) refuse("session replaced. review the branch again.")
             if (!seen.add(current)) refuse("the branch changed. review it again.")
             if (node.pending) refuse("${node.name} has an unresolved child creation. nothing closed.")
-            if (inbound == null && !terminalOnly && node.target.paneId != target.session.activePaneId) refuse("the selected pane changed. review the session again.")
+            if (inbound == null && (node.target.root != target.session.open.target?.root || (!terminalOnly || target.session.direct) && node.target.paneId != target.session.activePaneId)) refuse("the selected pane changed. review the session again.")
             val machineName = credential(ref.machine).machine.label.text
             val obsolete = node.children.filterNot { visit(ParentRegistration(current, it), node.previous) }
             members += BranchMember(current, node, machineName, inbound, obsolete)
@@ -452,7 +452,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                             is GatewayResult.Failure -> closed
                             is GatewayResult.Success -> GatewayResult.Success(TerminalClosure.Closed)
                         }
-                    } else when (val closed = GatewayClient.interruptAndCloseTerminal(host, ref, member.node.target.paneId, closeId)) {
+                    } else when (val closed = GatewayClient.interruptAndCloseTerminal(host, ref, member.node.target, closeId)) {
                         is GatewayResult.Failure -> closed
                         is GatewayResult.Success -> {
                             interrupts[ref] = closed.value.interrupt

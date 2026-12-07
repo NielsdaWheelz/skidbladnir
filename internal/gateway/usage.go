@@ -230,7 +230,14 @@ func (g *Gateway) admitLocalQuota(local fleet.Local, observations []quota.Usage,
 					}
 					incoming.Codex[binding.Account] = record
 				}
-			} else {
+			} else if profile.Provider == agentruntime.ProviderAntigravity {
+				binding.Account = usage.Principal
+				binding.Plan = usage.Antigravity.Plan
+				if incoming.Antigravity == nil {
+					incoming.Antigravity = make(map[string]api.AntigravityUsage)
+				}
+				incoming.Antigravity[binding.Account] = usage.Antigravity.Reading
+			} else if profile.Provider == agentruntime.ProviderClaude {
 				binding.Account = usage.Claude.Reading.Account
 				binding.AccountLabel, binding.WorkspaceLabel, binding.Plan = usage.Claude.AccountLabel, usage.Claude.WorkspaceLabel, usage.Claude.Plan
 				if binding.Account != "" {

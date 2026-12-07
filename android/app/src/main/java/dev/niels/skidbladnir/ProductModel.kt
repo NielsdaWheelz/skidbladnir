@@ -1,5 +1,7 @@
 package dev.niels.skidbladnir
 
+import java.time.Duration
+import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Arrays
@@ -18,7 +20,7 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 
 internal sealed interface LaunchChoice {
     data class Agent(val profile: ProfileKey) : LaunchChoice
-    data object Terminal : LaunchChoice
+    data class Terminal(val profile: ProfileKey? = null, val expectedAccount: String? = null) : LaunchChoice
 }
 
 @Serializable internal data class ComposerShareForge(
@@ -93,6 +95,12 @@ internal data class ForgeForm(
     val resolvedLaunch: LaunchChoice?
         get() = launch ?: defaults?.effective?.selection?.let { LaunchChoice.Agent(ProfileKey(it.profile)) }
 
+    val profileKey get() = when (val selected = resolvedLaunch) {
+        is LaunchChoice.Agent -> selected.profile
+        is LaunchChoice.Terminal -> selected.profile
+        null -> null
+    }
+
     val defaultsDirectory: String?
         get() = if (scratch) "" else when (val input = classifyWorkingDirectory(cwd)) {
             WorkingDirectoryInput.Home -> "~"
@@ -133,7 +141,7 @@ internal data class ForgeForm(
             groupLabelOf(chosen.text), parent, retained, newWorktree, scratch = scratch, additionalDirectories = extraDirectories,
             trustAdditionalDirs = trustAdditionalDirs, implicitProfile = launch == null && retained == null,
             scopedDefaults = scopedDefaults?.takeIf { defaults != null && retained == null },
-            expectedAccount = (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
+            expectedAccount = (selected as? LaunchChoice.Terminal)?.expectedAccount ?: (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
             options = options.takeIf { retained == null }, shareId = shareId)
     }
 }
@@ -372,7 +380,8 @@ internal fun sessionStatusContent(
             ready -> "ready"
             else -> status.label
         },
-        detail = status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
+        detail = session.nativeStatus?.let { native -> machine.inventory.lastSnapshot()?.let { reportedAge(native.observedAt, it.observedAt) } }
+            ?: status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
         secondary = if (session.isTopLevel && notifications.rows == null && observedPane?.agent != null) "notifications unavailable" else null,
     )
@@ -380,8 +389,8 @@ internal fun sessionStatusContent(
 
 /** An agent's profile as the owner reads it: the host's configured [label], else its provider. */
 internal val ExecutionContext.profile: String? get() = when (this) {
-    is ExecutionContext.Local -> agent?.let { agentLabel(it.provider, it.label) }
-    is ExecutionContext.Remote -> agent?.let { agentLabel(it.provider, it.label) }
+    is ExecutionContext.Local -> agent?.let { agentLabel(it.provider, it.profile, it.label) }
+    is ExecutionContext.Remote -> agent?.let { agentLabel(it.provider, it.profile, it.label) }
     ExecutionContext.RemoteUnknown -> null
 }
 
@@ -391,4 +400,19 @@ internal val ExecutionContext.remotePlace: String? get() = when (this) {
     ExecutionContext.RemoteUnknown -> "remote context unknown"
 }
 
-private fun agentLabel(provider: AgentProvider, label: String?): String = label ?: "${provider.name} · profile unknown"
+private fun agentLabel(provider: AgentProvider, profile: ProfileKey?, label: String?): String = when (provider) {
+    AgentProvider.Antigravity -> if (profile == null) "agy · account unverified" else label ?: profile.encoded
+    AgentProvider.Unsupported -> "unsupported session"
+    else -> label ?: "${provider.name} · profile unknown"
+}
+
+/** Both instants are host clock readings, so the age needs no phone clock and stays as of the latest inventory. */
+private fun reportedAge(reported: Instant, inventoryAt: Instant): String {
+    val minutes = Duration.between(reported, inventoryAt).toMinutes().coerceAtLeast(0)
+    return "reported " + when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "${minutes}m ago"
+        minutes < 24 * 60 -> "${minutes / 60}h ago"
+        else -> "${minutes / (24 * 60)}d ago"
+    }
+}

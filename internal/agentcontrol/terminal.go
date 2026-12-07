@@ -21,7 +21,7 @@ func (service *Service) TerminalAddress(ctx context.Context, machine string, tar
 	if err != nil {
 		return api.PeerAddress{}, err
 	}
-	if session.Agent == nil {
+	if session.Agent == nil || session.Agent.WorkerSocket == "" {
 		return api.PeerAddress{}, ErrReplyUnavailable
 	}
 	agent := session.Agent

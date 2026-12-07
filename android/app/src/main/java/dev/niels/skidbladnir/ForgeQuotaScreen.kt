@@ -49,6 +49,14 @@ internal fun ForgeQuotaDisclosure(
     val view = quota?.view
     val amount = when {
         view?.state == QuotaReadState.AccountConflict -> "Account conflict"
+        view?.state == QuotaReadState.Ready && view.provider == AgentProvider.Antigravity -> {
+            val buckets = view.antigravityUsage?.buckets.orEmpty()
+            val first = buckets.firstOrNull()
+            if (first == null) "quota unknown" else listOfNotNull(
+                "${first.id} · ${first.balance}", "reported ${localTime(first.observedAt)}",
+                "+${buckets.size - 1} more".takeIf { buckets.size > 1 }, "retained".takeIf { quota.failed },
+            ).joinToString(" · ")
+        }
         view?.state == QuotaReadState.Ready -> listOfNotNull(
             (view.fiveHour?.usedPercent ?: view.claudeUsage?.fiveHour?.usage?.usedPercent)?.let { "5h · ${remaining(it)}" },
             (view.sevenDay?.usedPercent ?: view.claudeUsage?.sevenDay?.usage?.usedPercent)?.let { "7d · ${remaining(it)}" },
@@ -154,6 +162,8 @@ internal fun ForgeQuotaScreen(
                         TextButton(onClick = { openLink(CODEX_USAGE_SETTINGS) }) { Text("Open Codex usage settings") }
                     }
                 }
+                AgentProvider.Antigravity -> AccountAllowanceWindows(profile, now)
+                AgentProvider.Unsupported -> Text("quota unknown", color = Muted)
                 AgentProvider.Claude -> {
                     Text("Match this profile’s account in the browser to manage its resets.", color = Muted)
                     TextButton(onClick = { openLink(CLAUDE_USAGE_SETTINGS) }) { Text("Open Claude usage settings") }
@@ -275,6 +285,18 @@ internal fun AccountAllowanceWindows(profile: ProfileQuota, now: Instant) {
             }
             HorizontalDivider()
         }
+        AgentProvider.Antigravity -> {
+            val buckets = profile.antigravityUsage?.buckets.orEmpty()
+            if (buckets.isEmpty()) Text("quota unknown", color = Muted)
+            for (bucket in buckets) {
+                Text("${bucket.id} · ${bucket.balance}", style = MaterialTheme.typography.titleSmall)
+                bucket.resetsAt?.let {
+                    Text((if (it <= now) "reset time passed · " else "resets ") + localTime(it, precise = true))
+                }
+                Text(measurementText(bucket.observedAt, now), color = Muted)
+            }
+        }
+        AgentProvider.Unsupported -> Text("quota unknown", color = Muted)
         AgentProvider.Claude -> {
             val claude = profile.claudeUsage
             for ((label, window) in listOf(

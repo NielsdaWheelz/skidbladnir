@@ -30,8 +30,9 @@ python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' || di
 for file in serve.py release.py pull.py skid-web.service skid-web-tunnel.service skid-web-pull.service skid-web-pull.timer; do
   [[ -f "$script_dir/$file" ]] || die "missing installer input: $script_dir/$file"
 done
-if ! systemctl is-active --quiet skid-web.service && ss -Hltn 'sport = :3490' | grep -q .; then
-  die 'port 3490 is already in use on this host'
+if ! systemctl is-active --quiet skid-web.service; then
+  listeners="$(ss -Hltn 'sport = :3490')" || die 'could not inspect port 3490'
+  [[ -z "$listeners" ]] || die 'port 3490 is already in use on this host'
 fi
 
 phase="pinned tool download"

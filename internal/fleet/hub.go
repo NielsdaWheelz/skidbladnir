@@ -65,20 +65,32 @@ func (s *Service) acceptConfig(next *document) error {
 // apply always signals a change, even with equal settings, so serve re-reads a
 // replaced push credential. Revision hints go out only for a new state revision.
 func (s *Service) apply() (Status, error) {
+	if err := s.applyConfig(); err != nil {
+		return Status{}, err
+	}
+	if err := s.reconcileObserver(true); err != nil {
+		return Status{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status(), nil
+}
+
+func (s *Service) applyConfig() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.doc.Authority == nil {
-		return Status{}, errNotHub
+		return errNotHub
 	}
 	next := s.draft()
 	if err := s.acceptConfig(&next); err != nil {
-		return Status{}, err
+		return err
 	}
 	if err := s.commit(next); err != nil {
-		return Status{}, err
+		return err
 	}
 	s.notify()
-	return s.status(), nil
+	return nil
 }
 
 // invite mints a one-use token valid for five minutes; only its verifier is kept.

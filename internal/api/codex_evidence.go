@@ -168,5 +168,19 @@ func (e *QuotaEvidence) MergeAccounts(next QuotaEvidence) bool {
 			e.Claude[index] = record
 		}
 	}
-	return changed || claudeChanged
+	agyChanged := false
+	for account, reading := range next.Antigravity {
+		if account == "" || !reading.Valid() || !reading.SnapshotAt.After(e.Antigravity[account].SnapshotAt) {
+			continue
+		}
+		if !agyChanged {
+			e.Antigravity = maps.Clone(e.Antigravity)
+			if e.Antigravity == nil {
+				e.Antigravity = make(map[string]AntigravityUsage)
+			}
+			agyChanged = true
+		}
+		e.Antigravity[account] = reading
+	}
+	return changed || claudeChanged || agyChanged
 }

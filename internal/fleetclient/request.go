@@ -32,7 +32,11 @@ type Request struct {
 	SavedConversations   *api.AgentConversationsRequest
 	Delegate             bool
 	DelegationModes      *api.DelegationModes
-	CompactBeforeSend    string // exact native context item selected by the caller
+	Assignment           *api.NativeAssignment // start, observe or stop the birth api.AssignmentLaunchID names in ID
+	StopID               string
+	AfterAttention       *int                     // a result read first pages assignment notices after this cursor
+	DelegatedAssignment  *api.DelegatedAssignment // a delegated agy task's corpus and funding
+	CompactBeforeSend    string                   // exact native context item selected by the caller
 
 	Lifecycle        *api.AppLifecycleChange
 	Operation        string
@@ -114,6 +118,7 @@ type Reference struct {
 	TmuxID        string `json:"tmuxId"`
 	IdentityToken string `json:"identityToken"`
 	PaneID        string `json:"paneId"`
+	Root          string `json:"root,omitempty"`
 }
 
 // DecodeReference admits exactly what Encode produced: a reference is valid when it re-encodes

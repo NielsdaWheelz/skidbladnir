@@ -9,8 +9,11 @@ type PeerForeground struct {
 }
 
 func ValidPeerForeground(foreground PeerForeground) bool {
-	return (foreground.Provider == "Codex" || foreground.Provider == "Claude") &&
-		foreground.PID > 0 && foreground.StartIdentity != "" && len(foreground.StartIdentity) <= 20 &&
+	return (foreground.Provider == "Codex" || foreground.Provider == "Claude") && foreground.ValidProcess()
+}
+
+func (foreground PeerForeground) ValidProcess() bool {
+	return foreground.PID > 0 && foreground.StartIdentity != "" && len(foreground.StartIdentity) <= 20 &&
 		strings.Trim(foreground.StartIdentity, "0123456789") == ""
 }
 
