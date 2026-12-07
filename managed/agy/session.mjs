@@ -11,6 +11,7 @@ import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
+import * as References from "effect/References";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -22,7 +23,13 @@ import { makeAntigravityAcpAdapterFlavor } from "t3-antigravity/orchestration-v2
 const services = Layer.merge(NodeServices.layer, NodeCrypto.layer);
 const scope = Effect.runSync(Scope.make());
 const run = (task) =>
-  Effect.runPromise(task.pipe(Effect.provideService(Scope.Scope, scope), Effect.provide(services)));
+  Effect.runPromise(
+    task.pipe(
+      Effect.provideService(Scope.Scope, scope),
+      Effect.provideService(References.CurrentLoggers, new Set()),
+      Effect.provide(services),
+    ),
+  );
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 let connection;
 let opening = false;
@@ -82,7 +89,7 @@ function open(options) {
     const fileSystem = yield* FileSystem.FileSystem;
     const paths = yield* Path.Path;
     const flavor = makeAntigravityAcpAdapterFlavor({
-      profileDirectory: path.join(options.home, ".gemini", "antigravity-cli"),
+      profileDirectory: path.join(options.home, ".gemini"),
       random,
       fileSystem,
       path: paths,
