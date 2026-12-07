@@ -1,9 +1,9 @@
 {
-  "androidApkSha256": "572f65bb35a90de1a3dca74d11b7cd6511db3ed6b72066c5e3fa2d4392908fc7",
+  "androidApkSha256": "62fdda64a0044844d48cbca9e237a0f99d580157c7ffd9723a9219d8adb18ae6",
   "androidSigningCertAssetSha256": "abb5d0bc163a7675875b54ba252534957bd521c8c782bb5d9591602e7b23458a",
-  "darwinArm64Sha256": "f3776241634c5c5b4aca13519d2560b54cb6aa2d6bdede3836cfdb9380656f11",
-  "linuxAmd64Sha256": "7fd275bc25c7c233c34f9b4847deee80719094eeeaa5609be4ae83a66a782b2d",
-  "sha256SumsAssetSha256": "8c8007ebe9597b26bb5f28b25af52f5e1171f18d112710eb2e753b4bc9f3c5a9",
-  "sourceSha": "d734aebc411e51e04c063bb01fd5d6b47be9f8c0",
-  "version": "v0.37.0"
+  "darwinArm64Sha256": "7da88bfe11a43a5e71ac26f67a583791f27d4bfcd71a40d8d6b88180ed2caa16",
+  "linuxAmd64Sha256": "49ebe6eac617c0db4f4a7b5be992873243a676cda6f9ba6df1b74ed9a828032f",
+  "sha256SumsAssetSha256": "f00451094ba892cb7d726f4f166d03e99d25329b788405c00be843d2d4a7c30a",
+  "sourceSha": "b99291aec9a58ab34a6a26ccd5a5a8050f0b9f89",
+  "version": "v0.38.0"
 }
