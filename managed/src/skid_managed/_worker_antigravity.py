@@ -165,8 +165,8 @@ class AntigravityWorker:
                         retain=True, rendered=True,
                     )
                     return result
-                elif kind == "refused":
-                    return Outcome("failed", "provider_refused")
+                elif kind in ("refused", "failed"):
+                    return Outcome("failed", "provider_refused" if kind == "refused" else "provider_error")
                 else:
                     self._unknown = True
                     return Outcome("unknown", "provider_lost")
