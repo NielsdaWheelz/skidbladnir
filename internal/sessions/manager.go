@@ -156,6 +156,12 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 		return Inventory{}, err
 	}
 	for _, writer := range writers {
+		if writer.awaitingRecoveryWriter() {
+			writer, err = manager.confirmRecoveryWriter(ctx, writer)
+			if err != nil {
+				continue
+			}
+		}
 		if writer.Target == nil || writer.Target.ConversationID == "" || writer.NotStarted {
 			continue
 		}

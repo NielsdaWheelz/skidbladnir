@@ -480,7 +480,7 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		return
 	}
 	settings := manager.settings.Load()
-	startup, dispatched, commands, counts := manager.planRecoveryStartups(restore, recipe, settings)
+	startup, resumes, counts := manager.planRecoveryStartups(restore, recipe, settings)
 	// Plan construction may outlive a native client change. Readiness and the
 	// empty destination are proved again before the durable at-most-once claim.
 	shell, failure = manager.destinationShell(restore, destination)
@@ -499,17 +499,9 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		return
 	}
 	manager.recovery.recipe = &claimed
-	writers := manager.claimRecoveryWorkers(restore, recipe, startup, dispatched, commands, &counts)
+	manager.startRecoveryWriters(restore, recipe.Source, resumes, startup, &counts)
 	mapping, err := manager.tmux.WithShell(settings.shellPath).RestoreWorkspace(restore, destination, shell, recipe.workspace(), startup)
 	if err != nil {
-		for key, held := range writers {
-			if !startup[key].MayHaveStarted {
-				// Recovery holds the host mutation gate. The tmux guard proved no
-				// provider command for this exact reservation entered its queue.
-				held.NotStarted = true
-				err = errors.Join(err, manager.writeWriter(held))
-			}
-		}
 		manager.failRecovery(tmuxFailure(restore, api.RecoveryPhaseRestore, "restore_execute", err), api.RecoveryBroken)
 		return
 	}
@@ -530,9 +522,6 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 	if failure != nil {
 		manager.failRecovery(failure, api.RecoveryBroken)
 		return
-	}
-	for oldKey, agent := range dispatched {
-		saved.Agents[mapping.Panes[oldKey]] = agent
 	}
 	if restore.Err() != nil {
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseTimeout, operation: "restore_execute"}, api.RecoveryBroken)
@@ -829,10 +818,15 @@ func (manager *Manager) observeRecoveryAgents(ctx context.Context, workspace tmu
 	return observations
 }
 
-func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkpoint, settings *runtimeSettings) (map[string]tmuxclient.WorkspaceStartup, map[string]checkpointAgent, map[string]string, api.RecoveryResume) {
+type managedRecovery struct {
+	agent   checkpointAgent
+	cwd     string
+	command string
+}
+
+func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkpoint, settings *runtimeSettings) (map[string]tmuxclient.WorkspaceStartup, map[string]managedRecovery, api.RecoveryResume) {
 	startup := make(map[string]tmuxclient.WorkspaceStartup)
-	dispatched := make(map[string]checkpointAgent)
-	commands := make(map[string]string)
+	resumes := make(map[string]managedRecovery)
 	var counts api.RecoveryResume
 	directories := make(map[string]string)
 	for _, window := range recipe.Windows {
@@ -895,17 +889,14 @@ func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkp
 			}
 		}
 		if reason == "" {
-			commands[key] = command
-			command = ""
-			dispatched[key] = agent
+			resumes[key] = managedRecovery{agent: agent, cwd: directories[key], command: command}
 			counts.RequestedPanes++
-		} else {
-			command = skippedRecoveryCommand(reason, agent, duplicate)
-			counts.SkippedAgentPanes++
+			continue
 		}
-		startup[key] = tmuxclient.WorkspaceStartup{Launch: base64.RawURLEncoding.EncodeToString([]byte(command)), MayChangeCwd: reason == ""}
+		startup[key] = skippedRecoveryStartup(reason, agent, duplicate)
+		counts.SkippedAgentPanes++
 	}
-	return startup, dispatched, commands, counts
+	return startup, resumes, counts
 }
 
 func (manager *Manager) applyCheckpointWriter(target *checkpointResume, request *api.AgentLaunchRequest) (*agentLaunchSettings, error) {
@@ -933,7 +924,7 @@ func (manager *Manager) applyCheckpointWriter(target *checkpointResume, request 
 	return settings, nil
 }
 
-func skippedRecoveryCommand(reason string, agent checkpointAgent, duplicate bool) string {
+func skippedRecoveryStartup(reason string, agent checkpointAgent, duplicate bool) tmuxclient.WorkspaceStartup {
 	message := "skidbladnir: conversation resume skipped: " + reason + "."
 	if !duplicate {
 		if target := agent.Resume; target != nil {
@@ -941,43 +932,49 @@ func skippedRecoveryCommand(reason string, agent checkpointAgent, duplicate bool
 		}
 		message += "\nreopen the conversation in skid after its previous writer has finished."
 	}
-	return "printf '%s\\n' " + quoteLaunchArgument(message)
+	command := "printf '%s\\n' " + quoteLaunchArgument(message)
+	return tmuxclient.WorkspaceStartup{Launch: base64.RawURLEncoding.EncodeToString([]byte(command))}
 }
 
-// The installer also uses the plan as a read-only preflight. Only the gateway
-// which has durably claimed the restore gives the managed entries launch code.
-func (manager *Manager) claimRecoveryWorkers(ctx context.Context, recipe *checkpoint, startup map[string]tmuxclient.WorkspaceStartup, dispatched map[string]checkpointAgent, commands map[string]string, counts *api.RecoveryResume) map[string]agentWriter {
-	reserved := make(map[string]agentWriter)
-	for key, agent := range dispatched {
-		target := agent.Resume
-		id := localLaunchID("recovery", recipe.Source.Server.Epoch+"\x00"+key)
-		c := api.AgentConversation{Provider: agent.Provider.String(), Account: target.AccountScope, Thread: target.ID}
-		held, err := manager.claimConversation(ctx, id, c, nil, nil, target.LaunchID)
-		var command string
-		if err == nil && held.Target != nil {
-			err = errors.New("the conversation already has a live worker")
-		} else if err == nil {
-			stateDir := filepath.Dir(manager.recovery.path)
-			worker := workerLaunch{LaunchID: id, ResumeThread: target.ID, CheckpointRestore: true}
-			worker.Key, err = managedworker.SocketKey(stateDir, held.Socket)
-			if err == nil {
-				command, err = worker.command(stateDir, manager.recovery.machine.String(), target.Profile, commands[key])
-			}
-			if err == nil {
-				reserved[key] = held
-			} else {
-				held.NotStarted = true
-				err = errors.Join(err, manager.writeWriter(held))
-			}
-		}
-		// Only a later sample of the worker can authorize another exact resume.
-		dispatched[key] = checkpointAgent{Provider: agent.Provider, Managed: true, Reason: agentruntime.ConversationMetadataUnavailable}
-		if err != nil {
+// A claimed legacy pane restores its terminal layout independently. Only the writer
+// reservation authorizes a detached provider process against its original journal.
+func (manager *Manager) startRecoveryWriters(ctx context.Context, source checkpointSource, resumes map[string]managedRecovery, startup map[string]tmuxclient.WorkspaceStartup, counts *api.RecoveryResume) {
+	for _, key := range slices.Sorted(maps.Keys(resumes)) {
+		resume := resumes[key]
+		id := localLaunchID("recovery", source.Server.Epoch+"\x00"+key)
+		if err := manager.startRecoveryWriter(ctx, id, resume); err != nil {
+			startup[key] = skippedRecoveryStartup(err.Error(), resume.agent, false)
 			counts.SkippedAgentPanes++
 			counts.RequestedPanes--
-			command = skippedRecoveryCommand(err.Error(), agent, false)
 		}
-		startup[key] = tmuxclient.WorkspaceStartup{Launch: base64.RawURLEncoding.EncodeToString([]byte(command)), MayChangeCwd: err == nil}
 	}
-	return reserved
+}
+
+func (manager *Manager) startRecoveryWriter(ctx context.Context, id string, resume managedRecovery) error {
+	target := resume.agent.Resume
+	c := api.AgentConversation{Provider: resume.agent.Provider.String(), Account: target.AccountScope, Thread: target.ID}
+	held, err := manager.claimConversation(ctx, id, c, nil, nil, target.LaunchID)
+	if err != nil {
+		return err
+	}
+	if held.Target != nil {
+		if held.Target.ConversationID == c.Thread {
+			return nil
+		}
+		return errors.New("the conversation still has its original terminal writer")
+	}
+	launch := workerLaunch{LaunchID: id, ResumeThread: c.Thread, ProfileCommand: resume.command, CheckpointRestore: true}
+	launch.Key, err = managedworker.SocketKey(filepath.Dir(manager.recovery.path), held.Socket)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = manager.startManagedProcess(resume.cwd, target.Profile, &launch)
+	}
+	if err != nil {
+		// startManagedProcess only fails before the child has started.
+		held.NotStarted = true
+		return errors.Join(err, manager.writeWriter(held))
+	}
+	return nil
 }

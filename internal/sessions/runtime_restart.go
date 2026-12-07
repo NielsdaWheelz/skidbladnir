@@ -156,7 +156,7 @@ func (restart *RuntimeRestart) validate(ctx context.Context) (checkpoint, error)
 			}
 		}
 	}
-	_, _, _, counts := manager.planRecoveryStartups(ctx, recipe, manager.settings.Load())
+	_, _, counts := manager.planRecoveryStartups(ctx, recipe, manager.settings.Load())
 	if counts.SkippedAgentPanes != 0 || counts.RequestedPanes != len(recipe.Agents) {
 		return checkpoint{}, errors.New("the workspace checkpoint cannot resume every saved agent with the current profiles")
 	}

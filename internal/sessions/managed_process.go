@@ -133,6 +133,33 @@ func (manager *Manager) observeManagedBirth(ctx context.Context, birth agentBirt
 	return birth.Receipt
 }
 
+// A checkpoint owns both the new instance and its original birth before the
+// provider opens. A gateway restart may occur between that dispatch and proof.
+func (held agentWriter) awaitingRecoveryWriter() bool {
+	return held.Target == nil && !held.NotStarted && held.BirthID != "" && held.PID == 0
+}
+
+// Settle only the reserved generation. A later launch, close or handoff owns
+// its own lease even if it reused the original journal socket.
+func (manager *Manager) confirmRecoveryWriter(ctx context.Context, pending agentWriter) (agentWriter, error) {
+	if err := manager.acquire(ctx); err != nil {
+		return agentWriter{}, err
+	}
+	defer manager.release()
+	current, err := manager.readWriter(pending.Conversation)
+	if err != nil {
+		return agentWriter{}, err
+	}
+	if current.LaunchID != pending.LaunchID || !current.awaitingRecoveryWriter() {
+		return current, nil
+	}
+	live, err := manager.detachedWriter(ctx, current, current.LaunchID)
+	if err != nil {
+		return agentWriter{}, err
+	}
+	return live, manager.writeWriter(live)
+}
+
 // ResolveManaged resolves the current app conversation visit and its live writer.
 // The caller can bind a mutation to this result without addressing a terminal.
 func (manager *Manager) ResolveManaged(ctx context.Context, thread string) (Session, error) {
@@ -142,7 +169,7 @@ func (manager *Manager) ResolveManaged(ctx context.Context, thread string) (Sess
 	}
 	conversation := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: owner.Thread}
 	held, err := manager.readWriter(conversation)
-	if err != nil || held.Target == nil || held.Target.ConversationID != thread || held.NotStarted || held.PID == 0 {
+	if err != nil || !held.awaitingRecoveryWriter() && (held.Target == nil || held.Target.ConversationID != thread || held.NotStarted || held.PID == 0) {
 		return Session{}, errWriterUnavailable
 	}
 	live, err := manager.detachedWriter(ctx, held, held.LaunchID)
