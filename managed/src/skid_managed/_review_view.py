@@ -129,7 +129,7 @@ class RecapCheckpoint:
         return cls(*value)
 
 
-class PaneWindow:
+class ConversationWindow:
     """Bounded host state. Durable history contributes positions, never text."""
 
     def __init__(
@@ -137,20 +137,14 @@ class PaneWindow:
         results: Path,
         socket: str,
         lifetime: list[str | int],
-        lines: int | None,
         resumed: bool,
-        *,
-        recap_scope: tuple[str, str] | None = None,
     ) -> None:
         lifetime_hash = hashlib.sha256("\0".join(map(str, lifetime)).encode()).hexdigest()
-        # The gateway's pane sweeper owns only physical terminal lifetimes.
-        prefix = "view" if lines is not None else "session-view"
-        path = results / f"{prefix}-{lifetime_hash}.json"
+        path = results / f"session-view-{lifetime_hash}.json"
         self.path = path
         self.socket = socket
         self.launch_id = os.getenv("SKID_LAUNCH_ID", "")
         self.lifetime = lifetime
-        self.lines = lines
         self.rendered_lines = 0
         self.cut_pending = False
         self.codex_recap: RecapCheckpoint | None = None
@@ -177,12 +171,6 @@ class PaneWindow:
             if not isinstance(account, str):
                 raise ValueError("retained window has no account scope")
             recap = RecapCheckpoint.read(data["codex_recap"]) if "codex_recap" in data else None
-            socket_changed = data.get("socket") != socket
-            if lines is not None and socket_changed and (
-                recap is None or not account or recap_scope != (account, recap.thread)
-            ):
-                self.gaps.add("native_window_unavailable")
-                return
             self.account = account
             self.codex_recap = recap
             cut_pending = data.get("cut_pending", False)
@@ -230,18 +218,6 @@ class PaneWindow:
                         row = None
                         self.gaps.add("provider_projection_unverified")
                 self.items[key] = _retained(key, row, render_end)
-            if socket_changed:
-                # The window is pane-owned, but previous input and ordinary
-                # projection are only loaded for the original socket.
-                assert self.codex_recap is not None
-                root = self.codex_recap.thread
-                self.items = OrderedDict(
-                    (key, entry)
-                    for key, entry in self.items.items()
-                    if key[:2] == ("codex", root) and entry.recap_tag(key) is not None
-                )
-                self.child_scopes.clear()
-                self.gaps.add("native_window_unavailable")
             self.restored = {key for key, entry in self.items.items() if entry.row is not None}
             self.gaps.update(set(data["gaps"]) & GAP_REASONS)
             if path.with_suffix(".pending").exists():
@@ -300,14 +276,6 @@ class PaneWindow:
             return True
         if not oversized or len(position) != 4:
             self.items[position] = entry
-        if rendered and self.lines is not None:
-            # Only complete prints give a lower bound on later terminal lines.
-            # Start and completion can interleave with other native items.
-            depth = self.rendered_lines - self.lines
-            for key, item in list(self.items.items()):
-                if item.row is not None and 0 < item.render_end <= depth:
-                    del self.items[key]
-                    self.restored.discard(key)
         self._trim()
         return self.save()
 
@@ -535,7 +503,7 @@ class ReviewView:
         self.seeks: dict[str, Seek] = {}
 
         self.lock = asyncio.Lock()
-        self.window: PaneWindow | None = None
+        self.window: ConversationWindow | None = None
         self.window_bound = False
         self.context: tuple[str, str] | None = None
         self.provider_account: tuple[str, str] | None = None
@@ -611,7 +579,7 @@ class ReviewView:
                 raise SessionMismatch("managed review window belongs to another visit")
             return
         self.window_bound = True
-        self.window = PaneWindow(results, socket.name, lifetime, None, resumed)
+        self.window = ConversationWindow(results, socket.name, lifetime, resumed)
 
     @property
     def cut_pending(self) -> bool:
@@ -865,7 +833,7 @@ class ReviewView:
             }
         return {}
 
-    def _observe_window(self, position: tuple[str, ...], retain: bool) -> PaneWindow | None:
+    def _observe_window(self, position: tuple[str, ...], retain: bool) -> ConversationWindow | None:
         if self.window is None:
             if retain:
                 self.note_gap("retention_store_unavailable")
