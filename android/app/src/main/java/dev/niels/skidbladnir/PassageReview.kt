@@ -228,7 +228,8 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         return page.interactions().singleOrNull { it.id == decision.id && it.requestId.orEmpty() == decision.requestId.orEmpty() }
     }
 
-    suspend fun poll(expected: ReviewConversation? = latest?.conversation, fullPage: Boolean = false) = pollLock.withLock {
+    suspend fun poll(expected: ReviewConversation? = if (pane.lifetime.conversationId == null) latest?.conversation else null,
+        fullPage: Boolean = false) = pollLock.withLock {
         val prior = latest
         val since = prior?.revision?.takeUnless { fullPage || refreshWindow }
         val delta = !since.isNullOrEmpty() && MANAGED_SESSION_PROTOCOL in prior?.capabilities.orEmpty()
@@ -246,7 +247,17 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             throw failure
         }
         workCurrent = page.session == pane.lifetime && pane.matches(page.target) && !page.epoch.isNullOrEmpty()
-        val retainedPane = page.session == pane.lifetime && page.target == null && page.activity == "offline"
+        val thread = pane.lifetime.conversationId
+        if (thread != null) {
+            val target = page.target
+            val visit = page.conversation
+            val writer = target?.objectAt("foreground")
+            workCurrent = workCurrent && MANAGED_SESSION_PROTOCOL in page.capabilities && page.environmentId == pane.lifetime.machine.encoded &&
+                visit?.thread == thread && target?.word("thread") == thread && !target.word("profile").isNullOrBlank() &&
+                visit.account.isNotBlank() && target.word("account") == visit.account && writer?.word("provider") == visit.provider &&
+                writer.word("pid")?.toLongOrNull()?.let { it > 0 } == true && writer.word("startIdentity")?.matches(Regex("[0-9]{1,20}")) == true
+        }
+        val retainedPane = thread == null && page.session == pane.lifetime && page.target == null && page.activity == "offline"
         if (!(workCurrent || retainedPane) || expected != null && page.conversation != expected) {
             workCurrent = false
             throw ReviewCallFailure(null, CHANGED_PANE_NOTICE)
@@ -284,14 +295,18 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         } else page
         refreshWindow = false
         latest = next
-        if (follow && reveal == null) window = next
+        if (follow && reveal == null) {
+            if (window?.conversation != next.conversation || window?.epoch != next.epoch) bindings = emptyMap()
+            window = next
+        }
     }
 
     /** Resolve sent messages in view to their citations; an unbound send stays plain until observed. */
     suspend fun bind() {
-        if (window?.workId != null) return
-        val conversation = latest?.conversation ?: return
-        val wanted = window?.blocks.orEmpty().mapNotNull { it.item() }.filter { it !in bindings }.distinct().take(16)
+        val displayed = window ?: return
+        if (displayed.workId != null) return
+        val conversation = displayed.conversation ?: return
+        val wanted = displayed.blocks.mapNotNull { it.item() }.filter { it !in bindings }.distinct().take(16)
         if (wanted.isEmpty()) return
         suspend fun fetch(machine: MachineHandle, actions: List<String> = emptyList()) =
             api.read<ReviewBindingResponse>(machine, "POST", listOf("review-bindings"), buildJsonObject {
@@ -315,7 +330,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         val conflicts = responses.flatMap { it.conflicts }.toSet()
         val verified = responses.flatMap { it.bindings }.groupBy { ReviewBindingItem(it.turn, it.item) }
             .mapNotNull { (key, values) -> values.distinct().singleOrNull()?.takeIf { key !in conflicts }?.let { key to it } }
-        bindings = (bindings - conflicts) + verified
+        if (window?.conversation == conversation && window?.epoch == displayed.epoch) bindings = (bindings - conflicts) + verified
     }
 
     /** Reading away from the live end stops following; returning to it resumes. */
