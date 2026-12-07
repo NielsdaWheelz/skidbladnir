@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateListOf
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -287,7 +288,15 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                 result = GatewayClient.agentLaunch(destination, launchId)
             }
         }
-        val receipt = (result as? GatewayResult.Success)?.value ?: return unknown()
+        // A claimed birth is still starting. Observe this id without submitting a second launch.
+        val receipt = withTimeoutOrNull(12_000L) {
+            var current = (result as? GatewayResult.Success)?.value
+            while (current?.mode == choice.mode.wire && current.state == "claimed") {
+                delay(300)
+                current = (GatewayClient.agentLaunch(destination, launchId) as? GatewayResult.Success)?.value
+            }
+            current
+        } ?: return unknown()
         if (receipt.mode != choice.mode.wire) return unknown()
         val refusal = receipt.refusal()
         if (refusal != null && receipt.terminal == null) {
