@@ -1,0 +1,227 @@
+"""Run a stock subscriber conversation through the release-owned T3 ACP bridge."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import sys
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from ._input_attachments import ComposedInput, Input
+from ._limits import _MAX_FINAL_TEXT_BYTES
+from ._process import ManagedProcess, ProcessLimits
+from ._review_items import block
+from ._session_interaction import SessionInteraction
+from .errors import LaunchRefused, ProtocolDefect, UnsupportedCapability
+from .worker import Outcome
+
+
+class AntigravityWorker:
+    """The live ACP connection owns pending decisions even when every viewer leaves."""
+
+    attachment_provider = "Antigravity"
+    attachment_types: tuple[str, ...] = ()
+    attention = None
+    can_steer = False
+    blocking_question = False
+    prompt_suggestion = None
+    root_id = None  # ACP permissions need no inferred native root.
+
+    def __init__(
+        self, process: ManagedProcess, session: SessionInteraction, cwd: Path, opened: dict[str, Any]
+    ) -> None:
+        self.process = process
+        self.session = session
+        self.review_workspace = str(cwd)
+        self.thread_id: str = opened["thread"]
+        self.model: str = opened.get("model") or ""
+        self.effort: str = opened.get("effort") or ""
+        self._active = False
+        self._unknown = False
+        self._last_result: tuple[str, Outcome] | None = None
+        self.permits: Callable[[str], bool] = lambda _operation: False
+
+    @property
+    def connected(self) -> bool:
+        return not self._unknown and self.process.returncode is None
+
+    def busy(self) -> bool:
+        return self._active
+
+    def input_blocked(self) -> bool:
+        return not self.connected
+
+    def qualification_settings(self) -> dict[str, object]:
+        return {"model": self.model, "effort": self.effort, "model_provider": "oauth-personal"}
+
+    async def capture_settings(self) -> dict[str, object]:
+        return self.qualification_settings()
+
+    def delegation_modes(self) -> None:
+        return None
+
+    def commands_catalog(self) -> list[dict[str, str]]:
+        return []
+
+    def available_actions(self) -> list[dict[str, Any]]:
+        return []
+
+    def work(self) -> list[dict[str, Any]]:
+        return []
+
+    def live_blocks(self) -> list[dict[str, Any]]:
+        return []
+
+    def validate_input(self, prompt: Input, operation: str, /) -> None:
+        if operation not in ("send", "start") or not self.permits("send"):
+            raise UnsupportedCapability("Direct Antigravity input is unavailable")
+        if isinstance(prompt, ComposedInput) and (prompt.attachments or prompt.has_files or prompt.additional_context):
+            raise UnsupportedCapability("Antigravity attachment delivery is unqualified")
+
+    async def page(self, cursor: str, direction: str = "asc", *, work_id: str = "") -> dict[str, Any]:
+        # ACP resume returns the same provider conversation without replay. The app
+        # journal retains Skid turns. Never report a complete imported native archive.
+        return {"blocks": [], "next_cursor": "", "gaps": ["native_history_unavailable"]}
+
+    async def result_for_turn(self, root: str, /) -> Outcome:
+        if self._last_result and self._last_result[0] == root:
+            return self._last_result[1]
+        return Outcome("unknown", "provider_lost")
+
+    async def retire_if_idle(self) -> bool:
+        return not self.busy()
+
+    async def run(self, prompt: Input, admitted: Callable[[str, str], None], action: str) -> Outcome:
+        if self.busy() or not self.connected:
+            return Outcome("failed", "busy" if self.busy() else "unavailable")
+        self.validate_input(prompt, "send")
+        text = prompt.text if isinstance(prompt, ComposedInput) else prompt
+        self._active = True
+        answers: set[asyncio.Task[None]] = set()
+        try:
+            await _send(self.process, {"op": "prompt", "action": action, "text": text})
+            while True:
+                event = await _event(self.process)
+                if event.get("action") != action:
+                    raise ProtocolDefect("Antigravity reported an unrelated action")
+                kind = event["event"]
+                if kind == "permission":
+                    task = asyncio.create_task(self._answer(action, event))
+                    answers.add(task)
+                elif kind == "answer_written":
+                    self.session.answer_submitted(event["request"])
+                elif kind == "text":
+                    self.session.review_view.observe_output(
+                        "antigravity", self.thread_id, "", event["text"]
+                    )
+                    self.session.changed()
+                elif kind == "finished" and event.get("thread") == self.thread_id:
+                    # The provider's response to this exact wire request proves
+                    # acceptance. Its connection-scoped address cannot resume or stop a later turn.
+                    wire = event["prompt"]
+                    if event["stopReason"] != "end_turn" or not event.get("item"):
+                        return Outcome("unknown", "provider_outcome_unconfirmed")
+                    result = Outcome("answered", answer=event["text"])
+                    self._last_result = wire, result
+                    admitted(wire, wire)
+                    self.session.review_view.observe(
+                        block("antigravity", self.thread_id, wire, event["item"], "assistant",
+                              hashlib.sha256(event["text"].encode()).hexdigest(), event["text"]),
+                        retain=True, rendered=True,
+                    )
+                    return result
+                elif kind == "refused":
+                    return Outcome("failed", "provider_refused")
+                else:
+                    self._unknown = True
+                    return Outcome("unknown", "provider_lost")
+        except (ProtocolDefect, OSError, RuntimeError, ValueError, KeyError):
+            self._unknown = True
+            return Outcome("unknown", "provider_lost")
+        finally:
+            self._active = False
+            for task in answers:
+                task.cancel()
+            await asyncio.gather(*answers, return_exceptions=True)
+
+    async def _answer(self, action: str, event: dict[str, Any]) -> None:
+        options = event["options"]
+        choices = tuple(option["optionId"] for option in options)
+        labels = " · ".join(f"{o['optionId']} ({o['name']})" for o in options)
+        try:
+            choice, _ = await self.session.ask(
+                "approval", event["tool"], labels, choices.__contains__,
+                operation="request.answer", request_id=event["request"], choices=choices,
+            )
+            await _send(self.process, {
+                "op": "answer", "action": action, "request": event["request"], "choice": choice,
+            })
+        except (OSError, RuntimeError):
+            self._unknown = True
+            await self.process.close()
+
+
+async def _send(process: ManagedProcess, value: Mapping[str, object]) -> None:
+    await process.send(json.dumps(value, separators=(",", ":")).encode() + b"\n")
+
+
+async def _event(process: ManagedProcess) -> dict[str, Any]:
+    raw = await process.stdout.readline()
+    if not raw:
+        raise ProtocolDefect("The Antigravity bridge closed its connection")
+    value = json.loads(raw)
+    if not isinstance(value, dict) or not isinstance(value.get("event"), str):
+        raise ProtocolDefect("Invalid Antigravity bridge event")
+    return value
+
+
+@asynccontextmanager
+async def open_antigravity(
+    executable: Path,
+    cwd: Path,
+    session: SessionInteraction,
+    *,
+    home: Path,
+    expected_account: str,
+    executable_sha256: str,
+    tier: str,
+    grant: str,
+    model: str | None = None,
+    effort: str | None = None,
+    resume: str | None = None,
+) -> AsyncIterator[AntigravityWorker]:
+    libexec = Path(sys.executable).resolve().parent.parent / "libexec"
+    process = await ManagedProcess.spawn(
+        (str(libexec / "skid-workflow-node"), str(libexec / "skid-agy.mjs")),
+        cwd=cwd, environment={"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        limits=ProcessLimits(max_stderr_bytes=64 << 10, termination_grace_seconds=2.0),
+        stdout_line_limit=6 * _MAX_FINAL_TEXT_BYTES + 4096,
+    )
+    try:
+        await _send(process, {
+            "op": "open", "cwd": str(cwd), "home": str(home), "executable": str(executable),
+            "sha256": executable_sha256, "expectedAccount": expected_account,
+            "tier": tier, "billing": "included", "grant": grant,
+            "model": model, "effort": effort, "resume": resume,
+        })
+        opened = await _event(process)
+        if opened.get("event") != "opened" or not opened.get("thread"):
+            raise LaunchRefused(opened.get("reason") or "antigravity_open_unverified")
+        if resume and opened["thread"] != resume:
+            raise ProtocolDefect("Antigravity resumed a different conversation")
+        if session.bind_native_view:
+            session.bind_native_view(opened["thread"])
+        yield AntigravityWorker(process, session, cwd, opened)
+    finally:
+        try:
+            if process.returncode is None:
+                await _send(process, {"op": "close"})
+                async with asyncio.timeout(4):
+                    await process.wait()
+        except (OSError, RuntimeError, TimeoutError):
+            pass
+        finally:
+            await process.close()

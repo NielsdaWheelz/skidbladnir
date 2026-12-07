@@ -6,6 +6,7 @@
   "dependencies": {
     "@effect/platform-node": "4.1.5",
     "character-entities": "2.0.2",
+    "diff": "8.0.3",
     "dompurify": "3.4.17",
     "effect": "4.1.5",
     "entities": "8.1.0",
@@ -14,6 +15,7 @@
     "jszip": "3.10.1",
     "pele": "1.8.0",
     "saxes": "6.0.0",
+    "yaml": "2.9.0",
     "yauzl": "3.4.0"
   },
   "devDependencies": {

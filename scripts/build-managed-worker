@@ -134,8 +134,25 @@ def build_workflows(project, platform, cache, scratch, root):
         env["LD_LIBRARY_PATH"] = str(libs) + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
     libexec = root / "libexec"
     libexec.mkdir()
+    revision = "bc0f04da94f64b5e487c598761a43b4cf06b2ac9"
+    source = download(cache, f"t3-{revision}.tar.gz",
+                      f"https://codeload.github.com/pingdotgg/t3code/tar.gz/{revision}",
+                      "1a234934195f86a9dee5c4312a31255494de2e42ea0a22a0bf19cc0aade541ac")
+    upstream = scratch / f"t3code-{revision}"
+    with tarfile.open(source, "r:gz") as archive:
+        for member in archive:
+            if not member.isfile():
+                continue
+            relative = Path(member.name).relative_to(upstream.name)
+            if relative.parts[0] in ("packages", "apps") and (
+                relative.parts[0] == "packages"
+                or relative.parts[:3] == ("apps", "server", "src")
+                or str(relative) == "apps/server/package.json"
+            ) or str(relative) in ("LICENSE", "tsconfig.base.json"):
+                archive.extract(member, scratch, filter="data")
     subprocess.run([project / "workflows/build", libexec], check=True, env={
         **env,
+        "T3_AGY_SOURCE": str(upstream),
         "NODE": str(builder / "bin/node"),
         "NPM": str(builder / "lib/node_modules/npm/bin/npm-cli.js"),
         "PATH": str(builder / "bin") + os.pathsep + os.environ.get("PATH", os.defpath),
