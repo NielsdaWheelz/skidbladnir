@@ -190,14 +190,14 @@ var claudeFailureText = regexp.MustCompile(`^(?:API Error(?:$|:| \()|There's an 
 
 // claudeNotice reads the last transcript block above the composer or turn
 // duration row. A later prompt or turn displaces an older marker.
-func claudeNotice(screen *claudeScreen, top int) string {
+func claudeNotice(screen *claudeScreen, top int) api.Notice {
 	row := claudeMargin(screen, top)
 	line, ok := screen.line(row)
 	if !ok {
 		return ""
 	}
 	if line.col == 2 && strings.HasPrefix(line.plain, "  ⎿  Interrupted") {
-		return "interrupted"
+		return api.NoticeInterrupted
 	}
 	if line.col == 0 && strings.HasPrefix(line.plain, "✻ ") && claudeCompletion(line.plain[len("✻ "):]) {
 		row--
@@ -230,7 +230,7 @@ func claudeNotice(screen *claudeScreen, top int) string {
 				continue // wrapped user input retains its background
 			}
 			if strings.HasPrefix(prompt.plain, "❯ ") && (auto || prompt.plain == "❯ /compact" || strings.HasPrefix(prompt.plain, "❯ /compact ")) {
-				return "error"
+				return api.NoticeError
 			}
 			return ""
 		}
@@ -253,7 +253,7 @@ func claudeNotice(screen *claudeScreen, top int) string {
 	}) {
 		return ""
 	}
-	return "error"
+	return api.NoticeError
 }
 
 // claudeInput reads the ordinary composer's input row and its continuation

@@ -7,12 +7,13 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
-// TerminalStatus describes one managed-worker observation, or the reason
-// the worker's state is unknown. Activity and interaction do not settle work.
+// TerminalStatus describes one agent observation or why it is unknown.
+// Activity and interaction do not settle work.
 type TerminalStatus struct {
 	Native      *NativeStatus   `json:"native,omitempty"`
 	Activity    Activity        `json:"activity"`
 	Interaction Interaction     `json:"interaction"`
+	Notice      Notice          `json:"notice,omitempty"`
 	Source      StatusSource    `json:"source"`
 	Reason      StatusReason    `json:"reason"`
 	Attention   Attention       `json:"attention,omitzero"`
@@ -36,22 +37,32 @@ func (d PendingDecision) Valid() bool {
 type Activity string
 
 const (
-	ActivityWorking Activity = "working"
-	ActivityIdle    Activity = "idle"
-	ActivityUnknown Activity = "unknown"
+	ActivityStarting Activity = "starting"
+	ActivityWorking  Activity = "working"
+	ActivityIdle     Activity = "idle"
+	ActivityUnknown  Activity = "unknown"
 )
 
 type Interaction string
 
 const (
-	InteractionNone       Interaction = "none"
-	InteractionPermission Interaction = "permission"
-	InteractionQuestion   Interaction = "question"
-	InteractionUnknown    Interaction = "unknown"
+	InteractionNone         Interaction = "none"
+	InteractionPermission   Interaction = "permission"
+	InteractionQuestion     Interaction = "question"
+	InteractionConfirmation Interaction = "confirmation"
+	InteractionInput        Interaction = "input"
+	InteractionSetup        Interaction = "setup"
+	InteractionMenu         Interaction = "menu"
+	InteractionUnknown      Interaction = "unknown"
 )
 
 func (interaction Interaction) Request() bool {
-	return interaction == InteractionPermission || interaction == InteractionQuestion
+	switch interaction {
+	case InteractionPermission, InteractionQuestion, InteractionConfirmation, InteractionInput, InteractionSetup:
+		return true
+	default:
+		return false
+	}
 }
 
 func (interaction Interaction) RequestText() string {
@@ -60,8 +71,34 @@ func (interaction Interaction) RequestText() string {
 		return "needs permission"
 	case InteractionQuestion:
 		return "needs answer"
+	case InteractionConfirmation:
+		return "needs review"
+	case InteractionInput:
+		return "needs input"
+	case InteractionSetup:
+		return "needs setup"
 	default:
 		panic("request without content")
+	}
+}
+
+// Notice is an abnormal end displayed in the latest native turn.
+type Notice string
+
+const (
+	NoticeError       Notice = "error"
+	NoticeInterrupted Notice = "interrupted"
+)
+
+// Text names a displayed notice.
+func (n Notice) Text() string {
+	switch n {
+	case NoticeError:
+		return "error shown"
+	case NoticeInterrupted:
+		return "interruption shown"
+	default:
+		return ""
 	}
 }
 
@@ -69,6 +106,7 @@ type StatusSource string
 
 const (
 	SourceNative      StatusSource = "native"
+	SourceScreen      StatusSource = "screen"
 	SourceTerminal    StatusSource = "terminal"
 	SourceUnavailable StatusSource = "unavailable"
 )
@@ -79,6 +117,9 @@ const (
 	ReasonLayoutUnknown        StatusReason = "layout_unknown"
 	ReasonNativeUnobserved     StatusReason = "native_unobserved"
 	ReasonRecognized           StatusReason = "recognized"
+	ReasonPartial              StatusReason = "partial"
+	ReasonEvidenceClipped      StatusReason = "evidence_clipped"
+	ReasonEvidenceConflict     StatusReason = "evidence_conflict"
 	ReasonProviderUnrecognized StatusReason = "provider_unrecognized"
 	ReasonRemoteContext        StatusReason = "remote_context"
 	ReasonObservationTimeout   StatusReason = "observation_timeout"
@@ -89,6 +130,38 @@ const (
 
 // Valid checks the closed public status contract before a client acts on it.
 func (status TerminalStatus) Valid() bool {
+	if status.Source == SourceScreen {
+		if status.Native != nil || status.Attention != (Attention{}) || status.Decision != (PendingDecision{}) {
+			return false
+		}
+		switch status.Activity {
+		case ActivityStarting, ActivityWorking, ActivityIdle, ActivityUnknown:
+		default:
+			return false
+		}
+		if status.Interaction != InteractionNone && status.Interaction != InteractionUnknown &&
+			status.Interaction != InteractionMenu && !status.Interaction.Request() {
+			return false
+		}
+		if status.Notice != "" && status.Notice != NoticeError && status.Notice != NoticeInterrupted {
+			return false
+		}
+		activity, interaction := status.Activity != ActivityUnknown, status.Interaction != InteractionUnknown
+		switch status.Reason {
+		case ReasonRecognized:
+			return activity && interaction
+		case ReasonPartial:
+			return activity != interaction
+		case ReasonLayoutUnknown:
+			return !activity && !interaction
+		case ReasonEvidenceClipped, ReasonEvidenceConflict:
+			return !activity || !interaction
+		}
+		return false
+	}
+	if status.Notice != "" {
+		return false
+	}
 	if status.Source == SourceNative {
 		if status.Attention != (Attention{}) || status.Decision != (PendingDecision{}) {
 			return false
@@ -105,14 +178,15 @@ func (status TerminalStatus) Valid() bool {
 		return false
 	}
 	attention := status.Attention
-	if status.Decision != (PendingDecision{}) && (!status.Decision.Valid() || !status.Interaction.Request()) {
+	workerRequest := status.Interaction == InteractionPermission || status.Interaction == InteractionQuestion
+	if status.Decision != (PendingDecision{}) && (!status.Decision.Valid() || !workerRequest) {
 		return false
 	}
 	switch status.Reason {
 	case ReasonRecognized:
 		return status.Source == SourceTerminal &&
 			(status.Activity == ActivityIdle || status.Activity == ActivityWorking) &&
-			(status.Interaction == InteractionNone || status.Interaction.Request()) &&
+			(status.Interaction == InteractionNone || workerRequest) &&
 			attention.valid()
 	case ReasonWorkerUnavailable:
 		return status.Source == SourceUnavailable && status.Activity == ActivityUnknown &&
@@ -129,6 +203,24 @@ func (status TerminalStatus) Valid() bool {
 		return false
 	}
 	return status.Activity == ActivityUnknown && status.Interaction == InteractionUnknown && attention == (Attention{})
+}
+
+// ForProtocol preserves native screen facts for negotiated readers. Older
+// readers can represent only a fully identified turn state and interaction.
+func (status TerminalStatus) ForProtocol(protocol string) TerminalStatus {
+	if status.Source != SourceScreen || protocol == ScreenStatusProtocol {
+		return status
+	}
+	interaction := status.Interaction
+	switch interaction {
+	case InteractionConfirmation, InteractionInput, InteractionSetup:
+		interaction = InteractionQuestion
+	}
+	if (status.Activity == ActivityIdle || status.Activity == ActivityWorking) &&
+		(interaction == InteractionNone || interaction == InteractionPermission || interaction == InteractionQuestion) {
+		return TerminalStatus{Activity: status.Activity, Interaction: interaction, Source: SourceTerminal, Reason: ReasonRecognized}
+	}
+	return UnknownStatus(ReasonLayoutUnknown)
 }
 
 // UnknownStatus records an unknown observation without a worker report.
@@ -171,7 +263,7 @@ type StatusPresentation struct {
 }
 
 // PresentStatus renders a status. A zero clock keeps the absolute timestamp on the wire.
-func PresentStatus(status TerminalStatus, localAgent bool, now time.Time) StatusPresentation {
+func PresentStatus(status TerminalStatus, localAgent bool, open SessionOpen, now time.Time) StatusPresentation {
 	if !status.Valid() {
 		panic("invalid terminal status") // justify-defect: producers and fleet clients enforce Valid.
 	}
@@ -189,16 +281,36 @@ func PresentStatus(status TerminalStatus, localAgent bool, now time.Time) Status
 		view.Sign, view.Label, view.WorkContinues = SignRequest, status.Interaction.RequestText(), working
 		if attentionLabel != "" {
 			view.Detail = status.Attention.Text()
+		} else if status.Notice != "" {
+			view.Detail = status.Notice.Text()
 		}
-	case working:
-		view.Sign, view.Label = SignWorking, "working"
+	case status.Notice != "":
+		view.Sign, view.Label, view.WorkContinues = SignTerminal, status.Notice.Text(), working
+		if status.Notice == NoticeError {
+			view.Sign = SignError
+		}
+		if status.Interaction == InteractionMenu {
+			view.Detail = "menu open"
+		}
+	case status.Interaction == InteractionMenu:
+		view.Sign, view.Label, view.WorkContinues = SignTerminal, "menu open", working
+	case working || status.Activity == ActivityStarting:
+		view.Sign, view.Label = SignWorking, string(status.Activity)
 	case status.Activity == ActivityIdle && status.Interaction == InteractionNone:
 		view.Sign, view.Label = SignIdle, "idle"
+	case status.Activity == ActivityIdle && status.Interaction == InteractionUnknown:
+		view.Sign, view.Label, view.Detail = SignUnknown, "idle", "input state unknown"
+	case status.Source == SourceScreen && status.Interaction == InteractionNone:
+		view.Sign, view.Label = SignUnknown, "activity unknown"
 	default:
 		view.Sign, view.Label = SignUnknown, "status unknown"
 	}
-	if localAgent && (status.Source == SourceTerminal || attentionLabel != "") {
-		view.Evidence = "worker status"
+	if localAgent && (status.Source == SourceScreen || status.Source == SourceTerminal || attentionLabel != "") {
+		if status.Source != SourceScreen && open.Kind == "managed" {
+			view.Evidence = "worker status"
+		} else {
+			view.Evidence = "inferred from terminal"
+		}
 	}
 	if status.Source == SourceNative {
 		view.Evidence = "native agy"
@@ -235,6 +347,12 @@ func PresentStatus(status TerminalStatus, localAgent bool, now time.Time) Status
 		view.Detail += "work continues"
 	}
 	switch status.Reason {
+	case ReasonPartial:
+		view.Reason = "only part of the terminal status is visible"
+	case ReasonEvidenceClipped:
+		view.Reason = "required screen region clipped"
+	case ReasonEvidenceConflict:
+		view.Reason = "current screen signals conflict"
 	case ReasonLayoutUnknown:
 		view.Reason = "stock terminal layout unrecognized"
 	case ReasonRecognized:

@@ -19,8 +19,7 @@ const (
 
 // reading is what one grammar read on a screen: each dimension's value, or the
 // cause it stayed unknown; the composer; and the rules that decided them, in
-// grammar order. A grammar returns a reading, never a status, so only detect
-// chooses the reason and every detection is a valid successful terminal status.
+// grammar order. The reason reports how much the screen established.
 type reading struct {
 	activity         api.Activity
 	activityCause    unknownCause // given only when activity is unknown
@@ -28,7 +27,7 @@ type reading struct {
 	interactionCause unknownCause // given only when interaction is unknown
 	composer         composer
 
-	notice string // the latest turn's abnormal end; zero is none
+	notice api.Notice // the latest turn's abnormal end; zero is none
 
 	rules []string
 }
@@ -57,16 +56,20 @@ func readProvider(provider agentruntime.Provider, parsed screen) reading {
 	return unknownReading(causeUnrecognized)
 }
 
-// The stock screen has more dialog types than the managed decision protocol.
-// A terminal dialog remains an observation and never issues a decision receipt.
+// Screen evidence is independent across dimensions. A dialog can cover the
+// turn indicator while still proving a request for input.
 func (read reading) status() api.TerminalStatus {
-	activity, interaction := read.activity, read.interaction
-	switch interaction {
-	case "confirmation", "input", "setup":
-		interaction = api.InteractionQuestion
+	activityUnknown, interactionUnknown := read.activity == api.ActivityUnknown, read.interaction == api.InteractionUnknown
+	reason := api.ReasonRecognized
+	switch {
+	case activityUnknown && read.activityCause == causeConflict || interactionUnknown && read.interactionCause == causeConflict:
+		reason = api.ReasonEvidenceConflict
+	case activityUnknown && read.activityCause == causeClipped || interactionUnknown && read.interactionCause == causeClipped:
+		reason = api.ReasonEvidenceClipped
+	case activityUnknown && interactionUnknown:
+		reason = api.ReasonLayoutUnknown
+	case activityUnknown || interactionUnknown:
+		reason = api.ReasonPartial
 	}
-	if (activity == api.ActivityIdle || activity == api.ActivityWorking) && (interaction == api.InteractionNone || interaction.Request()) {
-		return api.TerminalStatus{Activity: activity, Interaction: interaction, Source: api.SourceTerminal, Reason: api.ReasonRecognized}
-	}
-	return api.UnknownStatus(api.ReasonLayoutUnknown)
+	return api.TerminalStatus{Activity: read.activity, Interaction: read.interaction, Notice: read.notice, Source: api.SourceScreen, Reason: reason}
 }

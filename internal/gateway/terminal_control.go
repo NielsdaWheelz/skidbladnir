@@ -158,6 +158,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		if err == nil {
 			err = gateway.supplementReviewControls(ctx, inspected.Review)
 		}
+		inspected.TerminalStatus = inspected.TerminalStatus.ForProtocol(request.Header.Get(api.StatusProtocolHeader))
 		result = inspected
 	case "read":
 		limit := 16384

@@ -76,6 +76,9 @@ func success(value any) Result {
 }
 
 type Client struct {
+	// LegacyStatus selects v0.38 status for existing CLI JSON consumers.
+	// Set it before using the client.
+	LegacyStatus   bool
 	triageSync     atomic.Bool
 	quotaLocal     fleet.Local
 	peers          []peer
@@ -826,6 +829,9 @@ func (client *Client) openResponse(ctx context.Context, target peer, operation s
 	request.Header.Set("Skidbladnir-Machine", target.Machine)
 	request.Header.Set("Accept", accept)
 	request.Header.Set(api.PassageProtocolHeader, api.PassageProtocol)
+	if !client.LegacyStatus {
+		request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)
+	}
 	if reader != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

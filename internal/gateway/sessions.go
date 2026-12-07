@@ -84,8 +84,9 @@ func (gateway *Gateway) listSessions(writer http.ResponseWriter, request *http.R
 	for index, profile := range inventory.Profiles {
 		document.Profiles[index] = apiProfile(profile)
 	}
+	statusProtocol := request.Header.Get(api.StatusProtocolHeader)
 	for index, session := range inventory.Sessions {
-		document.Sessions[index] = apiSession(session)
+		document.Sessions[index] = apiSession(session, statusProtocol)
 	}
 	// The five-second budget covers enrichment and projection: a late inventory fails whole.
 	if ctx.Err() != nil {
@@ -101,6 +102,7 @@ func (gateway *Gateway) listSessions(writer http.ResponseWriter, request *http.R
 	slices.SortFunc(document.Sessions, func(a, b api.Session) int {
 		return api.CompareSessionAddresses(address(a), address(b))
 	})
+	writer.Header().Add("Vary", api.StatusProtocolHeader)
 	writeJSON(writer, http.StatusOK, document, nil)
 }
 
@@ -148,7 +150,7 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		Group:            label,
 	}
 	created, err := gateway.sessions.CreateTerminal(request.Context(), create)
-	gateway.completeCreation(request.Context(), writer, created, err, startedAt)
+	gateway.completeCreation(writer, request, created, err, startedAt)
 }
 
 func (gateway *Gateway) createShell(writer http.ResponseWriter, request *http.Request) {
@@ -162,10 +164,11 @@ func (gateway *Gateway) createShell(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	created, err := gateway.sessions.CreateShell(request.Context(), sessions.ShellInput{TmuxID: request.PathValue("tmuxId"), IdentityToken: input.IdentityToken})
-	gateway.completeCreation(request.Context(), writer, created, err, startedAt)
+	gateway.completeCreation(writer, request, created, err, startedAt)
 }
 
-func (gateway *Gateway) completeCreation(ctx context.Context, writer http.ResponseWriter, created sessions.ObservedSession, err error, startedAt time.Time) {
+func (gateway *Gateway) completeCreation(writer http.ResponseWriter, request *http.Request, created sessions.ObservedSession, err error, startedAt time.Time) {
+	ctx := request.Context()
 	if errors.Is(err, sessions.ErrCreateDispatchUnknown) {
 		failure := errorInternal
 		failure.Dispatch = "unknown"
@@ -189,7 +192,7 @@ func (gateway *Gateway) completeCreation(ctx context.Context, writer http.Respon
 		attrs = append(attrs, "skidbladnir.session.launch_profile", string(created.Session.LaunchProfile))
 	}
 	gateway.logger.Info("Session.Created", attrs...)
-	writeJSON(writer, http.StatusCreated, api.ObservedSession{ObservedAt: created.ObservedAt.UTC(), Session: apiSession(created.Session)}, nil)
+	writeJSON(writer, http.StatusCreated, api.ObservedSession{ObservedAt: created.ObservedAt.UTC(), Session: apiSession(created.Session, request.Header.Get(api.StatusProtocolHeader))}, nil)
 }
 
 func (gateway *Gateway) killSession(writer http.ResponseWriter, request *http.Request) {
@@ -315,10 +318,11 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 	return wire
 }
 
-func apiSession(session sessions.Session) api.Session {
+func apiSession(session sessions.Session, statusProtocol string) api.Session {
 	open := session.Open()
+	status := session.TerminalStatus.ForProtocol(statusProtocol)
 	wire := api.Session{Open: open, RawPanes: session.RawPanes, Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
-		TerminalStatus:  session.TerminalStatus,
+		TerminalStatus:  status,
 		Connection:      session.Connection,
 		TmuxID:          session.TmuxID,
 		ActivePaneID:    session.ActivePaneID,
@@ -332,7 +336,7 @@ func apiSession(session sessions.Session) api.Session {
 		CWD:             session.CWD,
 		ActiveCommand:   session.ActiveCommand,
 		AttachedClients: session.AttachedClients,
-		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil, time.Time{}),
+		Status:          api.PresentStatus(status, session.Agent != nil, open, time.Time{}),
 	}
 	if agent := session.Agent; agent != nil {
 		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}

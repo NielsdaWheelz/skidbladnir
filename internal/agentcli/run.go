@@ -115,6 +115,8 @@ output and exit
   ordinary output uses short handles and machine labels
   --json emits one full structured envelope, including captured refs, and
   preserves structured results and errors; -- separates literal operands
+  session commands accept --json=screen/1 for independent native activity,
+  interaction and notices. plain --json keeps the v0.38 status contract.
   confirmed terminal input earns exit 0; stopping remains unconfirmed.
   any failure, unknown delivery, a partial start, list or close, and an
   unmatched wait exit 1; invalid input or a missing tty exits 2.
@@ -539,6 +541,7 @@ type command struct {
 	request               fleetclient.Request
 	config                string
 	json, stdin, delegate bool
+	screenStatus          bool
 	lastResponse          bool
 	diffEdits             bool
 	diffTurn, diffCursor  string
@@ -583,7 +586,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--confirm", "--comment-history", "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment":
+		case "--json":
+			if attached && argument != api.ScreenStatusProtocol {
+				return nil, errors.New("unsupported json status protocol")
+			}
+		case "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
@@ -658,6 +665,7 @@ func parse(args []string) (command, error) {
 	values := optionValues{}
 	operands, err := values.scan(args, &result.request, &result.attachments)
 	result.json = values.has("--json") // preserve the format on a later parse error
+	result.screenStatus = values["--json"] == api.ScreenStatusProtocol
 	if err != nil {
 		return result, err
 	}
@@ -1435,7 +1443,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			if arg == "--" {
 				break
 			}
-			if arg == "--json" {
+			if arg == "--json" || strings.HasPrefix(arg, "--json=") {
 				parsed.json = true
 			}
 		}
@@ -1597,6 +1605,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err != nil {
 		return report(fleetclient.Failed("configuration_invalid", "not_sent"))
 	}
+	client.LegacyStatus = parsed.json && !parsed.screenStatus
 	if parsed.request.Operation == "" {
 		return launchBrowser(ctx, config, stdin.(*os.File), stdout.(*os.File), stderr)
 	}

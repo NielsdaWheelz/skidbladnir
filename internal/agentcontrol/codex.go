@@ -11,6 +11,9 @@ import (
 // codexElapsed is the status row's elapsed time (fmt_elapsed_compact).
 const codexElapsed = `\d+s|\d+m \d\ds|\d+h \d\dm \d\ds`
 
+// A completion clock may include a calendar date.
+const codexClockPattern = `((Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(, \d{4})? at )?\d{1,2}:\d\d`
+
 var (
 	codexRed     = color{kind: colorPalette, value: 1}
 	codexMagenta = color{kind: colorPalette, value: 5}
@@ -24,7 +27,9 @@ var (
 	codexCutGroup = regexp.MustCompile(`^(\d*|\d+m( \d{0,2})?|\d+h( \d{0,2}| \d\dm( \d{0,2})?)?|(` + codexElapsed + `)( |\)| •.*)?)$`)
 	// codexClock starts a completion separator without its `Worked for` part:
 	// an optional date, then the 12- or 24-hour clock time.
-	codexClock = regexp.MustCompile(`^((Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(, \d{4})? at )?\d{1,2}:\d\d`)
+	codexClock = regexp.MustCompile(`^` + codexClockPattern)
+	// A fullscreen turn disclosure starts with a complete duration or clock.
+	codexCompletion = regexp.MustCompile(`^(Worked for (<1s|(\d+h )?(\d+m )?\d+s)|` + codexClockPattern + `( [AP]M)?)$`)
 	// codexImageLabels is a row of attached-image labels.
 	codexImageLabels = regexp.MustCompile(`^\[Image #\d+\]( \[Image #\d+\])*$`)
 	// codexQuestionCount is the collapsed async questions' bold count.
@@ -485,23 +490,28 @@ type codexBand struct {
 // reads the composer (4), the interaction (2.1), the activity (3) and the
 // notice (2.9) from it.
 func codexComposer(screen screen, end int) (reading, bool) {
-	// F is the run of non-blank rows ending at E: the status line wraps;
-	// B, the blank row above it, is the composer's bottom padding; C is the first
-	// column-0 row above B over blank and indented rows. The last rule, so a
-	// dropped row this anchoring needs leaves the screen clipped; an
-	// unparseable one is no B or C, so the screen is unrecognized.
+	// Below the composer the status line and hints can wrap.
+	// Codex can draw a horizontal border in each padding row when the
+	// terminal background is unknown. Match the two borders as a pair.
 	footerFirst := end
-	for footerFirst > 0 && screen.rows[footerFirst-1].presence == rowParsed && !screen.rows[footerFirst-1].blank() {
+	for footerFirst > 0 {
+		line := screen.rows[footerFirst-1]
+		if line.presence != rowParsed || line.blank() || codexBorder(line, screen.width) {
+			break
+		}
 		footerFirst--
-	}
-	if footerFirst == 0 {
-		return reading{}, false
 	}
 	padding := footerFirst - 1
 	switch {
+	case padding < 0:
+		return reading{}, false
 	case screen.rows[padding].presence == rowAbsent:
 		return unknownReading(causeClipped), true
-	case !screen.rows[padding].blank():
+	case screen.rows[padding].presence == rowUnparseable:
+		return reading{}, false
+	}
+	bordered := !screen.rows[padding].blank()
+	if bordered && slices.ContainsFunc(screen.rows[footerFirst:end+1], func(line row) bool { return !codexIndented(line) }) {
 		return reading{}, false
 	}
 	inputRow := padding - 1
@@ -572,6 +582,13 @@ func codexComposer(screen screen, end int) (reading, bool) {
 	if band.images {
 		start-- // the padding row above the image rows
 	}
+	top := codexRow(screen, start+1)
+	if bordered && !slices.Equal(top.cells, screen.rows[padding].cells) {
+		if top.presence == rowAbsent {
+			return unknownReading(causeClipped), true
+		}
+		return reading{}, false
+	}
 	// The placeholder is the dim run at column 2; the band is clean when it and
 	// the glyph are its only glyphs.
 	after := 2
@@ -582,7 +599,7 @@ func codexComposer(screen screen, end int) (reading, bool) {
 		band.run = strings.TrimRight(cellText(input.cells[2:after]), " ")
 	}
 	band.clean = band.run != "" && input.cell(1).text == " " && len(codexCells(input, after)) == 0 && !band.images &&
-		codexRow(screen, inputRow-1).blank() && !slices.ContainsFunc(screen.rows[inputRow+1:padding], func(row row) bool { return !row.blank() })
+		(bordered || top.blank()) && !slices.ContainsFunc(screen.rows[inputRow+1:padding], func(row row) bool { return !row.blank() })
 	showing := func(placeholder string) bool {
 		// A narrow pane clips the placeholder at its right edge.
 		return band.clean && (band.run == placeholder || len(band.run) >= 5 && len(band.run) < len(placeholder) &&
@@ -613,6 +630,11 @@ func codexComposer(screen screen, end int) (reading, bool) {
 		}
 	}
 	return read, true
+}
+
+func codexBorder(line row, width int) bool {
+	return len(line.cells) == width && width > 0 && line.cells[0].text == "─" &&
+		!slices.ContainsFunc(line.cells, func(c cell) bool { return c != line.cells[0] })
 }
 
 // codexComposerState is the composer (4): first match wins.
@@ -831,6 +853,12 @@ func codexTerminator(row row) bool {
 		return true
 	}
 	cells := codexCells(row, 2)
+	// In the fullscreen transcript, a disclosure triangle precedes a
+	// completed turn's duration or clock at the same column as the inline label.
+	if (row.cell(0).text == "▸" || row.cell(0).text == "▾") && row.cell(1).text == " " && codexDim(row.cells) {
+		label, _, _ := strings.Cut(cellText(cells), " • ")
+		return codexCompletion.MatchString(label)
+	}
 	if !codexIndented(row) || len(cells) == 0 || cells[0].text == " " {
 		return false
 	}
@@ -843,15 +871,15 @@ func codexTerminator(row row) bool {
 // codexNotice is the notice a terminator stop shows (2.9): codex draws an
 // error cell's `■` red and the interruption cell's in the default colour.
 // Other notice cells, such as the goal budget, are no notice (zero).
-func codexNotice(row row) string {
+func codexNotice(row row) api.Notice {
 	glyph := row.cell(0)
 	switch {
 	case glyph.text != "■":
 		return ""
 	case glyph.style.fg == codexRed:
-		return "error"
+		return api.NoticeError
 	case strings.HasPrefix(cellText(row.cells), "■ Conversation interrupted"):
-		return "interrupted"
+		return api.NoticeInterrupted
 	}
 	return ""
 }
