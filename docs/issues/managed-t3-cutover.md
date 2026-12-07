@@ -8,6 +8,8 @@ managed clients now address a host-owned writer by machine and app conversation 
 
 after a separate linux worker loss, the original app conversation reopened with a new epoch. the old approval was refused before dispatch, the completed result remained byte-identical and the interrupted result stayed unknown. the model log recorded zero replay requests. sha256 `91b81a104c42ddb40124876839c348e69f6164dcb2c2cff7bf8f1c05c2308ed9`. close recovery passed process-backed tests. the disposable codex profile refused native drain with `native_drain_unverified`; verified idle close on an enrolled provider remains unrun.
 
+a packaged mac rehearsal created and reopened a headless side chat with its original child registration. it also read checkout, file review and transcript through the conversation address. a separate worktree move kept the conversation id and sealed result, changed the writer epoch, and delivered the continuation to the receiving worker. signed codex used loopback inference in both runs. sha256 `4efbe20d6d055f174b03ffef4f43d18db0b434f33b2739c61cca81a404096146` and `e7f1753e609d2312781cf9807b7643f5d80c12e8f81025334e0ea6627526df71`.
+
 the [shared host gate](../shared-session-host.md#acceptance-at-the-normal-entry-points) still needs the joined physical claude and authenticated agy handoffs, mixed installed inventory including both native assignment entry points, and a stock upgrade with an unacknowledged result. hold fleet publication until those checks and the matched reader and release pins pass. the evidence below was collected on earlier candidates. [agy account proof](managed-antigravity-account.md) · [stock result continuity](stock-unacknowledged-result-upgrade.md)
 
 ## verified on the owned implementation
