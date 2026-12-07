@@ -12,6 +12,7 @@ from copy import copy, deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import _provider_controls as native_controls
 from . import _prompt_checkpoint
 from ._worker_review import segment_units
 from .errors import LaunchRefused, UnsupportedCapability
@@ -378,7 +379,7 @@ async def apply(worker: Worker, request: dict[str, Any]) -> None:
                 )
                 worker.inputs.settle(action, "refused", reason=reason)
                 return
-        native, removed = await worker.provider.rewind_prompt(args["turnId"], item)
+        native, removed = await native_controls.require(worker.provider, native_controls.PromptRewind).rewind_prompt(args["turnId"], item)
         entry = worker.inputs.entries[action]
         entry["native_id"] = native
         # The chat result and returned draft survive a crash during the separate git effect.

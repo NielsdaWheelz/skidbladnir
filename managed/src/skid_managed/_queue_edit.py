@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from . import _provider_controls as native_controls
 from ._input_attachments import attachment_sizes_fit, composed_digest
 from ._prompt_text import compact_instructions, composer_command, trim_prompt, valid_brief
 from ._workflow_output import workflow_prompt
@@ -37,7 +38,7 @@ async def models(worker: Worker) -> list[str]:
         return []
     try:
         async with asyncio.timeout(3):
-            return await worker.provider.models()
+            return await native_controls.require(worker.provider, native_controls.ModelSelection).models()
     except (
         AgentRuntimeError,
         AgentRuntimeDefect,
@@ -70,7 +71,7 @@ async def select_model(worker: Worker, action: str) -> bool:
             worker.inputs.save()
 
         try:
-            await worker.provider.select_queued_model(model, on_native_reply=applied)
+            await native_controls.require(worker.provider, native_controls.ModelSelection).select_queued_model(model, on_native_reply=applied)
         except UnsupportedCapability as error:
             worker._record(action, "refused", reason=error.reason)
             return False

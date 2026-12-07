@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from . import _provider_controls as native_controls
 from ._prompt_text import composer_command
 from .errors import AgentRuntimeError, UnsupportedCapability
 
@@ -118,7 +119,7 @@ async def enqueue(worker: Worker, request: dict[str, Any], offer: dict[str, Any]
         return
     normal_order = worker.inputs.data["next_queue"]
     try:
-        entry["goal_stop_native"] = await worker.provider.stop_goal_turn(
+        entry["goal_stop_native"] = await native_controls.require(worker.provider, native_controls.GoalControls).stop_goal_turn(
             offer["target"], offer["_goal"]
         )
     except asyncio.CancelledError:
@@ -161,7 +162,7 @@ async def apply(worker: Worker, action: str, entry: dict[str, Any]) -> None:
     entry["goal_dispatched"] = True
     worker.inputs.settle(action, "claimed")
     try:
-        native = await worker.provider.clear_selected_goal(action, entry["goal_clear"])
+        native = await native_controls.require(worker.provider, native_controls.GoalControls).clear_selected_goal(action, entry["goal_clear"])
     except UnsupportedCapability as error:
         worker._record(action, "refused", reason=error.reason)
     except asyncio.CancelledError:
@@ -177,7 +178,7 @@ async def apply(worker: Worker, action: str, entry: dict[str, Any]) -> None:
 
 
 async def observe(worker: Worker, action: str, entry: dict[str, Any]) -> None:
-    native = await worker.provider.goal_clear_receipt(action, entry["goal_clear"])
+    native = await native_controls.require(worker.provider, native_controls.GoalControls).goal_clear_receipt(action, entry["goal_clear"])
     if native:
         entry["native_id"] = native
         worker._record(

@@ -111,6 +111,8 @@ class AntigravitySubscriber:
         if not rows:
             return None
         digest = _native_digest(executable)
+        if digest is None:
+            return None
         for row in rows:
             if row["executable_sha256"] == digest and row["tier"]:
                 return cls(account, digest, row["tier"])

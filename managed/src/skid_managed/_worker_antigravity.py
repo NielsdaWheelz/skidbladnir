@@ -121,11 +121,11 @@ class AntigravityWorker:
     async def retire_if_idle(self) -> bool:
         return not self.busy()
 
-    async def run(self, prompt: Input, admitted: Callable[[str, str], None], action: str) -> Outcome:
+    async def run(self, text: Input, admitted: Callable[[str, str], None], action: str) -> Outcome:
         if self.busy() or not self.connected:
             return Outcome("failed", "busy" if self.busy() else "unavailable")
-        self.validate_input(prompt, "send")
-        text = prompt.text if isinstance(prompt, ComposedInput) else prompt
+        self.validate_input(text, "send")
+        text = text.text if isinstance(text, ComposedInput) else text
         self._active = True
         answers: set[asyncio.Task[None]] = set()
         item = ""

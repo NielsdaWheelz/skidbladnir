@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
+from . import _provider_controls as native_controls
 from . import (
     _app_lifecycle,
     _goal_delivery,
@@ -273,9 +274,12 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
 
 class Provider(Protocol):
     permits: Callable[[str], bool]
-    prompt_suggestion: tuple[str, str] | None
-    attachment_provider: str
-    attention: Attention | None
+    @property
+    def prompt_suggestion(self) -> tuple[str, str] | None: ...
+    @property
+    def attachment_provider(self) -> str: ...
+    @property
+    def attention(self) -> Attention | None: ...
 
     @property
     def can_steer(self) -> bool: ...
@@ -292,12 +296,6 @@ class Provider(Protocol):
     def connected(self) -> bool: ...
     def busy(self) -> bool: ...
     def input_blocked(self) -> bool: ...
-    async def rewind_prompt(self, turn: str, item: str, /) -> tuple[str, set[str]]: ...
-    async def interrupt(self, expected: str | None = None) -> None: ...
-    async def stop_goal_turn(self, root: str, goal: list[Any]) -> str: ...
-    async def clear_selected_goal(self, action: str, goal: list[Any]) -> str: ...
-    async def goal_clear_receipt(self, action: str, goal: list[Any]) -> str | None: ...
-    async def inspect_goal(self, target: str) -> tuple[str, str]: ...
     @property
     def thread_id(self) -> str: ...
     @property
@@ -309,26 +307,13 @@ class Provider(Protocol):
     async def capture_settings(self) -> dict[str, Any]: ...
     async def unread_revision(self) -> str: ...
     async def fork_point(self) -> dict[str, object]: ...
-    async def prior_inputs(
-        self, home: Path, account: str, threads: dict[str, InputBindings], project: str | None, /
-    ) -> tuple[list[TimedInput], bool]: ...
-    async def models(self) -> list[str]: ...
-    async def select_queued_model(self, model: str, *, on_native_reply: Callable[[str], None]) -> None: ...
     async def page(
         self, cursor: str, direction: str = "asc", *, work_id: str = ""
     ) -> dict[str, Any]: ...
-    async def shell_source(self, native: str, turn: str, item: str) -> dict[str, Any] | None: ...
     def live_blocks(self) -> list[dict[str, Any]]: ...
     async def run(
-        self, text: Input, admitted: Callable[[str, str], None], action: str | None = None
+        self, text: Input, admitted: Callable[[str, str], None], action: str
     ) -> Outcome: ...
-    async def enqueue(
-        self, text: Input, action: str, admitted: Callable[[str, str], None]
-    ) -> Outcome: ...
-    async def compact(
-        self, action: str, instructions: str, completed: Callable[[str, str], None]
-    ) -> None: ...
-    async def compact_boundary(self, action: str) -> str | None: ...
     async def prepare_restart(self) -> None: ...
     async def refresh_restart_catalog(self, executable: Path) -> None: ...
     async def retire_if_idle(self) -> bool: ...
@@ -336,12 +321,6 @@ class Provider(Protocol):
     async def delivery_position(
         self, action: str, expected: ComposedInput | None = None, root_hint: str = "", /
     ) -> tuple[str, str] | None: ...
-    async def queued_item(
-        self, action: str, payload_sha256: str, expected: ComposedInput | None = None, /
-    ) -> str | None: ...
-    async def recall_queued(
-        self, action: str, payload_sha256: str, expected: ComposedInput | None = None, /
-    ) -> str | None: ...
     async def delivery_status(
         self, action: str, root: str, expected: ComposedInput | None = None, /
     ) -> str | None: ...
@@ -351,24 +330,6 @@ class Provider(Protocol):
     def available_actions(self) -> list[dict[str, Any]]: ...
     def commands_catalog(self) -> list[dict[str, str]]: ...
     def qualification_settings(self) -> dict[str, object]: ...
-    async def initialize_project(
-        self,
-        args: dict[str, Any],
-        action: str,
-        /,
-        on_native_reply: Callable[[str], None],
-        *,
-        preset_target: str = "",
-    ) -> tuple[str, str, str]: ...
-    async def act(
-        self,
-        operation: str,
-        target_id: str,
-        args: dict[str, Any],
-        /,
-        on_native_reply: Callable[[str], None],
-    ) -> str: ...
-    async def steer(self, text: Input, action: str) -> tuple[str, str] | None: ...
 
 
 class Worker:
@@ -1145,7 +1106,7 @@ class Worker:
             self.inputs.entries[action]["steer_root"] = expected_root
             self.inputs.save()
             text = self._model_context(action, text, operation="steer")
-            accepted = await self.provider.steer(text, action)
+            accepted = await native_controls.require(self.provider, native_controls.Steering).steer(text, action)
             if accepted is None:
                 self._record(action, "refused", reason="turn_ended")
             else:
@@ -1307,7 +1268,7 @@ class Worker:
                     from ._mcp_app_context import project
 
                     expected = project(expected, offer)
-                witness = await self.provider.recall_queued(
+                witness = await native_controls.require(self.provider, native_controls.NativeQueue).recall_queued(
                     target, original.get("mcp_payload_sha256") or original["payload_sha256"], expected
                 )
             except (RecallNotSent, UnsupportedCapability) as error:
@@ -1780,7 +1741,7 @@ class Worker:
                 try:
                     arguments = request.get("arguments", {})
                     if initializes_project:
-                        native, state, reason = await self.provider.initialize_project(
+                        native, state, reason = await native_controls.require(self.provider, native_controls.ProjectInitialization).initialize_project(
                             arguments,
                             action,
                             record_native_reply,
@@ -1813,7 +1774,7 @@ class Worker:
                         if operation == "goal.inspect":
                             if arguments:
                                 raise InvalidAgentRequest("Goal status takes no arguments")
-                            native, status_report = await self.provider.inspect_goal(target)
+                            native, status_report = await native_controls.require(self.provider, native_controls.GoalControls).inspect_goal(target)
                         elif (
                             request.get("goal_command") and operation == "goal.set"
                             and self.provider.attachment_provider == "Codex"
@@ -1844,7 +1805,7 @@ class Worker:
                                 compact_id=action, before_compact_write=before_compact_write,
                             )
                         else:
-                            native = await self.provider.act(
+                            native = await native_controls.require(self.provider, native_controls.ProviderActions).act(
                                 operation, target, arguments, record_native_reply
                             )
                         if operation in ("thread.rename", "rename_conversation") and (history := self.conversation.history):
@@ -1992,7 +1953,7 @@ class Worker:
         try:
             if "compact_thread" in entry:
                 if entry["compact_thread"] == self.provider.thread_id:
-                    if boundary := await self.provider.compact_boundary(action):
+                    if boundary := await native_controls.require(self.provider, native_controls.Compaction).compact_boundary(action):
                         self._record(action, "accepted", root=action, item=boundary)
                         self._track_result(action)
                         self._wake_queue()
@@ -2018,7 +1979,7 @@ class Worker:
             if entry.get("queued") and entry.get("payload_sha256") and not entry.get("native_id"):
                 # Check live custody before scanning the retained conversation.
                 try:
-                    pending = await provider.queued_item(
+                    pending = await native_controls.require(provider, native_controls.NativeQueue).queued_item(
                         action, entry.get("mcp_payload_sha256") or entry["payload_sha256"], expected
                     )
                 except CodexAppServerResponseError:
@@ -2548,11 +2509,11 @@ class Worker:
                     outcome = Outcome("failed", "unavailable")
                 elif command is not None:
                     self._compacting_input = action
-                    await self.provider.compact(action, command, admitted)
+                    await native_controls.require(self.provider, native_controls.Compaction).compact(action, command, admitted)
                     outcome = Outcome("answered", answer="conversation compacted")
                 elif queued or recovery or compact:
                     # Native queue admission always starts a distinct turn, even if automatic work wins a race.
-                    outcome = await self.provider.enqueue(self._model_context(action, text, operation="queue"), action, admitted)
+                    outcome = await native_controls.require(self.provider, native_controls.NativeQueue).enqueue(self._model_context(action, text, operation="queue"), action, admitted)
                 else:
                     outcome = await self.provider.run(self._model_context(action, text, operation="start"), admitted, action)
             except UnsupportedCapability as error:
@@ -2709,7 +2670,7 @@ class Worker:
                 self.inputs.data["worktree_interrupt"] = ident
                 self.inputs.save()
                 try:
-                    await self.provider.interrupt(initiating)
+                    await native_controls.require(self.provider, native_controls.Interruption).interrupt(initiating)
                 except ValueError:
                     pass  # The selected turn can complete before the native request.
                 except UnsupportedCapability as error:
@@ -3058,7 +3019,7 @@ class Worker:
                 if threads and self.parked and provider == "Codex":
                     partial = True
                 elif threads:
-                    recent, limited = await self.provider.prior_inputs(
+                    recent, limited = await native_controls.require(self.provider, native_controls.InputHistory).prior_inputs(
                         path.parent,
                         self.input_account,
                         threads,
@@ -3594,7 +3555,7 @@ class Worker:
                     else:
                         try:
                             async with asyncio.timeout(3):
-                                models = await self.provider.models()
+                                models = await native_controls.require(self.provider, native_controls.ModelSelection).models()
                         except (
                             AgentRuntimeError,
                             AgentRuntimeDefect,

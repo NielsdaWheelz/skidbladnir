@@ -9,6 +9,7 @@ from pathlib import Path
 
 from markdown_it import MarkdownIt
 
+from . import _provider_controls as native_controls
 from ._prompt_edit import same_visit
 from .errors import AgentRuntimeError
 
@@ -135,7 +136,7 @@ async def restore(worker, history, row, origin, account, location, native, epoch
     if not row.get("shellLines") or row.get("startByte") or row.get("moreInItem"):
         try:
             async with asyncio.timeout(2):
-                original = await worker.provider.shell_source(origin, turn, item)
+                original = await native_controls.require(worker.provider, native_controls.ShellSource).shell_source(origin, turn, item)
         except (AgentRuntimeError, TimeoutError, OSError, ValueError):
             return []
         if not original or not same_visit(worker, history, native, epoch):
