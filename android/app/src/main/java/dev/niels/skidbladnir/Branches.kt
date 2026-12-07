@@ -288,10 +288,10 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                 result = GatewayClient.agentLaunch(destination, launchId)
             }
         }
-        // A claimed birth is still starting. Observe this id without submitting a second launch.
+        // The host records a worker start before the provider supplies its conversation id.
         val receipt = withTimeoutOrNull(12_000L) {
             var current = (result as? GatewayResult.Success)?.value
-            while (current?.mode == choice.mode.wire && current.state == "claimed") {
+            while (current?.mode == choice.mode.wire && current.state in setOf("claimed", "unknown")) {
                 delay(300)
                 current = (GatewayClient.agentLaunch(destination, launchId) as? GatewayResult.Success)?.value
             }
