@@ -28,15 +28,16 @@ import (
 // happens to open the same thread. A surviving native daemon keeps the worker's
 // generation lock even after its foreground process exits.
 type agentWriter struct {
-	Conversation api.AgentConversation     `json:"conversation"`
-	LaunchID     string                    `json:"launchId"`
-	BirthID      string                    `json:"birthId,omitempty"`
-	Socket       string                    `json:"socket"`
-	Boot         string                    `json:"boot"`
-	PID          processinfo.PID           `json:"pid,omitempty"`
-	Start        processinfo.StartIdentity `json:"start,omitempty"`
-	Target       *api.Target               `json:"target,omitempty"`
-	NotStarted   bool                      `json:"notStarted,omitempty"`
+	NativeGeneration string                    `json:"nativeGeneration,omitempty"`
+	Conversation     api.AgentConversation     `json:"conversation"`
+	LaunchID         string                    `json:"launchId"`
+	BirthID          string                    `json:"birthId,omitempty"`
+	Socket           string                    `json:"socket"`
+	Boot             string                    `json:"boot"`
+	PID              processinfo.PID           `json:"pid,omitempty"`
+	Start            processinfo.StartIdentity `json:"start,omitempty"`
+	Target           *api.Target               `json:"target,omitempty"`
+	NotStarted       bool                      `json:"notStarted,omitempty"`
 }
 
 func (held agentWriter) birthID() string {
@@ -63,6 +64,12 @@ func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error)
 	}
 	if strictjson.Decode(data, &held) != nil || held.Conversation != c || !api.ValidUUID(held.LaunchID) || held.Boot == "" || held.BirthID != "" && !api.ValidUUID(held.BirthID) {
 		return held, errors.New("the saved conversation writer could not be verified")
+	}
+	if held.NativeGeneration != "" {
+		if !api.ValidUUID(held.NativeGeneration) || held.Socket != "" {
+			return held, errors.New("invalid native writer")
+		}
+		return held, nil
 	}
 	if _, err = managedworker.InputKeyPath(filepath.Dir(manager.recovery.path), held.Socket); err != nil {
 		return held, err
@@ -172,6 +179,9 @@ func (manager *Manager) previousWriterExited(held agentWriter, boot string) bool
 		if err == nil && observed.StartIdentity == held.Start || err != nil && !errors.Is(err, processinfo.ErrProcessAbsent) {
 			return false
 		}
+	}
+	if held.NativeGeneration != "" {
+		return held.NotStarted || held.PID > 0
 	}
 	generation, err := manager.releasedWorkerGeneration(held.Socket)
 	if held.NotStarted && held.PID == 0 && held.Target == nil {
@@ -410,6 +420,9 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	if expected != nil && (live == nil || *live.Target != *preferred || int64(live.PID) != expected.Foreground.PID || string(live.Start) != expected.Foreground.StartIdentity) {
 		return agentWriter{}, errors.New("the requested pane and process no longer hold this conversation")
 	}
+	if held.NativeGeneration != "" && !manager.previousWriterExited(held, boot) {
+		return agentWriter{}, errors.New("native writer still holds this conversation; reopen its original launch")
+	}
 	if held.Socket != "" && (live == nil || live.Socket != held.Socket) && !manager.previousWriterExited(held, boot) {
 		if held.PID == 0 && !held.NotStarted {
 			if held.BirthID != "" {
@@ -539,6 +552,10 @@ func paneWriter(pid processinfo.PID) (*processinfo.Observation, agentruntime.Age
 }
 
 func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConversation, preferred *api.Target, freshSocket string) (*agentWriter, error) {
+	return manager.inspectConversation(ctx, c, preferred, freshSocket, api.LaunchManaged)
+}
+
+func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConversation, preferred *api.Target, freshSocket string, mode api.LaunchMode) (*agentWriter, error) {
 	server, panes, err := manager.writerPanes(ctx)
 	if err != nil {
 		return nil, err
@@ -599,7 +616,13 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 					return nil, errors.New("a native pane's conversation could not be verified")
 				}
 			}
-			if thread == "" || thread == c.Thread || thread == nativeID || agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID) != thread {
+			stable := thread != "" && agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID) == thread
+			if mode == api.LaunchNative && stable && (thread == c.Thread || thread == nativeID) {
+				if found != nil {
+					return nil, errors.New("more than one writer may hold this conversation")
+				}
+				found = &agentWriter{Conversation: c, PID: foreground.PID, Start: foreground.StartIdentity, Target: &api.Target{TmuxID: pane.SessionID, IdentityToken: server.SessionToken(pane.SessionID), PaneID: pane.PaneID}}
+			} else if !stable || thread == c.Thread || thread == nativeID {
 				nativePanes = append(nativePanes, pane.PaneID)
 			}
 		} else {

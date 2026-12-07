@@ -8,6 +8,7 @@
 package api
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,19 +39,25 @@ type InventoryRecovery struct {
 	HostNotice *RecoveryNotice `json:"notice,omitempty"`
 }
 
-type ProfileSurface string
+type LaunchMode string
 
 const (
-	SurfaceTerminal ProfileSurface = "terminal"
-	SurfaceManaged  ProfileSurface = "managed"
+	LaunchNative  LaunchMode = "native"
+	LaunchManaged LaunchMode = "managed"
 )
 
 type Profile struct {
-	Surface      ProfileSurface `json:"surface"`
-	AccountScope string         `json:"accountScope,omitempty"`
-	Key          string         `json:"key"`
-	Label        string         `json:"label"`
-	Provider     string         `json:"provider,omitempty"`
+	Interfaces   []LaunchMode `json:"interfaces"`
+	AccountScope string       `json:"accountScope,omitempty"`
+	Key          string       `json:"key"`
+	Label        string       `json:"label"`
+	Provider     string       `json:"provider,omitempty"`
+}
+
+func (mode LaunchMode) Valid() bool { return mode == LaunchNative || mode == LaunchManaged }
+
+func (profile Profile) Supports(mode LaunchMode) bool {
+	return slices.Contains(profile.Interfaces, mode)
 }
 
 // RawPane binds an outer workspace pane to a shell that Skid has owned since birth.

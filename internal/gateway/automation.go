@@ -100,7 +100,7 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 		scope.Provider, scope.Profile, scope.Account, scope.CWD = current.Provider, current.Profile, current.Account, current.CWD
 		return g.resumeConversation(ctx, task.LaunchID, scope)
 	}
-	request := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account}
+	request := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account}
 	if scope.Model != "" {
 		request.Model = &scope.Model
 	}
@@ -122,7 +122,7 @@ func (g *Gateway) resumeConversation(ctx context.Context, id string, scope autom
 			return target, controls, nil
 		}
 	}
-	request := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account, Conversation: &conversation, SelectedRetained: true}
+	request := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account, Conversation: &conversation, SelectedRetained: true}
 	return g.launchAutomationDestination(ctx, id, request, scope)
 }
 

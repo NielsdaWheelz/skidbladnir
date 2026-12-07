@@ -11,7 +11,10 @@ const PassageProtocolHeader = "Skidbladnir-Passage-Protocol"
 const PassageProtocol = "1"
 const ManagedSessionProtocol = "managed-session/2"
 
+const AgentLaunchProtocol = "agent-launch/1"
+
 type PassageSupport struct {
+	AgentLaunch    string `json:"agentLaunch,omitempty"`
 	Gateway        string `json:"gateway"`
 	Worker         string `json:"worker,omitempty"`
 	ManagedGateway string `json:"managedGateway,omitempty"`

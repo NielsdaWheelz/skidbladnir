@@ -204,12 +204,16 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 		for i, profile := range value.Profiles {
-			if profile.Surface == "" {
-				return nil, false
+			// A reader may keep an unknown profile visible without offering a launch.
+			modes := make([]api.LaunchMode, 0, len(profile.Interfaces))
+			if knownProfileProvider(profile.Provider) {
+				for _, mode := range profile.Interfaces {
+					if mode.Valid() && !slices.Contains(modes, mode) {
+						modes = append(modes, mode)
+					}
+				}
 			}
-			if !knownProfileProvider(profile.Provider) || profile.Surface != api.SurfaceTerminal && profile.Surface != api.SurfaceManaged {
-				value.Profiles[i].Surface = "unsupported"
-			}
+			value.Profiles[i].Interfaces = modes
 		}
 		if value.Profiles == nil {
 			value.Profiles = []api.Profile{}

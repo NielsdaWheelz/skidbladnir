@@ -190,7 +190,7 @@ func (m *model) createTrustKeys() []key {
 			peer := m.draftPeer()
 			if peer != nil && peer.OK && peer.Machine == attempt.request.MachineID.String() {
 				for _, profile := range peer.Profiles {
-					if profile.Surface == api.SurfaceManaged && profile.Provider == "Claude" && profile.Key == view.Target.Profile && profile.AccountScope == view.Target.Account {
+					if profile.Supports(api.LaunchManaged) && profile.Provider == "Claude" && profile.Key == view.Target.Profile && profile.AccountScope == view.Target.Account {
 						return ""
 					}
 				}

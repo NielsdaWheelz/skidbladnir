@@ -124,14 +124,14 @@ func reviewFailure(err error) Result {
 // AgentLaunch describes the exact wire selection for an identified managed birth.
 func (request Request) AgentLaunch() api.AgentLaunchRequest {
 	if request.Assignment != nil {
-		return api.AgentLaunchRequest{Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, Assignment: request.Assignment}
+		return api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative, Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, Assignment: request.Assignment}
 	}
 	cwd := request.CWD
 	if cwd == "" && request.ResumeFrom == "" && !request.Scratch {
 		cwd = "~"
 	}
 	body := api.AgentLaunchRequest{
-		SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: cwd,
+		LaunchProtocol: api.AgentLaunchProtocol, Interface: request.Interface, Profile: request.Profile, CWD: cwd,
 		Model: request.Model, Effort: request.Effort, Parent: request.Parent, DelegationModes: request.DelegationModes, DelegatedWorktree: request.DelegatedWorktree,
 		Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
 		SelectedRetained: request.SelectedRetained,
@@ -142,6 +142,9 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		RequireGitProject: request.RequireGitProject, WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,
 		AdditionalDirectories: request.AdditionalDirectories,
 		TrustAdditionalDirs:   request.TrustAdditionalDirs,
+	}
+	if request.Interface == api.LaunchManaged || request.ResumeFrom != "" {
+		body.SessionProtocol = api.ManagedSessionProtocol
 	}
 	if request.Name != "" {
 		body.OptionalTmuxName = &request.Name
@@ -200,7 +203,28 @@ func (client *Client) launchSelected(ctx context.Context, host peer, id string, 
 	if observe {
 		receipt, err = read(ctx)
 	} else {
-		if body.Assignment == nil {
+		if !body.ValidInterface() {
+			return Failed("invalid_launch_interface", "not_sent")
+		}
+		var support api.PassageSupport
+		if err := client.Review(ctx, host.Machine, http.MethodGet, "/v1/passage-protocol", nil, &support); err != nil {
+			f := reviewFailure(err)
+			f.Error.Dispatch = "not_sent"
+			return f
+		}
+		if support.AgentLaunch != api.AgentLaunchProtocol {
+			return Failed("AgentLaunchProtocolMismatch", "not_sent")
+		}
+		if body.Profile != "" {
+			result := client.InventoryMachine(ctx, host.Machine)
+			if !result.OK {
+				return result
+			}
+			if !slices.ContainsFunc(result.Value.(Peer).Profiles, func(p api.Profile) bool { return p.Key == body.Profile && p.Supports(body.Interface) }) {
+				return Failed("unsupported_interface", "not_sent")
+			}
+		}
+		if body.Interface == api.LaunchManaged {
 			if err := client.checkManagedSession(ctx, host.Machine); err != nil {
 				return reviewFailure(err)
 			}
@@ -266,7 +290,7 @@ func (client *Client) launchSelected(ctx context.Context, host peer, id string, 
 	if err != nil {
 		return reviewFailure(err)
 	}
-	if receipt.LaunchID != id {
+	if receipt.LaunchID != id || !observe && body.Interface != "" && receipt.Interface != body.Interface {
 		return Failed("protocol_error", "unknown")
 	}
 	out := ManagedLaunch{AgentLaunchReceipt: receipt, Machine: host.Machine}

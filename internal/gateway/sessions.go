@@ -116,7 +116,7 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		writeError(writer, errorInvalidRequest)
 		return
 	}
-	if input.Kind != "terminal" {
+	if input.Kind != "terminal" || input.Profile != "" || input.ExpectedAccount != "" || input.Model != nil || input.Effort != nil {
 		writeError(writer, errorInvalidRequest)
 		return
 	}
@@ -134,7 +134,7 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		writeError(writer, errorGroupInvalid)
 		return
 	}
-	create := sessions.TerminalInput{NativeProfile: input.Profile, ExpectedAccount: input.ExpectedAccount, Model: input.Model, Effort: input.Effort,
+	create := sessions.TerminalInput{
 		Parent: input.Parent, Admission: input.Admission,
 		CWD:              *input.CWD,
 		OptionalTmuxName: valueOf(input.OptionalTmuxName),
@@ -285,7 +285,7 @@ func (gateway *Gateway) setSessionGroup(writer http.ResponseWriter, request *htt
 }
 
 func apiProfile(profile agentruntime.Profile) api.Profile {
-	wire := api.Profile{Surface: profile.Surface(), Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
+	wire := api.Profile{Interfaces: profile.Interfaces(), Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
 	// An absent account home omits this profile's quota scope without hiding its terminal launch.
 	if scope, err := agentruntime.AccountScope(profile); err == nil {
 		wire.AccountScope = scope

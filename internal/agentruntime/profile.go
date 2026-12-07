@@ -34,13 +34,13 @@ type Profile struct {
 	ClaudeConfigDir string // exact native keychain selector; empty for the default home
 }
 
-// Surface describes how this installation launches the profile.
-func (p Profile) Surface() api.ProfileSurface {
+// Interfaces describes the launch paths defined for this configured profile.
+func (p Profile) Interfaces() []api.LaunchMode {
 	switch p.Provider {
 	case ProviderClaude, ProviderCodex:
-		return api.SurfaceManaged
+		return []api.LaunchMode{api.LaunchNative, api.LaunchManaged}
 	default:
-		return api.SurfaceTerminal
+		return []api.LaunchMode{api.LaunchNative}
 	}
 }
 

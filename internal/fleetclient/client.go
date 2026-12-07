@@ -175,32 +175,6 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			return client.managedStart(ctx, request)
 		}
 		if request.Kind == LaunchAgent {
-			if request.Profile != "" && !request.Delegate {
-				host, ok := client.managedPeer(request)
-				if !ok {
-					return Failed("machine_unknown", "not_sent")
-				}
-				r := client.InventoryMachine(ctx, host.Machine)
-				if !r.OK {
-					return r
-				}
-				for _, p := range r.Value.(Peer).Profiles {
-					if p.Key == request.Profile && p.Surface == "unsupported" {
-						return Failed("unsupported_profile", "not_sent")
-					}
-					if p.Key != request.Profile || p.Surface != api.SurfaceTerminal {
-						continue
-					}
-					if request.Text != "" || request.Scratch || request.NewWorktree || request.ResumeFrom != "" || request.Conversation != nil || request.ForkFrom != nil || len(request.AdditionalDirectories) != 0 {
-						return Failed("native_launch_options_unsupported", "not_sent")
-					}
-					request.Kind = LaunchTerminal
-					if request.ExpectedAccount == "" {
-						request.ExpectedAccount = p.AccountScope
-					}
-					return client.startTerminal(ctx, request)
-				}
-			}
 			return client.startManaged(ctx, request)
 		}
 		return client.startTerminal(ctx, request)

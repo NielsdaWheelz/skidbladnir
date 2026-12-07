@@ -242,7 +242,7 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
-	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
+	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
 skid start (--machine LABEL | --machine-id HANDLE) --id UUID --resume-from LAUNCH_UUID --conversation JSON
 skid start (--machine LABEL | --machine-id HANDLE) --id UUID --observe [--parent-ref REF]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE]
@@ -253,7 +253,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   its permission and interaction modes. completion returns to that conversation.
   --delegate without a task groups sessions. --parent HANDLE selects one
   exact fleet session. a child retains its own status without human alerts.
-  agent launches require managed-session/2. start observes the original launch
+  agent launches require agent-launch/1. managed launches also require the matching worker. start observes the original launch
   id until the provider confirms birth or the launch budget expires.
   --observe with --id and the machine reads that launch's receipt.
   --parent-ref uses a parent captured earlier with skid info --json. with
@@ -586,7 +586,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--interface", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -735,6 +735,7 @@ func parse(args []string) (command, error) {
 	operands = operands[1:]
 	if input, ok := values["--assignment-id"]; ok {
 		request := &result.request
+		request.Interface = api.LaunchNative
 		request.ExpectedAccount = values["--expected-account"]
 		allowed := []string{"--config", "--json", "--machine-id", "--assignment-id"}
 		switch {
@@ -779,6 +780,7 @@ func parse(args []string) (command, error) {
 			}
 		}
 		result.request.DelegatedAssignment = &api.DelegatedAssignment{}
+		result.request.Interface = api.LaunchNative
 	}
 	if pane := values["--pane"]; pane != "" {
 		if result.request.Operation != "enter" || values.has("--ref") || !tmux.ValidID(pane, '%') {
@@ -1215,7 +1217,22 @@ func parse(args []string) (command, error) {
 			request.WaitTimeout = time.Minute
 		}
 	}
+	if mode, provided := values["--interface"]; provided {
+		if operation != "start" || !api.LaunchMode(mode).Valid() || request.ResumeFrom != "" || request.Observe || values.has("--terminal") {
+			return result, errors.New("choose --interface native or managed for a new agent session")
+		}
+		request.Interface = api.LaunchMode(mode)
+	}
 	if operation == "start" {
+		if result.delegate && result.stdin && request.Interface == "" {
+			request.Interface = api.LaunchManaged
+		}
+		if result.delegate && result.stdin && request.Interface == api.LaunchNative && request.DelegatedAssignment == nil {
+			return result, errors.New("native task delegation requires --native-assignment")
+		}
+		if !values.has("--terminal") && !request.Observe && request.ResumeFrom == "" && !request.Interface.Valid() {
+			return result, errors.New("choose --interface native or managed")
+		}
 		request.Kind = fleetclient.LaunchAgent
 		if values.has("--terminal") {
 			request.Kind = fleetclient.LaunchTerminal

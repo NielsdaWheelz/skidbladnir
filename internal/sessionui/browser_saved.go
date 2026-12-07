@@ -69,7 +69,7 @@ func savedEnrollments(peers []fleetclient.Peer) []savedEnrollment {
 		}
 		before := len(result)
 		for _, p := range peer.Profiles {
-			if p.Surface != api.SurfaceManaged {
+			if !p.Supports(api.LaunchManaged) {
 				continue
 			}
 			e := savedEnrollment{scope: retainedScope{peer.Machine, p.Key, p.Provider, p.AccountScope}, inventory: inventory.String()}
@@ -95,7 +95,7 @@ func (m *model) savedScopeProblem(scope retainedScope) string {
 		return "machine inventory unavailable"
 	}
 	for _, p := range m.peers[i].Profiles {
-		if p.Surface == api.SurfaceManaged && p.Key == scope.profile && p.Provider == scope.provider && p.AccountScope == scope.account && api.ValidSHA256(scope.account) {
+		if p.Supports(api.LaunchManaged) && p.Key == scope.profile && p.Provider == scope.provider && p.AccountScope == scope.account && api.ValidSHA256(scope.account) {
 			return ""
 		}
 	}

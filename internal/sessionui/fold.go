@@ -423,7 +423,7 @@ func (m *model) draftLines(capacity, width int) []line {
 		names[formAdditionalDirectories] = "repos"
 	}
 	values := [...]string{m.form.machine.Label, m.form.launch.label(), nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, m.form.additionalDirectory}
-	if m.form.launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
+	if m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
 		values[formLaunch] = m.newThreadLabel()
 	}
 	if selected := m.form.retained; selected != nil {

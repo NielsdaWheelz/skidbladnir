@@ -25,6 +25,10 @@ type passageChildProfile struct {
 	Profile api.Profile `json:"profile"`
 }
 
+func (p passageChildProfile) same(other passageChildProfile) bool {
+	return p.Machine == other.Machine && p.Profile.Key == other.Profile.Key && p.Profile.Provider == other.Profile.Provider && p.Profile.AccountScope == other.Profile.AccountScope
+}
+
 type passageChildDraft struct {
 	AsideID          string                     `json:"asideId"`
 	ActionID         string                     `json:"actionId"`
@@ -130,7 +134,7 @@ func (p *passageView) ask(citation api.ReviewCitation) tea.Cmd {
 		if inventory.OK {
 			for _, peer := range inventory.Value.(fleetclient.Inventory).Peers {
 				for _, profile := range peer.Profiles {
-					if peer.OK && profile.Surface == api.SurfaceManaged && profile.AccountScope != "" {
+					if peer.OK && profile.Supports(api.LaunchManaged) && profile.AccountScope != "" {
 						profiles = append(profiles, passageChildProfile{peer.Machine, peer.Label, profile})
 					}
 				}
@@ -300,7 +304,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	child := p.child
 	if response.models != nil {
-		if response.modelProfile == child.Profile {
+		if response.modelProfile.same(child.Profile) {
 			child.models = response.models
 		}
 		return nil
@@ -579,9 +583,15 @@ func (p *passageView) childKey(k tea.KeyPressMsg) (bool, tea.Cmd) {
 					choices = append(choices, profile)
 				}
 			}
-			child.Profile = cycleChoice(choices, previous, direction)
+			if len(choices) > 0 {
+				i := slices.IndexFunc(choices, previous.same)
+				if i < 0 && direction < 0 {
+					i = 0
+				}
+				child.Profile = choices[(i+len(choices)+direction)%len(choices)]
+			}
 		}
-		if child.Profile != previous {
+		if !child.Profile.same(previous) {
 			child.Model, child.models = "", nil
 			p.persist()
 			return true, p.readChildModels(child)

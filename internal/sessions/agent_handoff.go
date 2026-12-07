@@ -243,7 +243,7 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 	} else if h.Destination.Account != from.Account {
 		return h, errors.New("the selected worktree account changed")
 	}
-	selection := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: h.Source.CWD, Model: request.Model, Effort: request.Effort}
+	selection := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: h.Source.CWD, Model: request.Model, Effort: request.Effort}
 	dest := api.AgentConversation{Provider: h.Destination.Provider, Account: account, Thread: from.Thread}
 	if h.Destination.Native != "" {
 		selection.Conversation = &dest
@@ -415,7 +415,7 @@ func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.Age
 		return api.AgentSwitchReceipt{}, err
 	}
 	if h.Phase == "released" {
-		launch := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: h.Destination.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: h.Destination.Account}
+		launch := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: h.Destination.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: h.Destination.Account}
 		if request.Worktree != nil {
 			launch.Model, launch.Effort = h.Model, h.Effort
 		}

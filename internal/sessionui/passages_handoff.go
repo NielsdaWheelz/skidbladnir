@@ -41,7 +41,7 @@ func (p *passageView) switchOptions() []api.Profile {
 	}
 	var result []api.Profile
 	for _, profile := range p.browser.peers[peer].Profiles {
-		if profile.Surface == api.SurfaceManaged && profile.Key != p.latest.Target.Profile && api.ValidSHA256(profile.AccountScope) {
+		if profile.Supports(api.LaunchManaged) && profile.Key != p.latest.Target.Profile && api.ValidSHA256(profile.AccountScope) {
 			result = append(result, profile)
 		}
 	}
@@ -75,7 +75,9 @@ func (p *passageView) switchKey(key string) tea.Cmd {
 	case "enter":
 		profile := p.switchChoices[p.switchRow]
 		p.switchChoices = nil
-		if !slices.Contains(p.switchOptions(), profile) {
+		if !slices.ContainsFunc(p.switchOptions(), func(current api.Profile) bool {
+			return current.Key == profile.Key && current.AccountScope == profile.AccountScope && current.Provider == profile.Provider
+		}) {
 			p.notice = "provider profile changed · select it again"
 			return nil
 		}

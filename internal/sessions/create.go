@@ -90,7 +90,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	if input.Worker != nil && input.Worker.ProfileCommand == "" {
 		return ObservedSession{}, errors.New("managed launch setup required: no qualified provider command")
 	}
-	native := input.assignmentLaunch
+	native := input.nativeLaunch
 	if native == "" && input.NativeProfile != "" {
 		native, err = manager.nativeCommand(ctx, profile, input.TerminalInput)
 		if err != nil {
@@ -155,11 +155,11 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	var terminal []string
 	generation := ""
 	if input.Worker == nil {
-		generation = input.assignmentGeneration
+		generation = input.nativeGeneration
 		if generation == "" {
 			generation = api.NewUUID()
 		}
-		terminal, err = client.RawTerminalCommand(cwd, generation, native, input.assignmentGeneration != "")
+		terminal, err = client.RawTerminalCommand(cwd, generation, native, input.holdInput)
 	} else {
 		terminal, err = manager.agentTerminalCommand(client, cwd, profile.Key, input.Worker)
 	}

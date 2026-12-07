@@ -60,6 +60,7 @@ type createDraft struct {
 }
 
 type launchChoice struct {
+	mode    api.LaunchMode
 	kind    fleetclient.LaunchKind
 	profile string
 }
@@ -69,11 +70,11 @@ func (choice launchChoice) label() string {
 	case choice.kind == fleetclient.LaunchTerminal && choice.profile == "":
 		return "terminal"
 	case choice.kind == fleetclient.LaunchAgent && choice.profile == "":
-		return "new-thread defaults"
+		return "new-thread defaults · managed"
 	case choice.profile == "terminal":
 		return "terminal (profile)"
 	default:
-		return choice.profile
+		return choice.profile + " · " + string(choice.mode)
 	}
 }
 
@@ -113,12 +114,14 @@ func (m *model) directoryAvailable() bool {
 func launchChoices(peer *fleetclient.Peer) []launchChoice {
 	var choices []launchChoice
 	if peer != nil {
-		if slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool { return p.Surface == api.SurfaceManaged }) {
-			choices = append(choices, launchChoice{kind: fleetclient.LaunchAgent})
+		if slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool { return p.Supports(api.LaunchManaged) }) {
+			choices = append(choices, launchChoice{kind: fleetclient.LaunchAgent, mode: api.LaunchManaged})
 		}
 		for _, p := range peer.Profiles {
-			if p.Surface == api.SurfaceTerminal || p.Surface == api.SurfaceManaged {
-				choices = append(choices, profileLaunch(p))
+			for _, mode := range p.Interfaces {
+				if mode.Valid() {
+					choices = append(choices, launchChoice{kind: fleetclient.LaunchAgent, profile: p.Key, mode: mode})
+				}
 			}
 		}
 	}
@@ -141,8 +144,8 @@ func (m *model) seededDraft() tea.Cmd {
 	switch {
 	case session.LaunchProfile != "":
 		for _, p := range m.peers[m.peerIndex(row.Machine)].Profiles {
-			if p.Key == session.LaunchProfile && (p.Surface == api.SurfaceManaged || p.Surface == api.SurfaceTerminal) {
-				launch = profileLaunch(p)
+			if p.Key == session.LaunchProfile && (p.Supports(api.LaunchManaged) || p.Supports(api.LaunchNative)) {
+				launch = launchChoice{kind: fleetclient.LaunchAgent, profile: p.Key}
 				break
 			}
 		}
@@ -150,7 +153,7 @@ func (m *model) seededDraft() tea.Cmd {
 		launch = launchChoice{kind: fleetclient.LaunchTerminal}
 	}
 	field := formCreate
-	if launch.kind == "" {
+	if launch.kind == "" || launch.kind == fleetclient.LaunchAgent {
 		field = formLaunch
 	}
 	return m.openDraft(createDraft{machine: fleetclient.Machine{Label: row.Label, Handle: row.Machine}, launch: launch, directory: session.CWD, group: session.Group.String()}, field, true)
@@ -256,7 +259,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		return fleetclient.Request{}, refusal, formCreate
 	}
 	launch := m.form.launch
-	selected := launchChoice{kind: launch.kind, profile: m.resolvedDraftProfile()}
+	selected := launchChoice{mode: launch.mode, kind: launch.kind, profile: m.resolvedDraftProfile()}
 	if !slices.Contains(launchChoices(m.draftPeer()), selected) || launch.kind == fleetclient.LaunchAgent && selected.profile == "" {
 		return fleetclient.Request{}, label + ": choose a launch; nothing was sent.", formCreate
 	}
@@ -270,8 +273,8 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if err != nil {
 		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
 	}
-	request := fleetclient.Request{Operation: "start", Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}
-	if launch.kind == fleetclient.LaunchTerminal && launch.profile != "" {
+	request := fleetclient.Request{Operation: "start", Interface: launch.mode, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}
+	if launch.mode == api.LaunchNative && launch.profile != "" {
 		for _, p := range m.draftPeer().Profiles {
 			if p.Key == launch.profile {
 				request.ExpectedAccount = p.AccountScope
@@ -279,7 +282,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 			}
 		}
 	}
-	if launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
+	if launch.mode == api.LaunchManaged && m.form.retained == nil {
 		v := m.defaultsCurrent()
 		if v == nil || v.page.Effective.Selection == nil {
 			return fleetclient.Request{}, "review new-thread defaults for this project · ctrl-e to retry", formLaunch
@@ -430,13 +433,6 @@ func cycleChoice[T comparable](choices []T, current T, direction int) T {
 	return choices[(index+len(choices)+direction)%len(choices)]
 }
 
-func profileLaunch(p api.Profile) launchChoice {
-	if p.Surface == api.SurfaceTerminal {
-		return launchChoice{kind: fleetclient.LaunchTerminal, profile: p.Key}
-	}
-	return launchChoice{kind: fleetclient.LaunchAgent, profile: p.Key}
-}
-
 func (m *model) chooseForm(direction int) tea.Cmd {
 	switch m.field {
 	case formDirectory:
@@ -452,7 +448,9 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 				m.form.additionalDirectory, m.form.additionalDirectories = "", nil
 				m.form.trustAdditionalDirs = false
 				m.form.newWorktree, m.form.scratch = false, false
-				m.form.retained = nil
+				if m.form.retained != nil && m.form.retained.scope.profile != launch.profile {
+					m.form.retained = nil
+				}
 			}
 			m.form.launch = launch
 			m.form.options = nil
@@ -570,7 +568,7 @@ func (m *model) draftKeys() []key {
 				return nil
 			}},
 	}
-	if m.form.launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
+	if m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
 		if scope, _ := m.retainedScope(); scope.provider != "" || m.form.launch.profile == "" {
 			keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: "initial message", rank: 2, act: (*model).openInitialPrompt})
 		}
@@ -680,7 +678,7 @@ func (m *model) draftKeys() []key {
 					request.ID = newUUID()
 					peer := m.draftPeer()
 					index := slices.IndexFunc(peer.Profiles, func(p api.Profile) bool { return p.Key == m.resolvedDraftProfile() })
-					if index >= 0 && peer.Profiles[index].Provider == "Claude" {
+					if request.Interface == api.LaunchManaged && index >= 0 && peer.Profiles[index].Provider == "Claude" {
 						account := peer.Profiles[index].AccountScope
 						if !api.ValidSHA256(account) {
 							m.fail("the selected Claude account could not be verified")

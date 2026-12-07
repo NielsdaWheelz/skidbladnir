@@ -29,6 +29,8 @@ func ValidAgentThread(id string) bool {
 // AgentLaunchRequest describes one birth. Its UUID is in the route; first input
 // has its own identity and is never part of this operation.
 type AgentLaunchRequest struct {
+	LaunchProtocol   string             `json:"launchProtocol,omitempty"`
+	Interface        LaunchMode         `json:"interface,omitempty"`
 	SessionProtocol  string             `json:"sessionProtocol"`
 	Profile          string             `json:"profile"`
 	CWD              string             `json:"cwd"`
@@ -62,6 +64,23 @@ type AgentLaunchRequest struct {
 	Assignment *NativeAssignment `json:"assignment,omitempty"`
 }
 
+// ValidInterface rejects a mismatched launch contract before any reservation.
+func (r AgentLaunchRequest) ValidInterface() bool {
+	if r.LaunchProtocol != AgentLaunchProtocol {
+		return false
+	}
+	if r.ResumeFrom != "" {
+		return r.Interface == ""
+	}
+	if r.Interface == LaunchManaged {
+		return r.Assignment == nil && r.SessionProtocol == ManagedSessionProtocol
+	}
+	if r.Interface != LaunchNative || r.SessionProtocol != "" || r.Profile == "" {
+		return false
+	}
+	return !r.Scratch && !r.NewWorktree && !r.RestoreArchive && r.ForkFrom == nil && r.DefaultsRevision == "" && r.DelegationModes == nil && r.DelegatedWorktree == nil && !r.RequireGitProject && r.WorktreeRepositories == nil && r.WorktreeBranch == "" && r.WorktreeBaseRef == "" && len(r.AdditionalDirectories) == 0 && !r.TrustAdditionalDirs
+}
+
 // Fan-out starts fresh writers at an explicitly selected git base.
 func (request AgentLaunchRequest) ValidGitRequirement() bool {
 	return !request.RequireGitProject || (request.NewWorktree && request.WorktreeBaseRef != "" && request.ExpectedAccount != "" && request.Conversation == nil && request.ForkFrom == nil && !request.SelectedRetained && !request.RestoreArchive && !request.Scratch && request.ResumeFrom == "")
@@ -78,6 +97,8 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 }
 
 type AgentLaunchReceipt struct {
+	Interface   LaunchMode              `json:"interface,omitempty"`
+	Open        *SessionOpen            `json:"open,omitempty"`
 	NativeInput *NativeInputDisposition `json:"nativeInput,omitempty"`
 	Assignment  *AssignmentBinding      `json:"assignment,omitempty"`
 	LaunchID    string                  `json:"launchId"`

@@ -195,6 +195,20 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 	if strictjson.Decode(data, &birth) != nil || birth.Receipt.LaunchID != id || !api.ValidSHA256(birth.Digest) {
 		return birth, errors.New("invalid agent launch record")
 	}
+	// Records preceding the explicit interface protocol came from exactly two producers.
+	if birth.Receipt.Interface == "" {
+		if birth.Assignment != nil {
+			birth.Receipt.Interface = api.LaunchNative
+		} else {
+			birth.Receipt.Interface = api.LaunchManaged
+		}
+	}
+	if !birth.Receipt.Interface.Valid() {
+		return birth, errors.New("invalid saved launch interface")
+	}
+	if birth.Receipt.Open == nil && birth.Receipt.Target != nil && (birth.Receipt.State == "created" || birth.Receipt.State == "reattached") && birth.Receipt.Interface == api.LaunchManaged {
+		birth.Receipt.Open = &api.SessionOpen{Kind: "managed", Target: birth.Receipt.Target}
+	}
 	if settings := birth.Settings; settings != nil &&
 		(settings.Profile == "" || !validWorkspacePath(settings.CWD) || !api.ValidSHA256(settings.CommandDigest) ||
 			settings.AutoCompactWindow != 0 && (birth.Provider != agentruntime.ProviderClaude.String() || !api.ValidClaudeCompactionWindow(settings.AutoCompactWindow))) {
@@ -239,6 +253,9 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 }
 
 func (manager *Manager) writeBirth(birth agentBirth) error {
+	if birth.Receipt.Interface == api.LaunchManaged && birth.Receipt.Target != nil && (birth.Receipt.State == "created" || birth.Receipt.State == "reattached") {
+		birth.Receipt.Open = &api.SessionOpen{Kind: "managed", Target: birth.Receipt.Target}
+	}
 	data, err := json.Marshal(birth)
 	if err != nil {
 		return err
@@ -265,7 +282,18 @@ func (manager *Manager) AgentLaunch(ctx context.Context, id string) (api.AgentLa
 	if err != nil {
 		return api.AgentLaunchReceipt{}, err
 	}
-	return manager.observeBirth(ctx, birth), nil
+	receipt := manager.observeAgentBirth(ctx, birth)
+	if receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {
+		receipt.Open = &api.SessionOpen{Kind: "managed", Target: receipt.Target}
+	}
+	return receipt, nil
+}
+
+func (manager *Manager) observeAgentBirth(ctx context.Context, birth agentBirth) api.AgentLaunchReceipt {
+	if birth.Receipt.Interface == api.LaunchNative {
+		return manager.observeNativeBirth(ctx, birth)
+	}
+	return manager.observeBirth(ctx, birth)
 }
 
 // A pending birth can acquire proof after tmux accepted it but the gateway
@@ -513,7 +541,7 @@ func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.Re
 		name = "fork-" + id
 	}
 	request := api.AgentLaunchRequest{
-		SessionProtocol: api.ManagedSessionProtocol, Profile: setup.Profile, CWD: setup.CWD,
+		LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: setup.Profile, CWD: setup.CWD,
 		OptionalTmuxName: &name, Parent: &setup.Supervisor, Admission: strings.ReplaceAll(id, "-", ""),
 	}
 	if setup.Model != "" {
@@ -561,10 +589,25 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if birth.Digest != digest {
 			return api.AgentLaunchReceipt{}, ErrAgentLaunchConflict
 		}
-		return manager.observeBirth(ctx, birth), nil
+		return manager.observeAgentBirth(ctx, birth), nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return api.AgentLaunchReceipt{}, err
+	}
+	if !request.ValidInterface() {
+		return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
+	}
+	mode := request.Interface
+	if request.ResumeFrom != "" {
+		original, e := manager.readBirth(request.ResumeFrom)
+		if e != nil || original.Assignment != nil {
+			return api.AgentLaunchReceipt{}, errors.New("original launch unavailable")
+		}
+		mode = original.Receipt.Interface
+	}
+	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, Interface: mode, State: "unknown"}}
+	if mode == api.LaunchNative {
+		return manager.launchNative(ctx, request, birth, label, &confirmed)
 	}
 	if request.SessionProtocol != api.ManagedSessionProtocol || manager.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol || manager.InstalledPassageProtocol(ctx) != api.PassageProtocol {
 		if ctx.Err() != nil {
@@ -572,7 +615,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 		return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
 	}
-	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}}
+
 	var original *agentLaunchSettings
 	if request.ResumeFrom != "" {
 		if !request.ValidExactResume(id) {
@@ -591,7 +634,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return birth.Receipt, manager.writeBirth(birth)
 		}
 		request = api.AgentLaunchRequest{
-			SessionProtocol: request.SessionProtocol, Conversation: request.Conversation,
+			LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: request.SessionProtocol, Conversation: request.Conversation,
 			Profile: original.Profile, CWD: original.CWD, Model: original.Model, Effort: original.Effort,
 			AdditionalDirectories: original.AdditionalDirectories,
 		}
@@ -901,7 +944,11 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		// The pre-effect reservation survived. Never answer not_sent after contact.
 		return api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}, nil
 	}
-	return manager.observeBirth(ctx, birth), nil
+	receipt := manager.observeAgentBirth(ctx, birth)
+	if receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {
+		receipt.Open = &api.SessionOpen{Kind: "managed", Target: receipt.Target}
+	}
+	return receipt, nil
 }
 
 func (manager *Manager) checkManagedBirthParent(input createInput) error {

@@ -21,6 +21,7 @@ const (
 
 // Request is shared by command parsing and the session browser. It is never a wire DTO.
 type Request struct {
+	Interface            api.LaunchMode `json:"interface,omitempty"`
 	PullRequestUntil     string
 	PullRequestSelection *api.PullWatchSelection
 	PullRequestHistory   bool

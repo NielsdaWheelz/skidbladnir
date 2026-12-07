@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -107,7 +108,7 @@ func (manager *Manager) validateCreate(input createInput) (string, agentruntime.
 		}
 	}
 	if input.Worker == nil {
-		if profile.Surface() != api.SurfaceTerminal {
+		if !slices.Contains(profile.Interfaces(), api.LaunchNative) {
 			return "", profile, newSessionError(ErrorProfileUnknown, "choose a native terminal profile")
 		}
 		if input.ExpectedAccount != "" {
@@ -116,9 +117,7 @@ func (manager *Manager) validateCreate(input createInput) (string, agentruntime.
 				return "", profile, newSessionError(ErrorProfileUnknown, "the selected account changed")
 			}
 		}
-		if (input.TerminalInput.Model != nil || input.TerminalInput.Effort != nil) && profile.Provider != agentruntime.ProviderAntigravity {
-			return "", profile, newSessionError(ErrorLaunchOptionsInvalid, "native options require an antigravity profile")
-		}
+
 	}
 	if input.OptionalTmuxName != "" {
 		if err := validateTmuxName(input.OptionalTmuxName); err != nil {
@@ -135,7 +134,7 @@ func (manager *Manager) validateCreate(input createInput) (string, agentruntime.
 // nativeCommand qualifies a fresh interactive process against the deployment router.
 func (manager *Manager) nativeCommand(ctx context.Context, profile agentruntime.Profile, input TerminalInput) (string, error) {
 	if profile.Provider != agentruntime.ProviderAntigravity {
-		return profile.Command, nil
+		return nativeProfileCommand(profile, input.Model, input.Effort)
 	}
 	var options []string
 	for _, opt := range []struct {
@@ -350,4 +349,50 @@ func (manager *Manager) qualifiedProfile(ctx context.Context, profile agentrunti
 
 func quoteLaunchArgument(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+// nativeProfileCommand keeps configured shell text unchanged unless native options
+// require its single forwarding command to receive literal arguments.
+func nativeProfileCommand(profile agentruntime.Profile, model, effort *string) (string, error) {
+	if model == nil && effort == nil {
+		return profile.Command, nil
+	}
+	for _, option := range []struct {
+		name    string
+		value   *string
+		maximum int
+	}{{"model", model, 255}, {"effort", effort, 64}} {
+		if option.value == nil {
+			continue
+		}
+		value := *option.value
+		if value == "" || len(value) > option.maximum || !utf8.ValidString(value) || strings.TrimSpace(value) != value || strings.ContainsFunc(value, unicode.IsControl) {
+			return "", newSessionError(ErrorLaunchOptionsInvalid, "use a "+option.name+" of 1–"+strconv.Itoa(option.maximum)+" UTF-8 bytes, without controls or edge whitespace.")
+		}
+	}
+	if profile.Provider != agentruntime.ProviderCodex && profile.Provider != agentruntime.ProviderClaude {
+		return "", newSessionError(ErrorLaunchOptionsInvalid, "model and effort options require a codex or claude profile.")
+	}
+	if profile.Command == "" || strings.ContainsAny(profile.Command, "\\\"'`$;&|<>(){}[]*?!~=#") || strings.ContainsFunc(profile.Command, func(value rune) bool {
+		return unicode.IsSpace(value) || unicode.IsControl(value)
+	}) {
+		return "", newSessionError(ErrorLaunchOptionsInvalid, "model and effort options require one plain profile command that forwards native provider arguments.")
+	}
+	var arguments []string
+	if model != nil {
+		arguments = append(arguments, "--model", *model)
+	}
+	if effort != nil {
+		if profile.Provider == agentruntime.ProviderCodex {
+			// A JSON string is a TOML basic string; encoding happens before shell quoting.
+			encoded, _ := json.Marshal(*effort)
+			arguments = append(arguments, "-c", "model_reasoning_effort="+string(encoded))
+		} else {
+			arguments = append(arguments, "--effort", *effort)
+		}
+	}
+	for index, argument := range arguments {
+		arguments[index] = quoteLaunchArgument(argument)
+	}
+	return profile.Command + " " + strings.Join(arguments, " "), nil
 }

@@ -393,7 +393,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	}
 	if t.State == "starting" {
 		label, _ := group.ParseDraft(t.Group)
-		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: t.ID, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegatedWorktree: t.Worktree, DelegationModes: &t.Modes})
+		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: t.ID, Interface: api.LaunchManaged, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegatedWorktree: t.Worktree, DelegationModes: &t.Modes})
 		if !result.OK {
 			return result.Error
 		}
@@ -778,7 +778,7 @@ func (g *Gateway) startDelegatedAssignment(ctx context.Context, t *api.AgentDele
 	}
 	a := &api.NativeAssignment{InputID: t.InputID, Brief: t.Prompt, Grant: t.Modes, OwnConversationTaskControl: t.Assignment.OwnConversationTaskControl,
 		Files: t.Assignment.Files, Billing: t.Assignment.Billing, Parent: &api.AssignmentTask{Session: t.Parent.Session, Task: t.ID}}
-	result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: api.AssignmentLaunchID(t.InputID), Kind: fleetclient.LaunchAgent, MachineID: m, Profile: t.Profile, CWD: t.LaunchCWD, Model: t.Model, Effort: t.Effort, ExpectedAccount: t.ExpectedAccount, Assignment: a, Observe: observe})
+	result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: api.AssignmentLaunchID(t.InputID), Interface: api.LaunchNative, Kind: fleetclient.LaunchAgent, MachineID: m, Profile: t.Profile, CWD: t.LaunchCWD, Model: t.Model, Effort: t.Effort, ExpectedAccount: t.ExpectedAccount, Assignment: a, Observe: observe})
 	if !result.OK {
 		if observe && result.Error.Code == "AgentLaunchNotFound" {
 			t.State, t.Reason, t.Notice = "returning", "native_claim_unobserved", fmt.Sprintf("Delegated task %s launch was not observed. It was not resent.", t.ID)

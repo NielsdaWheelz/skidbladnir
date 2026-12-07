@@ -228,7 +228,7 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 		}
 		var scope string
 		for _, profile := range inventory.Value.(Peer).Profiles {
-			if profile.Key == req.Profile && profile.Provider == "Antigravity" && profile.Surface == api.SurfaceTerminal {
+			if profile.Key == req.Profile && profile.Provider == "Antigravity" && profile.Supports(api.LaunchNative) {
 				scope = profile.AccountScope
 				break
 			}

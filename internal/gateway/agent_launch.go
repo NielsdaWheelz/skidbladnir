@@ -57,7 +57,7 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err != nil {
+	if err != nil || !input.ValidInterface() {
 		writeError(w, errorInvalidRequest)
 		return
 	}
@@ -72,7 +72,7 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	if c := input.Conversation; c != nil && ((c.Provider != "Claude" && c.Provider != "Codex") || !api.ValidSHA256(c.Account) || !api.ValidAgentThread(c.Thread)) {
+	if c := input.Conversation; c != nil && ((c.Provider != "Claude" && c.Provider != "Codex" && c.Provider != "Antigravity") || !api.ValidSHA256(c.Account) || !api.ValidAgentThread(c.Thread)) {
 		writeError(w, errorInvalidRequest)
 		return
 	}

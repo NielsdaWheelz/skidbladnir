@@ -70,7 +70,7 @@ func (g *Gateway) resumeAtReset(ctx context.Context, c sessions.UsageRecoveryCan
 		// Exact reopen verifies the native identity and original launch settings.
 		// A later writer that also exited gets a distinct birth under the same arm.
 		owner.Thread = c.Native
-		request := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Conversation: &owner, ResumeFrom: source}
+		request := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, SessionProtocol: api.ManagedSessionProtocol, Conversation: &owner, ResumeFrom: source}
 		id := api.WorkflowID("usage reset visit", c.RequestID+"/"+source)
 		target, controls, err = g.launchAutomationDestination(ctx, id, request, scope)
 		if err != nil {

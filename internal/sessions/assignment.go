@@ -158,7 +158,7 @@ func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request
 	}
 	birth = agentBirth{
 		Digest: digest, Provider: profile.Provider.String(), Account: account, Assignment: claim,
-		Receipt: api.AgentLaunchReceipt{LaunchID: id, NativeInput: &api.NativeInputDisposition{InputID: a.InputID}},
+		Receipt: api.AgentLaunchReceipt{Interface: api.LaunchNative, LaunchID: id, NativeInput: &api.NativeInputDisposition{InputID: a.InputID}},
 	}
 	refuse := func(reason, message string) (api.AgentLaunchReceipt, error) {
 		birth.Receipt.State, birth.Receipt.NativeInput.State = "refused", "refused"
@@ -248,8 +248,8 @@ func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request
 	}
 	launch := strings.Join([]string{"exec", quoteLaunchArgument(helper), "open", quoteLaunchArgument(work), quoteLaunchArgument(pin[0]), quoteLaunchArgument(pin[1])}, " ")
 	terminal := createInput{
-		TerminalInput:    TerminalInput{CWD: work, NativeProfile: request.Profile, ExpectedAccount: request.ExpectedAccount},
-		assignmentLaunch: launch, assignmentGeneration: id,
+		TerminalInput: TerminalInput{CWD: work, NativeProfile: request.Profile, ExpectedAccount: request.ExpectedAccount},
+		nativeLaunch:  launch, nativeGeneration: id, holdInput: true,
 	}
 	created, err := manager.createLocked(ctx, terminal, nil, &confirmed)
 	target := created.Target()
@@ -305,7 +305,7 @@ func (manager *Manager) observeAssignmentBirth(ctx context.Context, birth agentB
 			return birth.Receipt, err
 		}
 		if birth.Receipt.State == "unknown" {
-			recovered, err := manager.recoverAssignmentTarget(ctx, birth.Receipt.LaunchID)
+			recovered, err := manager.rawGenerationTarget(ctx, birth.Receipt.LaunchID)
 			if err != nil {
 				return birth.Receipt, err
 			}
@@ -355,7 +355,7 @@ func (manager *Manager) observeAssignmentBirth(ctx context.Context, birth agentB
 	return birth.Receipt, nil
 }
 
-func (manager *Manager) recoverAssignmentTarget(ctx context.Context, generation string) (*api.Target, error) {
+func (manager *Manager) rawGenerationTarget(ctx context.Context, generation string) (*api.Target, error) {
 	server, present, err := manager.tmux.InspectServer(ctx)
 	if err != nil || !present {
 		return nil, err
@@ -529,7 +529,7 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 		return nil
 	}
 	if a.PID == 0 {
-		target, err := manager.recoverAssignmentTarget(ctx, api.AssignmentLaunchID(a.InputID))
+		target, err := manager.rawGenerationTarget(ctx, api.AssignmentLaunchID(a.InputID))
 		if err != nil {
 			return err
 		}

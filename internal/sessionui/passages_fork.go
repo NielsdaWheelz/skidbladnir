@@ -97,7 +97,7 @@ func (p *passageView) openFork() tea.Cmd {
 	if fork.Conversation.Thread != "" {
 		conversation = &fork.Conversation
 	}
-	request := fleetclient.Request{Operation: "start", ID: fork.ID, MachineID: host,
+	request := fleetclient.Request{Operation: "start", Interface: api.LaunchManaged, ID: fork.ID, MachineID: host,
 		Profile: fork.Profile, CWD: cwd, Conversation: conversation, Observe: observe,
 		RestoreArchive: fork.RestoreArchive, ExpectedAccount: fork.Conversation.Account}
 	return func() tea.Msg {
