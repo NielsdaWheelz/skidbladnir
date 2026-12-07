@@ -2652,28 +2652,11 @@ async def thread_membership(
     current_account: bool = False,
     sources: tuple[str, ...] = (),
 ) -> _Args | None:
-    reply = _object(
-        await client.request(
-            "thread/list",
-            {
-                "includedThreadIds": [thread_id],
-                "modelProviders": [],
-                "archived": archived,
-                "currentAccountOnly": current_account,
-                "limit": 2,
-                **({"sourceKinds": list(sources)} if sources else {}),
-            },
-        )
+    from ._codex_catalog import exact_membership
+
+    return await exact_membership(
+        client, thread_id, archived=archived, current_account=current_account, sources=sources
     )
-    data = reply.get("data")
-    if not isinstance(data, list) or reply.get("nextCursor") is not None or len(data) > 1:
-        raise ProtocolDefect("Codex did not report exact thread membership")
-    if not data:
-        return None
-    row = _object(data[0])
-    if row.get("id") != thread_id:
-        raise ProtocolDefect("Codex returned a different thread")
-    return row
 
 
 async def read_before_resume(

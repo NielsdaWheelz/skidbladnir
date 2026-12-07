@@ -1372,7 +1372,7 @@ class CodexWorker:
 
         catalog = await codex_rows(self.client, account, "", "", "", included_threads=set(threads))
         matches: list[TimedInput] = []
-        partial = catalog["truncated"]
+        partial = catalog["truncated"] or bool(catalog["partialReasons"])
         for row in catalog["conversations"]:
             thread = row["conversation"]["thread"]
             actions = threads[thread].copy()

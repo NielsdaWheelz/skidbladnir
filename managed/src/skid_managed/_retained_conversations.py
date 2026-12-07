@@ -14,17 +14,28 @@ import unicodedata
 from bisect import bisect_right
 from collections.abc import Callable
 from datetime import UTC, datetime
-from itertools import batched, product
+from itertools import product
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from ._archive_codec import object_value, string
 from ._codex_archive import conversation
+from ._codex_catalog import (
+    PAGE,
+    Occurrence,
+    account_observation,
+    authorization_lost,
+    current_member,
+    exact_membership,
+    indexed_members,
+    membership_pages,
+)
 from ._codex_worker_controls import thread_membership
 from ._worker_qualification import CODEX_ACCOUNT_OPERATIONS, load_qualification
 from .archive import ArchiveError, ArchiveHome, archive_read
 from .codex_app_server import (
+    CODEX_RESUME_SOURCES,
     CODEX_THREAD_SOURCES,
     CodexAppServerClient,
     CodexAppServerConfig,
@@ -34,10 +45,8 @@ from .codex_app_server import (
 from .errors import AgentRuntimeDefect, AgentRuntimeError
 
 _PAGE_SIZE = 60
-_MAX_PAGES_PER_MEMBERSHIP = 20
+_CATALOG_SECONDS = 4.8
 _PIN_SECTION = "01984de2-8f74-7c91-a3b2-5c5e937cf318"
-# The pinned keyboard picker's user-resumable sources, including managed app-server starts.
-_RESUME_SOURCES = ["cli", "vscode", "exec", "appServer"]
 
 
 def scope(provider: str, home: Path) -> str:
@@ -134,177 +143,200 @@ async def codex_rows(
     app_pins: set[str] | None = None,
     app_titles: dict[str, str] | None = None,
     fallback_titles: dict[str, str] | None = None,
-    collect: Callable[[dict[str, Any]], None] | None = None,
+    deadline: float | None = None,
+    omitted: set[str] | None = None,
+    observed: set[str] | None = None,
+    defer_cut: bool = False,
+    with_pins: bool = True,
 ) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    pin_order: dict[str, int] = {}
-    truncated = False
     query = query.lower()
-    included = [thread] if thread else sorted(included_threads) if included_threads else None
-    memberships = ("active",) if collect or thread or included_threads is not None else ("pinned", "active")
-    # The dashboard separately queries the native interactive group (including
-    # local Atlas/ChatGPT roots) and the two resumable non-interactive sources.
-    queries: list[tuple[str, list[str]]] = list(product(memberships, ([], ["exec", "appServer"])))
+    wanted = {thread} if thread else included_threads
+    reasons: set[str] = set()
+    omitted = omitted if omitted is not None else set()
+    memberships = ("pinned", "active") if with_pins and wanted is None else ("active",)
+    lookups = list(product(memberships, ([], ["exec", "appServer"])))
     if not task_reference:
-        queries.append(("archived", _RESUME_SOURCES))
-    if app_pins and included is None:
-        # Native updated-at pagination can omit an old app pin. Verify these ids
-        # in bounded native batches before cutting the combined picker page.
-        batches = list(batched(sorted(app_pins), _PAGE_SIZE))
-    else:
-        batches = []
-    lookups: list[tuple[str, list[str], list[str] | None]] = [
-        ("app-pinned", sources, list(batch))
-        for batch, sources in product(batches, ([], ["exec", "appServer"]))
-    ]
-    lookups.extend((membership, sources, included) for membership, sources in queries)
-    for membership, sources, ids in lookups:
-        archived = membership == "archived"
-        pins = membership == "pinned"
-        cursor: str | None = None
-        cursors: set[str] = set()
-        count = 0
-        while True:
+        lookups.append(("archived", list(CODEX_RESUME_SOURCES)))
+    observations: list[tuple[str, dict[str, Occurrence]]] = []
+    pin_order: dict[str, int] = {}
+    readable = False
+
+    async def discover() -> None:
+        scans: list[tuple[dict, dict[str, Occurrence]]] = []
+        for membership, sources in lookups:
+            pins = membership == "pinned"
             params = {
-                "archived": archived,
-                "currentAccountOnly": True,
-                "modelProviders": [],
-                "sourceKinds": sources,
+                "archived": membership == "archived", "currentAccountOnly": True,
+                "modelProviders": [], "sourceKinds": sources, "limit": PAGE,
                 "sortKey": "section_position" if pins else "updated_at",
                 **({"sectionId": _PIN_SECTION, "useStateDbOnly": True} if pins else {}),
-                "limit": 1 if thread else _PAGE_SIZE + 1,
-                **({"cursor": cursor} if cursor else {}),
-                **({"cwd": cwd} if cwd else {}),
-                **({"includedThreadIds": ids} if ids is not None else {}),
             }
+            found = await indexed_members(client, params, wanted, query) if wanted is not None else {}
+            observations.append((membership, found))
+            scans.append((params, found))
+        missing = None
+        if wanted is not None:
+            # The qualified logical index assigns a current thread to its scope.
+            # Inspect complementary scopes before using it, then discover legacy misses.
+            missing = wanted.difference(ident for _, found in scans for ident in found)
+        async def scan(params: dict, found: dict[str, Occurrence]) -> None:
+            nonlocal grants, readable
+            pending = None if missing is None else missing | {
+                ident for ident, occurrence in found.items() if occurrence.duplicate_index
+            }
+            if pending is not None and not pending:
+                return
             try:
-                page = object_value(await client.request("thread/list", params))
+                physical = {} if wanted is not None else found
+                async for _ in membership_pages(client, params, physical, pending, query):
+                    readable = True
+                if physical is not found:
+                    found.update(physical)
             except CodexAppServerResponseError as error:
-                if pins and error.code in (-32600, -32601, -32602):
+                unsupported_pin = params.get("sectionId") and error.code in (-32600, -32601, -32602)
+                if unsupported_pin and not found and not authorization_lost(error):
                     grants = frozenset()
-                    break
-                raise ArchiveError("unavailable") from None
-            data, state = page.get("data"), page.get("readStates")
-            if not isinstance(data, list) or len(data) > (1 if thread else _PAGE_SIZE + 1):
-                raise ArchiveError("unsupported")
-            states = object_value(state) if state is not None else {}
-            for native in data:
-                native = object_value(native)
-                item, _ = conversation(native, archived=archived)
-                path = item.working_directory
-                if (
-                    item.internal
-                    or item.relation == "child"
-                    or native.get("ephemeral") is True
-                    or task_reference
-                    and native.get("threadSource") == "ambient_suggestions"
-                ):
-                    continue
-                if not uuid(item.native_id) or path is None or not Path(path).is_absolute():
-                    continue
-                if accept and not accept(item.native_id, archived):
-                    continue
-                if (
-                    membership in ("active", "pinned")
-                    and app_pins
-                    and item.native_id in app_pins
-                    and item.native_id in seen
-                ):
-                    continue
-                if membership == "active" and item.native_id in pin_order:
-                    continue
-                if (
-                    item.native_id in seen
-                    or (thread and item.native_id != thread)
-                    or (included_threads is not None and item.native_id not in included_threads)
-                    or (cwd and cwd != path)
-                ):
-                    raise ArchiveError("source_conflict")
-                if query:
-                    git = native.get("gitInfo") or {}
-                    searchable = (
-                        (app_titles or {}).get(item.native_id)
-                        or native.get("name")
-                        or (fallback_titles or {}).get(item.native_id),
-                        native.get("preview"),
-                        path,
-                        item.native_id,
-                        object_value(git).get("branch"),
-                    )
-                    if not any(
-                        isinstance(value, str) and query in value.lower() for value in searchable
-                    ):
-                        continue
-                seen.add(item.native_id)
-                if pins:
-                    if (
-                        not isinstance(section := native.get("section"), dict)
-                        or section.get("id") != _PIN_SECTION
-                    ):
-                        raise ArchiveError("source_conflict")
-                    pin_order[item.native_id] = len(pin_order)
-                row = _row(
-                    "Codex",
-                    account,
-                    item.native_id,
-                    path,
-                    native.get("name"),
-                    item.updated_at,
-                    archived=archived,
+                    return
+                if wanted is None and error.code == -32603 and not authorization_lost(error):
+                    # A native storage failure in this membership does not erase siblings.
+                    reasons.add("catalog_read_incomplete")
+                    return
+                raise
+
+        # Sparse source filters may take several seconds inside the native server.
+        # Independent memberships use one connection and one monotonic deadline.
+        tasks = [asyncio.create_task(scan(params, found)) for params, found in scans]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def project(native: dict, archived: bool, occurrence: Occurrence) -> dict | None:
+        item, _ = conversation(native, archived=archived)
+        path = item.working_directory
+        if (
+            item.internal
+            or item.relation == "child"
+            or native.get("ephemeral") is True
+            or task_reference
+            and native.get("threadSource") == "ambient_suggestions"
+        ):
+            return None
+        if not uuid(item.native_id) or path is None or not Path(path).is_absolute() or (cwd and cwd != path):
+            return None
+        if accept and not accept(item.native_id, archived):
+            return None
+        if query:
+            git = native.get("gitInfo") or {}
+            searchable = (
+                (app_titles or {}).get(item.native_id) or native.get("name") or (fallback_titles or {}).get(item.native_id),
+                native.get("preview"),
+                path,
+                item.native_id,
+                object_value(git).get("branch"),
+            )
+            if not native.get("previewMatches") and not any(
+                isinstance(value, str) and query in value.lower() for value in searchable
+            ):
+                return None
+        row = _row(
+            "Codex",
+            account,
+            item.native_id,
+            path,
+            native.get("name"),
+            item.updated_at,
+            archived=archived,
+        )
+        row["createdAt"] = item.created_at.isoformat()
+        if "section" in native:
+            section = native["section"]
+            row["pinned"] = (
+                section is not None and object_value(section).get("id") == _PIN_SECTION
+            )
+            operation = "thread.unpin" if row["pinned"] else "thread.pin"
+            if not archived and operation in grants:
+                row["pinOperation"] = operation
+        if (
+            archived
+            and object_value(native.get("status")).get("type") == "notLoaded"
+            and "thread.delete_archived" in grants
+        ):
+            row["deleteArchived"] = True
+        read = occurrence.states
+        if read is not None and "firstUnread" in (position := object_value(read)):
+            row["read"] = position["firstUnread"] is None
+            if isinstance(revision := position.get("revision"), str) and revision:
+                row["readRevision"] = revision
+        return row
+
+    async with asyncio.timeout_at(deadline):
+        account_at_start = await account_observation(client)
+    try:
+        async with asyncio.timeout_at(deadline):
+            await discover()
+            if not readable and "catalog_read_incomplete" in reasons and not any(
+                occ.row for _, found in observations for occ in found.values()
+            ):
+                raise ArchiveError("unavailable")
+    except TimeoutError:
+        if (not readable and not any(occ.row for _, found in observations for occ in found.values())) or thread or included_threads is not None:
+            raise ArchiveError("unavailable") from None
+        reasons.add("catalog_read_incomplete")
+
+    grouped: dict[str, list[tuple[str, Occurrence]]] = {}
+    for membership, found in observations:
+        for ident, occurrence in found.items():
+            grouped.setdefault(ident, []).append((membership, occurrence))
+            if membership == "pinned":
+                pin_order.setdefault(ident, len(pin_order))
+
+    if observed is not None:
+        observed.update(grouped)
+    for ident, members in grouped.items():
+        try:
+            async with asyncio.timeout_at(deadline):
+                occurrence, archived = await current_member(
+                    client, ident, members, pin_section=_PIN_SECTION, resume_sources=CODEX_RESUME_SOURCES
                 )
-                row["createdAt"] = item.created_at.isoformat()
-                if "section" in native:
-                    section = native["section"]
-                    row["pinned"] = (
-                        section is not None and object_value(section).get("id") == _PIN_SECTION
-                    )
-                    operation = "thread.unpin" if row["pinned"] else "thread.pin"
-                    if not archived and operation in grants:
-                        row["pinOperation"] = operation
-                if (
-                    archived
-                    and object_value(native.get("status")).get("type") == "notLoaded"
-                    and "thread.delete_archived" in grants
-                ):
-                    row["deleteArchived"] = True
-                read = states.get(item.native_id)
-                if read is not None and "firstUnread" in (position := object_value(read)):
-                    row["read"] = position["firstUnread"] is None
-                    if isinstance(revision := position.get("revision"), str) and revision:
-                        row["readRevision"] = revision
-                if collect:
-                    collect(row)
-                else:
-                    rows.append(row)
-                count += 1
-            cursor = string(page.get("nextCursor"), optional=True)
-            if cursor is None:
-                break
-            if thread or cursor in cursors:
-                raise ArchiveError("source_conflict")
-            if not collect and (count >= _PAGE_SIZE + 1 or len(cursors) + 1 >= _MAX_PAGES_PER_MEMBERSHIP):
-                truncated = True
-                break
-            cursors.add(cursor)
-    if collect:
-        return {"conversations": [], "truncated": False}
+            native = occurrence.row
+            row = project(native, archived, occurrence)
+            if not row or not row.get("pinned") or archived:
+                pin_order.pop(ident, None)
+        except (TimeoutError, CodexAppServerResponseError, ArchiveError, KeyError, ValueError) as error:
+            if isinstance(error, CodexAppServerResponseError) and authorization_lost(error):
+                raise
+            omitted.add(ident)
+            reasons.add("thread_metadata_unresolved")
+            if thread or included_threads is not None:
+                raise ArchiveError("source_conflict") from None
+            continue
+        if row:
+            rows.append(row)
+    # A partial read still requires the enrolled identity at both edges.
+    async with asyncio.timeout_at(None if deadline is None else deadline + 0.35):
+        if await account_observation(client) != account_at_start:
+            raise ArchiveError("source_conflict")
+    partial = {"partialReasons": sorted(reasons)}
     rows.sort(key=lambda row: (row["updatedAt"], row["conversation"]["thread"]), reverse=True)
     if pin_order:
-        rows.sort(key=lambda row: pin_order.get(row["conversation"]["thread"], len(pin_order)))
+        rows.sort(key=lambda row: pin_order.get(row["conversation"]["thread"], float("inf")))
     if app_pins:
         rows.sort(key=lambda r: r["conversation"]["thread"] not in app_pins)
-    truncated = truncated or len(rows) > _PAGE_SIZE
-    if not app_pins:
+    truncated = not reasons and not defer_cut and len(rows) > _PAGE_SIZE
+    if not defer_cut and not app_pins:
         rows = rows[:_PAGE_SIZE]
-    if not thread and included_threads is None:
+    if not defer_cut and not thread and included_threads is None:
         headings: dict[str, str] = {}
         for row in rows:
             path = row["cwd"]
             if path not in headings:
                 headings[path] = await asyncio.to_thread(_codex_project, path)
             row["project"] = headings[path]
-    return {"conversations": rows, "truncated": truncated}
+    return {"conversations": rows, "truncated": truncated, **partial}
 
 
 async def codex_account_action(
@@ -415,7 +447,7 @@ async def _delete_archived(
 
     # An exact UUID can belong to a managed app-server or CLI history.
     row = await thread_membership(
-        client, thread, archived=True, current_account=True, sources=tuple(_RESUME_SOURCES)
+        client, thread, archived=True, current_account=True, sources=CODEX_RESUME_SOURCES
     )
     if (
         row is None
@@ -572,8 +604,16 @@ async def native_absent(
             experimental_api=True,
         )
     ) as client:
-        page = await codex_rows(client, account, "", "", native)
-    return not page["truncated"] and not page["conversations"]
+        # Visibility filters may omit children or internal threads. Replacement needs
+        # proof of absence at the native address before any picker filtering.
+        account_at_start = await account_observation(client)
+        for archived in (False, True):
+            for sources in ((), CODEX_THREAD_SOURCES):
+                if await exact_membership(client, native, archived=archived, current_account=True, sources=sources):
+                    return False
+        if await account_observation(client) != account_at_start:
+            raise ArchiveError("source_conflict")
+    return True
 
 
 async def _reference_page(
@@ -651,6 +691,7 @@ async def _reference_page(
 
 
 async def _read(options: argparse.Namespace) -> dict[str, Any]:
+    deadline = asyncio.get_running_loop().time() + _CATALOG_SECONDS
     provider = options.provider.title()
     home = options.account_home
     account = scope(provider, home)
@@ -663,13 +704,15 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         query, thread = "", query
     from . import _app_lifecycle, _thread_order
     from ._app_history import AppHistory, _path
-    from ._conversations import _records, find_conversation
+    from ._conversations import _current_row, _records, find_conversation
 
     retired: set[tuple[str, str, str]] = set()
     records = _records(options.results, options.environment, retired)
     states = {}
+    visits_by_app: dict[str, list[dict]] = {}
     fallback_titles = {}
     for record in records:
+        visits_by_app.setdefault(record["thread"], []).append(record)
         if (
             record["provider"] != provider.lower()
             or record["account"] != account
@@ -686,11 +729,15 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             states[native] = _app_lifecycle.read(options.results, record)
 
     present_natives: set[str] = set()
-    live = set(options.live_thread)
+    chronological = options.history or options.closed_only
+    live = set(options.live_thread) if options.closed_only else set()
+    native_live = set(options.live_native) if options.closed_only and provider == "Codex" else live
+    omitted: set[str] = set()
+    native_threads: dict[str, str] = {}
 
     def accepts(native: str, archived: bool) -> bool:
-        if options.closed_only:
-            if native in live or (provider.lower(), account, native) in retired:
+        if chronological:
+            if (provider != "Codex" and native in native_live) or (provider.lower(), account, native) in retired:
                 return False
         if states.get(native, {}).get("state") == "deleted":
             return False
@@ -700,7 +747,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         return not options.shelf or options.shelf == state
 
     def accepts_native(native: str, archived: bool) -> bool:
-        if options.closed_only and native in states:
+        if chronological and native in states:
             present_natives.add(native)
         return accepts(native, archived)
 
@@ -725,40 +772,47 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
 
     selected = (binding(thread) or binding(thread, native=True)) if thread else None
     preview = options.page_kind == "saved"
+    def app_preview() -> dict:
+        from ._app_history import reference_page
+
+        return {
+            **reference_page(
+                options.results, selected, options.after, options.item, with_activity=True,
+                link_index=options.link_index,
+            ),
+            "thread": {"environmentId": options.environment, "threadId": selected["thread"]},
+        }
+
     if preview:
         if not thread or not options.cwd:
             raise ArchiveError("source_conflict")
         if selected:
             if selected["thread"] != thread:
-                # A native selection has since become part of an app conversation.
                 raise ArchiveError("source_conflict")
-            from ._app_history import reference_page
-            from ._conversations import _current_row
-
-            visits = [r for r in records if r["thread"] == thread]
-            current = _current_row(options.results, options.environment, thread, visits, True)
+            current = _current_row(options.results, options.environment, thread, visits_by_app[thread], True)
             if current != selected or states[selected["native"]].get("state") == "deleted":
                 raise ArchiveError("source_conflict")
-            return {
-                **reference_page(
-                    options.results, current, options.after, options.item, with_activity=True,
-                    link_index=options.link_index,
-                ),
-                "thread": {"environmentId": options.environment, "threadId": thread},
-            }
-    if options.item or options.link_index is not None:
+            if provider != "Codex":
+                return app_preview()
+    if (options.item or options.link_index is not None) and not (preview and selected):
         raise ArchiveError("unsupported")
     if selected:
         if selected.get("closedReason"):
             if not options.operation and not options.page_kind:
-                return {"conversations": [], "truncated": False}
+                return {"conversations": [], "truncated": False, "partialReasons": []}
             raise ArchiveError("unavailable")
         thread = selected["native"]
+
+    def current_visit(known: dict[str, Any]) -> bool:
+        visits = visits_by_app[known["thread"]]
+        return provider != "Codex" or len(visits) == 1 or known == _current_row(
+            options.results, options.environment, known["thread"], visits, True
+        )
 
     def bind_row(row: dict[str, Any]) -> bool:
         identity = row["conversation"]
         if identity["thread"] in states and (known := binding(identity["thread"], native=True)):
-            if known.get("closedReason"):
+            if known.get("closedReason") or not current_visit(known):
                 return False
             if known["cwd"] != row["cwd"]:
                 raise ArchiveError("source_conflict")
@@ -782,6 +836,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     after = key(options.after_activity, options.after_thread) if options.after_thread else None
     ranked: list[tuple[Any, str]] = []
     winners: list[dict[str, Any]] = []
+    excluded_positions: dict[str, tuple] = {}
 
     def offer(row: dict[str, Any]) -> None:
         ident = row["conversation"]["thread"]
@@ -792,7 +847,11 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 return
             timestamp = lifecycle.get("settledAt") or timestamp
         position = key(timestamp, ident)
-        if ident in live or after is not None and position <= after:
+        if after is not None and position <= after:
+            return
+        if ident in live or provider == "Codex" and native_threads.get(ident) in native_live:
+            if provider == "Codex" and options.closed_only:
+                excluded_positions[ident] = position
             return
         at = bisect_right(ranked, position)
         if at <= _PAGE_SIZE:
@@ -802,13 +861,40 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             del winners[_PAGE_SIZE + 1:]
 
     def collect(row: dict[str, Any]) -> None:
+        native = row["conversation"]["thread"]
         if bind_row(row):
+            native_threads[row["conversation"]["thread"]] = native
             offer(row)
 
     def project(page: dict[str, Any]) -> dict[str, Any]:
         from ._scratch import registration
 
-        visible = [row for row in page["conversations"] if bind_row(row)]
+        visible = []
+        ambiguous: set[str] = set()
+        for row in page["conversations"]:
+            native = row["conversation"]["thread"]
+            try:
+                if not bind_row(row):
+                    continue
+            except (ValueError, ArchiveError):
+                if provider != "Codex" or thread or included is not None:
+                    raise
+                omitted.add(native)
+                continue
+            public = row["conversation"]["thread"]
+            other = native_threads.get(public)
+            if other is not None and other != native:
+                ambiguous.add(public)
+                omitted.update((other, native))
+            native_threads[public] = native
+            visible.append(row)
+        if provider == "Codex":
+            ambiguous.update(r["thread"] for r in records if r["provider"] == "codex"
+                             and r["account"] == account and r["native"] in omitted)
+            visible = [r for r in visible if r["conversation"]["thread"] not in ambiguous]
+            if chronological:
+                for row in visible:
+                    offer(row)
         # The app retains empty visits other providers discard. Antigravity's
         # picker is entirely app-owned because ACP does not bind a subscriber.
         present = {r["conversation"]["thread"] for r in visible}
@@ -820,18 +906,30 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 app = known["thread"]
                 if (
                     app in present
+                    or known["native"] in omitted or app in ambiguous
+                    or provider == "Codex" and known["native"] in present_natives
+                    or "catalog_read_incomplete" in page.get("partialReasons", ())
                     or known.get("closedReason")
                     or known["provider"] != provider.lower()
                     or known["account"] != account
                     or options.cwd
                     and known["cwd"] != options.cwd
-                    or options.closed_only and (known["native"] in live or known["native"] in present_natives)
+                    or chronological and provider != "Codex" and (known["native"] in native_live or known["native"] in present_natives)
                     or query and not any(query.casefold() in text.casefold() for text in (
                         states[known["native"]].get("title") or known["title"], known["cwd"], app,
                     ))
                     or not accepts(known["native"], False)
                     or provider != "Antigravity" and not AppHistory.empty_visit(options.results, known)
                 ):
+                    continue
+                try:
+                    if not current_visit(known):
+                        continue
+                except ValueError:
+                    if thread:
+                        raise
+                    omitted.add(known["native"])
+                    ambiguous.add(app)
                     continue
                 extra = _row(
                     provider,
@@ -847,12 +945,13 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     created = getattr(_path(options.results, app).stat(), "st_birthtime", 0)
                 extra.update(appOnly=True, lifecycle=states[known["native"]],
                              createdAt=datetime.fromtimestamp(created, UTC).isoformat())
-                if options.closed_only:
+                if chronological:
+                    native_threads[app] = known["native"]
                     offer(extra)
                 else:
                     visible.append(extra)
                 present.add(app)
-        if options.closed_only:
+        if chronological:
             visible = winners
         for row in visible:
             if row["archived"]:
@@ -873,20 +972,20 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 row.setdefault("pinned", False)
                 row["pinOperation"] = "app.unpin" if row["pinned"] else "app.pin"
         # Keep the provider's pin order. App-only sessions participate by their app time.
-        if not options.closed_only and any(row.get("appOnly") for row in visible):
+        if not chronological and any(row.get("appOnly") for row in visible):
             pins = [r for r in visible if r.get("pinned")]
             visible = pins + sorted(
                 (r for r in visible if not r.get("pinned")),
                 key=lambda r: r["updatedAt"],
                 reverse=True,
             )
-        if not options.closed_only:
+        if not chronological:
             visible.sort(key=lambda r: (r.get("lifecycle") or {}).get("pinnedAt", ""), reverse=True)
-        if options.shelf == "active":
+        if options.shelf == "active" and not chronological:
             _thread_order.sort_rows(visible)
         headings: dict[str, str] = {}
         for row in visible[:_PAGE_SIZE]:
-            if options.closed_only and provider == "Codex" and not row.get("appOnly"):
+            if provider == "Codex" and not row.get("appOnly") and not options.thread and asyncio.get_running_loop().time() < deadline:
                 path = row["cwd"]
                 if path not in headings:
                     headings[path] = _codex_project(path)
@@ -895,11 +994,21 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 row["project"] = (
                     json.loads(marker.read_bytes())["title"] if marker.exists() else "No project"
                 )
-        return {
-            "conversations": visible[:_PAGE_SIZE],
-            **({"orderPlan": _thread_order.plan(visible[:_PAGE_SIZE], json.loads(options.move), options.results, options.environment)} if options.move else {}),
-            "truncated": page["truncated"] or len(visible) > _PAGE_SIZE,
-        }
+        partial = list(page.get("partialReasons", ()))
+        if omitted and "thread_metadata_unresolved" not in partial:
+            partial.append("thread_metadata_unresolved")
+        truncated = not partial and (page["truncated"] or len(visible) > _PAGE_SIZE)
+        visible = visible[:_PAGE_SIZE]
+        result = {"conversations": visible, "truncated": truncated, "partialReasons": partial}
+        if options.closed_only and provider == "Codex":
+            result["nativeThreads"] = {r["conversation"]["thread"]: native_threads[r["conversation"]["thread"]] for r in visible}
+            relevant = {r["conversation"]["thread"] for r in winners}
+            boundary = ranked[-1] if len(ranked) > _PAGE_SIZE else None
+            relevant.update(ident for ident, position in excluded_positions.items() if boundary is None or position <= boundary)
+            result["writerCandidates"] = {ident: native_threads[ident] for ident in relevant}
+        if options.move and not partial and not truncated:
+            result["orderPlan"] = _thread_order.plan(visible, json.loads(options.move), options.results, options.environment)
+        return result
 
     included = set(json.loads(options.reference_ids)) if options.reference_ids else None
     if included is not None and (
@@ -941,8 +1050,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             thread,
             included_threads=included,
             accept=accepts_native,
-            app_pins=app_pins if not options.closed_only and not thread and included is None else None,
-            collect=collect if options.closed_only else None,
+            app_pins=app_pins if not chronological and not thread and included is None else None,
+            collect=collect if chronological else None,
             app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
         )
         if options.page_kind:
@@ -958,7 +1067,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     grants = load_qualification(options.executable, "codex", options) & CODEX_ACCOUNT_OPERATIONS
     if options.operation and options.operation not in grants:
         return {"state": "refused"}
-    endpoint = CodexStdioEndpoint(options.executable, environment)
+    # Teardown of this private observer is part of the host's six-second read budget.
+    endpoint = CodexStdioEndpoint(options.executable, environment, 2 if options.operation else 0.15)
     async with CodexAppServerClient(
         CodexAppServerConfig(
             endpoint=endpoint, request_policy="observe_only", experimental_api=True
@@ -993,12 +1103,20 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             thread,
             grants,
             included_threads=included,
+            deadline=deadline,
+            omitted=omitted,
+            observed=present_natives,
+            defer_cut=True,
+            with_pins=not chronological,
             accept=accepts_native,
-            app_pins=app_pins if not options.closed_only and not thread and included is None else None,
-            collect=collect if options.closed_only else None,
+            app_pins=app_pins if not chronological and not thread and included is None else None,
             app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
             fallback_titles=fallback_titles,
         )
+        if preview and selected:
+            if not page["conversations"] and (selected["native"] in present_natives or not AppHistory.empty_visit(options.results, selected)):
+                raise ArchiveError("source_conflict")
+            return app_preview()
         if options.page_kind:
             return await read_history(ArchiveHome("codex", home, endpoint), page)
         return project(page)
@@ -1014,10 +1132,12 @@ def main(arguments: list[str]) -> None:
     parser.add_argument("--query", default="")
     parser.add_argument("--thread", default="")
     parser.add_argument("--move", default="")
+    parser.add_argument("--history", action="store_true")
     parser.add_argument("--closed-only", action="store_true")
     parser.add_argument("--after-activity", default="")
     parser.add_argument("--after-thread", default="")
     parser.add_argument("--live-thread", action="append", default=[])
+    parser.add_argument("--live-native", action="append", default=[])
     parser.add_argument(
         "--shelf", choices=("", "active", "snoozed", "settled", "archived", "recent"), default=""
     )

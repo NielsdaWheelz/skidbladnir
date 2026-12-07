@@ -58,11 +58,9 @@ def stock_notification_limit(method: object, params: object) -> int:
 type CodexRequestId = str | int
 type CodexServerRequestKind = Literal["permission", "tool"]
 
+CODEX_RESUME_SOURCES = ("cli", "vscode", "exec", "appServer")
 CODEX_THREAD_SOURCES = (
-    "cli",
-    "vscode",
-    "exec",
-    "appServer",
+    *CODEX_RESUME_SOURCES,
     "subAgent",
     "subAgentReview",
     "subAgentCompact",
@@ -150,6 +148,7 @@ def _request_fit(submitted: Mapping[str, object], wire_bytes: int) -> NativeRequ
 class CodexStdioEndpoint:
     executable: Path
     environment: Mapping[str, str]
+    close_timeout_seconds: float = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,8 +204,9 @@ async def managed_codex_endpoint(
 
 
 class _StdioConnection:
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
+    def __init__(self, process: asyncio.subprocess.Process, close_timeout_seconds: float) -> None:
         self.process = process
+        self.close_timeout_seconds = close_timeout_seconds
         assert process.stdin is not None and process.stdout is not None
         self.stdin = process.stdin
         self.stdout = process.stdout
@@ -222,7 +222,7 @@ class _StdioConnection:
     async def close(self) -> None:
         self.stdin.close()
         try:
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(self.close_timeout_seconds):
                 await self.process.wait()
         except TimeoutError:
             try:
@@ -482,7 +482,8 @@ class CodexAppServerClient:
                         stderr=asyncio.subprocess.DEVNULL,
                         limit=self.config.frame_bytes + 1,
                         env=endpoint.environment,
-                    )
+                    ),
+                    endpoint.close_timeout_seconds,
                 )
             elif isinstance(endpoint, CodexUnixEndpoint):
                 self._connection = await unix_connect(
