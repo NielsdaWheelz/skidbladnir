@@ -464,7 +464,7 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 		return resolved{}, result.Error
 	}
 	listed := result.Value.(Inventory)
-	if listed.Partial && request.Operation != "close" && request.Operation != "parent" {
+	if listed.Partial && request.Operation != "close" && request.Operation != "parent" && ref.ConversationID == "" {
 		return resolved{}, Failed("inventory_incomplete", "not_sent").Error
 	}
 	matches := []ObservedSession{}
@@ -477,6 +477,8 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 		}
 	}
 	switch {
+	case len(matches) == 0 && listed.Partial && ref.ConversationID != "":
+		return resolved{}, Failed("inventory_incomplete", "not_sent").Error
 	case len(matches) == 0 && !ref.IsZero():
 		return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
 	case len(matches) == 0 && listed.Partial:
