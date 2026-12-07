@@ -124,7 +124,8 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery) {
                         journal.work?.let { "Control ${it.id}" },
                         journal.fork?.let { "Fork result ${it.id}" },
                         journal.child?.takeIf { it.confirmed }?.let { "Child question ${it.aside} · ${it.action}" }) +
-                        journal.queuedAttachments.filter { !it.recoverable }.map { "Queued delivery ${it.action}" }
+                        journal.queuedAttachments.filter { !it.recoverable }.map { "Queued delivery ${it.action}" } +
+                        journal.outbox.map { "Outbox delivery ${it.send.id}" }
                     if (pending.isNotEmpty() || journal.answers.isNotEmpty()) {
                         Text("Check these outcomes with the previous release before using their words again.")
                         pending.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -132,6 +133,9 @@ internal fun DraftRecoveryEntry(recovery: DraftRecovery) {
 
                     RecoveryWords("main draft", journal.main.segments.recoveryWords(), copy)
                     RecoveryWords("private note", journal.note.segments.recoveryWords(), copy)
+                    for (message in journal.outbox) {
+                        RecoveryWords("outbox delivery ${message.send.id}", message.words.recoveryWords(), copy)
+                    }
                     journal.edit?.request?.segments?.takeUnless { it == journal.main.segments }?.let {
                         RecoveryWords("pending editor change", it.recoveryWords(), copy)
                     }
