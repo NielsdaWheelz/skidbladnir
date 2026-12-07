@@ -261,6 +261,7 @@ func (gateway *Gateway) supplementReviewControls(ctx context.Context, controls *
 	menu := gateway.workflowOffers(ctx, controls.Target)
 	controls.Work = append(controls.Work, work...)
 	controls.Work = append(controls.Work, menu.work...)
+	controls.AvailableActions, _ = gateway.memoryEditorActions(ctx, controls.AvailableActions)
 	controls.AvailableActions = append(controls.AvailableActions, actions...)
 	controls.AvailableActions = append(controls.AvailableActions, menu.actions...)
 	return nil

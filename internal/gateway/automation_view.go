@@ -90,6 +90,8 @@ func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, 
 	since, hostRev, _ := strings.Cut(in.Since, "~automation-")
 	native.Since = since
 	v, err := managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
+	var editorAvailable bool
+	v.AvailableActions, editorAvailable = g.memoryEditorActions(ctx, v.AvailableActions)
 	if err != nil || !in.Latest || in.WorkID != "" || in.Detail != nil || in.Kind == "edits" || v.SessionProtocol != api.ManagedSessionProtocol {
 		return v, nil, err
 	}
@@ -104,9 +106,10 @@ func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, 
 	actions = append(actions, menu.actions...)
 	// A private engine timestamp is not a change in the visible dashboard.
 	projected, err := json.Marshal(struct {
-		Work    []api.ReviewWork
-		Actions []api.ReviewAvailableAction
-	}{work, actions})
+		Work         []api.ReviewWork
+		Actions      []api.ReviewAvailableAction
+		MemoryEditor bool `json:",omitempty"`
+	}{work, actions, editorAvailable})
 	if err != nil {
 		return v, nil, err
 	}
@@ -121,6 +124,7 @@ func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, 
 		if err != nil {
 			return v, nil, err
 		}
+		v.AvailableActions, _ = g.memoryEditorActions(ctx, v.AvailableActions)
 		v.Reset = true
 	}
 	if v.BaseRevision != "" {

@@ -166,7 +166,7 @@ def _show(worker: ClaudeWorker, dialog: Dialog) -> None:
     worker._show_output(visible_text("\n".join(lines)))
 
 
-async def prepare_editor_source(worker: ClaudeWorker, args: dict[str, Any]) -> dict[str, Any]:
+async def prepare_editor_source(worker: ClaudeWorker, args: dict[str, Any], *, create: bool) -> dict[str, Any]:
     """Re-observe the selected native source before handing it to the host editor."""
     from ._claude_controls import _idle
 
@@ -192,7 +192,9 @@ async def prepare_editor_source(worker: ClaudeWorker, args: dict[str, Any]) -> d
             return {"state": "changed"}
         path = Path(selected.path)
         created = False
-        if selected.exists is False:
+        if selected.exists is False and path.exists():
+            return {"state": "changed"}
+        if selected.exists is False and create:
             try:
                 with path.open("xb"):
                     pass
@@ -205,9 +207,12 @@ async def prepare_editor_source(worker: ClaudeWorker, args: dict[str, Any]) -> d
         elif selected.exists is True:
             if not path.is_file():
                 return {"state": "changed"}
-        elif not path.is_dir():
-            path.mkdir(parents=True, exist_ok=True)
-            created = True
+        elif selected.exists is None and not path.is_dir():
+            if path.exists():
+                return {"state": "changed"}
+            if create:
+                path.mkdir(parents=True, exist_ok=True)
+                created = True
         return {"state": "ready", "native_id": current.id, "workspace": current.workspace,
                 "claude_memory_source": {"path": str(path), "created": created}}
 

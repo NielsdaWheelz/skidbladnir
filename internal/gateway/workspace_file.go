@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -122,6 +123,19 @@ func (g *Gateway) openWorkspaceEditor(ctx context.Context, socket string, input 
 	return g.reviews.FinishInput(receipt)
 }
 
+// The native dialog owns the source list. This host also needs an ordinary
+// terminal to offer opening a source; the managed conversation may be headless.
+func (g *Gateway) memoryEditorActions(ctx context.Context, actions []api.ReviewAvailableAction) ([]api.ReviewAvailableAction, bool) {
+	isEditor := func(a api.ReviewAvailableAction) bool { return a.Operation == "claude.memory.open" }
+	if !slices.ContainsFunc(actions, isEditor) {
+		return actions, false
+	}
+	if g.sessions.TerminalAvailable(ctx) {
+		return actions, true
+	}
+	return slices.DeleteFunc(actions, isEditor), false
+}
+
 // Only a live Claude memory dialog can name a source outside its working directory.
 func (g *Gateway) openClaudeMemoryEditor(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt) (api.ReviewReceipt, error) {
 	target := receipt.Target
@@ -130,13 +144,17 @@ func (g *Gateway) openClaudeMemoryEditor(ctx context.Context, socket string, inp
 		receipt.State, receipt.Reason = "conflict", "the selected Claude visit changed"
 		return g.reviews.FinishInput(receipt)
 	}
-	selection := managedworker.Request{
+	if !g.sessions.TerminalAvailable(ctx) {
+		receipt.State, receipt.Reason = "refused", "the host editor needs an available ordinary terminal"
+		return g.reviews.FinishInput(receipt)
+	}
+	selection := managedworker.Request{Operation: "inspect",
 		Op: "claude-memory-source", SessionProtocol: api.ManagedSessionProtocol, Thread: target.Thread, Epoch: input.Epoch,
 		Account: target.Account, TargetID: action.TargetID, Arguments: action.Arguments,
 	}
 	source, err := managedworker.Call(ctx, socket, selection)
 	if err != nil {
-		receipt.State, receipt.Reason = "unknown", "the worker did not confirm memory source preparation"
+		receipt.State, receipt.Reason = "refused", "the worker did not confirm the selected memory source"
 		return g.reviews.FinishInput(receipt)
 	}
 	if source.State != "ready" || source.Thread != target.Thread || source.Epoch != input.Epoch || !api.ValidUUID(source.NativeID) ||
@@ -162,11 +180,17 @@ func (g *Gateway) openClaudeMemoryEditor(ctx context.Context, socket string, inp
 		if err != nil || current != socket {
 			return review.ErrStale
 		}
+		selection.Operation = "prepare"
 		checked, err := managedworker.Call(ctx, socket, selection)
-		if err != nil || checked.State != "ready" || checked.Thread != target.Thread || checked.Epoch != input.Epoch ||
-			checked.Workspace != source.Workspace || checked.ClaudeMemorySource == nil || checked.ClaudeMemorySource.Path != source.ClaudeMemorySource.Path {
+		if err != nil {
+			return err
+		}
+		if checked.State != "ready" || checked.Thread != target.Thread || checked.Epoch != input.Epoch ||
+			!api.ValidUUID(checked.NativeID) || checked.Workspace != source.Workspace || checked.ClaudeMemorySource == nil || checked.ClaudeMemorySource.Path != source.ClaudeMemorySource.Path {
 			return review.ErrStale
 		}
+		receipt.NativeID = checked.NativeID
+		source.ClaudeMemorySource.Created = source.ClaudeMemorySource.Created || checked.ClaudeMemorySource.Created
 		return nil
 	}
 	terminal, err := g.sessions.OpenEditorTerminal(ctx, receipt.ActionID, editor, source.Workspace, source.ClaudeMemorySource.Path, confirm)
@@ -179,6 +203,9 @@ func (g *Gateway) openClaudeMemoryEditor(ctx context.Context, socket string, inp
 		receipt.State, receipt.Reason = "unknown", "editor command dispatch could not be confirmed"
 	default:
 		receipt.State, receipt.Reason = "failed", "editor terminal could not start"
+	}
+	if err != nil && terminal.Target() != nil {
+		receipt.Reason += fmt.Sprintf(" · terminal %s (%s) was created", terminal.Session.TmuxName, terminal.Session.TmuxID)
 	}
 	if source.ClaudeMemorySource.Created {
 		receipt.Reason += " · memory source created"

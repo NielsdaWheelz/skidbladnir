@@ -36,6 +36,12 @@ func (manager *Manager) terminalState(ctx context.Context, observed tmuxclient.S
 	return observation.State, err
 }
 
+// TerminalAvailable observes whether the host can admit an ordinary terminal.
+func (manager *Manager) TerminalAvailable(ctx context.Context) bool {
+	server, present, err := manager.tmux.InspectServer(ctx)
+	return err == nil && present && manager.requireManaged(ctx, server, present) == nil
+}
+
 func (manager *Manager) requireManaged(ctx context.Context, observed tmuxclient.ServerObservation, present bool) error {
 	state, err := manager.terminalState(ctx, observed, present)
 	if err != nil {
