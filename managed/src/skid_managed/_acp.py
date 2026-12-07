@@ -30,12 +30,19 @@ class AcpRequest:
     """A server request on one connection; a successful reply awaits the pipe write."""
 
     def __init__(
-        self, connection: AcpConnection, native_id: int | str, method: str, params: dict[str, Any]
+        self,
+        connection: AcpConnection,
+        native_id: int | str,
+        method: str,
+        params: dict[str, Any],
+        *,
+        repeated: bool,
     ) -> None:
         self._connection = connection
         self.id = native_id
         self.method = method
         self.params = params
+        self.repeated = repeated
         # Native string "1" and number 1 are distinct, including in durable UI receipts.
         self.key = connection.visit + ":" + json.dumps(native_id, ensure_ascii=True)
         self._reply_started = False
@@ -165,7 +172,8 @@ class AcpConnection:
                     )
                 ):
                     raise AcpSignInRequired("The ACP agent requires sign-in")
-                self._receive(json.loads(line), notify, handle)
+                if line.strip():
+                    self._receive(json.loads(line.decode("utf-8")), notify, handle)
         except ProtocolDefect as exc:
             self._stop(exc)
         except Exception:
@@ -196,11 +204,11 @@ class AcpConnection:
             if (
                 not isinstance(native_id, (str, int))
                 or isinstance(native_id, bool)
-                or native_id in self._seen
+                or native_id in self._inbound
             ):
                 raise ProtocolDefect("Invalid or repeated ACP server request id")
+            request = AcpRequest(self, native_id, method, params, repeated=native_id in self._seen)
             self._seen.add(native_id)
-            request = AcpRequest(self, native_id, method, params)
             self._inbound[native_id] = request
             task = asyncio.create_task(self._handle(request, handle))
             self._handlers.add(task)
@@ -232,7 +240,7 @@ class AcpConnection:
     ) -> None:
         try:
             await handle(request)
-            if request.id in self._inbound:
+            if self._inbound.get(request.id) is request:
                 raise ProtocolDefect("The ACP request handler returned without a response")
         except Exception:
             self._stop(ProtocolDefect("The ACP request handler failed"))
