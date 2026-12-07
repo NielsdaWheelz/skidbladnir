@@ -73,7 +73,9 @@ class AcpConnection:
         self.visit = str(uuid.uuid4())
         self.closed = asyncio.Event()
         self._next_id = 0
-        self._outbound: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._outbound: dict[
+            int, tuple[asyncio.Future[dict[str, Any]], Callable[[], None] | None]
+        ] = {}
         self._inbound: dict[int | str, AcpRequest] = {}
         self._seen: set[int | str] = set()
         self._handlers: set[asyncio.Task[None]] = set()
@@ -101,7 +103,12 @@ class AcpConnection:
             await self.close()
 
     async def request(
-        self, method: str, params: dict[str, Any], *, on_id: Callable[[int], None] | None = None
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        on_id: Callable[[int], None] | None = None,
+        on_reply: Callable[[], None] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         if self.failure is not None:
             raise self.failure
@@ -110,7 +117,7 @@ class AcpConnection:
         self._next_id += 1
         native_id = self._next_id
         result: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-        self._outbound[native_id] = result
+        self._outbound[native_id] = (result, on_reply)
         try:
             if on_id is not None:
                 try:
@@ -227,7 +234,11 @@ class AcpConnection:
                 raise ProtocolDefect("Invalid ACP error response")
         elif not isinstance(message["result"], dict):
             raise ProtocolDefect("Invalid ACP result")
-        future = self._outbound.pop(native_id)
+        future, on_reply = self._outbound[native_id]
+        # Close the caller's native event interval before reading another line.
+        if not future.cancelled() and on_reply is not None:
+            on_reply()
+        del self._outbound[native_id]
         if future.cancelled():
             return
         if "error" in message:
@@ -250,7 +261,7 @@ class AcpConnection:
             return
         self.failure = error
         self.closed.set()
-        for future in self._outbound.values():
+        for future, _ in self._outbound.values():
             if not future.done():
                 future.set_exception(error)
         self._outbound.clear()
