@@ -14,4 +14,4 @@ an approval retains its original connection and native id. skid records it as su
 
 the qualified operations are direct input, per-request approvals and opening skid-owned conversations. a signed-in interactive worker offers still png on direct send when stock acp advertises image input. the worker verifies the staged bytes against their digest and sends them inline. stock 1.5.25 identified both colors in a staged test image. [acp image content](https://agentclientprotocol.com/protocol/v1/content#image-content)
 
-the handset's parked antigravity draft with an attachment still needs a live check. queueing, steering, targeted stop and explicit worker close still need stock-provider qualification. [shared-host acceptance](shared-session-host.md#acceptance-at-the-normal-entry-points)
+the [signed-in handset handoff](issues/managed-antigravity-handset.md) and [explicit worker close](issues/managed-antigravity-close.md) are open. queueing, steering and targeted stop still need stock-provider qualification. [shared-host acceptance](shared-session-host.md#acceptance-at-the-normal-entry-points)
