@@ -55,7 +55,7 @@ func (manager *Manager) predecessorCheckpoint(retainedNative []RetirementEntry) 
 // their resume hints from the checkpoint consumed by the replacement gateway.
 func (manager *Manager) PreparePredecessorCheckpoint(retainedNative []RetirementEntry) (result error) {
 	recipe, err := manager.predecessorCheckpoint(retainedNative)
-	if err != nil || recipe == nil || len(recipe.Agents) == 0 {
+	if err != nil || recipe == nil {
 		return err
 	}
 	lock, failure := manager.acquireRecoveryLock(true)
@@ -64,8 +64,13 @@ func (manager *Manager) PreparePredecessorCheckpoint(retainedNative []Retirement
 	}
 	defer func() { result = errors.Join(result, lock.Close()) }()
 	recipe, err = manager.predecessorCheckpoint(retainedNative)
-	if err != nil || recipe == nil || len(recipe.Agents) == 0 {
+	if err != nil || recipe == nil {
 		return err
+	}
+	if len(recipe.Agents) == 0 {
+		// A previous conversion can have renamed the checkpoint before its
+		// directory sync failed. Make the visible recipe durable before publish.
+		return privatefile.Sync(manager.recovery.path)
 	}
 	source, err := privatefile.Read(manager.recovery.path, maximumCheckpointBytes)
 	if err != nil {
