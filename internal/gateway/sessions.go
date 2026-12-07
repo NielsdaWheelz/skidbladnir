@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -93,11 +92,14 @@ func (gateway *Gateway) listSessions(writer http.ResponseWriter, request *http.R
 		writeError(writer, errorInternal)
 		return
 	}
-	slices.SortFunc(document.Sessions, func(a, b api.Session) int {
-		if a.Open.Kind == "managed" && a.Open.Target != nil && b.Open.Kind == "managed" && b.Open.Target != nil {
-			return cmp.Compare(a.Open.Target.ConversationID, b.Open.Target.ConversationID)
+	address := func(session api.Session) api.Target {
+		if session.Open.Target != nil {
+			return *session.Open.Target
 		}
-		return cmp.Or(tmux.CompareIDNumber(a.TmuxID, b.TmuxID), cmp.Compare(a.TmuxID, b.TmuxID))
+		return api.Target{TmuxID: session.TmuxID}
+	}
+	slices.SortFunc(document.Sessions, func(a, b api.Session) int {
+		return api.CompareSessionAddresses(address(a), address(b))
 	})
 	writeJSON(writer, http.StatusOK, document, nil)
 }

@@ -1,7 +1,6 @@
 package sessions
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -834,9 +832,7 @@ func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkp
 			directories[pane.Key] = pane.CWD
 		}
 	}
-	keys := slices.SortedFunc(maps.Keys(recipe.Agents), func(a, b string) int {
-		return cmp.Or(tmuxclient.CompareIDNumber(a, b), strings.Compare(a, b))
-	})
+	keys := slices.SortedFunc(maps.Keys(recipe.Agents), api.CompareTerminalIDs)
 	used := make(map[string]bool)
 	for _, key := range keys {
 		agent := recipe.Agents[key]

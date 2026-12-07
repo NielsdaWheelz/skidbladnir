@@ -8,6 +8,7 @@
 package api
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -266,4 +267,22 @@ type Target struct {
 	IdentityToken  string `json:"identityToken"`
 	PaneID         string `json:"paneId"`
 	Root           string `json:"root,omitempty"`
+}
+
+// CompareSessionAddresses orders terminal slots first, then managed conversations.
+func CompareSessionAddresses(a, b Target) int {
+	if a.ConversationID != "" || b.ConversationID != "" {
+		return strings.Compare(a.ConversationID, b.ConversationID)
+	}
+	return CompareTerminalIDs(a.TmuxID, b.TmuxID)
+}
+
+// CompareTerminalIDs compares ids of the same kind by number, then by spelling.
+func CompareTerminalIDs(a, b string) int {
+	if len(a) < 2 || len(b) < 2 {
+		return strings.Compare(a, b)
+	}
+	left := strings.TrimLeft(a[1:], "0")
+	right := strings.TrimLeft(b[1:], "0")
+	return cmp.Or(cmp.Compare(len(left), len(right)), strings.Compare(left, right), strings.Compare(a, b))
 }
