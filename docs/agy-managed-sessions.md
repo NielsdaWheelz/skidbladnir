@@ -11,3 +11,5 @@ the provider owns sign-in. an explicit managed start or reopen from the tui, and
 the interactive worker reads `~/.gemini/antigravity-cli/skid-managed/settings.json` using stock `--cli_dir_name skid-managed`. provision it with personal oauth, `useG1Credits: false`, terminal sandboxing, strict or review-required tool permissions, and the selected trusted workspace. the stock CLI keeps its existing login and conversation store. the managed saved picker lists skid-owned visits in this scope. reopening checks the original native thread before accepting input.
 
 an approval retains its original connection and native id. skid records it as submitted after writing the selected response. provider-side client filesystem and terminal callbacks are disabled.
+
+the qualified operations are direct text input, per-request approvals and opening skid-owned conversations. managed attachment drafts, queueing, steering, targeted stop and explicit worker close still need stock-provider qualification. [shared-host acceptance](shared-session-host.md#acceptance-at-the-normal-entry-points)

@@ -14,7 +14,9 @@ signed codex 0.171.0 with loopback inference separately refused close during an 
 
 a packaged mac rehearsal created and reopened a headless side chat with its original child registration. it also read checkout, file review and transcript through the conversation address. a separate worktree move kept the conversation id and sealed result, changed the writer epoch, and delivered the continuation to the receiving worker. signed codex used loopback inference in both runs. sha256 `4efbe20d6d055f174b03ffef4f43d18db0b434f33b2739c61cca81a404096146` and `e7f1753e609d2312781cf9807b7643f5d80c12e8f81025334e0ea6627526df71`.
 
-the [shared host gate](../shared-session-host.md#acceptance-at-the-normal-entry-points) still needs the authenticated agy handoff, mixed installed inventory including both native assignment entry points, and a stock upgrade with an unacknowledged result. hold fleet publication until those checks and the matched reader and release pins pass. the evidence below was collected on earlier candidates. [agy account proof](managed-antigravity-account.md) · [stock result continuity](stock-unacknowledged-result-upgrade.md)
+the packaged worker and ordinary cli and tui passed a signed-in managed agy launch, view exit during an approval, and a cold reopen that kept the original conversation. the isolated linux systemd upgrade kept the native shell and codex pane while replacing the gateway. the original caller saved and acknowledged its stock answer before switching. the installer retained an old draft whose exact conversation could not be proved.
+
+the [shared host gate](../shared-session-host.md#acceptance-at-the-normal-entry-points) still needs the physical agy handoff, the final mixed installed inventory including both native assignment entry points, and handset recovery of the unmapped draft. hold fleet publication until those checks, safe close, and the matched reader and release pins pass. the evidence below was collected on earlier candidates. [agy account proof](managed-antigravity-account.md) · [stock result continuity](stock-unacknowledged-result-upgrade.md)
 
 ## verified on the owned implementation
 
