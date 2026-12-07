@@ -276,7 +276,7 @@ func (manager *Manager) AgentLaunch(ctx context.Context, id string) (api.AgentLa
 		return manager.observeAssignmentBirth(ctx, birth)
 	}
 	if birth.Receipt.State != "unknown" {
-		return birth.Receipt, nil
+		return manager.currentLaunchOpen(ctx, birth), nil
 	}
 	if err := manager.acquire(ctx); err != nil {
 		return api.AgentLaunchReceipt{}, err
@@ -287,7 +287,7 @@ func (manager *Manager) AgentLaunch(ctx context.Context, id string) (api.AgentLa
 		return api.AgentLaunchReceipt{}, err
 	}
 	receipt := manager.observeAgentBirth(ctx, birth)
-	if receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {
+	if receipt.Open == nil && receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {
 		receipt.Open = &api.SessionOpen{Kind: "managed", Target: receipt.Target}
 	}
 	return receipt, nil
@@ -304,7 +304,7 @@ func (manager *Manager) observeAgentBirth(ctx context.Context, birth agentBirth)
 // lost its final receipt. Only the original generation may settle that birth.
 func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.AgentLaunchReceipt {
 	if birth.Receipt.State != "unknown" {
-		return birth.Receipt
+		return manager.currentLaunchOpen(ctx, birth)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -953,7 +953,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		return api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}, nil
 	}
 	receipt := manager.observeAgentBirth(ctx, birth)
-	if receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {
+	if receipt.Open == nil && receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {
 		receipt.Open = &api.SessionOpen{Kind: "managed", Target: receipt.Target}
 	}
 	return receipt, nil

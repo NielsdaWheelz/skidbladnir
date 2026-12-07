@@ -206,19 +206,24 @@ func (manager *Manager) ResolveManaged(ctx context.Context, thread string) (Sess
 // ManagedPredecessor proves that one old pane and the current writer name the
 // same durable journal. It grants only migration of client-side draft custody.
 func (manager *Manager) ManagedPredecessor(ctx context.Context, thread string) (api.ManagedPredecessor, error) {
-	owner, err := manager.CurrentConversation(ctx, thread)
+	mapping, _, err := manager.managedPredecessor(ctx, thread)
+	return mapping, err
+}
+
+func (manager *Manager) managedPredecessor(ctx context.Context, thread string) (api.ManagedPredecessor, agentWriter, error) {
+	owner, err := manager.describeConversation(ctx, thread, true)
 	if err != nil {
-		return api.ManagedPredecessor{}, err
+		return api.ManagedPredecessor{}, agentWriter{}, err
 	}
 	conversation := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: thread}
 	held, err := manager.readWriter(conversation)
 	if err != nil || held.Target == nil || held.Target.ConversationID != thread || held.Journal == nil || held.Journal.Socket != held.Socket {
-		return api.ManagedPredecessor{}, ErrRetainedUnavailable
+		return api.ManagedPredecessor{}, agentWriter{}, ErrRetainedUnavailable
 	}
 	birth, err := manager.readBirth(held.Journal.LaunchID)
 	if err != nil || birth.Receipt.State != "created" || birth.Receipt.Target == nil ||
 		birth.Receipt.Target.TmuxID == "" || birth.Receipt.Interface == api.LaunchNative || !birth.matchesConversation(conversation) {
-		return api.ManagedPredecessor{}, ErrRetainedUnavailable
+		return api.ManagedPredecessor{}, agentWriter{}, ErrRetainedUnavailable
 	}
 	// The upgraded worker uses the original socket key. Read only identity
 	// from its journal, leaving draft, attachment and result bytes in place.
@@ -229,12 +234,33 @@ func (manager *Manager) ManagedPredecessor(ctx context.Context, thread string) (
 	}
 	if data, err := privatefile.ReadAll(path); err != nil || json.Unmarshal(data, &identity) != nil ||
 		identity.Thread != owner.Thread || identity.Native != owner.Native {
-		return api.ManagedPredecessor{}, ErrRetainedUnavailable
+		return api.ManagedPredecessor{}, agentWriter{}, ErrRetainedUnavailable
 	}
 	original := birth.Receipt.Target
 	return api.ManagedPredecessor{
 		State: "mapped", ConversationID: thread, Provider: owner.Provider, Account: owner.Account,
 		Session: api.SessionRef{Machine: manager.recovery.machine.String(), TmuxID: original.TmuxID, IdentityToken: original.IdentityToken},
 		PaneID:  original.PaneID,
-	}, nil
+	}, held, nil
+}
+
+// Keep the original launch target as a receipt. Its open action can follow a
+// proven migration to a live writer without starting or changing either visit.
+func (manager *Manager) currentLaunchOpen(ctx context.Context, birth agentBirth) api.AgentLaunchReceipt {
+	receipt := birth.Receipt
+	old := receipt.Target
+	if receipt.Interface != api.LaunchManaged || receipt.State != "created" && receipt.State != "reattached" ||
+		old == nil || old.TmuxID == "" || birth.Conversation == nil || !birth.matchesConversation(*birth.Conversation) {
+		return receipt
+	}
+	mapping, writer, err := manager.managedPredecessor(ctx, birth.Conversation.Thread)
+	if err != nil || !birth.Conversation.MatchesAccount(mapping.Provider, mapping.Account) ||
+		receipt.State == "created" && writer.Journal.LaunchID != receipt.LaunchID ||
+		mapping.Session.TmuxID != old.TmuxID || mapping.Session.IdentityToken != old.IdentityToken || mapping.PaneID != old.PaneID {
+		return receipt
+	}
+	if live, err := manager.detachedWriter(ctx, writer, writer.LaunchID); err == nil {
+		receipt.Open = &api.SessionOpen{Kind: "managed", Target: live.Target}
+	}
+	return receipt
 }
