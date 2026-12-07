@@ -152,6 +152,10 @@ func validSavedAt(value time.Time) bool {
 // identity is only compared and reads as a gone source; the restore preflight
 // checks that each cwd exists and is canonical.
 func (manager *Manager) readCheckpoint() (*checkpoint, *recoveryFailure) {
+	return manager.readCheckpointWith(validCheckpointAgents)
+}
+
+func (manager *Manager) readCheckpointWith(validAgents func(checkpoint) bool) (*checkpoint, *recoveryFailure) {
 	file, err := os.Open(manager.recovery.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -174,7 +178,7 @@ func (manager *Manager) readCheckpoint() (*checkpoint, *recoveryFailure) {
 	}
 	var recipe checkpoint
 	if strictjson.Decode(encoded, &recipe) != nil || recipe.Schema != 2 ||
-		recipe.Machine != manager.recovery.machine.String() || !validSavedAt(recipe.SavedAt) || !validCheckpointAgents(recipe) {
+		recipe.Machine != manager.recovery.machine.String() || !validSavedAt(recipe.SavedAt) || !validAgents(recipe) {
 		return nil, invalid
 	}
 	// sourceGone reads the pid as a number, so only the canonical grammar keeps

@@ -10,11 +10,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
-	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -436,29 +434,9 @@ func (manager *Manager) restoreBranches(ctx context.Context, source checkpoint, 
 // CheckPredecessorAdmissions checks the installed host's checkpoint and parent
 // ledger. retainedNative is the observed inventory for a gateway-only cutover.
 func (manager *Manager) CheckPredecessorAdmissions(retainedNative []RetirementEntry) error {
-	recipe, failure := manager.readCheckpoint()
-	if failure != nil || recipe != nil && recipe.Attempted {
-		return errors.New("let the original gateway save a valid, settled workspace checkpoint")
-	}
-	if recipe != nil && len(recipe.Agents) != 0 {
-		gone, failure := sourceGone(recipe.Source)
-		if failure != nil || gone {
-			return errors.New("settle the predecessor checkpoint with its original terminal server")
-		}
-		for pane, agent := range recipe.Agents {
-			if !slices.ContainsFunc(retainedNative, func(row RetirementEntry) bool {
-				if row.Server != recipe.Source.Server || row.PaneID != pane ||
-					!row.Native || row.Managed || row.Detached || row.ForegroundUnknown ||
-					row.NativeProcess.PID == 0 || row.Provider != agent.Provider.String() ||
-					(agent.Resume != nil && row.Profile != string(agent.Resume.Profile)) {
-					return false
-				}
-				observed, err := process.Observe(row.NativeProcess.PID)
-				return err == nil && observed == row.NativeProcess
-			}) {
-				return fmt.Errorf("settle predecessor checkpoint pane %s on its original release", pane)
-			}
-		}
+	recipe, err := manager.predecessorCheckpoint(retainedNative)
+	if err != nil {
+		return err
 	}
 	if _, err := os.Stat(manager.branchFormatFile()); errors.Is(err, os.ErrNotExist) && recipe == nil {
 		// Before the first startup a new host can have neither file. Once

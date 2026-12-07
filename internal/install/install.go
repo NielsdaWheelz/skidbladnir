@@ -164,7 +164,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err != nil {
 			return err
 		}
-		_, err = i.preflightWorkers(ctx, settings, true, predecessor)
+		_, err = i.preflightWorkers(ctx, settings, true, predecessor, false)
 		return err
 	}
 	if err = os.MkdirAll(dirs.State, 0700); err != nil {
@@ -322,7 +322,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 		// A native daemon can hold its conversation after the terminal server exits.
-		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor); err != nil {
+		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor, false); err != nil {
 			return err
 		}
 	}
@@ -389,7 +389,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}
 	if reopenGateway || predecessor || *restartTerminals {
 		// Check again with intake stopped, including when only tmux will restart.
-		if retained, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor); err != nil {
+		prepareCheckpoint := predecessor && !runtimeChange && !*restartTerminals
+		if retained, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor, prepareCheckpoint); err != nil {
 			return err
 		}
 	}

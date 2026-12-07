@@ -93,7 +93,7 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 	return restartSettings{config: sessions.Config{NewThreadMaxPermission: local.Settings.NewThreadMaxPermission, Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
 }
 
-func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire, predecessor bool) (map[string]bool, error) {
+func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire, predecessor, prepareCheckpoint bool) (map[string]bool, error) {
 	manager, err := sessions.New(settings.config)
 	if err != nil {
 		return nil, err
@@ -162,6 +162,11 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	}
 	if predecessor && len(blockers) != 0 {
 		return nil, &ActionRequired{errors.Join(blockers...)}
+	}
+	if prepareCheckpoint {
+		if err := manager.PreparePredecessorCheckpoint(rows); err != nil {
+			return nil, &ActionRequired{err}
+		}
 	}
 	return retained, errors.Join(blockers...)
 }
