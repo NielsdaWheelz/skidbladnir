@@ -275,7 +275,7 @@ class AntigravityWorker:
             _, selected = await self._acp.request("session/set_config_option", params)
             if self._config_revision == revision:
                 self._set_config(selected.get("configOptions", []))
-            if self._selection(category).get("currentValue") != expected:
+            if self._selection(category, config_id).get("currentValue") != expected:
                 raise LaunchRefused("selection_unverified")
         self.model = self._selection("model").get("currentValue") or ""
         self.effort = self._selection("thought_level").get("currentValue") or ""
@@ -285,10 +285,12 @@ class AntigravityWorker:
         self._config = [entry for entry in options if isinstance(entry, dict)] if isinstance(options, list) else []
         self._config_revision += 1
 
-    def _selection(self, category: str) -> dict[str, Any]:
+    def _selection(self, category: str, config_id: str | None = None) -> dict[str, Any]:
+        key = "configId" if self._version_two else "id"
         return next((
             option for option in self._config
-            if option.get("category") == category and option.get("type") in ("select", "id")
+            if option.get("category") == category and option.get("type") == "select"
+            and (config_id is None or option.get(key) == config_id)
         ), {})
 
     def on_notification(self, method: str, params: dict[str, Any]) -> None:
@@ -312,12 +314,16 @@ class AntigravityWorker:
             turn.stream_closed = True
             turn.idle.set_result(update)
             return
-        if kind == "tool_call_update" or (kind == "tool_call" and not self._version_two):
-            tool_id = update.get("toolCallId")
+        tool_update = kind == "tool_call_update" or (kind == "tool_call" and not self._version_two)
+        compaction = kind in ("compaction_update", "compaction_summary_chunk")
+        if tool_update or compaction:
+            tool_id = update.get("compactionId" if compaction else "toolCallId")
             if not isinstance(tool_id, str) or not tool_id:
                 raise ProtocolDefect("The ACP update has no native tool id")
+            if compaction:
+                tool_id = f"acp-compaction:{tool_id}"
             status = update.get("status")
-            settled = status in ("completed", "failed")
+            settled = status in ("completed", "failed") or (compaction and status == "cancelled")
             # agy sends checklist updates as a tool call, including followups
             # that contain only its id. T3 projects this native call as a plan.
             if tool_id in turn.plan_tools or (
@@ -334,7 +340,7 @@ class AntigravityWorker:
                 turn.tools.add(tool_id)
             if settled:
                 turn.tools.discard(tool_id)
-            elif status in ("pending", "in_progress"):
+            elif compaction or status in ("pending", "in_progress"):
                 turn.tools.add(tool_id)
             return
         if kind != "agent_message_chunk":
@@ -365,8 +371,8 @@ class AntigravityWorker:
             return
         params = request.params
         tool = _object(params.get("toolCall"))
+        subject = _object(params.get("subject"))
         if self._version_two:
-            subject = _object(params.get("subject"))
             tool = _object(subject.get("toolCall")) or subject
         tool_id = tool.get("toolCallId")
         cancelled = {"outcome": {"outcome": "cancelled"}}
@@ -388,7 +394,7 @@ class AntigravityWorker:
         ):
             await request.respond(cancelled)
             return
-        title = tool.get("title")
+        title = params.get("title") if subject.get("type") == "command" else tool.get("title")
         choices = tuple(options)
         labels = " · ".join(f"{key} ({label})" for key, label in options.items())
         choice, _ = await self.session.ask(
