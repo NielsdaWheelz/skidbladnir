@@ -210,8 +210,8 @@ internal sealed class MachineRestriction(
     val tone: NoticeTone = NoticeTone.Degraded,
 ) {
     data object Refreshing : MachineRestriction(
-        "REFRESHING", "confirming the latest tmux inventory.",
-        "is confirming its latest tmux inventory. Draft fields and Create are disabled.",
+        "REFRESHING", "confirming the latest session inventory.",
+        "is confirming its latest session inventory. Draft fields and Create are disabled.",
     )
     data object AuthRequired : MachineRestriction(
         "AUTH REQUIRED", "authentication required; its sessions may be out of date.",
@@ -222,8 +222,8 @@ internal sealed class MachineRestriction(
         "identity changed. Fleet reset is required; draft fields and Create are disabled.", NoticeTone.Failure,
     )
     data object Reading : MachineRestriction(
-        "READING", "reading tmux sessions.",
-        "is reading tmux sessions. Draft fields and Create are disabled until the inventory is fresh.",
+        "READING", "reading sessions.",
+        "is reading sessions. Draft fields and Create are disabled until the inventory is fresh.",
     )
     data class Stale(val cause: GatewayFailure) : MachineRestriction(
         "STALE", "showing its last inventory; it is STALE and actions are disabled.",
@@ -274,8 +274,8 @@ internal fun machineNotice(machine: MachineState): MachineNotice? {
         MachineRestriction.IdentityChanged ->
             MachineNotice("$label: identity changed. Fleet reset is required.", tone)
         MachineRestriction.Refreshing ->
-            MachineNotice("$label: confirming the latest tmux inventory. Actions disabled.", tone)
-        MachineRestriction.Reading -> MachineNotice("$label: reading tmux sessions.", tone)
+            MachineNotice("$label: confirming the latest session inventory. Actions disabled.", tone)
+        MachineRestriction.Reading -> MachineNotice("$label: reading sessions.", tone)
         is MachineRestriction.Stale -> MachineNotice(
             "$label: ${gatewayFailureMessage(availability.cause)} Prior sessions are STALE; actions disabled. " +
                 "Pull down to check again.",
