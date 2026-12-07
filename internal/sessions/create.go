@@ -290,6 +290,7 @@ func (launch *workerLaunch) command(stateDir, environment string, profile agentr
 		"SKID_MANAGED_SOCKET=" + quoteLaunchArgument(socket),
 		"SKID_MANAGED_PROFILE=" + quoteLaunchArgument(string(profile)),
 		"SKID_MANAGED_RESULTS=" + quoteLaunchArgument(results),
+		"SKID_CHECKPOINT_CLAIM=" + quoteLaunchArgument(launch.CheckpointClaim),
 		"SKID_RESUME_THREAD=" + quoteLaunchArgument(launch.ResumeThread),
 		"SKID_RETAINED_ACCOUNT=" + quoteLaunchArgument(launch.RetainedAccount),
 		"SKID_RESTORE_ARCHIVE=''",
@@ -312,7 +313,7 @@ func (launch *workerLaunch) command(stateDir, environment string, profile agentr
 		"SKID_FORK_MODE="+quoteLaunchArgument(mode),
 		"SKID_FORK_TURN="+quoteLaunchArgument(launch.ForkTurn),
 		"SKID_FORK_NATIVE="+quoteLaunchArgument(launch.ForkNative))
-	assignments = append(assignments, "SKID_CHECKPOINT_RESTORE="+strconv.FormatBool(launch.CheckpointRestore))
+	assignments = append(assignments, "SKID_CHECKPOINT_RESTORE="+strconv.FormatBool(launch.CheckpointClaim != ""))
 	return strings.Join(append(assignments, profileCommand), " "), nil
 }
 

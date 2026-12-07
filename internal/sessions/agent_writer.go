@@ -39,6 +39,7 @@ type agentWriter struct {
 	PID              processinfo.PID           `json:"pid,omitempty"`
 	Start            processinfo.StartIdentity `json:"start,omitempty"`
 	Target           *api.Target               `json:"target,omitempty"`
+	FencedRecovery   bool                      `json:"fencedRecovery,omitempty"`
 	NotStarted       bool                      `json:"notStarted,omitempty"`
 }
 
@@ -81,6 +82,9 @@ func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error)
 	}
 	if strictjson.Decode(data, &held) != nil || held.Conversation != c || !api.ValidUUID(held.LaunchID) || held.Boot == "" || held.BirthID != "" && !api.ValidUUID(held.BirthID) {
 		return held, errors.New("the saved conversation writer could not be verified")
+	}
+	if held.FencedRecovery && (held.BirthID == "" || held.Socket == "" || held.NativeGeneration != "") {
+		return held, errors.New("invalid checkpoint writer binding")
 	}
 	if journal := held.Journal; journal != nil {
 		if _, err := managedworker.SocketKey(filepath.Dir(manager.recovery.path), journal.Socket); err != nil ||
@@ -428,7 +432,25 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	if held.NativeGeneration != "" && !manager.previousWriterExited(held, boot) {
 		return agentWriter{}, errors.New("native writer still holds this conversation; reopen its original launch")
 	}
-	if held.Socket != "" && (live == nil || live.Socket != held.Socket) && !manager.previousWriterExited(held, boot) {
+	// A checkpoint child reads this exact writer record under its journal's
+	// lifetime lock before any provider contact. Keeping that lock until the
+	// replacement is durable excludes both an unready owner and a delayed child.
+	canReplaceRecovery := live == nil && expected == nil && held.FencedRecovery && held.Target == nil && held.PID == 0 && held.Start == "" && held.Boot == boot
+	if canReplaceRecovery {
+		lock := manager.workerLockPath(held.Socket)
+		if err := os.MkdirAll(filepath.Dir(lock), 0700); err != nil {
+			return agentWriter{}, err
+		}
+		owner, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return agentWriter{}, err
+		}
+		defer owner.Close()
+		if err := syscall.Flock(int(owner.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return agentWriter{}, fmt.Errorf("%w while restoring the conversation: %w", errWriterUnavailable, err)
+		}
+	}
+	if !canReplaceRecovery && held.Socket != "" && (live == nil || live.Socket != held.Socket) && !manager.previousWriterExited(held, boot) {
 		if held.PID == 0 && !held.NotStarted {
 			if held.BirthID != "" {
 				return agentWriter{}, fmt.Errorf("%w while restoring its saved pane", errWriterUnavailable)
@@ -500,6 +522,7 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	next := agentWriter{Conversation: c, LaunchID: id, Boot: boot, Socket: socket, Journal: journal}
 	if recoveryOf != "" {
 		next.BirthID = held.birthID()
+		next.FencedRecovery = true
 	}
 	return next, manager.writeWriter(next)
 }

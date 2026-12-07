@@ -959,7 +959,7 @@ func (manager *Manager) startRecoveryWriter(ctx context.Context, id string, resu
 		}
 		return errors.New("the conversation still has its original terminal writer")
 	}
-	launch := workerLaunch{LaunchID: id, ResumeThread: c.Thread, ProfileCommand: resume.command, CheckpointRestore: true}
+	launch := workerLaunch{LaunchID: id, ResumeThread: c.Thread, ProfileCommand: resume.command, CheckpointClaim: manager.writerPath(c)}
 	launch.Key, err = managedworker.SocketKey(filepath.Dir(manager.recovery.path), held.Socket)
 	if err == nil {
 		err = ctx.Err()

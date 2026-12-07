@@ -105,6 +105,7 @@ LAUNCH_ENVIRONMENT = (
     "SKID_MANAGED_PROVIDER",
     "SKID_RESUME_THREAD",
     "SKID_CHECKPOINT_RESTORE",
+    "SKID_CHECKPOINT_CLAIM",
     "SKID_RESTORE_ARCHIVE",
     "SKID_RETAINED_ACCOUNT",
     "SKID_LAUNCH_ID",
@@ -4508,6 +4509,19 @@ def main() -> None:
         lock = options.results / f"managed-{options.socket.name}.lock"
         with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), "rb+") as owner:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if claim := os.environ.get("SKID_CHECKPOINT_CLAIM"):
+                # The gateway replaces this record under the same journal lock.
+                # A delayed, superseded child must leave the new owner's socket
+                # and launch receipts untouched.
+                record = json.loads(Path(claim).read_bytes())
+                if (
+                    record.get("launchId") != os.environ.get("SKID_LAUNCH_ID")
+                    or record.get("socket") != str(options.socket)
+                    or record.get("conversation", {}).get("thread") != os.environ.get("SKID_RESUME_THREAD")
+                    or record.get("fencedRecovery") is not True
+                    or record.get("notStarted")
+                ):
+                    raise SystemExit("checkpoint writer claim changed")
             if options.socket.exists():
                 with socket.socket(socket.AF_UNIX) as probe:
                     probe.settimeout(1)

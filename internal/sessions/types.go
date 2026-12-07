@@ -53,7 +53,7 @@ type workerLaunch struct {
 	RestoreArchive                         string
 	RetainedAccount                        string
 	NewThreadPermission                    string
-	CheckpointRestore                      bool
+	CheckpointClaim                        string
 }
 
 type ShellInput struct {
