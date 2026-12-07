@@ -635,7 +635,7 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 		return nil
 	}
 	p.notice = "saving draft files…"
-	return p.flushLocalEdit(true)
+	return p.flushEditor()
 }
 
 func (p *passageView) paintAttachments(stage func(int, string)) {

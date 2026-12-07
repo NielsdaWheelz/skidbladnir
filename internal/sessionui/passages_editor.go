@@ -50,6 +50,7 @@ func composerProblem(segments []api.ReviewSegment) string {
 }
 
 type passageLocalEdit struct {
+	unsent  bool                        // Only the reader that prepared this edit may make its first dispatch.
 	Files   []passageAttachment         `json:"files,omitempty"`
 	StashID string                      `json:"stashId,omitempty"`
 	Threads []api.ReviewThreadReference `json:"threads,omitempty"`
@@ -544,7 +545,7 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 		return slices.Contains(page.Editor.ThreadReferences, ref)
 	})
 	change := passageDelta(local.Base, local.Draft, added)
-	edit := &passageLocalEdit{ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
+	edit := &passageLocalEdit{unsent: true, ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
 		Target: *page.Target, Epoch: page.Epoch, Editor: local.ID,
 		RequireIdle: requireIdle, ExpectedRevision: local.Revision, Start: change.start, End: change.end, Caret: local.Caret,
 		Segments: change.segments, ThreadReferences: matchingThreadReferences(change.segments, local.MainThreads),
@@ -555,9 +556,7 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 	return edit
 }
 
-func (p *passageView) flushEditor() tea.Cmd { return p.flushLocalEdit(false) }
-
-func (p *passageView) flushLocalEdit(firstPrepared bool) tea.Cmd {
+func (p *passageView) flushEditor() tea.Cmd {
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return nil
 	}
@@ -566,12 +565,11 @@ func (p *passageView) flushLocalEdit(firstPrepared bool) tea.Cmd {
 		page.Target == nil || page.Epoch == "" {
 		return nil
 	}
-	observing := !firstPrepared && local.Edit != nil &&
-		(local.Edit.StashID != "" || local.Edit.Request.Attach != nil || local.Edit.Request.RemoveAttachment != nil)
+	first := local.Edit == nil || local.Edit.unsent
+	observing := !first && (local.Edit.Request.RequireIdle || local.Edit.Request.Attach != nil || local.Edit.Request.RemoveAttachment != nil)
 	if page.Editor.Pending != "" && !observing {
 		return nil
 	}
-	first := local.Edit == nil || firstPrepared
 	if local.Edit == nil {
 		if problem := composerProblem(local.Draft); problem != "" {
 			p.notice = problem
@@ -611,6 +609,7 @@ func (p *passageView) flushLocalEdit(firstPrepared bool) tea.Cmd {
 	routed := edit.Request
 	routed.Target = target
 	routed.SessionProtocol = api.ManagedSessionProtocol
+	edit.unsent = false
 	p.editing = true
 	return func() tea.Msg {
 		if edit.StashID != "" {
@@ -649,7 +648,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	fileEdit := msg.edit.Request.Attach != nil || msg.edit.Request.RemoveAttachment != nil
 	if msg.err != nil {
 		var failure *fleetclient.Failure
-		if msg.edit.Request.ClearAttachments && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
+		if msg.edit.Request.ClearAttachments && msg.first && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
 			p.stopStashEdit(msg.edit, api.ReviewEditor{})
 			return nil
 		}
@@ -687,16 +686,11 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	}
 	result := msg.result
-	if fileEdit && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
-		result.Editor.Revision == msg.edit.Request.ExpectedRevision && p.latest.Epoch == msg.edit.Request.Epoch {
-		p.notice = "no file edit receipt yet · edit this draft in a second reader to settle it"
-		return nil
-	}
-	if msg.edit.StashID != "" && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
+	if (msg.edit.Request.RequireIdle || fileEdit) && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
 		result.Editor.Revision == msg.edit.Request.ExpectedRevision && p.latest.Epoch == msg.edit.Request.Epoch {
 		// The original request can still arrive while its compare-and-swap
 		// precondition holds. Another writer's edit will fence it.
-		p.notice = "no restore receipt yet · edit this draft in a second reader to release the stash"
+		p.notice = "no editor receipt yet · edit this draft in a second reader to settle it"
 		return nil
 	}
 	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {

@@ -281,7 +281,7 @@ func (p *passageView) clearStashedDraft() tea.Cmd {
 	}
 	p.pruneAttachmentCache()
 	p.notice = "prompt stashed"
-	return p.flushLocalEdit(true)
+	return p.flushEditor()
 }
 
 func (p *passageView) keepDraft(id string, draft []api.ReviewSegment, refs []api.ReviewThreadReference, files []passageAttachment) bool {
@@ -432,7 +432,7 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	if missing {
 		p.notice = "file expired or unavailable · remove or replace it with option+f before sending"
 	}
-	return p.flushLocalEdit(true)
+	return p.flushEditor()
 }
 
 // Releasing the journal lock proves the reader exited, not that its host edit failed.
