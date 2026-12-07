@@ -581,7 +581,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
 			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: input.Attachments,
 			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
-			Interactive: request.Interactive && input.Target.Foreground.Provider == "Antigravity",
+			Interactive: input.Interactive,
 		}
 		if input.Payload != "" {
 			if len(input.PullRequests) > 0 {
@@ -640,6 +640,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 				compactCommand, goalCommand = prior.Input.CompactCommand, prior.Input.GoalCommand
 			} else if prior.Input.Payload != request.Text && prior.Input.Payload != originalText || prior.Input.Mode != request.Mode ||
 				prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
+				prior.Input.Interactive != (request.Interactive && prior.Input.Target.Foreground.Provider == "Antigravity") ||
 				prior.Input.CompactBeforeSend != request.CompactBeforeSend || prior.Input.CompactCommand != compactCommand || prior.Input.GoalCommand != goalCommand ||
 				!slices.EqualFunc(prior.Input.PullRequests, pullPositions, func(a, b api.PositionedPullRequest) bool { return reflect.DeepEqual(a, b) }) || !slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
 				prior.Input.Scope != "note" || len(prior.Citations) != 0 {
@@ -746,6 +747,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if request.Operation == "send" {
 		input.Attachments = attachments
 		input.Scope, input.Home = "note", ref.Handle()
+		input.Interactive = request.Interactive && view.Target.Foreground.Provider == "Antigravity"
 		input.FreshContext = request.FreshContext
 		input.CompactBeforeSend = request.CompactBeforeSend
 		input.CompactCommand, input.GoalCommand = compactCommand, goalCommand
