@@ -4,7 +4,9 @@ skid now builds and packages its own codex and claude adapters. the installer se
 
 ## open shared host gate
 
-at `3bfb1889` the worker requires a tty and closes the service when its renderer exits. android opens managed chat through a pane, profiles supply one launch surface, and the worker admits codex and claude. the native agy merge supplies the separate terminal route. close this gate on the assembled release after the [shared host acceptance journeys](../shared-session-host.md#acceptance-at-the-normal-entry-points), including a real managed agy permission and the predecessor upgrade. the receipts below cover earlier candidates.
+managed clients now address a host-owned writer by machine and app conversation id. every new user-selected birth supplies native or managed explicitly. the current physical android and tui journey used signed codex 0.171.0 with loopback inference. it retained the exact worker, in-flight approval and draft across launchd gateway restart and tui exit. the phone recovered a dropped reply using one receipt lookup, the provider ran the approved command once, and a reopened tui showed the verified result and parked attachment. the linux rehearsal restarted the gateway with systemd while a signed-build codex request was parked, retaining the same process in its own scope with both stdio descriptors on `/dev/null`. evidence cover digests are `55d5be7f522d1f98a5ab6d6160844078830515b8ffe91c3ca51a74c6b9a9eb11` and `b98874453c6d8b2437b572d717144416241e7d4c4a294911c0fd6499c23c3249`.
+
+the [shared host gate](../shared-session-host.md#acceptance-at-the-normal-entry-points) still needs the joined physical claude and authenticated agy handoffs, mixed installed inventory including both native assignment entry points, and a stock upgrade with an unacknowledged result. hold fleet publication until those checks and the matched reader and release pins pass. the evidence below was collected on earlier candidates. [agy account proof](managed-antigravity-account.md) · [stock result continuity](stock-unacknowledged-result-upgrade.md)
 
 ## verified on the owned implementation
 

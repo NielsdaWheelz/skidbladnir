@@ -1,6 +1,6 @@
 # managed session caller release gates
 
-the candidate branch routes skid agent launches, managed sends, replies, typed controls and jarvis delegations through the same managed contracts. the jarvis activation setting and the dedicated caller job commands are retired. finish outstanding legacy assignments and acknowledgements on the installed release before switching. settled jarvis records remain readable.
+the candidate branch routes skid managed launches, sends, replies, typed controls and jarvis delegations through the same managed contracts. jarvis names the chosen mode and uses the same exact conversation reference for inspection and result recovery. companion `de170d7c` verified exact actor inspection, idle observation, sealed read and acknowledgement through the candidate cli and a private live gateway. the result belonged to signed codex with loopback inference. evidence sha256 `b4a87304f931fde9ddff75811a257ba719445efd67b981553f06278015936127`. the installed jarvis action-store upgrade and mixed fleet release remain open. finish outstanding v0.37 assignments and acknowledgements on the installed release before switching. settled jarvis records remain readable.
 
 private macbook gateways qualified both direct/queue caller orders on the earlier codex 0.171.0 stdio candidate. two private gateways also verified foreign-parent reservation, read-only launch observation, proof-based settlement with one birth request, refusal cleanup and version fencing on either side.
 
