@@ -10,8 +10,7 @@ npm=${NPM:-$(command -v npm)}
 test "$("$node" -p 'process.versions.node')" = 26.13.1
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-cp -R "$src/../agy" "$src/../documents" "$src/htmlPreview" "$src/t3" "$src/main.ts" "$src/agentOutput.ts" "$src/receipts.ts" "$src/forge.ts" "$src/engine.ts" "$src/package.json" "$src/package-lock.json" "$tmp/"
-cp -R "$T3_AGY_SOURCE" "$tmp/t3-antigravity"
+cp -R "$src/../documents" "$src/htmlPreview" "$src/t3" "$src/main.ts" "$src/agentOutput.ts" "$src/receipts.ts" "$src/forge.ts" "$src/engine.ts" "$src/package.json" "$src/package-lock.json" "$tmp/"
 cd "$tmp"
 "$node" "$npm" ci --ignore-scripts --no-audit --no-fund --update-notifier=false
 (cd node_modules/effect && git apply --whitespace=nowarn "$src/effect-sql.patch")
@@ -20,6 +19,5 @@ cd "$tmp"
 "$node" node_modules/esbuild/bin/esbuild main.ts --bundle --platform=node --target=node26 --format=esm --outfile=skid-workflow.mjs --metafile=inputs.json
 "$node" node_modules/esbuild/bin/esbuild documents/extract.ts --bundle --platform=node --target=node26 --format=cjs --loader:.txt=text --loader:.html=text --outfile=skid-document-text.cjs --metafile=document-inputs.json
 "$node" node_modules/esbuild/bin/esbuild htmlPreview/main.ts --bundle --platform=node --target=node26 --format=esm --outfile=skid-html-preview.mjs --metafile=preview-inputs.json
-"$node" agy/build.mjs agy t3-antigravity node_modules "$out/skid-agy.mjs"
 "$node" "$src/notices.mjs" "$src" "$out"
 cp skid-workflow.mjs skid-document-text.cjs skid-html-preview.mjs "$out/"

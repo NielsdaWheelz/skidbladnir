@@ -1,0 +1,9 @@
+# managed antigravity
+
+skid opens stock `agy acp` directly from its python worker, using the same provider boundary as codex and claude. the release packages the adapter with the worker.
+
+the [worker adapter](../managed/src/skid_managed/_worker_antigravity.py) owns launch, subscriber checks, prompts and their projection into skid. the [acp connection](../managed/src/skid_managed/_acp.py) owns stdio, wire ids, pending requests and writes. the [history reader](../managed/src/skid_managed/_antigravity_history.py) checks that a final answer belongs to the prompt that just ran. it needs both the correlated acp reply and a fresh model step in the same native session database.
+
+the port follows t3 v0.1.13 at `bc0f04da94f64b5e487c598761a43b4cf06b2ac9`. the [antigravity setup](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/provider/acp/AntigravityAcpSupport.ts) and [shared runtime](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/provider-acp/src/server/AcpSessionRuntime.ts) describe the startup sequence, resume without replay and ordered assistant segments. the [native turn reader](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/provider/acp/AntigravityTurnOutcome.ts) supplies the native result evidence. retain the [t3 mit notice](../managed/src/skid_managed/LICENSE.t3) with the worker.
+
+the provider owns sign-in. skid checks trust and included funding locally, then verifies the enrolled subscriber and tier on the connected session before permitting input. an approval retains its original connection and native id. skid records it as submitted after writing the selected response. provider-side client filesystem and terminal callbacks are disabled. [stock qualification](issues/managed-antigravity-account.md)

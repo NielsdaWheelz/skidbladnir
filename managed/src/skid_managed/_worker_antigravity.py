@@ -1,15 +1,20 @@
-"""Run a stock subscriber conversation through the release-owned T3 ACP bridge."""
+"""Own one stock Antigravity ACP session and project it into Skid's worker."""
+
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
-import sys
-from collections.abc import AsyncIterator, Callable, Mapping
+import os
+import re
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._acp import AcpConnection, AcpRequest, AcpResponseError
+from ._antigravity_history import begin_prompt, prompt_outcome
 from ._input_attachments import ComposedInput, Input
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._process import ManagedProcess, ProcessLimits
@@ -19,8 +24,56 @@ from .errors import LaunchRefused, ProtocolDefect, UnsupportedCapability
 from .worker import Outcome
 
 
+def _object(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _check_policy(home: Path, cwd: Path, grant: str) -> None:
+    try:
+        settings = json.loads((home / ".gemini/antigravity-cli/settings.json").read_bytes())
+    except (OSError, ValueError):
+        raise LaunchRefused("subscriber_funding_unverified") from None
+    if (
+        not isinstance(settings, dict)
+        or settings.get("useG1Credits") is not False
+        or _object(settings.get("auth")).get("type") != "oauth-personal"
+        or settings.get("modelProvider") not in (None, "", False)
+        or any(settings.get(key) is not None for key in (
+            "gcp", "customModelsConfig", "sandboxProxy", "permissions",
+        ))
+        or settings.get("allowNonWorkspaceAccess") is True
+    ):
+        raise LaunchRefused("subscriber_funding_unverified")
+    trusted = settings.get("trustedWorkspaces")
+    directory = str(cwd.resolve(strict=True))
+    if not isinstance(trusted, list) or not any(
+        isinstance(workspace, str) and os.path.isabs(workspace)
+        and os.path.normpath(workspace) == directory for workspace in trusted
+    ):
+        raise LaunchRefused("workspace_untrusted")
+    if (
+        grant != "interactive-profile"
+        or settings.get("enableTerminalSandbox") is not True
+        or settings.get("toolPermission") not in ("strict", "request-review")
+    ):
+        raise LaunchRefused("unsupported_grant")
+
+
+@dataclass
+class _Prompt:
+    idle: asyncio.Future[dict[str, Any]] | None
+    wire: str = ""
+    item: str = ""
+    text: str = ""
+    size: int = 0
+    next_segment: bool = False
+    stream_closed: bool = False
+    tools: set[str] = field(default_factory=set)
+    seen_tools: set[str] = field(default_factory=set)
+
+
 class AntigravityWorker:
-    """The live ACP connection owns pending decisions even when every viewer leaves."""
+    """Keep the native visit and its pending decisions independent of any viewer."""
 
     attachment_provider = "Antigravity"
     attachment_types: tuple[str, ...] = ()
@@ -28,30 +81,36 @@ class AntigravityWorker:
     can_steer = False
     blocking_question = False
     prompt_suggestion = None
-    root_id = None  # ACP permissions need no inferred native root.
+    root_id = None  # ACP does not supply a parent prompt for asynchronous permissions.
 
     def __init__(
-        self, process: ManagedProcess, session: SessionInteraction, cwd: Path, opened: dict[str, Any]
+        self, acp: AcpConnection, session: SessionInteraction, cwd: Path, home: Path, grant: str,
     ) -> None:
-        self.process = process
+        self._acp = acp
         self.session = session
+        self._cwd = cwd
+        self._home = home
+        self._grant = grant
         self.review_workspace = str(cwd)
-        self.thread_id: str = opened["thread"]
-        self.model: str = opened.get("model") or ""
-        self.effort: str = opened.get("effort") or ""
-        self._action: str | None = None
-        self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=8)
-        self._answers: dict[str, asyncio.Task[None]] = {}
-        self._unknown = False
+        self.thread_id = ""
+        self.model = ""
+        self.effort = ""
+        self._version_two = False
+        self._ready = False
+        self._config: list[dict[str, Any]] = []
+        self._startup_config: tuple[str, object] | None = None
+        self._config_revision = 0
+        self._segment = 0
+        self._prompt: _Prompt | None = None
         self._last_result: tuple[str, str, Outcome] | None = None
         self.permits: Callable[[str], bool] = lambda _operation: False
 
     @property
     def connected(self) -> bool:
-        return not self._unknown and self.process.returncode is None
+        return self._ready and not self._acp.closed.is_set()
 
     def busy(self) -> bool:
-        return self._action is not None or bool(self._answers)
+        return self._prompt is not None or self._acp.has_pending_requests
 
     def input_blocked(self) -> bool:
         return not self.connected
@@ -123,115 +182,277 @@ class AntigravityWorker:
     async def retire_if_idle(self) -> bool:
         return not self.busy()
 
+    async def open(self, expected_account: str, tier: str, model: str | None,
+                   effort: str | None, resume: str | None) -> None:
+        # T3 sends both initialize shapes. Some stock agents report version 2
+        # while still using the v1 fields and authenticate method.
+        client = {"name": "skid", "title": "Skid", "version": "1"}
+        _, initialized = await self._acp.request("initialize", {
+            "protocolVersion": 2, "info": client, "capabilities": {}, "clientInfo": client,
+            "clientCapabilities": {
+                "fs": {"readTextFile": False, "writeTextFile": False},
+                "terminal": False, "session": {"notices": {}, "compaction": {}},
+            },
+        })
+        if type(initialized.get("protocolVersion")) is not int or initialized["protocolVersion"] not in (1, 2):
+            raise LaunchRefused("provider_unavailable")
+        self._version_two = isinstance(initialized.get("info"), dict)
+        if self._version_two:
+            resume_supported = _object(initialized.get("capabilities")).get("session") is not None
+        else:
+            capabilities = _object(initialized.get("agentCapabilities"))
+            resume_supported = _object(capabilities.get("sessionCapabilities")).get("resume") is not None
+        if resume and not resume_supported:
+            raise LaunchRefused("provider_unavailable")
+
+        auth = "auth/login" if self._version_two else "authenticate"
+        credentials = {"methodId": "oauth-personal"}
+        await self._acp.request(auth, credentials)
+        parameters: dict[str, Any] = {"cwd": str(self._cwd), "mcpServers": []}
+        method = "session/new"
+        if resume:
+            method = "session/resume"
+            parameters["sessionId"] = resume
+        try:
+            _, opened = await self._acp.request(method, parameters)
+        except AcpResponseError as error:
+            if error.code != -32000:
+                raise
+            # The agent may require the same authentication again during setup.
+            # T3 retries only the pre-prompt setup, using the configured method.
+            advertised = initialized.get("authMethods")
+            if advertised is not None and not any(
+                row.get("methodId" if self._version_two else "id") == "oauth-personal" and row.get("type") in (None, "agent")
+                for row in map(_object, advertised if isinstance(advertised, list) else [])
+            ):
+                raise LaunchRefused("provider_unavailable") from None
+            await self._acp.request(auth, credentials)
+            _, opened = await self._acp.request(method, parameters)
+
+        native = opened.get("sessionId", resume)
+        if not isinstance(native, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", native):
+            raise LaunchRefused("provider_unavailable")
+        if resume and native != resume:
+            raise LaunchRefused("wrong_conversation")
+        metadata = _object(_object(opened.get("_meta")).get("antigravity"))
+        email = metadata.get("email")
+        if not isinstance(email, str) or not email.strip():
+            raise LaunchRefused("account_unverified")
+        identity = f"Antigravity\0{(self._home / '.gemini').resolve(strict=True)}\0{email.strip().lower()}"
+        if hashlib.sha256(identity.encode()).hexdigest() != expected_account:
+            raise LaunchRefused("account_unverified")
+        if not tier or _object(metadata.get("tier")).get("id") != tier:
+            raise LaunchRefused("tier_unverified")
+
+        self.thread_id = native
+        self._set_config(opened.get("configOptions", []))
+        if self._startup_config and self._startup_config[0] == native:
+            self._set_config(self._startup_config[1])
+        self._startup_config = None
+        for category, expected in (("model", model), ("thought_level", effort)):
+            if not expected:
+                continue
+            option = self._selection(category)
+            config_id = option.get("configId" if self._version_two else "id")
+            if not isinstance(config_id, str):
+                raise LaunchRefused("selection_unavailable")
+            if option.get("currentValue") == expected:
+                continue
+            options = option.get("options")
+            offered = set()
+            for choice in map(_object, options if isinstance(options, list) else []):
+                choices = choice.get("options")
+                for value in map(_object, choices if isinstance(choices, list) else [choice]):
+                    if isinstance(value.get("value"), str):
+                        offered.add(value["value"])
+            if expected not in offered:
+                raise LaunchRefused("selection_unavailable")
+            params = {"sessionId": native, "configId": config_id, "value": expected}
+            if self._version_two:
+                params["type"] = "id"
+            revision = self._config_revision
+            _, selected = await self._acp.request("session/set_config_option", params)
+            if self._config_revision == revision:
+                self._set_config(selected.get("configOptions", []))
+            if self._selection(category).get("currentValue") != expected:
+                raise LaunchRefused("selection_unverified")
+        self.model = self._selection("model").get("currentValue") or ""
+        self.effort = self._selection("thought_level").get("currentValue") or ""
+        self._ready = True
+
+    def _set_config(self, options: object) -> None:
+        self._config = [entry for entry in options if isinstance(entry, dict)] if isinstance(options, list) else []
+        self._config_revision += 1
+
+    def _selection(self, category: str) -> dict[str, Any]:
+        return next((
+            option for option in self._config
+            if option.get("category") == category and option.get("type") in ("select", "id")
+        ), {})
+
+    def on_notification(self, method: str, params: dict[str, Any]) -> None:
+        if method != "session/update":
+            return
+        native, update = params.get("sessionId"), _object(params.get("update"))
+        kind = update.get("sessionUpdate")
+        if not isinstance(native, str) or _object(params.get("_meta")).get("isReplay") is True:
+            return
+        if not self.thread_id and kind == "config_option_update":
+            self._startup_config = native, update.get("configOptions")
+        if native != self.thread_id:
+            return
+        if kind == "config_option_update":
+            self._set_config(update.get("configOptions"))
+            return
+        turn = self._prompt
+        if turn is None or not turn.wire or turn.stream_closed:
+            return
+        if kind == "state_update" and turn.idle and update.get("state") == "idle":
+            turn.stream_closed = True
+            turn.idle.set_result(update)
+            return
+        if kind == "tool_call_update" or (kind == "tool_call" and not self._version_two):
+            tool_id = update.get("toolCallId")
+            if not isinstance(tool_id, str) or not tool_id:
+                raise ProtocolDefect("The ACP update has no native tool id")
+            if tool_id not in turn.seen_tools:
+                turn.seen_tools.add(tool_id)
+                turn.next_segment = True
+                turn.tools.add(tool_id)
+            if update.get("status") in ("completed", "failed"):
+                turn.tools.discard(tool_id)
+            elif update.get("status") in ("pending", "in_progress"):
+                turn.tools.add(tool_id)
+            return
+        if kind != "agent_message_chunk":
+            return
+        content = _object(update.get("content"))
+        text = content.get("text")
+        if content.get("type") != "text" or not isinstance(text, str):
+            raise ProtocolDefect("The ACP assistant chunk is not text")
+        if not text:
+            return
+        turn.size += len(text.encode())
+        if turn.size > _MAX_FINAL_TEXT_BYTES:
+            raise ProtocolDefect("The ACP answer exceeded the result limit")
+        if not turn.item or turn.next_segment:
+            turn.next_segment = False
+            turn.text = ""
+            turn.item = f"assistant:{native}:runtime:{self._acp.visit}:segment:{self._segment}"
+            self._segment += 1
+        turn.text += text
+        self.session.review_view.observe(
+            block("antigravity", native, turn.wire, turn.item, "assistant", None, turn.text),
+            retain=True, rendered=True,
+        )
+
+    async def on_request(self, request: AcpRequest) -> None:
+        if request.method != "session/request_permission":
+            await request.reject(-32601, "Method not found")
+            return
+        params = request.params
+        tool = _object(params.get("toolCall"))
+        if self._version_two:
+            subject = _object(params.get("subject"))
+            tool = _object(subject.get("toolCall")) or subject
+        tool_id = tool.get("toolCallId")
+        cancelled = {"outcome": {"outcome": "cancelled"}}
+        options: dict[str, str] = {}
+        offered = params.get("options")
+        for option in map(_object, offered if isinstance(offered, list) else []):
+            key, name = option.get("optionId"), option.get("name")
+            if (
+                option.get("kind") in ("allow_once", "reject_once")
+                and isinstance(key, str) and key and isinstance(name, str)
+            ):
+                if key in options:
+                    raise ProtocolDefect("An ACP permission repeats an offered choice")
+                options[key] = name
+        if (
+            not self._ready or request.repeated or params.get("sessionId") != self.thread_id
+            or not isinstance(tool_id, str) or not tool_id or tool_id.startswith("interaction_")
+            or not options
+        ):
+            await request.respond(cancelled)
+            return
+        title = tool.get("title")
+        choices = tuple(options)
+        labels = " · ".join(f"{key} ({label})" for key, label in options.items())
+        choice, _ = await self.session.ask(
+            "approval", title if isinstance(title, str) else "", labels, choices.__contains__,
+            operation="request.answer", request_id=request.key, choices=choices,
+        )
+        try:
+            _check_policy(self._home, self._cwd, self._grant)
+        except (LaunchRefused, OSError):
+            await request.respond(cancelled)
+            raise ProtocolDefect("Antigravity launch authority changed") from None
+        await request.respond({"outcome": {"outcome": "selected", "optionId": choice}})
+        self.session.answer_submitted(request.key)
+
     async def run(self, text: Input, admitted: Callable[[str, str], None], action: str) -> Outcome:
         if self.busy() or not self.connected:
             return Outcome("failed", "busy" if self.busy() else "unavailable")
         self.validate_input(text, "send")
         text = text.text if isinstance(text, ComposedInput) else text
-        self._action = action
-        item = ""
-        item_text = ""
         try:
-            await _send(self.process, {"op": "prompt", "action": action, "text": text})
-            while True:
-                event = await self._events.get()
-                kind = event["event"]
-                if kind == "text":
-                    if item != event["item"]:
-                        item, item_text = event["item"], ""
-                    item_text += event["text"]
-                    self.session.review_view.observe(
-                        block("antigravity", self.thread_id, event["prompt"], item, "assistant", None, item_text),
-                        retain=True, rendered=True,
-                    )
-                elif kind == "finished" and event.get("thread") == self.thread_id:
-                    # The provider's response to this exact wire request proves
-                    # acceptance. Its connection-scoped address cannot resume or stop a later turn.
-                    wire = event["prompt"]
-                    if event["stopReason"] != "end_turn" or not event.get("item"):
-                        return Outcome("unknown", "provider_outcome_unconfirmed")
-                    result = Outcome("answered", answer=event["text"])
-                    self._last_result = action, wire, result
-                    admitted(wire, wire)
-                    self.session.review_view.observe(
-                        block("antigravity", self.thread_id, wire, event["item"], "assistant",
-                              hashlib.sha256(event["text"].encode()).hexdigest(), event["text"]),
-                        retain=True, rendered=True,
-                    )
-                    return result
-                elif kind == "failed" and event.get("thread") == self.thread_id:
-                    wire = event["prompt"]
-                    result = Outcome("failed", "provider_error")
-                    self._last_result = action, wire, result
-                    admitted(wire, wire)
-                    return result
-                elif kind == "refused":
-                    return Outcome("failed", "provider_refused")
-                else:
-                    self._unknown = True
-                    return Outcome("unknown", "provider_lost")
-        except (ProtocolDefect, OSError, RuntimeError, ValueError, KeyError):
-            self._unknown = True
+            _check_policy(self._home, self._cwd, self._grant)
+        except (LaunchRefused, OSError):
+            return Outcome("failed", "provider_refused")
+        turn = _Prompt(asyncio.get_running_loop().create_future() if self._version_two else None)
+        self._prompt = turn
+
+        def identify(native_id: int) -> None:
+            turn.wire = f"acp:{self._acp.visit}:{native_id}"
+
+        def seal() -> None:
+            if turn.idle is None:
+                turn.stream_closed = True
+
+        try:
+            cursor = await asyncio.to_thread(begin_prompt, self._home / ".gemini", self.thread_id)
+            _, reply = await self._acp.request("session/prompt", {
+                "sessionId": self.thread_id, "prompt": [{"type": "text", "text": text}],
+            }, on_id=identify, on_reply=seal)
+            if turn.idle is not None:
+                closed = asyncio.create_task(self._acp.closed.wait())
+                try:
+                    await asyncio.wait((turn.idle, closed), return_when=asyncio.FIRST_COMPLETED)
+                    if not turn.idle.done():
+                        raise ProtocolDefect("The ACP connection ended before the prompt became idle")
+                    reply = turn.idle.result()
+                finally:
+                    closed.cancel()
+                    await asyncio.gather(closed, return_exceptions=True)
+            stop = reply.get("stopReason")
+            if stop is None and self._version_two:
+                stop = "end_turn"
+            if not isinstance(stop, str):
+                raise ProtocolDefect("The ACP prompt did not report a completion reason")
+            outcome = await asyncio.to_thread(prompt_outcome, cursor, stop)
+            if outcome == "failed":
+                result = Outcome("failed", "provider_error")
+            elif outcome == "answered" and turn.item and not turn.tools:
+                result = Outcome("answered", answer=turn.text)
+                self.session.review_view.observe(
+                    block("antigravity", self.thread_id, turn.wire, turn.item, "assistant",
+                          hashlib.sha256(turn.text.encode()).hexdigest(), turn.text),
+                    retain=True, rendered=True,
+                )
+            else:
+                await self._acp.close()
+                return Outcome("unknown", "provider_outcome_unconfirmed")
+            self._last_result = action, turn.wire, result
+            admitted(turn.wire, turn.wire)
+            return result
+        except asyncio.CancelledError:
+            await self._acp.close()
+            raise
+        except (AcpResponseError, ProtocolDefect, OSError, RuntimeError, ValueError):
+            await self._acp.close()
             return Outcome("unknown", "provider_lost")
         finally:
-            self._action = None
-
-    async def receive(self) -> None:
-        try:
-            while True:
-                event = await _event(self.process)
-                kind = event["event"]
-                if kind == "permission" and event.get("thread") == self.thread_id:
-                    key = event["request"]
-                    if key in self._answers:
-                        raise ProtocolDefect("Antigravity repeated an outstanding request")
-                    self._answers[key] = asyncio.create_task(self._answer(event))
-                elif kind == "answer_written" and event["request"] in self._answers:
-                    self._answers.pop(event["request"])
-                    self.session.answer_submitted(event["request"])
-                elif self._action and event.get("action") == self._action:
-                    await self._events.put(event)
-                else:
-                    raise ProtocolDefect("Antigravity reported an unrelated connection event")
-        except (ProtocolDefect, OSError, RuntimeError, ValueError, KeyError):
-            self._unknown = True
-            if self._action:
-                await self._events.put({"event": "disconnected"})
-        finally:
-            for task in self._answers.values():
-                task.cancel()
-            await asyncio.gather(*self._answers.values(), return_exceptions=True)
-            self._answers.clear()
-
-    async def _answer(self, event: dict[str, Any]) -> None:
-        options = event["options"]
-        choices = tuple(option["optionId"] for option in options)
-        labels = " · ".join(f"{o['optionId']} ({o['name']})" for o in options)
-        try:
-            choice, _ = await self.session.ask(
-                "approval", event["tool"], labels, choices.__contains__,
-                operation="request.answer", request_id=event["request"], choices=choices,
-            )
-            await _send(self.process, {
-                "op": "answer", "request": event["request"], "choice": choice,
-            })
-        except (OSError, RuntimeError):
-            self._unknown = True
-            await self.process.close()
-
-
-async def _send(process: ManagedProcess, value: Mapping[str, object]) -> None:
-    await process.send(json.dumps(value, separators=(",", ":")).encode() + b"\n")
-
-
-async def _event(process: ManagedProcess) -> dict[str, Any]:
-    raw = await process.stdout.readline()
-    if not raw:
-        raise ProtocolDefect("The Antigravity bridge closed its connection")
-    value = json.loads(raw)
-    if not isinstance(value, dict) or not isinstance(value.get("event"), str):
-        raise ProtocolDefect("Invalid Antigravity bridge event")
-    return value
+            self._prompt = None
 
 
 @asynccontextmanager
@@ -249,41 +470,32 @@ async def open_antigravity(
     effort: str | None = None,
     resume: str | None = None,
 ) -> AsyncIterator[AntigravityWorker]:
-    libexec = Path(sys.executable).resolve().parent.parent / "libexec"
+    if not all(path.is_absolute() for path in (home, cwd, executable)):
+        raise LaunchRefused("invalid_profile")
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_account):
+        raise LaunchRefused("subscriber_funding_unverified")
+    _check_policy(home, cwd, grant)
+    with executable.open("rb") as native:
+        if hashlib.file_digest(native, "sha256").hexdigest() != executable_sha256:
+            raise LaunchRefused("unqualified_executable")
     process = await ManagedProcess.spawn(
-        (str(libexec / "skid-workflow-node"), str(libexec / "skid-agy.mjs")),
-        cwd=cwd, environment={"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        (str(executable), "acp", "--stdio", "--sandbox", "--gemini-dir", str(home / ".gemini"),
+         "--app-data-dir", "antigravity-cli", "--include-default-customizations=false"),
+        cwd=cwd, environment={
+            "HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "BROWSER": "/usr/bin/false",
+        },
         limits=ProcessLimits(max_stderr_bytes=64 << 10, termination_grace_seconds=2.0),
-        stdout_line_limit=6 * _MAX_FINAL_TEXT_BYTES + 4096,
+        stdout_line_limit=_MAX_FINAL_TEXT_BYTES,
     )
-    try:
-        await _send(process, {
-            "op": "open", "cwd": str(cwd), "home": str(home), "executable": str(executable),
-            "sha256": executable_sha256, "expectedAccount": expected_account,
-            "tier": tier, "billing": "included", "grant": grant,
-            "model": model, "effort": effort, "resume": resume,
-        })
-        opened = await _event(process)
-        if opened.get("event") != "opened" or not opened.get("thread"):
-            raise LaunchRefused(opened.get("reason") or "antigravity_open_unverified")
-        if resume and opened["thread"] != resume:
-            raise ProtocolDefect("Antigravity resumed a different conversation")
+    acp = AcpConnection(process)
+    worker = AntigravityWorker(acp, session, cwd, home, grant)
+    async with acp.listen(on_notification=worker.on_notification, on_request=worker.on_request):
+        try:
+            async with asyncio.timeout(90):
+                await worker.open(expected_account, tier, model, effort, resume)
+        except (AcpResponseError, ProtocolDefect, OSError, TimeoutError, ValueError):
+            raise LaunchRefused("provider_unavailable") from None
         if session.bind_native_view:
-            session.bind_native_view(opened["thread"])
-        provider = AntigravityWorker(process, session, cwd, opened)
-        reader = asyncio.create_task(provider.receive())
-        try:
-            yield provider
-        finally:
-            reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
-    finally:
-        try:
-            if process.returncode is None:
-                await _send(process, {"op": "close"})
-                async with asyncio.timeout(4):
-                    await process.wait()
-        except (OSError, RuntimeError, TimeoutError):
-            pass
-        finally:
-            await process.close()
+            session.bind_native_view(worker.thread_id)
+        yield worker
