@@ -158,9 +158,6 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 		}
 		inventory.Sessions = append(inventory.Sessions, session)
 	}
-	if len(inventory.Sessions) == 0 && terminalErr != nil {
-		return Inventory{}, terminalErr
-	}
 	return inventory, ctx.Err()
 }
 

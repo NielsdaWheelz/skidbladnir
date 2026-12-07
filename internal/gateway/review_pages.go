@@ -411,7 +411,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			return
 		}
 	}
-	current, closing, err := g.reviewActor(ctx, target)
+	current, closing, err := g.reviewDestination(ctx, in.Target)
 	if err != nil || current.Agent == nil || *current.Agent != *session.Agent || closing != before {
 		writeError(w, errorTerminalTargetChanged)
 		return
