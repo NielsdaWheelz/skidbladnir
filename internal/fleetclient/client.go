@@ -324,7 +324,7 @@ func (client *Client) SearchDirectories(ctx context.Context, handle string, term
 	return client.call(ctx, target, "directory_search", "", body)
 }
 
-// Checkout reads what git holds in the folder ref's pane stands in.
+// Checkout reads the working directory of the selected session.
 func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
 	target, ok := client.peerByMachine(ref.Machine)
 	if !ok {
@@ -333,10 +333,10 @@ func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
 	body, _ := json.Marshal(map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID})
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return client.call(ctx, target, "checkout", ref.TmuxID, body)
+	return client.call(ctx, target, "checkout", ref.SessionRef().Address(), body)
 }
 
-// CheckoutSteps submits one report's steps against its exact pane.
+// CheckoutSteps submits one report's steps against its selected session.
 func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree, branch string, steps []string, pullRequestTarget string) Result {
 	body, _ := json.Marshal(api.CheckoutStepsRequest{
 		IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Worktree: worktree, Branch: branch, Steps: steps,
@@ -344,7 +344,7 @@ func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree
 	})
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return client.callMachine(ctx, ref.Machine, "checkout_steps", ref.TmuxID, body)
+	return client.callMachine(ctx, ref.Machine, "checkout_steps", ref.SessionRef().Address(), body)
 }
 
 // InventoryMachine reads one gateway directly, without fleet context enrichment.

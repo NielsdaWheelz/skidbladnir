@@ -20,7 +20,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
@@ -50,14 +49,14 @@ func validDiffRequest(in api.ReviewPageRequest) bool {
 		(in.Turn == "" || api.ValidReviewWorkID(in.Turn)) && len(in.Cursor) <= 512 && in.Latest != (in.Cursor != "")
 }
 
-func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in api.ReviewPageRequest, target sessions.TerminalTarget) {
+func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in api.ReviewPageRequest) {
 	timeout := 5 * time.Second
 	if in.Kind == "workspace-file" {
 		timeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	session, actor, err := g.reviewActor(ctx, target)
+	session, actor, err := g.reviewDestination(ctx, in.Target)
 	if err != nil || session.Agent == nil || !in.Conversation.MatchesAccount(actor.Foreground.Provider, actor.Account) {
 		reviewError(w, review.ErrStale)
 		return

@@ -18,7 +18,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
-	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 var ErrSwitchRefused = errors.New("provider switch refused")
@@ -167,7 +166,7 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 	from := request.From
 	h := conversationHandoff{ID: id, Environment: m.recovery.machine.String(), Request: request, Phase: "closing"}
 	if request.SessionProtocol != api.ManagedSessionProtocol || from.Session.Machine != h.Environment || !ValidSessionRef(from.Session) ||
-		!tmux.ValidID(from.PaneID, '%') || !api.ValidPeerForeground(from.Foreground) || !api.ValidUUID(from.Thread) ||
+		from.Session.ConversationID != from.Thread || from.PaneID != "" || !api.ValidPeerForeground(from.Foreground) || !api.ValidUUID(from.Thread) ||
 		!api.ValidUUID(request.Epoch) || !api.ValidSHA256(from.Account) || !api.ValidUUID(id) || request.Profile == "" {
 		return h, errors.New("invalid provider switch")
 	}
@@ -273,7 +272,7 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 		if controls.Editor == nil || !api.ValidUUID(controls.Editor.ID) {
 			return h, errors.New("the source editor changed")
 		}
-		session, err := m.ResolveTerminal(ctx, TerminalTargetFrom(*h.Owner.Target))
+		session, err := m.resolveManaged(ctx, from.Thread, m.confirmRecoveryWriterLocked)
 		if err != nil {
 			return h, err
 		}

@@ -32,7 +32,8 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	t := in.Target
 	if t.ConversationID != "" {
 		if !api.ValidUUID(t.ConversationID) || t != (api.Target{ConversationID: t.ConversationID}) ||
-			in.Kind != "conversation" && in.Kind != "edits" && in.Kind != "attachment-preview" {
+			in.Kind != "conversation" && in.Kind != "edits" && in.Kind != "attachment-preview" &&
+				in.Kind != "workspace-diff" && in.Kind != "workspace-file" && in.Kind != "diff" && in.Kind != "checkout" {
 			return false
 		}
 	} else if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
@@ -139,7 +140,7 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	}
 	target := sessions.TerminalTarget{TmuxID: in.Target.TmuxID, IdentityToken: in.Target.IdentityToken, PaneID: in.Target.PaneID}
 	if in.Kind == "workspace-diff" || in.Kind == "workspace-file" {
-		g.openWorkspaceDiff(w, r, in, target)
+		g.openWorkspaceDiff(w, r, in)
 		return
 	}
 	if in.Kind == "conversation" || in.Kind == "edits" {
@@ -148,13 +149,13 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	session, err := g.sessions.ResolveTerminal(ctx, target)
+	session, err := g.resolveCheckout(ctx, in.Target)
 	if err != nil {
 		writeError(w, terminalFailure(err))
 		return
 	}
 	page := api.ReviewPage{
-		Session:  api.SessionRef{Machine: g.machine.String(), TmuxID: target.TmuxID, IdentityToken: target.IdentityToken},
+		Session:  api.SessionRef{Machine: g.machine.String(), ConversationID: session.ConversationID, TmuxID: session.TmuxID, IdentityToken: session.IdentityToken},
 		TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
 	}
 	if in.Kind == "diff" {

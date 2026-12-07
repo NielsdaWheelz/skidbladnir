@@ -193,7 +193,7 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 	if move == nil || move.ContinuationPrompt == nil || !api.ValidUUID(out.ContinuationID) {
 		return errors.New("invalid worktree continuation")
 	}
-	home := api.SessionRef{Machine: g.machine.String(), TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken}
+	home := api.SessionRef{Machine: g.machine.String(), ConversationID: out.Target.ConversationID}
 	finish := func(receipt api.ReviewReceipt) error {
 		if err := recordWorktreeContinuation(dir, id, receipt); err != nil {
 			return err

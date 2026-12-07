@@ -33,7 +33,7 @@ func (g *Gateway) exportTranscript(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	target := sessions.TerminalTarget{TmuxID: in.Target.TmuxID, IdentityToken: in.Target.IdentityToken, PaneID: in.Target.PaneID}
 	check, stop := context.WithTimeout(ctx, 5*time.Second)
-	session, actor, err := g.reviewActor(check, target)
+	session, actor, err := g.reviewDestination(check, in.Target)
 	stop()
 	if err != nil {
 		writeError(w, terminalFailure(err))
@@ -56,6 +56,10 @@ func (g *Gateway) exportTranscript(w http.ResponseWriter, r *http.Request) {
 	first, err := read(ctx, pageIn)
 	live := !transcriptOffline(err)
 	if !live {
+		if in.Target.ConversationID != "" {
+			writeTranscriptError(w, err)
+			return
+		}
 		// The retained projection is replaced atomically. Keep the original inode
 		// across every page so a subsequent save cannot change this export.
 		check, stop := context.WithTimeout(ctx, 5*time.Second)
@@ -115,9 +119,9 @@ func (g *Gateway) exportTranscript(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apiError{api.Error{Code: "TranscriptCaptureUnavailable", Message: "could not complete transcript capture"}, http.StatusServiceUnavailable})
 		return
 	}
-	// A lost pane never grants authority to stream from its replacement.
+	// The opening authority does not extend to a replacement writer.
 	check, stop = context.WithTimeout(ctx, 5*time.Second)
-	current, closing, err := g.reviewActor(check, target)
+	current, closing, err := g.reviewDestination(check, in.Target)
 	stop()
 	if err != nil || live && (current.Agent == nil || *current.Agent != *session.Agent || closing != actor) {
 		writeError(w, errorTerminalTargetChanged)
