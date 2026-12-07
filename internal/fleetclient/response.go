@@ -155,10 +155,13 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	}
 	switch open.Kind {
 	case "direct", "managed":
-		if (open.Kind == "managed") != (wire.Agent != nil) || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != ref.Target() || open.PaneID != "" || open.Generation != "" {
+		if open.Kind == "managed" && wire.Agent == nil || open.Kind == "direct" && (len(wire.RawPanes) != 0 || wire.Connection != nil) || open.Target == nil || *open.Target != (api.Target{Root: ref.Root, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}) || open.PaneID != "" || open.Generation != "" {
 			return Session{}, false
 		}
 	case "terminal":
+		if open.PaneID == ref.PaneID {
+			ref.Generation = open.Generation
+		}
 		if open.Target != nil || !api.ValidUUID(open.Generation) || !slices.ContainsFunc(wire.RawPanes, func(p api.RawPane) bool { return p.PaneID == open.PaneID && p.Generation == open.Generation }) {
 			return Session{}, false
 		}
@@ -183,7 +186,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 		}
 		foreground := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
 		valid := api.ValidPeerForeground(foreground) && agent.Profile != "" && open.Kind == "managed"
-		if agent.Provider == "Antigravity" && open.Kind != "managed" {
+		if open.Kind == "terminal" || open.Kind == "direct" || agent.Provider == "Antigravity" && open.Kind == "external" {
 			valid = open.Kind != "managed" && agent.SessionProtocol == "" && foreground.ValidProcess()
 		}
 		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || !valid {
@@ -305,7 +308,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 		return value, true
-	case "terminal_keys", "terminal_text":
+	case "terminal_stop", "terminal_send", "terminal_keys", "terminal_text":
 		var value api.WriteResult
 		if json.Unmarshal(encoded, &value) != nil || value.Outcome != "written" && value.Outcome != "unknown" {
 			return nil, false

@@ -8,20 +8,52 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
+type TerminalInputBlockedError struct{ Reason string }
+
+func (err *TerminalInputBlockedError) Error() string { return "terminal input blocked: " + err.Reason }
+
+func (service *Service) TerminalSend(ctx context.Context, target sessions.TerminalTarget, text, initialProfile string, expected api.PeerForeground) (api.WriteResult, error) {
+	session, err := service.sessions.ResolveTerminal(ctx, target)
+	if err != nil {
+		return api.WriteResult{}, err
+	}
+	a := session.Agent
+	if a == nil || a.Profile == "" || a.WorkerSocket != "" || a.Provider.String() != expected.Provider || int64(a.PID) != expected.PID || string(a.StartIdentity) != expected.StartIdentity || (a.Provider != agentruntime.ProviderCodex && a.Provider != agentruntime.ProviderClaude) {
+		return api.WriteResult{}, sessions.ErrTerminalTargetChanged
+	}
+	frame, err := service.sessions.ObserveNativeScreen(ctx, session)
+	if err != nil {
+		return api.WriteResult{}, err
+	}
+	read := readProvider(a.Provider, parseScreen(frame))
+	switch {
+	case read.interaction != api.InteractionNone && read.interaction != api.InteractionUnknown:
+		return api.WriteResult{}, &TerminalInputBlockedError{"dialog"}
+	case read.composer == composerDraft:
+		return api.WriteResult{}, &TerminalInputBlockedError{"draft"}
+	case read.composer != composerEmpty || read.interaction != api.InteractionNone || read.activity != api.ActivityIdle && read.activity != api.ActivityWorking:
+		return api.WriteResult{}, &TerminalInputBlockedError{"unknown"}
+	case initialProfile != "" && (string(a.Profile) != initialProfile || read.activity != api.ActivityIdle || read.notice != ""):
+		return api.WriteResult{}, &TerminalInputBlockedError{"initial_not_ready"}
+	}
+	return terminalWriteResult(service.sessions.SendToNativeComposer(ctx, target, text, session, frame))
+}
+
 var ErrReplyUnavailable = errors.New("reply address is unavailable")
 
-// TerminalAddress names the managed foreground of an exact pane.
+// TerminalAddress names the verified foreground of an exact pane.
 func (service *Service) TerminalAddress(ctx context.Context, machine string, target sessions.TerminalTarget, expected *api.PeerForeground) (api.PeerAddress, error) {
 	session, err := service.sessions.ResolveTerminal(ctx, target)
 	if err != nil {
 		return api.PeerAddress{}, err
 	}
-	if session.Agent == nil || session.Agent.WorkerSocket == "" {
+	if session.Agent == nil || session.Connection != nil || session.Agent.Profile == "" || session.Agent.Provider == agentruntime.ProviderAntigravity {
 		return api.PeerAddress{}, ErrReplyUnavailable
 	}
 	agent := session.Agent
@@ -41,6 +73,18 @@ func peerDigest(machine string, session sessions.Session) string {
 
 func (service *Service) Text(ctx context.Context, target sessions.TerminalTarget, text string) (api.WriteResult, error) {
 	return terminalWriteResult(service.sessions.SendTerminal(ctx, target, text))
+}
+
+func (service *Service) StopNative(ctx context.Context, target sessions.TerminalTarget) (api.WriteResult, error) {
+	session, err := service.sessions.ResolveTerminal(ctx, target)
+	if err != nil {
+		return api.WriteResult{}, err
+	}
+	key := "ctrl-c"
+	if a := session.Agent; a != nil && a.Provider == agentruntime.ProviderCodex && a.WorkerSocket == "" {
+		key = "escape"
+	}
+	return terminalWriteResult(service.sessions.KeysToObserved(ctx, target, []string{key}, &session))
 }
 
 func (service *Service) Keys(ctx context.Context, target sessions.TerminalTarget, keys []string) (api.WriteResult, error) {

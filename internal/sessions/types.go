@@ -132,7 +132,7 @@ func (session Session) Open() api.SessionOpen {
 		open = api.SessionOpen{Kind: "managed", Target: &api.Target{ConversationID: session.ConversationID}}
 	case session.Agent != nil && session.Agent.WorkerSocket != "":
 		open = api.SessionOpen{Kind: "managed", Target: &api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}}
-	case session.Agent != nil:
+	case session.Agent != nil && session.directPID == 0:
 		for _, p := range session.RawPanes {
 			if p.PaneID == session.ActivePaneID {
 				open = api.SessionOpen{Kind: "terminal", PaneID: p.PaneID, Generation: p.Generation}

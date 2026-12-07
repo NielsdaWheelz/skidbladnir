@@ -115,6 +115,7 @@ type Request struct {
 }
 
 type Reference struct {
+	Generation     string `json:"generation,omitempty"`
 	ConversationID string `json:"conversationId,omitempty"`
 	Machine        string `json:"machine"`
 	TmuxID         string `json:"tmuxId"`
@@ -145,9 +146,9 @@ func (ref Reference) valid() bool {
 	_, err := machine.Parse(ref.Machine)
 	if ref.ConversationID != "" {
 		return err == nil && api.ValidUUID(ref.ConversationID) &&
-			ref.TmuxID == "" && ref.IdentityToken == "" && ref.PaneID == "" && ref.Root == ""
+			ref.TmuxID == "" && ref.IdentityToken == "" && ref.PaneID == "" && ref.Root == "" && ref.Generation == ""
 	}
-	return err == nil && tmux.ValidID(ref.TmuxID, '$') && ref.IdentityToken != "" && tmux.ValidID(ref.PaneID, '%')
+	return err == nil && (ref.Generation == "" || api.ValidUUID(ref.Generation) && ref.Root == "") && tmux.ValidID(ref.TmuxID, '$') && ref.IdentityToken != "" && tmux.ValidID(ref.PaneID, '%')
 }
 
 func (ref Reference) Target() api.Target {

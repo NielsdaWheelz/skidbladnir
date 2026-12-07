@@ -310,6 +310,10 @@ func (client *Client) launchSelected(ctx context.Context, host peer, id string, 
 			return Failed("protocol_error", "unknown")
 		}
 		ref := Reference{Machine: host.Machine, ConversationID: out.Target.ConversationID, TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken, PaneID: out.Target.PaneID}
+		if out.Open != nil && out.Open.Kind == "terminal" {
+			ref.Generation = out.Open.Generation
+		}
+		ref.Root = out.Target.Root
 		if !ref.valid() {
 			return Failed("protocol_error", "unknown")
 		}

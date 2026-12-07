@@ -240,12 +240,15 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			selection = exact.observed
 		}
 		agent := selection.Session.Agent
-		if selection.Session.Open.Kind != "managed" || agent == nil {
-			return Failed("ManagedSessionProtocolMismatch", "not_sent")
-		}
 		text, _, failure := client.withReplyAddress(ctx, request)
 		if failure != nil {
 			return Result{Error: failure}
+		}
+		if selection.Session.Open.Kind == "terminal" || selection.Session.Open.Kind == "direct" {
+			return client.nativeSend(ctx, selection, text, "")
+		}
+		if selection.Session.Open.Kind != "managed" || agent == nil {
+			return Failed("ManagedSessionProtocolMismatch", "not_sent")
 		}
 		request.ID, request.Mode, request.Text = newActionID(), "direct", text
 		actor := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
@@ -290,8 +293,9 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		case "keys":
 			body["keys"] = request.Keys
 		case "stop":
-			operation = "terminal_keys"
-			body["keys"] = []string{"ctrl-c"}
+			if ref.Generation != "" {
+				body["generation"] = ref.Generation
+			}
 		}
 	}
 	encoded, _ := json.Marshal(body)
@@ -602,6 +606,29 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	return connection, nil
 }
 
+func (client *Client) nativeSend(ctx context.Context, observed ObservedSession, text, initialProfile string) Result {
+	s := observed.Session
+	open := s.Open
+	a := s.Agent
+	if a == nil || a.Provider != "Codex" && a.Provider != "Claude" || open.Kind != "terminal" && open.Kind != "direct" {
+		return Failed("NativeComposerUnavailable", "not_sent")
+	}
+	ref := s.Ref.Reference
+	body, err := api.EncodeJSON(struct {
+		Token      string             `json:"identityToken"`
+		Pane       string             `json:"paneId"`
+		Generation string             `json:"generation,omitempty"`
+		Root       string             `json:"root,omitempty"`
+		Foreground api.PeerForeground `json:"foreground"`
+		Text       string             `json:"text"`
+		Initial    string             `json:"initialProfile,omitempty"`
+	}{ref.IdentityToken, ref.PaneID, open.Generation, ref.Root, api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}, text, initialProfile})
+	if err != nil || len(body) > MaximumInputBytes {
+		return Failed("input_limit", "not_sent")
+	}
+	return client.callMachine(ctx, ref.Machine, "terminal_send", ref.TmuxID, body)
+}
+
 // A cold legacy agent row cannot authorize a raw fallback. The current
 // gateway separately checks the actual foreground at terminal admission.
 func (client *Client) controlForeground(ctx context.Context, target resolved, terminalOnly bool) (api.PeerForeground, *Failure) {
@@ -677,6 +704,8 @@ var routes = map[string]wireRoute{
 	"terminal_address":     {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
 	"checkout":             {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
 	"checkout_steps":       {http.MethodPost, "/v1/sessions/{id}/checkout/steps", true, http.StatusNoContent},
+	"terminal_stop":        {http.MethodPost, "/v1/sessions/{id}/terminal/stop", true, http.StatusOK},
+	"terminal_send":        {http.MethodPost, "/v1/sessions/{id}/terminal/send", true, http.StatusOK},
 	"terminal_text":        {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},
 	"terminal_keys":        {http.MethodPost, "/v1/sessions/{id}/terminal/keys", true, http.StatusOK},
 	"close":                {http.MethodPost, "/v1/sessions/{id}/terminal/close", true, http.StatusOK},

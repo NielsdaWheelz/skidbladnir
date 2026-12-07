@@ -76,6 +76,7 @@ const (
 type StatusReason string
 
 const (
+	ReasonLayoutUnknown        StatusReason = "layout_unknown"
 	ReasonNativeUnobserved     StatusReason = "native_unobserved"
 	ReasonRecognized           StatusReason = "recognized"
 	ReasonProviderUnrecognized StatusReason = "provider_unrecognized"
@@ -116,7 +117,7 @@ func (status TerminalStatus) Valid() bool {
 	case ReasonWorkerUnavailable:
 		return status.Source == SourceUnavailable && status.Activity == ActivityUnknown &&
 			status.Interaction == InteractionUnknown && attention.valid() && attention.Kind != ""
-	case ReasonProviderUnrecognized, ReasonRemoteContext:
+	case ReasonProviderUnrecognized, ReasonRemoteContext, ReasonLayoutUnknown:
 		if status.Source != SourceTerminal {
 			return false
 		}
@@ -136,7 +137,7 @@ func UnknownStatus(reason StatusReason) TerminalStatus {
 	switch reason {
 	case ReasonNativeUnobserved:
 		source = SourceNative
-	case ReasonProviderUnrecognized, ReasonRemoteContext:
+	case ReasonProviderUnrecognized, ReasonRemoteContext, ReasonLayoutUnknown:
 		source = SourceTerminal
 	case ReasonObservationTimeout, ReasonProcessFailed, ReasonWorkerStatusFailed:
 		source = SourceUnavailable
@@ -234,11 +235,13 @@ func PresentStatus(status TerminalStatus, localAgent bool, now time.Time) Status
 		view.Detail += "work continues"
 	}
 	switch status.Reason {
+	case ReasonLayoutUnknown:
+		view.Reason = "stock terminal layout unrecognized"
 	case ReasonRecognized:
 		if status.Source == SourceNative {
 			view.Reason = "native activity reported"
 		} else {
-			view.Reason = "worker status available"
+			view.Reason = "agent status available"
 		}
 	case ReasonNativeUnobserved:
 		view.Reason = "waiting for native activity"

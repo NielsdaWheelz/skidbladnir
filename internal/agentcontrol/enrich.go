@@ -88,6 +88,10 @@ func (service *Service) enrichInventoryRow(ctx context.Context, row sessions.Ses
 		}
 		return row
 	}
+	if row.Agent != nil && row.Agent.WorkerSocket == "" {
+		row.TerminalStatus = service.observe(ctx, row, nil, false, false).TerminalStatus
+		return row
+	}
 	var actor *api.ReviewTarget
 	if row.Agent != nil {
 		target, err := service.ReviewTarget("", row)
@@ -106,6 +110,6 @@ func (service *Service) enrichInventoryRow(ctx context.Context, row sessions.Ses
 			actor = &target
 		}
 	}
-	row.TerminalStatus = observe(ctx, row, actor, false, false).TerminalStatus
+	row.TerminalStatus = service.observe(ctx, row, actor, false, false).TerminalStatus
 	return row
 }

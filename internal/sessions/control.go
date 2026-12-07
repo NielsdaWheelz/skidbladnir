@@ -26,6 +26,11 @@ type TerminalTarget struct {
 	IdentityToken string `json:"identityToken"`
 	PaneID        string `json:"paneId"`
 	Root          string `json:"root,omitempty"`
+	Generation    string `json:"generation,omitempty"`
+}
+
+func TerminalTargetFrom(t api.Target) TerminalTarget {
+	return TerminalTarget{Root: t.Root, TmuxID: t.TmuxID, PaneID: t.PaneID, IdentityToken: t.IdentityToken}
 }
 
 // Called only after resolution has accepted this exact lifetime token.
@@ -56,6 +61,9 @@ func (manager *Manager) ResolveTerminal(ctx context.Context, target TerminalTarg
 		return Session{}, ErrTerminalUnavailable
 	}
 	session := enrichOwnedSession(server, row, manager.settings.Load(), raw[row.ID])
+	if target.Generation != "" && (session.activeRawOwner == nil || session.activeRawOwner.Generation != target.Generation) {
+		return Session{}, ErrTerminalTargetChanged
+	}
 	if target.Root != "" && session.directRoot != target.Root {
 		return Session{}, ErrTerminalTargetChanged
 	}
@@ -104,12 +112,53 @@ func (manager *Manager) ReadTerminal(ctx context.Context, target TerminalTarget,
 	return before, api.ReadResult{Text: capture.Text, Source: "terminal", Scope: scope, Truncated: capture.Truncated}, nil
 }
 
+// ObserveNativeScreen captures the selected process and rejects a change of its terminal or foreground during the read.
+func (manager *Manager) ObserveNativeScreen(ctx context.Context, session Session) (tmuxclient.PaneObservation, error) {
+	target := TerminalTarget{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID, Root: session.directRoot}
+	var frame tmuxclient.PaneObservation
+	var err error
+	if owner := session.activeRawOwner; owner != nil {
+		target.Generation = owner.Generation
+		frame, err = manager.tmux.ObserveRawPane(ctx, *owner)
+	} else if session.directPID > 0 {
+		pane := target.paneTarget()
+		pane.ProcessID = session.directPID
+		frame, err = manager.tmux.ObservePane(ctx, pane)
+	} else {
+		return frame, ErrTerminalUnavailable
+	}
+	if err != nil {
+		return frame, err
+	}
+	after, err := manager.ResolveTerminal(ctx, target)
+	if err != nil {
+		return frame, err
+	}
+	if !sameForeground(session, after) {
+		return frame, ErrTerminalTargetChanged
+	}
+	return frame, nil
+}
+
 // Owned input goes to the inner generation. Direct input goes to the
 // observed root of the exact original outer pane.
 func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget, text string) error {
+	return manager.sendToObservedTerminal(ctx, target, text, nil, "")
+}
+
+func (manager *Manager) SendToNativeComposer(ctx context.Context, target TerminalTarget, text string, observed Session, frame tmuxclient.PaneObservation) error {
+	if frame.Stamp == "" {
+		return ErrTerminalTargetChanged
+	}
+	return manager.sendToObservedTerminal(ctx, target, text, &observed, frame.Stamp)
+}
+func (manager *Manager) sendToObservedTerminal(ctx context.Context, target TerminalTarget, text string, expected *Session, stamp string) error {
 	session, err := manager.writableTerminal(ctx, target)
 	if err != nil {
 		return err
+	}
+	if expected != nil && !sameForeground(*expected, session) {
+		return ErrTerminalTargetChanged
 	}
 	recheck := func() error {
 		current, err := manager.writableTerminal(ctx, target)
@@ -122,23 +171,33 @@ func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget,
 		return nil
 	}
 	if owner := session.activeRawOwner; owner != nil {
-		return manager.tmux.RunShellCommand(ctx, *owner, text, recheck)
+		return manager.tmux.PasteRawTerminal(ctx, *owner, text, stamp, recheck)
 	}
 	pane := target.paneTarget()
-	pane.ProcessID = session.directPID
+	pane.ProcessID, pane.ScreenStamp = session.directPID, stamp
 	return manager.tmux.Paste(ctx, pane, text, recheck)
 }
 
 func (manager *Manager) TerminalKeys(ctx context.Context, target TerminalTarget, keys []string) error {
+	return manager.KeysToObserved(ctx, target, keys, nil)
+}
+
+func (manager *Manager) KeysToObserved(ctx context.Context, target TerminalTarget, keys []string, expected *Session) error {
 	session, err := manager.writableTerminal(ctx, target)
 	if err != nil {
 		return err
 	}
 	if owner := session.activeRawOwner; owner != nil {
+		if expected != nil && !sameForeground(*expected, session) {
+			return ErrTerminalTargetChanged
+		}
 		return manager.tmux.RawKeys(ctx, *owner, keys)
 	}
 	pane := target.paneTarget()
 	pane.ProcessID = session.directPID
+	if expected != nil && !sameForeground(*expected, session) {
+		return ErrTerminalTargetChanged
+	}
 	return manager.tmux.Keys(ctx, pane, keys)
 }
 

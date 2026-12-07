@@ -321,7 +321,7 @@ func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.Invento
 	row, active := rawForeground(row, owners)
 	session := enrichSession(server, row, settings)
 	session.activeRawOwner = active
-	if len(owners) == 0 && session.Agent == nil && session.Connection == nil && session.foreground != nil {
+	if len(owners) == 0 && (session.Agent == nil || session.Agent.WorkerSocket == "" && session.Agent.Provider != agentruntime.ProviderAntigravity) && session.Connection == nil && session.foreground != nil {
 		root, err := processinfo.Observe(processinfo.PID(row.PanePID))
 		foreground := *session.foreground
 		if err == nil && foreground.SessionID == root.SessionID && foreground.TerminalDevice == root.TerminalDevice {

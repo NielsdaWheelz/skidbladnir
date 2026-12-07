@@ -23,19 +23,20 @@ var (
 )
 
 type terminalRequest struct {
-	Listener      string              `json:"listener,omitempty"`
-	Root          string              `json:"root,omitempty"`
-	Generation    string              `json:"generation,omitempty"`
-	Review        *bool               `json:"review"`
-	IdentityToken string              `json:"identityToken"`
-	CloseID       string              `json:"closeId,omitempty"`
-	Protocol      int                 `json:"protocol"`
-	PaneID        string              `json:"paneId"`
-	Text          *string             `json:"text"`
-	Keys          []string            `json:"keys"`
-	MaxBytes      *int                `json:"maxBytes"`
-	Explain       *bool               `json:"explain"`
-	Foreground    *api.PeerForeground `json:"foreground"`
+	InitialProfile string              `json:"initialProfile,omitempty"`
+	Listener       string              `json:"listener,omitempty"`
+	Root           string              `json:"root,omitempty"`
+	Generation     string              `json:"generation,omitempty"`
+	Review         *bool               `json:"review"`
+	IdentityToken  string              `json:"identityToken"`
+	CloseID        string              `json:"closeId,omitempty"`
+	Protocol       int                 `json:"protocol"`
+	PaneID         string              `json:"paneId"`
+	Text           *string             `json:"text"`
+	Keys           []string            `json:"keys"`
+	MaxBytes       *int                `json:"maxBytes"`
+	Explain        *bool               `json:"explain"`
+	Foreground     *api.PeerForeground `json:"foreground"`
 }
 
 // shaped reports whether input names a target and only the members operation
@@ -51,22 +52,33 @@ func (input terminalRequest) shaped(operation string) bool {
 			return false
 		}
 	}
-	if (operation == "grid" || listeners) != (input.Generation != "") || input.Review != nil && operation != "inspect" || input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
-		input.Protocol != 0 && operation != "close" || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') ||
-		input.Foreground != nil && (operation != "address" || !api.ValidPeerForeground(*input.Foreground)) {
+	if input.InitialProfile != "" && operation != "send" || input.Review != nil && operation != "inspect" ||
+		input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
+		input.Protocol != 0 && operation != "close" || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') {
 		return false
 	}
+	if input.Foreground != nil && (operation != "address" && operation != "send" || !api.ValidPeerForeground(*input.Foreground)) {
+		return false
+	}
+	if input.Generation != "" && (!api.ValidUUID(input.Generation) || input.Root != "" ||
+		operation != "grid" && !listeners && operation != "send" && operation != "inspect" && operation != "stop") {
+		return false
+	}
+	if operation == "send" && (input.Foreground == nil || input.Generation == "" && input.Root == "") {
+		return false
+	}
+
 	switch operation {
 	case "grid", "listeners", "stop-listener":
 		return api.ValidUUID(input.Generation) && input.Text == nil && input.Keys == nil && input.MaxBytes == nil && input.Explain == nil
 	case "inspect":
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil
-	case "close", "address":
+	case "close", "address", "stop":
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil && input.Explain == nil
 	case "read":
 		return input.Text == nil && input.Keys == nil && input.Explain == nil &&
 			(input.MaxBytes == nil || api.ValidTerminalReadLimit(*input.MaxBytes))
-	case "text":
+	case "text", "send":
 		return input.Keys == nil && input.MaxBytes == nil && input.Explain == nil && input.Text != nil &&
 			api.ValidTerminalText(*input.Text)
 	case "keys":
@@ -99,7 +111,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		writeError(writer, terminalFailure(ctx.Err()))
 		return
 	}
-	target := sessions.TerminalTarget{Root: input.Root, TmuxID: id, IdentityToken: input.IdentityToken, PaneID: input.PaneID}
+	target := sessions.TerminalTarget{Generation: input.Generation, Root: input.Root, TmuxID: id, IdentityToken: input.IdentityToken, PaneID: input.PaneID}
 	var result any
 	var err error
 	switch operation {
@@ -140,6 +152,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		}
 	case "address":
 		result, err = gateway.agents.TerminalAddress(ctx, gateway.machine.String(), target, input.Foreground)
+	case "stop":
+		result, err = gateway.agents.StopNative(ctx, target)
+	case "send":
+		result, err = gateway.agents.TerminalSend(ctx, target, valueOf(input.Text), input.InitialProfile, *input.Foreground)
 	case "text":
 		result, err = gateway.agents.Text(ctx, target, valueOf(input.Text))
 	case "keys":
@@ -192,7 +208,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 
 func terminalFailure(err error) apiError {
 	var failure apiError
+	var blocked *agentcontrol.TerminalInputBlockedError
 	switch {
+	case errors.As(err, &blocked):
+		failure = apiError{api.Error{Code: "TerminalInputBlocked", Message: blocked.Error(), Dispatch: "not_sent"}, http.StatusConflict}
 	case errors.Is(err, sessions.ErrBranchWriteUnknown):
 		failure = branchFailure(err)
 	case errors.Is(err, agentcontrol.ErrReplyUnavailable):

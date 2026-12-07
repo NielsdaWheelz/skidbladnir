@@ -112,6 +112,12 @@ func (client *Client) inspect(ctx context.Context, destination resolved, explain
 	}
 	operation := "terminal_inspect"
 	body := map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID}
+	if ref.Root != "" {
+		body["root"] = ref.Root
+	}
+	if ref.Generation != "" {
+		body["generation"] = ref.Generation
+	}
 	if explain {
 		body["explain"] = true
 		operation = "terminal_explain"

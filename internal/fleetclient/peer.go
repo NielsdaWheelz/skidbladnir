@@ -72,7 +72,7 @@ func (client *Client) reply(ctx context.Context, request Request) Result {
 	var matched Session
 	var foreground api.PeerForeground
 	for _, row := range inventory.Value.(Peer).Sessions {
-		if row.Open.Kind != "managed" || row.Agent == nil || row.Connection != nil {
+		if row.Open.Kind != "managed" && row.Open.Kind != "terminal" && row.Open.Kind != "direct" || row.Agent == nil || row.Connection != nil {
 			continue
 		}
 		actor := api.PeerForeground{Provider: row.Agent.Provider, PID: row.Agent.PID, StartIdentity: row.Agent.StartIdentity}
@@ -97,6 +97,9 @@ func (client *Client) reply(ctx context.Context, request Request) Result {
 	}
 	if matched.Agent == nil {
 		return Failed("reply_address_unavailable", "not_sent")
+	}
+	if matched.Open.Kind != "managed" {
+		return client.nativeSend(ctx, ObservedSession{Machine: selected.Machine, Session: matched}, request.Text, "")
 	}
 	request.Operation, request.ID, request.Mode = "send", newActionID(), "direct"
 	request.ReviewForeground = &foreground

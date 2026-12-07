@@ -38,18 +38,20 @@ func observeAgent(panePID processinfo.PID, profiles []agentruntime.Profile, admi
 		return nil, nil, err
 	}
 	if native, found := agentruntime.Classify(*foreground); found {
-		// A native process may inherit a worker environment. Only agy has a native surface.
-		if native.Provider == agentruntime.ProviderAntigravity {
-			env, err := processinfo.ObserveForegroundEnvironment(panePID, *foreground)
-			if errors.Is(err, processinfo.ErrForegroundMismatch) {
-				return nil, nil, err
-			}
-			if err == nil {
-				native.CandidateProfile = agentruntime.MatchProfile(profiles, native.Provider, env)
-			}
-			return &native, foreground, nil
+		// Stock providers can inherit worker environment variables. Classify their executable first.
+		env, err := processinfo.ObserveForegroundEnvironment(panePID, *foreground)
+		if errors.Is(err, processinfo.ErrForegroundMismatch) {
+			return nil, nil, err
 		}
-		return nil, foreground, nil
+		if err == nil {
+			profile := agentruntime.MatchProfile(profiles, native.Provider, env)
+			if native.Provider == agentruntime.ProviderAntigravity {
+				native.CandidateProfile = profile
+			} else {
+				native.Profile = profile
+			}
+		}
+		return &native, foreground, nil
 	}
 	if !admitsManaged {
 		return nil, foreground, nil

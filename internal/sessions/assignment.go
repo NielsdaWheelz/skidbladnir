@@ -618,7 +618,7 @@ func (manager *Manager) advanceAssignment(ctx context.Context, dir string, a *As
 // the brief on its terminal; a recovery after "attempted" observes the root.
 func (manager *Manager) submitAssignmentInput(ctx context.Context, dir string, a *Assignment) error {
 	start := processinfo.StartIdentity(a.Start)
-	owner, err := manager.rawOwner(ctx, TerminalTarget{TmuxID: a.Terminal.TmuxID, IdentityToken: a.Terminal.IdentityToken, PaneID: a.Terminal.PaneID, Root: a.Terminal.Root}, api.AssignmentLaunchID(a.InputID))
+	owner, err := manager.rawOwner(ctx, TerminalTargetFrom(*a.Terminal), api.AssignmentLaunchID(a.InputID))
 	if err != nil {
 		return err
 	}
@@ -934,7 +934,7 @@ func (manager *Manager) retireAssignment(ctx context.Context, dir string, a *Ass
 			}
 			break
 		}
-		owner, err := manager.rawOwner(ctx, TerminalTarget{TmuxID: a.Terminal.TmuxID, IdentityToken: a.Terminal.IdentityToken, PaneID: a.Terminal.PaneID, Root: a.Terminal.Root}, generation)
+		owner, err := manager.rawOwner(ctx, TerminalTargetFrom(*a.Terminal), generation)
 		if errors.Is(err, ErrTerminalTargetChanged) {
 			return record("retained_replaced_terminal")
 		}

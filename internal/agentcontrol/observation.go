@@ -40,7 +40,7 @@ func terminalStatus(session sessions.Session) (api.TerminalStatus, bool) {
 	}
 }
 
-func observe(ctx context.Context, session sessions.Session, target *api.ReviewTarget, review, explain bool) api.Inspect {
+func (service *Service) observe(ctx context.Context, session sessions.Session, target *api.ReviewTarget, review, explain bool) api.Inspect {
 	var inspected api.Inspect
 	if review && target != nil {
 		inspected.Review = &api.ReviewControls{Target: *target, Activity: "unknown", AvailableModes: []string{}}
@@ -53,6 +53,19 @@ func observe(ctx context.Context, session sessions.Session, target *api.ReviewTa
 		return inspected
 	}
 
+	if session.Agent.WorkerSocket == "" {
+		frame, err := service.sessions.ObserveNativeScreen(ctx, session)
+		if err != nil {
+			inspected.TerminalStatus = api.UnknownStatus(api.ReasonProcessFailed)
+			return inspected
+		}
+		read := readProvider(session.Agent.Provider, parseScreen(frame))
+		inspected.TerminalStatus = read.status()
+		if explain {
+			inspected.Diagnostics.Rules = read.rules
+		}
+		return inspected
+	}
 	op := "status"
 	eligible := review && target != nil && target.Profile != ""
 	if eligible {
@@ -159,7 +172,7 @@ func (service *Service) TerminalInspect(parent context.Context, target sessions.
 		bound, accountErr = service.ReviewTarget(machine, session)
 		actor = &bound
 	}
-	return observe(ctx, session, actor, review, explain), accountErr
+	return service.observe(ctx, session, actor, review, explain), accountErr
 }
 
 // ManagedInspect reads the current conversation writer's controls by app address.
@@ -174,7 +187,7 @@ func (service *Service) ManagedInspect(parent context.Context, thread, machine s
 	if err != nil {
 		return api.Inspect{}, err
 	}
-	out := observe(ctx, session, &target, true, true)
+	out := service.observe(ctx, session, &target, true, true)
 	if out.Review.Target.Thread != thread {
 		return api.Inspect{}, sessions.ErrTerminalTargetChanged
 	}

@@ -273,7 +273,7 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 		if controls.Editor == nil || !api.ValidUUID(controls.Editor.ID) {
 			return h, errors.New("the source editor changed")
 		}
-		session, err := m.ResolveTerminal(ctx, TerminalTarget{TmuxID: h.Owner.Target.TmuxID, IdentityToken: h.Owner.Target.IdentityToken, PaneID: h.Owner.Target.PaneID, Root: h.Owner.Target.Root})
+		session, err := m.ResolveTerminal(ctx, TerminalTargetFrom(*h.Owner.Target))
 		if err != nil {
 			return h, err
 		}

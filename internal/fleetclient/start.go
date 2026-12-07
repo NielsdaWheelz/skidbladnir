@@ -173,6 +173,46 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	if request.Text == "" {
 		return success(value)
 	}
+	if birth.Interface == api.LaunchNative {
+		// Native startup may briefly show a shell. Poll the original generation;
+		// only readiness refusals may be retried. Once text might have been pasted,
+		// return the terminal disposition without a second submission.
+		for {
+			opened := selected.observed
+			if opened.Session.Ref.Reference != ref || opened.Session.Open.Kind != "terminal" {
+				value.Failure = Failed("TerminalTargetChanged", "not_sent").Error
+				return success(value)
+			}
+			if opened.Session.Agent != nil {
+				receipt := client.nativeSend(ctx, opened, text, request.Profile)
+				if receipt.OK {
+					value.Prompt = receipt.Value.(api.WriteResult).Outcome
+					value.ReplyAddressIncluded = &included
+					return success(value)
+				}
+				if receipt.Error.Dispatch != "not_sent" || receipt.Error.Code != "TerminalInputBlocked" || receipt.Error.Message != "terminal input blocked: initial_not_ready" && receipt.Error.Message != "terminal input blocked: unknown" {
+					value.Failure = receipt.Error
+					if receipt.Error.Dispatch == "unknown" {
+						value.Prompt = "unknown"
+					}
+					return success(value)
+				}
+			}
+			timer := time.NewTimer(300 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				value.Failure = Failed("readiness_timeout", "not_sent").Error
+				return success(value)
+			case <-timer.C:
+			}
+			selected, failure = client.resolve(ctx, Request{Operation: "info", Ref: ref})
+			if failure != nil {
+				value.Failure = failure
+				return success(value)
+			}
+		}
+	}
 	value.InputID = newActionID()
 	value.ReplyAddressIncluded = &included
 	// Readiness may lag birth. Only a live matching view authorizes the one submission.
