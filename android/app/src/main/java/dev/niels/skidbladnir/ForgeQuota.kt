@@ -144,7 +144,7 @@ import kotlinx.serialization.json.put
 }
 
 // A terminal profile shows quota only when its account binding is verified.
-internal fun ForgeForm.quotaTarget(): ProfileKey? = when (val launch = resolvedLaunch) {
+internal fun ForgeForm.quotaTarget(): ProfileKey? = when (val launch = launch) {
     is LaunchChoice.Agent -> launch.profile
     is LaunchChoice.Terminal -> launch.profile.takeIf { launch.expectedAccount != null }
     null -> null

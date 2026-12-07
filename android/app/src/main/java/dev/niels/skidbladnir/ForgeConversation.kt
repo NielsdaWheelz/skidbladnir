@@ -93,7 +93,7 @@ internal data class ForgeConversationScope(
 }
 
 internal fun ForgeForm.conversationScope(machine: MachineState?, allowCached: Boolean = false): ForgeConversationScope? {
-    val launch = resolvedLaunch as? LaunchChoice.Agent ?: return null
+    val launch = launch as? LaunchChoice.Agent ?: return null
     val handle = machineHandle ?: return null
     if (machine?.machine?.handle != handle || !machine.canMutate && !(allowCached && machine.access == MachineAccess.Ready && machine.inventory is InventoryState.Stale && machine.inventory.cause == GatewayFailure.Transport)) return null
     val profile = machine.inventory.lastSnapshot()?.profiles?.singleOrNull { it.key == launch.profile } ?: return null
@@ -139,7 +139,7 @@ internal fun ForgeState.selectConversation(request: ForgeConversationRequest, ro
         else row in page.conversations
     if (picker.request !== request || !offered) return this
     return copy(
-        form = form.copy(launch = form.resolvedLaunch, retained = row, newWorktree = false, scratch = false, scopedDefaults = null, options = null),
+        form = form.copy(launch = form.launch, retained = row, newWorktree = false, scratch = false, scopedDefaults = null, options = null),
         workspaceTrust = workspaceTrust.takeIf { row == form.retained },
         failure = ForgeFailure.None,
         surface = ForgeSurface.Form,

@@ -586,7 +586,7 @@ internal fun CloseConfirmation(
     onConfirm: () -> Unit,
     terminalInput: Boolean = false,
 ) {
-    val verb = if (state.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION
+    val verb = if (state.target.session.managed) MANAGED_CLOSE_ACTION else if (state.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION
     // No ornament near destructive surfaces: the cut-corner shape only.
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -698,7 +698,7 @@ internal fun CloseReport(detail: CloseDetail, controller: SkidbladnirController)
         text = {
             key(detail.id) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (detail.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION)
+                    Text(if (detail.root.conversationId != null) MANAGED_CLOSE_ACTION else if (detail.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION)
                     if (detail.previewFailure != null) {
                         Text("couldn’t check ${detail.label} · nothing sent")
                         Text(gatewayFailureMessage(detail.previewFailure))
@@ -711,7 +711,7 @@ internal fun CloseReport(detail: CloseDetail, controller: SkidbladnirController)
                                 TerminalClosure.Unknown -> "closure unknown"
                                 null -> "skipped"
                             }
-                            val delivery = if (detail.terminalOnly) "" else when (interrupt) {
+                            val delivery = if (member.closeMode(detail.terminalOnly) != "interrupt") "" else when (interrupt) {
                                 TerminalInterrupt.Written -> " · interrupt sent"
                                 TerminalInterrupt.Unknown -> " · interrupt unknown"
                                 TerminalInterrupt.NotSent, null -> " · interrupt not sent"

@@ -19,7 +19,7 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey, val mode: LaunchMode = LaunchMode.Managed) : LaunchChoice
+    data class Agent(val profile: ProfileKey, val mode: LaunchMode) : LaunchChoice
     data class Terminal(val profile: ProfileKey? = null, val expectedAccount: String? = null) : LaunchChoice
 }
 
@@ -49,7 +49,6 @@ internal data class ForgeDraft(
     val expectedAccount: String? = null,
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
-    val implicitProfile: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
     val options: ThreadSelection? = null,
     val shareId: String? = null,
@@ -92,12 +91,9 @@ internal data class ForgeForm(
     val defaults: NewThreadDefaults?
         get() = scopedDefaults?.takeIf { it.machine == machineHandle && it.cwd == defaultsDirectory && it.profile == launch }?.report
 
-    val resolvedLaunch: LaunchChoice?
-        get() = launch ?: defaults?.effective?.selection?.let { LaunchChoice.Agent(ProfileKey(it.profile)) }
+    val managed get() = (launch as? LaunchChoice.Agent)?.mode == LaunchMode.Managed
 
-    val managed get() = (resolvedLaunch as? LaunchChoice.Agent)?.mode == LaunchMode.Managed
-
-    val profileKey get() = when (val selected = resolvedLaunch) {
+    val profileKey get() = when (val selected = launch) {
         is LaunchChoice.Agent -> selected.profile
         is LaunchChoice.Terminal -> selected.profile
         null -> null
@@ -113,7 +109,7 @@ internal data class ForgeForm(
     constructor(draft: ForgeDraft) : this(
         draft.machineHandle,
         draft.cwd.takeIf { draft.retained == null }.orEmpty(),
-        draft.launch.takeUnless { draft.implicitProfile },
+        draft.launch,
         draft.optionalTmuxName,
         draft.objective,
         GroupDraft.Chosen(draft.group?.text.orEmpty()),
@@ -126,7 +122,7 @@ internal data class ForgeForm(
     )
 
     fun submission(): ForgeDraft? {
-        val selected = resolvedLaunch ?: return null
+        val selected = launch ?: return null
         if (machineHandle == null || parentQuery.isNotEmpty()) return null
         if (shareId != null && (selected !is LaunchChoice.Agent || retained != null)) return null
         if (newWorktree && retained != null && retained.archived) return null
@@ -141,7 +137,7 @@ internal data class ForgeForm(
         if (extraDirectories.any { !it.startsWith('/') } || extraDirectories.toSet().size != extraDirectories.size) return null
         return ForgeDraft(machineHandle, directory, selected, optionalTmuxName, objective.takeIf { retained == null }.orEmpty(),
             groupLabelOf(chosen.text), parent, retained, newWorktree, scratch = scratch, additionalDirectories = extraDirectories,
-            trustAdditionalDirs = trustAdditionalDirs, implicitProfile = launch == null && retained == null,
+            trustAdditionalDirs = trustAdditionalDirs,
             scopedDefaults = scopedDefaults?.takeIf { defaults != null && retained == null },
             expectedAccount = (selected as? LaunchChoice.Terminal)?.expectedAccount ?: (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
             options = options.takeIf { retained == null }, shareId = shareId)
@@ -198,7 +194,7 @@ internal data class ForgeState(
  * exact target from this one string, so the dialog cannot name a different session from the one acted on.
  */
 internal fun closeActionLabel(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean = false): String =
-    "${if (terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION}: ${target.session.tmuxName} on ${label.text}"
+    "${if (target.session.managed) MANAGED_CLOSE_ACTION else if (terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION}: ${target.session.tmuxName} on ${label.text}"
 internal fun closeConfirmationTitle(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean = false): String =
     closeActionLabel(label, target, terminalOnly) + "?"
 

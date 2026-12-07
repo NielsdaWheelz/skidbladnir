@@ -102,8 +102,9 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     else if (effective.permission.isNotBlank()) Text("${effective.permission} preference · subject to native policy", color = Muted)
     TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(if (expanded) "Close new-thread options" else "New-thread options") }
     if (!expanded) return
-    var scope by remember(handle, cwd) { mutableStateOf("This launch") }
-    val scopes = listOf("This launch") + (if (cwd.isNotEmpty()) listOf("This project") else emptyList()) + "This machine"
+    val scopes = (if (explicitProfile != null) listOf("This launch") else emptyList()) +
+        (if (cwd.isNotEmpty()) listOf("This project") else emptyList()) + "This machine"
+    var scope by remember(handle, cwd, explicitProfile) { mutableStateOf(scopes.first()) }
     SessionChoiceField("Apply to", scopes.map { SessionFormChoice(it, it, enabled) }, scope) { scope = it }
     val preference = when (scope) {
         "This project" -> report.project
@@ -111,7 +112,7 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
         else -> effective.copy(selection = active?.copy(model = form.options?.model ?: active.model, effort = form.options?.effort ?: active.effort))
     }
     key(scope, preference, handle, cwd) {
-        PreferenceEditor(scope, preference, profiles, handle, controller, enabled, active, report.modelEfforts, report.supportsClaudeCompactionWindow) { selection, permission ->
+        PreferenceEditor(scope, preference, profiles.filter { scope != "This launch" || it.key == explicitProfile }, handle, controller, enabled, active, report.modelEfforts, report.supportsClaudeCompactionWindow) { selection, permission ->
             if (scope == "This launch") {
                 controller.setNewThreadSelection(selection)
             } else {

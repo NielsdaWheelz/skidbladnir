@@ -149,7 +149,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
     val fork = selected?.takeIf { draft.newWorktree }
     return productJson.encodeToString(AgentLaunchRequest(
         mode = choice.mode.wire, sessionProtocol = if (choice.mode == LaunchMode.Managed) MANAGED_SESSION_PROTOCOL else "",
-        profile = choice.profile.encoded.takeUnless { draft.implicitProfile }, cwd = draft.cwd,
+        profile = choice.profile.encoded, cwd = draft.cwd,
         model = draft.options?.model, effort = draft.options?.effort, defaultsRevision = draft.scopedDefaults?.report?.defaultsRevision,
         optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, objective = draft.objective.ifEmpty { null },
         group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
@@ -209,7 +209,7 @@ internal const val AGENT_LAUNCH_PROTOCOL = "agent-launch/1"
 internal fun agentLaunchUpgrade(label: String) = "Update Skid on the execution host ($label) before starting an agent."
 
 @Serializable private data class DirectoryListingRequest(val directory: String)
-@Serializable private data class CloseTerminalRequest(val identityToken: String, val closeId: String, val protocol: Int)
+@Serializable private data class CloseTerminalRequest(val identityToken: String, val closeId: String, val protocol: Int, val managed: PeerForeground?)
 @Serializable private data class WireSessionNaming(val mode: NameMode, val name: String? = null)
 @Serializable private data class RenameSessionRequest(
     val identityToken: String,
@@ -452,9 +452,9 @@ internal object GatewayClient {
         200, { productJson.decodeFromString<TerminalCloseResult>(it) }, AGENT_CALL_TIMEOUT_MILLIS,
     )
 
-    suspend fun closeTerminal(credential: MachineCredential, session: SessionLifetime, closeId: String): GatewayResult<Unit> = call(
+    suspend fun closeSession(credential: MachineCredential, session: SessionLifetime, closeId: String, managed: PeerForeground?): GatewayResult<Unit> = call(
         credential, "DELETE", listOf("v1", "sessions", session.conversationId ?: session.tmuxId),
-        productJson.encodeToString(CloseTerminalRequest(session.identityToken, closeId, BRANCH_PROTOCOL)), 204, {},
+        productJson.encodeToString(CloseTerminalRequest(session.identityToken, closeId, BRANCH_PROTOCOL, managed)), 204, {},
     )
 
     suspend fun renameSession(

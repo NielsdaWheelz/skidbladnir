@@ -59,8 +59,9 @@ internal data class ParentRegistration(val parent: SessionLifetime, val registra
 
 internal data class BranchMember(
     val lifetime: SessionLifetime, val node: BranchNode, val machineName: String,
-    val inbound: ParentRegistration?, val obsolete: List<Registration>,
+    val inbound: ParentRegistration?, val obsolete: List<Registration>, val managed: PeerForeground?,
 ) {
+    fun closeMode(terminalOnly: Boolean) = if (managed != null) "managed" else if (terminalOnly) "terminal" else "interrupt"
     val label: String get() = "${node.name} on $machineName"
 }
 
@@ -81,7 +82,7 @@ internal class BranchOutcome(
 ) {
     val closed = members.filter { it.terminal == TerminalClosure.Closed }.map { it.member.lifetime }.toSet()
     val complete get() = members.isNotEmpty() && members.all {
-        it.terminal == TerminalClosure.Closed && (plan.terminalOnly || it.interrupt == TerminalInterrupt.Written)
+        it.terminal == TerminalClosure.Closed && (it.member.closeMode(plan.terminalOnly) != "interrupt" || it.interrupt == TerminalInterrupt.Written)
     } && operationFailure == null && parentCleanupFailure == null && fenceFailures.isEmpty()
 }
 
@@ -156,7 +157,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
     private suspend fun change(ref: SessionLifetime, body: BranchRequest) =
         request(ref, body, 204) { Unit }
 
-    private suspend fun checkWriter(machine: MachineHandle, subject: SessionLifetime? = null) {
+    private suspend fun checkWriter(machine: MachineHandle, subject: SessionLifetime? = null): SessionsResponse {
         val host = credential(machine)
         val inventory = GatewayClient.listSessions(host).requireSuccess()
         val advertised = inventory.machine
@@ -164,6 +165,16 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         if (advertised.branchProtocol != BRANCH_PROTOCOL) throw BranchFailure(GatewayFailure.Api(
             ApiErrorCode.BranchProtocolMismatch, "${host.machine.label.text} needs an upgrade for session branches.", MutationDispatch.NotSent))
         if (subject != null && inventory.sessions.any { it.lifetime(machine) == subject && it.parentUnresolved }) refuse("parent relationship unresolved.")
+        return inventory
+    }
+
+    private fun SessionsResponse.managedWriter(ref: SessionLifetime): PeerForeground? {
+        if (ref.conversationId == null) return null
+        val row = sessions.singleOrNull { it.lifetime(ref.machine) == ref && it.managed }
+            ?: refuse("managed session changed. review the branch again.")
+        val agent = row.agent?.takeIf { it.pid > 0 && it.startIdentity.isNotEmpty() }
+            ?: refuse("the managed writer could not be verified.")
+        return PeerForeground(agent)
     }
 
     // A restore can move bookkeeping to a replacement. A refused write plus a proven mapping
@@ -408,10 +419,10 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         if (target.session.parentUnresolved) refuse("parent relationship unresolved.")
         val members = mutableListOf<BranchMember>()
         val seen = mutableSetOf<SessionLifetime>()
-        val checked = mutableSetOf<MachineHandle>()
+        val checked = mutableMapOf<MachineHandle, SessionsResponse>()
         suspend fun visit(inbound: ParentRegistration?, previousParents: List<SessionLifetime>): Boolean {
             val ref = inbound?.registration?.child ?: target.lifetime
-            if (checked.add(ref.machine)) checkWriter(ref.machine, ref)
+            val inventory = checked.getOrPut(ref.machine) { checkWriter(ref.machine, ref) }
             val node = if (inbound == null) inspect(ref) else inspectChild(inbound, previousParents) ?: return false
             val current = node.target.lifetime(ref.machine)
             if (inbound == null && current != ref) refuse("session replaced. review the branch again.")
@@ -420,7 +431,10 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             if (inbound == null && (node.target.root != target.session.open.target?.root || (!terminalOnly || target.session.direct) && node.target.paneId != target.session.activePaneId)) refuse("the selected pane changed. review the session again.")
             val machineName = credential(ref.machine).machine.label.text
             val obsolete = node.children.filterNot { visit(ParentRegistration(current, it), node.previous) }
-            members += BranchMember(current, node, machineName, inbound, obsolete)
+            val managed = inventory.managedWriter(current)
+            if (inbound == null && managed != null && managed != target.session.agent?.let(::PeerForeground))
+                refuse("the managed writer changed. review it again.")
+            members += BranchMember(current, node, machineName, inbound, obsolete, managed)
             return true
         }
         visit(null, emptyList())
@@ -432,7 +446,6 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         changeInventory: suspend (MachineHandle, suspend () -> GatewayResult<TerminalClosure>) -> GatewayResult<TerminalClosure>,
     ): BranchOutcome {
         val closeId = operationId()
-        val mode = if (plan.terminalOnly) "terminal" else "interrupt"
         val prepared = mutableListOf<BranchMember>()
         val outcomes = mutableMapOf<SessionLifetime, TerminalClosure>()
         val interrupts = mutableMapOf<SessionLifetime, TerminalInterrupt>()
@@ -441,11 +454,14 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         var parentCleanupFailure: GatewayFailure? = null
         val fenceFailures: List<CloseFenceFailure>
         try {
-            for (machine in plan.members.map { it.lifetime.machine }.distinct()) checkWriter(machine)
+            for ((machine, members) in plan.members.groupBy { it.lifetime.machine }) {
+                val inventory = checkWriter(machine)
+                if (members.any { inventory.managedWriter(it.lifetime) != it.managed }) refuse("the managed writer changed. review it again.")
+            }
             for (member in plan.members.asReversed()) {
                 val ref = member.lifetime
                 try {
-                    change(ref, BranchRequest("prepare", ref.identityToken, closeId = closeId, mode = mode, expected = member.node))
+                    change(ref, BranchRequest("prepare", ref.identityToken, closeId = closeId, mode = member.closeMode(plan.terminalOnly), expected = member.node))
                 } catch (lost: BranchFailure) {
                     // Only an uncertain reply can have installed our fence.
                     if (!gatewayRefusedBeforeDispatch(lost.failure)) prepared += member
@@ -468,8 +484,8 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                 val ref = member.lifetime
                 val host = credential(ref.machine)
                 val result = changeInventory(ref.machine) {
-                    if (plan.terminalOnly) {
-                        when (val closed = GatewayClient.closeTerminal(host, ref, closeId)) {
+                    if (member.closeMode(plan.terminalOnly) != "interrupt") {
+                        when (val closed = GatewayClient.closeSession(host, ref, closeId, member.managed)) {
                             is GatewayResult.Failure -> closed
                             is GatewayResult.Success -> GatewayResult.Success(TerminalClosure.Closed)
                         }
@@ -485,7 +501,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                     failures[ref] = result.failure
                     val notSent = gatewayRefusedBeforeDispatch(result.failure)
                     outcomes[ref] = if (notSent) TerminalClosure.NotClosed else TerminalClosure.Unknown
-                    if (!plan.terminalOnly) interrupts[ref] = if (notSent) TerminalInterrupt.NotSent else TerminalInterrupt.Unknown
+                    if (member.closeMode(plan.terminalOnly) == "interrupt") interrupts[ref] = if (notSent) TerminalInterrupt.NotSent else TerminalInterrupt.Unknown
                     throw BranchFailure(result.failure)
                 }
                 val closed = result.requireSuccess()

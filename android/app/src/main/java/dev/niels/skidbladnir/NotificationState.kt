@@ -15,7 +15,7 @@ import kotlinx.serialization.json.Json
 /** Title, body and episode are set unless delivery is Clear; readyGeneration and foreground only while ready is pending. */
 @Serializable internal data class NotificationRow(
     val slot: String, val ref: String, val title: String = "", val body: String = "", val episode: Long = 0,
-    val delivery: NotificationDelivery, val readyGeneration: Long = 0, val foreground: NotificationForeground? = null,
+    val delivery: NotificationDelivery, val readyGeneration: Long = 0, val foreground: PeerForeground? = null,
     val decision: NotificationDecision? = null,
 )
 @Serializable internal data class NotificationDecision(
@@ -30,9 +30,6 @@ import kotlinx.serialization.json.Json
     constructor(target: SessionTarget) : this(
         target.machineHandle.encoded, target.session.tmuxId, target.session.identityToken, target.session.activePaneId, target.session.conversationId,
     )
-}
-@Serializable internal data class NotificationForeground(val provider: AgentProvider, val pid: Long, val startIdentity: String) {
-    constructor(agent: AgentRuntime) : this(agent.provider, agent.pid, agent.startIdentity)
 }
 
 private val referenceJson = Json { ignoreUnknownKeys = true }

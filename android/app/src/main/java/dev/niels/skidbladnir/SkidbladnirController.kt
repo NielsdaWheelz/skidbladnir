@@ -742,7 +742,7 @@ internal class SkidbladnirController(
             claimNavigation()
             cancelDirectorySearch()
             // The host owns the launch parameters. Recovery observes this id and never resubmits them.
-            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile), "", "",
+            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile, LaunchMode.Managed), "", "",
                 parent = pinned.parent?.let { ParentChoice(it, it.tmuxId) }, newWorktree = pinned.newWorktree,
                 scratch = pinned.scratch, shareId = share.id)
             state = dashboard.copy(forge = ForgeState(form, pending = false, failure = ForgeFailure.None,
@@ -1186,8 +1186,11 @@ internal class SkidbladnirController(
     private fun activeForge() = (state as? SkidbladnirUiState.Dashboard)?.forge
 
     fun setNewThreadSelection(selection: ThreadSelection?) {
-        updateForgeDraft { it.copy(launch = selection?.let { s -> LaunchChoice.Agent(ProfileKey(s.profile)) }) }
-        updateForgeDraft { it.copy(options = selection) }
+        updateForgeDraft { form ->
+            val choice = form.launch as? LaunchChoice.Agent
+            if (choice == null || selection != null && selection.profile != choice.profile.encoded) form
+            else form.copy(options = selection)
+        }
     }
 
     fun applyNewThreadDefaults(machine: MachineHandle, cwd: String, launch: LaunchChoice?, defaults: NewThreadDefaults?) {
@@ -1196,7 +1199,7 @@ internal class SkidbladnirController(
             forge.form.retained != null || forge.pending || forge.launchId != null) return
         val updated = forge.withForm(forge.form.copy(scopedDefaults = defaults?.let { ScopedThreadDefaults(machine, cwd, launch, it) }))
         updateForge { updated.copy(failure = forge.failure,
-            workspaceTrust = updated.workspaceTrust.takeIf { forge.form.resolvedLaunch == updated.form.resolvedLaunch }) }
+            workspaceTrust = updated.workspaceTrust.takeIf { forge.form.launch == updated.form.launch }) }
         if (updated.quota !== forge.quota) pollForgeQuota()
     }
 
@@ -2249,7 +2252,7 @@ internal class SkidbladnirController(
                     notificationFailure("Refresh the sessions and review the close targets again.")
                     return
                 }
-                if (row.agent != null) {
+                if (row.agent != null && member.managed == null) {
                     notificationFailure("This branch includes an agent. Use close terminal only.")
                     return
                 }

@@ -41,6 +41,10 @@ internal enum class LaunchMode(val wire: String) { Native("native"), Managed("ma
 @Serializable internal data class CharacterSummary(val key: String, val displayName: String)
 @Serializable internal data class MachineSummary(val handle: MachineHandle, val branchProtocol: Int = 0)
 
+@Serializable internal data class PeerForeground(val provider: AgentProvider, val pid: Long, val startIdentity: String) {
+    constructor(agent: AgentRuntime) : this(agent.provider, agent.pid, agent.startIdentity)
+}
+
 @Serializable internal data class AgentRuntime(
     val provider: AgentProvider,
     val pid: Long,

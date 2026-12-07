@@ -55,7 +55,7 @@ internal data class NotificationView(val state: HubNotifications?, val health: N
     fun hasPendingReady(key: NotificationKey, session: TmuxSession): Boolean {
         val row = rows?.get(key) ?: return false
         return row.readyGeneration != 0L && session.connection == null &&
-            row.foreground == session.agent?.let(::NotificationForeground)
+            row.foreground == session.agent?.let(::PeerForeground)
     }
 }
 

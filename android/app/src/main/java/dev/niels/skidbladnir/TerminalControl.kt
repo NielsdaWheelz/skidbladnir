@@ -23,8 +23,10 @@ internal const val TERMINAL_SHARED_WORK = "work shared elsewhere or running remo
 internal const val TERMINAL_STOP_ACTION = "send interrupt"
 internal const val TERMINAL_CLOSE_ACTION = "interrupt and close terminal"
 internal const val TERMINAL_ONLY_CLOSE_ACTION = "close terminal only"
+internal const val MANAGED_CLOSE_ACTION = "close managed session"
 
 internal fun closeConfirmationBody(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean): String {
+    if (target.session.managed) return "Close the idle writer for ${target.session.tmuxName} on ${label.text}. Its saved conversation remains available."
     val effect = if (terminalOnly) "close this entire session without sending an interrupt."
     else "send one interrupt to the selected pane. close the session only after the write is confirmed and the same pane is still selected."
     return "${target.session.tmuxName} on ${label.text}: $effect $TERMINAL_SHARED_WORK"

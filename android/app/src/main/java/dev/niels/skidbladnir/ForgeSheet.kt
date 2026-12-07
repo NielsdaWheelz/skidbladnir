@@ -185,8 +185,8 @@ private fun ForgeFormContent(
         forge.form.managed && profile?.managed == true && profile.provider != null && !profile.accountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
-    val canSubmitProfile = forge.launchId != null || forge.form.resolvedLaunch == LaunchChoice.Terminal() ||
-        profile != null && forge.form.resolvedLaunch in profile.launches &&
+    val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
+        profile != null && forge.form.launch in profile.launches &&
         (retained != null || !forge.form.managed || forge.form.defaults?.effective?.selection?.matches(profile) == true)
 
     SheetForm(actions = {
@@ -266,7 +266,7 @@ private fun ForgeFormContent(
         }
         val quota = forge.quota
         if (forge.launchId == null && quota != null && quota.declared != false &&
-            forge.form.resolvedLaunch is LaunchChoice.Agent &&
+            forge.form.launch is LaunchChoice.Agent &&
             (quota.view != null || profile?.provider != null)) {
             ForgeQuotaDisclosure(quota, controller::openForgeQuota)
         }
@@ -279,7 +279,6 @@ private fun ForgeFormContent(
             SessionChoiceField(
                 "Launch on ${selected.machine.label.text}",
                 buildList<SessionFormChoice<LaunchChoice?>> {
-                    add(SessionFormChoice(null, "Use new-thread defaults", fieldsEnabled))
                     for (choice in inventory?.profiles.orEmpty()) {
                         for (launch in choice.launches) {
                             if (shareId == null || launch.mode == LaunchMode.Managed) {
@@ -383,7 +382,7 @@ private fun ForgeFormContent(
                 autoCorrectEnabled = false,
             ),
         )
-        if (forge.form.resolvedLaunch is LaunchChoice.Agent && retained == null) OutlinedTextField(
+        if (forge.form.launch is LaunchChoice.Agent && retained == null) OutlinedTextField(
             value = forge.form.objective,
             onValueChange = { value -> controller.updateForgeDraft { it.copy(objective = value) } },
             modifier = Modifier.fillMaxWidth(),
