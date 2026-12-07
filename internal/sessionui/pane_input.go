@@ -59,6 +59,17 @@ func (m *model) waitForPaneInput() tea.Cmd {
 }
 
 func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
+	if tty := m.readerTTY; tty != nil && tty.loan != nil {
+		switch message.(type) {
+		case tea.KeyPressMsg, tea.PasteMsg:
+			tty.loan.ignored = true
+			return nil, true
+		case tea.KeyReleaseMsg, tea.MouseMsg:
+			return nil, true
+		case tea.BlurMsg:
+			tty.loan.revoked = true
+		}
+	}
 	if o := m.navOpening; o != nil {
 		if d, ok := o.destination.(paneManagedOpening); ok {
 			switch {
@@ -71,10 +82,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			}
 		}
 	}
-	switch input := message.(type) {
-	case compositor.NavEvent:
-		return tea.Batch(m.waitForPaneInput(), m.receivePaneInput(input)), true
-	case tea.BlurMsg:
+	if _, blurred := message.(tea.BlurMsg); blurred {
 		if o := m.navOpening; o != nil {
 			if _, managed := o.destination.(paneManagedOpening); managed {
 				m.revokePaneOpening()
@@ -83,6 +91,13 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		if m.navRoute != nil {
 			m.navRoute.prefix = false
 		}
+	}
+	if m.readerTTY != nil && m.managed == nil {
+		return tea.Quit, true
+	}
+	switch input := message.(type) {
+	case compositor.NavEvent:
+		return tea.Batch(m.waitForPaneInput(), m.receivePaneInput(input)), true
 	case tea.PasteMsg:
 		if m.navOpening != nil {
 			if !m.admitPaneOpening() {

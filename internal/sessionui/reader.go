@@ -563,6 +563,11 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			m.selectVisit(p.ref)
 			return m.refresh(false), true
 		}
+	case readerTerminalReleased:
+		if m.readerTTY.loan == event.loan {
+			return m.lendReaderTerminal(event.loan.target, event.loan, event.err), true
+		}
+		return nil, true
 	case readerTerminalEnded:
 		return m.restoreReaderTerminal(event), true
 	case triageBatch:

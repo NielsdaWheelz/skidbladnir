@@ -40,15 +40,21 @@ func (err clientEnded) Unwrap() error { return ErrClientEnded }
 
 // Result keeps optional notification failures separate from terminal ownership.
 type Result struct {
-	Err             error
-	RestoreErr      error
-	NotificationErr error
+	Err               error
+	RestoreErr        error
+	NotificationErr   error
+	EarlyInputIgnored bool
 }
 
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
 func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
 	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true})
+}
+
+// RunHandoff accepts input only after the first frame of a different terminal.
+func RunHandoff(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
+	return run(ctx, client, target, input, output, stageOptions{opening: true, reservePrefix: true})
 }
 
 // RunStage reports stage presentation and a rejected resize to the compositor.
@@ -126,7 +132,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		return Result{Err: errors.New("cannot acquire cancellable terminal input")}
 	}
 	var admission atomic.Uint32
-	if stage.navigation == nil {
+	if stage.navigation == nil && !stage.opening {
 		admission.Store(inputLive)
 	}
 	reads := make(chan inputRead)
@@ -152,7 +158,15 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			}
 		}
 	}()
-	defer func() { stopInput(); reader.Cancel(); <-reading; reader.Close() }()
+	defer func() {
+		stopInput()
+		reader.Cancel()
+		<-reading
+		reader.Close()
+		if stage.opening && stage.navigation == nil && admission.Load() == inputIgnored {
+			result.EarlyInputIgnored = true
+		}
+	}()
 	connection, failure := client.OpenTerminal(ctx, target)
 	if failure != nil {
 		return Result{Err: failure}
@@ -170,7 +184,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		}
 		return nil
 	}
-	result.Err = stream(ctx, connection, output, columns, rows, resized, reads, &admission, stage)
+	result.Err = stream(ctx, connection, output, columns, rows, resized, reads, &admission, &result.EarlyInputIgnored, stage)
 	return result
 }
 
@@ -204,7 +218,7 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 
 // stream cancels and joins both readers before returning ownership of stdin.
 // It reports presentation after the first nonempty output is written.
-func stream(ctx context.Context, connection *websocket.Conn, output *os.File, columns, rows int, resized <-chan os.Signal, reads <-chan inputRead, admission *atomic.Uint32, stage stageOptions) error {
+func stream(ctx context.Context, connection *websocket.Conn, output *os.File, columns, rows int, resized <-chan os.Signal, reads <-chan inputRead, admission *atomic.Uint32, ignored *bool, stage stageOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	connection.SetReadLimit(terminal.MaximumFrameBytes)
@@ -312,16 +326,17 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 		return errors.Join(err, forward(route.releaseHeld()), write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
 	}
 	present := func(body []byte) error {
-		// There is no input dispatch between arming the gate and writing the
-		// first guest frame. A failed write ends the route in this turn.
-		before := admission.Swap(inputLive)
+		// The grant and first write share this turn. The reader drops input
+		// until the write succeeds, and a failed write ends the route.
 		if _, err := output.Write(body); err != nil {
-			admission.Store(0)
 			return errors.New("terminal output unavailable")
 		}
-		if before == inputIgnored {
-			if err := route.ignored(); err != nil {
-				return err
+		if before := admission.Swap(inputLive); before == inputIgnored {
+			*ignored = true
+			if route.wire != nil {
+				if err := route.ignored(); err != nil {
+					return err
+				}
 			}
 		}
 		if stage.onPresent != nil {
@@ -401,7 +416,7 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 				if len(event.body) == 0 {
 					continue
 				}
-				if stage.opening && stage.onPresent != nil {
+				if stage.opening && stage.navigation != nil && stage.onPresent != nil {
 					openingFrame = event.body
 					if err := route.request(compositor.NavReady, inputToken{}); err != nil {
 						return err

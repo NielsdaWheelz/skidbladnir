@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"strconv"
@@ -107,6 +108,9 @@ func (m *model) failPaneReader(open *readerOpen, message string) {
 		if o.start == nil {
 			m.finishPaneOpening(o)
 			m.hideReader()
+			if m.readerTTY != nil && o.refusal != "" {
+				m.readerTTY.err = errors.New(o.refusal)
+			}
 		}
 	} else if message != "" {
 		m.fail(message)
@@ -145,7 +149,7 @@ func (m *model) revokePaneOpening() {
 	}
 	switch destination := o.destination.(type) {
 	case paneManagedOpening:
-		m.failPaneReader(destination.request, "")
+		m.failPaneReader(destination.request, "opening canceled · window lost focus")
 	}
 }
 
