@@ -73,6 +73,11 @@ type passageChip struct {
 	quote       *api.ReviewComment
 }
 
+type passageDetach struct {
+	epoch  string
+	drawer *passageTerminal
+}
+
 type passageView struct {
 	now           func() time.Time
 	heardAt       time.Time
@@ -107,8 +112,7 @@ type passageView struct {
 	modelPicker                      *passageModelPicker
 	historyCycle                     *passageHistoryCycle
 	historyHint                      *passageHistoryHint
-	detachPending                    bool
-	detachEpoch                      string
+	detachKey                        *passageDetach
 	lastEscape                       time.Time
 	stashPicker                      *passageStashPicker
 	stashing                         bool
@@ -482,35 +486,44 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if k.String() != "esc" {
 			p.lastEscape = time.Time{}
 		}
-		if p.terminalDrawer == nil || p.terminalDrawer.mode != "live" {
-			if p.detachPending {
-				p.detachPending = false
-
-				if p.detachEpoch == p.latest.Epoch {
-					switch k.String() {
-					case "d":
-						return p, p.detach()
-					case "x":
-						if p.terminalDrawer == nil {
-							p.closeViewedSession(nil)
-							return p, nil
-						}
-					}
+		drawer := p.terminalDrawer
+		liveShell := drawer != nil && drawer.mode == "live"
+		if pending := p.detachKey; pending != nil {
+			p.detachKey = nil
+			if pending.epoch != p.latest.Epoch || pending.drawer != drawer {
+				return p, nil
+			}
+			switch k.String() {
+			case "d":
+				if liveShell {
+					p.closeHostTerminal()
+					return p, nil
 				}
+				return p, p.detach()
+			case "x":
+				if liveShell {
+					p.closeDrawerShell(drawer)
+					return p, nil
+				}
+				if drawer == nil {
+					p.closeViewedSession(nil)
+					return p, nil
+				}
+			}
+			if !liveShell {
 				return p, nil
 			}
+			_ = drawer.stage.Key("C-b", "")
 			if k.String() == "ctrl+b" {
-				p.detachPending = true
-				p.detachEpoch = p.latest.Epoch
 				return p, nil
 			}
+		} else if k.String() == "ctrl+b" {
+			p.detachKey = &passageDetach{epoch: p.latest.Epoch, drawer: drawer}
+			return p, nil
 		}
 	case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
 		p.lastEscape = time.Time{}
-		if p.detachPending {
-			p.detachPending = false
-
-		}
+		p.detachKey = nil
 	}
 
 	switch msg.(type) {

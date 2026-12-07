@@ -151,17 +151,14 @@ func runStage(ctx context.Context, config, outcome, encodedRef, readyPath string
 	} else if _, client, err := openFleet(config); err != nil {
 		result.Err = &fleetclient.Failure{Code: "configuration_invalid", Dispatch: "not_sent"}
 	} else {
-		// Tmux 3.8's server_client_check_pane_resize defers a follow-up pane
-		// resize ioctl for 250 ms. Wait past that interval for the final size.
-		const settle = 275 * time.Millisecond
-		var ready, presented func() error
 		if readyPath != "" {
-			ready = func() error { return compositor.WriteHandoff(readyPath, []byte("ready\n")) }
+			result = terminalclient.RunReaderStage(ctx, client, target, input, output,
+				func() error { return compositor.WriteHandoff(readyPath, []byte("ready\n")) })
+		} else {
+			result = terminalclient.RunStage(ctx, client, target, input, output, nil,
+				func() error { return compositor.PresentStage(outcome, visit) },
+				func(rejected bool) error { return compositor.ReportStageSize(outcome, visit, rejected) })
 		}
-		if visit != 0 {
-			presented = func() error { return compositor.PresentStage(outcome, visit) }
-		}
-		result = terminalclient.RunStage(ctx, client, target, input, output, settle, ready, presented)
 	}
 	data, err := json.Marshal(stageOutcome(result))
 	if err != nil || compositor.WriteHandoff(outcome, append(data, '\n')) != nil {
@@ -174,9 +171,6 @@ func stageOutcome(result terminalclient.Result) compositor.StageOutcome {
 	out := compositor.StageOutcome{Kind: compositor.StageOther}
 	var failure *fleetclient.Failure
 	switch {
-	case errors.Is(result.Err, terminalclient.ErrCloseRequested) && result.RestoreErr == nil:
-		out.Kind = compositor.StageCloseRequested
-		out.Summary = "session close requested"
 	case result.Err == nil:
 		out.Kind = compositor.StageDetached
 		out.Summary = "terminal detached"

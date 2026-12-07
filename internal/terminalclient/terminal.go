@@ -31,9 +31,6 @@ var ErrClientEnded = errors.New("the host ended the terminal connection")
 // ErrDisconnected is a lost stream after its terminal greeting.
 var ErrDisconnected = errors.New("terminal connection ended; work may continue")
 
-// ErrCloseRequested asks the caller to confirm closing the pane just visited.
-var ErrCloseRequested = errors.New("close pane requested")
-
 type clientEnded struct{ frame terminal.ErrorFrame }
 
 func (err clientEnded) Error() string { return err.frame.Message }
@@ -49,15 +46,20 @@ type Result struct {
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
 func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
-	return run(ctx, client, target, input, output, false, 0, nil, nil)
+	return run(ctx, client, target, input, output, nil, nil, nil, true)
 }
 
-// RunStage handles the shell visit chords and sends resizes after the size settles.
-func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, settle time.Duration, onReady, onPresent func() error) Result {
-	return run(ctx, client, target, input, output, true, settle, onReady, onPresent)
+// RunStage reports stage presentation and a rejected resize to the compositor.
+func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, onReady, onPresent func() error, onResizeRejected func(bool) error) Result {
+	return run(ctx, client, target, input, output, onReady, onPresent, onResizeRejected, true)
 }
 
-func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stage bool, settle time.Duration, onReady, onPresent func() error) (result Result) {
+// RunReaderStage transports keys already interpreted by the managed reader.
+func RunReaderStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, onReady func() error) Result {
+	return run(ctx, client, target, input, output, onReady, nil, nil, false)
+}
+
+func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, onReady, onPresent func() error, onResizeRejected func(bool) error, reservePrefix bool) (result Result) {
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
 	defer signal.Stop(resized)
@@ -116,7 +118,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			return onPresent()
 		}
 		return nil
-	}, stage, settle)
+	}, onResizeRejected, reservePrefix)
 	return result
 }
 
@@ -150,7 +152,7 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 
 // stream cancels and joins both readers before returning ownership of stdin.
 // It reports presentation after the first nonempty output is written.
-func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, onReady, onPresent func() error, stage bool, settle time.Duration) error {
+func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, onReady, onPresent func() error, onResizeRejected func(bool) error, reservePrefix bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	connection.SetReadLimit(terminal.MaximumFrameBytes)
@@ -166,14 +168,14 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 	if kind != websocket.MessageText {
 		return errors.New("invalid terminal greeting")
 	}
-	switch frame := terminal.ParseServerText(body); frame.Kind {
-	case "Hello":
+	switch frame := terminal.ParseServerText(body).(type) {
+	case terminal.Hello:
 		if onReady != nil {
 			if err := onReady(); err != nil {
 				return err
 			}
 		}
-	case "Error":
+	case terminal.Failure:
 		return errors.New(frame.Error.Message)
 	default:
 		return errors.New("invalid terminal greeting")
@@ -206,6 +208,7 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			}
 		}
 	}()
+
 	go func() {
 		defer workers.Done()
 		for {
@@ -221,6 +224,7 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 		}
 	}()
 	defer func() { cancel(); reader.Cancel(); connection.CloseNow(); workers.Wait(); reader.Close() }()
+	rejected := false
 	size := func() (int, int, error) { return term.GetSize(int(output.Fd())) }
 	resize := func(width, height int, err error) error {
 		if err != nil {
@@ -229,56 +233,30 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 		if !terminal.ValidSize(width, height) {
 			return errDimensions
 		}
-		if stage && width == columns && height == rows {
+		if width == columns && height == rows {
 			return nil
 		}
 		if err := write(ctx, connection, websocket.MessageText, terminal.EncodeResize(width, height)); err != nil {
 			return err
 		}
 		columns, rows = width, height
+		if rejected && onResizeRejected != nil {
+			rejected = false
+			return onResizeRejected(false)
+		}
 		return nil
 	}
-	var timer *time.Timer
-	var settled <-chan time.Time
-	var pendingColumns, pendingRows int
-	if settle > 0 {
-		timer = time.NewTimer(settle)
-		timer.Stop()
-		settled = timer.C
-		defer timer.Stop()
-	}
 	var keys visitKeys
+	framing := time.NewTimer(time.Hour)
+	framing.Stop()
+	defer framing.Stop()
+	var frameTimeout <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return errDetached
 		case <-resized:
-			if timer != nil {
-				pendingColumns, pendingRows, _ = size()
-				timer.Reset(settle)
-				continue
-			}
 			if err := resize(size()); err != nil {
-				return err
-			}
-		case <-settled:
-			if ctx.Err() != nil {
-				return errDetached
-			}
-			width, height, err := size()
-			// The pane can change before its next SIGWINCH reaches this process.
-			resizedAgain := err == nil && (width != pendingColumns || height != pendingRows)
-			select {
-			case <-resized:
-				resizedAgain = true
-			default:
-			}
-			if resizedAgain {
-				pendingColumns, pendingRows = width, height
-				timer.Reset(settle)
-				continue
-			}
-			if err := resize(width, height, err); err != nil {
 				return err
 			}
 		case event := <-outputs:
@@ -316,14 +294,31 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 				}
 				continue
 			}
-			switch frame := terminal.ParseServerText(event.body); frame.Kind {
-			case "Presence":
-			case "Error":
-				if stage && frame.Error.Code == terminal.ErrorReconnectRequired {
+			switch frame := terminal.ParseServerText(event.body).(type) {
+			case terminal.Presence:
+			case terminal.OpenLink:
+				if onPresent == nil {
+					command := applicationLink(ctx, frame.URL)
+					if command != nil && command.Start() == nil {
+						go func() { _ = command.Wait() }()
+					}
+				}
+			case terminal.ResizeRejected:
+				if frame.Columns != columns || frame.Rows != rows {
+					continue
+				}
+				rejected = true
+				if onResizeRejected != nil {
+					if err := onResizeRejected(true); err != nil {
+						return err
+					}
+				}
+			case terminal.Failure:
+				if frame.Error.Code == terminal.ErrorReconnectRequired {
 					return clientEnded{frame.Error}
 				}
 				return errors.New(frame.Error.Message)
-			case "Hello":
+			case terminal.Hello:
 				return errors.New("unexpected terminal greeting")
 			default:
 				return errors.New("invalid terminal response")
@@ -333,21 +328,33 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			if event.err != nil && !errors.Is(event.err, io.EOF) {
 				inputErr = errors.New("terminal input unavailable")
 			}
-			forwarded, command := keys.read(event.body, stage)
-			if event.err != nil {
-				forwarded = append(forwarded, keys.prefix.wire...)
+			forwarded, detach := event.body, false
+			if reservePrefix {
+				forwarded, detach = keys.read(event.body, time.Now())
+				if event.err != nil && !detach {
+					forwarded = append(forwarded, keys.finish()...)
+				}
 			}
-			if len(forwarded) > 0 {
+			if len(forwarded) != 0 {
 				if err := write(ctx, connection, websocket.MessageBinary, forwarded); err != nil {
 					return errors.Join(inputErr, err)
 				}
 			}
-			if command != 0 || event.err != nil {
-				err := errors.Join(inputErr, write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
-				if err == nil && command == 'x' {
-					return ErrCloseRequested
+			if detach || event.err != nil {
+				return errors.Join(inputErr, write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
+			}
+			if keys.deadline.IsZero() {
+				frameTimeout = nil
+			} else {
+				framing.Reset(time.Until(keys.deadline))
+				frameTimeout = framing.C
+			}
+		case <-frameTimeout:
+			frameTimeout = nil
+			if bytes := keys.expire(); len(bytes) != 0 {
+				if err := write(ctx, connection, websocket.MessageBinary, bytes); err != nil {
+					return err
 				}
-				return err
 			}
 		}
 	}

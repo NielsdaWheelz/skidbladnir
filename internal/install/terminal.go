@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,14 +129,18 @@ func (i *installer) waitTerminal(ctx context.Context) error {
 		if inspectErr == nil {
 			state, stateErr := terminalservice.Inspect(ready, observed, present)
 			if stateErr == nil && state.State == terminalservice.Managed {
-				options, optionErr := client.Output(ready, "terminal-service-readiness", "display-message", "-p", "#{exit-empty}|#{exit-unattached}")
+				options, optionErr := client.Output(ready, "terminal-service-readiness", "display-message", "-p", "#{version}|#{exit-empty}|#{exit-unattached}")
 				if optionErr == nil {
-					if strings.TrimSpace(options) != "0|0" {
+					version, flags, valid := strings.Cut(options, "|")
+					if !valid || version != pinnedTmuxVersion {
+						return errors.New("the terminal service is running the outgoing tmux. finish the quiet-window activation")
+					}
+					if flags != "0|0" {
 						return errors.New("the terminal service requires exit-empty off and exit-unattached off; correct those settings in your tmux configuration, then rerun the installer")
 					}
 					after, ok, afterErr := client.InspectServer(ready)
 					if afterErr == nil && ok && after.Identity == observed.Identity {
-						return nil
+						return client.ProbePaneClient(ready, after.Identity)
 					}
 				}
 				last = optionErr
@@ -178,4 +184,72 @@ func (i *installer) runtimeChanged(ctx context.Context, payload string, s servic
 		return false, err
 	}
 	return !sameRuntime || !bytes.Equal(installed, []byte(s.text)), nil
+}
+
+const pinnedTmuxVersion = "3.8-skid1"
+
+func (i *installer) retireEmptyTerminals(ctx context.Context, outgoing string) error {
+	old, err := tmux.New(outgoing, "")
+	if err != nil {
+		return err
+	}
+	current, err := exec.LookPath("tmux")
+	if err != nil {
+		return err
+	}
+	version, err := exec.CommandContext(ctx, current, "-V").Output()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(version)) != "tmux "+pinnedTmuxVersion {
+		return errors.New("activate the staged tmux at the terminal service launch path")
+	}
+	oldFile, err := os.Stat(outgoing)
+	if err != nil {
+		return err
+	}
+	currentFile, err := os.Stat(current)
+	if err != nil {
+		return err
+	}
+	if os.SameFile(oldFile, currentFile) {
+		return errors.New("publish pinned tmux and use a separate retained outgoing client")
+	}
+	observed, present, err := old.InspectServer(ctx)
+	if err != nil {
+		return err
+	}
+	if err = i.checkCheckpoint(observed, present); err != nil {
+		return err
+	}
+	retirement, err := old.PrepareEmptyRetirement(ctx, pinnedTmuxVersion)
+	if err != nil {
+		return err
+	}
+	retiring, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err = retirement.Retire(retiring); err != nil {
+		return err
+	}
+
+	// An exited LaunchAgent can remain loaded. Kickstart without -k also
+	// handles retry after retirement has already finished.
+	service := i.terminalService(current)
+	if runtime.GOOS == "darwin" {
+		target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + service.name
+		err = command(ctx, io.Discard, io.Discard, "launchctl", "print", target)
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+			err = command(ctx, i.stdout, i.stderr, "launchctl", "kickstart", target)
+		case errors.As(err, &exit) && exit.ExitCode() == 113:
+			err = i.startService(ctx, service)
+		}
+	} else {
+		err = command(ctx, i.stdout, i.stderr, "systemctl", "--user", "start", service.name)
+	}
+	if err != nil {
+		return err
+	}
+	return i.waitTerminal(ctx)
 }

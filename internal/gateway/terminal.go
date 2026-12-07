@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -17,8 +16,6 @@ import (
 
 const (
 	sessionIdentityHeader        = "Skidbladnir-Session-Identity"
-	terminalPaneHeader           = "Skidbladnir-Pane-Id"
-	terminalGenerationHeader     = "Skidbladnir-Pane-Generation"
 	terminalPresenceInterval     = 2 * time.Second
 	terminalObservationTimeout   = 3 * time.Second
 	terminalLivenessInterval     = 10 * time.Second
@@ -47,74 +44,29 @@ func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.R
 		return
 	}
 	identityToken := identityValues[0]
-	paneValues := request.Header.Values(terminalPaneHeader)
-	generations := request.Header.Values(terminalGenerationHeader)
-	roots := request.Header.Values("Skidbladnir-Pane-Process")
-	direct := len(roots) == 1 && roots[0] != "" && len(generations) == 0
-	root := ""
-	if direct {
-		root = roots[0]
-	}
-	generation := ""
-	if !direct && len(roots) == 0 && len(generations) == 1 && api.ValidUUID(generations[0]) {
-		generation = generations[0]
-	}
-	if len(paneValues) != 1 || !tmux.ValidID(paneValues[0], '%') || !direct && generation == "" {
+	protocols := request.Header.Values("Sec-WebSocket-Protocol")
+	if len(protocols) != 1 || protocols[0] != terminal.PaneProtocol && protocols[0] != terminal.TouchProtocol {
 		writeError(writer, errorInvalidRequest)
 		return
 	}
-	resolve, cancelResolve := context.WithTimeout(request.Context(), 5*time.Second)
-	inventory, err := gateway.sessions.List(resolve)
+	panes := request.Header.Values(terminal.PaneHeader)
+	binding := terminal.ReadBinding(request.Header)
+	if len(panes) != 1 || !tmux.ValidID(panes[0], '%') || binding == nil {
+		writeError(writer, errorInvalidRequest)
+		return
+	}
+	resolve, cancelResolve := context.WithTimeout(request.Context(), terminalStartupTimeout)
+	visit, err := gateway.sessions.AdmitTerminal(resolve, id, identityToken, panes[0], binding)
 	cancelResolve()
 	if err != nil {
-		writeError(writer, sessionFailure(err))
+		writeError(writer, terminalFailure(err))
 		return
 	}
-	var admittedPane string
-	for _, session := range inventory.Sessions {
-		if session.TmuxID != id {
-			continue
-		}
-		if session.IdentityToken != identityToken {
-			writeError(writer, errorSessionIdentityMismatch)
-			return
-		}
-		if session.ActivePaneID == paneValues[0] && session.Agent != nil && session.Agent.WorkerSocket != "" {
-			writeError(writer, errorManagedSessionProtocol)
-			return
-		}
-		if session.ActivePaneID == paneValues[0] && session.ForegroundFailed() {
-			writeError(writer, errorTerminalUnavailable)
-			return
-		}
-		if open := session.Open(); direct && open.Kind == "direct" && open.Target.Root == root && open.Target.PaneID == paneValues[0] {
-			admittedPane = session.ActivePaneID
-		}
-		for _, owner := range session.RawPanes {
-			if !direct && owner.PaneID == paneValues[0] && owner.Generation == generation {
-				admittedPane = owner.PaneID
-				break
-			}
-		}
-		if admittedPane == "" {
-			writeError(writer, errorTerminalTargetChanged)
-			return
-		}
-		break
-	}
-	if admittedPane == "" {
-		writeError(writer, errorSessionNotFound)
-		return
-	}
-	// A client can distinguish an admitted pane from an older gateway that
-	// accepted the upgrade while ignoring its pane headers, before sending input.
-	writer.Header().Set(terminalPaneHeader, admittedPane)
-	if direct {
-		writer.Header().Set("Skidbladnir-Pane-Process", root)
-	} else {
-		writer.Header().Set(terminalGenerationHeader, generation)
-	}
-	connection, err := websocket.Accept(writer, request, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	writer.Header().Set(terminal.PaneHeader, panes[0])
+	terminal.SetBinding(writer.Header(), binding)
+	connection, err := websocket.Accept(writer, request, &websocket.AcceptOptions{
+		Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled,
+	})
 	if err != nil {
 		writer.(*trackedResponseWriter).errorCode = errorInvalidRequest.Code
 		return
@@ -134,21 +86,20 @@ func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.R
 	if !ok {
 		return
 	}
-	cleanupErr = gateway.runTerminal(ctx, connection, sessions.OpenTerminalInput{
-		TerminalTarget: sessions.TerminalTarget{Root: root, TmuxID: id, IdentityToken: identityToken, PaneID: admittedPane},
-		Generation:     generation, Columns: initial.Columns, Rows: initial.Rows,
-	})
+	cleanupErr = gateway.runTerminal(ctx, connection, visit, initial, protocols[0] == terminal.TouchProtocol)
 }
 
 // runTerminal attaches the pty, writes Hello, then pumps until ctx ends or a worker ends the connection,
 // writing at most one final Error frame. It returns the pty and tmux client release error.
-func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.Conn, input sessions.OpenTerminalInput) (cleanupErr error) {
+func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.Conn, visit sessions.TerminalVisit, size terminal.Resize, touch bool) (cleanupErr error) {
 	startup, cancelStartup := context.WithTimeout(ctx, terminalStartupTimeout)
 	defer cancelStartup()
-	attachment, err := gateway.sessions.OpenTerminal(ctx, startup, input)
+	admission, stopInput := context.WithCancel(ctx)
+	defer stopInput()
+	attachment, err := gateway.sessions.OpenTerminal(admission, startup, visit, size, touch)
 	if err != nil {
 		writeTerminalErrorAndClose(ctx, connection, terminalCodeForSessionError(err))
-		if errors.Is(err, sessions.ErrTerminalCleanupFailed) {
+		if errors.Is(err, tmux.ErrAttachmentCleanupFailed) {
 			return errors.New("terminal startup cleanup failed")
 		}
 		return nil
@@ -185,10 +136,11 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 		defer cancelWrite()
 		return connection.Write(write, kind, payload) == nil
 	}
-	endings := make(chan terminal.ErrorCode, 4)
-	workers.Add(4)
+	endings := make(chan terminal.ErrorCode, 5)
+	workers.Add(5)
 	go func() { defer workers.Done(); endings <- pumpPTY(attachment, send) }()
-	go func() { defer workers.Done(); endings <- pumpInput(runtime, connection, attachment) }()
+	go func() { defer workers.Done(); endings <- pumpControls(attachment, send, touch) }()
+	go func() { defer workers.Done(); endings <- pumpInput(runtime, admission, connection, attachment) }()
 	go func() {
 		defer workers.Done()
 		endings <- watchPresence(runtime, attachment, attachedClients, send)
@@ -200,6 +152,7 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 		return nil
 	case code = <-endings:
 	}
+	stopInput()
 	// a worker cut short by ctx may still report a code; revocation, close and shutdown end without a frame.
 	if code == "" || ctx.Err() != nil {
 		return nil
@@ -231,10 +184,32 @@ func pumpPTY(attachment *tmux.Attachment, send func(websocket.MessageType, []byt
 	}
 }
 
-func pumpInput(ctx context.Context, connection *websocket.Conn, attachment *tmux.Attachment) terminal.ErrorCode {
+func pumpControls(attachment *tmux.Attachment, send func(websocket.MessageType, []byte) bool, touch bool) terminal.ErrorCode {
+	for {
+		record, err := attachment.NextControl()
+		if err != nil {
+			return terminal.ErrorReconnectRequired
+		}
+		switch frame := record.(type) {
+		case terminal.OpenLink:
+			if touch {
+				continue
+			}
+			if !send(websocket.MessageText, terminal.EncodeOpenLink(frame.URL)) {
+				return ""
+			}
+		case terminal.ResizeRejected:
+			if !send(websocket.MessageText, terminal.EncodeResizeRejected(frame.Columns, frame.Rows)) {
+				return ""
+			}
+		}
+	}
+}
+
+func pumpInput(ctx, admission context.Context, connection *websocket.Conn, attachment *tmux.Attachment) terminal.ErrorCode {
 	for {
 		kind, payload, oversized, err := readMessage(ctx, connection)
-		if err != nil {
+		if err != nil || admission.Err() != nil {
 			return ""
 		}
 		if oversized {
@@ -252,11 +227,13 @@ func pumpInput(ctx context.Context, connection *websocket.Conn, attachment *tmux
 		if err != nil {
 			return terminal.ErrorInvalidRequest
 		}
-		if frame.Detach {
+		switch frame := frame.(type) {
+		case terminal.Detach:
 			return ""
-		}
-		if err := attachment.Resize(frame.Columns, frame.Rows); err != nil {
-			return terminal.ErrorReconnectRequired
+		case terminal.Resize:
+			if err := attachment.Resize(frame.Columns, frame.Rows); err != nil {
+				return terminal.ErrorReconnectRequired
+			}
 		}
 	}
 }
@@ -330,7 +307,7 @@ func readMessage(ctx context.Context, connection *websocket.Conn) (websocket.Mes
 // readInitialResize reads the mandatory first frame, which decides the pty size, before any terminal
 // resource exists. A timer, not a deadline ctx, bounds the wait: a ctx ending under the read would make
 // the library close the connection beneath the refusal frame owed to the peer.
-func readInitialResize(ctx context.Context, connection *websocket.Conn) (terminal.ClientFrame, bool) {
+func readInitialResize(ctx context.Context, connection *websocket.Conn) (terminal.Resize, bool) {
 	type firstFrame struct {
 		kind      websocket.MessageType
 		payload   []byte
@@ -348,31 +325,31 @@ func readInitialResize(ctx context.Context, connection *websocket.Conn) (termina
 	select {
 	case <-budget.C:
 		writeTerminalErrorAndClose(ctx, connection, terminal.ErrorInvalidRequest)
-		return terminal.ClientFrame{}, false
+		return terminal.Resize{}, false
 	case first = <-frames:
 	}
 	if first.err != nil {
 		_ = connection.CloseNow()
-		return terminal.ClientFrame{}, false
+		return terminal.Resize{}, false
 	}
 	if first.oversized {
 		writeTerminalErrorAndClose(ctx, connection, terminal.ErrorRequestTooLarge)
-		return terminal.ClientFrame{}, false
+		return terminal.Resize{}, false
 	}
 	if first.kind != websocket.MessageText {
 		writeTerminalErrorAndClose(ctx, connection, terminal.ErrorInvalidRequest)
-		return terminal.ClientFrame{}, false
+		return terminal.Resize{}, false
 	}
 	frame, err := terminal.ParseClientText(first.payload)
 	if err != nil {
 		writeTerminalErrorAndClose(ctx, connection, terminal.ErrorInvalidRequest)
-		return terminal.ClientFrame{}, false
+		return terminal.Resize{}, false
 	}
-	if frame.Detach {
+	resize, ok := frame.(terminal.Resize)
+	if !ok {
 		_ = connection.CloseNow()
-		return terminal.ClientFrame{}, false
 	}
-	return frame, true
+	return resize, ok
 }
 
 func writeTerminalErrorAndClose(parent context.Context, connection *websocket.Conn, code terminal.ErrorCode) {
@@ -384,10 +361,13 @@ func writeTerminalErrorAndClose(parent context.Context, connection *websocket.Co
 
 func terminalCodeForSessionError(err error) terminal.ErrorCode {
 	if errors.Is(err, sessions.ErrTerminalTargetChanged) {
-		return terminal.ErrorReconnectRequired
+		return terminal.ErrorTerminalTargetChanged
 	}
-	if errors.Is(err, sessions.ErrTerminalConfigurationUnsupported) {
-		return terminal.ErrorTerminalConfigurationUnsupported
+	if errors.Is(err, tmux.ErrAttachmentCapabilityMissing) {
+		return terminal.ErrorTerminalCapabilityMissing
+	}
+	if errors.Is(err, tmux.ErrAttachmentSizeUnsupported) {
+		return terminal.ErrorTerminalSizeUnsupported
 	}
 	var sessionError *sessions.Error
 	if !errors.As(err, &sessionError) {
@@ -395,7 +375,7 @@ func terminalCodeForSessionError(err error) terminal.ErrorCode {
 	}
 	switch sessionError.Code {
 	case sessions.ErrorSessionNotFound, sessions.ErrorSessionIdentityMismatch:
-		return terminal.ErrorReconnectRequired
+		return terminal.ErrorTerminalTargetChanged
 	default:
 		return terminal.ErrorInternal
 	}

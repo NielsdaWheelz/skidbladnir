@@ -111,8 +111,10 @@ func OwnRawTerminal(args []string) error {
 	if len(args) >= 6 {
 		launch = args[5]
 	}
+	// The first anchor's generation doubles as this private server's epoch.
+	// Subsequent anchors keep the epoch even when the first shell has exited.
 	argv := []string{args[0], "-u", "-S", filepath.Join(directory, args[1]), "-f", config,
-		"set-option", "-g", "history-limit", parts[3], ";", "new-session", "-s", args[2],
+		"set-option", "-soq", ServerEpochOption, "v1-" + strings.ReplaceAll(args[2], "-", ""), ";", "set-option", "-g", "history-limit", parts[3], ";", "new-session", "-s", args[2],
 		"-e", "SKID_RAW_ANCHOR=" + parts[2], "-e", "SKID_RAW_PANE=" + pane, "-c", formatLiteral(string(cwd)), "--",
 		"/usr/bin/env", "TMUX=" + outer, "TMUX_PANE=" + pane, exe, "terminal-exec", args[3], launch, args[4], allowed,
 		";", "set-option", "-t", "=" + args[2] + ":", "history-limit", parts[3]}
@@ -134,31 +136,21 @@ type RawOwner struct {
 	InnerServer             ServerIdentity
 }
 
-// readRawAnchors observes the private server's anchors. During a presence
-// check, the same snapshot must also contain the admitted viewer at its tty.
-func (client Client) readRawAnchors(ctx context.Context, viewer *Attachment) (map[int]RawOwner, error) {
+// readRawAnchors observes the permanent clients on the private server.
+func (client Client) readRawAnchors(ctx context.Context) (map[int]RawOwner, error) {
 	filter := "#{==:#{client_tty},#{SKID_RAW_ANCHOR}}"
-	viewerPID := ""
-	if viewer != nil {
-		viewerPID = strconv.Itoa(viewer.command.Process.Pid)
-		filter = "#{||:" + filter + ",#{==:#{client_pid}," + viewerPID + "}}"
-	}
 	fields := inventoryFields("client_pid", "SKID_RAW_PANE", "session_id", "session_name", "pane_id", "pane_pid", "pane_current_path", "pane_current_command", "session_windows", "window_panes", "session_attached", "client_tty", "SKID_RAW_ANCHOR", "pane_title")
 	server, data, err := client.rawServer().batch(ctx, commandText("list-clients", "-f", filter, "-F", fields))
 	if err != nil {
 		return nil, err
 	}
 	anchors := map[int]RawOwner{}
-	seenViewer := false
 	for len(data) > 0 {
 		f, rest, err := parseInventoryFields(data, 14, "owned_terminal")
 		if err != nil {
 			return nil, err
 		}
 		data = rest
-		if viewer != nil && f[0] == viewerPID {
-			seenViewer = server == viewer.spec.Shell.Server && f[2] == viewer.spec.Shell.SessionID && f[3] == viewer.spec.Shell.Generation && f[4] == viewer.spec.Shell.PaneID && f[11] == viewer.clientTTY
-		}
 		if f[11] != f[12] {
 			continue
 		}
@@ -174,20 +166,13 @@ func (client Client) readRawAnchors(ctx context.Context, viewer *Attachment) (ma
 			Viewers: clients - 1, Title: f[13],
 		}
 	}
-	if viewer != nil && !seenViewer {
-		return nil, ErrAttachmentIdentityMismatch
-	}
 	return anchors, nil
 }
 
 // ReadRawPanes locates the anchor in both running servers. Session links can put
 // one physical pane in more than one outer session, so results are keyed by session.
 func (client Client) ReadRawPanes(ctx context.Context, outer ServerIdentity) (map[string][]RawOwner, error) {
-	return client.readRawPanes(ctx, outer, nil)
-}
-
-func (client Client) readRawPanes(ctx context.Context, outer ServerIdentity, viewer *Attachment) (map[string][]RawOwner, error) {
-	anchors, err := client.readRawAnchors(ctx, viewer)
+	anchors, err := client.readRawAnchors(ctx)
 	if err != nil || len(anchors) == 0 {
 		return nil, err
 	}
@@ -210,13 +195,6 @@ func (client Client) readRawPanes(ctx context.Context, outer ServerIdentity, vie
 
 func (owner RawOwner) shellTarget() PaneTarget {
 	return PaneTarget{Server: owner.InnerServer, SessionID: owner.InnerSession, PaneID: owner.InnerPane, Generation: owner.Generation}
-}
-
-func (client Client) AttachRawPane(lifetime, startup context.Context, workspace PaneTarget, owner RawOwner, cols, rows int) (*Attachment, error) {
-	return client.rawServer().startAttachment(lifetime, startup, attachmentSpec{
-		Workspace: client, WorkspaceTarget: workspace,
-		Shell: owner.shellTarget(), Columns: cols, Rows: rows,
-	})
 }
 
 // RunShellCommand uses the new shell's inner PTY and tmux generation guard.

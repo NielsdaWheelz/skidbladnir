@@ -75,13 +75,6 @@ type KillInput struct {
 	IdentityToken string
 }
 
-type OpenTerminalInput struct {
-	TerminalTarget
-	Generation string
-	Columns    int
-	Rows       int
-}
-
 type Naming struct {
 	Mode api.NameMode
 	Name string

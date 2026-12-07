@@ -132,8 +132,12 @@ func (p *passageView) statusConditions() []statusCondition {
 	if p.appViewer != nil {
 		add("app viewer", "app viewer open", false)
 	}
-	if p.detachPending {
-		add("session keys", "d detach · x close session", false)
+	if chord := p.detachKey; chord != nil {
+		hint := "d detach · x close session"
+		if chord.drawer != nil && chord.drawer.mode != "live" {
+			hint = "d detach · any other key cancels"
+		}
+		add("session keys", hint, false)
 	}
 	if p.latestFailure != "" {
 		add("conversation", cmp.Or(p.sourceProblem, displaytext.SingleLine(p.latestFailure)), true)

@@ -219,6 +219,9 @@ func (m *model) tabRow(key browserRowKey) *fleetclient.Row {
 func (m *model) goToTab(number int) tea.Cmd {
 	m.cancelReaderOpen()
 	key := m.rail.tabs[number-1]
+	if v := m.rail.visit; v != nil && v.presented && key == rawTabKey(fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation}) {
+		return m.returnStageKeys(v.id)
+	}
 	row := m.tabRow(key)
 	if row == nil || !row.Available {
 		m.refuse("this tab's session is no longer available")
@@ -477,7 +480,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		return resized
 	}
 	m.rail.visit = nil
-	subject := current.subject()
 	switch state.End {
 	case "rail":
 	case "size":
@@ -486,31 +488,12 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		}
 		m.fail("enlarge to attach")
 		return tea.Batch(resized, m.refresh(true))
-	case "narrow":
-		// A standing failure stays beside it: a visit under 110 covered the list.
-		text := fmt.Sprintf("detached from %s; the window was under %d columns.", subject, compositor.SplitColumns)
-		if current, ok := m.status.result.(statusFailure); ok {
-			m.fail(current.text + " · " + text)
-		} else {
-			m.inform(text)
-		}
 	case "exit":
 		outcome, err := m.rail.client.Outcome(current.id)
 		if err != nil && outcome.Kind == "" {
 			outcome = compositor.StageOutcome{Kind: compositor.StageOther, Summary: "attachment ended; its outcome could not be read"}
 		} else if err != nil {
 			outcome.Diagnostics = append(outcome.Diagnostics, "visit outcome could not be retired")
-		}
-		if outcome.Kind == compositor.StageCloseRequested && m.managed == nil && m.fold.kind == foldNone && !m.busy && (attempt == nil || attempt == current) {
-			target := fleetclient.RawTerminalTarget{Reference: current.ref, Generation: current.generation}
-			m.selectVisit(current.ref)
-			var actor api.PeerForeground
-			if row := m.rowForReference(current.ref); row != nil {
-				actor = sessionBrowserRow(row).key.actor
-			}
-			d := m.openCloseTarget(current.ref, current.name, current.host, actor, &target)
-			d.onCancel = func() tea.Cmd { return m.restoreVisit(current, true) }
-			return tea.Batch(resized, m.refresh(true))
 		}
 		m.finishVisit(current, outcome)
 		if failure, ok := m.status.result.(statusFailure); ok && !current.presented && current.restoreNotice != "" {
@@ -563,8 +546,7 @@ func (m *model) restoreVisit(old *visit, stageKeys bool) tea.Cmd {
 		returnTo: old.returnTo, tab: old.tab, restoreNotice: prior.text}, stageKeys)
 }
 
-// optionKey is whether message is one of the table's option keys, which the
-// browser takes from inside a session or a reader.
+// optionKey reports a numbered tab shortcut in skid's chrome.
 func (m *model) optionKey(message tea.Msg) bool {
 	stroke, pressed := message.(tea.KeyPressMsg)
 	return pressed && strings.HasPrefix(stroke.String(), "alt+") &&
@@ -576,20 +558,12 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		return nil
 	}
 	var ended, action tea.Cmd
-	resumeInput := false
 	if m.rail.visit != nil {
 		ended = m.readRail(nil)
-		// The compositor sends the browser the table's option keys and every
-		// press and release on its pane, whoever has the keys. While the session
-		// has them the browser takes those keys and the pointer on the sidebar
-		// and the tab bar; other input was typed before a handoff or pointed
-		// elsewhere on its pane.
-		mouse, pointer := message.(tea.MouseMsg)
-		tabKey := m.optionKey(message)
-		_, release := message.(tea.MouseReleaseMsg)
-		resumeInput = tabKey || release && m.onBar(mouse.Mouse().X, mouse.Mouse().Y)
-		if m.rail.moving || m.rail.err != nil || m.managed != nil || m.rail.visit != nil && m.rail.state.StageKeys &&
-			!tabKey && !(pointer && (m.onSide(mouse.Mouse().X) || m.onBar(mouse.Mouse().X, mouse.Mouse().Y))) {
+		if m.rail.moving || m.rail.err != nil || m.managed != nil {
+			return ended
+		}
+		if _, pointer := message.(tea.MouseMsg); !pointer && m.rail.state.StageKeys {
 			return ended
 		}
 	}
@@ -603,14 +577,6 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		action = m.editText(message.Content, insertPaste)
 	case tea.MouseMsg:
 		action = m.pointerInput(message, painted)
-	}
-	// Tmux closed the raw input before sending a possible tab choice.
-	// A refusal or an empty part of the bar keeps the same confirmed visit.
-	if v := m.rail.visit; resumeInput && v != nil && v.presented && m.rail.state.StageKeys && !m.rail.moving && m.rail.waitingReader == nil {
-		if err := m.rail.client.ContinueStageInput(v.id); err != nil {
-			m.rail.err = err
-			return tea.Quit
-		}
 	}
 	return tea.Batch(ended, action)
 }

@@ -4,9 +4,11 @@ import android.os.Handler
 import android.os.Looper
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -17,13 +19,17 @@ import okio.ByteString.Companion.toByteString
 private const val MAXIMUM_TERMINAL_FRAME_BYTES = 64 * 1024
 private const val MAXIMUM_TERMINAL_QUEUE_BYTES = 1024 * 1024L
 
-// A gateway text frame as the phone reads it (rules.md trust boundaries): its kind, Hello's and
-// Presence's attached-client count and an Error's code and message. Everything else is ignored.
-@Serializable private class TerminalFrame(
-    val kind: String,
-    val attachedClients: Int? = null,
-    val error: TerminalFrameError? = null,
-)
+internal const val TERMINAL_TOUCH_PROTOCOL = "skid.terminal.touch.v1"
+
+private val terminalJson = Json(productJson) { classDiscriminator = "kind" }
+
+@Serializable private sealed interface TerminalFrame {
+    @Serializable @SerialName("Hello") data class Hello(val attachedClients: Int) : TerminalFrame
+    @Serializable @SerialName("Presence") data class Presence(val attachedClients: Int) : TerminalFrame
+    @Serializable @SerialName("Error") data class Failure(val error: TerminalFrameError) : TerminalFrame
+    @Serializable @SerialName("ResizeRejected") data class ResizeRejected(val columns: Int, val rows: Int) : TerminalFrame
+}
+
 @Serializable private class TerminalFrameError(val code: String, val message: String)
 @Serializable private data class TerminalResize(val kind: String, val columns: Int, val rows: Int)
 
@@ -33,6 +39,7 @@ private fun resizeFrame(columns: Int, rows: Int): String =
 // Hello and Presence both report the attached-client count; the phone reads nothing else from Hello.
 internal interface TerminalConnectionObserver {
     fun onConnected(attachedClients: Int)
+    fun onResizeRejected(columns: Int, rows: Int)
     fun onFailure(failure: GatewayFailure)
 }
 
@@ -48,8 +55,9 @@ internal class TerminalConnection(
     private val stopped = AtomicBoolean(false)
     private val monitor = Any()
     private val main = Handler(Looper.getMainLooper())
+    private enum class Phase { Dialing, Attaching, Live }
     private var socket: WebSocket? = null
-    private var opened = false
+    private var phase = Phase.Dialing
 
     // The gateway creates no PTY until a valid Resize arrives, so the measured
     // grid waits here for open and is the first client frame; a grid change
@@ -69,13 +77,15 @@ internal class TerminalConnection(
                 webSocket.cancel()
                 return
             }
-            if (response.headers.values("Skidbladnir-Pane-Id") != listOf(pane.paneId) ||
-                response.headers.values(pane.header) != listOf(pane.value)
+            if (response.headers.values("Sec-WebSocket-Protocol") != listOf(TERMINAL_TOUCH_PROTOCOL) ||
+                response.headers.values("Skidbladnir-Pane-Id") != listOf(pane.paneId) ||
+                response.headers.values(pane.header) != listOf(pane.value) ||
+                response.headers.values(pane.otherHeader).isNotEmpty()
             ) {
                 fail(gatewayApiFailure("TerminalTargetChanged", "The host did not confirm the selected pane."))
                 return
             }
-            opened = true
+            phase = Phase.Attaching
             if (!webSocket.send(openingResize)) fail()
         }
     }
@@ -83,28 +93,38 @@ internal class TerminalConnection(
     // Undecodable text, an unknown kind or a missing field the phone reads loses the connection.
     override fun onMessage(webSocket: WebSocket, text: String) {
         val frame = try {
-            productJson.decodeFromString<TerminalFrame>(text)
+            terminalJson.decodeFromString<TerminalFrame>(text)
         } catch (_: IllegalArgumentException) { // includes SerializationException
             return fail()
         }
-        when (frame.kind) {
-            "Hello", "Presence" -> {
-                val attachedClients = frame.attachedClients ?: return fail()
-                main.post { if (!stopped.get()) observer.onConnected(attachedClients) }
+        synchronized(monitor) {
+            if (stopped.get()) return
+            when (frame) {
+                is TerminalFrame.Hello -> {
+                    if (phase != Phase.Attaching || frame.attachedClients < 0) return fail()
+                    phase = Phase.Live
+                    main.post { if (!stopped.get()) observer.onConnected(frame.attachedClients) }
+                }
+                is TerminalFrame.Presence -> {
+                    if (phase != Phase.Live || frame.attachedClients < 0) return fail()
+                    main.post { if (!stopped.get()) observer.onConnected(frame.attachedClients) }
+                }
+                is TerminalFrame.Failure -> fail(gatewayApiFailure(frame.error.code, frame.error.message))
+                is TerminalFrame.ResizeRejected -> {
+                    if (phase != Phase.Live) return fail()
+                    main.post { if (!stopped.get()) observer.onResizeRejected(frame.columns, frame.rows) }
+                }
             }
-            "Error" -> {
-                val error = frame.error ?: return fail()
-                fail(gatewayApiFailure(error.code, error.message))
-            }
-            else -> fail()
         }
     }
 
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-        // Unbounded until main runs it: the budget in LockedTerminalWebView.write
-        // counts a frame only then.
-        val payload = bytes.toByteArray()
-        main.post { if (!stopped.get()) page.write(payload) }
+        synchronized(monitor) {
+            if (stopped.get()) return
+            if (phase != Phase.Live) return fail()
+            val payload = bytes.toByteArray()
+            main.post { if (!stopped.get()) page.write(payload) }
+        }
     }
 
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = fail()
@@ -125,7 +145,7 @@ internal class TerminalConnection(
         val encoded = resizeFrame(columns, rows)
         synchronized(monitor) {
             if (stopped.get()) return
-            if (!opened) {
+            if (phase == Phase.Dialing) {
                 openingResize = encoded
             } else if (!checkNotNull(socket).send(encoded)) {
                 fail()
@@ -136,7 +156,7 @@ internal class TerminalConnection(
     fun send(bytes: ByteArray) {
         synchronized(monitor) {
             val activeSocket = socket
-            if (stopped.get() || activeSocket == null) return
+            if (stopped.get() || activeSocket == null || phase != Phase.Live) return
             if (bytes.size + activeSocket.queueSize() > MAXIMUM_TERMINAL_QUEUE_BYTES) {
                 fail()
                 return

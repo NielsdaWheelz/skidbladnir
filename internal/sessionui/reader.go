@@ -436,18 +436,18 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		if from := m.detachFrom; from != nil {
 			m.detachFrom = nil
 			if from != p || m.terminalLent || m.rail.moving {
-				from.detachPending = false
+				from.detachKey = nil
 				return nil, true
 			}
 		}
-		if p != nil && !m.terminalLent && !m.rail.moving && k.String() == "ctrl+b" && (p.terminalDrawer == nil || p.terminalDrawer.mode != "live") {
+		if p != nil && !m.terminalLent && !m.rail.moving && k.String() == "ctrl+b" {
 			m.detachFrom = p
 		}
 	} else {
 		switch message.(type) {
 		case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
 			if from := m.detachFrom; from != nil {
-				from.detachPending = false
+				from.detachKey = nil
 				m.detachFrom = nil
 			}
 		}

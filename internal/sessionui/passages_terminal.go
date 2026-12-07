@@ -3,7 +3,6 @@ package sessionui
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -179,22 +178,6 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 		return nil
 	}
 	if event.err != nil {
-		if errors.Is(event.err, compositor.ErrCloseRequested) {
-			choice := d.choice
-			if d.stage != nil {
-				d.stage.Close()
-			}
-			d.stage, d.mode = nil, "choose"
-			if dialog := p.closeViewedSession(&choice.target); dialog != nil {
-				dialog.onCancel = func() tea.Cmd {
-					if p.visible() && p.terminalDrawer == d {
-						return p.visitShell(choice)
-					}
-					return nil
-				}
-			}
-			return nil
-		}
 		p.fail("host terminal unavailable · " + displaytext.SingleLine(event.err.Error()))
 		p.closeHostTerminal()
 		return nil
@@ -211,6 +194,23 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 		d.mode = "live"
 	}
 	return p.nextShellFrame()
+}
+
+// Closing a shell is a reader action against the drawer's captured target.
+func (p *passageView) closeDrawerShell(d *passageTerminal) {
+	choice := d.choice
+	if d.stage != nil {
+		d.stage.Close()
+	}
+	d.stage, d.mode = nil, "choose"
+	if dialog := p.closeViewedSession(&choice.target); dialog != nil {
+		dialog.onCancel = func() tea.Cmd {
+			if p.visible() && p.terminalDrawer == d {
+				return p.visitShell(choice)
+			}
+			return nil
+		}
+	}
 }
 
 func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {

@@ -2,61 +2,81 @@ package sessions
 
 import (
 	"context"
-	"errors"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
-// The attachment sentinels are tmux's own; consumers keep these names.
-var (
-	ErrTerminalCleanupFailed            = tmuxclient.ErrAttachmentCleanupFailed
-	ErrTerminalConfigurationUnsupported = tmuxclient.ErrAttachmentConfigurationUnsupported
-)
+// TerminalVisit captures the authorized selection before upgrade. It grants
+// no effect until OpenTerminal checks the exact native pane incarnation.
+type TerminalVisit struct {
+	target  TerminalTarget
+	binding terminal.Binding
+	rootPID int
+}
 
-// OpenTerminal attaches while the admitted pane is current in the token's
-// lifetime. The tmux startup queue checks both before attaching.
-func (manager *Manager) OpenTerminal(lifetimeCtx, startupCtx context.Context, input OpenTerminalInput) (*tmuxclient.Attachment, error) {
-	if input.Generation == "" {
-		current, err := manager.ResolveTerminal(startupCtx, input.TerminalTarget)
+func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane string, binding terminal.Binding) (TerminalVisit, error) {
+	inventory, err := manager.List(ctx)
+	if err != nil {
+		return TerminalVisit{}, err
+	}
+	for _, session := range inventory.Sessions {
+		if session.TmuxID != id {
+			continue
+		}
+		if session.IdentityToken != identity {
+			return TerminalVisit{}, sessionIdentityMismatch()
+		}
+		if session.ActivePaneID == pane {
+			if session.Agent != nil && session.Agent.WorkerSocket != "" {
+				return TerminalVisit{}, managedworker.ErrSessionProtocol
+			}
+			if session.ForegroundFailed() {
+				return TerminalVisit{}, ErrTerminalUnavailable
+			}
+		}
+		target := TerminalTarget{TmuxID: id, IdentityToken: identity, PaneID: pane}
+		switch selected := binding.(type) {
+		case terminal.ImportedBinding:
+			if session.Open().Kind == "direct" && session.ActivePaneID == pane && session.directRoot == string(selected) {
+				target.Root = string(selected)
+				return TerminalVisit{target: target, binding: selected, rootPID: session.directPID}, nil
+			}
+		case terminal.OwnedBinding:
+			for _, owner := range session.RawPanes {
+				if owner.PaneID == pane && owner.Generation == string(selected) {
+					return TerminalVisit{target: target, binding: selected}, nil
+				}
+			}
+		}
+		return TerminalVisit{}, ErrTerminalTargetChanged
+	}
+	return TerminalVisit{}, sessionNotFound()
+}
+
+// OpenTerminal uses the admitted pane even if the active pane changed after
+// the upgrade. Tmux rejects a replaced pane or changed server before Ready.
+func (manager *Manager) OpenTerminal(lifetime, startup context.Context, visit TerminalVisit, size terminal.Resize, touch bool) (*tmuxclient.Attachment, error) {
+	var owner *tmuxclient.RawOwner
+	target := visit.target.paneTarget()
+	target.ProcessID = visit.rootPID
+	switch selected := visit.binding.(type) {
+	case terminal.OwnedBinding:
+		current, err := manager.rawOwner(startup, visit.target, string(selected))
 		if err != nil {
 			return nil, err
 		}
-		if current.Open().Kind != "direct" || current.directRoot != input.Root {
-			return nil, ErrTerminalTargetChanged
-		}
-		pane := input.paneTarget()
-		pane.ProcessID = current.directPID
-		return manager.tmux.AttachDirect(lifetimeCtx, startupCtx, pane, input.Columns, input.Rows)
-	}
-	selected, err := manager.rawOwner(startupCtx, input.TerminalTarget, input.Generation)
-	if err != nil {
-		return nil, err
-	}
-	runtime, err := manager.tmux.AttachRawPane(lifetimeCtx, startupCtx, input.paneTarget(), *selected, input.Columns, input.Rows)
-	if err != nil {
-		// err itself carries the configuration and cleanup sentinels; a
-		// replacement classification carries cleanup forward.
-		var classified error
-		switch {
-		case errors.Is(err, tmuxclient.ErrAttachmentIdentityMismatch):
-			classified = manager.refused(startupCtx, input.TmuxID)
-		case errors.Is(err, ErrTerminalConfigurationUnsupported):
+		owner = current
+	case terminal.ImportedBinding:
+		if err := manager.requireManagedLifetime(startup, target.Server); err != nil {
 			return nil, err
-		default:
-			var sessionErr *Error
-			_, _, resolveErr := manager.resolve(startupCtx, input.TmuxID, input.IdentityToken)
-			if !errors.As(resolveErr, &sessionErr) || sessionErr.Code != ErrorSessionNotFound {
-				return nil, err
-			}
-			classified = resolveErr
 		}
-		if errors.Is(err, ErrTerminalCleanupFailed) {
-			classified = errors.Join(classified, ErrTerminalCleanupFailed)
-		}
-		return nil, classified
+	default:
+		return nil, ErrTerminalTargetChanged
 	}
-	return runtime, nil
+	return manager.tmux.AttachPane(lifetime, startup, target, owner, size.Columns, size.Rows, touch)
 }
 
 func (manager *Manager) rawOwner(ctx context.Context, target TerminalTarget, generation string) (*tmuxclient.RawOwner, error) {
