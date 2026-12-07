@@ -133,6 +133,7 @@ async def codex_rows(
     accept: Callable[[str, bool], bool] | None = None,
     app_pins: set[str] | None = None,
     app_titles: dict[str, str] | None = None,
+    fallback_titles: dict[str, str] | None = None,
     collect: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
@@ -223,7 +224,9 @@ async def codex_rows(
                 if query:
                     git = native.get("gitInfo") or {}
                     searchable = (
-                        (app_titles or {}).get(item.native_id, native.get("name")),
+                        (app_titles or {}).get(item.native_id)
+                        or native.get("name")
+                        or (fallback_titles or {}).get(item.native_id),
                         native.get("preview"),
                         path,
                         item.native_id,
@@ -665,6 +668,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     retired: set[tuple[str, str, str]] = set()
     records = _records(options.results, options.environment, retired)
     states = {}
+    fallback_titles = {}
     for record in records:
         if (
             record["provider"] != provider.lower()
@@ -676,6 +680,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         if thread and thread not in (record["native"], record["thread"]):
             continue
         native = record["native"]
+        if title := record.get("initialTitle"):
+            fallback_titles[native] = title
         if native not in states:
             states[native] = _app_lifecycle.read(options.results, record)
 
@@ -991,6 +997,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             app_pins=app_pins if not options.closed_only and not thread and included is None else None,
             collect=collect if options.closed_only else None,
             app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
+            fallback_titles=fallback_titles,
         )
         if options.page_kind:
             return await read_history(ArchiveHome("codex", home, endpoint), page)

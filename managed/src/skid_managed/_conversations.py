@@ -364,6 +364,7 @@ class ConversationBinding:
         if not self.row:
             from ._worktree_layout import optional_git
 
+            automatic_title = os.environ.get("SKID_AUTOMATIC_TITLE") == "true"
             try:
                 branch = optional_git(Path(self.scope["cwd"]), "symbolic-ref", "--short", "HEAD") or ""
             except (OSError, subprocess.TimeoutExpired):
@@ -376,10 +377,11 @@ class ConversationBinding:
                 "parent": self.parent,
                 "through": self.through,
                 "side": self.side,
-                "title": "side chat" if self.side else "new conversation",
+                "title": self.scope["profile"] if automatic_title else "side chat" if self.side else "new conversation",
                 "created": time.time(),
                 "updated": time.time(),
                 "userAt": None,
+                **({"initialTitle": None} if automatic_title else {}),
                 **self.inherited,
             }
         self.history = AppHistory(self.results, self.row)
@@ -419,13 +421,25 @@ class ConversationBinding:
             self.path, json.dumps(self.row, ensure_ascii=False, separators=(",", ":")).encode()
         )
 
-    def note_user(self, text: str) -> None:
+    def note_user(self, text: str, *, authored: bool = True) -> bool:
         if not self.row:
             raise ValueError("conversation was never opened")
         title = " ".join(text.split())[:96].strip()
-        if self.row["userAt"] is None and title:
+        generate = (
+            authored
+            and self.row.get("initialTitle", "") is None
+            and os.environ.get("SKID_AUTOMATIC_TITLE") == "true"
+        )
+        if generate:
+            self.row["initialTitle"] = ""  # Claim once with the admission, including across restarts.
+        if self.row["userAt"] is None and title and "initialTitle" not in self.row:
             self.row["title"] = title
         self.row["updated"] = self.row["userAt"] = time.time()
+        self._save()
+        return generate
+
+    def save_initial_title(self, title: str) -> None:
+        self.row["initialTitle"] = self.row["title"] = title
         self._save()
 
     def catalog(self, query: str) -> list[dict[str, str]]:

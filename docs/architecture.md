@@ -744,21 +744,27 @@ pane's cwd sees the anchor's directory after the shell changes directories.
 
 ### Naming
 
-1. `session_name` is the only name. An omitted creation name is automatic; a
+1. for a terminal, tmux's `session_name` is the displayed name. An omitted creation name is automatic; a
    supplied name, a saved rename and any unmarked or externally renamed session
    are manual. `@skid_auto_name_b64` holds base64url of the last automatic name:
    automatic exactly while it decodes canonically to the current name. Anything
    else is manual, and a valid marker naming another name is unset by the next
    inventory.
-2. Each inventory converts the active pane's complete `pane_title` of an automatic
-   session: valid UTF-8 of at most 4,096 bytes without controls, bidi controls,
+2. inventory reads an owned terminal's application title from its inner pane.
+   codex can append the working directory after ` | `. skid removes that suffix
+   when it matches the pane's directory. for an enrolled native claude session,
+   the foreground process's registered thread can supply a saved custom or ai title
+   from the project's journal. this metadata read covers the first and last 64 kib.
+   ordinary tmux panes supply their own
+   `pane_title`. automatic names use valid UTF-8 of at most 4,096 bytes without controls, bidi controls,
    U+2028 or U+2029; ASCII-lowercased; each run outside `[a-z0-9]` one hyphen;
    trimmed; cut to 64 and re-trimmed. An empty, invalid or non-ASCII-only title
    changes nothing. A current name already equal to the base or one of its valid
    suffixes stays; otherwise the base, then `<base>-s<N>`, then `<base>-s<N>-2`,
    `-3`, … from the inventory's names.
 3. A naming write is one guarded queue: lifetime, current name and marker as format
-   lookup sees them; automatic renames also the pane ID and full sampled title; any
+   lookup sees them; automatic renames also check the active pane id, outer title
+   and, for an owned inner pane, the outer pane's process id; any
    rename also that no other session holds the name. The rename precedes the
    marker change, so an interruption reads manual. tmux runs with `-u` because it
    sanitizes non-ASCII output under a non-UTF-8 locale; every literal crosses as
@@ -771,6 +777,13 @@ pane's cwd sees the anchor's directory after the shell changes directories.
    inventory. A changed mode or name is `SessionNameChanged`; a held name
    `SessionNameConflict`; a write failure on a still-valid lifetime is `500` and
    may have applied.
+5. managed agents have a conversation id and a display name. an explicit launch
+   name takes precedence. automatic naming follows the selected conversation's
+   title, with the profile label available until a title arrives. claude writes
+   its own title to the session journal. for a fresh unnamed managed codex
+   conversation, the worker requests one title from the selected thread's
+   model after the first user input is admitted. the saved title is a fallback
+   for an unnamed native thread. a later manual or native rename takes precedence.
 
 ### Dwarves
 
@@ -2181,23 +2194,24 @@ standalone and keeps its fields, focus and any valid search.
 `n` opens the terminal chooser at the configured default. it cycles every
 configured machine and sends terminal, home and the selected view's group only
 to an available host. `T` creates beside an available local row, asking the host
-to sample cwd and group. `N` opens a foot draft. `c` seeds an inline draft from
-an available local row's listing machine, group and cwd. the recorded launch is
-eligible while that machine declares it. the shell and a declared profile named
-`terminal` are distinct choices. a shell with neither agent nor recorded
-launch seeds terminal. a missing launch needs a choice before create. a seeded
-draft with a known launch opens on create.
+to sample cwd and group. `N` opens an agent draft with one entry per profile on
+the destination machine. the next field selects native or managed from the
+interfaces that profile supports. `c` copies the selected row's machine, group
+and cwd. a recognized agent profile starts on the interface field. an ordinary
+shell starts on create.
 
 the chooser and draft capture the selected machine's handle. a rename changes
 its displayed label. directory searches and creation still address that handle.
 while the machine is absent, creation requires selecting another destination.
 
-drafts keep machine, launch, name, directory, group, parent and create in focus
-order. parent starts blank, including for seeded drafts, and searches exact
-sessions across the fleet by name or machine.
-an empty name, group, parent, machine or launch reads `—` and an empty
-directory `~`, in the draft and the terminal chooser.
-blank name follows the terminal title. the directory chooser first offers the
+agent drafts keep profile, interface, machine, name, directory, group, parent
+and create in focus order. managed codex and claude have an extra dirs field
+before create. enter absolute paths on the destination machine. `ctrl-a` keeps
+a path and `ctrl-x` removes the last kept path. claude's `ctrl-t` trusts the
+listed directories for this launch. a new worktree shows its own repository
+selection in the same place. the cli accepts repeated `--add-dir PATH`. parent
+starts blank and searches exact sessions across the fleet by name or machine.
+leaving the name blank selects automatic naming. the directory chooser first offers the
 draft value, home, and up to four directories from that machine's sessions by
 frequency. typed absolute paths and home paths are literal. other text starts
 a directory search after 150 ms. the line under create holds the focused
@@ -2209,7 +2223,7 @@ old search replies. group suggestions use observed labels. the group editor's
 `ctrl-s` saves the typed draft.
 
 a focused field shows the text it showed unfocused, cut the same way. typed
-text and paths keep their tail. machine and launch hang gold `‹ ›` beside the
+text and paths keep their tail. machine, profile and interface show gold `‹ ›` beside the
 value. the parent's candidate starts at the accepted parent, so tab alone
 changes nothing, or at the first match of typed text. typed parent text shows
 until tab accepts a candidate or `ctrl-u` clears it, and create refuses while

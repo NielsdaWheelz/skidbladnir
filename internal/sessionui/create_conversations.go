@@ -62,12 +62,9 @@ func (m *model) retainedScope() (retainedScope, string) {
 	if refusal := m.hostRefusal(); refusal != "" {
 		return retainedScope{}, refusal
 	}
-	if m.form.launch.kind == fleetclient.LaunchAgent {
-		for _, profile := range m.draftPeer().Profiles {
-			if profile.Key == m.resolvedDraftProfile() && profile.Supports(api.LaunchManaged) && profile.Provider != "" && profile.RetainedAccountScope() != "" {
-				return retainedScope{m.form.machine.Handle, profile.Key, profile.Provider, profile.RetainedAccountScope()}, ""
-			}
-		}
+	profile := m.draftProfile()
+	if m.form.launch.kind == fleetclient.LaunchAgent && profile.Supports(api.LaunchManaged) && profile.Provider != "" && profile.RetainedAccountScope() != "" {
+		return retainedScope{m.form.machine.Handle, profile.Key, profile.Provider, profile.RetainedAccountScope()}, ""
 	}
 	return retainedScope{}, "saved conversations unavailable for this profile"
 }

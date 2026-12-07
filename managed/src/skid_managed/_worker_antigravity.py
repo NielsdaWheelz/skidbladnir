@@ -94,6 +94,7 @@ class AntigravityWorker:
     can_steer = False
     blocking_question = False
     prompt_suggestion = None
+    session_title = None
     root_id = None  # ACP does not supply a parent prompt for asynchronous permissions.
 
     def __init__(

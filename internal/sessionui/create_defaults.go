@@ -61,8 +61,14 @@ func (m *model) newThreadCWD() string {
 	return cwd
 }
 
+func (m *model) needsThreadDefaults() bool {
+	launch := m.form.launch
+	return launch.kind == fleetclient.LaunchAgent && m.form.retained == nil && m.form.agentLaunch == nil &&
+		(launch.mode == api.LaunchManaged || launch.mode == "" && launch.profile == "")
+}
+
 func (m *model) loadNewThreadDefaults() tea.Cmd {
-	if m.form.launch.mode != api.LaunchManaged || m.form.retained != nil || m.form.agentLaunch != nil {
+	if !m.needsThreadDefaults() {
 		m.form.defaults = nil
 		return nil
 	}
@@ -88,18 +94,29 @@ func (m *model) defaultsCurrent() *draftDefaults {
 }
 
 func (m *model) refreshChangedDefaults() tea.Cmd {
-	if m.form.launch.mode == api.LaunchManaged && m.defaultsCurrent() == nil {
+	if m.needsThreadDefaults() && m.defaultsCurrent() == nil {
 		return m.loadNewThreadDefaults()
 	}
 	return nil
 }
 
 func (m *model) resolvedDraftProfile() string {
+	if m.form.launch.kind != fleetclient.LaunchAgent {
+		return ""
+	}
 	if key := m.form.launch.profile; key != "" {
 		return key
 	}
 	if v := m.defaultsCurrent(); v != nil && v.page.Effective.Selection != nil {
 		return v.page.Effective.Selection.Profile
+	}
+	// A native-only machine has no managed new-thread preference.
+	if peer := m.draftPeer(); peer != nil && !slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool { return p.Supports(api.LaunchManaged) }) {
+		for _, p := range peer.Profiles {
+			if p.Supports(api.LaunchNative) {
+				return p.Key
+			}
+		}
 	}
 	return ""
 }
@@ -141,7 +158,7 @@ func (m *model) newThreadLabel() string {
 	if m.form.parent != nil {
 		permission = "Supervised"
 	}
-	return strings.Join([]string{m.newThreadProfileLabel(s.Profile), cmp.Or(model, "provider model"), cmp.Or(effort, "provider effort"), permission + " preference"}, " · ")
+	return strings.Join([]string{cmp.Or(model, "provider model"), cmp.Or(effort, "provider effort"), permission + " preference"}, " · ")
 }
 
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {

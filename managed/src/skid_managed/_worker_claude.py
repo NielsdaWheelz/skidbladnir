@@ -779,6 +779,10 @@ class ClaudeWorker:
             raise SdkUnavailable("Claude worker lost its native session") from None
 
     @property
+    def session_title(self) -> str:
+        return self.history.custom_title or self.history.ai_title
+
+    @property
     def root_id(self) -> str | None:
         return (
             self.root.id if self.root and self.root.bound and not self.root.result.done() else None

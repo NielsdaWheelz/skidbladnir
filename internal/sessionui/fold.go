@@ -117,7 +117,7 @@ func (m *model) foldRoom(f fold) string {
 	case foldGroup:
 		count, cells, action = 2, len("group  ")+16, "to change the group of "+subject
 	case foldDraft:
-		count, cells, action = formCreate+1, len("directory  ")+8, "for the new session draft"
+		count, cells, action = formCreate, len("directory  ")+8, "for the new session draft"
 		if !f.seeded {
 			count++
 		}
@@ -418,37 +418,61 @@ func (m *model) draftLines(capacity, width int) []line {
 	if nameDraft != "" {
 		nameDraft = sessionNameDraftDisplay(nameDraft)
 	}
-	names := [...]string{"machine", "launch", "name", "directory", "group", "parent", "extra dirs"}
+	names := [...]string{"profile", "interface", "machine", "name", "directory", "group", "parent", "extra dirs"}
 	if m.form.newWorktree {
-		names[formAdditionalDirectories] = "repos"
+		names[formPaths] = "repos"
 	}
-	values := [...]string{m.form.machine.Label, m.form.launch.label(), nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, m.form.additionalDirectory}
-	if m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
-		values[formLaunch] = m.newThreadLabel()
-	}
-	if selected := m.form.retained; selected != nil {
-		values[formLaunch] += " · " + retainedLabel(selected.row)
-	}
+	values := [...]string{m.draftProfileLabel(), string(m.form.launch.mode), m.form.machine.Label, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, strings.Join(m.form.activePaths().selected(), " · ")}
 	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""
 	noteRole := quietRole
+	focus := 0
 	for field, name := range names {
-		if scope, _ := m.retainedScope(); field == formAdditionalDirectories && scope.provider == "" {
+		if !m.showsDraftField(field) {
 			continue
 		}
 		value := cmp.Or(displaytext.SingleLine(values[field]), "—")
 		focused := m.field == field
+		if focused {
+			focus = len(lines)
+		}
 		switch field {
-		case formAdditionalDirectories:
-			if len(m.form.additionalDirectories) != 0 {
-				kept := strings.Join(m.form.additionalDirectories, " · ")
-				if values[field] != "" {
-					kept += " · " + values[field]
+		case formProfile:
+			if values[field] == "" && m.form.defaults != nil {
+				if m.form.defaults.problem == "" && m.form.defaults.page.DefaultsRevision == "" {
+					value = "reading profile…"
+				} else {
+					value = "choose a profile"
 				}
-				value = displaytext.SingleLine(kept)
 			}
-			if m.form.trustAdditionalDirs {
+			if selected := m.form.retained; selected != nil {
+				note = retainedLabel(selected.row)
+			}
+			// The 28-column drawer leaves 23 cells inside the fold. Compact
+			// the padding before clipping away an account's distinguishing suffix.
+			if ansi.StringWidth(value) > width-13 {
+				label, shown, r := "profile ", trimField(value, width-8, true), inkRole
+				if focused {
+					label, shown, r = "profile", "‹"+trimField(value, width-9, true)+"›", goldRole
+				}
+				lines = append(lines, line{{text: label, role: quietRole}, {text: shown, role: r, bold: focused}})
+				continue
+			}
+		case formInterface:
+			if m.form.launch.mode == "" {
+				var choices []string
+				for _, mode := range interfaceChoices(m.draftProfile()) {
+					choices = append(choices, string(mode))
+				}
+				if len(choices) > 0 {
+					value = "choose " + strings.Join(choices, " or ")
+				}
+			} else if focused && m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
+				note = m.newThreadLabel()
+			}
+		case formPaths:
+			if !m.form.newWorktree && m.form.trustedExtraDirs.account != "" && m.form.trustedExtraDirs == m.draftPathsScope() {
 				value += " · trust for this launch"
 			}
 		case formName:
@@ -504,14 +528,17 @@ func (m *model) draftLines(capacity, width int) []line {
 				}
 			}
 		}
-		lines = append(lines, sessionFormField(name, value, width, focused, field == formMachine || field == formLaunch, field >= formName))
+		lines = append(lines, sessionFormField(name, value, width, focused, field == formMachine || field == formProfile || field == formInterface, field >= formName))
 	}
 	button := m.draftCreateLabel()
-	if m.form.launch.kind == fleetclient.LaunchAgent && m.form.send.hasDraft() {
+	if m.form.launch.mode == api.LaunchManaged && m.form.send.hasDraft() {
 		button = "create and send"
 	}
 	if m.form.agentLaunch != nil {
 		button = "check launch"
+	}
+	if m.field == formCreate {
+		focus = len(lines)
 	}
 	lines = append(lines, line{{text: button, bold: m.field == formCreate}})
 	switch {
@@ -523,19 +550,16 @@ func (m *model) draftLines(capacity, width int) []line {
 		note, noteRole = m.notice, quietRole
 	case m.field == formCreate:
 		_, note, _ = m.draftRequest()
-	case m.field == formLaunch && m.form.launch.kind == "":
-		note = "—: not recorded"
 	}
 	// A note may use spare space but cannot displace a field when all fit.
 	if note != "" && len(lines) != capacity {
 		lines = append(lines, line{{text: note, role: noteRole}})
+		if m.field == formCreate && capacity > 1 {
+			focus++
+		}
 	}
 	if capacity <= 0 {
 		return title
-	}
-	focus := m.field
-	if len(lines) > formCreate+1 && capacity > 1 && focus == formCreate {
-		focus++
 	}
 	start := max(0, focus-capacity+1)
 	return append(title, lines[start:min(len(lines), start+capacity)]...)

@@ -233,7 +233,7 @@ func (m *model) advanceDraftLaunch(run *desktopLaunch) tea.Cmd {
 	var cmds []tea.Cmd
 	for i := range run.draft.Choices {
 		row := run.rows[i]
-		if run.running[i] || row.State == "sent" || row.State == "created" || row.State == "refused" {
+		if run.running[i] || row.State == "refused" || !run.open && (row.State == "sent" || row.State == "created") {
 			continue
 		}
 		cmds = append(cmds, m.advanceDraftRow(run, i, false))
@@ -242,9 +242,15 @@ func (m *model) advanceDraftLaunch(run *desktopLaunch) tea.Cmd {
 }
 
 func (m *model) advanceDraftRow(run *desktopLaunch, i int, retry bool) tea.Cmd {
-	client, ctx, draft, previous := m.client, m.ctx, run.draft, run.rows[i]
+	client, ctx, draft, previous, open := m.client, m.ctx, run.draft, run.rows[i], run.open
 	run.running[i] = true
-	return func() tea.Msg { return advanceDraftChoice(ctx, client, draft, i, retry, previous) }
+	return func() tea.Msg {
+		msg := advanceDraftChoice(ctx, client, draft, i, retry, previous)
+		if open && (msg.row.State == "created" || msg.row.State == "sent") {
+			msg.observed = observeCreatedSession(ctx, client, msg.row.Ref, api.LaunchManaged)
+		}
+		return msg
+	}
 }
 
 func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraft, i int, retry bool, expected launchProgress) launchUpdated {
@@ -370,11 +376,6 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	} else {
 		msg = save("created", "")
 	}
-	info := c.Execute(ctx, fleetclient.Request{Operation: "info", Ref: row.Ref})
-	if info.OK {
-		observed := info.Value.(fleetclient.ObservedSession)
-		msg.observed = &observed
-	}
 	return msg
 }
 
@@ -388,6 +389,9 @@ func (m *model) draftLaunchStatus() []string {
 				name += " / " + *choice.Request.Model
 			}
 			state := cmp.Or(row.State, "starting")
+			if run.open && (row.State == "created" || row.State == "sent") {
+				state += " · waiting to open"
+			}
 			if row.Reason != "" {
 				state += " · " + displaytext.SingleLine(row.Reason)
 			}
@@ -449,8 +453,8 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 				}
 			}
 			if run.open && v.observed != nil {
-				run.open = false
 				if index := m.peerIndex(run.draft.Machine); index >= 0 {
+					run.open = false
 					return m.adoptCreated(index, *v.observed), true
 				}
 			}

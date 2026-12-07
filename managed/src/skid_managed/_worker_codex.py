@@ -218,6 +218,7 @@ class CodexWorker:
         self.effort = effort
         self.effective = dict(thread.settings)
         metadata = self.effective["thread"]
+        self.session_title = metadata.get("name") if isinstance(metadata, dict) else None
         if isinstance(metadata, dict):
             self.effective["environments"] = metadata.get("environments")
         self.rerouted = False
@@ -1742,7 +1743,9 @@ class CodexWorker:
             if params.get("status") in ("starting", "failed", "cancelled"):
                 self.app_connections.pop((params.get("environmentId"), params["name"]), None)
         if not archival and params.get("threadId") == self.thread_id:
-            if method == "thread/closed" or (
+            if method == "thread/name/updated":
+                self.session_title = params.get("threadName")
+            elif method == "thread/closed" or (
                 method == "thread/status/changed" and params["status"]["type"] == "notLoaded"
             ):
                 self._standing = _codex_standing.Standing()

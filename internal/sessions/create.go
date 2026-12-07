@@ -306,6 +306,7 @@ func (launch *workerLaunch) command(stateDir, environment string, profile agentr
 		"SKID_CHECKPOINT_CLAIM=" + quoteLaunchArgument(launch.CheckpointClaim),
 		"SKID_RESUME_THREAD=" + quoteLaunchArgument(launch.ResumeThread),
 		"SKID_RETAINED_ACCOUNT=" + quoteLaunchArgument(launch.RetainedAccount),
+		"SKID_AUTOMATIC_TITLE=" + strconv.FormatBool(launch.AutomaticTitle),
 		"SKID_RESTORE_ARCHIVE=''",
 	}
 	if launch.RestoreArchive != "" {

@@ -706,6 +706,8 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		input.Objective = *request.Objective
 	}
 	cwd, profile, err := manager.validateCreate(input)
+	input.Worker.AutomaticTitle = ordinary && (profile.Provider == agentruntime.ProviderCodex || profile.Provider == agentruntime.ProviderClaude) && input.OptionalTmuxName == "" &&
+		request.Conversation == nil && request.ForkFrom == nil && request.DelegationModes == nil
 	activeAntigravity := request.Interactive && profile.Provider == agentruntime.ProviderAntigravity && !accountPinned
 	if err == nil {
 		birth.Provider = profile.Provider.String()

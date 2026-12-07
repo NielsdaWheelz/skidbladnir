@@ -5,12 +5,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -93,19 +96,47 @@ func automaticName(base, id, current string, names map[string]struct{}) string {
 	}
 }
 
+// The outer client never sees an application's OSC title in its own pane.
+func (manager *Manager) automaticPaneTitle(ctx context.Context, row tmuxclient.InventoryRow, owners []tmuxclient.RawOwner) (string, int) {
+	_, owner := rawForeground(row, owners)
+	if owner == nil {
+		if row.RawAnchor {
+			return "", 0 // Wait for a bound application instead of using the anchor's hostname.
+		}
+		return row.Title, 0
+	}
+	profile, enrolled := manager.Profile(agentruntime.ProfileKey(row.LocalSession.Profile))
+	title := owner.Title
+	if enrolled && (profile.Provider == agentruntime.ProviderCodex || profile.Provider == agentruntime.ProviderClaude) && title == row.Title {
+		title = "" // Both panes start with tmux's hostname until the application sets a title.
+	}
+	if owner.Command == "codex" {
+		title = strings.TrimSuffix(title, " | "+filepath.Base(owner.CWD))
+	} else if enrolled && profile.Provider == agentruntime.ProviderClaude {
+		foreground, agent, env, _ := paneWriter(process.PID(owner.ShellPID))
+		if foreground != nil && agent.Provider == agentruntime.ProviderClaude && agent.WorkerSocket == "" {
+			if name := agentruntime.ClaudeProcessTitle(ctx, env, foreground.PID, owner.CWD); name != "" {
+				title = name
+			}
+		}
+	}
+	return title, owner.OuterPID
+}
+
 // normalizeNames applies automatic naming (docs/architecture.md, naming) to
 // rows, normalizeCharacters' copy, in place. A write that tmux applied is
 // projected; a refused or uncertain write keeps the observed row, and the next
 // inventory observes the outcome. Guards compare format lookup, so the marker
 // they expect is the row's format value; mode comes from the exact local value.
-func (manager *Manager) normalizeNames(ctx context.Context, rows []tmuxclient.InventoryRow, names map[string]struct{}, server tmuxclient.ServerIdentity) ([]tmuxclient.InventoryRow, error) {
+func (manager *Manager) normalizeNames(ctx context.Context, rows []tmuxclient.InventoryRow, names map[string]struct{}, server tmuxclient.ServerIdentity, owners map[string][]tmuxclient.RawOwner) ([]tmuxclient.InventoryRow, error) {
 	for i, row := range rows {
 		guard := tmuxclient.NamingGuard{ID: row.ID, Name: row.Name, Marker: row.Format.AutoName, Server: server}
 		desired, marker := row.Name, row.LocalSession.AutoName
 		if effectiveNameMode(row.Name, row.LocalSession.AutoName) == api.NameAutomatic {
-			if base := titleName(row.Title); base != "" {
+			title, pid := manager.automaticPaneTitle(ctx, row, owners[row.ID])
+			if base := titleName(title); base != "" {
 				desired = automaticName(base, row.ID, row.Name, names)
-				guard.PaneID, guard.Title = row.PaneID, row.Title
+				guard.PaneID, guard.Title, guard.PanePID = row.PaneID, row.Title, pid
 				marker = encodeAutoName(desired)
 			}
 		} else if row.LocalSession.AutoName != "" {

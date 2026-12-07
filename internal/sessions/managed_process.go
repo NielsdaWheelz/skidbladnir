@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -85,6 +87,11 @@ func (manager *Manager) detachedWriter(ctx context.Context, held agentWriter, id
 	held.Boot = boot
 	held.LaunchID = id
 	held.Conversation.Thread = controls.Thread
+	title := controls.DisplayTitle
+	if controls.Lifecycle != nil && controls.Lifecycle.Title != "" {
+		title = controls.Lifecycle.Title
+	}
+	held.displayTitle = strings.TrimSpace(displaytext.SingleLine(title))
 	held.PID, held.Start = worker.PID, worker.StartIdentity
 	held.Target = &api.Target{ConversationID: controls.Thread}
 	return held, nil
@@ -204,10 +211,7 @@ func (manager *Manager) resolveManaged(ctx context.Context, thread string, confi
 	settings := birth.Settings
 	label, naming := settings.Label, api.NameManual
 	if label == "" {
-		label, naming = profile.Label, api.NameAutomatic
-		if label == "" {
-			label = string(profile.Key)
-		}
+		label, naming = cmp.Or(live.displayTitle, profile.Label, string(profile.Key)), api.NameAutomatic
 	}
 	workspace, err := group.Parse(settings.Group)
 	if err != nil {

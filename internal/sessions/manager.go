@@ -223,9 +223,11 @@ func (manager *Manager) listTerminals(ctx context.Context) (Inventory, error) {
 		branches, _ = manager.readBranches() // nil Nodes means the sample cannot prove membership.
 	}
 	scan := manager.scanCapture(capture)
+	// Raw inspection supplies both the title of the active application and its open target.
+	raw, _ := manager.tmux.ReadRawPanes(ctx, capture.Server)
 	rows, err := manager.normalizeCharacters(ctx, scan, capture.Server)
 	if err == nil {
-		rows, err = manager.normalizeNames(ctx, rows, scan.names, capture.Server)
+		rows, err = manager.normalizeNames(ctx, rows, scan.names, capture.Server, raw)
 	}
 	if err != nil {
 		return Inventory{}, err
@@ -234,9 +236,6 @@ func (manager *Manager) listTerminals(ctx context.Context) (Inventory, error) {
 	recovery := manager.recovery.fact
 	manager.release()
 	locked = false
-	// An unavailable raw server must not hide independent agent sessions. Raw opens
-	// still require a new successful read of the exact generation.
-	raw, _ := manager.tmux.ReadRawPanes(ctx, capture.Server)
 	sessions := make([]Session, 0, len(rows))
 	for _, row := range rows {
 		if err = ctx.Err(); err != nil {

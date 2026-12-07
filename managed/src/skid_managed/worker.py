@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, NotRequired, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
 from . import (
@@ -94,6 +94,9 @@ from .errors import (
     UnsupportedCapability,
 )
 
+if TYPE_CHECKING:
+    from ._worker_codex import CodexWorker
+
 _WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WORKER_WIRE_LIMIT)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
@@ -106,6 +109,7 @@ LAUNCH_ENVIRONMENT = (
     "SKID_RESUME_THREAD",
     "SKID_CHECKPOINT_RESTORE",
     "SKID_CHECKPOINT_CLAIM",
+    "SKID_AUTOMATIC_TITLE",
     "SKID_RESTORE_ARCHIVE",
     "SKID_RETAINED_ACCOUNT",
     "SKID_LAUNCH_ID",
@@ -276,6 +280,8 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
 class Provider(Protocol):
     permits: Callable[[str], bool]
     @property
+    def session_title(self) -> str | None: ...
+    @property
     def prompt_suggestion(self) -> tuple[str, str] | None: ...
     @property
     def attachment_provider(self) -> str: ...
@@ -382,6 +388,7 @@ class Worker:
         self.latest_native_run: tuple[str, str, str] | None = None
         self.suggestion_run = ""
         self.prompt_sample: asyncio.Task[None] | None = None
+        self.title_sample: asyncio.Task[None] | None = None
         self._context_sample: _idle_compaction.ClaudeContextSample | None = None
         self._compacting_input = ""
         self.work_views: OrderedDict[str, ReviewView] = OrderedDict()
@@ -505,6 +512,9 @@ class Worker:
             self.retiring = None
 
     def bind_provider(self, provider: Provider) -> None:
+        if self.title_sample is not None:
+            self.title_sample.cancel()
+            self.title_sample = None
         self.provider = provider
         self.parked = False
         self.queue_held_for_restart = False
@@ -615,6 +625,8 @@ class Worker:
                             all_tasks.append(self.queue_task)
                         if self.prompt_sample is not None:
                             all_tasks.append(self.prompt_sample)
+                        if self.title_sample is not None:
+                            all_tasks.append(self.title_sample)
                         if self.turn is not None:
                             all_tasks.append(self.turn)
                         for task in all_tasks:
@@ -663,7 +675,12 @@ class Worker:
                     clear_app_context=bool(entry.get("fresh_context") and entry.get("automatic") != "schedule"),
                 )
             ):
-                self.conversation.note_user(body)
+                authored = not entry.get("automatic") and "compact_thread" not in entry
+                if self.conversation.note_user(body, authored=authored) and not self.provider.session_title:
+                    from ._worker_codex import CodexWorker
+
+                    if isinstance(self.provider, CodexWorker):
+                        self.title_sample = asyncio.create_task(self._initial_title(self.provider, root))
                 if not entry.get("queued"):
                     _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") in ("schedule", "pull-request-watch"))
             if history and (switch := entry.get("portable_inline")):
@@ -703,6 +720,44 @@ class Worker:
         if event := self.review_changed.get(action):
             event.set()
         self.compaction_changed.set()
+
+    async def _initial_title(self, provider: CodexWorker, root: str) -> None:
+        # The native TUI requests its own title. An app-server client owns this request.
+        def eligible() -> bool:
+            row = self.conversation.row
+            history = self.conversation.history
+            if (
+                self.provider is not provider or self.retiring or self.parked or self.closed.is_set()
+                or row["native"] != provider.thread_id or row.get("initialTitle") != ""
+                or provider.session_title or history is None
+            ):
+                return False
+            state = _app_lifecycle.status(history.db, row)
+            return not state.get("title") and state["state"] not in ("archived", "deleted")
+
+        try:
+            if not eligible():
+                return
+            result = await provider.client.request(
+                "thread/sample",
+                {
+                    "threadId": provider.thread_id, "expectedTurnId": root,
+                    "allowInProgressTurn": True, "disableMcp": True, "threadSource": "thread_title",
+                    "prompt": "Give the user's task a short, concrete conversation title. Return only the title on one line.",
+                },
+                timeout_seconds=35,
+            )
+            if not isinstance(result, dict) or result.get("sourceTurnId") != root:
+                return
+            title = result.get("text")
+            if (
+                isinstance(title, str) and (title := title.strip())
+                and len(title) <= 120 and title.isprintable() and eligible()
+            ):
+                self.conversation.save_initial_title(title)
+        except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError, sqlite3.Error):
+            # Naming is best effort. The first user admission has already committed.
+            pass
 
     def _unbound_queue(self) -> str | None:
         return next(
@@ -1485,6 +1540,7 @@ class Worker:
             "state": state,
             "draft": self.session.draft,
             "thread": self.provider.thread_id,
+            "display_title": self.provider.session_title or self.conversation.row.get("initialTitle") or "",
             "additional_directories": self.additional_directories,
             "current_root": root,
             "session_protocol": _SESSION_PROTOCOL,

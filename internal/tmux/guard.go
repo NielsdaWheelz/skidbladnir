@@ -86,6 +86,7 @@ func (client Client) AssignCharacterIfUnchanged(ctx context.Context, id, expecte
 
 type NamingGuard struct {
 	ID, Name, Marker, PaneID, Title string // Marker: sampled row.Format.AutoName; PaneID/Title only for automatic renames
+	PanePID                         int    // root of the outer pane when its owned inner pane supplied the title
 	Server                          ServerIdentity
 }
 
@@ -100,6 +101,9 @@ func (client Client) SetNamingIfUnchanged(ctx context.Context, guard NamingGuard
 	}
 	if guard.PaneID != "" {
 		conditions = append(conditions, "#{==:#{pane_id},"+formatLiteral(guard.PaneID)+"}", "#{==:#{pane_title},"+formatLiteral(guard.Title)+"}")
+	}
+	if guard.PanePID != 0 {
+		conditions = append(conditions, "#{==:#{pane_pid},"+strconv.Itoa(guard.PanePID)+"}")
 	}
 	action := commandText("set-option", "-u", "-t", guard.ID, "--", AutoNameOption)
 	if marker != "" {

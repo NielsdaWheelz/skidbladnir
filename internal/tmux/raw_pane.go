@@ -127,7 +127,8 @@ func OwnRawTerminal(args []string) error {
 type RawOwner struct {
 	api.RawPane
 	OuterPID, ShellPID      int
-	Viewers                 int // attached clients other than the permanent anchor
+	Title                   string // title set by the application in the inner pane
+	Viewers                 int    // attached clients other than the permanent anchor
 	workspaceClients        int
 	InnerPane, InnerSession string
 	InnerServer             ServerIdentity
@@ -142,7 +143,7 @@ func (client Client) readRawAnchors(ctx context.Context, viewer *Attachment) (ma
 		viewerPID = strconv.Itoa(viewer.command.Process.Pid)
 		filter = "#{||:" + filter + ",#{==:#{client_pid}," + viewerPID + "}}"
 	}
-	fields := inventoryFields("client_pid", "SKID_RAW_PANE", "session_id", "session_name", "pane_id", "pane_pid", "pane_current_path", "pane_current_command", "session_windows", "window_panes", "session_attached", "client_tty", "SKID_RAW_ANCHOR")
+	fields := inventoryFields("client_pid", "SKID_RAW_PANE", "session_id", "session_name", "pane_id", "pane_pid", "pane_current_path", "pane_current_command", "session_windows", "window_panes", "session_attached", "client_tty", "SKID_RAW_ANCHOR", "pane_title")
 	server, data, err := client.rawServer().batch(ctx, commandText("list-clients", "-f", filter, "-F", fields))
 	if err != nil {
 		return nil, err
@@ -150,7 +151,7 @@ func (client Client) readRawAnchors(ctx context.Context, viewer *Attachment) (ma
 	anchors := map[int]RawOwner{}
 	seenViewer := false
 	for len(data) > 0 {
-		f, rest, err := parseInventoryFields(data, 13, "owned_terminal")
+		f, rest, err := parseInventoryFields(data, 14, "owned_terminal")
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +171,7 @@ func (client Client) readRawAnchors(ctx context.Context, viewer *Attachment) (ma
 		anchors[anchorPID] = RawOwner{
 			RawPane:  api.RawPane{PaneID: f[1], Generation: f[3], CWD: f[6], Command: f[7]},
 			OuterPID: anchorPID, ShellPID: shellPID, InnerSession: f[2], InnerPane: f[4], InnerServer: server,
-			Viewers: clients - 1,
+			Viewers: clients - 1, Title: f[13],
 		}
 	}
 	if viewer != nil && !seenViewer {
