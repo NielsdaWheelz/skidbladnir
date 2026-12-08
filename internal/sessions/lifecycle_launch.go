@@ -159,49 +159,62 @@ func (m *Manager) bindLaunchSelection(p LifecycleLaunchPermit) error {
 	return nil
 }
 
+// Resolve both identities in the same account, workspace and catalog read.
+func (m *Manager) resolveLaunchConversation(ctx context.Context, mode api.LaunchMode, c api.AgentConversation, cwd string, requireOpen bool) (*api.AgentConversation, string, error) {
+	var app, native string
+	var err error
+	if mode == api.LaunchNative {
+		app, native, err = m.nativeConversationIDs(ctx, c, cwd, requireOpen)
+	} else {
+		app, native, err = m.conversationIDs(ctx, c.Provider, c.Account, cwd, c.Thread, requireOpen)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	c.Thread = app
+	return &c, native, nil
+}
+
 // Exact reopen inherits its original interface. Resolve it before arming to
 // choose the right effect owner, then recheck the immutable receipt at dispatch.
 func (m *Manager) PrepareLifecycleAgent(ctx context.Context, generation string, request api.AgentLaunchRequest) (LifecycleLaunchPermit, error) {
 	if !api.ValidUUID(generation) || !request.ValidInterface() || request.Assignment != nil && !request.ValidAssignment(generation) {
 		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
 	}
+	var prior agentBirth
+	var err error
 	mode := request.Interface
 	if request.ResumeFrom != "" {
 		if !request.ValidExactResume(generation) {
 			return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
 		}
-		prior, err := m.readBirth(request.ResumeFrom)
+		prior, err = m.readBirth(request.ResumeFrom)
 		if err != nil || prior.Assignment != nil || prior.Settings == nil {
 			return LifecycleLaunchPermit{}, ErrRetainedUnavailable
 		}
-		mode, request.Profile, request.CWD = prior.Receipt.Interface, prior.Settings.Profile, prior.Settings.CWD
+		mode, request.CWD = prior.Receipt.Interface, prior.Settings.CWD
 	}
-	var err error
 	p := LifecycleLaunchPermit{Generation: generation}
-	if mode == api.LaunchNative {
-		p, err = m.PrepareLifecycleTerminal(ctx, generation)
-	} else if mode != api.LaunchManaged {
-		return p, ErrAgentLaunchProtocol
-	}
-	if err != nil {
-		return p, err
-	}
 	if c := request.Conversation; c != nil {
-		var app, native string
-		if mode == api.LaunchNative {
-			app, native, err = m.nativeConversationIDs(ctx, *c, request.CWD, true)
-		} else {
-			app, native, err = m.conversationIDs(ctx, c.Provider, c.Account, request.CWD, c.Thread, !request.RestoreArchive)
-		}
+		p.Conversation, p.NativeThread, err = m.resolveLaunchConversation(ctx, mode, *c, request.CWD, !request.RestoreArchive)
 		if err != nil {
-			return p, err
+			return LifecycleLaunchPermit{}, err
 		}
-		owner := *c
-		owner.Thread = app
-		p.Conversation, p.NativeThread = &owner, native
-		return p, nil
+		if request.ResumeFrom != "" {
+			if _, err := prior.exactSettings(*p.Conversation, p.NativeThread); err != nil {
+				return LifecycleLaunchPermit{}, err
+			}
+		}
 	}
-	if mode == api.LaunchManaged {
+	if mode == api.LaunchNative {
+		terminal, err := m.PrepareLifecycleTerminal(ctx, generation)
+		terminal.Conversation, terminal.NativeThread = p.Conversation, p.NativeThread
+		return terminal, err
+	}
+	if mode != api.LaunchManaged {
+		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
+	}
+	if p.Conversation == nil {
 		accountPinned := request.ExpectedAccount != "" && request.DefaultsRevision == ""
 		if request.ForkFrom == nil && request.DelegationModes == nil {
 			if _, _, err := m.resolveNewThread(&request); err != nil {

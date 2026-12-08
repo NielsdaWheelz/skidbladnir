@@ -101,19 +101,13 @@ func (m *Manager) observedNativeVisit(ctx context.Context, provider agentruntime
 // launchNative runs under the same host mutation gate as a managed birth.
 // The launch UUID is also the generation of the owned raw terminal, so a lost
 // tmux reply can be observed without issuing the launch a second time.
-func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b agentBirth, label group.Label, confirmed *tmux.ServerIdentity, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
+func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b agentBirth, label group.Label, confirmed *tmux.ServerIdentity, permit *LifecycleLaunchPermit, original *agentLaunchSettings) (api.AgentLaunchReceipt, error) {
 	id := b.Receipt.LaunchID
 	refuse := func(reason string) (api.AgentLaunchReceipt, error) {
 		b.Receipt.State, b.Receipt.Reason = "refused", reason
 		return b.Receipt, m.writeBirth(b)
 	}
-	var original *agentLaunchSettings
-	if r.ResumeFrom != "" {
-		prior, err := m.readBirth(r.ResumeFrom)
-		if err != nil || prior.Receipt.Interface != api.LaunchNative || prior.Receipt.State != "created" || !prior.matchesConversation(*r.Conversation) || !prior.Settings.exactReopenAllowed() {
-			return refuse("original_launch_settings_unverified")
-		}
-		original = prior.Settings
+	if original != nil {
 		r.Profile, r.CWD, r.Model, r.Effort = original.Profile, original.CWD, original.Model, original.Effort
 	}
 	ti := TerminalInput{CWD: r.CWD, NativeProfile: r.Profile, ExpectedAccount: r.ExpectedAccount, Model: r.Model, Effort: r.Effort, Parent: r.Parent, Admission: r.Admission, Group: label}

@@ -116,7 +116,15 @@ func (birth agentBirth) matchesConversation(conversation api.AgentConversation) 
 
 func (manager *Manager) exactLaunchSettings(id string, conversation api.AgentConversation) (*agentLaunchSettings, error) {
 	birth, err := manager.readBirth(id)
-	if err != nil || birth.Receipt.State != "created" || !birth.matchesConversation(conversation) || !birth.Settings.exactReopenAllowed() {
+	if err != nil {
+		return nil, errors.New("original_launch_settings_unverified")
+	}
+	return birth.exactSettings(conversation, "")
+}
+
+func (birth agentBirth) exactSettings(conversation api.AgentConversation, native string) (*agentLaunchSettings, error) {
+	if birth.Receipt.State != "created" || !birth.matchesConversation(conversation) || !birth.Settings.exactReopenAllowed() ||
+		native != "" && birth.Receipt.Interface == api.LaunchNative && birth.ResumeThread != native {
 		return nil, errors.New("original_launch_settings_unverified")
 	}
 	return birth.Settings, nil
@@ -743,36 +751,36 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
 	}
 	mode := request.Interface
+	var prior agentBirth
 	if request.ResumeFrom != "" {
-		original, e := manager.readBirth(request.ResumeFrom)
-		if e != nil || original.Assignment != nil {
+		if !request.ValidExactResume(id) {
+			return api.AgentLaunchReceipt{}, errors.New("invalid exact resume")
+		}
+		prior, err = manager.readBirth(request.ResumeFrom)
+		if err != nil || prior.Assignment != nil || prior.Settings == nil {
 			return api.AgentLaunchReceipt{}, errors.New("original launch unavailable")
 		}
-		mode = original.Receipt.Interface
+		mode = prior.Receipt.Interface
 	}
 	if permit != nil && (mode == api.LaunchManaged) != (permit.Server == (tmux.ServerIdentity{})) {
 		return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
 	}
-	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, Interface: mode, State: "unknown"}}
-	if mode == api.LaunchNative {
-		return manager.launchNative(ctx, request, birth, label, &confirmed, permit)
-	}
-	if request.SessionProtocol != api.ManagedSessionProtocol || manager.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol || manager.InstalledPassageProtocol(ctx) != api.PassageProtocol {
+	if mode == api.LaunchManaged && (request.SessionProtocol != api.ManagedSessionProtocol || manager.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol || manager.InstalledPassageProtocol(ctx) != api.PassageProtocol) {
 		if ctx.Err() != nil {
 			return api.AgentLaunchReceipt{}, ErrAgentLaunchPreflightUnavailable
 		}
 		return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
 	}
-
+	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, Interface: mode, State: "unknown"}}
 	var original *agentLaunchSettings
 	if request.ResumeFrom != "" {
-		if !request.ValidExactResume(id) {
-			return api.AgentLaunchReceipt{}, errors.New("invalid exact resume")
-		}
-		request.Conversation, err = manager.publicConversation(ctx, *request.Conversation, "", true)
+		var native string
+		request.Conversation, native, err = manager.resolveLaunchConversation(ctx, mode, *request.Conversation, prior.Settings.CWD, true)
 		if err == nil {
-			birth.Conversation = request.Conversation
-			original, err = manager.exactLaunchSettings(request.ResumeFrom, *request.Conversation)
+			original, err = prior.exactSettings(*request.Conversation, native)
+		}
+		if err == nil && permit != nil && (permit.Conversation == nil || *permit.Conversation != *request.Conversation || native != permit.NativeThread) {
+			err = errors.New("reserved conversation changed")
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -781,6 +789,13 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 			return birth.Receipt, manager.writeBirth(birth)
 		}
+		birth.Conversation = request.Conversation
+	}
+	if mode == api.LaunchNative {
+		return manager.launchNative(ctx, request, birth, label, &confirmed, permit, original)
+	}
+
+	if original != nil {
 		request = api.AgentLaunchRequest{
 			LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: request.SessionProtocol, Conversation: request.Conversation,
 			Profile: original.Profile, CWD: original.CWD, Model: original.Model, Effort: original.Effort,
