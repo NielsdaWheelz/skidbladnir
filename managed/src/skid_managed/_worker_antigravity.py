@@ -233,7 +233,7 @@ class AntigravityWorker:
         try:
             async with asyncio.timeout(2):
                 _, receipt = await self._acp.request("session/close", {"sessionId": self.thread_id})
-        except AcpResponseError as error:
+        except (AcpResponseError, TimeoutError) as error:
             raise ProtocolDefect("Stock did not confirm the exact conversation close") from error
         if receipt or saved != await asyncio.to_thread(begin_prompt, profile, self.thread_id):
             raise ProtocolDefect("The closed conversation archive did not match")

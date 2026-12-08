@@ -200,12 +200,12 @@ class ManagedProcess:
 
     async def finish_input(self) -> None:
         """Close stdin and require successful exit of the owned process."""
-        stream = self._process.stdin
-        if stream is None or stream.is_closing():
-            raise ProtocolDefect("The provider input already closed")
-        stream.close()
         try:
             async with asyncio.timeout(self._limits.termination_grace_seconds), self._lifecycle_lock:
+                stream = self._process.stdin
+                if self._exit is not None or stream is None or stream.is_closing():
+                    raise ProtocolDefect("The provider already exited or closed input")
+                stream.close()
                 result = await self._wait_locked(require_empty_group=True)
         except TimeoutError:
             raise ProtocolDefect("The provider exit deadline elapsed") from None
