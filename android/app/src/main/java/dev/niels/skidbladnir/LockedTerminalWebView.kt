@@ -309,7 +309,7 @@ internal class LockedTerminalWebView(
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             super.onPageStarted(view, url, favicon)
-            if (ready) markUnavailable()
+            if (binding.ready) markUnavailable()
         }
 
         override fun onReceivedError(
