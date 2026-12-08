@@ -144,7 +144,7 @@ func (client Client) readRawAnchors(ctx context.Context, generation string) (map
 	list := commandText("list-clients", args...)
 	if generation != "" {
 		target := "=" + generation
-		list = commandText("if-shell", "-F", "-t", target,
+		list = commandText("if-shell", "-F", "-t", target+":",
 			"#{==:#{session_name},"+formatLiteral(generation)+"}",
 			commandText("list-clients", append(args, "-t", target)...), "")
 	}
