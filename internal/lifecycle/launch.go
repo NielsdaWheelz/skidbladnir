@@ -99,7 +99,10 @@ func selectCreate(command api.CreateCommand) (launchSelection, error) {
 		s.original, s.saved = c.Prior, &c.Expected
 		s.options = api.AgentLaunchRequest{RunAs: c.RunAs}
 	case api.ResolveRecoveryCreate:
-		s.saved, s.choice = &c.Saved, &c
+		if !c.Valid() {
+			return s, ErrLaunchCommand
+		}
+		return launchSelection{saved: &c.Saved, choice: &c}, nil
 	default:
 		return s, ErrLaunchCommand
 	}

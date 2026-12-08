@@ -161,3 +161,20 @@ func TestRecoverySlotFences(t *testing.T) {
 		t.Fatalf("view revision=%d, slot revision=%d", revision, get().Revision)
 	}
 }
+
+func TestRecoveryChoiceUsesSlotLaunchSettings(t *testing.T) {
+	command := api.ResolveRecoveryCreate{
+		SessionID: api.RecoverySessionID(api.NewUUID()), ExpectedRevision: 7,
+		Saved: api.SavedAddress{Host: "mh-" + strings.Repeat("b", 32), Enrollment: "d-" + strings.Repeat("a", 32),
+			Conversation: api.AgentConversation{Provider: "Codex", Account: strings.Repeat("a", 64), Thread: api.NewUUID()}},
+	}
+	selected, err := selectCreate(command)
+	if err != nil || selected.choice == nil || *selected.choice != command ||
+		selected.saved == nil || *selected.saved != command.Saved || selected.options.ValidInterface() {
+		t.Fatalf("recovery command must wait for slot-owned options: %v", err)
+	}
+	command.ExpectedRevision = 0
+	if _, err := selectCreate(command); !errors.Is(err, ErrLaunchCommand) {
+		t.Fatalf("invalid recovery choice passed selection: %v", err)
+	}
+}
