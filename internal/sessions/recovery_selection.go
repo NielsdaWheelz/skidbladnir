@@ -291,7 +291,7 @@ func (m *Manager) recoveryNativeSettings(server tmux.ServerIdentity, p tmux.Pane
 			r.Target.IdentityToken != server.SessionToken(r.Target.TmuxID) || r.Open == nil || r.Open.Generation != p.Generation ||
 			birth.Account != s.Account || birth.Settings == nil || birth.Settings.Profile != string(s.Profile) {
 			born = false
-		} else if _, ok := birth.codexBirthBinding(); ok && birth.Settings.NativeCodexExplicitBypass {
+		} else if _, ok := birth.codexBirthBinding(); ok && birth.Settings.NativeCodexExplicitBypass && s.Revision >= birth.CodexOpenRevision {
 			held, err := m.readWriter(*birth.Conversation)
 			dispatch, _ := m.nativeCodexRoute(p.Generation)
 			if err == nil && held.NativeGeneration == p.Generation && held.PID == fg.PID && held.Start == fg.StartIdentity &&

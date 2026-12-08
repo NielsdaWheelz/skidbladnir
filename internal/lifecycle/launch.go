@@ -784,6 +784,9 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 	}
 	var effect sessions.LifecycleAgentResult
 	display := launchDisplay{name: selected.options.Profile, group: selected.label.String(), workspace: selected.options.CWD}
+	if selected.choice != nil && permit.RecoverySettings != nil {
+		display.name, display.workspace = permit.RecoverySettings.Profile, permit.RecoverySettings.CWD
+	}
 	shell := selected.shell != nil
 	if shell {
 		var binding api.OwnedBinding

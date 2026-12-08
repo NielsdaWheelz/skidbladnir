@@ -7,7 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 func TestRecoverySlotFences(t *testing.T) {
@@ -137,6 +141,43 @@ func TestRecoverySlotFences(t *testing.T) {
 	discard(false)
 	exec("UPDATE instance SET phase='ended' WHERE id=?", successor)
 	discard(false) // the successor dispatch remains reserved
+	server := tmux.ServerIdentity{Epoch: "v1-" + strings.Repeat("c", 32), PID: "14", StartTime: "15"}
+	generation := api.NewUUID()
+	binding := api.NewOwnedBinding(api.Target{TmuxID: "$1", PaneID: "%1", IdentityToken: server.SessionToken("$1")}, generation)
+	encoded, err = api.EncodeSessionBinding(binding)
+	must(err)
+	exec("UPDATE instance SET phase='active',binding=? WHERE id=?", encoded, successor)
+	var viewBefore int64
+	must(tx.QueryRowContext(ctx, "SELECT view_revision FROM meta").Scan(&viewBefore))
+	proof := sessions.RecoverySelection{
+		Server: server, Pane: "%1", CWD: live.CWD, Observed: true, Mode: "writable",
+		Profile: agentruntime.ProfileKey(live.Profile), Provider: agentruntime.ProviderCodex,
+		Account: live.Account, Thread: live.NativeThread, Producer: generation, Revision: 2, Report: origin,
+		Bindings: []api.SessionBinding{binding}, SettingsLaunch: generation,
+		Root:       process.Observation{PID: 16, StartIdentity: "17"},
+		Foreground: process.Observation{PID: 16, StartIdentity: "17"},
+	}
+	must(store.recordRecoveryOpen(ctx, tx, successor, live.CWD, sessions.LifecycleAgentResult{
+		Receipt: api.AgentLaunchReceipt{Interface: api.LaunchNative, State: "created", LaunchID: generation}, Binding: binding,
+		Conversation: &saved.Conversation, NativeThread: live.NativeThread,
+		RecoveredNative: &sessions.RecoveredNativeSelection{
+			Source:    sessions.RecoverySource{Server: server, BootID: api.NewUUID(), ProcessStartIdentity: "18"},
+			Selection: proof,
+		},
+	}))
+	var viewOpened int64
+	must(tx.QueryRowContext(ctx, "SELECT view_revision FROM meta").Scan(&viewOpened))
+	if viewOpened != viewBefore+1 {
+		t.Fatalf("opened native slot did not publish once: %d -> %d", viewBefore, viewOpened)
+	}
+	reopened := get()
+	if reopened.LiveSurface != api.RecoveryChat || reopened.Origin != proof.Origin() ||
+		reopened.NativePID != int(proof.Foreground.PID) || reopened.NativeStart != string(proof.Foreground.StartIdentity) ||
+		reopened.ProducerRevision != int64(proof.Revision) || reopened.Intent.Settings != generation ||
+		reopened.ObservationRevision != beforeClose.ObservationRevision+1 {
+		t.Fatalf("opened native slot did not replace predecessor evidence: %+v", reopened)
+	}
+	exec("UPDATE instance SET phase='ended' WHERE id=?", successor)
 	exec("UPDATE operation SET phase='ended' WHERE id=?", choose.ID)
 	discard(true)
 	exec("INSERT INTO writer_claim(provider,account,native_thread,conversation,instance) VALUES(?,?,?,?,?)", "codex", live.Account, live.NativeThread, live.AppThread, successor)
@@ -148,6 +189,7 @@ func TestRecoverySlotFences(t *testing.T) {
 	body, e = api.EncodeJSON(api.CloseCommand{Kind: api.DiscardRecovery, Pending: &ref})
 	must(e)
 	op(drop, "close", "closed", nil, body)
+	must(tx.QueryRowContext(ctx, "SELECT view_revision FROM meta").Scan(&viewBefore))
 	must(closeRecoverySession(ctx, tx, ref, drop))
 	discard(false)
 	slots, e := recoverySessions(ctx, tx)
@@ -157,8 +199,8 @@ func TestRecoverySlotFences(t *testing.T) {
 	}
 	var revision int64
 	must(tx.QueryRowContext(ctx, "SELECT view_revision FROM meta").Scan(&revision))
-	if revision != get().Revision {
-		t.Fatalf("view revision=%d, slot revision=%d", revision, get().Revision)
+	if revision != viewBefore+1 {
+		t.Fatalf("discard did not publish once: %d -> %d", viewBefore, revision)
 	}
 }
 

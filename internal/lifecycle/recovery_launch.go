@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -208,6 +210,30 @@ func (s *Store) recordRecoveryOpen(ctx context.Context, tx *sql.Tx, id api.Insta
 		}
 	} else if err != nil {
 		return err
+	}
+	if proof := effect.RecoveredNative; proof != nil {
+		sample, intent := proof.Selection, slot.Intent
+		subject, origin := sample.Subject(), sample.Origin()
+		if !proof.Source.Valid() || proof.Source.Server != sample.Server || sample.Pane != pane ||
+			!slices.Contains(sample.Bindings, effect.Binding) || subject == "" || origin == "" ||
+			sample.Foreground.StartIdentity == "" || sample.Revision > math.MaxInt64 ||
+			intent.Kind != "native" || intent.Reason != "" || intent.Profile != string(sample.Profile) ||
+			intent.Provider != sample.Provider.String() || intent.Account != sample.Account || intent.NativeThread != sample.Thread ||
+			effect.Conversation == nil || effect.Conversation.Thread != intent.AppThread {
+			return ErrBinding
+		}
+		if sample.SettingsLaunch != "" {
+			intent.Settings = sample.SettingsLaunch
+		}
+		intent.Evidence = "codex_receiver"
+		if sample.Mode == "registry" {
+			intent.Evidence = "claude_registry"
+		}
+		return changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET server=?,pane=?,destination='',pane_missing=0,
+			settings=?,evidence=?,live_executor=?,live_surface='chat',observed_at=?,subject=?,origin=?,host_boot=?,native_pid=?,native_start=?,
+			producer_revision=?,wait_key=?,revision=revision+1,observation_revision=observation_revision+1
+			WHERE id=? AND close_id IS NULL`, server, pane, intent.Settings, intent.Evidence, s.executor, time.Now().UnixMilli(),
+			subject, origin, proof.Source.BootID, sample.Foreground.PID, sample.Foreground.StartIdentity, sample.Revision, sample.WaitKey, slot.SessionID))
 	}
 	surface := api.RecoveryTerminal
 	if managed {

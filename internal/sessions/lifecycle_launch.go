@@ -359,7 +359,14 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 	return p, nil
 }
 
+// RecoveredNativeSelection is the successor's current foreground proof.
+type RecoveredNativeSelection struct {
+	Source    RecoverySource
+	Selection RecoverySelection
+}
+
 type LifecycleAgentResult struct {
+	RecoveredNative    *RecoveredNativeSelection
 	Receipt            api.AgentLaunchReceipt
 	Binding            api.SessionBinding
 	Conversation       *api.AgentConversation
@@ -461,9 +468,13 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 		return result, errWriterUnavailable
 	}
 	if permit.Destination != nil {
-		binding, err := m.recoveredNativeBinding(ctx, permit, receipt)
-		result.Binding = binding
-		return result, err
+		proof, err := m.recoveredNativeSelection(ctx, permit, receipt)
+		if err != nil {
+			return result, err
+		}
+		result.Binding = api.NewOwnedBinding(*receipt.Target, permit.Generation)
+		result.RecoveredNative = &proof
+		return result, nil
 	}
 	if receipt.Interface == api.LaunchNative {
 		if receipt.State == "created" && permit.Conversation != nil && strings.EqualFold(permit.Conversation.Provider, agentruntime.ProviderCodex.String()) {
@@ -553,40 +564,33 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 
 // A reserved placement is settled only by its own new birth with the exact
 // selected provider receiver still usable at observation time.
-func (m *Manager) recoveredNativeBinding(ctx context.Context, permit LifecycleLaunchPermit, receipt api.AgentLaunchReceipt) (api.SessionBinding, error) {
+func (m *Manager) recoveredNativeSelection(ctx context.Context, permit LifecycleLaunchPermit, receipt api.AgentLaunchReceipt) (RecoveredNativeSelection, error) {
 	d := permit.Destination
 	if !d.Valid() || permit.Server != d.Server || permit.Conversation == nil || !api.ValidUUID(permit.NativeThread) ||
 		receipt.Interface != api.LaunchNative || receipt.State != "created" || receipt.Open.Kind != "terminal" || receipt.Open.PaneID != d.Pane ||
 		receipt.Target.TmuxID != d.Session || receipt.Target.PaneID != d.Pane || receipt.Target.IdentityToken != d.Server.SessionToken(d.Session) || receipt.Open.Generation != permit.Generation {
-		return nil, errWriterUnavailable
-	}
-	owned, err := m.ObserveLifecycleTerminal(ctx, permit)
-	if err != nil || owned != api.NewOwnedBinding(*receipt.Target, permit.Generation) {
-		return nil, errors.Join(errWriterUnavailable, err)
-	}
-	if permit.Conversation.Provider == agentruntime.ProviderCodex.String() {
-		if m.codexVisitOpen(ctx, *permit.Conversation, permit.NativeThread, receipt.Target, permit.Generation) {
-			return owned, nil
-		}
-		return nil, errWriterUnavailable
+		return RecoveredNativeSelection{}, errWriterUnavailable
 	}
 	live, err := m.observeRecoverySelections(ctx, d.Pane)
 	if err != nil {
-		return nil, err
+		return RecoveredNativeSelection{}, err
 	}
 	held, err := m.readWriter(*permit.Conversation)
-	if err != nil || held.NativeGeneration != permit.Generation || held.NativeThread != permit.NativeThread || held.Target == nil || *held.Target != *receipt.Target {
-		return nil, errors.Join(errWriterUnavailable, err)
+	if err != nil || held.NotStarted || held.Boot != live.Source.BootID || held.LaunchID != permit.Generation || held.NativeGeneration != permit.Generation ||
+		held.NativeThread != permit.NativeThread || held.Target == nil || *held.Target != *receipt.Target {
+		return RecoveredNativeSelection{}, errors.Join(errWriterUnavailable, err)
 	}
+	binding := api.NewOwnedBinding(*receipt.Target, permit.Generation)
 	for _, sample := range live.Selections {
-		if sample.Server == d.Server && sample.Pane == d.Pane && slices.Contains(sample.Bindings, api.SessionBinding(owned)) &&
+		usable := sample.Provider == agentruntime.ProviderCodex && sample.Mode == "writable" && sample.SettingsLaunch == permit.Generation ||
+			sample.Provider == agentruntime.ProviderClaude && sample.Mode == "registry"
+		if usable && sample.Server == d.Server && sample.Pane == d.Pane && slices.Contains(sample.Bindings, api.SessionBinding(binding)) &&
 			sample.Observed && sample.Reason == "" && sample.Foreground.PID == held.PID && sample.Foreground.StartIdentity == held.Start &&
-			sample.Thread == permit.NativeThread && permit.Conversation.MatchesAccount(sample.Provider.String(), sample.Account) &&
-			sample.Provider == agentruntime.ProviderClaude && sample.Mode == "registry" {
-			return owned, nil
+			sample.Thread == permit.NativeThread && permit.Conversation.MatchesAccount(sample.Provider.String(), sample.Account) {
+			return RecoveredNativeSelection{Source: live.Source, Selection: sample}, nil
 		}
 	}
-	return nil, errWriterUnavailable
+	return RecoveredNativeSelection{}, errWriterUnavailable
 }
 
 // PresentCodexOpen returns the current action for a saved native Codex operation.
