@@ -1961,12 +1961,12 @@ internal class SkidbladnirController(
                 }
             }
             val failure = (result as? GatewayResult.Failure)?.failure
-            val done = result is GatewayResult.Success || failure != null && gatewayRefusedBeforeDispatch(failure) ||
+            val refusedOrEnded = failure != null && gatewayRefusedBeforeDispatch(failure) ||
                 (failure as? GatewayFailure.Api)?.wireCode == "ShellLaunchEnded"
-            if (done) shellLaunchKeys.edit().remove(localKey).apply()
+            if (refusedOrEnded) shellLaunchKeys.edit().remove(localKey).apply()
             val current = state as? SkidbladnirUiState.Terminal
             val finished = current?.takeIf { it.shellLaunch == launch }?.copy(
-                shellPending = false, shellLaunch = launch.takeUnless { done }, stagedShellPage = null,
+                shellPending = false, shellLaunch = launch.takeUnless { refusedOrEnded }, stagedShellPage = null,
             )
             if (current?.attempt !== source.attempt || finished == null) {
                 if (finished != null) state = finished
@@ -1989,6 +1989,7 @@ internal class SkidbladnirController(
                         openedShellPage = current.stagedShellPage?.takeIf { it === page },
                     )
                     if (state === current) state = finished
+                    else if (state is SkidbladnirUiState.Terminal) shellLaunchKeys.edit().remove(localKey).apply()
                 }
                 is GatewayResult.Failure -> {
                     state = finished
