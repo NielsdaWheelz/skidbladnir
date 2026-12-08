@@ -14,6 +14,7 @@ owner, 2026-12-08. each cost is under [costs accepted](#costs-accepted).
 - no count flash. the count ticks and the existing five-second `undo settle` caption is the feedback.
 - every row's text starts on the name lane. the gutter fix covers all row kinds and lands first.
 - heading: column 2, quiet bold label, plain quiet count, no chevron, no group suffix.
+- `x` keeps the [full-terminal close review](session-shortcuts.md) introduced on main. cancel restores the browser on the same shelf line and selected key.
 
 ## target
 
@@ -44,6 +45,8 @@ vertical order: live work and pending changes → gap → shelf → usage → st
 - **history entry** from the continuation is unchanged: it reads 35 rows and lands after the last shown chat, so `n` is exact.
 
 ## invariants
+
+these hold while the browser is painted.
 
 1. **bottom.** when `s > 0` the last shelf row is on the last line above usage. no key, refresh, fold or scroll moves it. it moves only with usage: a fold that hides usage (chat preview, usage pages) lowers it by the usage height.
 2. **heading.** the heading is placed whenever `s > 0`. it is the first shelf line.
@@ -121,7 +124,7 @@ red, green, refactor, delete. on macbook with dev-server's `scripts/rehearse-wor
 
 1. folded, sparse list: `settled 3` in column 2 on the last line above usage, at 28 columns and full width.
 2. thirty live rows in twelve list-body lines: the heading holds that line while live rows scroll above it.
-3. heading line is identical before, during and after `?`, `n`, `N`, `x` and `r`. a chat preview and the usage pages lower it by the usage height and restore it. with the drawer open at 80×24, `n` and `N` open, the fold leaves only the heading, and closing restores the chats and the cursor's key.
+3. heading line is identical before, during and after `?`, `n`, `N` and `r`. `x` lends the terminal to close review. cancel confirms nothing and restores the shelf on the same line with the same selected key. a chat preview and the usage pages lower the shelf by the usage height and restore it. with the drawer open at 80×24, `n` and `N` open, the fold leaves only the heading, and closing restores the chats and the cursor's key.
 4. for `B` in 3, 4, 5, 6, 18, 40 and `T` in 0, 1, 2, 12, 40: shelf rows, `k` and `n` match the arithmetic. the continuation lands history on chat `k+1`; escape returns to it.
 5. one down-arrow from the last live row selects the heading across any gap. gap cells ignore a click. a click anywhere on the heading text toggles, and pane navigation reaches the heading.
 6. `B = 3`: no heading. `shift+r` opens history.
@@ -144,6 +147,7 @@ phone. right sidebar. agent history layout. catalog, wire, storage. working or s
 - the heading can no longer be scrolled away.
 - the heading drops by the usage height while a chat preview or a usage page hides usage. usage stays between the shelf and status, as decided for window notices.
 - opening a fold shuts the drawer for the fold's duration.
+- full-terminal close review hides the entire browser while it owns the terminal. the shelf returns when the browser does.
 - usage pages lose one line. the key map can cover one more live line to preserve its usual binding window while the shelf is visible.
 - section headings and spacers yield to live rows when they would leave a hole in the scrolled list.
 - the shelf exposes preview and verified open, not visibility actions. full history keeps visibility.
