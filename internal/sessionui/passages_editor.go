@@ -1102,11 +1102,14 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		return
 	}
 	p.sending = false
+	delivery := p.local.Delivery
+	command := p.local.CommandID == msg.action
+	resolve := command && explicitResolve(delivery.Segments)
 	if msg.err != nil || msg.delivery.Receipt == nil {
 		var failure *fleetclient.Failure
 		if msg.method == http.MethodPut && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
 			p.fail(reviewError(msg.err))
-			if p.local.CommandID == msg.action && !p.keepRejectedCommand(msg.action, p.local.Delivery.Segments) {
+			if command && !resolve && !p.keepRejectedCommand(msg.action, delivery.Segments) {
 				return
 			}
 			p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
@@ -1117,7 +1120,6 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		return
 	}
 	receipt := msg.delivery.Receipt
-	delivery := p.local.Delivery
 	if msg.delivery.Input.GoalCommand != delivery.GoalCommand || receipt.State == "applied" && (!delivery.GoalCommand || receipt.NativeID == "") ||
 		delivery.GoalCommand && (receipt.State == "accepted" || receipt.State == "steered") ||
 		msg.delivery.Input.CompactCommand != delivery.CompactCommand || msg.delivery.Input.CompactBeforeSend != delivery.CompactBeforeSend || msg.delivery.Input.FreshContext != delivery.FreshContext ||
@@ -1146,7 +1148,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	switch receipt.State {
 	case "accepted", "steered", "queued", "applied":
 		files := p.composerAttachments(delivery.Scope == "note")
-		if receipt.State == "queued" && p.local.CommandID != msg.action {
+		if receipt.State == "queued" && !command {
 			p.local.QueuedAttachments = append(slices.Clone(p.local.QueuedAttachments), passageQueuedAttachments{
 				Action: msg.action, Digest: receipt.Digest, Target: delivery.Target, Epoch: delivery.Epoch,
 				Scope: delivery.Scope, Files: *files, ThreadReferences: delivery.ThreadReferences, FreshContext: delivery.FreshContext,
@@ -1157,13 +1159,15 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		if len(delivery.Attachments) != 0 {
 			*files = nil
 		}
-		if p.local.CommandID != msg.action && p.local.Delivery.Scope == "note" && slices.EqualFunc(p.local.Note, p.local.Delivery.Segments, passageSameSegment) {
+		if !command && delivery.Scope == "note" && slices.EqualFunc(p.local.Note, delivery.Segments, passageSameSegment) {
 			p.local.Note, p.local.NoteThreads, p.local.NoteCaret, p.note = nil, nil, 0, false
 		}
 		if p.local.Delivery.Scope == "main" {
 			p.local.WaitRevision = p.local.Delivery.EditorRevision
 		}
-		if receipt.State == "applied" {
+		if resolve {
+			p.receipt("asked the agent to resolve conflicts")
+		} else if receipt.State == "applied" {
 			p.receipt(cmp.Or(receipt.Reason, "goal command applied"))
 		} else if receipt.State != "queued" && receipt.Reason != "next_turn" && receipt.AcceptedItem == "" {
 			p.fail("sent · citation link pending")
@@ -1178,14 +1182,14 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 				p.appendResult(" · " + modeUnavailableLabel(receipt.Reason))
 			}
 		}
-		if p.local.CommandID == msg.action && !p.keepRejectedCommand(msg.action, delivery.Segments) {
+		if command && !resolve && !p.keepRejectedCommand(msg.action, delivery.Segments) {
 			return
 		}
 		if len(p.local.FollowUp) > 0 {
 			p.appendResult(" · use /restore-words to add your new words")
 		}
 	case "unknown":
-		if p.local.CommandID == msg.action {
+		if command {
 			p.fail("command outcome unknown · choose check delivery")
 			return
 		}
@@ -1373,10 +1377,42 @@ func (p *passageView) typedCommand(name, arg string) tea.Cmd {
 		p.fail(cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes["queue"]), "compaction unavailable"))
 		return nil
 	}
+	return p.sendExplicit(text, api.ReviewDeliveryRequest{CompactCommand: compact, GoalCommand: name == "goal"})
+}
+
+const resolveCheckoutMessage = "resolve the merge conflicts in this checkout."
+
+// Other explicit deliveries are user-authored slash commands.
+func explicitResolve(segments []api.ReviewSegment) bool {
+	return len(segments) == 1 && segments[0].Text != nil && *segments[0].Text == resolveCheckoutMessage
+}
+
+func (p *passageView) resolveCheckoutConflicts() tea.Cmd {
+	if !p.visible() || p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) || !p.candidatePage() ||
+		p.latest.WorkspaceCWD == "" {
+		p.fail("message controls unavailable")
+		return nil
+	}
+	if p.sending || p.local.Delivery != nil || p.sendAfterEdit != nil {
+		p.fail("delivery pending · choose check delivery")
+		return nil
+	}
+	if !slices.Contains(p.latest.Modes, "direct") {
+		p.fail(cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes["direct"]), "this session cannot send directly"))
+		return nil
+	}
+	return p.sendExplicit(resolveCheckoutMessage,
+		api.ReviewDeliveryRequest{Interactive: p.latest.Target.Foreground.Provider == "Antigravity"})
+}
+
+// A command has its own literal input and owns neither composer.
+func (p *passageView) sendExplicit(text string, request api.ReviewDeliveryRequest) tea.Cmd {
 	target := *p.latest.Target
+	request.SessionProtocol, request.Target, request.Session = api.ManagedSessionProtocol, target, &target.Session
+	request.Scope, request.Mode = "note", "direct"
+	request.ObservedRoot, request.Epoch = p.latest.CurrentRoot, p.latest.Epoch
+	request.Segments = []api.ReviewSegment{{Text: &text}}
 	id := newUUID()
 	p.local.CommandID = id
-	return p.sendDelivery(id, &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session,
-		Scope: "note", Mode: "direct", ObservedRoot: p.latest.CurrentRoot, Epoch: p.latest.Epoch, Segments: []api.ReviewSegment{{Text: &text}},
-		CompactCommand: compact, GoalCommand: name == "goal"})
+	return p.sendDelivery(id, &request)
 }

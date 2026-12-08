@@ -65,15 +65,13 @@ func statusHintRoom(width, count int) int {
 	return width
 }
 
-func (m *model) footer() windowFooter {
-	if p := m.managed; p != nil {
-		return measureFooter(p.height, false)
-	}
-	return m.browserFooter()
-}
+func (m *model) footer() windowFooter { return m.browserFooter() }
 
 func (m *model) browserFooter() windowFooter {
-	if s := m.rail.state; m.rail.visit != nil && s.Live {
+	if m.standalone {
+		return measureFooter(m.height, false)
+	}
+	if s := m.rail.state; m.hasStage() {
 		f := measureFooter(s.Rows, false)
 		if status := s.Stage.Top + s.Stage.Height; status < f.status {
 			f.caption, f.status = f.status, status
@@ -84,16 +82,15 @@ func (m *model) browserFooter() windowFooter {
 }
 
 func (m *model) inspectionSize() (int, int) {
-	if p := m.managed; p != nil {
-		return p.width, m.footer().body()
+	left, _, width, height := m.stage()
+	switch {
+	case m.managed != nil:
+		return width, height
+	case m.hasStage():
+		return max(0, left-1), m.footer().body()
+	default:
+		return m.width, m.footer().body()
 	}
-	if s := m.rail.state; m.rail.visit != nil && s.Live {
-		if s.Stage.Left == 0 {
-			return 0, 0
-		}
-		return s.Stage.Left - 1, m.footer().body()
-	}
-	return m.width, m.footer().body()
 }
 
 type frame struct {
@@ -122,7 +119,7 @@ func (m *model) chrome() frame {
 	f.strip = m.height >= 4 && m.width >= 6
 	f.blank = m.height >= 12 && f.strip
 	// The table draws the tab bar under the strip; beside a visit it is the session's.
-	f.bar = m.height >= 5 && f.strip && m.rail.visit == nil && m.tabbed()
+	f.bar = m.height >= 5 && f.strip && !m.hasStage() && m.tabbed()
 	for _, drawn := range [...]bool{f.strip, f.bar, f.blank} {
 		if drawn {
 			f.body--
@@ -520,7 +517,7 @@ func (m *model) tableLines(f frame) []line {
 		lip := span{text: " "}
 		if selected {
 			lip = span{text: "▌", role: goldRole}
-			if m.rail.state.StageKeys {
+			if m.keysOwner() == keysTenant {
 				lip = span{text: "▏", role: quietRole}
 			}
 		}
@@ -587,9 +584,9 @@ func (m *model) tableLines(f frame) []line {
 				}
 			}
 		}
-		if visit := m.rail.visit; visit != nil && !(selected && m.guest) && row.Session.Ref.SessionEqual(visit.ref) {
+		if shown := m.shown(); !shown.ref.IsZero() && !(selected && m.guest) && row.Session.Ref.SessionEqual(shown.ref) {
 			role := quietRole
-			if m.rail.state.StageKeys {
+			if m.keysOwner() == keysTenant {
 				role = goldRole
 			}
 			finished = append(finished, span{text: strings.Repeat(" ", max(0, f.rowWidth-1-finished.width()))}, span{text: "▐", role: role})

@@ -193,5 +193,5 @@ func (m *model) acceptBrowserCheckout(msg browserCheckoutRead) tea.Cmd {
 		return nil
 	}
 	report := msg.result.Value.(checkout.Report)
-	return m.runSideKey(sideDiff, &sideReport{Report: report, ref: msg.row.ref})
+	return m.runSideKey(sideDiff, &sideReport{Report: report, shown: shownKey{ref: msg.row.ref}})
 }

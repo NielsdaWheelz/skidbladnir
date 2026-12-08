@@ -65,25 +65,25 @@ func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.
 }
 
 func (p *passageView) recheckDiff() {
-	if p.diff != nil && p.diff.fileEpoch != "" && (p.diff.fileEpoch != p.latest.Epoch || !p.workCurrent || p.diff.workspace != p.latest.WorkspaceCWD) {
-		p.diff = nil
-		p.fail("diff scope changed · reopen")
-	}
-	if p.diff == nil || p.diff.request.Epoch == "" {
+	m := p.diff
+	if m == nil {
 		return
 	}
-	req, page := p.diff.request, p.latest
-	kind := req.Kind
-	if kind == "workspace-file" {
-		kind = api.ReviewWorkspaceFileCapability
+	changed := m.scope != nil && !p.diffHasWriter()
+	if req, page := m.request, p.latest; req.Epoch != "" {
+		kind := req.Kind
+		if kind == "workspace-file" {
+			kind = api.ReviewWorkspaceFileCapability
+		}
+		changed = changed || !p.canReadDiff(kind) || page.Epoch != req.Epoch || *page.Conversation != *req.Conversation ||
+			req.WorkspaceCWD != "" && (!p.workCurrent || page.WorkspaceCWD != req.WorkspaceCWD)
 	}
-	if !p.canReadDiff(kind) || page.Epoch != req.Epoch || *page.Conversation != *req.Conversation ||
-		req.WorkspaceCWD != "" && (!p.workCurrent || page.WorkspaceCWD != req.WorkspaceCWD) {
-		if p.diff.visualCancel != nil {
-			p.diff.visualCancel()
+	if changed {
+		if m.visualCancel != nil {
+			m.visualCancel()
 		}
 		p.fail("diff scope changed · reopen")
-		if q := p.diff.quote; q != nil && q.text != "" {
+		if q := m.quote; q != nil && q.text != "" {
 			p.keptCodeNote = q.text
 			p.appendResult(" · note kept for the next lines")
 		}
@@ -120,7 +120,7 @@ func (m *checkoutDiff) selectedFile() (api.ReviewSource, bool) {
 		}
 		s.Worktree, s.NewPath = "", rel
 	}
-	return s, (m.fileEpoch != "" && m.request.File != nil && s.NewPath == m.request.File.Path || m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && s.NewPath != ""
+	return s, (m.scope != nil && m.request.File != nil && s.NewPath == m.request.File.Path || m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && s.NewPath != ""
 }
 
 func (m *checkoutDiff) inWorkspace(source api.ReviewSource) bool {
@@ -135,7 +135,7 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 	m := p.diff
 	source, file := m.selectedFile()
 	folder := key == "O"
-	if !folder && (!file || !m.inWorkspace(source)) || p.latest.Target == nil || (p.latest.Epoch == "" || p.latest.Epoch != m.request.Epoch && p.latest.Epoch != m.fileEpoch) || m.workspace != p.latest.WorkspaceCWD {
+	if !folder && (!file || !m.inWorkspace(source)) || !p.diffHasWriter() {
 		return nil
 	}
 	if key == "enter" {
@@ -144,7 +144,7 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 		}
 		return p.openWorkspaceFile(source.NewPath, source.Worktree, m)
 	}
-	if !p.diffHasWriter() || !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
+	if !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
 		return nil
 	}
 	if folder {
@@ -162,6 +162,9 @@ func (p *passageView) openWorkspaceFile(path, tree string, parent *checkoutDiff)
 	p.diff = &checkoutDiff{owner: p, ground: p.ground, ctx: p.ctx, ref: p.ref, client: p.client, request: request,
 		book: capturedPage(api.ReviewPage{}), width: p.width, height: p.height, parent: parent,
 		workspace: page.WorkspaceCWD}
+	if parent != nil {
+		p.diff.scope = parent.scope
+	}
 	return p.diff.fetch("")
 }
 
@@ -181,9 +184,13 @@ func editorLabel(r *passageWorkReceipt) string {
 
 func (p *passageView) diffHasWriter() bool {
 	m := p.diff
-	return m != nil && p.latest.Target != nil && p.workScope(*p.latest.Target, p.latest.Epoch) &&
-		m.workspace != "" && m.workspace == p.latest.WorkspaceCWD &&
-		(m.request.Epoch == p.latest.Epoch || m.fileEpoch == p.latest.Epoch)
+	if m == nil || m.workspace == "" || m.workspace != p.latest.WorkspaceCWD {
+		return false
+	}
+	if m.scope != nil {
+		return p.workScope(m.scope.target, m.scope.epoch)
+	}
+	return p.latest.Target != nil && p.workScope(*p.latest.Target, m.request.Epoch)
 }
 
 // Reopened readers use the journaled action. The named receipt lookup also

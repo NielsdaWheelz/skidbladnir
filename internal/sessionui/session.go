@@ -52,6 +52,11 @@ type searchMsg struct {
 type revealMsg struct{ generation int }
 
 type model struct {
+	listKeys              bool
+	chatPaint             stagePaint
+	chatMouse             tea.MouseMsg
+	chatPress             *stagePress
+	chromePress           bool
 	triage                triageNotice
 	launches              []*desktopLaunch
 	recapFocus            *desktopReviewFocus
@@ -217,10 +222,17 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if motion, ok := message.(tea.MouseMotionMsg); !ok || motion.Button != tea.MouseNone || m.chatPress != nil {
+		m.chatPaint = stagePaint{}
+	}
 	if m.status.updateClock(message, time.Now()) {
 		return m, m.status.wake(m.statusForeground())
 	}
+	previousFold := m.fold.kind
 	defer func() {
+		if m.managed != nil && previousFold != m.fold.kind {
+			m.listKeys = m.fold.kind != foldNone
+		}
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
 			m.status.inspection = nil
 		}
@@ -313,7 +325,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, cmd
 	}
 	if command, handled := m.updateReader(message); handled {
-		return m, command
+		return m, tea.Batch(command, m.followSide())
 	}
 	if m.standalone {
 		switch message.(type) {
@@ -387,6 +399,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.acceptCheckout(message)
 	case sideActionMsg:
 		command = m.acceptSideAction(message)
+	case sideResolveReady:
+		command = m.admitSideResolve(message)
 	case sidePollMsg:
 		if message.shown == m.side.shown && message.shown == m.shown() {
 			s := &m.side

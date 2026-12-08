@@ -762,7 +762,7 @@ func visibleBindings(entries []key) []key {
 }
 
 func (m *model) keyHints(width int) line {
-	if m.rail.state.StageKeys {
+	if m.keysOwner() == keysTenant {
 		return appendHint(nil, key{show: "ctrl+] then d", label: "return to sessions"})
 	}
 	entries := visibleBindings(m.keys())

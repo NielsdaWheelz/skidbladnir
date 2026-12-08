@@ -401,6 +401,9 @@ func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 func (m *model) tabbed() bool { return m.rail.tabs != ([9]browserRowKey{}) }
 
 func (m *model) stage() (left, top, width, height int) {
+	if m.standalone {
+		return 0, 0, m.width, max(0, m.height-2)
+	}
 	r := m.rail.state.Stage
 	return r.Left, r.Top, r.Width, r.Height
 }
@@ -410,7 +413,7 @@ func (m *model) stageFits() bool { return m.rail.state.Stage.Fits() }
 // onBar is whether cell x, y is on the tab bar over a visit's session.
 func (m *model) onBar(x, y int) bool {
 	left, top, width, _ := m.stage()
-	return m.rail.visit != nil && y < top && x >= left && x < left+width
+	return m.hasStage() && y < top && x >= left && x < left+width
 }
 
 // The command result is not a layout or input verdict. An acknowledged or
@@ -449,7 +452,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.revokePaneOpening()
 	}
 	m.width, m.height = state.Columns, state.Rows
-	if state.Live {
+	if state.Live || m.managed != nil {
 		m.width = compositor.RailColumns
 	}
 	resized := m.sizeReader()
@@ -631,13 +634,17 @@ func (m *model) paintGround() tea.Cmd {
 
 // Revealing the count gives the rail the keys without opening another session.
 func (m *model) revealFamily(ref fleetclient.Reference) tea.Cmd {
-	current := m.rail.visit
-	if current == nil || !current.ref.SessionEqual(ref) || !m.showFamily(ref) {
+	if !m.shown().ref.SessionEqual(ref) || !m.showFamily(ref) {
 		m.fail(listingChanged)
 		return nil
 	}
 	m.scrollToFirstChild()
-	if m.nav != nil || !m.rail.state.StageKeys {
+	if m.managed != nil {
+		m.nav, m.listKeys = nil, true
+		return nil
+	}
+	current := m.rail.visit
+	if current == nil || m.nav != nil || !m.rail.state.StageKeys {
 		return nil
 	}
 	client := m.rail.client

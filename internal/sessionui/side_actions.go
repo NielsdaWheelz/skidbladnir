@@ -41,6 +41,11 @@ type sideActionMsg struct {
 	result fleetclient.Result
 }
 
+type sideResolveReady struct {
+	action *sideAction
+	shown  shownKey
+}
+
 type sidePollMsg struct{ shown shownKey }
 
 func (m *model) checkoutShortcutRefusal() string {
@@ -258,8 +263,11 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 					Code: "CheckoutChanged", Dispatch: "not_sent", Message: "checkout changed. click again.",
 				}}}
 			}
+			if !target.shown.native {
+				return sideResolveReady{action, target.shown}
+			}
 			result := client.Execute(ctx, fleetclient.Request{
-				Operation: "send", Ref: target.ref, Text: "resolve the merge conflicts in this checkout.",
+				Operation: "send", Ref: target.ref, Text: resolveCheckoutMessage,
 			})
 			return sideActionMsg{action, result}
 		}
@@ -267,6 +275,24 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	return func() tea.Msg {
 		return sideActionMsg{action, client.CheckoutSteps(ctx, target.ref, target.folder, target.branch, []string{target.value}, target.reviewTarget)}
 	}
+}
+
+func (m *model) admitSideResolve(ready sideResolveReady) tea.Cmd {
+	if m.side.action != ready.action || m.shown() != ready.shown || m.side.shown != ready.shown {
+		return nil
+	}
+	p := m.managed
+	if p == nil || p.latest.WorkspaceCWD != ready.action.folder || m.status.operation != ready.action.operation {
+		m.side.action = nil
+		m.side.owe()
+		return nil
+	}
+	command := p.resolveCheckoutConflicts()
+	if command == nil {
+		m.side.action = nil
+		m.side.owe()
+	}
+	return command
 }
 
 func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {

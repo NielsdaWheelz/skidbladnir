@@ -72,8 +72,11 @@ func (p *passageView) requestProjectAction(op string, row api.ProjectAction) tea
 			if inventory.OK {
 				for _, session := range inventory.Value.(fleetclient.Peer).Sessions {
 					for _, pane := range session.RawPanes {
-						if pane.Generation == view.Run.ID {
-							ev.created = &shellChoice{view.Run.Name + " · " + pane.PaneID, session.RawTerminal(pane)}
+						if pane.Generation != view.Run.ID {
+							continue
+						}
+						if target, ok := drawerTarget(session, pane); ok {
+							ev.created = &shellChoice{view.Run.Name + " · " + pane.PaneID, target}
 							return ev
 						}
 					}

@@ -99,7 +99,6 @@ type passageView struct {
 	clickedFigure                    *passageFigureButton
 	figureButton                     passageFigureButton
 	promptHit                        promptHint
-	promptClick                      promptHint
 	triage                           *triageNotice
 	pasteTarget                      string
 	pasteSequence                    int
@@ -167,8 +166,6 @@ type passageView struct {
 	searching                        bool
 	jumpBack                         bool
 	chips                            []passageChip
-	shelfFirst                       int
-	shelfRows                        int
 	composerY                        int
 	browser                          *model
 	sourceProblem                    string
@@ -177,9 +174,6 @@ type passageView struct {
 	pointerHits                      []passageHit
 	pointerPress, pointerPainted     passageHit
 	pointerPressChanged              bool
-	paneItems                        []navItem
-	paneWork                         bool
-	paneHeading                      int
 	appViewer                        context.CancelFunc
 	ctx                              context.Context
 	cancel                           context.CancelFunc
@@ -223,8 +217,6 @@ type passageView struct {
 	startX                           int
 	startY                           int
 	textW                            int
-	shelfX                           int
-	shelfY                           int
 	readButtons                      []readingButton
 	clickedRead                      readingButton
 	pressedRead                      readingButton
@@ -293,7 +285,7 @@ func (p *passageView) result(message string, failed bool) {
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &passageView{now: time.Now, triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
-		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1}
+		leave: tea.Quit, stateDir: client.StateDirectory()}
 	return p
 }
 
@@ -555,6 +547,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyPressMsg:
 			if value.String() == "ctrl+]" && p.browser.nav == nil {
 				p.diff = nil
+				p.browser.side.owe()
 				return p, p.key(value)
 			}
 			if value.String() == "ctrl+c" || value.String() == "ctrl+]" {
@@ -800,7 +793,18 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passageEditResponse:
 		return p, p.settleEdit(event)
 	case passageSendResponse:
+		resolving := event.action == p.local.DeliveryID && p.local.Delivery != nil &&
+			p.local.CommandID == event.action && explicitResolve(p.local.Delivery.Segments)
 		p.settleDelivery(event)
+		if a := p.browser.side.action; resolving && p.visible() && a != nil && a.verb == "resolve" && event.statusOperation == a.operation && p.local.DeliveryID == "" {
+			a.pending = false
+			if receipt := event.delivery.Receipt; receipt != nil && (receipt.State == "accepted" || receipt.State == "steered") {
+				a.asked = p.browser.now
+			} else {
+				a.refused = true
+			}
+			p.browser.side.owe()
+		}
 		if event.view == p && p.visible() {
 			return p, p.read(passageLatest, "", nil)
 		}
@@ -1063,7 +1067,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			}
 			return v.open()
 		default:
-			v.scroll(key.String(), max(1, p.height-6))
+			v.scroll(key.String(), max(1, p.height-4))
 		}
 		return nil
 	}
@@ -1072,7 +1076,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			v.cancel()
 			p.attachmentPreview = nil
 		} else {
-			v.scroll(key.String(), max(1, p.height-6))
+			v.scroll(key.String(), max(1, p.height-4))
 		}
 		return nil
 	}
@@ -1117,9 +1121,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		case "down":
 			detail.top++
 		case "pgup":
-			detail.top = max(0, detail.top-max(1, p.height-7))
+			detail.top = max(0, detail.top-max(1, p.height-5))
 		case "pgdown":
-			detail.top += max(1, p.height-7)
+			detail.top += max(1, p.height-5)
 		}
 		return nil
 	}

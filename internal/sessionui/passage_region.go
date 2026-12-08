@@ -172,6 +172,14 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			r.page.Editor.Revision < p.latest.Editor.Revision {
 			r.page.Editor, r.page.EditorRevision = p.latest.Editor, p.latest.EditorRevision
 		}
+		if p.visible() {
+			switch {
+			case p.latest.WorkspaceCWD != r.page.WorkspaceCWD:
+				p.browser.side.invalidate()
+			case p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working":
+				p.browser.side.owe()
+			}
+		}
 		p.latest = r.page
 		if p.journal == "" && !p.localUnavailable && p.workCurrent && p.latest.Editor != nil {
 			p.readLocal()
@@ -537,13 +545,6 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		if event.Button != tea.MouseLeft {
 			return nil
 		}
-		if p.promptClick.text.RunID != "" {
-			if p.promptClick == p.promptHit {
-				cmd, _ := p.takePrompt(false)
-				return cmd
-			}
-			return nil
-		}
 		if hit := passageHitAt(p.pointerHits, m.X, m.Y); hit.target.kind != 0 || painted.target.kind != 0 {
 			if hit != painted {
 				p.fail(listingChanged)
@@ -567,16 +568,6 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				return nil
 			}
 			p.pressedRead = button
-			return nil
-		}
-		if p.onShelf(m.X) && m.Y >= p.shelfY && m.Y < p.shelfY+p.shelfRows {
-			p.row, p.focus = p.shelfFirst+m.Y-p.shelfY, passageShelf
-			if m.X < p.shelfX+3 {
-				return p.jump(p.shelf[p.row])
-			}
-			return nil
-		}
-		if p.onShelf(m.X) {
 			return nil
 		}
 		if m.X >= p.startX && m.X < p.startX+p.textW && m.Y >= p.composerY && p.composerY >= 0 {
@@ -616,14 +607,11 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			if event.Button != tea.MouseLeft || !pressed.contains(m.X, m.Y) {
 				return nil
 			}
-			p.paint()
 			if p.pointerPressChanged || pressed != painted || pressed != passageHitAt(p.pointerHits, m.X, m.Y) {
 				p.fail(listingChanged)
 				return nil
 			}
 			switch pressed.target.kind {
-			case pointerPassageModel:
-				return p.openModel()
 			case pointerPassageBack:
 				if p.previous != nil && p.previous == pressed.history {
 					return p.back()

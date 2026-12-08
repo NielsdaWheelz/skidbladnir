@@ -168,6 +168,9 @@ func (m *model) foldClick(t pointerTarget) bool {
 // A row click may park a lost draft and act on the clicked row. A click on a
 // tab follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
+	if d := m.fold.branch; d != nil && d.reader != nil && d.phase == closeAskAll {
+		return false
+	}
 	if !target.shown.ref.IsZero() && target.shown != m.shown() {
 		return false
 	}
@@ -204,6 +207,26 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	m.leaveClose()
 	m.activationDisarmed = false
 	switch target.kind {
+	case pointerSelection:
+		if p := m.managed; p != nil {
+			for _, picked := range p.shelf {
+				if picked.ID == target.value {
+					m.nav, m.listKeys = nil, false
+					p.focus = passageConversation
+					return p.jump(picked)
+				}
+			}
+		}
+		m.fail(listingChanged)
+	case pointerPassageModel:
+		if p := m.managed; p != nil && p.modelScope() == target.modelScope {
+			return p.openModel()
+		}
+	case pointerUsePrompt:
+		if p := m.managed; p != nil && p.promptHit.text.RunID == target.value {
+			cmd, _ := p.takePrompt(false)
+			return cmd
+		}
 	case pointerEditor:
 		return m.openEditor(target.editor, target.folder)
 	case pointerFile:

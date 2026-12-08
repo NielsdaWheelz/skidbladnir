@@ -7,13 +7,8 @@ import (
 )
 
 func (m *model) statusWidth() int {
-	if m.managed != nil {
-		return m.managed.width
-	}
-	if m.rail.visit != nil {
-		return max(m.width, m.rail.state.Columns)
-	}
-	return m.width
+	width, _ := m.windowSize()
+	return width
 }
 
 func (m *model) statusForeground() statusForeground {
@@ -31,6 +26,9 @@ func (m *model) statusForeground() statusForeground {
 		return phase
 	}
 	if p := m.managed; p != nil {
+		if !p.fitsStage() {
+			return statusResize{attachSize}
+		}
 		if phase := p.statusForeground(); phase != nil {
 			return phase
 		}
@@ -163,8 +161,10 @@ func (m *model) browserStatus() []statusCondition {
 }
 
 func (m *model) ownsStatusKeys() bool {
-	return !m.rail.state.StageKeys &&
-		(m.managed == nil || m.managed.terminalDrawer == nil || m.managed.terminalDrawer.mode != "live")
+	if p := m.managed; p != nil {
+		return m.keysOwner() != keysTenant || p.terminalDrawer == nil || p.terminalDrawer.mode != "live"
+	}
+	return m.keysOwner() != keysTenant
 }
 
 func (m *model) statusPainted() bool {

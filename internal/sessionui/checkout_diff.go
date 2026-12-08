@@ -57,6 +57,18 @@ func (m *model) openFileDiff(ref fleetclient.Reference, folder string, file api.
 }
 
 func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) tea.Cmd {
+	if p := m.managed; p != nil {
+		report := m.side.report
+		if p.ref != ref || report == nil || report.shown != m.shown() || report.Folder != req.Worktree ||
+			p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) || p.latest.WorkspaceCWD == "" {
+			m.fail(listingChanged)
+			return nil
+		}
+		p.diff = &checkoutDiff{owner: p, ground: p.ground, ctx: p.ctx, client: p.client, ref: ref, request: req,
+			width: m.rail.state.Columns, height: m.rail.state.Rows, workspace: p.latest.WorkspaceCWD,
+			scope: &checkoutDiffScope{target: *p.latest.Target, epoch: p.latest.Epoch}}
+		return p.diff.fetch("")
+	}
 	if m.side.popup {
 		return nil
 	}
@@ -101,6 +113,13 @@ func reviewError(err error) string {
 	return strings.ReplaceAll(failure.Code, "_", " ")
 }
 
+// Checkout requests carry a worktree and ref, not a chat epoch. Keep the
+// writer that opened a sidebar diff separate from its wire request.
+type checkoutDiffScope struct {
+	target api.ReviewTarget
+	epoch  string
+}
+
 type checkoutDiff struct {
 	ground     *ground
 	basePicker *diffBasePicker
@@ -114,7 +133,7 @@ type checkoutDiff struct {
 	codeRows   map[int][]int      // per block, first bytes of its whole source lines
 	rowsY      []int              // screen offset of each painted text row
 
-	fileEpoch       string // selected checkout file; the diff request itself is scoped by worktree
+	scope           *checkoutDiffScope
 	visualCancel    context.CancelFunc
 	visualOperation statusOperation
 	workspace       string
@@ -200,6 +219,9 @@ func (m *checkoutDiff) read(request api.ReviewPageRequest) (api.ReviewPage, erro
 	}
 	var page api.ReviewPage
 	err := m.client.Review(m.ctx, m.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
+	if err == nil && m.scope != nil && page.Session != m.ref.SessionRef() {
+		return api.ReviewPage{}, fleetclient.Failed("ReviewStale", "not_sent").Error
+	}
 	return page, err
 }
 

@@ -121,7 +121,7 @@ func (m *model) sideCheckout(row *fleetclient.Row) (folder, reason string) {
 	case !m.rowAttachable(*row):
 		return "", sideUnavailable
 	}
-	if current.generation == "" {
+	if !current.native {
 		if row.Session.Ref.Reference != current.ref {
 			return "", "session changed"
 		}

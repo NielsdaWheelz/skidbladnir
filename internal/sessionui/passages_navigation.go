@@ -77,12 +77,8 @@ func (p *passageView) resolveCitation(citation api.ReviewCitation) tea.Cmd {
 	p.seekGeneration++
 	generation := p.seekGeneration
 	client := p.client
-	var panes *paneSelection
-	if _, selecting := p.browser.navActivation.(navCitation); selecting {
-		panes = p.browser.nav
-	}
 	return func() tea.Msg {
-		result := passageSourceResolved{from: p, citation: citation, generation: generation, panes: panes}
+		result := passageSourceResolved{from: p, citation: citation, generation: generation}
 		offline := false
 		machines := client.Machines()
 		if i := slices.IndexFunc(machines, func(m fleetclient.Machine) bool {

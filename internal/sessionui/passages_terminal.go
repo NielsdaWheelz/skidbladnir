@@ -22,6 +22,18 @@ type shellChoice struct {
 	target fleetclient.RawTerminalTarget
 }
 
+// The drawer reads an owned pane's grid. Its pane generation selects the
+// grid, and the matching lifecycle binding selects the terminal transport.
+func drawerTarget(session fleetclient.Session, pane api.RawPane) (fleetclient.RawTerminalTarget, bool) {
+	pinned := session.RawTerminal(pane)
+	for _, bound := range session.LiveTargets {
+		if target, ok := fleetclient.RawTerminalForLive(bound); ok && target.Generation != "" && target.RefersTo(pinned) {
+			return target, true
+		}
+	}
+	return fleetclient.RawTerminalTarget{}, false
+}
+
 type shellViewport struct {
 	wraps               []bool
 	drawer              *passageTerminal
@@ -99,7 +111,9 @@ func (p *passageView) openHostTerminal() tea.Cmd {
 				if session.Agent != nil && session.Ref.SessionEqual(p.ref) && pane.PaneID == p.ref.PaneID {
 					continue
 				}
-				event.choices = append(event.choices, shellChoice{fmt.Sprintf("%s · %s · %s", session.Name, pane.PaneID, pane.CWD), session.RawTerminal(pane)})
+				if target, ok := drawerTarget(session, pane); ok {
+					event.choices = append(event.choices, shellChoice{fmt.Sprintf("%s · %s · %s", session.Name, pane.PaneID, pane.CWD), target})
+				}
 			}
 		}
 		return event
@@ -130,6 +144,10 @@ func (p *passageView) shellDimensions() (int, int) {
 }
 
 func (p *passageView) visitShell(choice shellChoice) tea.Cmd {
+	if choice.target.Live == nil || choice.target.Generation == "" {
+		p.fail("selected shell has no live pane binding · reopen host terminal")
+		return nil
+	}
 	d := p.terminalDrawer
 	width, height := p.shellDimensions()
 	stage, err := compositor.OpenShellDrawer(d.ctx, p.stateDir, choice.target.Encode(), width, height)
@@ -291,7 +309,11 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 					event.err = fmt.Errorf("shell created · reopen the list to choose its pane")
 					return event
 				}
-				target := row.RawTerminal(row.RawPanes[0])
+				target, ok := drawerTarget(row, row.RawPanes[0])
+				if !ok {
+					event.err = fmt.Errorf("shell created · its live pane binding is unavailable")
+					return event
+				}
 				event.created = &shellChoice{row.Name + " · " + target.PaneID, target}
 				return event
 			}

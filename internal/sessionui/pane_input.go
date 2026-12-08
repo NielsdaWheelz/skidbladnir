@@ -120,7 +120,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if m.nav == nil {
-			return nil, m.managed != nil && m.managed.detachKey == nil && input.String() == "ctrl+]" &&
+			return nil, m.managed != nil && m.keysOwner() == keysTenant && m.managed.detachKey == nil && input.String() == "ctrl+]" &&
 				m.beginPaneNavigation(m.currentPaneBinding())
 		}
 		if m.navRoute != nil {
@@ -142,7 +142,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		if m.navRoute != nil {
 			m.navRoute.prefix = false
 		}
-		if p := m.managed; p != nil && (!m.readerBar() || input.Y > 0) && !p.onShelf(input.X) {
+		if m.managed != nil && m.inStage(input.X, input.Y) {
 			_ = m.resumePane(m.nav.origin)
 		}
 	case tea.MouseReleaseMsg, tea.MouseWheelMsg:
@@ -342,7 +342,7 @@ func (m *model) resumePane(binding navBinding) tea.Cmd {
 	case navManaged:
 		if m.samePaneReader(expected) {
 			expected.reader.focus = expected.focus
-			m.nav = nil
+			m.nav, m.listKeys = nil, false
 			return nil
 		}
 		if expected.shell == nil && m.managed == expected.reader {
@@ -381,15 +381,7 @@ func (m *model) invokePane(region navRegion, target navTarget) tea.Cmd {
 			return m.sideClick(t.target)
 		}
 		return m.click(t.target)
-	case navCitation:
-		if t.reader == m.managed {
-			for _, citation := range t.reader.shelf {
-				if citation.ID == t.id {
-					return t.reader.jump(citation)
-				}
-			}
-		}
-		m.fail(listingChanged)
+
 	}
 	return nil
 }

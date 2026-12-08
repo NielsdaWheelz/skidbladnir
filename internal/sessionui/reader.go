@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -154,6 +155,9 @@ func (m *model) hideReader() {
 		p.lastEscape = time.Time{}
 		p.sendAfterEdit, p.drag = nil, false
 		m.managed = nil
+		if !m.standalone && !m.rail.state.Live {
+			m.width = m.rail.state.Columns
+		}
 	}
 }
 
@@ -169,7 +173,11 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 		p.requestSeen = nil
 		m.hideReader()
 	}
-	m.managed = p
+	m.managed, m.listKeys = p, false
+	if !m.standalone {
+		m.width = compositor.RailColumns
+		m.selectVisit(p.ref)
+	}
 	p.readPainted, p.appPainted, p.appRun = "", "", ""
 	if p.parkedEpoch == "" && p.follow && p.latest.Revision != "" && (p.window.Revision != p.latest.Revision || p.window.Epoch != p.latest.Epoch) {
 		p.showPage(p.latest, true)
@@ -185,23 +193,16 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 	return tea.Batch(p.read(passageLatest, "", nil), resized)
 }
 
-// readerBar is whether the tab bar is the window's first line over a reader:
-// while a tab exists, where the reader keeps its least height under it. A
-// reader run alone has no tabs.
-func (m *model) readerBar() bool {
-	return m.tabbed() && m.rail.state.Rows > readerRows
-}
-
-// readerSize is the reader's window: the compositor's, less the tab bar's
-// row, or a reader run alone's own terminal.
-func (m *model) readerSize() (width, height int) {
-	switch {
-	case m.rail.client == nil:
+func (m *model) windowSize() (width, height int) {
+	if m.rail.client == nil {
 		return m.width, m.height
-	case m.readerBar():
-		return m.rail.state.Columns, m.rail.state.Rows - 1
 	}
 	return m.rail.state.Columns, m.rail.state.Rows
+}
+
+func (m *model) readerSize() (width, height int) {
+	_, _, width, height = m.stage()
+	return width, height
 }
 
 // sizeReader gives the reader on screen the window's new size, or the row the
@@ -216,35 +217,19 @@ func (m *model) sizeReader() tea.Cmd {
 	return resized
 }
 
-// barGesture is whether a pointer event over a reader under the tab bar is the
-// browser's: a press on the bar, and what follows while the browser holds that
-// press on a tab, which a motion ends. The reader hears every other one, in its
-// own rows.
-func (m *model) barGesture(message tea.MouseMsg) bool {
-	switch message.(type) {
-	case tea.MouseClickMsg:
-		return message.Mouse().Y == 0
-	case tea.MouseWheelMsg:
-		return false
-	}
-	return m.touch.pressed.kind != 0
-}
-
-// readerRow is a pointer event in the reader's rows, which start under the
-// tab bar.
-func readerRow(message tea.MouseMsg) tea.MouseMsg {
+func translateMouse(message tea.MouseMsg, left, top int) tea.MouseMsg {
 	switch event := message.(type) {
 	case tea.MouseClickMsg:
-		event.Y--
+		event.X, event.Y = event.X-left, event.Y-top
 		return event
 	case tea.MouseReleaseMsg:
-		event.Y--
+		event.X, event.Y = event.X-left, event.Y-top
 		return event
 	case tea.MouseMotionMsg:
-		event.Y--
+		event.X, event.Y = event.X-left, event.Y-top
 		return event
 	case tea.MouseWheelMsg:
-		event.Y--
+		event.X, event.Y = event.X-left, event.Y-top
 		return event
 	}
 	panic("invalid mouse message")
@@ -572,6 +557,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			p.reveal = nil
 			p.focus = passageEditor
 			m.managed = nil
+			if !m.standalone && !m.rail.state.Live {
+				m.width = m.rail.state.Columns
+			}
 			m.selectVisit(p.ref)
 			return m.refresh(false), true
 		}
@@ -714,7 +702,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		m.width, m.height = event.Width, event.Height
-		owner = p
+		return m.sizeReader(), true
 	case tea.BlurMsg, tea.FocusMsg:
 		if m.standalone && m.recapFocus != nil {
 			m.recapFocus.event++
@@ -724,15 +712,25 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		owner = p
-	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg:
-		if p == nil || !m.standalone && m.optionKey(message) {
+	case tea.MouseMsg:
+		if p == nil {
 			return nil, false
 		}
-		if mouse, pointer := message.(tea.MouseMsg); pointer && m.readerBar() {
-			if m.barGesture(mouse) {
+		if p.diff == nil {
+			if m.chatMouse == nil {
 				return nil, false
 			}
-			message = readerRow(mouse)
+			message, m.chatMouse = m.chatMouse, nil
+			if click, ok := message.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+				m.listKeys = false
+			}
+		}
+		if !m.rail.moving {
+			owner = p
+		}
+	case tea.KeyPressMsg, tea.PasteMsg:
+		if p == nil || m.keysOwner() != keysTenant || !m.standalone && m.optionKey(message) {
+			return nil, false
 		}
 		if !m.rail.moving {
 			owner = p
