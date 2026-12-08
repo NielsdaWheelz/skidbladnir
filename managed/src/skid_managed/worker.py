@@ -2842,6 +2842,7 @@ class Worker:
         )
 
     async def _view_page(self, request: dict[str, Any], account: str) -> dict[str, Any]:
+        from ._app_history import PRIOR_NATIVE_COVERAGE_UNVERIFIED
         from ._review_items import in_conversation
         from ._worker_feedback import feedback_offers
 
@@ -3028,10 +3029,12 @@ class Worker:
                     view.stamp_page(page)
                     # A first visit to a retained root lacks a prior local window.
                     # The current native transcript can still be read and drawn.
-                    if read_revision and gaps <= {"native_window_unavailable"}:
+                    if read_revision and gaps <= {"native_window_unavailable", PRIOR_NATIVE_COVERAGE_UNVERIFIED}:
                         page["read_revision"] = read_revision
                     if gaps:
-                        page.update(gaps=sorted(gaps), omitted_before=True)
+                        page["gaps"] = sorted(gaps)
+                        if gaps - {PRIOR_NATIVE_COVERAGE_UNVERIFIED}:
+                            page["omitted_before"] = True
                     if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT - 256:
                         return {"state": "oversize"}
                     return view.snapshot(page, since, delta)

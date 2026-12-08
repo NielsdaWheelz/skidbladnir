@@ -23,6 +23,7 @@ from ._worker_review import replace_file
 
 _RAW_LIMIT = 16 << 20
 _RAW_PAGE = 32 << 10
+PRIOR_NATIVE_COVERAGE_UNVERIFIED = "prior_native_coverage_unverified"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS figure_bytes(
@@ -1207,8 +1208,13 @@ class AppHistory:
                 row["detail"] = json.loads(detail)
             blocks.append(row)
         next_cursor = f"app:{direction}:{found[15][0]}" if len(found) > 16 else ""
-        return {"blocks": blocks, "next_cursor": next_cursor, "turns": list(turns.values()),
-                **({"gaps": ["native_history_unavailable"]} if self.provider == "antigravity" else {})}
+        page = {"blocks": blocks, "next_cursor": next_cursor, "turns": list(turns.values())}
+        if self.provider == "antigravity":
+            page["gaps"] = ["native_history_unavailable"]
+        elif not self.ledger_ready:
+            # Retained visits have an app order, not evidence of every native occurrence.
+            page["gaps"] = [PRIOR_NATIVE_COVERAGE_UNVERIFIED]
+        return page
 
     def freeze(self, ident: str, editor: dict[str, Any]) -> None:
         contents = _json(
