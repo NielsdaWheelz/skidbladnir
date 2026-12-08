@@ -18,6 +18,7 @@ type exactParentEditor struct {
 	request      *api.ReparentRequest
 	phase        string
 	cancelReview bool
+	foreign      bool
 	busy         bool
 }
 type parentReadMsg struct {
@@ -29,9 +30,11 @@ type parentReadMsg struct {
 	err     error
 }
 type parentWriteMsg struct {
-	editor  *parentEditor
-	receipt api.ReparentReceipt
-	err     error
+	rejected bool
+	cancel   bool
+	editor   *parentEditor
+	receipt  api.ReparentReceipt
+	err      error
 }
 
 func (m *model) exactParentRow(row *fleetclient.Row) (api.ParentEndpoint, error) {
@@ -108,6 +111,7 @@ func (m *model) onParentRead(msg parentReadMsg) tea.Cmd {
 		}
 		work.key, work.request, work.phase = a.Operation, &a.Request, a.Phase
 		work.cancelReview = false
+		work.foreign = a.Request.Expected.Child != work.child
 		m.inform("an existing hub parent change needs reconciliation")
 		return nil
 	}
@@ -156,18 +160,33 @@ func (m *model) sendParentEditor(e *parentEditor, abort bool) tea.Cmd {
 		}
 		if err != nil {
 			original := err
+			var refused, missing *fleetclient.Failure
+			definite := errors.As(original, &refused) && (refused.Code == "LifecyclePending" || refused.Code == "LifecycleConflict" || refused.Code == "InvalidRequest")
 			r, err = client.ObserveReparent(ctx, hub, k)
+			if definite && errors.As(err, &missing) && missing.Code == "OperationUnobserved" {
+				return parentWriteMsg{editor: e, err: original, rejected: true}
+			}
 			if err != nil {
 				err = errors.Join(original, err)
 			}
 		}
-		return parentWriteMsg{e, r, err}
+		return parentWriteMsg{editor: e, receipt: r, err: err, cancel: abort}
 	}
 }
 
 func (m *model) onParentWrite(msg parentWriteMsg) tea.Cmd {
 	w := msg.editor.exact
 	w.busy = false
+	if msg.rejected || msg.receipt.Historical {
+		w.request = nil
+		delete(m.parkedParents, msg.editor.ref.SessionRef())
+		if m.parentEditor == msg.editor {
+			m.fold = fold{}
+			m.parentEditor = nil
+			m.inform("parent change unavailable · reopen to check the current hub")
+		}
+		return nil
+	}
 	if msg.err != nil {
 		if m.parentEditor == msg.editor {
 			m.inform("parent change unconfirmed · retry the original operation")
@@ -186,7 +205,11 @@ func (m *model) onParentWrite(msg parentWriteMsg) tea.Cmd {
 	if m.parentEditor == msg.editor {
 		m.fold = fold{}
 		m.parentEditor = nil
-		if w.phase == "done" {
+		if w.foreign {
+			m.inform("previous parent change settled · reopen to edit this session")
+		} else if w.phase == "done" && msg.cancel {
+			m.inform("parent changed · cancellation arrived after commit")
+		} else if w.phase == "done" {
 			m.inform("parent changed")
 		} else {
 			m.inform("parent change aborted · " + msg.receipt.Reason)

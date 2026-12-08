@@ -370,6 +370,9 @@ func (m *model) parentLines(width int) []line {
 			subject := m.parentLabel(endpointRef(&w.request.Expected.Child))
 			dest := m.parentLabel(endpointRef(w.request.Next))
 			text := "move " + subject + " to " + dest
+			if w.foreign {
+				text = "other session: " + text
+			}
 			if w.cancelReview {
 				text = "cancel " + text + "?"
 			}

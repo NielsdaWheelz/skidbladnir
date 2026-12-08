@@ -146,11 +146,12 @@ func (s *Store) driveReparent(ctx context.Context, k api.OperationKey, peers Rep
 			return r, ErrCloseConflict
 		}
 		if ack != "" {
+			pending := ""
 			for _, p := range r.Request.Members() {
 				proof, err := peers.DeliverReparent(ctx, api.ReparentParticipant{Grant: r, Member: p})
 				if err != nil {
-					r.Reason = "participant unavailable: " + p.Target.Address.Host
-					return r, nil
+					pending = "participant unavailable: " + p.Target.Address.Host
+					continue
 				}
 				if proof.Member != p || proof.Operation != k {
 					return r, ErrCloseConflict
@@ -162,6 +163,10 @@ func (s *Store) driveReparent(ctx context.Context, k api.OperationKey, peers Rep
 				if proof.Phase != ack {
 					return r, ErrCloseConflict
 				}
+			}
+			if pending != "" && !(r.Phase == "preparing" && next == "aborting") {
+				r.Reason = pending
+				return r, nil
 			}
 		}
 		if err := s.grantPhase(ctx, r, next, reason); err != nil {
