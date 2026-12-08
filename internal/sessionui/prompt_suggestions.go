@@ -7,10 +7,9 @@ import (
 
 // Only the editor that showed this completed turn may accept its hint.
 type promptHint struct {
-	text        api.ReviewPromptSuggestion
-	thread      api.ReviewThreadRef
-	epoch       string
-	x, y, width int
+	text   api.ReviewPromptSuggestion
+	thread api.ReviewThreadRef
+	epoch  string
 }
 
 const usePromptLabel = "tab use suggestion"

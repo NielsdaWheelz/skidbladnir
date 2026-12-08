@@ -61,7 +61,6 @@ func (p *passageView) paint(width, height int) stagePaint {
 		workHits = panel.hits
 	}
 	frameWidth, frameHeight := p.width, p.height
-	button := p.figureButton
 	hits := p.pointerHits
 	readButtons := p.readButtons
 	var shell shellViewport
@@ -73,7 +72,6 @@ func (p *passageView) paint(width, height int) stagePaint {
 		mouse := msg.Mouse()
 		p.clickedRead = readingButtonAt(readButtons, mouse.X, mouse.Y)
 		p.pointerPainted = passageHitAt(hits, mouse.X, mouse.Y)
-		p.clickedFigure = nil
 		click, ok := msg.(tea.MouseClickMsg)
 		p.clickedAnswer = answerHit{}
 		p.clickedWork = nil
@@ -84,10 +82,6 @@ func (p *passageView) paint(width, height int) stagePaint {
 			p.clickedAnswer = panelHits[click.Y]
 		} else if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && panelHits[click.Y].activity.kind != "" {
 			p.clickedAnswer.activity.kind = "changed"
-		}
-		if ok && click.Button == tea.MouseLeft && button.figure.Kind == "html" && click.Y == button.y && click.X >= button.x && click.X < button.x+button.width {
-			p.clickedFigure = &button
-			return nil
 		}
 		return nil
 	}
@@ -139,6 +133,8 @@ func (p *passageView) paintRows(width, height int) []string {
 	}
 	if p.terminalDrawer != nil {
 		p.paintTerminal(place, p.width-rail, rail-1)
+		drawerKeys := p.keysPaint
+		defer func() { p.keysPaint = drawerKeys }()
 	}
 	stage := func(y int, text string) { place(p.startX, y, p.textW, text) }
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
@@ -350,7 +346,7 @@ func (p *passageView) keysLine(width, count int) line {
 	footer, right := p.keysPaint.words, p.keysPaint.model
 	// Drop secondary shortcuts whole when the model takes up the remaining cells.
 	if p.keysPaint.rank {
-		room := statusHintRoom(width-2, count)
+		room := statusHintRoom(width, count)
 		if right != "" {
 			modelWidth := ansi.StringWidth(ansi.Truncate(right, width/2, "…"))
 			first, _, _ := strings.Cut(footer, " · ")
@@ -377,7 +373,14 @@ func (p *passageView) keysLine(width, count int) line {
 		footerRoom = width
 	}
 	footer = ansi.Truncate(footer, statusHintRoom(footerRoom, count), "…")
-	keys := frameLine(statusHints(keyWords(footer), count, footerRoom), right, width)
+	hints := keyWords(footer)
+	if b := p.figureButton; b.figure.Kind == "html" && ansi.StringWidth(footer) >= b.x+b.width {
+		title := line{{text: ansi.Cut(footer, b.x, b.x+b.width), under: ansi.UnderlineSingle}}
+		title.mark(pointerTarget{kind: pointerFigure, shown: p.browser.shown(), value: b.key()})
+		hints = append(keyWords(ansi.Cut(footer, 0, b.x)), title...)
+		hints = append(hints, span{text: ansi.Cut(footer, b.x+b.width, ansi.StringWidth(footer)), role: quietRole})
+	}
+	keys := frameLine(statusHints(hints, count, footerRoom), right, width)
 	if len(keys) > 0 && width > 1 && right != "" && p.keysPaint.clickable {
 		if scope := p.modelScope(); scope.epoch != "" {
 			last := keys[len(keys)-1:]
@@ -601,7 +604,10 @@ func frameLine(left line, right string, width int) line {
 }
 
 func keyWords(hint string) line {
-	result := line{{text: "  "}}
+	if hint == "" {
+		return nil
+	}
+	var result line
 	for i, phrase := range strings.Split(hint, "·") {
 		if i > 0 {
 			result = append(result, span{text: " · ", role: quietRole})

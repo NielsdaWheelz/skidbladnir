@@ -55,6 +55,7 @@ const (
 	pointerPassageBack
 	pointerPassageModel
 	pointerUsePrompt
+	pointerFigure
 	pointerSelection
 	pointerAttachPasted
 	pointerTab
@@ -305,12 +306,13 @@ func (m *model) paintFooter(painted *paintedBrowser) {
 		if m.ownsStatusKeys() {
 			count = shown.issueCount
 		}
-		hints := statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
-		if p := m.managed; p != nil && m.keysOwner() == keysTenant {
-			hints = p.keysLine(painted.width, count)
-		}
-		if m.status.inspection != nil {
+		var hints line
+		if p := m.managed; m.status.inspection != nil {
 			hints = shown.inspectionHints
+		} else if p != nil && m.keysOwner() == keysTenant {
+			hints = p.keysLine(painted.width, count)
+		} else {
+			hints = statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
 		}
 		painted.lines[f.hints] = hints
 	}
@@ -398,8 +400,10 @@ func (m *model) View() tea.View {
 			cells -= ansi.StringWidth(l[index].text)
 		}
 	}
-	content := m.render(painted.lines)
-	if p != nil {
+	var content string
+	if p == nil {
+		content = m.render(painted.lines)
+	} else {
 		painted.selection = m.narrowSelections(p)
 		content = m.stageContent(painted, chat)
 	}

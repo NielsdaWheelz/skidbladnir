@@ -116,10 +116,10 @@ func (m *model) chrome() frame {
 		f.width -= 2
 		f.rowWidth--
 	}
-	f.strip = m.height >= 4 && m.width >= 6
-	f.blank = m.height >= 12 && f.strip
+	f.strip = f.body > 0 && m.height >= 4 && m.width >= 6
+	f.blank = f.body > 1 && m.height >= 12 && f.strip
 	// The table draws the tab bar under the strip; beside a visit it is the session's.
-	f.bar = m.height >= 5 && f.strip && !m.hasStage() && m.tabbed()
+	f.bar = f.body > 1 && m.height >= 5 && f.strip && !m.hasStage() && m.tabbed()
 	for _, drawn := range [...]bool{f.strip, f.bar, f.blank} {
 		if drawn {
 			f.body--

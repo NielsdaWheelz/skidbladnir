@@ -96,7 +96,6 @@ type passageView struct {
 	clickedWork   func() tea.Cmd
 
 	keptCodeNote                     string // note of a quote whose reader closed under it
-	clickedFigure                    *passageFigureButton
 	figureButton                     passageFigureButton
 	promptHit                        promptHint
 	triage                           *triageNotice
@@ -881,10 +880,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if p.stashPicker != nil || p.outputActions != nil || p.linkedFile != nil {
 			return p, nil
-		}
-		if pressed := p.clickedFigure; pressed != nil {
-			p.clickedFigure = nil
-			return p, p.pressFigure(*pressed)
 		}
 		if detail := p.detail; detail != nil {
 			if wheel, ok := event.(tea.MouseWheelMsg); ok {

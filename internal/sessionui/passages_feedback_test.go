@@ -73,7 +73,7 @@ func TestReaderReceiptAfterNavigation(t *testing.T) {
 
 func TestReaderIssuesCoverEveryEmbeddedView(t *testing.T) {
 	m := &model{standalone: true, width: 65, height: 16, cursor: -1, ground: ground{noColor: true}}
-	p := &passageView{width: 65, height: 14, browser: m, ground: &m.ground, triage: &m.triage, sourceProblem: "source unavailable"}
+	p := &passageView{width: 65, height: 14, browser: m, ground: &m.ground, triage: &m.triage, latestFailure: "source unavailable"}
 	m.managed = p
 	for _, diff := range []*checkoutDiff{nil, {owner: p, width: p.width, height: p.height, ground: p.ground, request: api.ReviewPageRequest{Kind: "workspace-diff"}, loadError: "comparison unavailable", basePicker: &diffBasePicker{refs: []string{"selected"}}}} {
 		p.diff = diff

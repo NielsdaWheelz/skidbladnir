@@ -34,6 +34,7 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	m := &fixture
 	ref := row.Session.Ref.Reference
 	p := &passageView{browser: m, ref: ref, name: "visible", live: &target, width: 80, height: 24, ground: &m.ground, triage: &m.triage}
+	m.standalone, p.height = true, m.height-2
 	m.managed = p
 	prefix := tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl}
 	x := tea.KeyPressMsg{Code: 'x', Text: "x"}
@@ -53,7 +54,7 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	if d == nil || d.reader != p || d.request.Ref != ref {
 		t.Fatal("close preview lost the viewed conversation")
 	}
-	if m.closing != nil || !strings.Contains(p.View().Content, "close visible on host? [y/n]") {
+	if m.closing != nil || !strings.Contains(m.View().Content, "close visible on host? [y/n]") {
 		t.Fatal("missing immediate named confirmation")
 	}
 	m.updateReader(tea.KeyPressMsg{Code: 'n', Text: "n"})

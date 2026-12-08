@@ -201,7 +201,7 @@ func (p *passageView) paintProjectActions(line func(int, string), width int) {
 			}
 			line(4+i, prefix+label+" · "+values[i])
 		}
-		line(p.height-2, "tab field · space toggle · ctrl+s save · esc back")
+		p.keysPaint.words = "tab field · space toggle · ctrl+s save · esc back"
 		return
 	}
 	row, active := menu.choice()
@@ -237,8 +237,8 @@ func (p *passageView) paintProjectActions(line func(int, string), width int) {
 	}
 	line(p.height-3, "↑↓ choose · pgup/pgdn read command · n new")
 	if active {
-		line(p.height-2, "enter run · e edit · x remove · esc back")
+		p.keysPaint.words = "enter run · e edit · x remove · esc back"
 	} else {
-		line(p.height-2, "i import shown action · esc back")
+		p.keysPaint.words = "i import shown action · esc back"
 	}
 }

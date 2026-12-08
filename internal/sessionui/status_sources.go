@@ -99,6 +99,10 @@ func (m *model) statusConditions() []statusCondition {
 	if m.notificationFailed {
 		conditions = append(conditions, statusIssue{kind: "read", source: "notifications", text: "notifications unavailable"})
 	}
+	if text := m.sideError(); text != "" {
+		ref := m.side.shown.ref
+		conditions = append(conditions, statusIssue{"read", ref.Machine, "checkout", ref.Encode(), text})
+	}
 	if p := m.managed; p != nil {
 		return orderedStatus(append(conditions, p.statusConditions()...), statusFocus{p.ref.Machine, p.ref.Encode()})
 	}
@@ -140,10 +144,6 @@ func (m *model) browserStatus() []statusCondition {
 		if d.unavailable {
 			conditions = append(conditions, statusIssue{kind: "read", source: "quota", text: "reset details unavailable"})
 		}
-	}
-	if text := m.sideError(); text != "" {
-		ref := m.side.shown.ref
-		conditions = append(conditions, statusIssue{"read", ref.Machine, "checkout", ref.Encode(), text})
 	}
 	left, _, _, _ := m.stage()
 	if m.rail.visit == nil || left > 0 || !m.rail.state.Live {

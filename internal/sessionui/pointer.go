@@ -222,6 +222,10 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		if p := m.managed; p != nil && p.modelScope() == target.modelScope {
 			return p.openModel()
 		}
+	case pointerFigure:
+		if p := m.managed; p != nil && p.figureButton.figure.Kind == "html" && target.value == p.figureButton.key() {
+			return p.pressFigure(p.figureButton)
+		}
 	case pointerUsePrompt:
 		if p := m.managed; p != nil && p.promptHit.text.RunID == target.value {
 			cmd, _ := p.takePrompt(false)

@@ -35,7 +35,7 @@ type passageFigureButton struct {
 	ref          fleetclient.Reference
 	conversation api.ReviewConversation
 	epoch        string
-	x, y, width  int
+	x, width     int
 }
 
 func (p *passageView) figureLabel(prefix string, item api.ReviewItemDetail, figure api.ReviewFigure) string {
@@ -43,9 +43,13 @@ func (p *passageView) figureLabel(prefix string, item api.ReviewItemDetail, figu
 	offset := ansi.StringWidth(prefix)
 	p.figureButton = passageFigureButton{
 		detail: p.detail, item: item, figure: figure, ref: p.ref, conversation: *p.latest.Conversation, epoch: p.latest.Epoch,
-		x: p.startX + offset, y: p.height - 1, width: min(p.textW-offset, ansi.StringWidth(title)),
+		x: offset, width: ansi.StringWidth(title),
 	}
 	return prefix + title
+}
+
+func (b passageFigureButton) key() string {
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d", b.item.SourceThreadID, b.item.SourceItemID, b.item.Revision, b.figure.Ordinal)
 }
 
 func (p *passageView) pressFigure(button passageFigureButton) tea.Cmd {

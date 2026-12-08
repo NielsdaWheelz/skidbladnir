@@ -140,7 +140,7 @@ func (p *passageView) closeHostTerminal() {
 }
 
 func (p *passageView) shellDimensions() (int, int) {
-	return max(20, min(1024, p.width/2-2)), max(5, min(512, p.height-5))
+	return max(20, min(1024, p.width/2-2)), max(5, min(512, p.height-3))
 }
 
 func (p *passageView) visitShell(choice shellChoice) tea.Cmd {
@@ -537,7 +537,7 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		if result.choice != nil {
 			hint = "enter inspect shell · " + hint
 		}
-		line(p.height-1, hint)
+		p.keysPaint.words = hint
 	case "running-command":
 		line(2, "running selected command…")
 	case "loading", "starting":
@@ -546,7 +546,7 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		p.paintListeners(line)
 	case "choose":
 		line(1, "choose a shell pane")
-		room := max(1, p.height-6)
+		room := max(1, p.height-4)
 		top := max(0, d.row-room+1)
 		for i := top; i <= min(len(d.choices), top+room-1); i++ {
 			word := "new shell here"
@@ -559,14 +559,14 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 			}
 			line(3+i-top, prefix+word)
 		}
-		line(p.height-1, "↑↓ choose · enter open · a project actions · esc close")
+		p.keysPaint.words = "↑↓ choose · enter open · a project actions · esc close"
 	default:
 		line(1, d.choice.label)
 		rows, wraps := d.frame, d.wraps
 		if d.mode == "select" || d.mode == "picked" || d.mode == "drag" {
 			rows, wraps = d.frozen, d.frozenWrap
 		}
-		room := max(1, p.height-5)
+		room := max(1, p.height-3)
 		top := max(0, len(rows)-room)
 		if d.mode == "select" {
 			top = min(top, max(0, d.row-room/2))
@@ -615,6 +615,6 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		if d.mode == "select" {
 			hint = "↑↓ line · space anchor · enter attach · esc cancel"
 		}
-		line(p.height-1, hint)
+		p.keysPaint.words = hint
 	}
 }
