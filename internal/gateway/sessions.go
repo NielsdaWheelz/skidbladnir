@@ -351,6 +351,7 @@ func apiSession(session sessions.Session, statusProtocol string) api.Session {
 		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
 		if open.Kind == "managed" {
 			wire.Agent.SessionProtocol = api.ManagedSessionProtocol
+			wire.ManagedCloseUnqualified = session.ManagedCloseUnqualified
 		}
 	}
 	return wire

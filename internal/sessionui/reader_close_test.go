@@ -39,6 +39,15 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 		t.Fatal("cancel must leave the original reader open")
 	}
 
+	m.peers = []fleetclient.Peer{{Machine: ref.Machine, Sessions: []fleetclient.Session{{
+		Ref: fleetclient.Ref{Reference: ref}, ManagedCloseUnqualified: true,
+	}}}}
+	m.updateReader(prefix)
+	m.updateReader(x)
+	if m.fold.branch != nil || m.closing != nil {
+		t.Fatal("unqualified writer offered a close confirmation")
+	}
+
 	// A shell drawer can be visiting a different session on the same host.
 	shell := fleetclient.Reference{Machine: ref.Machine, TmuxID: "$2", PaneID: "%3"}
 	p.terminalDrawer = &passageTerminal{mode: "live", choice: shellChoice{target: fleetclient.RawTerminalTarget{Reference: shell, Generation: api.NewUUID()}}}

@@ -186,6 +186,7 @@ internal sealed interface TerminalBinding {
     val connection: RemoteConnection? = null,
     val open: SessionOpen,
     val rawPanes: List<RawPane> = emptyList(),
+    val managedCloseUnqualified: Boolean = false,
 ) {
     val nativeStatus: NativeStatus? get() = terminalStatus?.native?.takeIf {
         terminalStatus.source == "native" && terminalStatus.reason == "recognized" && agent?.provider == AgentProvider.Antigravity

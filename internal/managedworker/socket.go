@@ -143,6 +143,8 @@ type Response struct {
 }
 
 type WorkView struct {
+	RetirementQualified *bool `json:"retirement_qualified"`
+
 	PreparedClose    string                      `json:"prepared_close"`
 	CloseAfterStop   bool                        `json:"close_after_stop"`
 	ResumeCompaction *api.ReviewResumeCompaction `json:"resume_compaction"`
