@@ -573,40 +573,27 @@ func (client *Client) ResolveTerminal(ctx context.Context, request Request) (Ref
 // OpenTerminal dials a captured shell generation. The upgrade must affirm the
 // same binding before the caller can resize the terminal or send input.
 func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget, size terminal.Resize) (*websocket.Conn, *Failure) {
-	ref := target.Reference
-	if !target.valid() {
+	if target.Live == nil || !target.valid() {
 		return nil, Failed("TerminalTargetChanged", "not_sent").Error
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	selected, ok := client.peerByMachine(ref.Machine)
+	selected, ok := client.peerByMachine(target.Machine)
 	if !ok {
 		return nil, Failed("machine_unknown", "not_sent").Error
 	}
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+selected.Bearer)
 	headers.Set("Skidbladnir-Machine", selected.Machine)
-	var binding terminal.Binding = terminal.OwnedBinding(target.Generation)
-	if target.Root != "" {
-		binding = terminal.ImportedBinding(target.Root)
+	if !terminal.ValidSize(size.Columns, size.Rows) {
+		return nil, Failed("InvalidRequest", "not_sent").Error
 	}
-	path := "/v1/sessions/" + ref.TmuxID + "/terminal"
-	var encodedTarget string
-	if target.Live == nil {
-		headers.Set("Skidbladnir-Session-Identity", ref.IdentityToken)
-		headers.Set(terminal.PaneHeader, ref.PaneID)
-		terminal.SetBinding(headers, binding)
-	} else {
-		if !terminal.ValidSize(size.Columns, size.Rows) {
-			return nil, Failed("InvalidRequest", "not_sent").Error
-		}
-		encodedTarget, _ = api.EncodeLifecycleReference(*target.Live)
-		path = "/v2/instances/" + string(target.Live.Address.Instance) + "/terminal"
-		headers.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
-		headers.Set(terminal.TargetHeader, encodedTarget)
-		headers.Set(terminal.ColumnsHeader, strconv.Itoa(size.Columns))
-		headers.Set(terminal.RowsHeader, strconv.Itoa(size.Rows))
-	}
+	encodedTarget, _ := api.EncodeLifecycleReference(*target.Live)
+	path := "/v2/instances/" + string(target.Live.Address.Instance) + "/terminal"
+	headers.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
+	headers.Set(terminal.TargetHeader, encodedTarget)
+	headers.Set(terminal.ColumnsHeader, strconv.Itoa(size.Columns))
+	headers.Set(terminal.RowsHeader, strconv.Itoa(size.Rows))
 	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+path, &websocket.DialOptions{
 		HTTPClient: client.http, HTTPHeader: headers, Subprotocols: []string{terminal.PaneProtocol}, CompressionMode: websocket.CompressionDisabled,
 	})
@@ -623,10 +610,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 		}
 		return nil, &Failure{Code: "terminal_unavailable", Dispatch: "not_sent"}
 	}
-	confirmed := terminal.ConfirmsBinding(response.Header, ref.PaneID, binding)
-	if target.Live != nil {
-		confirmed = slices.Equal(response.Header.Values(terminal.TargetHeader), []string{encodedTarget})
-	}
+	confirmed := slices.Equal(response.Header.Values(terminal.TargetHeader), []string{encodedTarget})
 	if !slices.Equal(response.Header.Values("Sec-WebSocket-Protocol"), []string{terminal.PaneProtocol}) || !confirmed {
 		connection.CloseNow()
 		return nil, Failed("TerminalTargetChanged", "not_sent").Error

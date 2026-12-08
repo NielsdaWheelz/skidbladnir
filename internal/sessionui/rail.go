@@ -312,18 +312,10 @@ func (m *model) openShellTab(row *fleetclient.Row, pane api.RawPane, number int)
 }
 
 func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerminalTarget, number int) tea.Cmd {
-	if target.Live == nil && len(row.Session.LiveTargets) != 0 {
-		for _, bound := range row.Session.LiveTargets {
-			raw, ok := fleetclient.RawTerminalForLive(bound)
-			if ok && raw.RefersTo(target) {
-				target = raw
-				break
-			}
-		}
-		if target.Live == nil {
-			m.fail("terminal changed · reopen from sessions")
-			return nil
-		}
+	target = row.Session.BindRawTerminal(target)
+	if target.Live == nil {
+		m.fail("terminal changed · reopen from sessions")
+		return nil
 	}
 	m.cancelReaderOpen()
 	if m.rail.client == nil {
