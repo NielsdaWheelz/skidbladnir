@@ -118,7 +118,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 @JsonClassDiscriminator("kind")
-private sealed interface LaunchAuthority {
+internal sealed interface LaunchAuthority {
     @Serializable data object Empty
     @Serializable data class Subscriber(val account: String)
 
