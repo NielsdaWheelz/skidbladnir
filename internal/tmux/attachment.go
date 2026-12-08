@@ -112,7 +112,10 @@ func (client Client) AttachPane(lifetime, startup context.Context, workspace Pan
 			err = ErrTargetChanged
 		case message == "pane size cannot fit":
 			err = ErrAttachmentSizeUnsupported
-		case strings.Contains(message, "unknown command: attach-pane"):
+		case strings.Contains(message, "unknown command: attach-pane"),
+			message == "command attach-pane: unknown flag -W",
+			message == "pane-client/1 requires a terminal and control pipe",
+			message == ErrAttachmentCapabilityMissing.Error():
 			err = ErrAttachmentCapabilityMissing
 		}
 	default:
@@ -165,11 +168,11 @@ func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget,
 	}
 	binding := target.SessionID + ":" + window + "." + target.PaneID
 	epoch := strings.Join([]string{target.Server.PID, target.Server.StartTime, target.Server.Epoch}, "|")
-	args := []string{"RGB", "attach-pane", "-t", binding, "-s", serial, "-e", epoch}
+	features, mode := "RGB,clipboard", "-W"
 	if touch {
-		args = append(args, "-T")
+		features, mode = "RGB", "-T"
 	}
-	return args, nil
+	return []string{features, "attach-pane", "-t", binding, "-s", serial, "-e", epoch, mode}, nil
 }
 
 func (attachment *Attachment) readControl() (terminal.PaneControl, error) {

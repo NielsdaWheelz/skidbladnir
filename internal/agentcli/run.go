@@ -157,7 +157,7 @@ commands
 var commandHelp = [...]struct{ name, text string }{
 	{"browser", `skid
   browses the fleet's sessions and opens their terminals inside a private
-  tmux 3.8 or later. stdin and stdout need ttys. an open terminal needs
+  tmux ` + tmux.PinnedVersion + `. stdin and stdout need ttys. an open terminal needs
   20–1024 columns and 5–512 rows; from 110 columns it sits beside a
   28-column list. from 162 columns the shown checkout has a right sidebar.
   ctrl+] selects work when other regions are visible. tab and shift+tab cycle
