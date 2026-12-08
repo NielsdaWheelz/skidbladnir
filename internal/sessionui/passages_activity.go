@@ -10,7 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // A painted row owns its original offer, even when its screen position is reused.
@@ -266,19 +265,24 @@ func (p *passageView) paintActivity(bottom int, stage func(int, string)) int {
 	for i, r := range rows {
 		y := top + i
 		p.recordActivity(y, r)
-		label := "  " + displaytext.SingleLine(r.label)
-		hint := ""
-		if r.kind == "request" && r.request.Kind == "approval" {
-			hint = "option+i review"
-			if waitingCount > 1 {
-				hint = "option+i requests"
-			}
-			if ansi.StringWidth(label)+1+len(hint) > p.textW {
-				hint = "option+i"
+		label := displaytext.SingleLine(r.label)
+		if r.kind != "request" || r.request.Kind != "approval" {
+			left := line{{text: "  " + label, role: frostRole}}
+			stage(y, p.ground.renderLine(frameLine(left, "", p.textW)))
+			continue
+		}
+		left := line{{text: "  ? ", role: emberRole, bold: true}, {text: label, bold: true}}
+		hint := "option+i review"
+		if waitingCount > 1 {
+			hint = "option+i requests"
+		}
+		if len(hint) > p.textW/2 || left.width()+1+len(hint) > p.textW {
+			hint = "option+i"
+			if len(hint) > p.textW/2 {
+				hint = ""
 			}
 		}
-		left := line{{text: label, role: frostRole}}
-		stage(y, p.ground.renderLine(frameLine(left, hint, p.textW)))
+		stage(y, p.ground.renderLine(frameLine(left, hint, p.textW).filled(p.ground.ask, p.textW)))
 	}
 	return top
 }
