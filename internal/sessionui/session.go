@@ -261,17 +261,21 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			return m, nil
 		}
 	}
-	if r, ok := message.(browserWorkRead); ok {
-		return m, m.acceptBrowserWork(r)
-	}
-	if r, ok := message.(browserCheckoutRead); ok {
+	var reply tea.Cmd
+	var handled bool
+	switch r := message.(type) {
+	case browserWorkRead:
+		reply, handled = m.acceptBrowserWork(r), true
+	case browserCheckoutRead:
 		return m, m.acceptBrowserCheckout(r)
+	default:
+		reply, handled = m.updateSavedBrowser(message)
 	}
-	if cmd, ok := m.updateSavedBrowser(message); ok {
+	if handled {
 		if m.managed == nil {
 			m.top = m.viewport().top
 		}
-		return m, cmd
+		return m, reply
 	}
 	if r, ok := message.(linkedFileRead); ok {
 		r.view.accept(r)
