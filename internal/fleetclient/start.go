@@ -175,6 +175,10 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		value.Failure = failure
 		return success(value)
 	}
+	if opened.Session.Ref.Reference != ref {
+		value.Failure = Failed("TerminalTargetChanged", "not_sent").Error
+		return success(value)
+	}
 	value.Terminal = &opened
 	if request.Text == "" {
 		return success(value)
