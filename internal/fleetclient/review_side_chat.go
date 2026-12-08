@@ -131,7 +131,7 @@ func sideChatResult(ref Reference, request Request, child api.ReviewAsideChild, 
 		if child.Child != nil || child.Terminal != nil {
 			return failure
 		}
-	case "refused":
+	case "refused", "ended":
 	default:
 		return failure
 	}
@@ -147,9 +147,19 @@ func sideChatResult(ref Reference, request Request, child api.ReviewAsideChild, 
 			ready.Foreground.Provider != source.Target.Foreground.Provider || ready.Thread != request.ID {
 			return failure
 		}
-		if live := child.Live; live != nil && live.Address.Host == ref.Machine &&
-			live.Binding == (api.ManagedBinding{Conversation: ready.Thread, Account: ready.Account, Epoch: child.ReadyEpoch}) {
-			result.Handle, _ = api.EncodeLifecycleReference(*live)
+		if live := child.Live; live != nil {
+			if live.Address.Host != ref.Machine || live.Binding != (api.ManagedBinding{Conversation: ready.Thread, Account: ready.Account, Epoch: child.ReadyEpoch}) {
+				return failure
+			}
+			var err error
+			result.Handle, err = api.EncodeLifecycleReference(*live)
+			if err != nil {
+				return failure
+			}
+		} else if child.Operation.Valid() {
+			return failure
+		} else {
+			result.Reason = "saved side chat · select its current conversation"
 		}
 	}
 	return success(result)

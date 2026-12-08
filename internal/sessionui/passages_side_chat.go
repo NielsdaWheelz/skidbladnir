@@ -141,7 +141,7 @@ func (p *passageView) checkSideChat(create bool) tea.Cmd {
 			out.child, out.err = p.client.SideChat(ctx, id, pending.Source, create)
 			create = false
 			if out.err != nil || out.child.Ready != nil ||
-				out.child.State == "refused" || out.child.Reason != "" && out.child.State == "created" {
+				out.child.State == "refused" || out.child.State == "ended" || out.child.Reason != "" && out.child.State == "created" {
 				return out
 			}
 			select {
@@ -177,7 +177,7 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	var refusal *fleetclient.Failure
 	if out.child.Ready == nil && errors.As(out.err, &refusal) &&
 		refusal.Dispatch == "not_sent" && refusal.Code != "ReviewNotFound" ||
-		out.err == nil && out.child.State == "refused" {
+		out.err == nil && (out.child.State == "refused" || out.child.State == "ended") {
 		p.fail("side chat refused")
 		if out.err == nil && out.child.Reason != "" {
 			p.appendResult(" · " + out.child.Reason)

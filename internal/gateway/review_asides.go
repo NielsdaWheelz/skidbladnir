@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
@@ -48,6 +49,14 @@ func (g *Gateway) putReviewAside(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	if g.sessions.InstalledPassageProtocol(ctx) != api.PassageProtocol {
+		reviewError(w, managedworker.ErrPassageProtocol)
+		return
+	}
+	if g.sessions.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol {
+		reviewError(w, managedworker.ErrSessionProtocol)
+		return
+	}
 	intent := api.ReviewAsideLaunch{Setup: in.Setup, Context: in.Context, SideChatFrom: in.SideChatFrom}
 	if from := in.SideChatFrom; from != nil {
 		if in.Setup != (api.ReviewAsideSetup{}) || in.Context != nil {
@@ -94,6 +103,10 @@ func (g *Gateway) putReviewAside(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, err)
 		return
 	}
+	if child.State == "refused" || child.State == "ended" {
+		reviewResult(w, child, nil)
+		return
+	}
 	receipt, err := g.launches.GetAside(ctx, key)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && receipt.Phase == api.LaunchReserved {
 		var admission api.ChildDisposition
@@ -102,12 +115,17 @@ func (g *Gateway) putReviewAside(w http.ResponseWriter, r *http.Request) {
 		} else {
 			admission, err = g.peers.ReserveChild(ctx, placement)
 		}
-		if err != nil {
-			writeLifecycleError(w, err)
+		var peerError *fleetclient.Failure
+		if errors.Is(err, lifecycle.ErrFamilyChanged) || errors.Is(err, lifecycle.ErrIncarnation) ||
+			errors.As(err, &peerError) && peerError.HTTPStatus == http.StatusConflict ||
+			err == nil && (admission.Historical || admission.Admission != placement || admission.Phase != "reserved") {
+			refusal := api.AgentLaunchReceipt{LaunchID: key.ID, State: "refused", Reason: "the selected parent changed · prepare the question again"}
+			child, err = g.reviews.SettleAsideBirth(key, refusal, nil)
+			reviewResult(w, child, err)
 			return
 		}
-		if admission.Historical || admission.Admission != placement || admission.Phase != "reserved" {
-			writeLifecycleError(w, lifecycle.ErrFamilyChanged)
+		if err != nil {
+			writeLifecycleError(w, err)
 			return
 		}
 		var fork func(context.Context) lifecycle.AsideFork
@@ -157,8 +175,10 @@ func (g *Gateway) projectAsideLaunch(ctx context.Context, child api.ReviewAsideC
 			return child, review.ErrStale
 		}
 		birth = *launch.Effects
-	case api.LaunchCanceled, api.LaunchRefused, api.LaunchEnded:
+	case api.LaunchCanceled, api.LaunchRefused:
 		birth.State = "refused"
+	case api.LaunchEnded:
+		birth.State, birth.Reason = "ended", "the child opened and has since ended"
 	case api.LaunchUnresolved, api.LaunchPartial:
 		if launch.Effects != nil && launch.Effects.Reason != "" {
 			birth.Reason = launch.Effects.Reason
@@ -175,7 +195,11 @@ func (g *Gateway) projectAsideLaunch(ctx context.Context, child api.ReviewAsideC
 		_, err = g.peers.FinishChild(ctx, placement)
 	}
 	if err != nil {
-		return child, err
+		child.Reason = "checking registration with the parent host"
+		if launch.Phase == api.LaunchOpened {
+			child.Reason = "child opened · checking registration with the parent host"
+		}
+		return child, nil
 	}
 	child, err = g.reviews.SettleAsideBirth(child.Operation, birth, launch.Target)
 	if err != nil || child.Child == nil {

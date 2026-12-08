@@ -180,7 +180,7 @@ func (s *Store) SettleAsideBirth(operation api.OperationKey, birth api.AgentLaun
 		switch birth.State {
 		case "created":
 			out.Child = birth.Target
-		case "unknown", "refused":
+		case "unknown", "refused", "ended":
 			out.Child = nil
 		default:
 			return ErrInvalid
@@ -358,7 +358,7 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 				}
 
 			}
-		case "refused", "unknown":
+		case "refused", "unknown", "ended":
 			if b.Target != nil || l.Ready != nil || (l.State == "unknown" && (l.Child != nil || l.Terminal != nil)) {
 				return ErrInvalid
 			}

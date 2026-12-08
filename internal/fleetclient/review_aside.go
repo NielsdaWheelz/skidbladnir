@@ -146,7 +146,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 	setup := t.Launch.Setup
 	submit := literalDigest != ""
 	dest := "/v2/review-asides/" + url.PathEscape(t.AsideID)
-	if r := t.LaunchReceipt; r != nil && r.State == "refused" && !t.AdmissionPending {
+	if r := t.LaunchReceipt; r != nil && (r.State == "refused" || r.State == "ended") && !t.AdmissionPending {
 		return t, nil
 	}
 	var child api.ReviewAsideChild
@@ -196,7 +196,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 	}
 
 	switch child.State {
-	case "refused":
+	case "refused", "ended":
 		if child.Ready != nil {
 			return t, Failed("protocol_error", "unknown").Error
 		}

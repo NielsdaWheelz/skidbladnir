@@ -593,7 +593,13 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 			if fork == nil {
 				effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside, "")
 			} else if result := fork(ctx); result.State == "applied" {
-				effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside, result.NativeID)
+				resultErr := s.recordAsideFork(ctx, key, permit.Admission, result.NativeID)
+				if resultErr != nil {
+					effectErr = resultErr
+					effect.Receipt = api.AgentLaunchReceipt{LaunchID: permit.Generation, State: "unknown", Reason: "the provider fork exists · check launch"}
+				} else {
+					effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside, result.NativeID)
+				}
 			} else {
 				effect.Receipt = api.AgentLaunchReceipt{LaunchID: permit.Generation, State: result.State, Reason: result.Reason}
 			}
@@ -611,6 +617,34 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 		revoked, _ = s.Runtime.RevokeLifecycleLaunch(finish, permit)
 	}
 	return s.finishLaunch(finish, key, instance, permit, effect, effectErr, display, revoked)
+}
+
+func (s LaunchService) recordAsideFork(ctx context.Context, key api.OperationKey, admission *api.ChildAdmission, native string) error {
+	if admission == nil || !api.ValidUUID(native) {
+		return ErrLaunchCommand
+	}
+	receipt, err := api.EncodeJSON(api.LifecycleLaunchReceipt{
+		Operation: key, Phase: api.LaunchDispatching, Placement: admission, Admission: admission.ID,
+		Custody: "held", NativeFork: native, Reason: "provider fork confirmed · opening the child",
+	})
+	if err != nil {
+		return err
+	}
+	return closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+			return err
+		}
+		r, err := tx.ExecContext(ctx, `UPDATE operation SET receipt=?,revision=revision+1
+			WHERE incarnation=? AND id=? AND owner=? AND kind='launch' AND phase='dispatching' AND executor=? AND receipt IS NULL`,
+			receipt, key.Incarnation, key.ID, asideLaunchOwner, s.Store.executor)
+		if err != nil {
+			return err
+		}
+		if n, err := r.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, ErrLaunchConflict)
+		}
+		return nil
+	})
 }
 
 func (s LaunchService) Get(ctx context.Context, owner string, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
@@ -725,6 +759,13 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 		if prior.phase != api.LaunchDispatching && prior.phase != api.LaunchPartial && prior.phase != api.LaunchUnresolved {
 			receipt, err = launchReceipt(key, prior)
 			return err
+		}
+		if prior.owner == asideLaunchOwner && prior.receipt != nil {
+			earlier, err := launchReceipt(key, prior)
+			if err != nil {
+				return err
+			}
+			receipt.NativeFork = earlier.NativeFork
 		}
 		if key.Incarnation != s.Store.incarnation || prior.generation.String != permit.Generation || prior.instance != instance {
 			return ErrIncarnation

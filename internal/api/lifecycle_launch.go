@@ -141,12 +141,13 @@ const (
 )
 
 type LifecycleLaunchReceipt struct {
-	Operation OperationKey        `json:"operation"`
-	Phase     LaunchPhase         `json:"phase"`
-	Target    *LiveTarget         `json:"target,omitempty"`
-	Reason    string              `json:"reason,omitempty"`
-	Effects   *AgentLaunchReceipt `json:"effects,omitempty"`
-	Admission string              `json:"admission,omitempty"`
-	Placement *ChildAdmission     `json:"placement,omitempty"`
-	Custody   string              `json:"custody,omitempty"`
+	Operation  OperationKey        `json:"operation"`
+	Phase      LaunchPhase         `json:"phase"`
+	Target     *LiveTarget         `json:"target,omitempty"`
+	Reason     string              `json:"reason,omitempty"`
+	Effects    *AgentLaunchReceipt `json:"effects,omitempty"`
+	Admission  string              `json:"admission,omitempty"`
+	Placement  *ChildAdmission     `json:"placement,omitempty"`
+	NativeFork string              `json:"nativeFork,omitempty"`
+	Custody    string              `json:"custody,omitempty"`
 }

@@ -153,6 +153,11 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("PUT /v1/review-input/{a}/discard", g.discardReviewInput)
 	handle("GET /v2/review-asides/{s}", g.observeReviewAside)
 	handle("PUT /v2/review-asides/{op}", g.putReviewAside)
+	for _, method := range []string{"GET", "PUT"} {
+		handle(method+" /v1/review-asides/{s}", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, errorLifecycleVersion)
+		})
+	}
 	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}", g.reviewAsideTurn)
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(
 		func(in api.ReviewAsideTurnRequest) string { return in.SessionProtocol },

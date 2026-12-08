@@ -120,7 +120,7 @@ func (m *Manager) ObserveLifecycleTerminalDisplay(ctx context.Context, permit Li
 	native, _ := target.BindingTarget()
 	_, row, err := m.resolve(ctx, native.TmuxID, native.IdentityToken)
 	if err != nil {
-		return binding, Session{}, err
+		return binding, Session{CWD: raw.CWD}, nil
 	}
 	return binding, Session{TmuxName: row.Name, CWD: raw.CWD, Group: group.DecodeMetadata(row.LocalSession.Group)}, nil
 }
