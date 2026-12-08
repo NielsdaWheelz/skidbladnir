@@ -72,6 +72,20 @@ func (m *Manager) ObserveNativeExit(ctx context.Context, binding api.SessionBind
 	if !native {
 		return "", nil
 	}
+	if owned, ok := binding.(api.OwnedBinding); ok {
+		birth, err := m.readBirth(owned.Generation)
+		if err == nil && birth.Settings != nil && birth.Settings.ActiveAntigravity && birth.Conversation != nil {
+			held, err := m.readWriter(*birth.Conversation)
+			if err != nil || held.NativeGeneration != owned.Generation || held.Target == nil || *held.Target != target || held.PID <= 0 || held.Start == "" {
+				return "", errWriterUnavailable
+			}
+			boot, err := process.BootIdentity()
+			if err == nil && m.previousWriterExited(held, boot) {
+				return NativeOwnerWriterExitProof(owned), nil
+			}
+			return "", err
+		}
+	}
 	expected, err := parseLifetime(target.TmuxID, target.IdentityToken)
 	if err != nil {
 		return "", err
@@ -114,4 +128,8 @@ func (m *Manager) ObserveNativeExit(ctx context.Context, binding api.SessionBind
 		return "", err
 	}
 	return "", nil
+}
+
+func NativeOwnerWriterExitProof(binding api.OwnedBinding) string {
+	return "observed-native-owner-writer-exit:" + binding.Generation
 }

@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -16,6 +17,7 @@ type NativeFirstInputOrigin struct {
 	PID        process.PID
 	Start      process.StartIdentity
 	Home       string
+	Boot       string
 	Subscriber string
 }
 
@@ -64,7 +66,7 @@ func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarge
 			return NativeFirstInputOrigin{}, false, nil // the held launch may still be exec'ing its router
 		}
 		sample, ok := agynative.Read(address.IdentityToken, address.PaneID, pid, front.StartIdentity)
-		if !ok || sample.Status.State != "idle" || sample.Status.Interaction() != api.InteractionNone || sample.StarterSubscriber() == "" {
+		if !ok || !sample.Ready() || sample.StarterSubscriber() == "" {
 			return NativeFirstInputOrigin{}, false, nil
 		}
 		if sample.Status.ConversationID != "" {
@@ -85,7 +87,11 @@ func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarge
 		if err != nil || home != profile.Home {
 			return NativeFirstInputOrigin{}, false, ErrTerminalTargetChanged
 		}
-		return NativeFirstInputOrigin{PID: pid, Start: front.StartIdentity, Home: home, Subscriber: api.BriefSHA256(sample.StarterSubscriber())}, true, nil
+		boot, err := process.BootIdentity()
+		if err != nil {
+			return NativeFirstInputOrigin{}, false, err
+		}
+		return NativeFirstInputOrigin{PID: pid, Start: front.StartIdentity, Home: home, Boot: boot, Subscriber: api.BriefSHA256(sample.StarterSubscriber())}, true, nil
 	}
 	want, ready, err := origin()
 	if err != nil || !ready {
@@ -121,6 +127,44 @@ func (m *Manager) ObserveNativeFirstInput(ctx context.Context, target api.LiveTa
 		thread = sample.Status.ConversationID
 	}
 	return thread, agynative.VerifyFirstInput(ctx, origin.Home, thread, digest)
+}
+
+// BindNativeFirstInput publishes the already accepted native thread through
+// the same birth and writer records used by exact native reopen.
+func (m *Manager) BindNativeFirstInput(ctx context.Context, target api.LiveTarget, key api.OperationKey, origin NativeFirstInputOrigin, conversation api.AgentConversation) error {
+	if err := m.acquire(ctx); err != nil {
+		return err
+	}
+	defer m.release()
+	birth, address, err := m.nativeFirstInputBirth(target, key)
+	if err != nil || !api.ValidUUID(conversation.Thread) || !conversation.MatchesAccount(birth.Provider, birth.Account) ||
+		origin.Boot == "" || origin.PID != birth.FirstInputRoot.PID || origin.Start != birth.FirstInputRoot.Start {
+		return errWriterUnavailable
+	}
+	profile, ok := m.Profile(agentruntime.ProfileKey(birth.Settings.Profile))
+	if !ok || profile.Home != origin.Home || birth.Settings.RouteDigest != launchRouteDigest(api.LaunchNative, profile, birth.Account, "") {
+		return errWriterUnavailable
+	}
+	if birth.Conversation != nil {
+		if !birth.matchesConversation(conversation) || birth.ResumeThread != conversation.Thread {
+			return errWriterUnavailable
+		}
+		return nil
+	}
+	claim := agentWriter{Conversation: conversation, NativeThread: conversation.Thread, NativeGeneration: birth.Receipt.LaunchID,
+		LaunchID: birth.Receipt.LaunchID, Boot: origin.Boot, PID: origin.PID, Start: origin.Start, Target: &address}
+	if held, err := m.readWriter(conversation); err == nil {
+		if held.NativeGeneration != claim.NativeGeneration || held.NativeThread != claim.NativeThread || held.Target == nil ||
+			*held.Target != address || held.PID != claim.PID || held.Start != claim.Start || held.Boot != claim.Boot {
+			return errWriterUnavailable
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	} else if err := m.writeWriter(claim); err != nil {
+		return err
+	}
+	birth.Conversation, birth.ResumeThread = &conversation, conversation.Thread
+	return m.writeBirth(birth)
 }
 
 func (m *Manager) ReleaseNativeFirstInput(ctx context.Context, target api.LiveTarget, key api.OperationKey) error {

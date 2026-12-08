@@ -269,8 +269,12 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 			return LifecycleLaunchPermit{}, err
 		}
 		if request.ResumeFrom != "" {
-			if _, err := prior.exactSettings(*p.Conversation, p.NativeThread); err != nil {
+			settings, err := prior.exactSettings(*p.Conversation, p.NativeThread)
+			if err != nil {
 				return LifecycleLaunchPermit{}, err
+			}
+			if mode == api.LaunchNative && settings.ActiveAntigravity && !request.RunAs.UsesSelectedLogin() {
+				return LifecycleLaunchPermit{}, errors.New("account_unverified")
 			}
 		}
 	}

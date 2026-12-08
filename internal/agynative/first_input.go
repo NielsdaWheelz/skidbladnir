@@ -6,11 +6,17 @@ import (
 	"encoding/json"
 	"os/exec"
 	"strings"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 func QualifiedFirstInput(ctx context.Context, digest string) bool {
 	answer, err := exec.CommandContext(ctx, "provider-runtime-agy-assignment", "--first-input-pin").Output()
 	return err == nil && string(answer) == digest+"\n"
+}
+
+func (s Sample) Ready() bool {
+	return s.Plan != "" && s.Status.Model != "" && s.Status.State == "idle" && s.Status.Interaction() == api.InteractionNone
 }
 
 type FirstInputProof uint8

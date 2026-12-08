@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -18,9 +19,10 @@ CREATE TABLE IF NOT EXISTS native_first_input (
  incarnation TEXT NOT NULL,id TEXT NOT NULL,instance TEXT NOT NULL UNIQUE REFERENCES instance(id),
  owner TEXT NOT NULL,target BLOB NOT NULL,digest TEXT NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('waiting','unresolved','accepted','refused')),
- origin BLOB,thread TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '', released INTEGER NOT NULL DEFAULT 0 CHECK(released IN (0,1)),
+ origin BLOB,thread TEXT NOT NULL DEFAULT '',saved_scope TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '',
+ released INTEGER NOT NULL DEFAULT 0 CHECK(released IN (0,1)),
  CHECK((state IN ('unresolved','accepted')) = (origin IS NOT NULL)),
- CHECK(state!='accepted' OR thread!=''),
+ CHECK(state!='accepted' OR (thread!='' AND saved_scope!='')),
  CHECK(released=0 OR state IN ('accepted','refused')),
  PRIMARY KEY(incarnation,id)
 ) STRICT;
@@ -29,6 +31,7 @@ CREATE TABLE IF NOT EXISTS native_first_input (
 type NativeFirstInputRuntime interface {
 	SendNativeFirstInput(context.Context, api.LiveTarget, api.OperationKey, string, func(sessions.NativeFirstInputOrigin) error) (bool, error)
 	ObserveNativeFirstInput(context.Context, api.LiveTarget, sessions.NativeFirstInputOrigin, string, string) (string, agynative.FirstInputProof)
+	BindNativeFirstInput(context.Context, api.LiveTarget, api.OperationKey, sessions.NativeFirstInputOrigin, api.AgentConversation) error
 	ReleaseNativeFirstInput(context.Context, api.LiveTarget, api.OperationKey) error
 }
 
@@ -190,11 +193,11 @@ func (s NativeFirstInputService) Reconcile(ctx context.Context) error {
 
 func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.OperationKey, target api.LiveTarget) (api.NativeFirstInputReceipt, error) {
 	r := api.NativeFirstInputReceipt{InputID: key.ID}
-	var selected string
+	var selected, savedScope string
 	var encodedTarget, encodedOrigin []byte
 	var released bool
-	err := s.Store.db.QueryRowContext(ctx, `SELECT owner,target,digest,state,origin,thread,reason,released FROM native_first_input WHERE incarnation=? AND id=?`, key.Incarnation, key.ID).
-		Scan(&selected, &encodedTarget, &r.SHA256, &r.State, &encodedOrigin, &r.ConversationID, &r.Reason, &released)
+	err := s.Store.db.QueryRowContext(ctx, `SELECT owner,target,digest,state,origin,thread,saved_scope,reason,released FROM native_first_input WHERE incarnation=? AND id=?`, key.Incarnation, key.ID).
+		Scan(&selected, &encodedTarget, &r.SHA256, &r.State, &encodedOrigin, &r.ConversationID, &savedScope, &r.Reason, &released)
 	if err != nil {
 		return r, err
 	}
@@ -205,13 +208,18 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 	if json.Unmarshal(encodedTarget, &exact) != nil || exact != target {
 		return r, ErrBinding
 	}
-	if r.State == api.NativeInputWaiting || r.State == api.NativeInputUnresolved && r.Reason != "" || key.Incarnation != s.Store.incarnation {
+	if r.State == api.NativeInputWaiting || r.State == api.NativeInputUnresolved && r.Reason != "" {
 		return r, nil
 	}
-	if r.State == api.NativeInputUnresolved {
-		var origin sessions.NativeFirstInputOrigin
+	var origin sessions.NativeFirstInputOrigin
+	if len(encodedOrigin) != 0 {
 		if err := json.Unmarshal(encodedOrigin, &origin); err != nil {
 			return r, err
+		}
+	}
+	if r.State == api.NativeInputUnresolved {
+		if key.Incarnation != s.Store.incarnation {
+			return r, nil
 		}
 		thread, proof := s.Runtime.ObserveNativeFirstInput(ctx, target, origin, r.ConversationID, r.SHA256)
 		if thread == "" || thread == r.ConversationID && proof == agynative.FirstInputPending {
@@ -221,27 +229,85 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 		switch proof {
 		case agynative.FirstInputAccepted:
 			r.State = api.NativeInputAccepted
-		case agynative.FirstInputConflict:
-			r.Reason = "stock_archive_mismatch"
-		}
-		res, err := s.Store.db.ExecContext(ctx, `UPDATE native_first_input SET state=?,thread=?,reason=?
-			WHERE incarnation=? AND id=? AND state='unresolved' AND thread IN ('',?) AND reason=''`, r.State, thread, r.Reason, key.Incarnation, key.ID, thread)
-		if err != nil {
-			return r, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return r, err
-		}
-		if n != 1 {
-			err := s.Store.db.QueryRowContext(ctx, `SELECT state,thread,reason FROM native_first_input WHERE incarnation=? AND id=?`, key.Incarnation, key.ID).
-				Scan(&r.State, &r.ConversationID, &r.Reason)
+			savedScope, err = agentruntime.ActiveAntigravityScope(agentruntime.Profile{Provider: agentruntime.ProviderAntigravity, Home: origin.Home})
 			if err != nil {
 				return r, err
 			}
+		case agynative.FirstInputConflict:
+			r.Reason = "stock_archive_mismatch"
+		}
+		binding, err := api.EncodeSessionBinding(target.Binding)
+		if err != nil {
+			return r, err
+		}
+		result := closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+			if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+				return err
+			}
+			res, err := tx.ExecContext(ctx, `UPDATE native_first_input SET state=?,thread=?,saved_scope=?,reason=?
+				WHERE incarnation=? AND id=? AND state='unresolved' AND thread IN ('',?) AND reason=''`, r.State, thread, savedScope, r.Reason, key.Incarnation, key.ID, thread)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil || n != 1 || r.State != api.NativeInputAccepted {
+				return err
+			}
+			var sameBinding, conflict bool
+			err = tx.QueryRowContext(ctx, `SELECT phase='active' AND binding IS ?,EXISTS(SELECT 1 FROM writer_claim
+				WHERE provider='antigravity' AND account=? AND native_thread=? AND instance!=?) FROM instance WHERE id=?`,
+				binding, savedScope, thread, target.Address.Instance, target.Address.Instance).Scan(&sameBinding, &conflict)
+			if err != nil {
+				return err
+			}
+			if !sameBinding {
+				return ErrBinding
+			}
+			if conflict {
+				return ErrWriterClaim
+			}
+			// Promotion and the positive receipt are one authority decision.
+			res, err = tx.ExecContext(ctx, `INSERT INTO writer_claim(provider,account,conversation,native_thread,instance)
+				SELECT 'antigravity',?,?,?,id FROM instance WHERE id=? AND phase='active' AND binding=?`, savedScope, thread, thread, target.Address.Instance, binding)
+			if err != nil {
+				return err
+			}
+			n, err = res.RowsAffected()
+			if err == nil && n != 1 {
+				return ErrBinding
+			}
+			return err
+		})
+		if errors.Is(result, ErrBinding) || errors.Is(result, ErrWriterClaim) || isUniqueConflict(result) {
+			reason := "native_writer_conflict"
+			if errors.Is(result, ErrBinding) {
+				reason = "target_unverified"
+			}
+			_, result = s.Store.db.ExecContext(ctx, `UPDATE native_first_input SET thread=?,reason=?
+				WHERE incarnation=? AND id=? AND state='unresolved' AND thread IN ('',?) AND reason=''`, thread, reason, key.Incarnation, key.ID, thread)
+		}
+		if result != nil {
+			return r, result
+		}
+		if err := s.Store.db.QueryRowContext(ctx, `SELECT state,thread,saved_scope,reason FROM native_first_input WHERE incarnation=? AND id=?`, key.Incarnation, key.ID).
+			Scan(&r.State, &r.ConversationID, &savedScope, &r.Reason); err != nil {
+			return r, err
 		}
 	}
-	if (r.State == api.NativeInputAccepted || r.State == api.NativeInputRefused) && !released {
+	if r.State == api.NativeInputAccepted {
+		conversation := api.AgentConversation{Provider: agentruntime.ProviderAntigravity.String(), Account: savedScope, Thread: r.ConversationID}
+		if !released {
+			if key.Incarnation != s.Store.incarnation {
+				return r, nil
+			}
+			if err := s.Runtime.BindNativeFirstInput(ctx, target, key, origin, conversation); err != nil {
+				r.State, r.Reason = api.NativeInputUnresolved, "native_writer_projection_pending"
+				return r, nil
+			}
+		}
+		r.Saved = &api.SavedAddress{Host: target.Address.Host, Enrollment: target.Address.Enrollment, Conversation: conversation}
+	}
+	if (r.State == api.NativeInputAccepted || r.State == api.NativeInputRefused) && !released && key.Incarnation == s.Store.incarnation {
 		release := s.Runtime.ReleaseNativeFirstInput(ctx, target, key)
 		if release == nil || errors.Is(release, sessions.ErrTerminalTargetChanged) {
 			// Only the exact original root may be released. Its replacement has no hold from this operation.

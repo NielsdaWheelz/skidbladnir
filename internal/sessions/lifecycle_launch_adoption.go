@@ -223,7 +223,11 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 		if e != nil || fg == nil || agent.WorkerSocket != "" || fg.PID != w.PID || fg.StartIdentity != w.Start || agent.Provider.String() != w.Conversation.Provider {
 			return unresolved("native writer foreground changed")
 		}
-		account, native, e := m.observedNativeConversation(ctx, agent.Provider, env, *fg, t.IdentityToken, t.PaneID)
+		activeScope := ""
+		if birth, err := m.readBirth(w.NativeGeneration); err == nil && birth.Settings != nil && birth.Settings.ActiveAntigravity && birth.matchesConversation(w.Conversation) {
+			activeScope = w.Conversation.Account
+		}
+		account, native, e := m.observedNativeVisit(ctx, agent.Provider, env, *fg, t.IdentityToken, t.PaneID, activeScope)
 		if e != nil || account != w.Conversation.Account || !api.ValidUUID(w.NativeThread) {
 			return unresolved("native writer account or thread unproved")
 		}
