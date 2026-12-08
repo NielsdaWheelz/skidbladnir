@@ -434,6 +434,7 @@ type ReviewPage struct {
 	Unchanged           bool                     `json:"unchanged,omitempty"`
 	CurrentRoot         string                   `json:"currentRoot,omitempty"`
 	Model               string                   `json:"model,omitempty"`
+	Effort              string                   `json:"effort,omitempty"`
 	Activity            string                   `json:"activity,omitempty"`
 	Modes               []string                 `json:"modes,omitempty"`
 	UnavailableModes    map[string]string        `json:"unavailableModes,omitempty"`

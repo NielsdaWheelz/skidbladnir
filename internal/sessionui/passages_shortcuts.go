@@ -102,7 +102,7 @@ func (p *passageView) commands() []passageCommand {
 	add("terminal", "host terminal", main, p.openHostTerminal)
 	add("child", "child agent", main, func() tea.Cmd { return p.ask(api.ReviewCitation{}) })
 	if main && p.latest.EnvironmentID != "" && slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
-		list = append(list, passageCommand{id: "side", name: "side", label: "side chat · /btw", owner: "skid", help: "optional question · opens a separate conversation", takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat("direct", nil, text) }})
+		list = append(list, passageCommand{id: "side", name: "side", label: "side chat · /btw", owner: "skid", help: "optional question · opens a separate conversation", reason: p.sideChatProblem(composerDraft{}), takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat(nil, text) }})
 	}
 	if chat {
 		label := "quick message"
@@ -381,12 +381,21 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, p.freshDraft()
 		}
 	case "alt+c":
-		if _, offer := p.returnCompaction(); offer != nil {
-			p.toggleKeepHistory()
-			return true, nil
+		var action toggle
+		switch c := p.composerContract().(type) {
+		case contractEmpty:
+			action = c.toggle
+		case contractReady:
+			action = c.toggle
+		case contractBlocked:
+			action = c.toggle
 		}
-		if arm := p.freshArm(); arm.id != "" && !p.sending && p.local.Delivery == nil {
-			p.disarmFresh(arm)
+		switch action {
+		case toggleKeepFullHistory, toggleCompactFirst:
+			p.answerCompaction(action == toggleKeepFullHistory)
+			return true, nil
+		case toggleCancelFresh:
+			p.disarmFresh(p.freshArm())
 			p.sendAfterEdit = nil
 			return true, nil
 		}

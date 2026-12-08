@@ -148,6 +148,8 @@ index item-to-provider cursors in bounded worker memory during paging. cold seek
 
 ## composition and delivery
 
+the desktop [composer address](managed-composer.md) names the current enter and tab effects from the same contract that dispatches them. tab does not queue an idle draft that enter can send. a newly appearing compaction offer keeps a begun draft's full history unless an answer for that offer was already given by key. a fresh-context delivery uses the provider's queue admission, including when the conversation is idle.
+
 the worker atomically persists the segmented main draft, revision and pending action on its host. restore before publishing a new worker epoch. this model replaces the plain tty prompt buffer. tty, desktop and phone edit the same segments under one lock. each viewer owns its caret at an observed revision. move, replace and delete a citation as one unit. typed `[1]` stays ordinary text.
 
 journal each local edit, including the composition last reported by gboard, to the existing private atomic draft with editor id, base revision, edit id and offsets. coalesce committed edits after a typing pause. send in order, one in flight. leave active composition with the input method. before dispatch, finish composition, flush and await acknowledgement. after a crash restore unacknowledged text visibly. retry an uncertain edit under its original id. on conflict preserve it for explicit reapplication.

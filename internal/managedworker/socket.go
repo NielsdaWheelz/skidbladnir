@@ -299,6 +299,7 @@ type View struct {
 	Unchanged      bool                      `json:"unchanged"`
 	CurrentRoot    string                    `json:"current_root"`
 	Model          string                    `json:"model"`
+	Effort         string                    `json:"effort"`
 	Activity       string                    `json:"activity"`
 	Modes          []string                  `json:"available_modes"`
 	EditorRevision int64                     `json:"editor_revision"`

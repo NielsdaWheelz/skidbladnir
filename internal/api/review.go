@@ -108,6 +108,9 @@ type ReviewAvailableAction struct {
 	Scope     string             `json:"scope,omitempty"`
 	Current   string             `json:"current,omitempty"`
 	Forms     []ReviewActionForm `json:"forms,omitempty"`
+
+	// The native order for Current, including the effective effort omitted from mutation forms.
+	CurrentEfforts []string `json:"currentEfforts,omitempty"`
 }
 
 type ReviewAction struct {

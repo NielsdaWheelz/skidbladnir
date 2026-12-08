@@ -59,7 +59,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			return nil
 		}
 		p.work.limits = ConversationUsageLines(*profile, p.browser.now)
-		if profile.State == api.QuotaReady && strings.EqualFold(api.TrimPromptText(p.plainComposerText()), "/usage-limits") {
+		if command, _ := p.draftCommand(p.composerDraft()); profile.State == api.QuotaReady && command == commandUsage {
 			words, _ := p.editorText()
 			return p.changeEditor(0, passageDraftSize(*words), nil)
 		}
@@ -128,6 +128,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	switch r.kind {
 	case passageLatest:
 		previous, next := p.latest, &r.page
+		wasCurrent := p.workCurrent
 		p.workCurrent = next.Target != nil && next.Epoch != "" && next.Session == p.ref.SessionRef() &&
 			next.Target.Session == next.Session && next.Target.PaneID == p.ref.PaneID
 		sameLive := p.workCurrent && previous.Target != nil && *next.Target == *previous.Target
@@ -135,6 +136,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			next.Target == nil && previous.Target == nil && next.Activity == "offline" && previous.Activity == "offline"
 		same := (sameLive || samePane) && next.Conversation != nil && previous.Conversation != nil &&
 			*next.Conversation == *previous.Conversation && next.Epoch != "" && next.Epoch == previous.Epoch
+		previousOffer := previous.ResumeCompaction
+		if !same || !wasCurrent {
+			previousOffer = nil
+		}
 		if next.Unchanged || next.RetainBlocks != nil || next.BaseRevision != "" {
 			valid := same && r.req.Since != "" && r.req.Since == previous.Revision
 			switch {
@@ -146,6 +151,8 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.latest.Turns, p.latest.Clock = next.Turns, next.Clock
 				p.latest.RecalledNotes = next.RecalledNotes
 				p.latest.PromptSuggestion = next.PromptSuggestion
+				p.latest.ResumeCompaction = next.ResumeCompaction
+				p.observeCompaction(previousOffer)
 				p.latest.Capabilities = next.Capabilities
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
 				p.latest.ReadRevision = next.ReadRevision
@@ -199,6 +206,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		p.recheckDiff()
 		p.observeEditor(r.page.Editor)
 		p.receiveWorktreeDraft(&r.page)
+		p.observeCompaction(previousOffer)
 		var bindings tea.Cmd
 		if p.visible() && p.follow && !p.drag {
 			p.showPage(r.page, true)
@@ -618,6 +626,15 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			case pointerPassageBack:
 				if p.previous != nil && p.previous == pressed.history {
 					return p.back()
+				}
+			case pointerPassageModel:
+				if p.modelScope() == pressed.target.modelScope {
+					return p.openModel()
+				}
+			case pointerUsePrompt:
+				if p.promptHit.text.RunID == pressed.target.value {
+					cmd, _ := p.takePrompt(false)
+					return cmd
 				}
 			case pointerAttachPasted:
 				if pressed.target.paste != nil && pressed.target.paste == p.currentPastedFiles() {

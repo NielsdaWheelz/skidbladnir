@@ -23,7 +23,7 @@ in the browser, enter opens a live chat or shell in the current numbered tab. sh
 
 | input in managed chat | result |
 | --- | --- |
-| enter / tab / shift+enter | send or steer / accept a visible suggestion or queue when offered / newline |
+| enter / tab / shift+enter | act as named in the [composer address](managed-composer.md) / take a suggestion or queue when offered / newline |
 | ↑ / ↓ | move within a multiline draft first. at its first or last visual line, step through earlier inputs. down past the newest restores the original draft, selection, citations and attachments. recalling text alone never submits it. |
 | ctrl+r / ctrl+s | search earlier prompts / stash or restore the draft. move any unrelated conflict or delivery recovery to its own named action. |
 | ctrl+c | cancel the foremost active interaction. dismiss a local picker first. at the main prompt, interrupt the current turn when the provider offers that operation. preserve typed text. idle is a no-op. closing an approval card leaves it pending. a repeated keypress cannot send a second stop for the same turn. |
@@ -40,7 +40,7 @@ inside a native terminal visit, `ctrl+]` then `d` returns to the desktop list or
 
 offer **find**, **model**, **tasks**, **tools**, **changes**, **usage**, **pr**, **attach file**, **add context**, **terminal**, **child agent**, **side chat**, **quick message**, **draft stash** and **visibility** as applicable. `/side` and `/btw` resolve to the same side-chat action. preserve forms such as `/side check the tests`, as well as the existing typed goal, compaction and feedback commands with their arguments. clicks, shortcuts and commands call the same existing action handlers.
 
-in **model**, left/right selects a model and up/down selects supported effort. enter applies the displayed selection. codex can offer a model and effort together. when claude offers two separate operations, confirm the model first, refresh allowed efforts and report the actual outcome of each. clicking the model label opens it. changing provider is a separately labeled handoff in this picker, with its existing account and context choices. retire the standalone `option+v` route. shift+left/right selects text in the draft. model navigation cannot change a draft, model, account or provider merely by highlighting it.
+in **model**, left/right selects a model. up increases effort and down decreases it in the provider's order, without wrapping. the picker replaces the composer's address with three rows and leaves the draft visible. enter applies a changed pick. codex can offer a model and effort together. when claude offers two separate operations, confirm the model first, refresh allowed efforts and report the actual outcome of each. click the address's model label to open it. changing provider is a separately labeled handoff with its existing account and context choices. shift+left/right selects text in the draft. highlighting a model or effort changes neither the draft nor the recipient.
 
 **attach a file.** a recognizable file drop puts the local file into the existing attachment flow. if ghostty supplies only path text, leave it as text and offer **attach file**. choosing attach replaces just the path tokens after preparation succeeds. resolve paths on the viewing machine. handle several files, spaces and quoted paths without executing shell text. show prepared filenames before send. a canceled selection or failed read preserves the draft. call the same file preparation and transfer code as the picker.
 
