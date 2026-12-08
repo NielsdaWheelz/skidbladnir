@@ -245,6 +245,9 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 		if !ok || api.EnrollmentScope(agentruntime.ConfiguredAccountScope(profile)) != request.EnrollmentScope {
 			return LifecycleLaunchPermit{}, errors.New("the selected profile account changed")
 		}
+		if request.FirstInputID != "" && profile.Provider != agentruntime.ProviderAntigravity {
+			return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
+		}
 	}
 	var prior agentBirth
 	var err error

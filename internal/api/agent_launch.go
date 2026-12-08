@@ -122,7 +122,8 @@ type AgentLaunchRequest struct {
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	TrustAdditionalDirs   bool     `json:"trustAdditionalDirs,omitempty"`
 
-	Assignment *NativeAssignment `json:"assignment,omitempty"`
+	Assignment   *NativeAssignment `json:"assignment,omitempty"`
+	FirstInputID string            `json:"firstInputId,omitempty"`
 }
 
 // ValidInterface rejects a mismatched launch contract before any reservation.
@@ -139,8 +140,13 @@ func (r AgentLaunchRequest) ValidInterface() bool {
 	if r.RunAs.UsesSelectedLogin() && r.Conversation == nil && r.ExpectedAccount != "" {
 		return false
 	}
+	ownerNativeFirst := r.Interface == LaunchNative && ValidUUID(r.FirstInputID) && r.RunAs.UsesSelectedLogin() &&
+		r.EnrollmentScope != "" && r.Conversation == nil
+	if r.FirstInputID != "" && !ownerNativeFirst {
+		return false
+	}
 	if r.RunAs.UsesSelectedLogin() && (r.Parent != nil || r.ForkFrom != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
-		r.Interface != LaunchManaged && r.ResumeFrom == "") {
+		r.Interface != LaunchManaged && r.ResumeFrom == "" && !ownerNativeFirst) {
 		return false
 	}
 	if r.ResumeFrom != "" {

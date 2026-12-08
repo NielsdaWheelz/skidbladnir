@@ -29,6 +29,7 @@ type lifecycleAgentOptions struct {
 	AdditionalDirectories []string           `json:"additionalDirectories,omitempty"`
 	TrustAdditionalDirs   bool               `json:"trustAdditionalDirs,omitempty"`
 	Assignment            *NativeAssignment  `json:"assignment,omitempty"`
+	FirstInputID          string             `json:"firstInputId,omitempty"`
 }
 
 type lifecycleSelection struct {
@@ -68,7 +69,7 @@ func (o lifecycleAgentOptions) request() (AgentLaunchRequest, error) {
 		NewWorktree: o.NewWorktree, RestoreArchive: o.RestoreArchive, SelectedRetained: o.SelectedRetained,
 		DelegationModes: o.DelegationModes, DelegatedWorktree: o.DelegatedWorktree, RequireGitProject: o.RequireGitProject,
 		WorktreeRepositories: o.WorktreeRepositories, WorktreeBranch: o.WorktreeBranch, WorktreeBaseRef: o.WorktreeBaseRef,
-		AdditionalDirectories: o.AdditionalDirectories, TrustAdditionalDirs: o.TrustAdditionalDirs, Assignment: o.Assignment,
+		AdditionalDirectories: o.AdditionalDirectories, TrustAdditionalDirs: o.TrustAdditionalDirs, Assignment: o.Assignment, FirstInputID: o.FirstInputID,
 	}
 	switch o.Interface {
 	case "skid":
@@ -121,7 +122,7 @@ func lifecycleOptions(r AgentLaunchRequest) (lifecycleAgentOptions, error) {
 		RestoreArchive: r.RestoreArchive, SelectedRetained: r.SelectedRetained, DelegationModes: r.DelegationModes,
 		DelegatedWorktree: r.DelegatedWorktree, RequireGitProject: r.RequireGitProject,
 		WorktreeRepositories: r.WorktreeRepositories, WorktreeBranch: r.WorktreeBranch, WorktreeBaseRef: r.WorktreeBaseRef,
-		AdditionalDirectories: r.AdditionalDirectories, TrustAdditionalDirs: r.TrustAdditionalDirs, Assignment: r.Assignment,
+		AdditionalDirectories: r.AdditionalDirectories, TrustAdditionalDirs: r.TrustAdditionalDirs, Assignment: r.Assignment, FirstInputID: r.FirstInputID,
 	}
 	if !r.ValidInterface() || r.Parent != nil || r.Admission != "" || r.Conversation != nil || r.ResumeFrom != "" {
 		return o, errLaunchSelection
