@@ -79,7 +79,7 @@ def selection(
         window = 128000
     if used is None:
         own = db.execute(
-            "SELECT coalesce(sum(length(cast(body as blob))),0) FROM messages WHERE session=? AND NOT (coalesce(json_extract(source,'$.displayOnly'),0) OR coalesce(json_extract(source,'$.exportOnly'),0))",
+            "SELECT coalesce(sum(length(cast(body as blob))),0) FROM messages WHERE session=? AND origin<>'child' AND NOT (coalesce(json_extract(source,'$.displayOnly'),0) OR coalesce(json_extract(source,'$.exportOnly'),0))",
             (history.session,),
         ).fetchone()[0]
         used = math.ceil(own / 4)
@@ -99,7 +99,7 @@ def selection(
         """SELECT m.kind,m.role,coalesce(a.body,m.body),a.action,s.provider,s.account,s.native,m.turn,m.item
            FROM messages m JOIN sessions s ON s.id=m.session
            LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
-           WHERE m.sequence>? AND m.sequence<=? AND NOT (coalesce(json_extract(m.source,'$.displayOnly'),0) OR coalesce(json_extract(m.source,'$.exportOnly'),0))
+           WHERE m.sequence>? AND m.sequence<=? AND m.origin<>'child' AND NOT (coalesce(json_extract(m.source,'$.displayOnly'),0) OR coalesce(json_extract(m.source,'$.exportOnly'),0))
            ORDER BY m.sequence""",
         (lower, through),
     ):

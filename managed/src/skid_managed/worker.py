@@ -2793,21 +2793,29 @@ class Worker:
                 if isinstance(self.provider, CodexWorker):
                     await history.confirm_codex_rows(page, self.provider.app_items)
                 return page
-            page = await self.provider.page(cursor, direction)
             if history is not None:
-                page = {**page, "blocks": [history.display(row) for row in page["blocks"]]}
-            return page
-        page = await self.provider.page(cursor, direction, work_id=work_id)
-        for row in page["blocks"]:
-            source = row["source"]
-            if source.get("provider") == "codex":
-                if source.get("nativeThread", source["thread"]) != work_id or source[
-                    "thread"
-                ] not in (thread, work_id):
-                    raise SessionMismatch("The provider returned a different child thread")
-            elif wrapped or row.get("workId") != work_id or source.get("thread") != thread:
-                raise SessionMismatch("The provider returned a different work scope")
-        page = {**page, "blocks": [in_conversation(row, thread) for row in page["blocks"]]}
+                return await history.merged_page(self.provider.page, cursor, direction, "")
+            return await self.provider.page(cursor, direction)
+
+        async def child_page(native: str, walk: str) -> dict[str, Any]:
+            page = await self.provider.page(native, walk, work_id=work_id)
+            for row in page["blocks"]:
+                source = row["source"]
+                if source.get("provider") == "codex":
+                    if source.get("nativeThread", source["thread"]) != work_id or source[
+                        "thread"
+                    ] not in (thread, work_id):
+                        raise SessionMismatch("The provider returned a different child thread")
+                elif wrapped or row.get("workId") != work_id or source.get("thread") != thread:
+                    raise SessionMismatch("The provider returned a different work scope")
+            return {**page, "blocks": [in_conversation(row, thread) for row in page["blocks"]]}
+
+        history = self.conversation.history
+        page = (
+            await history.merged_page(child_page, cursor, direction, work_id)
+            if history
+            else await child_page(cursor, direction)
+        )
         if wrapped:
             for key in ("next_cursor", "previous_cursor"):
                 if position := page.get(key):
@@ -2988,8 +2996,11 @@ class Worker:
                         connected = self.provider.connected
                         live = live_rows()
                         before = controls_revision(self._review_controls())
-                        head, gaps = await view.head(read, thread)
+                        history = self.conversation.history
+                        mixed = connected and not self.parked and history is not None and not history.uses_app_timeline()
+                        head, gaps = await view.head(read, thread, reconcile=not mixed)
                         page = await view.page(read, "", account, head=head)
+                        gaps.update(page.get("gaps", ()))
                         controls = self._review_controls()
                         if (
                             generation == view.generation
@@ -3027,7 +3038,9 @@ class Worker:
             if seek is not None:
                 head = ""
                 if not seek.get("continuation") and not seek.get("cancel"):
-                    head, _ = await view.head(read, thread)
+                    history = self.conversation.history
+                    mixed = self.provider.connected and not self.parked and history is not None and not history.uses_app_timeline()
+                    head, _ = await view.head(read, thread, reconcile=not mixed)
                 page = await view.seek(read, seek, account, thread, head=head)
             else:
                 page = await view.page(read, cursor, account)
@@ -3089,8 +3102,13 @@ class Worker:
         kind = next((row["kind"] for row in self.provider.work() if row["id"] == work_id), "")
         inspect_work = getattr(self.provider, "work_inspection", None)
         dashboard = kind in ("workflow", "phase") and inspect_work is not None
+        from ._worker_codex import CodexWorker
+
+        # A cold Codex child may not yet be in the live work inventory. Its
+        # selected pager must establish native ancestry before reading any row.
+        cold_child = not kind and isinstance(self.provider, CodexWorker) and _valid_uuid(work_id)
         if not self.provider.connected or (
-            (not dashboard and kind not in ("agent", "child", "subagent"))
+            (not dashboard and not cold_child and kind not in ("agent", "child", "subagent"))
             or (dashboard and not latest)
         ):
             return {"state": "unavailable"}
@@ -4244,15 +4262,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         except ValueError as error:
             raise SessionMismatch("provider opened a different conversation") from error
         assert binding.history is not None
-        if resume and binding.history.ledger_candidate and options.provider != "antigravity":
-            try:
-                async with asyncio.timeout(0.35):
-                    latest = await provider.page("", "desc")
-                continued = binding.history.confirm_ledger_head(latest)
-            except (TimeoutError, AgentRuntimeError, AgentRuntimeDefect, OSError, SessionMismatch):
-                continued = False
-            if not continued:
-                worker.session.review_view.note_gap("retained_order_unverified")
         if initial_delegation:
             effective = provider.delegation_modes()
             ranks = PERMISSION_LEVELS

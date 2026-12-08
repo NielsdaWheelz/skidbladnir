@@ -147,6 +147,22 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _observed_row(text: str, stored: str) -> dict[str, Any]:
+    source = json.loads(stored)
+    fields = {
+        key: value
+        for key in ("step", "role", "detail", "shellLines", "figures", "workId")
+        if (value := source.pop(key, None)) is not None
+    }
+    return {
+        "source": source,
+        "id": source["item"],
+        "visibleText": text,
+        "sealed": bool(source.get("cutoff")),
+        **fields,
+    }
+
+
 def _original_links(results, environment, app, catalog, origin, provider, account, native, turn, item):
     if not catalog or catalog.get("environment") != environment:
         return None
@@ -211,6 +227,7 @@ class AppHistory:
         self.account = binding["account"]
         self.ledger_candidate = binding.get("ledgerBirth") == self.ledger_birth(self.provider, self.native)
         self.ledger_ready = False
+        self.ledger_revision = 0
         self.results, self.environment = results, binding["environment"]
         self.reserved_positions: dict[str, int] = {}
         self.question_files = QuestionFiles(results, self.account)
@@ -466,6 +483,7 @@ class AppHistory:
         """Drop the native cut in the caller's transaction, regardless of local observation order."""
         if not removed:
             return
+        self.ledger_revision += 1
         # Pagination and handoff watermarks must never address future messages.
         self.db.execute(
             """INSERT INTO message_floor VALUES(1,(SELECT coalesce(max(sequence),0) FROM messages))
@@ -532,6 +550,7 @@ class AppHistory:
                         (self.reserved_positions.get(item), self.session, turn, item, kind, body, _message_source(row), author is not None),
                     )
                     self.reserved_positions.pop(item, None)
+                    self.ledger_revision += 1
                 return True
             same = self.db.execute(
                 "SELECT 1 FROM authored WHERE action=? AND session=? AND turn=? AND item=? AND body=?",
@@ -554,6 +573,29 @@ class AppHistory:
                 and row["workId"] == source["turn"]
             )
         )
+
+    def _native_address(self, row: dict[str, Any]) -> tuple[str, str, str, str] | None:
+        source = row["source"]
+        if source.get("provider") != self.provider or source.get("originThread"):
+            return None
+        if self._root(row):
+            return "", source["turn"], source["item"], source["itemKind"]
+        work = row.get("workId")
+        if (
+            not isinstance(work, str)
+            or not work
+            or source.get("thread") != self.native
+            or item_position(row) is None
+            or self.provider == "codex"
+            and source.get("nativeThread") != work
+            or self.provider == "claude"
+            and not source.get("ledgerChild")
+            and not source["item"].startswith("agent:")
+            or self.provider not in ("codex", "claude")
+        ):
+            return None
+        # Physical child keys cannot collide with native root or sibling rows.
+        return work, source["turn"], source["item"], "child:" + _json([work, source["itemKind"]])
 
     def _question_activity(self, item: str, answer: SubmittedFiles) -> None:
         kind = "questionAttachments" if answer.request else "promptAttachments"
@@ -615,7 +657,8 @@ class AppHistory:
                           m.source,f.public_id,coalesce(a.action,f.action)
                    FROM messages m JOIN members USING(session,turn) JOIN sessions s ON s.id=m.session
                    LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
-                   LEFT JOIN fork_items f ON f.sequence=m.sequence ORDER BY m.sequence""",
+                   LEFT JOIN fork_items f ON f.sequence=m.sequence
+                   WHERE m.origin<>'child' ORDER BY m.sequence""",
                 (boundary,),
             )
             visits = {}
@@ -832,28 +875,6 @@ class AppHistory:
                 replacements[old] = replacements.get(current, current)
             return replacements, retired
 
-    def confirm_ledger_head(self, page: dict[str, Any]) -> bool:
-        """A continued native root must still end at the observed native occurrences."""
-        if not self.ledger_candidate:
-            return False
-        expected = []
-        for row in page["blocks"]:
-            source = row["source"]
-            if source.get("itemKind") not in ("user", "userMessage", "assistant", "agentMessage"):
-                continue
-            if not self._root(row) or source["provider"] != self.provider or source.get("originThread"):
-                self.ledger_ready = False
-                return False
-            expected.append((source["turn"], source["item"], source["itemKind"], row["visibleText"]))
-        records = self.db.execute(
-            """SELECT m.turn,m.item,m.kind,m.body FROM messages m
-               WHERE m.session=? AND m.kind IN ('user','userMessage','assistant','agentMessage')
-               ORDER BY m.sequence DESC LIMIT ?""",
-            (self.session, len(expected) + (not page["next_cursor"])),
-        ).fetchall()
-        self.ledger_ready = records == expected and bool(expected or not (page["next_cursor"] or page["blocks"]))
-        return self.ledger_ready
-
     def uses_app_timeline(self) -> bool:
         return self.ledger_ready or self.provider == "antigravity" or bool(
             self.db.execute(
@@ -861,6 +882,130 @@ class AppHistory:
                OR EXISTS(SELECT 1 FROM messages WHERE kind='sessionBoundary') OR EXISTS(SELECT 1 FROM fork_items)"""
             ).fetchone()[0]
         )
+
+    async def merged_page(
+        self,
+        read: Callable[[str, str], Awaitable[dict[str, Any]]],
+        cursor: str,
+        direction: str,
+        work: str,
+    ) -> dict[str, Any]:
+        """Insert durable observations where adjacent native rows prove their interval."""
+        from ._review_view import WindowExpired
+
+        ascending = direction == "asc"
+        order = "ASC" if ascending else "DESC"
+        upper = self.db.execute("SELECT sequence FROM next_message").fetchone()[0]
+        revision = self.ledger_revision
+        if cursor.startswith("mixed:"):
+            scope, walk, version, native, offset, frontier, adjacent, fingerprint = json.loads(
+                cursor[6:]
+            )
+            if (scope, walk, version) != (work, direction, revision):
+                raise WindowExpired
+        else:
+            native, offset = cursor, 0
+            frontier, adjacent, fingerprint = (0 if ascending else upper), not cursor, ""
+        page = await read(native, direction)
+        if revision != self.ledger_revision:
+            raise WindowExpired
+        incoming = page["blocks"]
+        following = page["next_cursor"]
+        digest = hashlib.sha256(
+            _json([following, [(r["source"], r["visibleText"]) for r in incoming]]).encode()
+        ).hexdigest()
+        if fingerprint and digest != fingerprint:
+            raise WindowExpired
+        gaps = set(page.get("gaps", ()))
+        rows: list[dict[str, Any]] = []
+        partial = False
+
+        def insert(until: int) -> None:
+            nonlocal frontier, adjacent, partial
+            start, end = sorted((frontier, until))
+            where = """session=? AND sequence>? AND sequence<? AND coalesce(json_extract(source,'$.workId'),'')=?
+                       AND json_extract(source,'$.kind')='item'"""
+            args = self.session, start, end, work
+            count, app_only = self.db.execute(
+                f"SELECT count(*),coalesce(sum(coalesce(json_extract(source,'$.appOnly'),0)),0) FROM messages WHERE {where}",
+                args,
+            ).fetchone()
+            if not count:
+                return
+            if not adjacent or app_only != count:
+                gaps.add("retained_order_unverified")
+                adjacent = False
+            room = 16 - len(rows)
+            found = self.db.execute(
+                f"""SELECT sequence,body,source FROM messages WHERE {where}
+                    AND json_extract(source,'$.appOnly')=1 ORDER BY sequence {order} LIMIT ?""",
+                (*args, room),
+            )
+            for sequence, body, stored in found:
+                frontier = sequence
+                row = _observed_row(body, stored)
+                if not adjacent:
+                    row["unplaced"] = True
+                    row["sealed"] = False
+                    row["source"].pop("cutoff", None)
+                    row["source"].pop("exportOnly", None)
+                    row["source"]["displayOnly"] = True
+                rows.append(row)
+            partial = app_only > room
+
+        while offset < len(incoming) and len(rows) < 16:
+            row = incoming[offset]
+            stored = None
+            retained = None
+            whole = not row.get("startByte") and not row.get("moreInItem")
+            agrees = whole
+            if whole and (address := self._native_address(row)) is not None and address[0] == work:
+                stored = self.db.execute(
+                    "SELECT sequence,body,source FROM messages WHERE session=? AND turn=? AND item=? AND kind=?",
+                    (self.session, *address[1:]),
+                ).fetchone()
+            if stored is None:
+                adjacent = False
+            else:
+                sequence, body, raw = stored
+                retained = _observed_row(body, raw)
+                if row["visibleText"] != body or item_position(row) != item_position(retained):
+                    gaps.add("retained_item_disagrees")
+                    agrees = False
+                    adjacent = False
+                elif sequence <= frontier if ascending else sequence >= frontier:
+                    gaps.add("retained_order_unverified")
+                    adjacent = False
+                else:
+                    insert(sequence)
+                    if partial or len(rows) >= 16:
+                        break
+                    frontier, adjacent = sequence, True
+            if agrees:
+                row = self.display(row)
+                if retained and (step := retained.get("step")):
+                    row = {**row, "step": {**step, **(row.get("step") or {})}}
+            rows.append(row)
+            offset += 1
+        if offset == len(incoming) and not following:
+            if gaps & {"native_history_unavailable", "native_window_unavailable"}:
+                adjacent = False
+            insert(upper if ascending else 0)
+        if partial or offset < len(incoming):
+            position = (native, offset, frontier, adjacent, digest)
+        elif following:
+            position = (following, 0, frontier, adjacent, "")
+        else:
+            position = None
+        return {
+            **page,
+            "blocks": rows,
+            "previous_cursor": "",
+            "gaps": sorted(gaps),
+            "next_cursor": "mixed:" + _json([work, direction, revision, *position])
+            if position
+            else "",
+        }
 
     def recent_warnings(self) -> list[tuple[str, str]]:
         rows = self.db.execute(
@@ -993,7 +1138,7 @@ class AppHistory:
                 FROM messages m JOIN sessions s ON s.id=m.session
                 LEFT JOIN authored a ON m.role='user' AND a.session=m.session
                     AND a.turn=m.turn AND a.item=m.item
-                WHERE m.sequence {compare} ? ORDER BY m.sequence {order} LIMIT 17""",
+                WHERE m.sequence {compare} ? AND m.origin<>'child' ORDER BY m.sequence {order} LIMIT 17""",
             (after,),
         ).fetchall()
         blocks = []
@@ -1212,6 +1357,20 @@ class AppHistory:
 
     def observe(self, row: dict[str, Any], *, origin: str = "live", question: list[dict] | None = None) -> None:
         if not self._root(row):
+            if origin == "live" and (address := self._native_address(row)) is not None:
+                work, turn, item, kind = address
+                source = json.loads(_message_source(row))
+                source["workId"] = work
+                with self.db:
+                    changed = self.db.execute(
+                        """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
+                           VALUES ((SELECT sequence FROM next_message),?,?,?,?,'activity',?,?,'child')
+                           ON CONFLICT(session,turn,item,kind) DO UPDATE SET body=excluded.body,source=excluded.source
+                           WHERE messages.body<>excluded.body OR messages.source<>excluded.source""",
+                        (self.session, turn, item, kind, row["visibleText"], _json(source)),
+                    )
+                if changed.rowcount:
+                    self.ledger_revision += 1
             return
         source = row["source"]
         kind = source["itemKind"]
@@ -1224,7 +1383,7 @@ class AppHistory:
                 return
             if isinstance(row, ProposedPlan) and "detail" not in row:
                 self._insert_detail(row, row.markdown)
-            self.db.execute(
+            changed = self.db.execute(
                 """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                    VALUES (coalesce(?,(SELECT sequence FROM next_message)),?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
                    DO UPDATE SET body=excluded.body,source=CASE WHEN json_type(messages.source,'$.reviewTurn') IS NULL
@@ -1263,6 +1422,8 @@ class AppHistory:
                     (_json(group), self.session, turn, item),
                 )
                 self.display_question(row, question, positional=False)
+        if changed.rowcount and origin == "live":
+            self.ledger_revision += 1
         if reserved is not None:
             del self.reserved_positions[source["item"]]
 
@@ -1387,7 +1548,7 @@ def reference_page(
                LEFT JOIN mcp_apps mc ON mc.session=m.session AND mc.turn=m.turn AND mc.item=m.item
                LEFT JOIN fork_items f ON f.sequence=m.sequence
                LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
-               WHERE m.sequence>=? AND (? OR m.role IN ('user','assistant'))
+               WHERE m.sequence>=? AND m.origin<>'child' AND (? OR m.role IN ('user','assistant'))
                  AND NOT (coalesce(json_extract(m.source,'$.displayOnly'),0)
                       OR coalesce(json_extract(m.source,'$.exportOnly'),0)) ORDER BY m.sequence""",
             (seq, with_activity or bool(selected)),

@@ -37,7 +37,10 @@ type stepFacts struct {
 	hasBody bool
 }
 
-type stepKey struct{ turn, work, id string }
+type stepKey struct {
+	turn, work, id string
+	unplaced       bool
+}
 
 type ledgerDepth uint8
 
@@ -128,7 +131,7 @@ func entries(page api.ReviewPage) []entry {
 		if s == nil {
 			continue
 		}
-		key := stepKey{turn.key, b.Source.NativeThread, s.ID}
+		key := stepKey{turn.key, b.Source.NativeThread, s.ID, b.Unplaced}
 		f := steps[key]
 		if f == nil {
 			f = &stepFacts{ReviewStep: *s, key: key, first: i}

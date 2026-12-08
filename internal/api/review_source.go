@@ -348,6 +348,7 @@ type ReviewTurn struct {
 	EndedAt   string           `json:"endedAt,omitempty"`
 }
 type ReviewBlock struct {
+	Unplaced         bool                  `json:"unplaced,omitempty"` // Observed, without a proved native position.
 	Role             ReviewRole            `json:"role,omitempty"`
 	Raw              *ReviewRawPage        `json:"raw,omitempty"`
 	Step             *ReviewStep           `json:"step,omitempty"`

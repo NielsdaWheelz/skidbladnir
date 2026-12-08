@@ -661,7 +661,8 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 type passagePlace uint8
 
 const (
-	foldPlace passagePlace = iota
+	unplacedPlace passagePlace = iota
+	foldPlace
 	changesPlace
 	linePlace
 	captionPlace
@@ -947,6 +948,10 @@ func (b *transcriptBook) layout(width int, changes bool) []transcriptRow {
 	var all []transcriptRow
 	for i, e := range b.entries {
 		block := b.page.Blocks[i]
+		if block.Unplaced && (i == 0 || !b.page.Blocks[i-1].Unplaced) {
+			all = append(all, transcriptRow{at: transcriptPos{i, unplacedPlace, 0},
+				head: line{{text: "unplaced · order unknown", role: faintRole}}})
+		}
 		d := b.turnDepth(e.turn)
 		turn := e.turn
 		if i == turn.header {

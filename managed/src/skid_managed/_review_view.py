@@ -862,7 +862,7 @@ class ReviewView:
             raise SessionMismatch("The review conversation changed")
         self.context = context
 
-    async def head(self, read: ReadPage, thread: str) -> tuple[str, set[str]]:
+    async def head(self, read: ReadPage, thread: str, *, reconcile: bool = True) -> tuple[str, set[str]]:
         if self.window is None:
             return "", set(self.gaps)
         if self.window.account and self.context and self.window.account != self.context[0]:
@@ -879,6 +879,14 @@ class ReviewView:
                 block.pop("codex_recap", None)
                 output.append(block)
         gaps = self.gaps | self.window.gaps
+        if not reconcile:
+            if not output:
+                return "", gaps
+            page = await read("", "desc")
+            page = {**page, "blocks": output + page["blocks"]}
+            token = "pane:" + _fingerprint(page)
+            _remember(self.heads, token, page, 4)
+            return token, gaps
         children: dict[str, tuple[str, set[tuple[str, ...]]]] = {}
         child_keys = set()
         for key, _ in local:
@@ -1057,12 +1065,14 @@ class ReviewView:
         blocks = []
         budget = VIEW_BUDGET
         omitted = False
+        gaps: set[str] = set()
         pending: Cursor | None = None
         newer = location.newer
         # Fetch a few native pages per view so short turns group together. A seek
         # calls the provider one page at a time instead.
         for _ in range(1 if head else 8):
             page = await self._read(read, native)
+            gaps.update(page.get("gaps", ()))
             rows = page["blocks"]
             if location.digest and not index < len(rows):
                 raise SessionMismatch("The continued provider item disappeared")
@@ -1074,7 +1084,7 @@ class ReviewView:
                 prior = _digest(item)
                 if location.digest and prior != location.digest:
                     raise SessionMismatch("The continued provider item changed")
-                if not newer and location.digest:
+                if not newer and (location.digest or location.newer):
                     newer = self._forward_cursor(
                         native, index, len(raw) - offset, len(raw), prior, cursor
                     )
@@ -1123,6 +1133,7 @@ class ReviewView:
             "older_cursor": self._cursor(pending) if pending else "",
             "newer_cursor": newer,
             "omitted_before": omitted,
+            **({"gaps": sorted(gaps)} if gaps else {}),
         }
 
     async def _read(self, read: ReadPage, native: str) -> dict[str, Any]:
@@ -1168,6 +1179,7 @@ class ReviewView:
         blocks = []
         budget = VIEW_BUDGET
         omitted = False
+        gaps: set[str] = set()
         pending = ""
         visited = set()
         for _ in range(8):
@@ -1175,6 +1187,7 @@ class ReviewView:
                 raise WindowExpired
             visited.add(native)
             page = await self._read(read, native)
+            gaps.update(page.get("gaps", ()))
             if expected is not None and page["next_cursor"] != expected:
                 raise WindowExpired
             rows = page["blocks"]
@@ -1192,7 +1205,7 @@ class ReviewView:
                 raw = item["visibleText"].encode()
                 if offset > len(raw):
                     raise WindowExpired
-                if offset < len(raw):
+                if offset < len(raw) or not raw:
                     window = {**item, "startByte": offset, "visibleText": raw[offset:].decode()}
                     cost = _wire_size(window)
                     if cost > budget:
@@ -1227,6 +1240,7 @@ class ReviewView:
             "older_cursor": location.older,
             "newer_cursor": pending,
             "omitted_before": omitted,
+            **({"gaps": sorted(gaps)} if gaps else {}),
         }
 
     def _cursor(self, cursor: Cursor | Forward) -> str:

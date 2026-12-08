@@ -1,19 +1,26 @@
 # mixed native and app ledger order is not proved
 
-a fresh managed root has one app chronology. a resumed root uses it only when
-a bounded native-head read agrees with the durable app identities and bytes.
-an adopted or otherwise unmarked native visit does not have that custody.
-child history still uses the provider's selected work reader.
+a fresh managed root has one app chronology while it owns the writer. an
+ordinary resumed or adopted visit now pages the native archive and durable
+observations together. a reply at the native head no longer claims custody of
+the entire archived turn. children use the same merge under the provider's
+verified work scope.
 
-a future provider notification can have no canonical native item. the worker
-can retain its exact bytes but fail to place its row on a native-only page of
-an older or child visit. joining by turn alone fails when the native provider
-splits that turn across pages. either page can duplicate the notification or
-both can omit it. app-only and native-only records must not be silently dropped
-or assigned a made-up relative position.
+the cursor joins only exact whole-row identities and bytes across provider
+pages. observations without an exact placement interval remain readable and
+marked unplaced. they cannot quote or export. reverse scrolling replays the same
+bounded reader chain rather than independently ordering the records again.
+recorded tests cover a split turn, missing anchors, same item ids in root and
+child, an interval exceeding one page, and mutation invalidating a cursor.
+
+the previous-provider visits carried through a fork, switch or context boundary
+still use the app's saved chronology. that is retained copy custody, not proof
+that all old native archive rows were acquired. a conflicting retained body
+does not replace the native row and is not presented as a second occurrence.
 
 resolved when a signed adopted root and a signed child retain distinct app-only
 and native-only rows exactly once, across both paging directions, cold reopen,
 and a page split within one turn. include a missing or inconsistent anchor and
 prove the reader reports the actual gap. measure initial feedback separately
-from archive readiness.
+from archive readiness. prior-visit coverage also needs verification before the
+scope can be closed.

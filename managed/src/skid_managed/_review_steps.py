@@ -48,8 +48,11 @@ def typed_row(
 def activity(
     provider: str, thread: str, turn: str, item: str, kind: str, verb: Verb, obj: str,
     *, text: str = "", state: State = "done", timestamp: object = None, observed: bool = False,
+    app_only: bool = False,
 ) -> dict[str, Any]:
     row = block(provider, thread, turn, item, kind, None, text or obj)
+    if app_only:
+        row["source"]["appOnly"] = True
     step = {"verb": verb, "object": _label(obj), "state": state}
     if text:
         _body(step, row["visibleText"])

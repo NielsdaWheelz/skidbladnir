@@ -2364,13 +2364,29 @@ class ClaudeWorker:
                 elif not self.attention or self.attention["kind"] == "work_failure":
                     self.attention = {"kind": "work_failure", "reason": "provider_failed"}
 
+    def _ledger_child(self, row: dict, work: str) -> None:
+        if work:
+            row["workId"] = work
+            if child := self.tasks.child_for_work(work):
+                row["source"]["ledgerChild"] = child
+
     def _show_output(self, text: str, work_id: str = "", *, state: State = "done") -> None:
         item = "notice:" + str(uuid4())
         turn = work_id or (self.root.id if self.root else item)
-        row = activity("claude", self.thread_id, turn, item, "worker_notice", "sys",
-                       text.partition("\n")[0], text=text, state=state, observed=True)
-        if work_id:
-            row["workId"] = work_id
+        row = activity(
+            "claude",
+            self.thread_id,
+            turn,
+            item,
+            "worker_notice",
+            "sys",
+            text.partition("\n")[0],
+            text=text,
+            state=state,
+            observed=True,
+            app_only=True,
+        )
+        self._ledger_child(row, work_id)
         self.session.review_view.observe(row, retain=True, rendered=True)
 
     def _end_hooks(self, scope: str = "") -> None:
@@ -2382,14 +2398,24 @@ class ClaudeWorker:
                 {**row, "step": {**row["step"], "state": "unknown"}}, retain=True, rendered=True,
             )
 
-    def _open_request_row(self, request: str, turn: str, work: str, kind: str,
-                          heading: str, raw: bytes | None) -> None:
+    def _open_request_row(
+        self, request: str, turn: str, work: str, kind: str, heading: str, raw: bytes | None
+    ) -> None:
         item = "request:" + request
-        row = activity("claude", self.thread_id, work or turn or item, item, kind + "_request",
-                       "call", heading, state="running", observed=True)
+        row = activity(
+            "claude",
+            self.thread_id,
+            work or turn or item,
+            item,
+            kind + "_request",
+            "call",
+            heading,
+            state="running",
+            observed=True,
+            app_only=True,
+        )
         row["step"]["requestId"] = request
-        if work:
-            row["workId"] = work
+        self._ledger_child(row, work)
         self.request_rows[request] = row, kind, ""
         self.session.review_view.observe(row, retain=True, rendered=True, raw=raw)
 
@@ -2399,17 +2425,28 @@ class ClaudeWorker:
             return
         row, kind, choice = entry
         step = {k: v for k, v in row["step"].items() if k != "requestId"}
-        step["state"] = "done" if behavior == "allow" else "declined" if behavior == "deny" else "unknown"
+        step["state"] = (
+            "done" if behavior == "allow" else "declined" if behavior == "deny" else "unknown"
+        )
         view = self.session.review_view
         view.observe({**row, "step": step}, retain=True, rendered=True)
         if not behavior:
             return
         verb = "answer" if kind == "question" else "allow" if behavior == "allow" else "deny"
-        decision = activity("claude", self.thread_id, row["source"]["turn"], row["id"] + "/decision",
-                            "request_decision", verb, step["object"], text=choice, observed=True)
+        decision = activity(
+            "claude",
+            self.thread_id,
+            row["source"]["turn"],
+            row["id"] + "/decision",
+            "request_decision",
+            verb,
+            step["object"],
+            text=choice,
+            observed=True,
+            app_only=True,
+        )
         decision["step"]["actor"] = {"kind": "author"}
-        if work := row.get("workId"):
-            decision["workId"] = work
+        self._ledger_child(decision, row.get("workId", ""))
         view.observe(decision, retain=True, rendered=True)
 
     async def command_response(
@@ -2537,7 +2574,7 @@ class ClaudeWorker:
                 observed=True,
             ):
                 if owner:
-                    row["workId"] = owner
+                    self._ledger_child(row, owner)
                     row["step"]["actor"] = {"kind": "child"}
                 item_kind = row["source"]["itemKind"]
                 if kind == "assistant" and item_kind in ("tool_use", "server_tool_use") and isinstance(content, list):
@@ -2648,15 +2685,14 @@ class ClaudeWorker:
                     summary = f"tokens · {incoming:,} in · {outgoing:,} out"
                 row = activity("claude", self.thread_id, turn or work_id or item, item + "/usage", "usage",
                                "sys", summary, text=unexpected, state="failed" if failed else "done",
-                               timestamp=stamp, observed=True)
+                               timestamp=stamp, observed=True, app_only=True)
                 if type(duration := shown.get("duration_ms")) is int and duration >= 0:
                     row["step"]["took"] = {"millis": duration, "source": "provider"}
                 if not owner and turn:
                     usage = {key: count for key, count in (("input", incoming), ("output", outgoing))
                              if type(count) is int and count >= 0}
                     view.observe_turn(self.thread_id, {"id": turn, **({"usage": usage} if usage else {})})
-                if owner:
-                    row["workId"] = owner
+                self._ledger_child(row, owner)
                 view.observe(row, retain=True, rendered=True, raw=raw)
             return
         subtype = message.get("subtype")
@@ -2718,9 +2754,8 @@ class ClaudeWorker:
                        item, name,
                        "sys" if kind in ("system", "command_lifecycle", "prompt_suggestion", "rate_limit_event") else "other",
                        str(message.get("hook_name") or name.replace("_", " ")), text=description if isinstance(description, str) else "",
-                       state=state, timestamp=stamp, observed=True)
-        if owner:
-            row["workId"] = owner
+                       state=state, timestamp=stamp, observed=True, app_only=bool(hook) or item.startswith("event:"))
+        self._ledger_child(row, owner)
         if previous and (at := previous["step"].get("at")):
             row["step"]["at"] = at
         if running:
@@ -2747,8 +2782,8 @@ class ClaudeWorker:
                 continue
             row = activity("claude", self.thread_id, child_id,
                            f"{workflow_member_id(owner, child['index'])}/attempt/{attempt}",
-                           "status", "ask", "workflow member", text="\n".join(parts), observed=True)
-            row["workId"] = child_id
+                           "status", "ask", "workflow member", text="\n".join(parts), observed=True, app_only=True)
+            self._ledger_child(row, child_id)
             view.observe(row, retain=True)
 
     def _for_root(

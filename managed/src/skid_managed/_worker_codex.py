@@ -1851,6 +1851,7 @@ class CodexWorker:
             ident if export_only else None, text,
         )
         row["role"] = "step"
+        row["source"]["appOnly"] = True
         row["source"]["exportOnly" if export_only else "displayOnly"] = True
         row["step"] = {"id": row["id"], "actor": {"kind": "harness"}, **step}
         if thread != self.thread_id:
