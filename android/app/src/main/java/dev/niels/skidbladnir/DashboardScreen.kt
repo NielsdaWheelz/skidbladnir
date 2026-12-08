@@ -204,10 +204,10 @@ internal fun DashboardScreen(
             },
             confirmButton = { TextButton(onClick = { inspecting = null }) { Text("dismiss") } },
             dismissButton = {
-                if (row?.target?.session?.parent != null && row.target.session.openNotice == null) TextButton(
+                if (row != null && row.target.lifecycleTarget() != null) TextButton(
                     enabled = row.owner.canMutate,
-                    onClick = { inspecting = null; controller.clearParent(row.target) },
-                ) { Text("make top-level") }
+                    onClick = { inspecting = null; controller.editParent(row.target) },
+                ) { Text("change parent") }
             },
             shape = NidavellirShapes.Card,
         )
@@ -368,7 +368,8 @@ private fun DwarfCollection(
                                         }
                                         if (target.session.openNotice == null) {
                                             ActionRow("change group", dismiss, machine.canMutate) { controller.openGroupEditor(target) }
-                                            SessionControlRows(target, machine.canMutate, machine.canMutate && state.stop == null, controller, dismiss)
+                                            SessionControlRows(target, machine.canMutate && target.lifecycleTarget() != null,
+                                                machine.canMutate && state.stop == null, controller, dismiss)
                                         }
                                     },
                                     onOpen = { if (target.session.openNotice == null) controller.openTerminal(target) else onInspect(target) },
@@ -432,6 +433,7 @@ private fun DashboardTopBar(
             markCenterY = 24.dp,
         ) { dismiss ->
             ActionRow("machines", dismiss, perform = onMachines)
+            ActionRow("check parent change", dismiss) { controller.editParent() }
             ActionRow("notification settings", dismiss, perform = onNotificationSettings)
         }
     }

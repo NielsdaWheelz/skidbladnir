@@ -471,7 +471,8 @@ private fun TerminalSessionSheet(
                     onDismiss, sheetFree && textSize is TerminalTextSizeState.Ready && terminalPageLive(state.attempt.status),
                     perform = controller::openTextSize,
                 )
-                SessionControlRows(state.target, actionsEnabled, actionsEnabled, controller, onDismiss)
+                SessionControlRows(state.target, actionsEnabled && state.target.lifecycleTarget(state.attempt.rawPane) != null,
+                    actionsEnabled, controller, onDismiss)
             }
         }
     }

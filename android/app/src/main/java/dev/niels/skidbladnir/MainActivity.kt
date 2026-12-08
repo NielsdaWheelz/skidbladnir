@@ -194,6 +194,7 @@ internal fun SkidbladnirApp(
     controller.closeActions.details.find { it.id == controller.inspectingClose }?.let {
         CloseReport(it, controller)
     }
+    controller.parentEdits.state?.let { ParentEditor(controller.parentEdits, it) }
     val context = LocalContext.current
     BackHandler(enabled = state is SkidbladnirUiState.Dashboard && state.forge != null) {
         controller.dismissForge()

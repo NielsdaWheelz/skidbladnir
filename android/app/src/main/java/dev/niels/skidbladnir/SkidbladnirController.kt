@@ -410,7 +410,7 @@ internal class SkidbladnirController(
             .map { ChildProfileChoice(host.machine.handle, host.machine.label.text, it) }
     }
 
-    private val branches = Branches(machines::credential)
+    val parentEdits = ParentEdits(applicationContext, store, app, machines::credential) { machines.refresh(it) }
     var inspectingClose by NavigationSelection<Long?>(null, ::claimNavigation)
 
     private val textSize = TerminalTextSize(applicationContext, app, ::publish)
@@ -2307,19 +2307,27 @@ internal class SkidbladnirController(
         }
     }
 
-    fun clearParent(target: SessionTarget) {
-        val handle = target.machineHandle
-        val observed = machines[handle]?.inventory?.observedSession(target.session) ?: return
-        if (observed.openNotice != null || target.session.parent == null || !machines.canMutate(handle)) return
-        machines.mutate(handle, Reservation.Inventory, { branches.clearParent(target) }) { _, result ->
-            val warning = when (result) {
-                is GatewayResult.Success -> result.value
-                is GatewayResult.Failure -> gatewayFailureMessage(result.failure)
+    fun editParent(target: SessionTarget? = null) {
+        if (state is SkidbladnirUiState.Booting || state is SkidbladnirUiState.FleetConnect) return
+        val choices = machines.all.filter(MachineState::canMutate).flatMap { machine ->
+            machine.inventory.lastSnapshot()?.sessions.orEmpty().mapNotNull { session ->
+                val selected = SessionTarget(machine.machine.handle, session)
+                selected.lifecycleTarget()?.let { ParentEditChoice(it, "${session.tmuxName} on ${machine.machine.label.text}") }
             }
-            if (warning != null) pendingDashboardNotice = warning
-            android.widget.Toast.makeText(applicationContext, warning ?: "parent changed", android.widget.Toast.LENGTH_LONG).show()
-            machines.refresh(handle)
+        }.sortedBy { it.label }
+        val child = if (target == null) null else {
+            val current = state as? SkidbladnirUiState.Terminal
+            val exact = if (current?.target?.sameLifetime(target) == true) target.lifecycleTarget(current.attempt.rawPane) else target.lifecycleTarget()
+            if (exact == null || !machines.canMutate(target.machineHandle)) {
+                notificationFailure("Select an available session to change its parent")
+                return
+            }
+            val owner = machines[target.machineHandle]?.machine?.label?.text ?: target.machineHandle.encoded
+            ParentEditChoice(exact, "${target.session.tmuxName} on $owner")
         }
+        claimNavigation()
+        attachment?.resetInputState()
+        parentEdits.open(child, choices)
     }
 
     fun requestClose(target: SessionTarget) = prepareClose(target, terminalOnly = false)
