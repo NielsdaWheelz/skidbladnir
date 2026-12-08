@@ -42,6 +42,9 @@ func FetchRestoreSurvey(ctx context.Context, l Local, host string, r api.Restore
 	if err == nil && (c.Protocol != api.LifecycleProtocol || c.Host != host || c.Enrollment != l.Computer(host) || !api.ValidUUID(string(c.StoreIncarnation))) {
 		err = errors.New("restore peer changed authority")
 	}
+	if err == nil && p.Membership != l.restoreMembership() {
+		return p, errors.New("restore peer has a different enrolled membership or credential revision")
+	}
 	return
 }
 
