@@ -2107,6 +2107,13 @@ lane, names take the whole line after the spine, less the digits' two cells,
 and the digits follow the longest listed name.
 automatic names keep the head when cut.
 manual names keep both ends when there is room for at least three cells.
+model/effort shows the currently verified parts for each host's own live agent.
+the row shows a model alone, `effort high` alone, or `gpt-6.2-sol · high`.
+it shortens the model by display cells to leave room for effort. when no model
+grapheme fits beside it, the row uses the effort-only form and shortens it if
+needed. the model/effort lane can displace place at intermediate widths. a
+narrow table, checking or stale host, shell, child pane or connection wrapper
+omits the reading.
 
 place gives the directory's last component and a slash, with `/` for root and
 `directory unavailable` when missing. it prefixes the execution host and a
@@ -2121,7 +2128,9 @@ the caption names the session and listing host, then the status label and
 its stale or guest markers as applicable, then the host's detail.
 a nested row names its own group when it differs from the visible root heading.
 `children in all` means a known direct child is visible there and hidden here.
-these hints precede optional profile, model and place. position comes last.
+these hints precede optional profile and place. model and effort appear only in
+the table lane, including when a historical native report supplies the caption's
+other details. position comes last.
 as room falls, the caption drops optional facts whole. status and loss have priority. dashes frame the caption from 12 cells of room.
 the creation fold's caption names its selected host. a compact weekly
 quota summary may occupy one row above status when the band is hidden.
