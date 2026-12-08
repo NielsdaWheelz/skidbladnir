@@ -262,11 +262,12 @@ class ClaudeWorker:
         fork_cwd: Path | None = None,
         move_from: Path | None = None,
     ) -> AsyncIterator[ClaudeWorker]:
+        import claude_agent_sdk as sdk
+
         if resume and session.review_view.cut_pending:
             # The journal bookmark has no control request ID. A resumed process
             # could do work before the worker can reconcile its view.
             raise SessionMismatch("The pending Claude rewind has no exact control acknowledgement")
-        sdk = ClaudeSdkAdapter._load_sdk()
         guidance = ClaudeApprovalGuidance(
             lambda ident: session.answer_submitted(ident),
             lambda text, work: worker._show_output(text, work),

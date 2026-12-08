@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +71,7 @@ type agentLaunchSettings struct {
 	Model                   *string `json:"model,omitempty"`
 	Effort                  *string `json:"effort,omitempty"`
 	CommandDigest           string  `json:"commandDigest"`
+	RouteDigest             string  `json:"routeDigest,omitempty"`
 
 	AdditionalDirectories []string      `json:"additionalDirectories,omitempty"`
 	ActiveAntigravity     bool          `json:"activeAntigravity,omitempty"`
@@ -82,8 +85,28 @@ func (settings *agentLaunchSettings) exactReopenAllowed() bool {
 	return settings != nil && !settings.PendingCheckout && !settings.OneLaunchWorkspaceTrust
 }
 
+// Bind exact recovery to the configured command and credential selector. Each
+// dispatch separately qualifies the current provider, helper and worker images.
+func launchRouteDigest(mode api.LaunchMode, profile agentruntime.Profile, account, nativeThread string) string {
+	selection := []string{string(mode), string(profile.Provider), profile.Command, profile.AuthHome, profile.Home, account, nativeThread}
+	encoded, _ := json.Marshal(selection)
+	return fmt.Sprintf("%x", sha256.Sum256(encoded))
+}
+
 func (settings agentLaunchSettings) matches(other agentLaunchSettings) bool {
-	return settings.Profile == other.Profile && settings.CWD == other.CWD && settings.CommandDigest == other.CommandDigest && settings.AutoCompactWindow == other.AutoCompactWindow
+	if !settings.exactReopenAllowed() || !other.exactReopenAllowed() ||
+		settings.Profile != other.Profile || settings.CWD != other.CWD ||
+		!reflect.DeepEqual(settings.Model, other.Model) || !reflect.DeepEqual(settings.Effort, other.Effort) ||
+		!slices.Equal(settings.AdditionalDirectories, other.AdditionalDirectories) ||
+		settings.ActiveAntigravity != other.ActiveAntigravity || settings.AutoCompactWindow != other.AutoCompactWindow {
+		return false
+	}
+	if settings.RouteDigest != "" && other.RouteDigest != "" {
+		return settings.RouteDigest == other.RouteDigest
+	}
+	// Old records retained only the generated command hash. It cannot prove
+	// the original route if its physical installation has since changed.
+	return settings.CommandDigest == other.CommandDigest
 }
 
 func (birth agentBirth) matchesConversation(conversation api.AgentConversation) bool {
@@ -222,6 +245,7 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 	}
 	if settings := birth.Settings; settings != nil &&
 		(settings.Profile == "" || !validWorkspacePath(settings.CWD) || !api.ValidSHA256(settings.CommandDigest) ||
+			settings.RouteDigest != "" && !api.ValidSHA256(settings.RouteDigest) ||
 			settings.AutoCompactWindow != 0 && (birth.Provider != agentruntime.ProviderClaude.String() || !api.ValidClaudeCompactionWindow(settings.AutoCompactWindow))) {
 		return birth, errors.New("invalid saved agent launch settings")
 	}
@@ -955,6 +979,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			AutoCompactWindow:       window,
 			PendingCheckout:         request.NewWorktree && homeTrustLaunch == "",
 			CommandDigest:           fmt.Sprintf("%x", sha256.Sum256([]byte(reopen))),
+			RouteDigest:             launchRouteDigest(api.LaunchManaged, profile, birth.Account, ""),
 			AdditionalDirectories:   roots,
 			ActiveAntigravity:       activeAntigravity,
 			Family:                  sessionFamily{Parent: input.Parent, Admission: input.Admission},

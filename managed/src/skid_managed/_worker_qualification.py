@@ -9,6 +9,7 @@ import re
 from argparse import Namespace
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from functools import cache
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
@@ -318,9 +319,9 @@ def claude_requires_inference_route(operation: str) -> bool:
 
 
 def qualification_checker(
-    executable: Path, provider: str, options: Namespace
+    executable: Path, provider: str, options: Namespace, *, account_operations: bool = False
 ) -> QualificationCheck:
-    """Read exact identity once and select grants over public effective settings."""
+    """Launch from the enrolled program. Read optional operation evidence on demand."""
     # Starting or reopening the chosen native program is a basic session action.
     # Native open still checks its selected account, workspace and actual thread.
     if provider == "antigravity":
@@ -344,16 +345,21 @@ def qualification_checker(
         if provider == "claude":
             basic |= {"workspace.trust"}
     launch = vars(options)
-    candidates = [
-        (operation, effective_values)
-        for operation, launch_values, effective_values in _verified_grants(executable, provider)
-        if all(
-            launch.get(key) == value or launch.get(key) is None and key in effective_values
-            for key, value in launch_values.items()
-        )
-    ]
+
+    @cache
+    def candidates() -> list[tuple[str, dict[str, str]]]:
+        return [
+            (operation, effective_values)
+            for operation, launch_values, effective_values in _verified_grants(executable, provider)
+            if all(
+                launch.get(key) == value or launch.get(key) is None and key in effective_values
+                for key, value in launch_values.items()
+            )
+        ]
 
     def check(effective: Profile | None = None) -> frozenset[str]:
+        if effective is None and not account_operations:
+            return basic
         settings = effective if effective is not None else {}
         # Once the native handshake has established its current settings, the
         # transport proves each actual input and its receiving turn separately.
@@ -437,7 +443,7 @@ def qualification_checker(
                 }
         return operations | frozenset(
             operation
-            for operation, expected in candidates
+            for operation, expected in candidates()
             if (effective is not None or operation not in _LIVE_LOCAL_OPERATIONS.get(provider, ()))
             and (
                 provider != "claude"
@@ -458,4 +464,4 @@ def load_qualification(
     effective: Profile | None = None,
 ) -> frozenset[str]:
     """Return operation names supported by the exact launch and effective profile."""
-    return qualification_checker(executable, provider, options)(effective)
+    return qualification_checker(executable, provider, options, account_operations=True)(effective)

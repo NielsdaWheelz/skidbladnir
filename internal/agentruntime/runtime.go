@@ -38,17 +38,18 @@ func ManagedForeground(foreground processinfo.Observation, environment map[strin
 func Classify(observation processinfo.Observation) (Agent, bool) {
 	var provider Provider
 	switch observation.ExecutableBase() {
-	case "agy":
-		if home, err := os.UserHomeDir(); err == nil && observation.Executable == canonicalHome(filepath.Join(home, ".local", "bin", "agy")) {
-			provider = ProviderAntigravity
-		}
 	case "codex":
 		provider = ProviderCodex
 	case "claude":
 		provider = ProviderClaude
 	}
-	if home, err := os.UserHomeDir(); err == nil && !strings.HasSuffix(observation.Executable, " (deleted)") && filepath.Dir(observation.Executable) == canonicalHome(filepath.Join(home, ".local/share/claude/versions")) {
-		provider = ProviderClaude
+	if home, err := os.UserHomeDir(); err == nil && !strings.HasSuffix(observation.Executable, " (deleted)") {
+		switch {
+		case observation.Executable == canonicalHome(filepath.Join(home, ".local/bin/agy")):
+			provider = ProviderAntigravity
+		case filepath.Dir(observation.Executable) == canonicalHome(filepath.Join(home, ".local/share/claude/versions")):
+			provider = ProviderClaude
+		}
 	}
 	if provider == "" {
 		return Agent{}, false

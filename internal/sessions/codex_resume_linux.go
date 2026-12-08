@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,10 +15,10 @@ import (
 
 // The kernel names the acquiring PID and file in /proc/locks. Waiters have an
 // extra "->" field. A lock on another inode, including a prior rollout, is unrelated.
-func (m *Manager) codexResumeOwner(fg processinfo.Observation, home, thread string) (owned, explicitBypass bool) {
+func (m *Manager) codexResumeOwner(ctx context.Context, fg processinfo.Observation, home, thread string) (owned, explicitBypass bool) {
 	pid := strconv.Itoa(int(fg.PID))
 	proc := filepath.Join("/proc", pid)
-	if m.qualifiedCodexDigest(filepath.Join(proc, "exe"), 0) == "" || !localCodexFilesystem(home) {
+	if m.codexWriterDigest(ctx, fg.Executable, fg.PID) == "" || !localCodexFilesystem(home) {
 		return false, false
 	}
 	argv, err := os.ReadFile(filepath.Join(proc, "cmdline"))

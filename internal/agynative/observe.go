@@ -138,12 +138,12 @@ func callbackForeground(ctx context.Context) (foreground, bool, error) {
 		if err != nil {
 			return foreground{}, false, nil
 		}
-		if o.ExecutableBase() == "agy" {
-			if agent, ok := agentruntime.Classify(o); !ok || agent.Provider != agentruntime.ProviderAntigravity {
-				return foreground{}, false, nil
-			}
+		if agent, ok := agentruntime.Classify(o); ok && agent.Provider == agentruntime.ProviderAntigravity {
 			actor = o
 			break
+		}
+		if o.ExecutableBase() == "agy" {
+			return foreground{}, false, nil
 		}
 		pid = o.ParentPID
 	}

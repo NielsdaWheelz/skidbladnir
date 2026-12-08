@@ -273,9 +273,9 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   --observe, it settles the parent slot after proving the exact child birth.
   send its first input with a separate skid send --id. --conversation takes
   the JSON provider, account and thread of an existing conversation.
-  --resume-from requires the original qualified launch command and settings.
-  an update can change that command. use the saved conversation with its
-  profile and working directory to reopen it with the installed runtime.
+  --resume-from reuses the original profile, account and launch settings.
+  older launch receipts bind the original executable. after an update, open
+  their saved conversation with its profile and working directory.
   reopening Claude requires current trust for every saved additional directory.
   --scratch opens a private, empty working folder on the selected machine.
   --worktree creates an isolated checkout. repeat --worktree-repo PATH to select repositories, or use --no-worktree-repos to omit all additional repositories. add --fork-from JSON to fork a saved conversation in the selected folder.

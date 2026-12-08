@@ -4552,7 +4552,9 @@ def main() -> None:
 
         if not options.executable.is_absolute():
             parser.error("the provider executable must be an absolute path")
-        grants = qualification_checker(options.executable, options.provider, options)(None)
+        grants = qualification_checker(
+            options.executable, options.provider, options, account_operations=bool(options.account_operation)
+        )(None)
         if options.account_operation:
             if (
                 options.account_operation not in ACCOUNT_OPERATIONS[options.provider]

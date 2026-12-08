@@ -5,6 +5,10 @@ from ._protocol import EXECUTION_BACKEND, PASSAGE_PROTOCOL, SESSION_PROTOCOL
 
 
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-codex-writer":
+        from ._codex_writer_check import main as check_writer
+
+        return check_writer(sys.argv[2])
     if sys.argv[1:2] == ["--project-actions"]:
         from ._project_action_runs import main as project_actions
 
