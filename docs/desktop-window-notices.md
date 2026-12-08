@@ -13,7 +13,7 @@ baseline `a586d754`. applies to skid-owned desktop views, including split shells
 | failure or uncertainty | state what failed, on which target, and what remains unknown. definite foreground failures last until the next command. ongoing uncertainty lasts until authoritative reconciliation. |
 | catalog example | suppress `checking macbook / work2`. combine both personal warnings into `macbook / personal · saved-chat list incomplete`. f2 gives both reasons and offers `show saved chats` for unknown writer status. |
 
-**vertical order** — live work and pending changes → spare space → settled heading and expanded chats → optional usage → window status → selection caption → keys. reserve status when blank. when the compact list fits, its final settled row touches the list’s bottom edge. work consumes the gap first. preserve scrolling on overflow, help/preview folds and top-down full history. [settled layout](settled-shelf.md)
+**vertical order** — live work and pending changes → spare space → settled shelf → optional usage → window status → selection caption → keys. reserve status when blank. the shelf's last row stays just above usage, or status when usage is absent. live work scrolls above it. a fold leaves only the heading. chat preview and usage pages hide usage. full history still scrolls from the top. [settled layout](settled-shelf.md)
 
 the caption describes the selection. session state, `settled 3+`, actionable pending changes, transcript gap markers, approval evidence and undo controls stay with their subjects. route skid’s operation feedback through status. remove redundant checking text, generic banners and routine success copy.
 

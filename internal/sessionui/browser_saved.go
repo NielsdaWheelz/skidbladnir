@@ -14,7 +14,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 )
 
@@ -24,6 +23,38 @@ const settledMoreSize = 25
 
 func settledBrowserKey() browserRowKey {
 	return browserRowKey{kind: browserSource, id: "settled"}
+}
+
+func shelfRoom(body int) int {
+	if body < 4 {
+		return 0
+	}
+	return body / 2
+}
+
+// The heading always takes one line. If not all chats fit, reserve one more
+// line for the continuation.
+func shelfChats(total, room int) int {
+	if total <= min(settledPreviewSize, room-1) {
+		return total
+	}
+	return min(settledPreviewSize, room-2)
+}
+
+func (m *model) shelfStart() int {
+	start := max(0, len(m.rows)-settledPreviewSize-2)
+	for i, row := range slices.Backward(m.rows[start:]) {
+		if row.key == settledBrowserKey() {
+			return start + i
+		}
+	}
+	return len(m.rows)
+}
+
+func (m *model) reconcileShelfRoom() {
+	if !m.standalone && shelfRoom(m.listBody().body) != m.savedBrowser.room {
+		m.rebuild()
+	}
 }
 
 type savedBrowser struct {
@@ -37,7 +68,7 @@ type savedBrowser struct {
 	back                          selectedView
 	backKey, actionFocus          browserRowKey
 	haveBackKey, focusing, typing bool
-	limit                         int
+	limit, room                   int
 	shelf, query                  string
 	groups                        map[savedIdentity]group.Label
 	selected                      []retainedSelection
@@ -503,6 +534,10 @@ func (m *model) distinguishSavedTitles(rows []browserRow) {
 func (m *model) savedBrowserRows() []browserRow {
 	b := &m.savedBrowser
 	full := m.view.kind == viewResume
+	b.room = shelfRoom(m.listBody().body)
+	if !full && (b.room == 0 || m.view.kind == viewNeedsInput) {
+		return nil
+	}
 	var rows []browserRow
 	source := func(id, title, detail string, scope retainedScope) {
 		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: id, scope: scope}, title: title, detail: detail})
@@ -524,24 +559,20 @@ func (m *model) savedBrowserRows() []browserRow {
 	visible, need, more := m.savedWindow(shown)
 	complete := shown.complete() && len(shown.sources) == len(b.catalog.sources)
 	total := len(visible)
-	depth := 0
 	if !full {
-		heading := "settled"
-		if label, ok := m.savedGroup(); ok {
-			heading += "-" + fleetview.GroupHeading(label)
-		}
+		count := ""
 		switch {
 		case complete:
-			heading += fmt.Sprintf(" %d", total)
+			count = fmt.Sprint(total)
 		case total > 0:
-			heading += fmt.Sprintf(" %d+", total)
+			count = fmt.Sprintf("%d+", total)
 		}
-		rows = append(rows, browserRow{key: settledBrowserKey(), title: heading, hasChildren: true})
-		visible = visible[:min(total, settledPreviewSize)]
-		if !b.settledExpanded {
-			visible = nil
+		rows = append(rows, browserRow{key: settledBrowserKey(), title: "settled", count: count, hasChildren: !complete || total > 0})
+		k := 0
+		if b.settledExpanded {
+			k = shelfChats(total, b.room)
 		}
-		depth = 1
+		visible = visible[:k]
 	}
 	for _, r := range visible {
 		name := r.title()
@@ -556,12 +587,12 @@ func (m *model) savedBrowserRows() []browserRow {
 			name = "[x] " + name
 		}
 		k := browserRowKey{kind: browserSaved, scope: r.scope, id: r.row.Conversation.Thread}
-		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail), depth: depth})
+		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail)})
 	}
 	m.distinguishSavedTitles(rows)
-	if !full && b.settledExpanded && total > settledPreviewSize {
-		source("history", fmt.Sprintf("show %d more", min(total-settledPreviewSize, settledMoreSize)), "", retainedScope{})
-		rows[len(rows)-1].depth = 1
+	if !full && b.settledExpanded && total > len(visible) {
+		n := min(total, settledPreviewSize+settledMoreSize) - len(visible)
+		source("history", fmt.Sprintf("show %d more", n), "", retainedScope{})
 	}
 	if full && len(visible) == 0 && (complete || b.catalog != nil && len(b.catalog.sources) == 0 && b.scope == (retainedScope{})) {
 		label := "no enrolled managed profiles"
