@@ -340,7 +340,7 @@ func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, 
 			if !ok || prior == key || placement != nil {
 				return Failed("select_original_operation", "not_sent")
 			}
-			cmd = api.ExactResumeCreate{Prior: prior, Expected: chosen, Interactive: in.Interactive}
+			cmd = api.ExactResumeCreate{Prior: prior, Expected: chosen, RunAs: in.RunAs}
 		} else {
 			cmd = api.ResumeCreate{Saved: chosen, Options: in, Placement: placement}
 		}

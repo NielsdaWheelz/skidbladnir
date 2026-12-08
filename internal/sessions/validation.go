@@ -217,7 +217,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 			request.DelegatedWorktree != nil || request.NewWorktree || request.ForkFrom != nil || len(request.AdditionalDirectories) != 0 {
 			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "managed antigravity requires a qualified direct subscriber session")
 		}
-		if request.Interactive {
+		if request.RunAs.UsesSelectedLogin() {
 			options = append(options, "--agy-active")
 		} else {
 			account, err := agentruntime.AccountScope(profile)
@@ -292,7 +292,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	}
 	provider := strings.ToLower(profile.Provider.String())
 	checkOptions := options
-	if profile.Provider == agentruntime.ProviderClaude || profile.Provider == agentruntime.ProviderAntigravity && request.Interactive {
+	if profile.Provider == agentruntime.ProviderClaude || profile.Provider == agentruntime.ProviderAntigravity && request.RunAs.UsesSelectedLogin() {
 		checkOptions = append([]string{"--workspace", cwd}, options...)
 	}
 	if request.TrustAdditionalDirs {

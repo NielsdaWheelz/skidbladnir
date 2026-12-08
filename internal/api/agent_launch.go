@@ -1,11 +1,69 @@
 package api
 
 import (
+	"errors"
 	"strings"
 	"unicode"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 type AgentConversation = ReviewConversation
+
+type LaunchAuthority struct {
+	selectedLogin bool
+	account       SubscriberScope
+}
+
+type SubscriberScope string
+
+func UseSelectedLogin() *LaunchAuthority { return &LaunchAuthority{selectedLogin: true} }
+
+func PinSubscriber(account string) *LaunchAuthority {
+	return &LaunchAuthority{account: SubscriberScope(account)}
+}
+
+func (a *LaunchAuthority) UsesSelectedLogin() bool { return a != nil && a.selectedLogin }
+
+type launchSubscriber struct {
+	Account SubscriberScope `json:"account" required:"true"`
+}
+
+func (a LaunchAuthority) MarshalJSON() ([]byte, error) {
+	if a.selectedLogin {
+		return encodeLifecycleVariant("selectedLogin", struct{}{})
+	}
+	if !ValidSHA256(string(a.account)) {
+		return nil, errors.New("invalid launch subscriber")
+	}
+	return encodeLifecycleVariant("exact", launchSubscriber{Account: a.account})
+}
+
+func (a *LaunchAuthority) UnmarshalJSON(data []byte) error {
+	var tagged lifecycleVariant
+	if err := strictjson.Decode(data, &tagged); err != nil {
+		return err
+	}
+	switch tagged.Kind {
+	case "selectedLogin":
+		if err := strictjson.Decode(tagged.Value, &struct{}{}); err != nil {
+			return err
+		}
+		*a = LaunchAuthority{selectedLogin: true}
+	case "exact":
+		var exact launchSubscriber
+		if err := strictjson.Decode(tagged.Value, &exact); err != nil {
+			return err
+		}
+		if !ValidSHA256(string(exact.Account)) {
+			return errors.New("invalid launch subscriber")
+		}
+		*a = LaunchAuthority{account: exact.Account}
+	default:
+		return errors.New("invalid launch authority")
+	}
+	return nil
+}
 
 const AdditionalDirectoryTrustRequired = "additional_directory_trust_required"
 
@@ -51,7 +109,7 @@ type AgentLaunchRequest struct {
 	ExpectedAccount  string             `json:"expectedAccount,omitempty"`
 	DelegationModes  *DelegationModes   `json:"delegationModes,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
-	Interactive      bool               `json:"interactive,omitempty"`
+	RunAs            *LaunchAuthority   `json:"runAs,omitempty"`
 
 	DelegatedWorktree    *DelegatedWorktree `json:"delegatedWorktree,omitempty"`
 	RequireGitProject    bool               `json:"requireGitProject,omitempty"`
@@ -70,7 +128,10 @@ func (r AgentLaunchRequest) ValidInterface() bool {
 	if r.LaunchProtocol != AgentLaunchProtocol {
 		return false
 	}
-	if r.Interactive && (r.Parent != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
+	if r.RunAs != nil && !r.RunAs.UsesSelectedLogin() && (!ValidSHA256(string(r.RunAs.account)) || string(r.RunAs.account) != r.ExpectedAccount) {
+		return false
+	}
+	if r.RunAs.UsesSelectedLogin() && (r.Parent != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
 		r.Interface != LaunchManaged && r.ResumeFrom == "") {
 		return false
 	}

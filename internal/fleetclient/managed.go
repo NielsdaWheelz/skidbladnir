@@ -149,11 +149,15 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		ExpectedAccount:  request.ExpectedAccount,
 		DefaultsRevision: request.DefaultsRevision,
 		ResumeFrom:       request.ResumeFrom,
-		Interactive:      request.Interactive && request.Parent == nil && !request.Delegate,
 
 		RequireGitProject: request.RequireGitProject, WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,
 		AdditionalDirectories: request.AdditionalDirectories,
 		TrustAdditionalDirs:   request.TrustAdditionalDirs,
+	}
+	if request.Interactive && request.Parent == nil && !request.Delegate {
+		body.RunAs = api.UseSelectedLogin()
+	} else if request.ExpectedAccount != "" {
+		body.RunAs = api.PinSubscriber(request.ExpectedAccount)
 	}
 	if request.Interface == api.LaunchManaged || request.ResumeFrom != "" {
 		body.SessionProtocol = api.ManagedSessionProtocol

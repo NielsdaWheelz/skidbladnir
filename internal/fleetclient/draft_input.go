@@ -28,7 +28,7 @@ func (c *Client) DraftInputTarget(ctx context.Context, ref Reference, choice api
 		return api.ReviewTarget{}, "", Failed("ReviewStale", "not_sent").Error
 	}
 	if view.Target.Account != choice.ExpectedAccount {
-		if !choice.Interactive || view.Target.Foreground.Provider != "Antigravity" {
+		if !choice.RunAs.UsesSelectedLogin() || view.Target.Foreground.Provider != "Antigravity" {
 			return api.ReviewTarget{}, "", Failed("ReviewStale", "not_sent").Error
 		}
 		profile, failure := c.CheckAgentLaunch(ctx, ref.Machine, view.Target.Profile, api.LaunchManaged)

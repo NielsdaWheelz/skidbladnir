@@ -234,8 +234,8 @@ func (m *Manager) resolveLaunchConversation(ctx context.Context, mode api.Launch
 
 // Exact reopen inherits its original interface. Resolve it before arming to
 // choose the right effect owner, then recheck the immutable receipt at dispatch.
-func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.StoreIncarnation, generation string, request api.AgentLaunchRequest, background bool) (LifecycleLaunchPermit, error) {
-	if !api.ValidUUID(generation) || !request.ValidInterface() || background && request.Interactive ||
+func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.StoreIncarnation, generation string, request api.AgentLaunchRequest, background, aside bool) (LifecycleLaunchPermit, error) {
+	if !api.ValidUUID(generation) || !request.ValidInterface() || background && request.RunAs.UsesSelectedLogin() ||
 		request.Assignment != nil && !request.ValidAssignment(generation) {
 		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
 	}
@@ -273,7 +273,7 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
 	}
 	if p.Conversation == nil {
-		if !background && request.ForkFrom == nil && request.DelegationModes == nil {
+		if !background && !aside && request.ForkFrom == nil && request.DelegationModes == nil {
 			permission, remember, err := m.resolveNewThread(&request)
 			if err != nil {
 				return p, err
@@ -288,7 +288,7 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 			return p, errors.New("selected profile unavailable")
 		}
 		scope := agentruntime.AccountScope
-		if request.Interactive && profile.Provider == agentruntime.ProviderAntigravity {
+		if request.RunAs.UsesSelectedLogin() && profile.Provider == agentruntime.ProviderAntigravity {
 			scope = agentruntime.ActiveAntigravityScope
 		}
 		account, err := scope(profile)
@@ -317,7 +317,7 @@ func (m *Manager) CreateLifecycleAside(ctx context.Context, permit LifecycleLaun
 	}
 	request.Parent, request.Admission = parent, admission
 	receipt, err := m.launchAgent(ctx, permit.Generation, request, group.Label{}, aside.Setup.Provider, aside.Setup.Account,
-		aside.SideChatFrom, fork, aside.Setup.ForkTurn, false, &permit)
+		aside.SideChatFrom, fork, aside.Setup.ForkTurn, false, permit)
 	if err != nil {
 		return LifecycleAgentResult{Receipt: receipt}, err
 	}
@@ -352,10 +352,10 @@ func (m *Manager) CreateLifecycleAgent(ctx context.Context, permit LifecycleLaun
 	if err != nil {
 		return LifecycleAgentResult{}, err
 	}
-	if permit.Background && request.Interactive {
+	if permit.Background && request.RunAs.UsesSelectedLogin() {
 		return LifecycleAgentResult{}, ErrAgentLaunchProtocol
 	}
-	receipt, err := m.launchAgent(ctx, permit.Generation, request, label, "", "", nil, "", "", !permit.Background, &permit)
+	receipt, err := m.launchAgent(ctx, permit.Generation, request, label, "", "", nil, "", "", !permit.Background, permit)
 	if err != nil {
 		return LifecycleAgentResult{Receipt: receipt}, err
 	}

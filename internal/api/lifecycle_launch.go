@@ -37,9 +37,9 @@ type ResumeCreate struct {
 }
 
 type ExactResumeCreate struct {
-	Prior       OperationKey `json:"prior" required:"true"`
-	Expected    SavedAddress `json:"expected" required:"true"`
-	Interactive bool         `json:"interactive,omitempty"`
+	Prior    OperationKey     `json:"prior" required:"true"`
+	Expected SavedAddress     `json:"expected" required:"true"`
+	RunAs    *LaunchAuthority `json:"runAs,omitempty"`
 }
 
 func (ShellCreate) createCommand()       {}

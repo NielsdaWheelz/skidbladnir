@@ -80,7 +80,7 @@ test -f "$HOME/.gemini/settings-ready" || exit 83
 	if !profile.Supports(api.LaunchNative) || !profile.Supports(api.LaunchManaged) {
 		t.Fatalf("both modes: %+v", profile)
 	}
-	if _, _, err := manager.qualifiedLaunchCommands(ctx, profile, home, api.AgentLaunchRequest{Interactive: true}, ""); err == nil || err.Error() != "workspace_untrusted" {
+	if _, _, err := manager.qualifiedLaunchCommands(ctx, profile, home, api.AgentLaunchRequest{RunAs: api.UseSelectedLogin()}, ""); err == nil || err.Error() != "workspace_untrusted" {
 		t.Fatalf("interactive workspace refusal: %v", err)
 	}
 	if _, _, err := manager.qualifiedLaunchCommands(ctx, profile, home, api.AgentLaunchRequest{}, ""); err == nil || err.Error() != "account_unverified" {

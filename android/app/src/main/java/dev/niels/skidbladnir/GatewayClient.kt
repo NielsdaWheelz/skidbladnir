@@ -9,9 +9,13 @@ import java.time.format.FormatStyle
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Required
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -110,6 +114,22 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+private sealed interface LaunchAuthority {
+    @Serializable data object Empty
+    @Serializable data class Subscriber(val account: String)
+
+    @Serializable
+    @SerialName("selectedLogin")
+    data class SelectedLogin(@Required val value: Empty = Empty) : LaunchAuthority
+
+    @Serializable
+    @SerialName("exact")
+    data class Exact(val value: Subscriber) : LaunchAuthority
+}
+
 @Serializable private data class AgentLaunchRequest(
     @kotlinx.serialization.Required val launchProtocol: String = AGENT_LAUNCH_PROTOCOL,
     @kotlinx.serialization.SerialName("interface") val mode: String,
@@ -127,7 +147,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
     val conversation: ReviewConversation? = null,
     val forkFrom: ReviewConversation? = null,
     val expectedAccount: String? = null,
-    val interactive: Boolean = false,
+    val runAs: LaunchAuthority? = null,
     val restoreArchive: Boolean = false,
     val newWorktree: Boolean = false,
     val scratch: Boolean = false,
@@ -148,7 +168,12 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
         conversation = selected?.conversation?.takeIf { fork == null }, forkFrom = fork?.conversation,
         expectedAccount = draft.expectedAccount ?: selected?.conversation?.account,
-        interactive = choice.mode == LaunchMode.Managed && draft.parent == null,
+        runAs = when {
+            choice.mode == LaunchMode.Managed && draft.parent == null -> LaunchAuthority.SelectedLogin()
+            else -> (draft.expectedAccount ?: selected?.conversation?.account)?.let {
+                LaunchAuthority.Exact(LaunchAuthority.Subscriber(it))
+            }
+        },
         worktreeRepositories = draft.additionalDirectories.takeIf { draft.newWorktree && it.isNotEmpty() },
         additionalDirectories = if (draft.newWorktree) emptyList() else draft.additionalDirectories,
         trustAdditionalDirs = !draft.newWorktree && draft.trustAdditionalDirs,
@@ -196,7 +221,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         return listOfNotNull(label, reason.replace('_', ' '), reset).joinToString(" · ")
     }
 }
-internal const val AGENT_LAUNCH_PROTOCOL = "agent-launch/1"
+internal const val AGENT_LAUNCH_PROTOCOL = "agent-launch/2"
 
 @Serializable private data class DirectoryListingRequest(val directory: String)
 @Serializable private data class WireSessionNaming(val mode: NameMode, val name: String? = null)

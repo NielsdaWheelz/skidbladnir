@@ -11,7 +11,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
-const LifecycleProtocol = "lifecycle/2"
+const LifecycleProtocol = "lifecycle/3"
 const LifecycleProtocolHeader = "Skidbladnir-Lifecycle-Protocol"
 
 type InstanceID string

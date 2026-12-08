@@ -18,7 +18,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 
 internal const val LIFECYCLE_HEADER = "Skidbladnir-Lifecycle-Protocol"
-internal const val LIFECYCLE_PROTOCOL = "lifecycle/2"
+internal const val LIFECYCLE_PROTOCOL = "lifecycle/3"
 internal const val LIFECYCLE_TARGET_HEADER = "Skidbladnir-Target"
 internal const val LIFECYCLE_COLUMNS_HEADER = "Skidbladnir-Columns"
 internal const val LIFECYCLE_ROWS_HEADER = "Skidbladnir-Rows"

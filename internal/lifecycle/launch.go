@@ -26,7 +26,7 @@ type LaunchRuntime interface {
 	PrepareLifecycleTerminal(context.Context, api.StoreIncarnation, string) (sessions.LifecycleLaunchPermit, error)
 	CreateLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit, sessions.TerminalInput) (sessions.ObservedSession, error)
 	ObserveLifecycleTerminalDisplay(context.Context, sessions.LifecycleLaunchPermit) (api.OwnedBinding, sessions.Session, error)
-	PrepareLifecycleAgent(context.Context, api.StoreIncarnation, string, api.AgentLaunchRequest, bool) (sessions.LifecycleLaunchPermit, error)
+	PrepareLifecycleAgent(context.Context, api.StoreIncarnation, string, api.AgentLaunchRequest, bool, bool) (sessions.LifecycleLaunchPermit, error)
 	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
 	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch, string) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
@@ -93,11 +93,12 @@ func selectCreate(command api.CreateCommand) (launchSelection, error) {
 			return s, ErrLaunchCommand
 		}
 		s.original, s.saved = c.Prior, &c.Expected
-		s.options = api.AgentLaunchRequest{Interactive: c.Interactive}
+		s.options = api.AgentLaunchRequest{RunAs: c.RunAs}
 	default:
 		return s, ErrLaunchCommand
 	}
-	if s.options.Parent != nil || s.options.Admission != "" || s.options.Conversation != nil || s.options.ResumeFrom != "" {
+	if s.options.Parent != nil || s.options.Admission != "" || s.options.Conversation != nil || s.options.ResumeFrom != "" ||
+		s.admission != nil && s.options.RunAs.UsesSelectedLogin() {
 		return s, ErrLaunchCommand
 	}
 	if s.saved != nil {
@@ -376,7 +377,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 			selected.options.LaunchProtocol = api.AgentLaunchProtocol
 			selected.options.SessionProtocol = api.ManagedSessionProtocol
 		}
-		permit, err = s.Runtime.PrepareLifecycleAgent(ctx, key.Incarnation, record.generation.String, selected.options, owner == backgroundLaunchOwner || selected.aside != nil)
+		permit, err = s.Runtime.PrepareLifecycleAgent(ctx, key.Incarnation, record.generation.String, selected.options, owner == backgroundLaunchOwner, selected.aside != nil)
 	}
 	if err != nil {
 		if ctx.Err() != nil {

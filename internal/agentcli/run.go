@@ -272,7 +272,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   its permission and interaction modes. completion returns to that conversation.
   --delegate without a task groups sessions. --parent-ref selects one exact
   live session. a child retains its own status without human alerts.
-  agent launches require agent-launch/1. managed launches also require the matching worker. start observes the original launch
+  agent launches require agent-launch/2. managed launches also require the matching worker. start observes the original launch
   id until the provider confirms birth or the launch budget expires.
   --observe with --id and the machine reads that launch's receipt.
   --parent-ref uses a parent captured earlier with skid info --json. with
@@ -290,6 +290,8 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   repeat --add-dir for absolute directories on the selected machine.
   --trust-additional-dirs consents to these Claude directories for this launch only.
   --expected-account pins a managed start to the inspected account id.
+  --use-selected-login explicitly uses the current login for an owner start.
+  for an owner send or answer, pass --use-selected-login to use that login.
   --restore-archive selects an archived conversation by --conversation.
   supply its saved directory with --cwd.
   the directory defaults to home; quote ~ so this shell leaves it.
@@ -617,7 +619,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached && argument != api.ScreenStatusProtocol {
 				return nil, errors.New("unsupported json status protocol")
 			}
-		case "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment":
+		case "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment", "--use-selected-login":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
@@ -1191,6 +1193,14 @@ func parse(args []string) (command, error) {
 	}
 	request.ExpectedAccount = values["--expected-account"]
 	request.ResumeFrom = values["--resume-from"]
+	if values.has("--use-selected-login") {
+		ownerStart := operation == "start" && request.ExpectedAccount == "" && !result.delegate &&
+			!values.has("--parent-ref") && (request.Interface == api.LaunchManaged || request.ResumeFrom != "")
+		if !ownerStart && operation != "send" && operation != "answer" || request.Observe {
+			return result, invalid
+		}
+		request.Interactive = true
+	}
 	if request.ExpectedAccount != "" && (operation != "start" && operation != "switch" || request.ID == "" && request.DelegatedAssignment == nil ||
 		request.Observe || values.has("--terminal") || !api.ValidSHA256(request.ExpectedAccount)) {
 		return result, invalid
@@ -1531,15 +1541,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if parsed.help != "" {
 		return parsed.help.Print(stdout)
-	}
-	if !parsed.json && terminalFile(stdout) != nil {
-		switch parsed.request.Operation {
-		case "start":
-			parsed.request.Interactive = !parsed.delegate && parsed.request.ParentHandle == "" && parsed.request.ExpectedAccount == "" &&
-				(parsed.request.Interface == api.LaunchManaged || parsed.request.ResumeFrom != "")
-		case "send", "answer":
-			parsed.request.Interactive = true
-		}
 	}
 	if (parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil) && (parsed.request.Model != nil || parsed.request.Effort != nil) {
 		return render(parsed, fleetclient.Failed("selection_unqualified", "not_sent"), stdout, stderr)

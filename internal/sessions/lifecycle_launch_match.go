@@ -25,7 +25,7 @@ func (m *Manager) MatchLifecycleWriter(ctx context.Context, p LifecycleLaunchPer
 	// or launch setting needs a new writer and cannot be fulfilled by a visit.
 	selection := api.AgentLaunchRequest{LaunchProtocol: r.LaunchProtocol, SessionProtocol: r.SessionProtocol,
 		Interface: r.Interface, Profile: r.Profile, ExpectedAccount: r.ExpectedAccount, CWD: r.CWD, Conversation: r.Conversation,
-		SelectedRetained: r.SelectedRetained, DefaultsRevision: r.DefaultsRevision, ResumeFrom: r.ResumeFrom, Interactive: r.Interactive}
+		SelectedRetained: r.SelectedRetained, DefaultsRevision: r.DefaultsRevision, ResumeFrom: r.ResumeFrom, RunAs: r.RunAs}
 	if !reflect.DeepEqual(r, selection) {
 		return receipt, errors.New("the existing session already has its own launch settings and parent")
 	}
@@ -62,7 +62,7 @@ func (m *Manager) MatchLifecycleWriter(ctx context.Context, p LifecycleLaunchPer
 			return receipt, ErrRetainedUnavailable
 		}
 		account, err := agentruntime.AccountScope(profile)
-		if mode == api.LaunchManaged && r.Interactive && profile.Provider == agentruntime.ProviderAntigravity {
+		if mode == api.LaunchManaged && r.RunAs.UsesSelectedLogin() && profile.Provider == agentruntime.ProviderAntigravity {
 			account, err = agentruntime.ActiveAntigravityScope(profile)
 		}
 		if err != nil || account != c.Account {
