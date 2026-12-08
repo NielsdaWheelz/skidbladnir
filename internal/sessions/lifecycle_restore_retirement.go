@@ -29,7 +29,10 @@ func (m *Manager) CheckRestoreRetirements(q LegacyLaunchQualification) error {
 				PID: w.PID, Start: w.Start, Socket: w.Socket}) || attempt.Receipt.Epoch != b.Epoch {
 				return fmt.Errorf("retirement %s names a different worker", attempt.Receipt.ID)
 			}
-			if attempt.Receipt.State != "blocked" {
+			if attempt.Receipt.State == "retired" {
+				return fmt.Errorf("retirement %s remains live after the host recorded completion", attempt.Receipt.ID)
+			}
+			if attempt.Receipt.State == "pending" {
 				disposition, err := m.retirementObservation(attempt)
 				if err != nil || disposition != "blocked" {
 					return fmt.Errorf("retirement %s has an unsettled host request", attempt.Receipt.ID)
