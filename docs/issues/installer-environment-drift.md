@@ -19,6 +19,14 @@ The same refusal and recovery reproduced on macbook and dev-server for
 v0.30.0. Both gateways advanced while their tmux server lifetimes stayed the
 same.
 
+on 2026-12-08 the v0.40.2 macbook update reproduced the refusal with seven
+live panes. retrying with the terminal service's recorded environment updated
+the gateway and kept every pane and terminal process alive.
+
+resolve this when a signed gateway-only update succeeds after an unrelated
+directory is added to the caller's path, with the same tmux executable,
+terminal supervisor, server lifetime and live pane processes.
+
 Workaround: run `skid update` with the `PATH` recorded in the definition. On
 macOS it is under `EnvironmentVariables` in
 `~/Library/LaunchAgents/dev.niels.skidbladnir.terminals.plist`; on Linux it is
