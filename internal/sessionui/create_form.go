@@ -28,8 +28,9 @@ const (
 type createTarget interface{ createTarget() }
 type terminalTarget struct{}
 type agentTarget struct {
-	profile string
-	mode    api.LaunchMode
+	profile    string
+	mode       api.LaunchMode
+	enrollment api.EnrollmentScope
 }
 
 func (terminalTarget) createTarget() {}
@@ -169,7 +170,13 @@ func defaultTarget(peer *fleetclient.Peer) createTarget {
 		return terminalTarget{}
 	}
 	p := peer.Profiles[0]
-	return agentTarget{p.Key, preferredInterface(p, api.LaunchManaged)}
+	for _, candidate := range peer.Profiles {
+		if len(candidate.Interfaces) > 0 && api.ValidSHA256(candidate.AccountScope) {
+			p = candidate
+			break
+		}
+	}
+	return agentTarget{profile: p.Key, mode: preferredInterface(p, api.LaunchManaged), enrollment: api.EnrollmentScope(p.AccountScope)}
 }
 
 func preferredInterface(p api.Profile, current api.LaunchMode) api.LaunchMode {
@@ -194,6 +201,9 @@ func preferredDirectory(w createWorld, handle string) string {
 func openCreateForm(w createWorld, f createForm) createForm {
 	if f.target == nil {
 		f.target = defaultTarget(w.peer(f.machine.Handle))
+	} else if a := f.agent(); a.profile != "" && a.enrollment == "" {
+		a.enrollment = api.EnrollmentScope(f.profile(w).AccountScope)
+		f.target = a
 	}
 	if f.place == nil {
 		f.place = folder{path: preferredDirectory(w, f.machine.Handle)}
@@ -312,7 +322,11 @@ func (f createForm) current(w createWorld, field formField) formCandidate {
 	case formProfile:
 		if a := f.agent(); a.profile != "" {
 			if p := f.profile(w); p.Key != "" {
-				return profileChoice(p)
+				choice := profileChoice(p)
+				if p.Provider != "" && (a.enrollment != api.EnrollmentScope(p.AccountScope) || !api.ValidSHA256(p.AccountScope)) {
+					choice.reason = "the selected profile account changed · choose it again"
+				}
+				return choice
 			}
 			return formCandidate{textValue(a.profile), a.profile, "unavailable"}
 		}
@@ -501,28 +515,33 @@ func (f createForm) pickValue(w createWorld, field formField, value formValue) c
 	if field == formGroup {
 		f.groupAccepted = true
 	}
-	if f.current(w, field).key == value {
+	if f.current(w, field).key == value &&
+		(field != formProfile || f.agent().enrollment == api.EnrollmentScope(f.profile(w).AccountScope)) {
 		return f
 	}
 	switch field {
 	case formMachine:
 		p := w.peer(string(value.(textValue)))
 		f.machine = fleetclient.Machine{Handle: p.Machine, Label: p.Label}
+		f.extraDirs, f.worktreeRepos, f.trustedExtraDirs = directoryDraftList{}, directoryDraftList{}, retainedScope{}
 		f.place = folder{path: preferredDirectory(w, p.Machine)}
 		if !f.groupAccepted {
 			f.group = directoryGroup(w, p.Machine, f.checkout().path)
 		}
 	case formProfile:
+		f.extraDirs, f.worktreeRepos, f.trustedExtraDirs = directoryDraftList{}, directoryDraftList{}, retainedScope{}
 		if _, terminal := value.(terminalValue); terminal {
 			f.target = terminalTarget{}
 		} else {
-			f.target = agentTarget{string(value.(textValue)), cmp.Or(f.agent().mode, api.LaunchManaged)}
-			a := f.agent()
-			a.mode = preferredInterface(f.profile(w), a.mode)
+			f.target = agentTarget{profile: string(value.(textValue)), mode: cmp.Or(f.agent().mode, api.LaunchManaged)}
+			a, p := f.agent(), f.profile(w)
+			a.mode, a.enrollment = preferredInterface(p, a.mode), api.EnrollmentScope(p.AccountScope)
 			f.target = a
 		}
 	case formInterface:
-		f.target = agentTarget{f.agent().profile, api.LaunchMode(value.(textValue))}
+		a := f.agent()
+		a.mode = api.LaunchMode(value.(textValue))
+		f.target = a
 	case formDirectory:
 		f = f.setFolder(w, string(value.(textValue)))
 	case formGroup:
@@ -551,7 +570,8 @@ func (f createForm) leave(w createWorld, to formField) createForm {
 	if f.focus == formGroup {
 		f.groupAccepted = true
 	}
-	if f.focus < formName && f.fieldPresent(w, f.focus) {
+	if f.focus < formName && f.fieldPresent(w, f.focus) &&
+		(f.focus != formProfile || f.text != "" || f.pick.choice != nil) {
 		if c, ok := f.chosen(w, f.candidates(w)); ok {
 			f = f.pickValue(w, f.focus, c.key)
 		}
@@ -590,10 +610,9 @@ func (f createForm) request(w createWorld) (fleetclient.Request, formField, stri
 		request.Parent = &f.parent
 	}
 	if a, ok := f.target.(agentTarget); ok {
-		p := f.profile(w)
 		request.Kind, request.Profile, request.Interface = fleetclient.LaunchAgent, a.profile, a.mode
-		request.EnrollmentScope = api.EnrollmentScope(p.AccountScope)
-		request.ExpectedAccount, request.Interactive = p.AccountScope, a.mode == api.LaunchManaged && request.Parent == nil
+		request.EnrollmentScope = a.enrollment
+		request.ExpectedAccount, request.Interactive = string(a.enrollment), a.mode == api.LaunchManaged && request.Parent == nil
 		request.NewWorktree, request.Scratch = f.checkout().worktree, f.isScratch()
 		if request.NewWorktree && !f.supportsPlacement(w, api.PlacementWorktree) ||
 			request.Scratch && !f.supportsPlacement(w, api.PlacementScratch) {

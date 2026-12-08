@@ -360,7 +360,7 @@ func (m *model) tableKeys() []key {
 				seed := createForm{machine: defaultMachine}
 				if r := m.createRecall; r.Profile != "" {
 					seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
-					seed.target = agentTarget{r.Profile, r.Interface}
+					seed.target = agentTarget{profile: r.Profile, mode: r.Interface}
 				}
 				form := openCreateForm(m.createWorld(), seed)
 				return m.openDraft(createDraft{createForm: form}, false)

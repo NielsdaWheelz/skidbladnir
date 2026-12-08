@@ -126,7 +126,7 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 		mode = r.Interface
 	}
 	form := openCreateForm(m.createWorld(), createForm{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},
-		target: agentTarget{r.scope.profile, mode}, place: folder{path: r.row.CWD}})
+		target: agentTarget{profile: r.scope.profile, mode: mode}, place: folder{path: r.row.CWD}})
 	form.focus = formInterface
 	return m.openDraft(createDraft{createForm: form, retained: &r}, false)
 }

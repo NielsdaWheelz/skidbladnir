@@ -103,7 +103,7 @@ func (m *model) seededDraft() tea.Cmd {
 		if session.Open.Kind == "managed" {
 			mode = api.LaunchManaged
 		}
-		form.target = agentTarget{session.LaunchProfile, mode}
+		form.target = agentTarget{profile: session.LaunchProfile, mode: mode}
 	case session.Agent == nil:
 		form.target = terminalTarget{}
 	}
@@ -161,7 +161,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 	if options := m.form.options; request.Interface == api.LaunchManaged && m.form.retained == nil && options != nil {
 		if options.host != m.form.machine.Handle || options.cwd != m.newThreadCWD() ||
 			options.Account != request.ExpectedAccount || options.Profile != request.Profile {
-			return fleetclient.Request{}, "the selected profile account changed · review new-thread settings", formProfile
+			return fleetclient.Request{}, "launch settings changed · ctrl-e to review", formProfile
 		}
 		request.Model, request.Effort, request.DefaultsRevision = &options.Model, &options.Effort, options.revision
 	}
@@ -181,7 +181,6 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 			request.Conversation = &row.Conversation
 		}
 		request.Profile = scope.profile
-		request.EnrollmentScope = api.EnrollmentScope(m.draftProfile().AccountScope)
 		request.ExpectedAccount = row.Conversation.Account
 		request.RestoreArchive = row.Archived
 	}
@@ -223,10 +222,12 @@ func (m *model) applyForm(next createForm) {
 			}
 		}
 	}
-	if old.machine.Handle != next.machine.Handle || old.agent().profile != next.agent().profile || old.checkout().path != next.checkout().path {
+	changedScope := old.machine.Handle != next.machine.Handle || old.agent().profile != next.agent().profile ||
+		old.agent().enrollment != next.agent().enrollment
+	if changedScope || old.checkout().path != next.checkout().path {
 		m.form.retained = nil
 	}
-	if old.machine.Handle != next.machine.Handle || old.agent().profile != next.agent().profile {
+	if changedScope || old.agent().mode != next.agent().mode {
 		m.form.options = nil
 	}
 	m.form.createForm, m.form.defaults, m.form.refusal = next, nil, ""
@@ -455,12 +456,14 @@ func (m *model) draftKeys() []key {
 				label = "choose a folder"
 			}
 			keys = append(keys, key{keys: []string{"alt+s"}, show: "alt-s", label: label, rank: 2, act: func(m *model) tea.Cmd {
-				p := folder{path: m.form.checkout().path}
-				if m.form.isScratch() {
-					m.form.place = p
+				next := m.form.createForm
+				p := folder{path: next.checkout().path}
+				if next.isScratch() {
+					next.place = p
 				} else {
-					m.form.place = scratch{p}
+					next.place = scratch{p}
 				}
+				m.applyForm(next)
 				return nil
 			}})
 		}
@@ -473,7 +476,9 @@ func (m *model) draftKeys() []key {
 				label = "fork in a new worktree"
 			}
 			keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: label, rank: 2, act: func(m *model) tea.Cmd {
-				m.form.place = folder{path: m.form.checkout().path, worktree: !m.form.checkout().worktree}
+				next := m.form.createForm
+				next.place = folder{path: next.checkout().path, worktree: !next.checkout().worktree}
+				m.applyForm(next)
 				return nil
 			}})
 		}

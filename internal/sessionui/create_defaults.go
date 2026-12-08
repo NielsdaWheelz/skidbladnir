@@ -99,7 +99,7 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 			return nil
 		}
 		if r.saved {
-			m.form.defaults = nil
+			m.form.options, m.form.defaults = nil, nil
 			m.receipt("new-thread defaults saved")
 			return nil
 		}
@@ -143,7 +143,8 @@ func readNewThreadDefaults(ctx context.Context, client *fleetclient.Client, host
 }
 
 func (m *model) openNewThreadEditor() tea.Cmd {
-	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.agent().profile}
+	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.agent().profile,
+		editor: &newThreadEditor{waiting: true}}
 	m.form.defaults = v
 	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
@@ -531,7 +532,7 @@ func (m *model) newThreadEditorKeys() []key {
 		}
 	}
 	keys := []key{
-		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.editor = nil; return nil }},
+		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { m.form.defaults = nil; return nil }},
 		{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
 		{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return step(-1) }},
 		apply,
@@ -573,6 +574,9 @@ func (m *model) newThreadEditorKeys() []key {
 func (m *model) newThreadEditorLines(width int) []line {
 	v := m.form.defaults
 	e := v.editor
+	if e.waiting && v.page.DefaultsRevision == "" {
+		return []line{{{text: "reading new-thread settings…", role: quietRole}}}
+	}
 	if w := e.window; w != nil && w.open {
 		value := cmp.Or(w.text, "use profile default")
 		if w.saved == nil && !w.check {
