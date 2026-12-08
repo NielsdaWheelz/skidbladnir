@@ -15,6 +15,7 @@ type NativeFirstInputReceipt struct {
 	SHA256         string                `json:"sha256"`
 	ConversationID string                `json:"conversationId,omitempty"`
 	Reason         string                `json:"reason,omitempty"`
+	Saved          *SavedAddress         `json:"saved,omitempty"`
 }
 
 func ValidNativeFirstInputText(text string) bool {
