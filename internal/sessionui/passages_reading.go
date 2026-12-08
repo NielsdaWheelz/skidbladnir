@@ -265,6 +265,10 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 		if b.anchor != b.caret {
 			return true, p.saveSelection()
 		}
+		if b.caret.place == foldPlace {
+			p.toggleEntry(b.caret)
+			return true, nil
+		}
 		if b.caret.place != changesPlace {
 			if block := p.selectedLiveBlock(); block != nil && block.Step != nil && block.Step.Verb == api.ReviewAsk && block.Step.Child != "" && p.latest.Target != nil {
 				return true, p.inspectTask(*p.latest.Target, p.latest.Epoch, block.Step.Child)
@@ -394,16 +398,22 @@ func (p *passageView) selectMessage(page api.ReviewPage, i int) {
 		return
 	}
 	place := bytesPlace
-	if reply(selected) {
-		i, place = b.entries[i].turn.header, foldPlace
-	} else if e := b.entries[i]; e.step != nil {
+	e := b.entries[i]
+	if reply(selected) && b.turnDepth(e.turn) == depthOutline {
+		i, place = e.turn.header, foldPlace
+	} else if e.step != nil {
 		i, place = e.step.first, linePlace
 	}
 	area := p.regionRows()
 	if len(area) == 0 || i < 0 {
 		return
 	}
-	index := regionIndex(area, transcriptPos{i, place, 0})
+	index := slices.IndexFunc(area, func(row transcriptRow) bool {
+		return row.at.block == i && row.at.place == place
+	})
+	if index < 0 {
+		index = regionIndex(area, transcriptPos{i, place, 0})
+	}
 	pos := area[index].at
 	top := regionIndex(area, b.top)
 	if p.follow && len(p.rows) > 0 {
