@@ -684,7 +684,7 @@ func (manager *Manager) submitAssignmentInput(ctx context.Context, dir string, a
 		a.InputStage, a.Unresolved = "refused", "native_guard_unavailable"
 		return nil
 	}
-	err = manager.tmux.PasteFirstInput(ctx, *owner, int(a.PID), "", string(brief), verify)
+	err = manager.tmux.PasteFirstInput(ctx, *owner, int(a.PID), "", string(brief), "", verify)
 	if err != nil && !errors.Is(err, tmuxclient.ErrWriteUnknown) {
 		a.InputStage, a.Unresolved = "refused", "native_input_not_sent"
 	}

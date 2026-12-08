@@ -57,6 +57,18 @@ func (m *Manager) FenceLifecycleTerminalDispatch(ctx context.Context, incarnatio
 	return m.tmux.FenceLaunches(ctx, server, incarnation)
 }
 
+// Restore runs with the old gateway excluded. Both socket owners must
+// acknowledge the new incarnation, even when the outer owner has exited.
+func (m *Manager) FenceLifecycleTerminalEffects(ctx context.Context, incarnation string) error {
+	if !api.ValidUUID(incarnation) {
+		return errors.New("invalid terminal effect incarnation")
+	}
+	if err := m.FenceLifecycleTerminalDispatch(ctx, incarnation); err != nil {
+		return err
+	}
+	return m.tmux.FenceRawEffects(ctx, incarnation)
+}
+
 // Only the lifecycle service supplies an admission, after checking its
 // destination and recording the matching parent grant under its writer gate.
 func (p LifecycleLaunchPermit) parent() (*api.SessionRef, string, error) {

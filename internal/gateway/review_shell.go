@@ -91,11 +91,11 @@ func (g *Gateway) CheckShellOffer(ctx context.Context, q api.ReviewedShell) erro
 	}
 	return nil
 }
-func (g *Gateway) SendShellOffer(ctx context.Context, b api.OwnedBinding, offer api.ReviewShellCommand, claim func() error) error {
+func (g *Gateway) SendShellOffer(ctx context.Context, incarnation api.StoreIncarnation, b api.OwnedBinding, offer api.ReviewShellCommand, claim func() error) error {
 	if claim == nil {
 		return errors.New("reviewed command requires a first input claim")
 	}
-	err := g.sessions.RunReviewedShell(ctx, b, offer.Checkout, offer.Command, claim)
+	err := g.sessions.RunReviewedShell(ctx, incarnation, b, offer.Checkout, offer.Command, claim)
 	if errors.Is(err, sessions.ErrTerminalTargetChanged) || errors.Is(err, tmux.ErrTargetChanged) || errors.Is(err, tmux.ErrUnavailable) {
 		return lifecycle.ErrReviewedInputRefused
 	}

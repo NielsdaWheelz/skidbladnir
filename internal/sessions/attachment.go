@@ -112,14 +112,17 @@ func (manager *Manager) RunCreatedShell(ctx context.Context, created ObservedSes
 	}
 	pane := row.RawPanes[0]
 	target := api.Target{TmuxID: row.TmuxID, IdentityToken: row.IdentityToken, PaneID: pane.PaneID}
-	return manager.runBoundShell(ctx, api.NewOwnedBinding(target, pane.Generation), cwd, command, validate, false)
+	return manager.runBoundShell(ctx, api.NewOwnedBinding(target, pane.Generation), cwd, command, validate, "")
 }
 
-func (manager *Manager) RunReviewedShell(ctx context.Context, binding api.OwnedBinding, cwd, command string, validate func() error) error {
-	return manager.runBoundShell(ctx, binding, cwd, command, validate, true)
+func (manager *Manager) RunReviewedShell(ctx context.Context, incarnation api.StoreIncarnation, binding api.OwnedBinding, cwd, command string, validate func() error) error {
+	if !api.ValidUUID(string(incarnation)) {
+		return ErrTerminalTargetChanged
+	}
+	return manager.runBoundShell(ctx, binding, cwd, command, validate, incarnation)
 }
 
-func (manager *Manager) runBoundShell(ctx context.Context, binding api.OwnedBinding, cwd, command string, validate func() error, held bool) error {
+func (manager *Manager) runBoundShell(ctx context.Context, binding api.OwnedBinding, cwd, command string, validate func() error, incarnation api.StoreIncarnation) error {
 	address, ok := (api.LiveTarget{Binding: binding}).BindingTarget()
 	if !ok {
 		return ErrTerminalTargetChanged
@@ -142,8 +145,8 @@ func (manager *Manager) runBoundShell(ctx context.Context, binding api.OwnedBind
 		}
 		return validate()
 	}
-	if held {
-		return manager.tmux.PasteFirstInput(ctx, *owner, owner.ShellPID, cwd, command, check)
+	if incarnation != "" {
+		return manager.tmux.PasteFirstInput(ctx, *owner, owner.ShellPID, cwd, command, incarnation, check)
 	}
 	return manager.tmux.RunShellCommand(ctx, *owner, command, check)
 }

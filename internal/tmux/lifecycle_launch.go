@@ -17,20 +17,61 @@ type LaunchSource struct {
 
 const launchEpochOption = "@skid_lifecycle_incarnation"
 
-// FenceLaunches installs the restored incarnation on the surviving effect
-// owner. Its queue orders this write against every held launch command.
+// The exclusive offline restore owner rotates this surviving server. A queued
+// compare-and-set from an earlier read cannot undo a later barrier.
 func (client Client) FenceLaunches(ctx context.Context, server ServerIdentity, incarnation string) error {
 	if server.Epoch == "" || !api.ValidUUID(incarnation) {
 		return WorkspaceProtocolInvalid
 	}
-	action := commandText("set-option", "-s", launchEpochOption, incarnation) + " ; " +
-		commandText("display-message", "-p", "#{"+launchEpochOption+"}")
-	output, err := client.Output(ctx, "fence-launches", "if-shell", "-F", andFormatConditions(serverLifetimeConditions(server)),
-		action, commandText("display-message", "-p", "-l", identityMismatchMarker))
-	if err == nil && output != incarnation {
-		err = WorkspaceSourceChanged
+	previous, err := client.Output(ctx, "read-effect-incarnation", "if-shell", "-F", andFormatConditions(serverLifetimeConditions(server)), commandText("display-message", "-p", "#{"+launchEpochOption+"}"), commandText("display-message", "-p", "-l", identityMismatchMarker))
+	if err != nil {
+		return err
+	}
+	if previous != "" && !api.ValidUUID(previous) {
+		return WorkspaceSourceChanged
+	}
+	return client.swapEffectEpoch(ctx, server, previous, incarnation)
+}
+
+func effectEpoch(incarnation string) string {
+	return "#{==:#{" + launchEpochOption + "}," + formatLiteral(incarnation) + "}"
+}
+
+func (client Client) swapEffectEpoch(ctx context.Context, server ServerIdentity, previous, next string) error {
+	if server.Epoch == "" || !api.ValidUUID(next) || previous != "" && !api.ValidUUID(previous) {
+		return WorkspaceProtocolInvalid
+	}
+	condition := andFormatConditions(append(serverLifetimeConditions(server), effectEpoch(previous)))
+	action := commandText("set-option", "-s", launchEpochOption, next) + " ; " + commandText("display-message", "-p", "#{"+launchEpochOption+"}")
+	output, err := client.Output(ctx, "fence-terminal-effects", "if-shell", "-F", condition, action, commandText("display-message", "-p", "-l", identityMismatchMarker))
+	if err == nil && output != next {
+		return WorkspaceSourceChanged
 	}
 	return err
+}
+
+// Adopt an untagged server under first use. This write can never replace an
+// established epoch. Each effect separately requires exact equality in tmux.
+func (client Client) admitEffectEpoch(ctx context.Context, server ServerIdentity, incarnation string) error {
+	if server.Epoch == "" || !api.ValidUUID(incarnation) {
+		return ErrTargetChanged
+	}
+	condition := andFormatConditions(append(serverLifetimeConditions(server), "#{||:"+effectEpoch("")+","+effectEpoch(incarnation)+"}"))
+	action := commandText("set-option", "-soq", launchEpochOption, incarnation) + " ; " + commandText("display-message", "-p", "#{"+launchEpochOption+"}")
+	got, err := client.Output(ctx, "admit-terminal-effect", "if-shell", "-F", condition, action, commandText("display-message", "-p", "-l", identityMismatchMarker))
+	if err == nil && got != incarnation {
+		return ErrTargetChanged
+	}
+	return err
+}
+
+func (client Client) FenceRawEffects(ctx context.Context, incarnation string) error {
+	raw := client.rawServer()
+	server, present, err := raw.InspectServer(ctx)
+	if err != nil || !present {
+		return err
+	}
+	return raw.FenceLaunches(ctx, server.Identity, incarnation)
 }
 
 // PinLaunchSource joins the sampled process birth to the tmux pane generation.
@@ -79,11 +120,17 @@ func (client Client) CreateLaunchSession(ctx context.Context, directory, parent 
 			"#{==:#{pane_dead},0}",
 			"#{==:#{pane_spawn_serial},"+source.serial+"}")
 	}
-	epoch := "#{" + launchEpochOption + "}"
-	conditions = append(conditions, "#{||:#{==:"+epoch+",},#{==:"+epoch+","+incarnation+"}}", "#{==:#{"+slot+"},}")
-	commands := append([]string{"-s", launchEpochOption, incarnation, ";", "set-option", "-s", slot, "consumed", ";", "new-session"}, args...)
-	commands = append(commands, ";", "set-option", "-sF", "-t", "="+name+":", slot, "#{session_id}|#{pane_id}")
-	return client.create(ctx, directory, target, andFormatConditions(conditions), "set-option", commands)
+	before := andFormatConditions(append(conditions, "#{||:"+effectEpoch("")+","+effectEpoch(incarnation)+"}", "#{==:#{"+slot+"},}"))
+	after := andFormatConditions(append(conditions, effectEpoch(incarnation), "#{==:#{"+slot+"},consumed}"))
+	// The consumed marker may run an after-set-option hook. Check the same
+	// server, source, incarnation and permit again at the actual new-session.
+	birth := commandList("new-session", args) + " ; " + commandText("set-option", "-sF", "-t", "="+name+":", slot, "#{session_id}|#{pane_id}")
+	claim := []string{"-soq", launchEpochOption, incarnation, ";", "set-option", "-s", slot, "consumed", ";", "if-shell", "-F"}
+	if target != "" {
+		claim = append(claim, "-t", target)
+	}
+	claim = append(claim, after, birth, commandText("display-message", "-p", "-l", identityMismatchMarker))
+	return client.create(ctx, directory, target, before, "set-option", claim)
 }
 
 // RevokeLaunch returns true only if this exact server has sealed an unused

@@ -252,7 +252,7 @@ func (client Client) PasteRawTerminal(ctx context.Context, owner RawOwner, comma
 
 // PasteFirstInput consumes a birth-time input hold in the same tmux queue as
 // paste and submit. A reviewed shell also pins its checkout.
-func (client Client) PasteFirstInput(ctx context.Context, owner RawOwner, pid int, directory, text string, verify func() error) error {
+func (client Client) PasteFirstInput(ctx context.Context, owner RawOwner, pid int, directory, text string, incarnation api.StoreIncarnation, verify func() error) error {
 	if owner.ShellPID != pid {
 		return ErrTargetChanged
 	}
@@ -261,11 +261,32 @@ func (client Client) PasteFirstInput(ctx context.Context, owner RawOwner, pid in
 	target.InputHeld = true
 	target.Directory = directory
 	raw := client.rawServer()
+	if directory != "" {
+		if err := raw.admitEffectEpoch(ctx, target.Server, string(incarnation)); err != nil {
+			return err
+		}
+		target.StoreIncarnation = string(incarnation)
+	}
 	return raw.withPasteBuffer(ctx, target, text, func(paste string) error {
 		if err := verify(); err != nil {
 			return err
 		}
-		return raw.write(ctx, target, commandText("select-pane", "-e", "-t", target.PaneID)+" ; "+paste+" ; "+commandText("send-keys", "-t", target.PaneID, "Enter"))
+		enter := commandText("send-keys", "-t", target.PaneID, "Enter")
+		if target.StoreIncarnation != "" {
+			// A hook can suspend the command queue after enabling or pasting.
+			// On resumption verify the same epoch, process and pane before each
+			// remaining input. A partial queue produces no positive receipt.
+			released := target
+			released.InputHeld = false
+			guard := andFormatConditions([]string{released.condition(), "#{==:#{pane_dead},0}", "#{==:#{pane_input_off},0}", "#{==:#{pane_in_mode},0}", "#{==:#{synchronize-panes},0}"})
+			step := func(action string) string {
+				return commandText("if-shell", "-F", "-t", target.PaneID, guard, action, commandText("display-message", "-p", "-l", inputUnavailableMarker))
+			}
+			paste = step(paste + " ; " + step(enter))
+		} else {
+			paste += " ; " + enter
+		}
+		return raw.write(ctx, target, commandText("select-pane", "-e", "-t", target.PaneID)+" ; "+paste)
 	})
 }
 
@@ -289,6 +310,16 @@ func (client Client) RetireAssignment(ctx context.Context, owner RawOwner, pid i
 		signal = "KILL"
 	}
 	return client.rawServer().write(ctx, target, commandText("run-shell", "kill -"+signal+" "+strconv.Itoa(pid)))
+}
+
+func (client Client) InterruptLifecycleShell(ctx context.Context, owner RawOwner, incarnation api.StoreIncarnation) error {
+	raw := client.rawServer()
+	target := owner.shellTarget()
+	if err := raw.admitEffectEpoch(ctx, target.Server, string(incarnation)); err != nil {
+		return err
+	}
+	target.StoreIncarnation = string(incarnation)
+	return raw.Keys(ctx, target, []string{"ctrl-c"})
 }
 
 func (client Client) RawKeys(ctx context.Context, owner RawOwner, keys []string) error {

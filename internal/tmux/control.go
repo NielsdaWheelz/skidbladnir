@@ -29,15 +29,16 @@ const (
 const soleSessionPane = "#{&&:#{==:#{session_windows},1},#{==:#{window_panes},1}}"
 
 type PaneTarget struct {
-	ScreenStamp string // exact screen generation and input state observed before guarded send
-	Root        string // selected ordinary process, including its start time
-	InputHeld   bool   // assignment birth reserved the first input for the verified subscriber
-	ProcessID   int    // exact root process for a native assignment input
-	Directory   string // when set, the command must still enter this checkout
-	Generation  string // set for a single-shell raw session
-	SessionID   string
-	PaneID      string
-	Server      ServerIdentity
+	StoreIncarnation string // exact host authority required by a lifecycle effect
+	ScreenStamp      string // exact screen generation and input state observed before guarded send
+	Root             string // selected ordinary process, including its start time
+	InputHeld        bool   // assignment birth reserved the first input for the verified subscriber
+	ProcessID        int    // exact root process for a native assignment input
+	Directory        string // when set, the command must still enter this checkout
+	Generation       string // set for a single-shell raw session
+	SessionID        string
+	PaneID           string
+	Server           ServerIdentity
 }
 
 type Capture struct {
@@ -56,6 +57,9 @@ func (target PaneTarget) originalProcess() bool {
 
 func (target PaneTarget) condition() string {
 	conditions := append(sessionLifetimeConditions(target.SessionID, target.Server), "#{==:#{pane_id},"+formatLiteral(target.PaneID)+"}")
+	if target.StoreIncarnation != "" {
+		conditions = append(conditions, effectEpoch(target.StoreIncarnation))
+	}
 	if target.ScreenStamp != "" {
 		conditions = append(conditions, "#{==:"+editorFormat+","+formatLiteral(target.ScreenStamp)+"}")
 	}

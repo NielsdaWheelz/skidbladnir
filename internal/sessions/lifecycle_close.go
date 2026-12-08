@@ -21,6 +21,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		return api.CloseEffect{Phase: "refused", Reason: "target_changed"}
 	}
 	effectID := api.WorkflowID("lifecycle-close", key.String()+"/"+string(t.Address.Instance))
+	effectKey := api.OperationKey{Incarnation: key.Incarnation, ID: effectID}
 	switch b := t.Binding.(type) {
 	case api.OwnedBinding:
 		if mode != "terminal" && mode != "interrupt" {
@@ -38,13 +39,13 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified"}
 		}
-		armed, err := m.tmux.ArmOwnedClose(ctx, server, target.TmuxID, b.Pane, b.Generation, owner.OuterPID, effectID, string(t.Address.Instance))
+		armed, err := m.tmux.ArmOwnedClose(ctx, server, target.TmuxID, b.Pane, b.Generation, owner.OuterPID, effectKey, string(t.Address.Instance))
 		if err != nil || !armed {
 			return api.CloseEffect{Phase: "refused", Reason: "close_unarmed", Terminal: "not_sent"}
 		}
 		interrupt := ""
 		if mode == "interrupt" {
-			if err := m.tmux.RawKeys(ctx, *owner, []string{"ctrl-c"}); err != nil {
+			if err := m.tmux.InterruptLifecycleShell(ctx, *owner, key.Incarnation); err != nil {
 				if errors.Is(err, tmux.ErrWriteUnknown) {
 					return api.CloseEffect{Phase: "unresolved", Reason: "interrupt_reply_lost", Interrupt: "unknown", Terminal: "not_sent"}
 				}
@@ -52,7 +53,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 			}
 			interrupt = "written"
 		}
-		killed, err := m.tmux.CloseOwnedSession(ctx, server, target.TmuxID, b.Pane, b.Generation, owner.OuterPID, effectID, string(t.Address.Instance))
+		killed, err := m.tmux.CloseOwnedSession(ctx, server, target.TmuxID, b.Pane, b.Generation, owner.OuterPID, effectKey, string(t.Address.Instance))
 		if errors.Is(err, tmux.ErrDispatchUnknown) {
 			return api.CloseEffect{Phase: "unresolved", Reason: "terminal_reply_lost", Interrupt: interrupt, Terminal: "unknown"}
 		}
@@ -75,7 +76,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 			}
 			return api.CloseEffect{Phase: "refused", Reason: reason, Terminal: "not_sent"}
 		}
-		interrupt, terminal := m.tmux.CloseImportedSession(ctx, bound, effectID, string(t.Address.Instance))
+		interrupt, terminal := m.tmux.CloseImportedSession(ctx, bound, effectKey, string(t.Address.Instance))
 		outcome := api.CloseEffect{Phase: "unresolved", Interrupt: interrupt, Terminal: terminal}
 		switch {
 		case terminal == "closed":

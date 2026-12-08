@@ -12,18 +12,19 @@ import (
 // The selected raw shell's anchor is the root of exactly one outer pane.
 // A respawn that keeps the pane id changes its launch command or anchor pid.
 // Include the actual terminal-own generation in the same queue as kill-session.
-func (client Client) CloseOwnedSession(ctx context.Context, server ServerIdentity, id, pane, generation string, anchor int, operation, instance string) (bool, error) {
-	slot := closeOption(operation, instance)
-	return client.guardOwnedClose(ctx, server, id, pane, generation, anchor, operation, instance, "armed",
+func (client Client) CloseOwnedSession(ctx context.Context, server ServerIdentity, id, pane, generation string, anchor int, key api.OperationKey, instance string) (bool, error) {
+	slot := closeOption(key.ID, instance)
+	return client.guardOwnedClose(ctx, server, id, pane, generation, anchor, key, instance, "armed",
 		commandText("kill-session", "-t", id)+" ; "+commandText("set-option", "-s", slot, generation))
 }
 
-func (client Client) guardOwnedClose(ctx context.Context, server ServerIdentity, id, pane, generation string, anchor int, operation, instance, expected, action string) (bool, error) {
-	if !ValidID(id, '$') || !ValidID(pane, '%') || !api.ValidUUID(generation) || anchor <= 0 || !api.ValidUUID(operation) || !api.ValidUUID(instance) {
+func (client Client) guardOwnedClose(ctx context.Context, server ServerIdentity, id, pane, generation string, anchor int, key api.OperationKey, instance, expected, action string) (bool, error) {
+	if !ValidID(id, '$') || !ValidID(pane, '%') || !api.ValidUUID(generation) || anchor <= 0 || !key.Valid() || !api.ValidUUID(instance) {
 		return false, ErrTargetChanged
 	}
 	return client.guarded(ctx, id, server, []string{
-		"#{==:#{" + closeOption(operation, instance) + "}," + expected + "}",
+		effectEpoch(string(key.Incarnation)),
+		"#{==:#{" + closeOption(key.ID, instance) + "}," + expected + "}",
 		soleSessionPane,
 		"#{==:#{pane_id}," + pane + "}",
 		"#{==:#{pane_pid}," + strconv.Itoa(anchor) + "}",
@@ -57,9 +58,12 @@ func (c Client) ReadCloseMarker(ctx context.Context, server ServerIdentity, oper
 
 // Arm precedes any interrupt as well as the kill. Revocation and arming are
 // opposite transitions from an empty capability in the same tmux server.
-func (c Client) ArmOwnedClose(ctx context.Context, server ServerIdentity, id, pane, generation string, anchor int, operation, instance string) (bool, error) {
-	return c.guardOwnedClose(ctx, server, id, pane, generation, anchor, operation, instance, "",
-		commandText("set-option", "-s", closeOption(operation, instance), "armed"))
+func (c Client) ArmOwnedClose(ctx context.Context, server ServerIdentity, id, pane, generation string, anchor int, key api.OperationKey, instance string) (bool, error) {
+	if err := c.admitEffectEpoch(ctx, server, string(key.Incarnation)); err != nil {
+		return false, err
+	}
+	return c.guardOwnedClose(ctx, server, id, pane, generation, anchor, key, instance, "",
+		commandText("set-option", "-s", closeOption(key.ID, instance), "armed"))
 }
 func (c Client) RevokeUnarmedClose(ctx context.Context, server ServerIdentity, operation, instance string) bool {
 	if !api.ValidUUID(operation) || !api.ValidUUID(instance) {
@@ -111,11 +115,15 @@ func (c Client) CheckImportedClose(ctx context.Context, t ImportedCloseTarget) b
 
 // Recheck the serial immediately before each effect. tmux's after-set-option
 // and after-send-keys hooks may respawn a pane between steps of one command list.
-func (c Client) CloseImportedSession(ctx context.Context, t ImportedCloseTarget, operation, instance string) (interrupt, terminal string) {
-	if !api.ValidUUID(operation) || !api.ValidUUID(instance) || len(t.conditions) == 0 {
+func (c Client) CloseImportedSession(ctx context.Context, t ImportedCloseTarget, key api.OperationKey, instance string) (interrupt, terminal string) {
+	if !key.Valid() || !api.ValidUUID(instance) || len(t.conditions) == 0 {
 		return "", "not_sent"
 	}
-	slot := closeOption(operation, instance)
+	if err := c.admitEffectEpoch(ctx, t.pane.Server, string(key.Incarnation)); err != nil {
+		return "", "not_sent"
+	}
+	t.conditions = append(t.conditions, effectEpoch(string(key.Incarnation)))
+	slot := closeOption(key.ID, instance)
 	step := func(expected, action string) (bool, error) {
 		return c.guarded(ctx, t.pane.SessionID, t.pane.Server, append(t.conditions, "#{==:#{"+slot+"},"+expected+"}"), action)
 	}

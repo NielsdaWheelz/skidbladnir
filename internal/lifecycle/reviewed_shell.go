@@ -28,7 +28,7 @@ type ReviewedShellBirth interface {
 }
 type ReviewedShellRuntime interface {
 	CheckShellOffer(context.Context, api.ReviewedShell) error
-	SendShellOffer(context.Context, api.OwnedBinding, api.ReviewShellCommand, func() error) error
+	SendShellOffer(context.Context, api.StoreIncarnation, api.OwnedBinding, api.ReviewShellCommand, func() error) error
 }
 type ReviewedShellService struct {
 	Store   *Store
@@ -181,7 +181,7 @@ func (s ReviewedShellService) Put(ctx context.Context, owner string, k api.Opera
 		s.Store.reviewedSending.Store(token, struct{}{})
 		defer s.Store.reviewedSending.Delete(token)
 		claimed := false
-		sendErr := s.Runtime.SendShellOffer(ctx, binding, q.Run.Block, func() error {
+		sendErr := s.Runtime.SendShellOffer(ctx, k.Incarnation, binding, q.Run.Block, func() error {
 			if err := check(ctx); err != nil {
 				return err
 			}
