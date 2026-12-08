@@ -98,12 +98,28 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 		if shell != nil || input.Parent != nil {
 			return ObservedSession{}, ErrTerminalTargetChanged
 		}
-		selected, row, err := manager.shellLaunchSource(ctx, *permit.Source, permit.Server)
-		if err != nil {
-			return ObservedSession{}, err
+		if managed, ok := permit.Source.Binding.(api.ManagedBinding); ok {
+			actor, err := manager.ResolveLifecycleManaged(ctx, api.ReviewConversation{
+				Provider: permit.SourceProvider, Account: managed.Account, Thread: managed.Conversation,
+			})
+			if err != nil {
+				return ObservedSession{}, err
+			}
+			worker := actor.Agent
+			controls, err := managedworker.CallWriter(ctx, worker.WorkerSocket, worker.PID, worker.StartIdentity, managedworker.Request{Op: "review-controls"})
+			if err != nil || controls.SessionProtocol != api.ManagedSessionProtocol || controls.Thread != managed.Conversation ||
+				controls.Epoch != managed.Epoch || controls.Workspace != actor.CWD {
+				return ObservedSession{}, ErrTerminalTargetChanged
+			}
+			input.CWD, input.Group = actor.CWD, actor.Group
+		} else {
+			selected, row, err := manager.shellLaunchSource(ctx, *permit.Source, permit.Server)
+			if err != nil {
+				return ObservedSession{}, err
+			}
+			launchSource = &selected
+			input.CWD, input.Group = row.CWD, group.DecodeMetadata(row.LocalSession.Group)
 		}
-		launchSource = &selected
-		input.CWD, input.Group = row.CWD, group.DecodeMetadata(row.LocalSession.Group)
 	}
 	var branches branchStore
 	if input.launchPermit == nil {
@@ -221,7 +237,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	var output string
 	var accepted bool
 	if input.launchPermit != nil {
-		output, accepted, err = manager.tmux.CreateLaunchSession(ctx, cwd, sourceID, launchSource, server, generation, name, commandArgs)
+		output, accepted, err = manager.tmux.CreateLaunchSession(ctx, cwd, sourceID, launchSource, server, string(input.launchPermit.Incarnation), generation, name, commandArgs)
 	} else {
 		output, accepted, err = manager.tmux.CreateSession(ctx, cwd, sourceID, server, commandArgs)
 	}

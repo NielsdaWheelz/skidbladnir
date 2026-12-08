@@ -15,6 +15,24 @@ type LaunchSource struct {
 	serial string
 }
 
+const launchEpochOption = "@skid_lifecycle_incarnation"
+
+// FenceLaunches installs the restored incarnation on the surviving effect
+// owner. Its queue orders this write against every held launch command.
+func (client Client) FenceLaunches(ctx context.Context, server ServerIdentity, incarnation string) error {
+	if server.Epoch == "" || !api.ValidUUID(incarnation) {
+		return WorkspaceProtocolInvalid
+	}
+	action := commandText("set-option", "-s", launchEpochOption, incarnation) + " ; " +
+		commandText("display-message", "-p", "#{"+launchEpochOption+"}")
+	output, err := client.Output(ctx, "fence-launches", "if-shell", "-F", andFormatConditions(serverLifetimeConditions(server)),
+		action, commandText("display-message", "-p", "-l", identityMismatchMarker))
+	if err == nil && output != incarnation {
+		err = WorkspaceSourceChanged
+	}
+	return err
+}
+
 // PinLaunchSource joins the sampled process birth to the tmux pane generation.
 func (client Client) PinLaunchSource(ctx context.Context, target PaneTarget) (LaunchSource, error) {
 	window, serial, err := client.paneSpawn(ctx, target)
@@ -39,10 +57,13 @@ func launchOption(server ServerIdentity, generation string) (string, error) {
 // CreateLaunchSession consumes the permit before even a failing new-session.
 // A lost client reply is recoverable through the session/pane witness written
 // in the same queue. A consumed permit without a witness stays uncertain.
-func (client Client) CreateLaunchSession(ctx context.Context, directory, parent string, source *LaunchSource, server ServerIdentity, generation, name string, args []string) (string, bool, error) {
+func (client Client) CreateLaunchSession(ctx context.Context, directory, parent string, source *LaunchSource, server ServerIdentity, incarnation, generation, name string, args []string) (string, bool, error) {
 	slot, err := launchOption(server, generation)
 	if err != nil {
 		return "", false, err
+	}
+	if !api.ValidUUID(incarnation) {
+		return "", false, WorkspaceProtocolInvalid
 	}
 	conditions := serverLifetimeConditions(server)
 	target := parent
@@ -57,8 +78,9 @@ func (client Client) CreateLaunchSession(ctx context.Context, directory, parent 
 			"#{==:#{pane_pid},"+strconv.Itoa(pane.ProcessID)+"}",
 			"#{==:#{pane_spawn_serial},"+source.serial+"}")
 	}
-	conditions = append(conditions, "#{==:#{"+slot+"},}")
-	commands := append([]string{"-s", slot, "consumed", ";", "new-session"}, args...)
+	epoch := "#{" + launchEpochOption + "}"
+	conditions = append(conditions, "#{||:#{==:"+epoch+",},#{==:"+epoch+","+incarnation+"}}", "#{==:#{"+slot+"},}")
+	commands := append([]string{"-s", launchEpochOption, incarnation, ";", "set-option", "-s", slot, "consumed", ";", "new-session"}, args...)
 	commands = append(commands, ";", "set-option", "-sF", "-t", "="+name+":", slot, "#{session_id}|#{pane_id}")
 	return client.create(ctx, directory, target, andFormatConditions(conditions), "set-option", commands)
 }

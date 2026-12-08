@@ -28,11 +28,13 @@ type LifecycleLaunchPermit struct {
 	NativeThread     string                 `json:"nativeThread,omitempty"`
 	Admission        *api.ChildAdmission    `json:"admission,omitempty"`
 	Source           *api.LiveTarget        `json:"source,omitempty"`
+	SourceProvider   string                 `json:"sourceProvider,omitempty"`
+	Incarnation      api.StoreIncarnation   `json:"incarnation,omitempty"`
 	Server           tmux.ServerIdentity    `json:"server"`
 }
 
-func (m *Manager) PrepareLifecycleTerminal(ctx context.Context, generation string) (LifecycleLaunchPermit, error) {
-	if !api.ValidUUID(generation) {
+func (m *Manager) PrepareLifecycleTerminal(ctx context.Context, incarnation api.StoreIncarnation, generation string) (LifecycleLaunchPermit, error) {
+	if !api.ValidUUID(generation) || !api.ValidUUID(string(incarnation)) {
 		return LifecycleLaunchPermit{}, errors.New("invalid launch generation")
 	}
 	observed, present, err := m.tmux.InspectServer(ctx)
@@ -40,7 +42,19 @@ func (m *Manager) PrepareLifecycleTerminal(ctx context.Context, generation strin
 		return LifecycleLaunchPermit{}, err
 	}
 	server, err := m.admitServer(ctx, observed, present)
-	return LifecycleLaunchPermit{Generation: generation, Server: server}, err
+	return LifecycleLaunchPermit{Generation: generation, Incarnation: incarnation, Server: server}, err
+}
+
+func (m *Manager) FenceLifecycleTerminalDispatch(ctx context.Context, incarnation string) error {
+	observed, present, err := m.tmux.InspectServer(ctx)
+	if err != nil || !present {
+		return err
+	}
+	server, err := m.admitServer(ctx, observed, present)
+	if err != nil {
+		return err
+	}
+	return m.tmux.FenceLaunches(ctx, server, incarnation)
 }
 
 // Only the lifecycle service supplies an admission, after checking its
@@ -179,7 +193,7 @@ func (m *Manager) resolveLaunchConversation(ctx context.Context, mode api.Launch
 
 // Exact reopen inherits its original interface. Resolve it before arming to
 // choose the right effect owner, then recheck the immutable receipt at dispatch.
-func (m *Manager) PrepareLifecycleAgent(ctx context.Context, generation string, request api.AgentLaunchRequest) (LifecycleLaunchPermit, error) {
+func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.StoreIncarnation, generation string, request api.AgentLaunchRequest) (LifecycleLaunchPermit, error) {
 	if !api.ValidUUID(generation) || !request.ValidInterface() || request.Assignment != nil && !request.ValidAssignment(generation) {
 		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
 	}
@@ -209,7 +223,7 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, generation string, 
 		}
 	}
 	if mode == api.LaunchNative {
-		terminal, err := m.PrepareLifecycleTerminal(ctx, generation)
+		terminal, err := m.PrepareLifecycleTerminal(ctx, incarnation, generation)
 		terminal.Conversation, terminal.NativeThread = p.Conversation, p.NativeThread
 		return terminal, err
 	}

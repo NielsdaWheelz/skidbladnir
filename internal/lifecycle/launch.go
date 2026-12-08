@@ -23,10 +23,10 @@ var (
 )
 
 type LaunchRuntime interface {
-	PrepareLifecycleTerminal(context.Context, string) (sessions.LifecycleLaunchPermit, error)
+	PrepareLifecycleTerminal(context.Context, api.StoreIncarnation, string) (sessions.LifecycleLaunchPermit, error)
 	CreateLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit, sessions.TerminalInput) (sessions.ObservedSession, error)
 	ObserveLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit) (api.OwnedBinding, error)
-	PrepareLifecycleAgent(context.Context, string, api.AgentLaunchRequest) (sessions.LifecycleLaunchPermit, error)
+	PrepareLifecycleAgent(context.Context, api.StoreIncarnation, string, api.AgentLaunchRequest) (sessions.LifecycleLaunchPermit, error)
 	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
 	MatchLifecycleWriter(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.SessionBinding) (api.AgentLaunchReceipt, error)
@@ -55,7 +55,7 @@ func selectCreate(command api.CreateCommand) (launchSelection, error) {
 	case api.ShellCreate:
 		s.shell, s.admission = &c, c.Placement
 	case api.ShellFromCreate:
-		if _, ok := c.Source.BindingTarget(); !ok || !c.Source.Valid() {
+		if !c.Source.Valid() {
 			return s, ErrLaunchCommand
 		}
 		s.shell, s.source = &api.ShellCreate{}, &c.Source
@@ -277,7 +277,17 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	var permit sessions.LifecycleLaunchPermit
 	var predecessor api.InstanceID
 	if selected.shell != nil {
-		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, record.generation.String)
+		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, key.Incarnation, record.generation.String)
+		if err == nil && selected.source != nil {
+			if binding, managed := selected.source.Binding.(api.ManagedBinding); managed {
+				var writer api.ReviewConversation
+				writer, err = s.Store.Writer(ctx, selected.source.Address.Instance)
+				if err == nil && (writer.Account != binding.Account || writer.Thread != binding.Conversation) {
+					err = ErrBinding
+				}
+				permit.SourceProvider = writer.Provider
+			}
+		}
 	} else {
 		if selected.original != (api.OperationKey{}) {
 			previous, readErr := readLaunch(s.Store.db.QueryRowContext(ctx, selectLaunch, selected.original.Incarnation, selected.original.ID))
@@ -297,7 +307,7 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 			selected.options.LaunchProtocol = api.AgentLaunchProtocol
 			selected.options.SessionProtocol = api.ManagedSessionProtocol
 		}
-		permit, err = s.Runtime.PrepareLifecycleAgent(ctx, record.generation.String, selected.options)
+		permit, err = s.Runtime.PrepareLifecycleAgent(ctx, key.Incarnation, record.generation.String, selected.options)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
