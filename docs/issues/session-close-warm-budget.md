@@ -1,4 +1,4 @@
-# stock codex close misses the warm budget
+# end-to-end warm close still needs timing
 
 the macbook managed codex personal fixture closed the exact selected conversation and kept a separate stock sibling alive in ten consecutive trials. the candidate was `99f310a8acc0a5fe2343d984e46333df10d81df9`. every trial missed 400 ms before the host and browser were even involved. the worker socket request, proof read and worker exit took 419.2–484.3 ms. this is a failure of the release gate, not a percentile estimate or a cold-path allowance.
 
@@ -7,3 +7,5 @@ the fixture ran directly against the release worker protocol and stock provider 
 resolve by timing native shutdown, durable receipt, worker custody release and client rendering separately. then repeat the complete warmed journeys for all advertised paths, including ten interleaved sibling checks, without relaxing the deadline or claiming success from UI removal alone. the macbook evidence is `~/.local/state/dev-server/evidence/skid-session-close-refactor-20261208/stock.txt`. reopened sha256 is `c3b96a3b2fe648d423c3aca0c8a7d2353f9599f708e377cbabf8f76978b25de2`. rehearsal checkout cleanup was confirmed separately.
 
 after removing the duplicate durable writes, a second ten-trial run still missed every time. verified receipt replies took 398.9–457.2 ms and worker exit took 423.4–480.2 ms. the sibling survived each trial. the provider/receipt path consumed the budget before process cleanup on nearly every trial, so acknowledging earlier or dropping the UI wait would not pass. the repeated fixture and eleven managed tests ran on the same production bytes as the branch, with test files added. the second stock log is `~/.local/state/dev-server/evidence/skid-session-close-profile-20261208/stock.txt`, sha256 `ba3fe8f42118fa92428c28ef2e3c0e440590267be24bba0819a502545ea8565a`.
+
+on december 8 the owner changed warm completion to 1 s and kept the 400 ms feedback bound. the measured worker exit has about 520–577 ms of headroom under the new completion bound. it does not establish client completion or the remaining provider matrix.

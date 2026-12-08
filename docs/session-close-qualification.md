@@ -12,6 +12,8 @@
 
 run tlc on each module and its cfg. for negative runs, use `SessionCloseWeak.cfg`, set `Weak` to `forgetWork` for custody, `empty`, `exit` or `address` for execution, `CheckEnded` or `CheckReceiptTarget` to false for view, and `Weak` to `binding` or `fence` for first input. the finite models do not prove the operating system's process ownership, provider behavior, durability under a real restart or latency.
 
+exact foreground remains required for ordinary input and for proof of provider exit. the native close waiver applies to stopping work in the exact terminal lifetime. it does not authorize recording provider exit when only terminal exit is known.
+
 ## maintenance window
 
 1. use one agreed window. pause writes in the desktop, phone and automation clients. inventory the enrolled hosts, exact writers and in-flight operation keys. read pending receipts from their original hosts. leave external provider daemons running.
@@ -25,6 +27,6 @@ if a host still has an old shared writer without scoped provider exit, keep the 
 
 held for release. macbook passed the go suite, android build and lint, and the managed unit and socket journeys on the corrected candidate. the follow-up reran the managed suite after removing two redundant durable writes. the scoped cli probe counted one put and an exact-key get only after a dropped reply. the restart and receipt races passed with independent stores and deterministic provider fixtures. these are not a physical android run, installed-build relaunch, or a full cross-host fleet rehearsal.
 
-stock managed codex closed the selected session with a live sibling, but missed the strict warm budget in every measured trial. opaque native ownership is still open. other aliases, stock pending approvals, exact reopen, handset controls and maintenance activation still require live evidence. the temporary probes are retained until those gates pass. [latency](issues/session-close-warm-budget.md) · [native ownership](issues/native-session-close-ownership.md)
+stock managed codex closed the selected session with a live sibling. the worker took 423–480 ms in the final ten trials, missing the then-400 ms completion gate. the owner accepted a 1 s completion bound while keeping 400 ms for feedback. the end-to-end timing has not been measured. an opaque native foreground now permits terminal close, but still cannot certify conversation exit. other aliases, stock pending approvals, exact reopen, handset controls and maintenance activation still require live evidence. the temporary probes are retained until those gates pass. [latency](issues/session-close-warm-budget.md) · [native ownership](issues/native-session-close-ownership.md)
 
 the replaced desktop translation shrank from 292 to 137 physical lines on the broader equivalent scope. the host slice grew from 2,429 to 2,552 and moved family orchestration off both clients. the selected-close implementation is net negative overall, but misses the fivefold reduction. the wire has explicit state tags with proof checks at the clients. it is not a complete set of sealed variants in every language.

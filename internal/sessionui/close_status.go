@@ -138,8 +138,12 @@ func (m *model) actionStatus() statusForeground {
 }
 
 func (d *branchDialog) consequence() string {
-	if d.codex || d.lifecycle.plan != nil {
-		return "unfinished work may be lost · codex may stop another program"
+	work := "unfinished work may be lost"
+	if !isManagedClose(d.lifecycle.target) {
+		work = "current terminal work may be lost"
 	}
-	return "unfinished work may be lost"
+	if d.codex || d.lifecycle.plan != nil {
+		return work + " · codex may stop another program"
+	}
+	return work
 }

@@ -54,7 +54,7 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 			fmt.Fprintln(stderr, "notifications unavailable")
 		}
 		if result.RestoreErr == nil && errors.Is(result.Err, terminalclient.ErrCloseRequested) {
-			fmt.Fprintf(stderr, "close %s on %s? unfinished work may be lost. on affected codex builds another program may stop. type y to close: ", displaytext.SingleLine(name), displaytext.SingleLine(host))
+			fmt.Fprintf(stderr, "close %s on %s? stops current terminal work. unfinished work may be lost. on affected codex builds another program may stop. type y to close: ", displaytext.SingleLine(name), displaytext.SingleLine(host))
 			answer, err := bufio.NewReader(io.LimitReader(input, 32)).ReadString('\n')
 			if err != nil {
 				return 0
