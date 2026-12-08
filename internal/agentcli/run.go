@@ -256,8 +256,8 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   use ssh or mosh for unmanaged shells.
 `},
 	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
-skid start (--machine LABEL | --machine-id HANDLE) --id UUID --resume-from LAUNCH_UUID --conversation JSON
-skid start (--machine LABEL | --machine-id HANDLE) --id UUID --observe [--parent-ref REF]
+skid start (--machine LABEL | --machine-id HANDLE) --id UUID|OPERATION_KEY --resume-from OPERATION_KEY --conversation JSON
+skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --observe [--parent-ref REF]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE]
   creates one session on the selected computer. --machine takes a literal
   fleet name. --machine-id takes an enrolled machine handle (mh- followed by
@@ -273,9 +273,10 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   --observe, it settles the parent slot after proving the exact child birth.
   send its first input with a separate skid send --id. --conversation takes
   the JSON provider, account and thread of an existing conversation.
-  --resume-from reuses the original profile, account and launch settings.
-  older launch receipts bind the original executable. after an update, open
-  their saved conversation with its profile and working directory.
+  --resume-from takes the original receipt's operation key
+  (store-incarnation.uuid) and reuses its profile, account and launch settings.
+  --observe uses the same full key across client restarts.
+  for older receipts without a scoped key, select the saved conversation.
   reopening Claude requires current trust for every saved additional directory.
   --scratch opens a private, empty working folder on the selected machine.
   --worktree creates an isolated checkout. repeat --worktree-repo PATH to select repositories, or use --no-worktree-repos to omit all additional repositories. add --fork-from JSON to fork a saved conversation in the selected folder.
@@ -1383,15 +1384,12 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 		if request.ResumeFrom != "" {
-			body := api.AgentLaunchRequest{
-				ResumeFrom: request.ResumeFrom, Conversation: request.Conversation, Profile: request.Profile, CWD: request.CWD,
-				Model: request.Model, Effort: request.Effort, Parent: request.Parent, ExpectedAccount: request.ExpectedAccount,
-				NewWorktree: request.NewWorktree, Scratch: request.Scratch, RestoreArchive: request.RestoreArchive, ForkFrom: request.ForkFrom,
-				SelectedRetained: request.SelectedRetained,
-			}
+			prior, scopedPrior := api.ParseOperationKey(request.ResumeFrom)
+			body := request.AgentLaunch()
+			body.ResumeFrom = prior.ID
 			if request.ID == "" || request.Observe || result.stdin || request.Kind != fleetclient.LaunchAgent ||
 				request.Name != "" || request.Objective != "" || !request.Group.IsUnassigned() || request.ParentHandle != "" ||
-				result.delegate || !body.ValidExactResume(request.ID) {
+				result.delegate || !scopedPrior || request.ResumeFrom == request.ID || !body.ValidExactResume("") {
 				return result, invalid
 			}
 		} else if request.Observe {

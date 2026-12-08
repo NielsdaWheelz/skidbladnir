@@ -1,5 +1,6 @@
 package dev.niels.skidbladnir
 
+import java.nio.charset.CharacterCodingException
 import java.time.Instant
 import java.util.Base64
 import kotlinx.serialization.KSerializer
@@ -31,6 +32,26 @@ private val paneID = Regex("%[0-9]+")
 private val processBirth = Regex("[1-9][0-9]*\\.[1-9][0-9]*")
 private val digits = Regex("[0-9]+")
 
+// The wire trims Unicode White_Space. The JVM includes four ASCII separators
+// in Char.isWhitespace and excludes NEL.
+private fun lifecycleSpace(ch: Char) = ch == '\u0085' || ch.isWhitespace() && ch !in '\u001C'..'\u001F'
+
+private fun validLifecycleField(value: String) =
+    value.isNotEmpty() && !lifecycleSpace(value.first()) && !lifecycleSpace(value.last())
+
+@Serializable internal data class LifecycleOperationKey(val storeIncarnation: String, val id: String) {
+    init {
+        require(uuid.matches(storeIncarnation) && uuid.matches(id))
+    }
+    override fun toString() = "$storeIncarnation.$id"
+
+    companion object {
+        fun parse(text: String) = runCatching {
+            LifecycleOperationKey(text.substringBefore('.', ""), text.substringAfter('.', ""))
+        }.getOrNull()
+    }
+}
+
 @Serializable internal data class LifecycleLiveAddress(val enrollment: String, val host: MachineHandle, val instance: String) {
     init { require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(instance)) }
 }
@@ -44,7 +65,7 @@ internal sealed interface LifecycleBinding {
         init { require(nativeBinding(server, session, pane) && processBirth.matches(birth)) }
     }
     @Serializable data class Managed(val conversation: String, val account: String, val epoch: String) : LifecycleBinding {
-        init { require(uuid.matches(conversation) && account.isNotBlank() && account == account.trim() && uuid.matches(epoch)) }
+        init { require(uuid.matches(conversation) && validLifecycleField(account) && uuid.matches(epoch)) }
     }
 }
 
@@ -100,9 +121,8 @@ internal fun LifecycleLiveTarget.lifecycleLifetime(): SessionLifetime = when (va
         val thread = conversation.thread
         val alternateUuid = thread.lowercase().removePrefix("urn:uuid:").removePrefix("{").removeSuffix("}").replace("-", "")
         require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) &&
-            conversation.provider.isNotBlank() && conversation.provider.trim() == conversation.provider &&
-            conversation.account.isNotBlank() && conversation.account.trim() == conversation.account &&
-            thread.isNotEmpty() && thread.toByteArray().size <= 256 && !thread.startsWith("-") && thread.trim() == thread &&
+            validLifecycleField(conversation.provider) && validLifecycleField(conversation.account) &&
+            validLifecycleField(thread) && thread.toByteArray().size <= 256 && !thread.startsWith("-") &&
             thread.none(Char::isISOControl) && (uuid.matches(thread) || !Regex("[0-9a-f]{32}").matches(alternateUuid)))
     }
 }
@@ -112,14 +132,20 @@ internal fun LifecycleReference.encodeLifecycleReference(): String {
         is LifecycleLiveTarget -> LifecycleVariant("live", lifecycleJson.encodeToJsonElement(this))
         is LifecycleSavedAddress -> LifecycleVariant("saved", lifecycleJson.encodeToJsonElement(this))
     }
-    val bytes = lifecycleJson.encodeToString(LifecycleVariant.serializer(), variant)
-        .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029").toByteArray()
+    val json = lifecycleJson.encodeToString(LifecycleVariant.serializer(), variant)
+        .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    val bytes = try {
+        json.encodeToByteArray(throwOnInvalidSequence = true)
+    } catch (failure: CharacterCodingException) {
+        throw IllegalArgumentException("invalid Unicode in lifecycle reference", failure)
+    }
     return ("s2." + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)).also { require(it.length <= 4096) }
 }
 
 internal fun decodeLifecycleReference(encoded: String): LifecycleReference? = try {
     require(encoded.startsWith("s2.") && encoded.length <= 4096)
-    val variant = lifecycleJson.decodeFromString<LifecycleVariant>(Base64.getUrlDecoder().decode(encoded.substring(3)).decodeToString())
+    val json = Base64.getUrlDecoder().decode(encoded.substring(3)).decodeToString(throwOnInvalidSequence = true)
+    val variant = lifecycleJson.decodeFromString<LifecycleVariant>(json)
     val ref = when (variant.kind) {
         "live" -> lifecycleJson.decodeFromJsonElement<LifecycleLiveTarget>(variant.value)
         "saved" -> lifecycleJson.decodeFromJsonElement<LifecycleSavedAddress>(variant.value)
@@ -127,6 +153,8 @@ internal fun decodeLifecycleReference(encoded: String): LifecycleReference? = tr
     }
     ref.takeIf { it.encodeLifecycleReference() == encoded }
 } catch (_: IllegalArgumentException) {
+    null
+} catch (_: CharacterCodingException) {
     null
 }
 

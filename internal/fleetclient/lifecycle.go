@@ -69,7 +69,7 @@ func (c *Client) PutLifecycleLaunch(ctx context.Context, caps api.HostCapabiliti
 		return api.LifecycleLaunchReceipt{}, err
 	}
 	reply, err := lifecycleCall[api.LifecycleLaunchReceipt](ctx, c, caps.Host, caps.Enrollment, http.MethodPut, "/v2/launches/"+key.String(), body)
-	if err == nil && (reply.Operation != key || reply.Phase == api.LaunchOpened && (reply.Target == nil || reply.Target.Address.Host != caps.Host || reply.Target.Address.Enrollment != caps.Enrollment)) {
+	if err == nil && !matchingLifecycleLaunch(reply, caps, key) {
 		err = Failed("protocol_error", "unknown").Error
 	}
 	return reply, err
@@ -77,10 +77,20 @@ func (c *Client) PutLifecycleLaunch(ctx context.Context, caps api.HostCapabiliti
 
 func (c *Client) GetLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
 	reply, err := lifecycleCall[api.LifecycleLaunchReceipt](ctx, c, caps.Host, caps.Enrollment, http.MethodGet, "/v2/launches/"+key.String(), nil)
-	if err == nil && reply.Operation != key {
+	if err == nil && !matchingLifecycleLaunch(reply, caps, key) {
 		err = Failed("protocol_error", "not_sent").Error
 	}
 	return reply, err
+}
+
+func matchingLifecycleLaunch(reply api.LifecycleLaunchReceipt, caps api.HostCapabilities, key api.OperationKey) bool {
+	if reply.Operation != key {
+		return false
+	}
+	if reply.Target == nil {
+		return reply.Phase != api.LaunchOpened
+	}
+	return reply.Target.Address.Host == caps.Host && reply.Target.Address.Enrollment == caps.Enrollment
 }
 
 func (c *Client) Family(ctx context.Context, target api.LiveTarget) (api.CloseMember, error) {
@@ -259,6 +269,9 @@ func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in
 				prior, ok := api.ParseOperationKey(in.ResumeFrom)
 				if !ok {
 					return Failed("select_original_operation", "not_sent")
+				}
+				if prior == key {
+					return Failed("invalid_launch_id", "not_sent")
 				}
 				cmd = api.ExactResumeCreate{Prior: prior, Expected: chosen, Interactive: in.Interactive}
 			} else {

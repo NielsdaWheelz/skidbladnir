@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
@@ -55,8 +56,12 @@ type SavedAddress struct {
 
 func (a SavedAddress) Valid() bool {
 	c := a.Conversation
-	return validHostAddress(a.Enrollment, a.Host) && strings.TrimSpace(c.Provider) == c.Provider && c.Provider != "" &&
-		strings.TrimSpace(c.Account) == c.Account && c.Account != "" && ValidAgentThread(c.Thread)
+	return validHostAddress(a.Enrollment, a.Host) && validLifecycleField(c.Provider) && validLifecycleField(c.Account) &&
+		utf8.ValidString(c.Thread) && ValidAgentThread(c.Thread)
+}
+
+func validLifecycleField(value string) bool {
+	return value != "" && utf8.ValidString(value) && strings.TrimSpace(value) == value
 }
 
 func ValidEnrollment(value string) bool {
@@ -135,7 +140,7 @@ func validBinding(binding SessionBinding) bool {
 		pid, birth, ok := strings.Cut(b.Birth, ".")
 		return ok && validNativeBinding(b.Server, b.Session, b.Pane) && digits(pid) && digits(birth) && pid[0] != '0' && birth[0] != '0'
 	case ManagedBinding:
-		return ValidUUID(b.Conversation) && b.Account != "" && strings.TrimSpace(b.Account) == b.Account && ValidUUID(b.Epoch)
+		return ValidUUID(b.Conversation) && validLifecycleField(b.Account) && ValidUUID(b.Epoch)
 	default:
 		return false
 	}

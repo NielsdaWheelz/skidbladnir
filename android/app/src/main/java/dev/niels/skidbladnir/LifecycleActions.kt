@@ -12,20 +12,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-@Serializable internal data class LifecycleOperationKey(val storeIncarnation: String, val id: String) {
-    init {
-        val canonical = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-        require(canonical.matches(storeIncarnation) && canonical.matches(id))
-    }
-    override fun toString() = "$storeIncarnation.$id"
-
-    companion object {
-        fun parse(text: String) = runCatching {
-            LifecycleOperationKey(text.substringBefore('.', ""), text.substringAfter('.', ""))
-        }.getOrNull()
-    }
-}
-
 @Serializable private data class LifecycleLaunchReceipt(
     val operation: LifecycleOperationKey,
     val phase: String,
