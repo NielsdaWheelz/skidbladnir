@@ -333,36 +333,3 @@ func restoreRefusedRecoveryMember(ctx context.Context, tx *sql.Tx, ref api.Recov
 	return changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET close_incarnation=NULL,close_id=NULL,member_root=NULL,member_attempt=NULL,revision=revision+1
     WHERE id=? AND revision=? AND instance=? AND member_root=? AND member_attempt=? AND close_incarnation=? AND close_id=?`, ref.SessionID, ref.Revision, who.Instance, who.Attempt.Root.Host, who.Attempt.ID, who.Attempt.Plan.Incarnation, who.Attempt.Plan.ID))
 }
-
-// The runtime verifies these facts about this particular slot. Loss alone
-// does not admit a writer. A launch also needs the original settings, account,
-// alias and an available writer claim. Unknown dispatch observes its original key.
-type recoveryFacts struct {
-	Outstanding    bool
-	Removed        bool
-	LiveVerified   bool
-	LossProven     bool
-	CanLaunch      bool
-	RequiresChoice bool
-}
-
-func decideRecovery(s recoverySession, f recoveryFacts) string {
-	switch {
-	case s.Close.Valid():
-		return "omit"
-	case f.Outstanding:
-		return "wait"
-	case f.Removed:
-		return "omit"
-	case f.RequiresChoice || s.Intent.Reason != "":
-		return "choose"
-	case f.LiveVerified:
-		return "adopt"
-	case !f.LossProven:
-		return "choose"
-	case f.CanLaunch:
-		return "launch"
-	default:
-		return "wait"
-	}
-}

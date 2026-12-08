@@ -94,8 +94,8 @@ func TestRecoverySlotFences(t *testing.T) {
 	op(closeKey, "close", "closing", successor, []byte(`{"kind":"one"}`))
 	must(closeRecoverySession(ctx, tx, beforeClose.RecoverySlotRef, closeKey))
 	closed := get()
-	if decideRecovery(closed, recoveryFacts{LiveVerified: true}) != "omit" {
-		t.Fatal("closed session was eligible")
+	if closed.Close != closeKey {
+		t.Fatal("slot lost the exact close fence")
 	}
 	if e := invalidateRecoveryObservation(ctx, tx, closed, 105, strings.Repeat("e", 64), lost); !errors.Is(e, errRecoverySessionChanged) {
 		t.Fatalf("closed observation: %v", e)
@@ -159,25 +159,5 @@ func TestRecoverySlotFences(t *testing.T) {
 	must(tx.QueryRowContext(ctx, "SELECT view_revision FROM meta").Scan(&revision))
 	if revision != get().Revision {
 		t.Fatalf("view revision=%d, slot revision=%d", revision, get().Revision)
-	}
-}
-
-func TestRecoverySlotDecisions(t *testing.T) {
-	s := recoverySession{Intent: recoveryIntent{Kind: "shell"}}
-	for _, c := range []struct {
-		f    recoveryFacts
-		want string
-	}{
-		{recoveryFacts{Outstanding: true, LiveVerified: true}, "wait"},
-		{recoveryFacts{Removed: true}, "omit"},
-		{recoveryFacts{LiveVerified: true}, "adopt"},
-		{recoveryFacts{}, "choose"},
-		{recoveryFacts{LossProven: true}, "wait"},
-		{recoveryFacts{LossProven: true, CanLaunch: true}, "launch"},
-		{recoveryFacts{LossProven: true, CanLaunch: true, RequiresChoice: true}, "choose"},
-	} {
-		if got := decideRecovery(s, c.f); got != c.want {
-			t.Errorf("%+v: %s", c.f, got)
-		}
 	}
 }
