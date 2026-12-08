@@ -50,8 +50,8 @@ func (g *Gateway) exportTranscript(w http.ResponseWriter, r *http.Request) {
 		view, err := managedworker.ReadView(ctx, session.Agent.WorkerSocket, actor.Foreground.Provider, actor.Account, req)
 		return api.ReviewPage{
 			Conversation: &api.ReviewConversation{Provider: actor.Foreground.Provider, Account: actor.Account, Thread: view.Thread},
-			Epoch: view.Epoch, WorkID: view.WorkID, Blocks: view.Blocks,
-			Gaps: slices.DeleteFunc(view.Gaps, func(gap string) bool { return gap == "prior_native_coverage_unverified" }),
+			Epoch:        view.Epoch, WorkID: view.WorkID, Blocks: view.Blocks,
+			Gaps:        slices.DeleteFunc(view.Gaps, func(gap string) bool { return gap == "prior_native_coverage_unverified" }),
 			OlderCursor: view.OlderCursor, OmittedBefore: view.OmittedBefore, WorkInspection: view.WorkInspection,
 		}, err
 	}
