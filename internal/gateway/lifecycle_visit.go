@@ -60,14 +60,7 @@ func (g *Gateway) openLifecycleTerminal(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	var binding terminal.Binding
-	switch b := target.Binding.(type) {
-	case api.OwnedBinding:
-		binding = terminal.OwnedBinding(b.Generation)
-	case api.ImportedBinding:
-		binding = terminal.ImportedBinding(b.Birth)
-	}
-	visit, err := g.sessions.AdmitTerminal(admit, bound.TmuxID, bound.IdentityToken, bound.PaneID, binding)
+	visit, err := g.sessions.AdmitTerminal(admit, target)
 	if err != nil {
 		writeError(w, terminalFailure(err))
 		return

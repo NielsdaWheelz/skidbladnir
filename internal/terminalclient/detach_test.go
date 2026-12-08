@@ -1,7 +1,9 @@
 package terminalclient
 
 import (
+	"context"
 	"errors"
+	"os"
 	"testing"
 )
 
@@ -17,11 +19,15 @@ func TestVisitChords(t *testing.T) {
 		{"kitty detach split", []string{"\x1b[93;", "5u\x1b", "[100u"}, "", "detach"},
 		{"modify-other-keys detach", []string{"\x1b[27;5;93~\x1b[27;1;100~"}, "", "detach"},
 		{"close", []string{"\x1dx"}, "", "close"},
+		{"new with tail", []string{"before\x1dn\rafter"}, "before", "new"},
+		{"clone across reads", []string{"\x1b[93;5u\x1b[9", "9;1u\r"}, "", "clone"},
+		{"draft repeat and release", []string{"\x1d\x1b[110;1:2u\x1b[110;1:3u"}, "", ""},
+		{"draft letters in work", []string{"nc\r"}, "nc\r", ""},
 		{"literal prefix", []string{"\x1d\x1dx"}, "\x1dx", ""},
 		{"unrelated key", []string{"\x1b[93;5ua"}, "", ""},
 		{"unicode suffix split", []string{"a\x1d\xe7", "\x95\x8cb"}, "ab", ""},
 		{"alt unicode suffix", []string{"a\x1d\x1béb"}, "ab", ""},
-		{"split paste markers", []string{"\x1b[2", "00~\x1dd\x1b[93;5u\x1b[100u\x1b[20", "1~\x1dd"}, pasteStart + "\x1dd\x1b[93;5u\x1b[100u" + pasteEnd, "detach"},
+		{"split paste markers", []string{"\x1b[2", "00~\x1dd\x1dn\x1dc\x1b[93;5u\x1b[100u\x1b[20", "1~\x1dd"}, pasteStart + "\x1dd\x1dn\x1dc\x1b[93;5u\x1b[100u" + pasteEnd, "detach"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -37,9 +43,14 @@ func TestVisitChords(t *testing.T) {
 					sent = append(sent, data...)
 					return nil
 				})
+				draft, requested := errors.AsType[DraftRequested](err)
 				switch {
 				case errors.Is(err, ErrCloseRequested):
 					command = "close"
+				case requested && draft.Clone:
+					command = "clone"
+				case requested:
+					command = "new"
 				case err != nil:
 					t.Fatal(err)
 				case detach:
@@ -50,6 +61,27 @@ func TestVisitChords(t *testing.T) {
 				t.Errorf("command %q, guest %q; want %q, %q", command, sent, tt.command, tt.sent)
 			}
 		})
+	}
+}
+
+func TestParkDiscardOwnsSplitPasteAndBlur(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	if _, err := write.WriteString("\x1b[O\x1b[I\x1b[20"); err != nil {
+		t.Fatal(err)
+	}
+	var input ReviewInput
+	park, err := input.Park(context.Background(), read, []byte("\r"))
+	if err != nil || !park.Ignored || !park.Blurred {
+		t.Fatalf("park = %+v, %v; want ignored input and a blur", park, err)
+	}
+	work := input.ReturnToWork()
+	if got := work([]byte("0~\x1dc\r" + pasteEnd + "new")); string(got) != "new" {
+		t.Fatalf("new reader got %q, want only new", got)
 	}
 }
 

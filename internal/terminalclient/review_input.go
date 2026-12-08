@@ -91,13 +91,32 @@ func (r *ReviewInput) LeaveWork() {
 // before Read takes ownership. A positive result cancels this proposal.
 func (r *ReviewInput) EarlyConfirmation() bool { return r.earlyY }
 
-func (r *ReviewInput) discard(data []byte) { r.scan(data, 0, nil) }
+type ParkedInput struct {
+	Ignored bool
+	Blurred bool
+}
+
+// Park drains input after the physical reader joins. The same ReviewInput
+// must pass unfinished framing to the next reader through ReturnToWork.
+func (r *ReviewInput) Park(ctx context.Context, tty *os.File, queued []byte) (ParkedInput, error) {
+	parked := r.acquire(queued, 0, false, nil)
+	err := drainTTY(ctx, int(tty.Fd()), func(data []byte) {
+		got := r.acquire(data, 0, false, nil)
+		parked.Blurred = parked.Blurred || got.Blurred
+		parked.Ignored = parked.Ignored || got.Ignored
+	})
+	parked.Blurred = parked.Blurred || r.blurred
+	return parked, err
+}
+
+func (r *ReviewInput) discard(data []byte) bool { return r.acquire(data, 0, false, nil).Ignored }
 
 func (r *ReviewInput) scan(data []byte, grant uint64, emit func(ReviewStroke)) {
 	r.acquire(data, grant, false, emit)
 }
 
-func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(ReviewStroke)) {
+func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(ReviewStroke)) ParkedInput {
+	var acquired ParkedInput
 	wasPartial := len(r.keys.framing) != 0
 	first := true
 	r.keys.scanOwned(data, func(t inputToken) bool {
@@ -106,10 +125,12 @@ func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(Re
 			q = r.fragment
 		}
 		first = false
+		acquired.Ignored = acquired.Ignored || t.typeahead()
 		key := ""
 		legacyY := false
 		switch t.kind {
 		case focusOut:
+			acquired.Blurred = true
 			r.blurred, r.question, grant = true, 0, 0
 			key = "blur"
 		case focusIn:
@@ -142,6 +163,7 @@ func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(Re
 	if !wasPartial || !first {
 		r.fragment = grant
 	}
+	return acquired
 }
 
 func explicitPress(wire []byte) bool {
@@ -236,7 +258,8 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 	readHere := false
 	fd := int(tty.Fd())
 	defer func() {
-		err = errors.Join(err, drainTTY(context.WithoutCancel(ctx), fd, r.discard))
+		_, drainErr := r.Park(context.WithoutCancel(ctx), tty, nil)
+		err = errors.Join(err, drainErr)
 		r.earlyY = false
 	}()
 	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}

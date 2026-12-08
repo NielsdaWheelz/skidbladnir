@@ -1,0 +1,359 @@
+package sessionui
+
+import (
+	"context"
+	"io"
+	"strconv"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
+)
+
+type visitLaunch struct {
+	origin           navBinding
+	seed             *createForm
+	target           api.LiveTarget
+	park             *compositor.NavEvent
+	parkAck          compositor.NavKey
+	paint            uint64
+	cancelPaint      context.CancelFunc
+	key              api.OperationKey
+	status           string
+	ignored, revoked bool
+	sample           bool
+}
+
+type launchSetup struct {
+	visit  *visitLaunch
+	result api.NativeLaunchSetup
+	err    error
+}
+
+type launchKeys struct {
+	visit *visitLaunch
+	paint uint64
+	input terminalclient.ParkedInput
+	err   error
+}
+
+func (m *model) requestRowLaunch(row fleetclient.Row) tea.Cmd {
+	s := row.Session
+	if target, ok := s.ManagedLiveTarget(); ok {
+		return m.requestLaunch(nil, target, true, false, nil)
+	}
+	for _, target := range s.LiveTargets {
+		raw, ok := fleetclient.RawTerminalForLive(target)
+		if ok && raw.Reference.Target() == s.Ref.Reference.Target() &&
+			(s.Open.Generation == "" || raw.Generation == s.Open.Generation) {
+			return m.requestLaunch(nil, target, true, false, nil)
+		}
+	}
+	m.fail("setup unavailable")
+	return nil
+}
+
+func (m *model) nativeLaunchSuffix(event compositor.NavEvent) tea.Cmd {
+	origin, ok := m.shortcutOrigin.(navNative)
+	begin := m.nativePrefix
+	m.shortcutOrigin = nil
+	if ok && m.currentPaneBinding() == origin && event.SameWire(begin) && event.Anchor == begin.Anchor &&
+		event.Stroke == begin.Stroke+1 && m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
+		var target api.LiveTarget
+		if origin.visit.live != nil {
+			target = *origin.visit.live
+		}
+		cmd := m.requestLaunch(origin, target, event.Key == compositor.NavCloneKey, false, &event)
+		if m.launchVisit != nil {
+			m.nav, m.navRoute = nil, nil
+			return cmd
+		}
+	}
+	m.nav, m.navRoute = nil, nil
+	m.replyPane(event, compositor.NavResume)
+	return nil
+}
+
+func (m *model) settleNativeLaunch(v *visitLaunch) tea.Cmd {
+	if v.parkAck == 0 || m.rail.moving {
+		return nil
+	}
+	v.park = nil
+	if v.parkAck != compositor.NavParked || !m.launchOriginCurrent(v) || m.rail.state.StageKeys || !m.rail.state.Zoomed {
+		return m.leaveVisitLaunch("could not park terminal input")
+	}
+	return m.openVisitDraft(v)
+}
+
+func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, drawer bool, park *compositor.NavEvent) tea.Cmd {
+	if m.busy || m.launchVisit != nil || m.fold.kind != foldNone {
+		return nil
+	}
+	v := &visitLaunch{origin: origin, target: target, park: park}
+	if clone {
+		seed, refusal := m.launchSeed(target, drawer)
+		if refusal != "" {
+			m.fail(refusal)
+			return nil
+		}
+		v.seed = &seed
+	}
+	m.launchVisit = v
+	if park != nil {
+		return m.moveKeys(func() movementResult {
+			if err := m.rail.client.ParkStage(park.Anchor.Visit); err != nil {
+				_ = park.Reply(compositor.NavResume)
+				return movementResult{err: err}
+			}
+			return movementResult{err: park.Reply(compositor.NavParkDraft)}
+		})
+	}
+	return m.openVisitDraft(v)
+}
+
+func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
+	if v.seed == nil {
+		return tea.Batch(m.openNewDraft(), m.paintLaunchKeys(v))
+	}
+	if _, native := fleetclient.RawTerminalForLive(v.target); !native {
+		return tea.Batch(m.openSeededDraft(*v.seed, v.seed.checkout().path), m.paintLaunchKeys(v))
+	}
+	v.status = "checking session setup…"
+	v.sample = true
+	return m.paintLaunchKeys(v)
+}
+
+func (m *model) paintLaunchKeys(v *visitLaunch) tea.Cmd {
+	if v.cancelPaint != nil {
+		v.cancelPaint()
+	}
+	tty := m.inputTTY
+	if err := tty.Close(); err != nil {
+		tty.err = err
+		return tea.Quit
+	}
+	m.navSequence++
+	v.paint = m.navSequence
+	ctx, cancel := context.WithCancel(m.ctx)
+	v.cancelPaint = cancel
+	id, output := v.paint, m.navOutput
+	return func() tea.Msg {
+		tick := time.NewTicker(4 * time.Millisecond)
+		defer tick.Stop()
+		for output.written.Load() != id && output.failed.Load() != id {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-tick.C:
+			}
+		}
+		if output.failed.Load() == id {
+			return launchKeys{visit: v, paint: id, err: io.ErrShortWrite}
+		}
+		tty.inputMu.Lock()
+		defer tty.inputMu.Unlock()
+		if ctx.Err() != nil {
+			return nil
+		}
+		input, err := tty.reviewInput.Park(ctx, tty.input, nil)
+		return launchKeys{v, id, input, err}
+	}
+}
+
+func (m *model) launchOriginCurrent(v *visitLaunch) bool {
+	if origin, ok := v.origin.(navManaged); ok {
+		return m.samePaneReader(origin)
+	}
+	return v.origin == nil || m.currentPaneBinding() == v.origin
+}
+
+func (m *model) leaveVisitLaunch(reason string) tea.Cmd {
+	v := m.launchVisit
+	m.launchVisit = nil
+	if v.cancelPaint != nil {
+		v.cancelPaint()
+	}
+	t := m.inputTTY
+	if err := t.Close(); err != nil {
+		t.err = err
+		return tea.Quit
+	}
+	t.inputMu.Lock()
+	_, err := t.reviewInput.Park(m.ctx, t.input, nil)
+	t.inputMu.Unlock()
+	if err != nil {
+		t.err = err
+		return tea.Quit
+	}
+	if err := t.resumeInput(); err != nil {
+		t.err = err
+		return tea.Quit
+	}
+	if reason != "" {
+		m.fail(reason)
+	}
+	if !m.launchOriginCurrent(v) {
+		m.fail("session changed")
+		return nil
+	}
+	switch origin := v.origin.(type) {
+	case navNative:
+		return m.returnStageKeys(origin.visit.id)
+	case navManaged:
+		return m.resumePane(origin)
+	default:
+		if m.standalone && m.chat() == nil {
+			return tea.Quit
+		}
+	}
+	return nil
+}
+
+func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
+	v := m.launchVisit
+	if v == nil {
+		return nil, false
+	}
+	switch msg := message.(type) {
+	case launchSetup:
+		if msg.visit != v {
+			return nil, true
+		}
+		v.status = ""
+		if msg.err != nil || msg.result.Target != v.target {
+			return m.leaveVisitLaunch("setup unavailable"), true
+		}
+		if !m.launchOriginCurrent(v) {
+			return m.leaveVisitLaunch("session changed"), true
+		}
+		return tea.Batch(m.openSeededDraft(*v.seed, msg.result.CWD), m.paintLaunchKeys(v)), true
+	case launchKeys:
+		if msg.visit != v || msg.paint != v.paint {
+			return nil, true
+		}
+		t := m.inputTTY
+		if msg.err != nil {
+			t.err = msg.err
+			return tea.Quit, true
+		}
+		if msg.input.Blurred && !v.key.Valid() {
+			m.closeFold()
+			return m.leaveVisitLaunch("window lost focus"), true
+		}
+		v.ignored = v.ignored || msg.input.Ignored
+		v.revoked = v.revoked || msg.input.Blurred
+		v.paint = 0
+		if err := t.resumeInput(); err != nil {
+			t.err = err
+			return tea.Quit, true
+		}
+		if v.sample {
+			v.sample = false
+			client, target, ctx := m.client, v.target, m.ctx
+			return func() tea.Msg {
+				result, err := client.NativeLaunchSetup(ctx, target)
+				return launchSetup{v, result, err}
+			}, true
+		}
+		return nil, true
+	case tea.BlurMsg:
+		if v.key.Valid() {
+			v.revoked = true
+		}
+	case tea.KeyPressMsg:
+		if v.paint != 0 || v.park != nil {
+			return nil, true
+		}
+		if msg.String() == "esc" && m.fold.kind == foldNone {
+			return m.leaveVisitLaunch(""), true
+		}
+		if msg.String() == "esc" && v.key.Valid() && m.fold.kind == foldDraft {
+			v.revoked = true
+			return tea.Batch(m.parkCreateDraft("launch parked · N checks the same launch"), m.leaveVisitLaunch("")), true
+		}
+		if v.status != "" {
+			return nil, true
+		}
+	case tea.PasteMsg, tea.MouseMsg:
+		if v.paint != 0 || v.status != "" || v.key.Valid() {
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
+func (m *model) visitLaunchView() tea.View {
+	v := m.launchVisit
+	width, height := m.windowSize()
+	rows := make([]line, max(0, height))
+	if v.status != "" && len(rows) != 0 {
+		rows[0] = statusLine(v.status, quietRole, width)
+	} else {
+		copy(rows, m.foldLines(m.fold, max(0, height-2), width))
+	}
+	if len(rows) > 1 {
+		rows[len(rows)-1] = m.keyHints(width)
+		rows[len(rows)-2] = m.statusFrame(width, width, max(0, height-2)).row
+	}
+	if v.ignored && len(rows) > 2 {
+		rows[len(rows)-2] = statusLine("early input ignored", quietRole, width)
+	}
+	view := tea.NewView(m.render(rows))
+	view.ReportFocus = true
+	if v.paint != 0 {
+		view.WindowTitle = paneFrameTitle + strconv.FormatUint(v.paint, 10)
+	}
+	return view
+}
+
+func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.ObservedSession) tea.Cmd {
+	v := m.launchVisit
+	peer := m.peerIndex(value.Machine)
+	if v == nil {
+		if peer >= 0 {
+			return m.adoptCreated(peer, value)
+		}
+		return nil
+	}
+	if v.key != key {
+		m.receipt("session created · open it from sessions")
+		return nil
+	}
+	if v.revoked {
+		m.receipt("session created · open it from sessions")
+		return m.leaveVisitLaunch("")
+	}
+	m.launchVisit = nil
+	if v.cancelPaint != nil {
+		v.cancelPaint()
+	}
+	if m.standalone {
+		if len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid() {
+			m.fail("session created · exact target unavailable")
+			return nil
+		}
+		m.directNext = value.Session.LiveTargets[0]
+		return tea.Quit
+	}
+	if peer < 0 {
+		m.receipt("session created · host unavailable")
+		return nil
+	}
+	if t := m.inputTTY; t.source == nil {
+		t.inputMu.Lock()
+		_, err := t.reviewInput.Park(m.ctx, t.input, nil)
+		t.inputMu.Unlock()
+		if err == nil {
+			err = t.resumeInput()
+		}
+		if err != nil {
+			t.err = err
+			return tea.Quit
+		}
+	}
+	m.nav = &paneSelection{origin: v.origin}
+	return m.adoptCreated(peer, value)
+}

@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"errors"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
@@ -15,39 +16,46 @@ type TerminalVisit struct {
 	target  TerminalTarget
 	binding terminal.Binding
 	rootPID int
+	cwd     string
 }
 
-func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane string, binding terminal.Binding) (TerminalVisit, error) {
-	server, row, err := manager.resolve(ctx, id, identity)
+// CWD is the exact pane's directory sampled during admission.
+func (visit TerminalVisit) CWD() string { return visit.cwd }
+
+func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) (TerminalVisit, error) {
+	bound, ok := live.BindingTarget()
+	if !ok {
+		return TerminalVisit{}, ErrTerminalTargetChanged
+	}
+	server, row, err := manager.resolve(ctx, bound.TmuxID, bound.IdentityToken)
 	if err != nil {
 		return TerminalVisit{}, err
 	}
-	target := TerminalTarget{TmuxID: id, IdentityToken: identity, PaneID: pane}
+	visit := TerminalVisit{target: TerminalTargetFrom(bound)}
 	var owners []tmuxclient.RawOwner
-	switch selected := binding.(type) {
-	case terminal.OwnedBinding:
-		owner, err := manager.tmux.ReadRawPane(ctx, server, id, pane, string(selected))
+	switch binding := live.Binding.(type) {
+	case api.OwnedBinding:
+		owner, err := manager.tmux.ReadRawPane(ctx, server, bound.TmuxID, bound.PaneID, binding.Generation)
 		if err != nil {
-			return TerminalVisit{}, err
+			return TerminalVisit{}, terminalAdmissionError(err)
 		}
-		if row.PaneID != pane {
-			return TerminalVisit{target: target, binding: selected}, nil
+		visit.binding, visit.cwd = terminal.OwnedBinding(binding.Generation), owner.CWD
+		if row.PaneID != bound.PaneID {
+			return visit, nil
 		}
 		owners = []tmuxclient.RawOwner{*owner}
-	case terminal.ImportedBinding:
-		if row.PaneID != pane {
+	case api.ImportedBinding:
+		if row.PaneID != bound.PaneID {
 			return TerminalVisit{}, ErrTerminalTargetChanged
 		}
-		owned, err := manager.tmux.HasRawAnchor(ctx, server, id)
+		owned, err := manager.tmux.HasRawAnchor(ctx, server, bound.TmuxID)
 		if err != nil {
-			return TerminalVisit{}, err
+			return TerminalVisit{}, terminalAdmissionError(err)
 		}
 		if owned {
 			return TerminalVisit{}, ErrTerminalTargetChanged
 		}
-		target.Root = string(selected)
-	default:
-		return TerminalVisit{}, ErrTerminalTargetChanged
+		visit.binding, visit.cwd = terminal.ImportedBinding(binding.Birth), row.CWD
 	}
 	session := enrichOwnedSession(server, row, manager.settings.Load(), owners)
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
@@ -56,10 +64,18 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane st
 	if session.ForegroundFailed() {
 		return TerminalVisit{}, ErrTerminalUnavailable
 	}
-	if target.Root != "" && (session.Open().Kind != "direct" || session.directRoot != target.Root) {
+	if bound.Root != "" && (session.Open().Kind != "direct" || session.directRoot != bound.Root) {
 		return TerminalVisit{}, ErrTerminalTargetChanged
 	}
-	return TerminalVisit{target: target, binding: binding, rootPID: session.directPID}, nil
+	visit.rootPID = session.directPID
+	return visit, nil
+}
+
+func terminalAdmissionError(err error) error {
+	if errors.Is(err, tmuxclient.WorkspaceSourceChanged) {
+		return ErrTerminalTargetChanged
+	}
+	return err
 }
 
 // OpenTerminal uses the admitted pane even if the active pane changed after

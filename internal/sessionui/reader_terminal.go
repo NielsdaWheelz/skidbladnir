@@ -3,39 +3,59 @@ package sessionui
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/muesli/cancelreader"
+	"golang.org/x/term"
 )
 
 type readerTerminal struct {
+	ctx           context.Context
 	program       *tea.Program
 	input, output *os.File
 	fd            uintptr
 	inputMu       sync.RWMutex
 	source        cancelreader.CancelReader
+	lease         uint64
+	stopInput     context.CancelFunc
 	reviewInput   *terminalclient.ReviewInput
 	reviewTail    func([]byte) []byte
 	done          sync.WaitGroup
 	err           error
 }
 
-// Supply Bubble Tea's term.File interface so it owns raw mode and decoding.
-// Skid owns the cancellable read. Giving Bubble Tea the named os.File would
-// allocate a poll descriptor it abandons when RestoreTerminal replaces its reader.
-func (t *readerTerminal) Fd() uintptr                 { return t.fd }
-func (t *readerTerminal) Write(b []byte) (int, error) { return t.input.Write(b) }
+// Tea owns terminal modes and rendering, but never reads the physical tty.
+type readerModes struct{ input *os.File }
 
-func (t *readerTerminal) Read(b []byte) (int, error) {
+func (m readerModes) Fd() uintptr                 { return m.input.Fd() }
+func (m readerModes) Write(b []byte) (int, error) { return m.input.Write(b) }
+func (readerModes) Read([]byte) (int, error)      { return 0, io.EOF }
+func (readerModes) Close() error                  { return nil }
+
+type acquiredInput struct {
+	lease uint64
+	msg   tea.Msg
+}
+
+type leasedTTY struct {
+	tty   *readerTerminal
+	lease uint64
+}
+
+func (input leasedTTY) Read(b []byte) (int, error) {
+	t := input.tty
 	t.inputMu.RLock()
 	defer t.inputMu.RUnlock()
-	if t.source == nil {
+	if t.source == nil || t.lease != input.lease {
 		return 0, cancelreader.ErrCanceled
 	}
 	for {
@@ -53,12 +73,68 @@ func (t *readerTerminal) Read(b []byte) (int, error) {
 	}
 }
 
+func (t *readerTerminal) startInput() {
+	ctx, cancel := context.WithCancel(t.ctx)
+	t.stopInput = cancel
+	lease := t.lease
+	reader := uv.NewTerminalReader(leasedTTY{t, lease}, os.Getenv("TERM"))
+	events := make(chan uv.Event)
+	go func() {
+		defer close(events)
+		if err := reader.StreamEvents(ctx, events); err != nil && ctx.Err() == nil {
+			t.program.Send(acquiredInput{lease, err})
+		}
+	}()
+	go func() {
+		for event := range events {
+			if msg := interactiveInput(event); msg != nil {
+				t.program.Send(acquiredInput{lease, msg})
+			} else if ctx.Err() == nil {
+				t.program.Send(event)
+			}
+		}
+	}()
+}
+
+func interactiveInput(event uv.Event) tea.Msg {
+	switch e := event.(type) {
+	case uv.KeyPressEvent:
+		return tea.KeyPressMsg(e)
+	case uv.KeyReleaseEvent:
+		return tea.KeyReleaseMsg(e)
+	case uv.PasteEvent:
+		return tea.PasteMsg(e)
+	case uv.MouseClickEvent:
+		return tea.MouseClickMsg(e)
+	case uv.MouseMotionEvent:
+		return tea.MouseMotionMsg(e)
+	case uv.MouseReleaseEvent:
+		return tea.MouseReleaseMsg(e)
+	case uv.MouseWheelEvent:
+		return tea.MouseWheelMsg(e)
+	case uv.FocusEvent:
+		return tea.FocusMsg(e)
+	case uv.BlurEvent:
+		return tea.BlurMsg(e)
+	}
+	return nil
+}
+
 func (t *readerTerminal) acquireInput() error {
 	t.inputMu.Lock()
 	defer t.inputMu.Unlock()
 	var err error
 	t.source, err = cancelreader.NewReader(t.input)
 	return err
+}
+
+func (t *readerTerminal) resumeInput() error {
+	t.reviewTail = t.reviewInput.ReturnToWork()
+	if err := t.acquireInput(); err != nil {
+		return err
+	}
+	t.startInput()
+	return nil
 }
 
 // Acquisition and release are serialized by the owning event loop. Cancel
@@ -68,10 +144,15 @@ func (t *readerTerminal) Close() error {
 	if source == nil {
 		return nil
 	}
+	if t.stopInput != nil {
+		t.stopInput()
+		t.stopInput = nil
+	}
 	source.Cancel()
 	t.inputMu.Lock()
 	defer t.inputMu.Unlock()
 	t.source = nil
+	t.lease++
 	return source.Close()
 }
 
@@ -80,26 +161,56 @@ func (t *readerTerminal) restore() error {
 	if err := t.acquireInput(); err != nil {
 		return err
 	}
-	return t.program.RestoreTerminal()
+	if err := t.program.RestoreTerminal(); err != nil {
+		return err
+	}
+	t.startInput()
+	return nil
 }
 
 // RunManaged opens the chat directly, without a browser compositor.
-func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient.Session, input, output *os.File) error {
-	tty := &readerTerminal{input: input, output: output, fd: input.Fd(), reviewInput: new(terminalclient.ReviewInput)}
-	if err := tty.acquireInput(); err != nil {
-		return err
-	}
+func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient.Session, input, output *os.File) (api.LiveTarget, error) {
+	return runDirect(ctx, client, input, output, new(terminalclient.ReviewInput), func(m *model) {
+		m.tenant = m.readerForSession(&fleetclient.Row{Session: row})
+	})
+}
+
+func RunNativeLaunch(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, clone bool, peer fleetclient.Peer, prior *terminalclient.ReviewInput, input, output *os.File) (api.LiveTarget, error) {
+	return runDirect(ctx, client, input, output, prior, func(m *model) {
+		if i := m.peerIndex(peer.Machine); i >= 0 {
+			m.peers[i] = peer
+		}
+		v := &visitLaunch{target: target}
+		if clone {
+			seed, refusal := m.launchSeed(target, false)
+			if refusal != "" {
+				v.status = refusal
+			} else {
+				v.seed = &seed
+			}
+		}
+		m.launchVisit = v
+	})
+}
+
+func runDirect(ctx context.Context, client *fleetclient.Client, input, output *os.File, prior *terminalclient.ReviewInput, setup func(*model)) (api.LiveTarget, error) {
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
+	defer cancel()
+	tty := &readerTerminal{ctx: ctx, input: input, output: output, fd: input.Fd(), reviewInput: prior}
+	if err := tty.acquireInput(); err != nil {
+		return api.LiveTarget{}, err
+	}
 	m := &model{ctx: ctx, client: client, standalone: true, inputTTY: tty, cursor: -1, ground: terminalGround(output)}
+	m.width, m.height, _ = term.GetSize(int(output.Fd()))
 	m.initRoster()
-	m.tenant = m.readerForSession(&fleetclient.Row{Session: row})
+	setup(m)
 	m.recapFocus = startDesktopReviewFocus(ctx, client)
 	m.navOutput = &paneOutput{File: output}
-	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(tty), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
+	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(readerModes{tty.input}), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
 	_, err := tty.program.Run()
 	m.recapFocus.close()
 	cancel()
 	tty.done.Wait()
 	m.closeReaders()
-	return errors.Join(err, m.rail.err, tty.err, tty.Close())
+	return m.directNext, errors.Join(err, m.rail.err, tty.err, tty.Close())
 }

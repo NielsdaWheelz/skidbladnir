@@ -23,7 +23,20 @@ func (client *Client) startTerminal(ctx context.Context, request Request) Result
 	if err != nil {
 		return reviewFailure(err)
 	}
-	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
+	request.ID = (api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}).String()
+	return client.StartPreparedTerminal(ctx, caps, request)
+}
+
+// StartPreparedTerminal sends the scoped operation prepared by its caller.
+// Observe recovery through GetLifecycleLaunch, never through this sender.
+func (client *Client) StartPreparedTerminal(ctx context.Context, caps api.HostCapabilities, request Request) Result {
+	key, scoped := api.ParseOperationKey(request.ID)
+	host, found := client.LifecycleHost(request.Machine, request.MachineID.String())
+	if !scoped || !found || caps.Host != host || key.Incarnation != caps.StoreIncarnation ||
+		caps.Protocol != api.LifecycleProtocol || !api.ValidEnrollment(caps.Enrollment) ||
+		request.Observe || request.LiveParent == nil && (request.Parent != nil || request.ParentHandle != "") {
+		return Failed("SessionIdentityMismatch", "not_sent")
+	}
 	command := api.ShellCreate{CWD: request.CWD, Name: request.Name, Group: request.Group.String()}
 	if command.CWD == "" {
 		command.CWD = "~"
@@ -46,6 +59,10 @@ func (client *Client) startTerminal(ctx context.Context, request Request) Result
 		result.Creation, result.LaunchReason = "refused", receipt.Reason
 		result.Failure = Failed("launch_refused", "not_sent").Error
 	} else if receipt.Phase == api.LaunchOpened {
+		if _, native := receipt.Target.BindingTarget(); !native {
+			result.Failure = Failed("protocol_error", "unknown").Error
+			return success(result)
+		}
 		observed := ObservedLifecycleLaunch(*receipt.Target, request.Name, request.CWD, request.Group.String())
 		result.Creation, result.Target, result.Terminal = "created", observed.Session.Ref, &observed
 		result.Handle, _ = api.EncodeLifecycleReference(*receipt.Target)

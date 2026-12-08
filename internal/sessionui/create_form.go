@@ -28,13 +28,25 @@ const (
 type createTarget interface{ createTarget() }
 type terminalTarget struct{}
 type agentTarget struct {
-	profile    string
-	mode       api.LaunchMode
-	enrollment api.EnrollmentScope
+	profile       string
+	mode          api.LaunchMode
+	enrollment    api.EnrollmentScope
+	copiedAccount api.AccountBinding
 }
 
 func (terminalTarget) createTarget() {}
 func (agentTarget) createTarget()    {}
+
+func (a agentTarget) matchesCopiedAccount(profile api.Profile) bool {
+	if a.copiedAccount == (api.AccountBinding{}) {
+		return true
+	}
+	scope := profile.AccountScope
+	if a.copiedAccount.OwnerHome() {
+		scope = profile.ManagedAccountScope
+	}
+	return scope == a.copiedAccount.Scope()
+}
 
 type createPlace interface{ createPlace() }
 type folder struct {
@@ -323,7 +335,9 @@ func (f createForm) current(w createWorld, field formField) formCandidate {
 		if a := f.agent(); a.profile != "" {
 			if p := f.profile(w); p.Key != "" {
 				choice := profileChoice(p)
-				if p.Provider != "" && (a.enrollment != api.EnrollmentScope(p.AccountScope) || !api.ValidSHA256(p.AccountScope)) {
+				if !a.matchesCopiedAccount(p) {
+					choice.reason = "profile account changed · use new session"
+				} else if p.Provider != "" && (a.enrollment != api.EnrollmentScope(p.AccountScope) || !api.ValidSHA256(p.AccountScope)) {
 					choice.reason = "the selected profile account changed · choose it again"
 				}
 				return choice
@@ -540,7 +554,9 @@ func (f createForm) pickValue(w createWorld, field formField, value formValue) c
 		}
 	case formInterface:
 		a := f.agent()
-		a.mode = api.LaunchMode(value.(textValue))
+		if mode := api.LaunchMode(value.(textValue)); mode != a.mode {
+			a.mode, a.copiedAccount = mode, api.AccountBinding{}
+		}
 		f.target = a
 	case formDirectory:
 		f = f.setFolder(w, string(value.(textValue)))

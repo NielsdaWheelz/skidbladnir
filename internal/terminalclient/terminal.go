@@ -40,6 +40,14 @@ func (err clientEnded) Unwrap() error { return ErrClientEnded }
 // ErrCloseRequested gives the direct caller the tty for a local confirmation.
 var ErrCloseRequested = errors.New("close requested")
 
+// DraftRequested gives the direct caller the tty for a fresh or seeded form.
+type DraftRequested struct {
+	Clone   bool
+	ignored bool
+}
+
+func (DraftRequested) Error() string { return "session draft requested" }
+
 // Result keeps optional notification failures separate from terminal ownership.
 type Result struct {
 	Err               error
@@ -76,7 +84,7 @@ type stageOptions struct {
 	opening          bool
 	reservePrefix    bool
 	review           *ReviewInput
-	park             func([]byte) (compositor.NavKey, error)
+	park             func([]byte, bool) (compositor.NavKey, bool, error)
 	onReady          func() error
 	onPresent        func() error
 	onResizeRejected func(bool) error
@@ -103,10 +111,7 @@ func (g *inputGate) read(body []byte) []byte {
 		return body
 	}
 	tail := g.keys.scanOwned(body, func(token inputToken) bool {
-		switch token.kind {
-		case keyPress, keyRepeat, bracketedPaste, mousePress:
-			g.ignored = true
-		}
+		g.ignored = g.ignored || token.typeahead()
 		return g.live && !g.keys.pasting
 	})
 	if g.live {
@@ -220,6 +225,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	}
 	defer func() {
 		var queued []byte
+		var ignored bool
 		if join != nil {
 			queued = join()
 		}
@@ -229,27 +235,29 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			if gate.keys.incomplete() {
 				stage.review.keys = gate.keys
 			}
-			stage.review.discard(queued)
-			err := drainTTY(context.WithoutCancel(ctx), int(input.Fd()), stage.review.discard)
+			parked, err := stage.review.Park(context.WithoutCancel(ctx), input, queued)
 			if err != nil && !errors.Is(err, io.EOF) {
 				result.RestoreErr = errors.Join(result.RestoreErr, err)
+			}
+			if draft, ok := errors.AsType[DraftRequested](result.Err); ok {
+				ignored = parked.Ignored || draft.ignored
 			}
 			if !errors.Is(result.Err, ErrCloseRequested) {
 				stage.review.earlyY = false
 			}
 		}
-		result.EarlyInputIgnored = gate.ignored
+		result.EarlyInputIgnored = gate.ignored || ignored
 	}()
 	if err := startReading(); err != nil {
 		return Result{Err: err}
 	}
 	// The browser moves physical focus before requesting a park. Its new
-	// reader must wait for this boundary before it may accept consent.
-	stage.park = func(tail []byte) (compositor.NavKey, error) {
-		stage.review.discard(tail)
-		stage.review.discard(join())
-		if err := drainTTY(ctx, int(input.Fd()), stage.review.discard); err != nil {
-			return 0, err
+	// reader must wait for this boundary before it can acquire a lease.
+	stage.park = func(tail []byte, closeReview bool) (compositor.NavKey, bool, error) {
+		ignored := stage.review.discard(tail)
+		parked, err := stage.review.Park(ctx, input, join())
+		if err != nil {
+			return 0, false, err
 		}
 		clear := !stage.review.keys.incomplete()
 		if !clear {
@@ -261,11 +269,11 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		if !clear {
 			ack = compositor.NavParkUncertain
 		}
-		if stage.review.earlyY {
+		if closeReview && stage.review.earlyY {
 			ack = compositor.NavParkEarlyConfirm
-			stage.review.earlyY = false
 		}
-		return ack, startReading()
+		stage.review.earlyY = false
+		return ack, ignored || parked.Ignored, startReading()
 	}
 	initial := terminal.Resize{Columns: columns, Rows: rows}
 	connection, failure := client.OpenTerminal(ctx, target, initial)
@@ -572,7 +580,11 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 				}
 				if leaving || err != nil || inputClosed && route.pending == nil {
 					if stage.navigation == nil {
-						stage.review.discard(route.tail)
+						ignored := stage.review.discard(route.tail)
+						if draft, ok := errors.AsType[DraftRequested](err); ok {
+							draft.ignored = ignored
+							err = draft
+						}
 					}
 					return detach(errors.Join(inputErr, err))
 				}

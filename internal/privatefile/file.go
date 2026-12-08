@@ -103,7 +103,7 @@ func writeStream(path string, write func(io.Writer) error, syncFile func(*os.Fil
 	if err := os.Rename(temporary, path); err != nil {
 		return err
 	}
-	if err := syncDirectory(filepath.Dir(path)); err != nil {
+	if err := SyncDirectory(filepath.Dir(path)); err != nil {
 		return err
 	}
 	if after != nil {
@@ -117,7 +117,7 @@ func Remove(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return syncDirectory(filepath.Dir(path))
+	return SyncDirectory(filepath.Dir(path))
 }
 
 // Sync makes a reopened, visible replacement durable without changing its bytes.
@@ -127,11 +127,11 @@ func Sync(path string) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(file.Sync(), file.Close(), syncDirectory(filepath.Dir(path)))
+	return errors.Join(file.Sync(), file.Close(), SyncDirectory(filepath.Dir(path)))
 }
 
-// syncDirectory makes a rename or unlink in path durable.
-func syncDirectory(path string) error {
+// SyncDirectory makes a new directory entry, rename or unlink in path durable.
+func SyncDirectory(path string) error {
 	directory, err := os.Open(path)
 	if err != nil {
 		return err

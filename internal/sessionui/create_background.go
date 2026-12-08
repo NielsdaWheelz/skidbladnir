@@ -65,6 +65,7 @@ type launchDraftSaved struct {
 }
 type recoveredLaunches struct {
 	drafts []launchDraft
+	shells []shellReceipt
 	err    error
 }
 type launchUpdated struct {
@@ -142,7 +143,8 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 	}
 	m.busy = true
 	if draft.Foreground {
-		m.form.agentLaunch = draft.ID
+		key, _ := api.ParseOperationKey(draft.Choices[0].LaunchID)
+		m.form.submission = agentFlight{draft.ID, key}
 	}
 	m.receipt("saving launch on " + peer.Label)
 	client, parentContext := m.client, m.ctx
@@ -208,10 +210,20 @@ func (m *model) recoverDraftLaunches() tea.Cmd {
 			return recoveredLaunches{err: err}
 		}
 		var drafts []launchDraft
+		var shells []shellReceipt
 		var latest *launchDraft
 		var unreadable error
 		for _, d := range dirs {
 			if !d.IsDir() || !api.ValidUUID(d.Name()) {
+				continue
+			}
+			shell, err := readShellReceipt(base, d.Name())
+			if err == nil {
+				shells = append(shells, shell)
+				continue
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				unreadable = errors.New("one saved shell receipt could not be read")
 				continue
 			}
 			data, err := privatefile.ReadAll(filepath.Join(base, d.Name(), "draft.json"))
@@ -235,7 +247,7 @@ func (m *model) recoverDraftLaunches() tea.Cmd {
 			drafts = append(drafts, *latest)
 		}
 		slices.SortFunc(drafts, func(a, b launchDraft) int { return a.Created.Compare(b.Created) })
-		return recoveredLaunches{drafts: drafts, err: unreadable}
+		return recoveredLaunches{drafts: drafts, shells: shells, err: unreadable}
 	}
 }
 
@@ -292,7 +304,7 @@ func (m *model) advanceDraftRow(run *desktopLaunch, i int, retry bool) tea.Cmd {
 func (m *model) openLaunchResult(run *desktopLaunch, i int) tea.Cmd {
 	row := run.rows[i]
 	index := m.peerIndex(run.draft.Machine)
-	if index < 0 || !row.Live.Valid() || (row.State != "created" && row.State != "sent") {
+	if !row.Live.Valid() || (row.State != "created" && row.State != "sent") {
 		return nil
 	}
 	options := run.draft.Choices[i].Request
@@ -304,20 +316,27 @@ func (m *model) openLaunchResult(run *desktopLaunch, i int) tea.Cmd {
 		label = *options.Group
 	}
 	run.open = false
+	value := fleetclient.ObservedLifecycleLaunch(row.Live, name, options.CWD, label)
+	if index >= 0 {
+		value.Label = m.peers[index].Label
+	}
 	if run.draft.Foreground {
-		m.form.agentLaunch = ""
+		key, _ := api.ParseOperationKey(row.LaunchID)
+		m.form.submission = nil
 		m.fold = fold{}
 		m.clearDirectorySearch()
+		return m.adoptDraftCreated(key, value)
 	}
-	value := fleetclient.ObservedLifecycleLaunch(row.Live, name, options.CWD, label)
-	value.Label = m.peers[index].Label
-	return m.adoptCreated(index, value)
+	if index >= 0 {
+		return m.adoptCreated(index, value)
+	}
+	return nil
 }
 
 func (m *model) settleForegroundLaunch(run *desktopLaunch) tea.Cmd {
 	if run.rows[0].State == "refused" {
 		row := run.rows[0]
-		m.form.agentLaunch, m.form.inspection = "", row.Inspection
+		m.form.submission, m.form.inspection = nil, row.Inspection
 		if field := launchRefusalField("launch_refused", row.Reason); field < formFieldCount {
 			m.focusForm(field)
 			m.form.refusal = displaytext.SingleLine(row.Reason)
@@ -479,7 +498,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 }
 
 func (m *model) draftLaunchStatus() []string {
-	var lines []string
+	lines := m.shellStatus()
 	for _, run := range m.launches {
 		for i, choice := range run.draft.Choices {
 			row := run.rows[i]
@@ -510,10 +529,18 @@ func (m *model) draftLaunchStatus() []string {
 func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 	switch v := msg.(type) {
 	case recoveredLaunches:
+		if m.shellReceipts == nil {
+			m.shellReceipts = []*shellFlight{}
+		}
 		if v.err != nil {
 			m.fail(v.err.Error())
 		}
 		var cmds []tea.Cmd
+		for _, receipt := range v.shells {
+			if !slices.ContainsFunc(m.shellReceipts, func(f *shellFlight) bool { return f.receipt.Key == receipt.Key }) {
+				m.shellReceipts = append(m.shellReceipts, &shellFlight{receipt: receipt, result: shellUnobserved{"check the original launch"}})
+			}
+		}
 		for _, d := range v.drafts {
 			cmds = append(cmds, m.addDraftLaunch(d, false, nil))
 			if d.Foreground && !d.Complete && v.err == nil {
@@ -521,11 +548,30 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 			}
 		}
 		return tea.Batch(cmds...), true
+	case shellSettled:
+		v.flight.checking, v.flight.result = false, v.result
+		if m.fold.kind == foldDraft && m.form.submission == v.flight {
+			if pending, ok := v.result.(shellUnobserved); ok {
+				m.receipt(pending.reason)
+				return nil, true
+			}
+			return m.settleShell(v.flight), true
+		}
+		m.receipt("shell receipt available · N checks the same launch")
+		return nil, true
+	case shellRetired:
+		if v.err != nil {
+			m.fail("could not clear the checked shell receipt")
+		}
+		return nil, true
 	case launchDraftSaved:
 		m.busy = false
 		if v.err != nil {
-			if m.form.agentLaunch == v.draft.ID {
-				m.form.agentLaunch = ""
+			if m.form.isAgentFlight(v.draft.ID) {
+				m.form.submission = nil
+			}
+			if parked := m.parkedLaunch; parked != nil && parked.isAgentFlight(v.draft.ID) {
+				parked.submission = nil
 			}
 			if m.form.send != nil {
 				m.form.send.waiting = false
@@ -569,7 +615,7 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 				if !run.draft.Foreground {
 					return m.openLaunchResult(run, v.index), true
 				}
-				if m.fold.kind == foldDraft && m.form.agentLaunch == run.draft.ID {
+				if m.fold.kind == foldDraft && m.form.isAgentFlight(run.draft.ID) {
 					if v.row.State == "refused" || v.row.State == "created" {
 						return m.settleForegroundLaunch(run), true
 					}
