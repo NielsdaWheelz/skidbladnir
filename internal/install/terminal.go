@@ -183,7 +183,25 @@ func (i *installer) runtimeChanged(ctx context.Context, payload string, s servic
 	if err != nil {
 		return false, err
 	}
-	return !sameRuntime || !bytes.Equal(installed, []byte(s.text)), nil
+	if !sameRuntime || bytes.Equal(installed, []byte(s.text)) {
+		return !sameRuntime, nil
+	}
+	// The installer itself prepends its bin directory to new login shells.
+	// This alone does not replace the running tmux executable or service.
+	path := os.Getenv("PATH")
+	prior, added := strings.CutPrefix(path, i.dirs.Bin+string(os.PathListSeparator))
+	if added {
+		entry := func(value string) string {
+			if runtime.GOOS == "linux" {
+				return "Environment=" + systemdQuote("PATH="+value) + "\n"
+			}
+			return "<key>PATH</key><string>" + xmlText(value) + "</string>"
+		}
+		if strings.Replace(s.text, entry(path), entry(prior), 1) == string(installed) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 const pinnedTmuxVersion = "3.8-skid1"
