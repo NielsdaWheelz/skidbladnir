@@ -107,37 +107,43 @@ func (g *Gateway) lifecycleLaunch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, errorInvalidRequest)
 			return
 		}
-		assignmentCaller := ""
-		if agent, ok := command.(api.AgentCreate); ok && agent.Options.Assignment != nil {
-			assignment := agent.Options.Assignment
-			member, err := g.fleet.Authenticate(r)
-			if err != nil {
-				writeError(w, errorUnauthenticated)
-				return
-			}
-			if !agent.Options.ValidAssignment(api.AssignmentLaunchID(assignment.InputID)) ||
-				assignment.Parent != nil && (agent.Placement == nil || !g.delegatedAssignment(r.Context(), member.Machine, agent.Options)) {
-				writeError(w, errorInvalidRequest)
-				return
-			}
-			assignmentCaller = member.DeviceID
-		}
-		if agent, ok := command.(api.AgentCreate); ok && agent.Options.DelegationModes != nil {
-			if agent.Placement == nil {
-				writeError(w, errorInvalidRequest)
-				return
-			}
-			parent := lifecycleSessionRef(agent.Placement.Parent)
+		var assignmentCaller string
+		var admit func(context.Context) error
+		if agent, ok := command.(api.AgentCreate); ok {
 			options := agent.Options
-			options.Parent = &parent
-			if !g.delegatedBirth(r.Context(), key.ID, options) {
-				writeError(w, errorInvalidRequest)
-				return
+			switch {
+			case options.Assignment != nil:
+				member, err := g.fleet.Authenticate(r)
+				if err != nil {
+					writeError(w, errorUnauthenticated)
+					return
+				}
+				assignmentCaller = member.DeviceID
+				admit = func(ctx context.Context) error {
+					a := options.Assignment
+					if !options.ValidAssignment(api.AssignmentLaunchID(a.InputID)) ||
+						a.Parent != nil && agent.Placement == nil {
+						return lifecycle.ErrLaunchCommand
+					}
+					if a.Parent != nil {
+						return g.checkDelegatedAssignment(ctx, member.Machine, options)
+					}
+					return nil
+				}
+			case options.DelegationModes != nil:
+				admit = func(ctx context.Context) error {
+					if agent.Placement == nil {
+						return lifecycle.ErrLaunchCommand
+					}
+					parent := lifecycleSessionRef(agent.Placement.Parent)
+					options.Parent = &parent
+					return g.checkDelegatedBirth(ctx, key.ID, options)
+				}
 			}
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		receipt, err = g.launches.Put(ctx, g.lifecycleOwner(r), assignmentCaller, key, command)
+		receipt, err = g.launches.Put(ctx, g.lifecycleOwner(r), assignmentCaller, key, command, admit)
 	}
 	if err != nil {
 		writeLifecycleError(w, err)

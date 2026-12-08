@@ -18,6 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -268,17 +269,21 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 }
 
 // Only an actual application-task birth can consume the parent's recorded modes.
-func (g *Gateway) delegatedBirth(ctx context.Context, id string, in api.AgentLaunchRequest) bool {
+func (g *Gateway) checkDelegatedBirth(ctx context.Context, id string, in api.AgentLaunchRequest) error {
 	if in.Parent == nil || in.NewWorktree && (in.DelegatedWorktree == nil || in.Parent.Machine != g.machine.String()) || in.Conversation != nil || in.ForkFrom != nil || in.ResumeFrom != "" || in.DelegationModes == nil || !in.DelegationModes.Valid() {
-		return false
+		return lifecycle.ErrLaunchCommand
 	}
 	var task api.AgentDelegation
 	if err := g.peers.Review(ctx, in.Parent.Machine, http.MethodGet, api.AgentDelegationsPath+id, nil, &task); err != nil {
-		return false
+		return errors.Join(lifecycle.ErrFamilyPending, err)
 	}
-	return task.ID == id && task.Machine == g.machine.String() && task.Parent.Session == *in.Parent && task.Profile == in.Profile && task.LaunchCWD == in.CWD && task.Modes == *in.DelegationModes && task.ExpectedAccount == in.ExpectedAccount && task.NewWorktree == in.NewWorktree &&
+	matches := task.State == "starting" && task.ID == id && task.Machine == g.machine.String() && task.Parent.Session == *in.Parent && task.Profile == in.Profile && task.LaunchCWD == in.CWD && task.Modes == *in.DelegationModes && task.ExpectedAccount == in.ExpectedAccount && task.NewWorktree == in.NewWorktree &&
 		reflect.DeepEqual(task.Worktree, in.DelegatedWorktree) && in.WorktreeBaseRef == "" && in.WorktreeRepositories == nil && in.WorktreeBranch == "" && !in.RequireGitProject &&
 		task.Scratch == in.Scratch && slices.Equal(task.AdditionalDirectories, in.AdditionalDirectories) && task.TrustAdditionalDirs == in.TrustAdditionalDirs && reflect.DeepEqual(task.Model, in.Model) && reflect.DeepEqual(task.Effort, in.Effort) && valueOf(in.OptionalTmuxName) == task.Name && valueOf(in.Group) == task.Group && in.Objective == nil && !in.SelectedRetained && !in.RestoreArchive
+	if !matches {
+		return lifecycle.ErrLaunchCommand
+	}
+	return nil
 }
 
 func (g *Gateway) runDelegations(ctx context.Context) {

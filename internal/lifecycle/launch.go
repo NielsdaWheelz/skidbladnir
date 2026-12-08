@@ -47,7 +47,7 @@ type launchSelection struct {
 	label     group.Label
 }
 
-func (service LaunchService) selection(command api.CreateCommand) (launchSelection, error) {
+func selectCreate(command api.CreateCommand) (launchSelection, error) {
 	var s launchSelection
 	switch c := command.(type) {
 	case api.ShellCreate:
@@ -55,6 +55,9 @@ func (service LaunchService) selection(command api.CreateCommand) (launchSelecti
 	case api.AgentCreate:
 		s.options, s.admission = c.Options, c.Placement
 	case api.ResumeCreate:
+		if c.Options.Assignment != nil || c.Options.DelegationModes != nil || c.Options.DelegatedWorktree != nil {
+			return s, ErrLaunchCommand
+		}
 		s.options, s.saved, s.admission = c.Options, &c.Saved, c.Placement
 	case api.ExactResumeCreate:
 		if !c.Prior.Valid() {
@@ -69,7 +72,7 @@ func (service LaunchService) selection(command api.CreateCommand) (launchSelecti
 		return s, ErrLaunchCommand
 	}
 	if s.saved != nil {
-		if !s.saved.Valid() || s.saved.Host != service.Store.host || s.saved.Enrollment != service.Store.enrollment || s.options.ForkFrom != nil {
+		if !s.saved.Valid() || s.options.ForkFrom != nil {
 			return s, ErrLaunchCommand
 		}
 		s.options.Conversation = &s.saved.Conversation
@@ -181,22 +184,19 @@ func (s LaunchService) reserve(ctx context.Context, owner string, key api.Operat
 	return
 }
 
-func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand) (api.LifecycleLaunchReceipt, error) {
+func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand, admit func(context.Context) error) (api.LifecycleLaunchReceipt, error) {
 	if !key.Valid() || owner == "" {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
 	command = api.NormalizeCreateCommand(command)
-	selected, err := s.selection(command)
-	if err != nil {
-		return api.LifecycleLaunchReceipt{}, err
-	}
 	request, err := api.EncodeCreateCommand(command)
 	if err != nil {
 		return api.LifecycleLaunchReceipt{}, err
 	}
 	record, err := readLaunch(s.Store.db.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
+	found := err == nil
 	switch {
-	case err == nil:
+	case found:
 		digest := sha256.Sum256(request)
 		if record.owner != owner {
 			return api.LifecycleLaunchReceipt{}, ErrLaunchOwner
@@ -207,31 +207,58 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 		if record.phase != api.LaunchReserved || key.Incarnation != s.Store.incarnation {
 			return s.observe(ctx, key, record)
 		}
-	case errors.Is(err, sql.ErrNoRows):
-		if a := selected.admission; a != nil {
-			if a.Launch != key || a.DestinationHost != s.Store.host || a.DestinationEnrollment != s.Store.enrollment || s.ParentProof == nil {
-				return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+	case !errors.Is(err, sql.ErrNoRows):
+		return api.LifecycleLaunchReceipt{}, err
+	case key.Incarnation != s.Store.incarnation:
+		return api.LifecycleLaunchReceipt{}, ErrIncarnation
+	}
+	selected, err := selectCreate(command)
+	if err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	if selected.saved != nil && (selected.saved.Host != s.Store.host || selected.saved.Enrollment != s.Store.enrollment) {
+		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+	}
+	if admit != nil {
+		if err := admit(ctx); err != nil {
+			if found && errors.Is(err, ErrLaunchCommand) {
+				return s.refuseReservation(ctx, key, record, selected.admission, err.Error())
 			}
-			d, readErr := readDisposition(s.Store.db.QueryRowContext(ctx, "SELECT request,phase,child FROM birth_admission WHERE id=?", a.ID), *a)
-			if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
-				return api.LifecycleLaunchReceipt{}, readErr
+			return api.LifecycleLaunchReceipt{}, err
+		}
+	}
+	if a := selected.admission; a != nil {
+		if a.Launch != key || a.DestinationHost != s.Store.host || a.DestinationEnrollment != s.Store.enrollment || s.ParentProof == nil {
+			return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+		}
+		d, readErr := readDisposition(s.Store.db.QueryRowContext(ctx, "SELECT request,phase,child FROM birth_admission WHERE id=?", a.ID), *a)
+		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+			return api.LifecycleLaunchReceipt{}, readErr
+		}
+		if d.Phase != "canceled" {
+			proof, err := s.ParentProof(ctx, *a)
+			if err != nil {
+				return api.LifecycleLaunchReceipt{}, err
 			}
-			if d.Phase != "canceled" {
-				proof, err := s.ParentProof(ctx, *a)
-				if err != nil {
-					return api.LifecycleLaunchReceipt{}, err
+			if proof.Historical || proof.Admission != *a || proof.Phase != "reserved" {
+				if found {
+					return s.refuseReservation(ctx, key, record, a, ErrFamilyChanged.Error())
 				}
-				if proof.Historical || proof.Admission != *a || proof.Phase != "reserved" {
-					return api.LifecycleLaunchReceipt{}, ErrFamilyChanged
-				}
+				return api.LifecycleLaunchReceipt{}, ErrFamilyChanged
 			}
 		}
+	}
+	if !found {
 		record, err = s.reserve(ctx, owner, key, request, selected)
 		if err != nil {
 			return api.LifecycleLaunchReceipt{}, err
 		}
-	default:
-		return api.LifecycleLaunchReceipt{}, err
+	} else if selected.admission != nil {
+		// Cancellation can retire both reservations between our two reads.
+		record, err = readLaunch(s.Store.db.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
+		if err != nil {
+			return api.LifecycleLaunchReceipt{}, err
+		}
 	}
 	if record.phase != api.LaunchReserved {
 		return s.observe(ctx, key, record)
@@ -361,7 +388,11 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 	}
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	return s.finishLaunch(finish, key, instance, permit, effect, effectErr, display)
+	var revoked bool
+	if effect.Receipt.State == "refused" {
+		revoked, _ = s.Runtime.RevokeLifecycleLaunch(finish, permit)
+	}
+	return s.finishLaunch(finish, key, instance, permit, effect, effectErr, display, revoked)
 }
 
 func (s LaunchService) Get(ctx context.Context, owner string, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
@@ -391,7 +422,8 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 		return api.LifecycleLaunchReceipt{}, err
 	}
 	var effect sessions.LifecycleAgentResult
-	if _, shell := command.(api.ShellCreate); shell {
+	_, shell := command.(api.ShellCreate)
+	if shell {
 		var binding api.OwnedBinding
 		binding, err = s.Runtime.ObserveLifecycleTerminal(ctx, permit)
 		if err == nil {
@@ -400,21 +432,22 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 	} else {
 		effect, err = s.Runtime.ObserveLifecycleAgent(ctx, permit)
 	}
-	if effect.Binding == nil && effect.Receipt.State != "refused" && effect.Receipt.Terminal == nil && !effect.Receipt.NativeArchiveRestored {
-		if record.executor.Valid && record.executor.String != s.Store.executor {
-			revoked, revokeErr := s.Runtime.RevokeLifecycleLaunch(ctx, permit)
-			if revokeErr == nil && revoked {
-				if _, shell := command.(api.ShellCreate); shell {
-					effect.Receipt.State = "refused"
-					effect.Receipt.Reason = "the previous executor stopped before launch"
-				}
-			}
+	var revoked bool
+	if effect.Receipt.State == "refused" {
+		revoked, _ = s.Runtime.RevokeLifecycleLaunch(ctx, permit)
+	} else if effect.Binding == nil && effect.Receipt.Terminal == nil && !effect.Receipt.NativeArchiveRestored {
+		if record.phase == api.LaunchPartial || !record.executor.Valid || record.executor.String == s.Store.executor {
+			return launchReceipt(key, record)
 		}
-		if effect.Receipt.State != "refused" {
+		revoked, _ = s.Runtime.RevokeLifecycleLaunch(ctx, permit)
+		if shell && revoked {
+			effect.Receipt.State = "refused"
+			effect.Receipt.Reason = "the previous executor stopped before launch"
+		} else if record.phase == api.LaunchUnresolved && !revoked {
 			return launchReceipt(key, record)
 		}
 	}
-	selected, selectErr := s.selection(command)
+	selected, selectErr := selectCreate(command)
 	if selectErr != nil {
 		return api.LifecycleLaunchReceipt{}, selectErr
 	}
@@ -422,14 +455,14 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 	if c := selected.shell; c != nil {
 		display.name, display.workspace = c.Name, c.CWD
 	}
-	return s.finishLaunch(ctx, key, record.instance, permit, effect, err, display)
+	return s.finishLaunch(ctx, key, record.instance, permit, effect, err, display, revoked)
 }
 
 type launchDisplay struct {
 	name, group, workspace string
 }
 
-func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit, effect sessions.LifecycleAgentResult, effectErr error, display launchDisplay) (receipt api.LifecycleLaunchReceipt, result error) {
+func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit, effect sessions.LifecycleAgentResult, effectErr error, display launchDisplay, revoked bool) (receipt api.LifecycleLaunchReceipt, result error) {
 	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchUnresolved, Reason: "outcome unknown · check launch", Custody: "held"}
 	if effect.Receipt.LaunchID != "" {
 		receipt.Effects = &effect.Receipt
@@ -446,12 +479,11 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 		phase = "active"
 	} else if effect.Receipt.Terminal != nil || effect.Receipt.NativeArchiveRestored {
 		receipt.Phase = api.LaunchPartial
-	} else if effect.Receipt.State == "refused" {
-		revoked, err := s.Runtime.RevokeLifecycleLaunch(ctx, permit)
-		if err == nil && revoked {
-			receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchRefused, effect.Receipt.Reason, ""
-			phase = "refused"
-		}
+	} else if revoked && effect.Receipt.State == "refused" {
+		receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchRefused, effect.Receipt.Reason, ""
+		phase = "refused"
+	} else if revoked {
+		receipt.Reason = "writer creation fenced · other launch effects unknown"
 	}
 	result = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 		prior, err := readLaunch(tx.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
@@ -465,7 +497,7 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 		if key.Incarnation != s.Store.incarnation || prior.generation.String != permit.Generation || prior.instance != instance {
 			return ErrIncarnation
 		}
-		if prior.phase == api.LaunchPartial && receipt.Phase == api.LaunchUnresolved {
+		if prior.phase == api.LaunchPartial && receipt.Phase != api.LaunchOpened {
 			receipt, err = launchReceipt(key, prior)
 			return err
 		}
@@ -476,15 +508,21 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 				return err
 			}
 			if effect.Receipt.State == "reattached" {
-				var existing api.InstanceID
-				err = tx.QueryRowContext(ctx, "SELECT id FROM instance WHERE binding=? AND phase='active'", binding).Scan(&existing)
-				if err != nil {
-					receipt.Target, binding = nil, nil
-					receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchUnresolved, "the existing writer could not be verified in this host store", "held"
-					phase = "unresolved"
+				if permit.Admission != nil {
+					receipt.Target = nil
+					receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchUnresolved, "a different writer is active · check launch", "held"
+					phase, binding = "unresolved", nil
 				} else {
-					receipt.Target.Address.Instance = existing
-					phase, binding = "canceled", nil
+					var existing api.InstanceID
+					err = tx.QueryRowContext(ctx, "SELECT id FROM instance WHERE binding=? AND phase='active'", binding).Scan(&existing)
+					if err != nil {
+						receipt.Target, binding = nil, nil
+						receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchUnresolved, "the existing writer could not be verified in this host store", "held"
+						phase = "unresolved"
+					} else {
+						receipt.Target.Address.Instance = existing
+						phase, binding = "canceled", nil
+					}
 				}
 			}
 		}
@@ -503,6 +541,13 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 				phase = "unresolved"
 			}
 		}
+		encoded, err := api.EncodeJSON(receipt)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(encoded, prior.receipt) {
+			return nil
+		}
 		if phase == "refused" || phase == "canceled" {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM writer_claim WHERE instance=?", instance); err != nil {
 				return err
@@ -520,10 +565,6 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 			if err := bindBirth(ctx, tx, *a, disposition, receipt.Target); err != nil {
 				return err
 			}
-		}
-		encoded, err := api.EncodeJSON(receipt)
-		if err != nil {
-			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE operation SET phase=?,revision=revision+1,receipt=? WHERE incarnation=? AND id=?`,
 			receipt.Phase, encoded, key.Incarnation, key.ID)

@@ -49,7 +49,7 @@ func (g *Gateway) runReviewShell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := api.OperationKey{Incarnation: g.lifecycle.Incarnation(), ID: api.NewUUID()}
-	launch, err := g.launches.Put(ctx, g.lifecycleOwner(r), "", key, api.ShellCreate{CWD: b.Checkout})
+	launch, err := g.launches.Put(ctx, g.lifecycleOwner(r), "", key, api.ShellCreate{CWD: b.Checkout}, nil)
 	if err != nil {
 		writeLifecycleError(w, err)
 		return

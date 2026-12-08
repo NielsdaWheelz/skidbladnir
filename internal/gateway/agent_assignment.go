@@ -13,22 +13,27 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func (g *Gateway) delegatedAssignment(ctx context.Context, caller string, in api.AgentLaunchRequest) bool {
+func (g *Gateway) checkDelegatedAssignment(ctx context.Context, caller string, in api.AgentLaunchRequest) error {
 	a := in.Assignment
 	if caller != a.Parent.Session.Machine {
-		return false
+		return lifecycle.ErrLaunchCommand
 	}
 	var task api.AgentDelegation
 	if err := g.peers.Review(ctx, a.Parent.Session.Machine, http.MethodGet, api.AgentDelegationsPath+a.Parent.Task, nil, &task); err != nil {
-		return false
+		return errors.Join(lifecycle.ErrFamilyPending, err)
 	}
-	return task.State == "starting" && task.InputAttempted && task.ID == a.Parent.Task && task.InputID == a.InputID && task.Machine == g.machine.String() && task.Parent.Session == a.Parent.Session &&
+	matches := task.State == "starting" && task.InputAttempted && task.ID == a.Parent.Task && task.InputID == a.InputID && task.Machine == g.machine.String() && task.Parent.Session == a.Parent.Session &&
 		task.Profile == in.Profile && task.ExpectedAccount == in.ExpectedAccount && task.Modes == a.Grant && task.Prompt == a.Brief && task.LaunchCWD == in.CWD && reflect.DeepEqual(task.Model, in.Model) && reflect.DeepEqual(task.Effort, in.Effort) &&
 		task.Assignment != nil && task.Assignment.OwnConversationTaskControl == a.OwnConversationTaskControl && task.Assignment.Billing == a.Billing && reflect.DeepEqual(task.Assignment.Files, a.Files)
+	if !matches {
+		return lifecycle.ErrLaunchCommand
+	}
+	return nil
 }
 
 // Stock agy offers only a terminal interrupt with no target turn, which a
