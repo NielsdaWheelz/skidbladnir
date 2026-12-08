@@ -344,7 +344,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return statErr
 	}
-	if *restartTerminals || installed.Version != "" || predecessor || lifecycleMigration {
+	predecessor = predecessor || lifecycleMigration
+	if *restartTerminals || installed.Version != "" || predecessor {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
