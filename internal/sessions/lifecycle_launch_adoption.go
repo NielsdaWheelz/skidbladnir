@@ -28,6 +28,13 @@ type LegacyLaunchProof struct {
 	Binding                  api.SessionBinding
 	Conversation             api.AgentConversation
 	NativeThread, Evidence   string
+	nativeHistory            *legacyNativeTerminalHistory
+}
+
+type legacyNativeTerminalHistory struct {
+	target   api.Target
+	provider agentruntime.Provider
+	account  string
 }
 
 type LegacyLaunchQualification struct {
@@ -140,6 +147,20 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 				if _, e = m.tmux.ReadRawPane(ctx, server, r.Target.TmuxID, r.Target.PaneID, b.ID); e == nil {
 					q.Births[b.ID] = LegacyLaunchProof{Phase: "active", Binding: api.NewOwnedBinding(*r.Target, b.ID), Evidence: "original server, pane and raw generation"}
 					continue
+				}
+				// An ordinary completed launch proves its birth. The original
+				// server can prove that its globally unique pane ID is gone,
+				// even after the pane was linked to a different session.
+				provider := agentruntime.Provider(b.Provider)
+				if r.State == "created" && !b.NativeAssignment && r.Assignment == nil &&
+					r.NativeInput == nil && !r.NativeArchiveRestored && b.NativeThread == "" &&
+					b.Account != "" && (provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude) {
+					if present, err := m.tmux.PaneExists(ctx, server, r.Target.PaneID); err == nil && !present {
+						q.Births[b.ID] = LegacyLaunchProof{Phase: "historical",
+							Evidence:      "previous launch created a terminal whose original pane is gone; provider exit unproved",
+							nativeHistory: &legacyNativeTerminalHistory{target: *r.Target, provider: provider, account: b.Account}}
+						continue
+					}
 				}
 			}
 		}

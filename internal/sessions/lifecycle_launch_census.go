@@ -74,6 +74,11 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 		return nil, err
 	}
 	if !present {
+		for _, proof := range writers.Births {
+			if proof.nativeHistory != nil {
+				return nil, tmux.WorkspaceSourceChanged
+			}
+		}
 		if err := m.tmux.CheckRawLaunchCensus(ctx, nil); err != nil {
 			return nil, err
 		}
@@ -153,6 +158,21 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 			p.Blocker = pane.SessionID + "/" + pane.PaneID + ": " + p.Blocker
 		}
 		rows = append(rows, p)
+	}
+	// Do not carry a terminal's history if an independently sampled
+	// anchor still owns the generation or the terminal epoch changed.
+	for id, proof := range writers.Births {
+		if h := proof.nativeHistory; h != nil &&
+			(server.Identity.SessionToken(h.target.TmuxID) != h.target.IdentityToken || seen[h.target.PaneID]) {
+			return nil, fmt.Errorf("historical terminal %s changed: %w", id, tmux.WorkspaceSourceChanged)
+		}
+	}
+	for _, anchors := range owners {
+		for _, owner := range anchors {
+			if writers.Births[owner.Generation].nativeHistory != nil {
+				return nil, fmt.Errorf("historical terminal %s still owns a raw pane", owner.Generation)
+			}
+		}
 	}
 	after, err := m.tmux.ReadPaneProcesses(ctx, server.Identity)
 	if err != nil || !slices.Equal(panes, after) {
@@ -379,7 +399,8 @@ func detachedProvider(path string) agentruntime.Provider {
 }
 
 // Detached execution has no pane ancestry after a parent exits. Match the
-// installation's own generation/socket or a provider/account with live claims.
+// installation's own generation/socket or a provider/account with live claims
+// or a newly qualified historical terminal whose provider might still be live.
 // An unrelated application cannot become a blocker by its name alone.
 func (m *Manager) checkDetachedClaims(ctx context.Context, c paneProcessCensus, q LegacyLaunchQualification, threads map[api.AgentConversation]api.SessionBinding) error {
 	state := filepath.Dir(m.recovery.path)
@@ -432,15 +453,22 @@ func (m *Manager) checkDetachedClaims(ctx context.Context, c paneProcessCensus, 
 		// independent process can outlive its now-unlinked executable.
 		provider := detachedProvider(path)
 		var claims []api.AgentConversation
+		historicalAccount := false
 		if provider != "" {
 			account, e := agentruntime.ObservedAccountScope(provider, env)
+			for _, proof := range q.Births {
+				if h := proof.nativeHistory; h != nil && h.provider == provider && (err != nil || e != nil || account == h.account) {
+					historicalAccount = true
+					break
+				}
+			}
 			for key := range threads {
 				if key.Provider == provider.String() && (provider == agentruntime.ProviderAntigravity || e != nil || account == key.Account) {
 					claims = append(claims, key)
 				}
 			}
 		}
-		if len(claims) == 0 && localSocket != nil && !birth && !writer && nativeOwners[pid] == "" {
+		if len(claims) == 0 && !historicalAccount && localSocket != nil && !birth && !writer && nativeOwners[pid] == "" {
 			continue
 		}
 		ob, e := process.Observe(pid)
@@ -491,6 +519,9 @@ func (m *Manager) checkDetachedClaims(ctx context.Context, c paneProcessCensus, 
 		}
 		if localSocket == nil || birth || writer {
 			return fmt.Errorf("detached %s pid %d carries an unattributed skid launch or journal", base, pid)
+		}
+		if historicalAccount && stock && agent.Provider == provider {
+			return fmt.Errorf("detached %s pid %d may hold an unqualified historical terminal account", base, pid)
 		}
 		if stock && agent.Provider == provider && len(claims) > 0 {
 			native := agentruntime.NativeProcessThread(ctx, provider, env, pid)
