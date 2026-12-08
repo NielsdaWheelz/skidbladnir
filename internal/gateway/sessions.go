@@ -98,14 +98,7 @@ func apiProfile(profile agentruntime.Profile, levels []string) api.Profile {
 		for _, mode := range wire.Interfaces {
 			wire.Placements[mode] = profile.Placements(mode)
 			wire.ExtraDirectories[mode] = profile.ExtraDirectories(mode)
-			switch {
-			case mode == api.LaunchNative:
-				wire.Access[mode] = api.FixedLaunchAccess(api.AccessProviderSettings)
-			case profile.Provider == agentruntime.ProviderAntigravity:
-				wire.Access[mode] = api.FixedLaunchAccess(api.AccessSandboxedReview)
-			default:
-				wire.Access[mode] = api.SelectableLaunchAccess(levels)
-			}
+			wire.Access[mode] = profile.LaunchAccess(mode, levels)
 		}
 	}
 	if profile.NativeUnavailable != "" || profile.ManagedUnavailable != "" {

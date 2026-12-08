@@ -206,9 +206,7 @@ private fun ForgeFormContent(
                 onClick = { controller.forge(trust) },
                 enabled = !pickingFiles && canUseShare && forge.admissibleSubmission() != null &&
                     (if (receiptRead) selected?.access == MachineAccess.Ready
-                    else selected?.canMutate == true && canSubmitProfile && canSubmitConversation &&
-                        (!forge.form.newWorktree || canSetWorktree) && (!forge.form.scratch || canSetScratch) &&
-                        (forge.form.additionalDirectoryText.isEmpty() || canAddPaths)),
+                    else selected?.canMutate == true && canSubmitProfile && canSubmitConversation),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (forge.pending) {
