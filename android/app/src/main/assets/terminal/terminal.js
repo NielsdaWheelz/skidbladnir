@@ -817,6 +817,10 @@
         } else if (kind === "FontSize" && typeof payload.fontSizeCssPx === "number") {
             terminal.options.fontSize = payload.fontSizeCssPx;
             scheduleFit();
+        } else if (kind === "ReportViewport") {
+            lastPublishedColumns = lastPublishedRows = 0;
+            viewportTooSmallPublished = false;
+            scheduleFit();
         } else if (kind === "ClearSelection" && Number.isSafeInteger(payload.releaseId)) {
             if (payload.releaseId === releaseId && gesture !== null &&
                 gesture.state !== "Selecting" && holdsSelection(gesture.state)) {

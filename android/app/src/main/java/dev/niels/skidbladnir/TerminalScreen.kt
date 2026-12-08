@@ -47,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -171,22 +172,26 @@ internal fun TerminalScreen(
                 ) {
                     val textSize = state.textSize
                     if (rendererReady && paneAvailable && textSize is TerminalTextSizeState.Ready) {
-                        key(state.attempt) {
+                        val selectedKey = state.openedShellPage ?: state.attempt
+                        for (pageKey in listOfNotNull(state.stagedShellPage, selectedKey)) key(pageKey) {
+                            val selected = pageKey == selectedKey
                             AndroidView(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxSize().alpha(if (selected) 1f else 0f),
                                 factory = { context ->
-                                    LockedTerminalWebView(
-                                        context = context,
-                                        nominalTextSizeSp = textSize.nominalSp,
-                                        attempt = state.attempt,
+                                    LockedTerminalWebView(context, textSize.nominalSp) {
+                                        (pageKey as? SourceShellLaunch)?.let(controller::discardShellPreparation)
+                                    }
+                                },
+                                update = { view ->
+                                    view.setTextSize(textSize.nominalSp)
+                                    val bound = selected && view.bind(
+                                        state.attempt,
                                         onAttachSelection = if (state.excerptDestination != null) { capture ->
                                             controller.attachTerminalSelection(state.attempt, capture)
                                         } else null,
                                         onModifiersChanged = { modifiers = it },
                                     )
-                                },
-                                update = { view ->
-                                    view.isEnabled = inputAdmissible
+                                    view.isEnabled = bound && inputAdmissible
                                     if (!view.isEnabled) view.clearFocus()
                                 },
                                 onRelease = LockedTerminalWebView::dispose,

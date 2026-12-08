@@ -19,6 +19,35 @@ internal sealed interface TerminalViewport {
     data object TooSmall : TerminalViewport
 }
 
+/** An unbound page can prepare geometry. Its input and callbacks belong to one eventual visit. */
+internal class TerminalPageBinding<Owner : Any> {
+    var owner: Owner? = null
+        private set
+    var ready = false
+        private set
+    var viewport: TerminalViewport = TerminalViewport.Pending
+        private set
+
+    fun bind(owner: Owner): Boolean {
+        if (this.owner != null) return false
+        this.owner = owner
+        return true
+    }
+
+    fun inputOwner(enabled: Boolean): Owner? = owner?.takeIf { enabled }
+
+    fun acceptsEvent(kind: String): Boolean =
+        owner != null || kind == "Ready" || kind == "Resize" || kind == "ViewportTooSmall" || kind == "PageFailure"
+
+    fun markReady() {
+        ready = true
+    }
+
+    fun resize(next: TerminalViewport) {
+        viewport = next
+    }
+}
+
 internal fun terminalActionAdmissible(machineCanMutate: Boolean, connection: TerminalUiStatus): Boolean =
     machineCanMutate && when (connection) {
         is TerminalUiStatus.Connected, is TerminalUiStatus.ReconnectRequired -> true

@@ -62,9 +62,7 @@ internal data class TerminalModifiers(
 internal class LockedTerminalWebView(
     context: Context,
     nominalTextSizeSp: Int,
-    private val attempt: TerminalAttachment,
-    private val onAttachSelection: ((ScreenCapture) -> Unit)?,
-    private val onModifiersChanged: (TerminalModifiers) -> Unit,
+    private val onPreparationFailed: () -> Unit,
 ) : WebView(context), TerminalPage {
     private val assetLoader = WebViewAssetLoader.Builder()
         .setDomain(LOCAL_ASSET_HOST)
@@ -73,7 +71,9 @@ internal class LockedTerminalWebView(
     private val main = Handler(Looper.getMainLooper())
     private val selectionToolbar = TerminalSelectionToolbar(this)
     private var pagePort: WebMessagePortCompat? = null
-    private var ready = false
+    private val binding = TerminalPageBinding<TerminalAttachment>()
+    private var onAttachSelection: ((ScreenCapture) -> Unit)? = null
+    private var onModifiersChanged: ((TerminalModifiers) -> Unit)? = null
     private var unavailable = false
     private var disposed = false
     private var orientation = resources.configuration.orientation
@@ -85,14 +85,14 @@ internal class LockedTerminalWebView(
     private var firstVisualStateReady = false
     private val pageReadinessDeadline = Runnable(::markUnavailable)
     private var activeTouchEvent: MotionEvent? = null
-    private val live: Boolean get() = ready && !unavailable
+    private val live: Boolean get() = binding.ready && !unavailable
 
     init {
         requireWebMessagePort()
         super.setEnabled(false)
         setBackgroundColor(Color.rgb(12, 13, 15))
-        isFocusable = true
-        isFocusableInTouchMode = true
+        isFocusable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         isHorizontalScrollBarEnabled = false
         isVerticalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_NEVER
@@ -126,6 +126,30 @@ internal class LockedTerminalWebView(
         loadUrl(TERMINAL_URL)
     }
 
+    fun bind(
+        attempt: TerminalAttachment,
+        onAttachSelection: ((ScreenCapture) -> Unit)?,
+        onModifiersChanged: (TerminalModifiers) -> Unit,
+    ): Boolean {
+        if (!binding.bind(attempt)) {
+            if (binding.owner === attempt) return !unavailable && !disposed
+            attempt.pageFailed()
+            return false
+        }
+        if (unavailable || disposed) {
+            attempt.pageFailed()
+            return false
+        }
+        this.onAttachSelection = onAttachSelection
+        this.onModifiersChanged = onModifiersChanged
+        isFocusableInTouchMode = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        resetInputState()
+        attempt.resize(binding.viewport)
+        if (binding.ready) attempt.ready(this)
+        return !unavailable
+    }
+
     override fun scrollTo(x: Int, y: Int) {
         super.scrollTo(0, 0)
     }
@@ -156,8 +180,10 @@ internal class LockedTerminalWebView(
     }
 
     override fun setTextSize(nominalSp: Int) {
+        if (textSizeSp == nominalSp) return
         textSizeSp = nominalSp
         postCommand(JSONObject().put("kind", "FontSize").put("fontSizeCssPx", fontSizeCssPx()))
+        invalidatePreparedViewport()
     }
 
     // Android text scaling is applied exactly once, here; the page keeps
@@ -183,7 +209,7 @@ internal class LockedTerminalWebView(
         super.onDraw(canvas)
         if (firstVisualStateReady) {
             firstVisualStateReady = false
-            post { if (live) attempt.present(this) }
+            post { if (live) binding.owner?.present(this) }
         }
     }
 
@@ -215,6 +241,7 @@ internal class LockedTerminalWebView(
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
+        invalidatePreparedViewport()
         selectionToolbar.contentRectChanged()
     }
 
@@ -226,7 +253,7 @@ internal class LockedTerminalWebView(
     fun dispose() {
         if (disposed) return
         disposed = true
-        if (!unavailable) attempt.release(this) // A failed page has already requested a verdict.
+        if (!unavailable) binding.owner?.release(this) // A failed page has already requested a verdict.
         cancelActiveTouch()
         closePage()
         stopLoading()
@@ -329,7 +356,7 @@ internal class LockedTerminalWebView(
                 ) {
                     if (unavailable) return
                     if (message?.type == WebMessageCompat.TYPE_ARRAY_BUFFER) {
-                        attempt.send(message.arrayBuffer ?: return markUnavailable())
+                        binding.inputOwner(isEnabled)?.send(message.arrayBuffer ?: return markUnavailable())
                         return
                     }
                     val data = message?.takeIf { it.type == WebMessageCompat.TYPE_STRING }?.data
@@ -339,18 +366,20 @@ internal class LockedTerminalWebView(
                     } catch (_: JSONException) {
                         return markUnavailable()
                     }
-                    when (decoded.opt("kind")) {
+                    val kind = decoded.optString("kind")
+                    if (!binding.acceptsEvent(kind)) return
+                    when (kind) {
                         "Ready" -> {
-                            ready = true
+                            binding.markReady()
                             main.removeCallbacks(pageReadinessDeadline)
-                            attempt.ready(this@LockedTerminalWebView)
+                            binding.owner?.ready(this@LockedTerminalWebView)
                         }
                         "Resize" -> {
                             val columns = decoded.opt("columns") as? Int ?: return markUnavailable()
                             val rows = decoded.opt("rows") as? Int ?: return markUnavailable()
-                            attempt.resize(TerminalViewport.Fitted(columns, rows))
+                            resize(TerminalViewport.Fitted(columns, rows))
                         }
-                        "ViewportTooSmall" -> attempt.resize(TerminalViewport.TooSmall)
+                        "ViewportTooSmall" -> resize(TerminalViewport.TooSmall)
                         "OutputApplied" -> {
                             val bytes = decoded.opt("bytes") as? Int ?: return markUnavailable()
                             if (bytes <= 0 || bytes > unappliedOutputBytes) return markUnavailable()
@@ -367,7 +396,7 @@ internal class LockedTerminalWebView(
                                 })
                             }
                         }
-                        "ModifierState" -> onModifiersChanged(
+                        "ModifierState" -> onModifiersChanged?.invoke(
                             TerminalModifiers(
                                 control = decoded.opt("control") as? Boolean ?: return markUnavailable(),
                                 alt = decoded.opt("alt") as? Boolean ?: return markUnavailable(),
@@ -459,10 +488,23 @@ internal class LockedTerminalWebView(
         }
     }
 
+    private fun invalidatePreparedViewport() {
+        if (binding.owner == null && binding.viewport != TerminalViewport.Pending) {
+            binding.resize(TerminalViewport.Pending)
+            postCommand(JSONObject().put("kind", "ReportViewport"))
+        }
+    }
+
+    private fun resize(viewport: TerminalViewport) {
+        binding.resize(viewport)
+        binding.owner?.resize(viewport)
+    }
+
     private fun markUnavailable() {
         if (unavailable) return
         closePage()
-        attempt.pageFailed()
+        val attempt = binding.owner
+        if (attempt == null) onPreparationFailed() else attempt.pageFailed()
     }
 
     // Ends the page for good; idempotent.

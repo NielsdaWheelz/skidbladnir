@@ -60,6 +60,8 @@ internal sealed interface SkidbladnirUiState {
         val stop: TerminalStop? = null,
         val shellPending: Boolean = false,
         val shellLaunch: SourceShellLaunch? = null,
+        val stagedShellPage: SourceShellLaunch? = null,
+        val openedShellPage: SourceShellLaunch? = null,
         val excerptDestination: TerminalDraftTarget? = null,
     ) : SkidbladnirUiState {
         val target: SessionTarget get() = attempt.target
@@ -1845,6 +1847,11 @@ internal class SkidbladnirController(
         shellLaunchKeys.getString(source.encodeLifecycleReference(), null)?.let(LifecycleOperationKey::parse)
             ?.let { SourceShellLaunch(source, it) }
 
+    fun discardShellPreparation(launch: SourceShellLaunch) {
+        val current = state as? SkidbladnirUiState.Terminal ?: return
+        if (current.stagedShellPage == launch) state = current.copy(stagedShellPage = null)
+    }
+
     private fun launchLocalTerminal(source: SkidbladnirUiState.Terminal, launch: SourceShellLaunch, observe: Boolean) {
         val handle = source.target.machineHandle
         if (machines[handle]?.access != MachineAccess.Ready) return
@@ -1854,7 +1861,7 @@ internal class SkidbladnirController(
         val authority = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
         val mayRetry = machines.canMutate(handle) && authority != null && authority.enrollment == launch.source.address.enrollment &&
             authority.storeIncarnation == launch.key.storeIncarnation
-        state = source.copy(shellLaunch = launch, shellPending = true)
+        state = source.copy(shellLaunch = launch, shellPending = true, stagedShellPage = launch)
         app.launch {
             val result = try {
                 val pinned = observe || withContext(Dispatchers.IO) {
@@ -1871,23 +1878,33 @@ internal class SkidbladnirController(
                 (failure as? GatewayFailure.Api)?.wireCode == "ShellLaunchEnded"
             if (done) shellLaunchKeys.edit().remove(localKey).apply()
             val current = state as? SkidbladnirUiState.Terminal
-            if (current?.shellLaunch != launch) {
+            val finished = current?.takeIf { it.shellLaunch == launch }?.copy(
+                shellPending = false, shellLaunch = launch.takeUnless { done }, stagedShellPage = null,
+            )
+            if (current?.attempt !== source.attempt || finished == null) {
+                if (finished != null) state = finished
                 if (result is GatewayResult.Success) notificationFailure("New shell opened on ${credential.machine.label.text}")
                 if (failure != null) notificationFailure(gatewayFailureMessage(failure))
                 return@launch
             }
-            state = current.copy(shellPending = false, shellLaunch = launch.takeUnless { done })
             when (result) {
                 is GatewayResult.Success -> {
                     val latest = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
                     if (latest != null && (latest.enrollment != launch.source.address.enrollment || latest.storeIncarnation != launch.key.storeIncarnation)) {
+                        state = finished
                         notificationFailure("Shell launch opened before the host authority changed")
                         return@launch
                     }
                     val display = requireNotNull(currentDisplay(LifecycleCurrentRow(result.value, "terminal")))
-                    enterTerminal(handle, display.copy(lifecycleTargets = listOf(result.value)), excerptDestination = current.excerptDestination)
+                    enterTerminal(
+                        handle, display.copy(lifecycleTargets = listOf(result.value)),
+                        excerptDestination = current.excerptDestination,
+                        openedShellPage = current.stagedShellPage?.takeIf { it == launch },
+                    )
+                    if (state === current) state = finished
                 }
                 is GatewayResult.Failure -> {
+                    state = finished
                     if (!machines.accessFailure(handle, result.failure)) notificationFailure(gatewayFailureMessage(result.failure))
                 }
             }
@@ -2101,6 +2118,7 @@ internal class SkidbladnirController(
         session: TmuxSession,
         rawPane: RawPane? = session.terminalPane,
         excerptDestination: TerminalDraftTarget? = null,
+        openedShellPage: SourceShellLaunch? = null,
     ) {
         val machine = machines[handle] ?: return
         session.openNotice?.let {
@@ -2130,6 +2148,7 @@ internal class SkidbladnirController(
             close = null,
             shellLaunch = checking ?: exact?.let(::rememberedShellLaunch),
             shellPending = checking != null,
+            openedShellPage = openedShellPage,
             excerptDestination = excerptDestination,
         )
         publish()
