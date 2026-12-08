@@ -144,6 +144,11 @@ internal fun SessionCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     CardFact(profile?.let { "$it · $host" } ?: host, Muted)
+                    val managed = session.managedLiveTarget?.binding as? LifecycleBinding.Managed
+                    val account = managed?.accountBinding
+                    if (account is LifecycleAccount.OwnerHome && account.value.observed is ObservedSubscriber.Unverified) {
+                        CardFact("subscriber unverified", Muted)
+                    }
                     if (directory != null) {
                         CardFact(
                             text = abbreviatedDirectory(directory),
