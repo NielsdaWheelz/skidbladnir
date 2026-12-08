@@ -176,6 +176,12 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 					return LegacyLaunchProof{Phase: "ended", Evidence: "confirmed provider retirement " + a.Receipt.ID + " and released writer " + w.LaunchID}
 				}
 			}
+			if errors.Is(e, os.ErrNotExist) && w.Conversation.Provider == agentruntime.ProviderClaude.String() {
+				if native := m.releasedLegacyClaude(ctx, w); native != "" {
+					return LegacyLaunchProof{Phase: "ended", Conversation: w.Conversation, NativeThread: native,
+						Evidence: "released worker generation and verified Claude conversation outside the live roster"}
+				}
+			}
 		}
 		return unresolved("local process ended; provider retirement or released generation unproved")
 	}
@@ -243,16 +249,7 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 			return unresolved("worker process account differs from its writer claim")
 		}
 	}
-	identityPath := filepath.Join(managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), "managed-"+filepath.Base(w.Socket)+".identity.json")
-	readIdentity := func() (string, error) {
-		data, e := privatefile.Read(identityPath, 1<<20)
-		var identity struct{ Environment, Provider, Account, Thread, Native string }
-		if e != nil || json.Unmarshal(data, &identity) != nil || identity.Environment != m.recovery.machine.String() || !strings.EqualFold(identity.Provider, w.Conversation.Provider) || identity.Account != w.Conversation.Account || identity.Thread != w.Conversation.Thread || !api.ValidUUID(identity.Native) {
-			return "", errWriterUnavailable
-		}
-		return identity.Native, nil
-	}
-	native, e := readIdentity()
+	native, e := m.legacyWorkerNativeThread(w)
 	if e != nil {
 		return unresolved("worker journal does not bind the selected provider, account and thread")
 	}
@@ -261,11 +258,21 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 		return unresolved("exact unix peer has no compatible live conversation and epoch")
 	}
 	after, e := privatefile.Read(path, 37)
-	last, aliasErr := readIdentity()
+	last, aliasErr := m.legacyWorkerNativeThread(w)
 	if e != nil || string(after) != string(marker) || aliasErr != nil || last != native {
 		return unresolved("writer journal changed during adoption")
 	}
 	return LegacyLaunchProof{Phase: "active", Conversation: w.Conversation, Socket: w.Socket, Generation: w.LaunchID, Boot: w.Boot, PID: w.PID, Start: w.Start, Binding: api.ManagedBinding{Conversation: w.Conversation.Thread, Account: w.Conversation.Account, Epoch: live.Epoch}, NativeThread: native, Evidence: "matching boot, pid/start, peer, journal generation, account, thread and epoch"}
+}
+
+func (m *Manager) legacyWorkerNativeThread(w agentWriter) (string, error) {
+	path := filepath.Join(managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), "managed-"+filepath.Base(w.Socket)+".identity.json")
+	data, err := privatefile.Read(path, 1<<20)
+	var identity struct{ Environment, Provider, Account, Thread, Native string }
+	if err != nil || json.Unmarshal(data, &identity) != nil || identity.Environment != m.recovery.machine.String() || !strings.EqualFold(identity.Provider, w.Conversation.Provider) || identity.Account != w.Conversation.Account || identity.Thread != w.Conversation.Thread || !api.ValidUUID(identity.Native) {
+		return "", errWriterUnavailable
+	}
+	return identity.Native, nil
 }
 
 // Detached workers can outlive a replaced writer record. Compare the private
