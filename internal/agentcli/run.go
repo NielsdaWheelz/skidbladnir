@@ -1128,12 +1128,12 @@ func parse(args []string) (command, error) {
 		request.Epoch = epoch
 	}
 	if parent := values["--parent-ref"]; parent != "" {
-		ref, err := fleetclient.DecodeReference(parent)
-		if err != nil || operation != "start" || values.has("--terminal") || result.delegate || request.ParentHandle != "" {
+		ref, err := api.DecodeLifecycleReference(parent)
+		exact, live := ref.(api.LiveTarget)
+		if err != nil || !live || operation != "start" || result.delegate || request.ParentHandle != "" {
 			return result, invalid
 		}
-		exact := ref.SessionRef()
-		request.Parent = &exact
+		request.LiveParent = &exact
 	}
 	_, scopedID := api.ParseOperationKey(request.ID)
 	liveObservation := (operation == "close" || operation == "shell") && request.Observe && scopedID && !request.TerminalOnly

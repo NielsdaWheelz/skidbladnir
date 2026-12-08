@@ -266,7 +266,7 @@ func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, dest
 	return admission, nil
 }
 
-func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in api.AgentLaunchRequest, observe bool) Result {
+func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in api.AgentLaunchRequest, parent *api.LiveTarget, observe bool) Result {
 	caps, err := c.LifecycleCapabilities(ctx, host.Machine)
 	if err != nil {
 		return reviewFailure(err)
@@ -288,29 +288,78 @@ func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in
 			key = saved.(api.OperationKey)
 		}
 	}
-	var reply api.LifecycleLaunchReceipt
 	if observe {
-		reply, err = c.GetLifecycleLaunch(ctx, caps, key)
-	} else {
-		var cmd api.CreateCommand = api.AgentCreate{Options: in}
-		if in.Conversation != nil {
-			chosen := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: *in.Conversation}
-			in.Conversation = nil
-			if in.ResumeFrom != "" {
-				prior, ok := api.ParseOperationKey(in.ResumeFrom)
-				if !ok {
-					return Failed("select_original_operation", "not_sent")
-				}
-				if prior == key {
-					return Failed("invalid_launch_id", "not_sent")
-				}
-				cmd = api.ExactResumeCreate{Prior: prior, Expected: chosen, Interactive: in.Interactive}
-			} else {
-				cmd = api.ResumeCreate{Saved: chosen, Options: in}
-			}
+		receipt, err := c.GetLifecycleLaunch(ctx, caps, key)
+		if err == nil && parent != nil && (receipt.Placement == nil || receipt.Placement.Parent != *parent) {
+			return Failed("SessionIdentityMismatch", "not_sent")
 		}
-		reply, err = c.PutLifecycleLaunch(ctx, caps, key, cmd)
+		return c.presentLifecycleLaunch(ctx, caps, key, in, receipt, err)
 	}
+	var placement *api.ChildAdmission
+	if parent != nil {
+		if key.Incarnation != caps.StoreIncarnation {
+			return Failed("select_original_operation", "not_sent")
+		}
+		observed, err := c.GetLifecycleLaunch(ctx, caps, key)
+		if err == nil && (observed.Placement == nil || observed.Placement.Parent != *parent) {
+			return Failed("SessionIdentityMismatch", "not_sent")
+		}
+		if err != nil && !asideFailure(err, "OperationUnobserved") {
+			return reviewFailure(err)
+		}
+		placement = observed.Placement
+		if placement == nil {
+			a, err := c.ChildAdmission(ctx, *parent, caps, key, api.WorkflowID("attached launch admission", key.String()))
+			if err != nil {
+				return reviewFailure(err)
+			}
+			placement = &a
+		}
+	}
+	in.Parent = nil
+	return c.LaunchSelected(ctx, caps, key, in, placement)
+}
+
+// LaunchSelected can retry the same sealed selection. Placement always names
+// the original parent and destination incarnations.
+func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, placement *api.ChildAdmission) Result {
+	if !key.Valid() || in.Parent != nil || in.Admission != "" {
+		return Failed("invalid_launch_id", "not_sent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	var cmd api.CreateCommand = api.AgentCreate{Options: in, Placement: placement}
+	if in.Conversation != nil {
+		chosen := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: *in.Conversation}
+		in.Conversation = nil
+		if in.ResumeFrom != "" {
+			prior, ok := api.ParseOperationKey(in.ResumeFrom)
+			if !ok || prior == key || placement != nil {
+				return Failed("select_original_operation", "not_sent")
+			}
+			cmd = api.ExactResumeCreate{Prior: prior, Expected: chosen, Interactive: in.Interactive}
+		} else {
+			cmd = api.ResumeCreate{Saved: chosen, Options: in, Placement: placement}
+		}
+	}
+	if placement != nil {
+		if placement.Launch != key || placement.DestinationHost != caps.Host ||
+			placement.DestinationEnrollment != caps.Enrollment || caps.StoreIncarnation != key.Incarnation {
+			return Failed("SessionIdentityMismatch", "not_sent")
+		}
+		admission, err := c.ReserveChild(ctx, *placement)
+		if err != nil {
+			return reviewFailure(err)
+		}
+		if admission.Historical || admission.Admission != *placement || admission.Phase == "canceled" || admission.Phase == "retired" {
+			return Failed("BranchChanged", "not_sent")
+		}
+	}
+	reply, err := c.PutLifecycleLaunch(ctx, caps, key, cmd)
+	return c.presentLifecycleLaunch(ctx, caps, key, in, reply, err)
+}
+
+func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
 	if err != nil {
 		failure := reviewFailure(err)
 		failure.Error.ActionID = key.String()
@@ -343,6 +392,16 @@ func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in
 		out.State = "refused"
 	default:
 		out.State = "unknown"
+	}
+	if a := reply.Placement; a != nil && (out.State == "created" || out.State == "refused") {
+		if a.Launch != key || a.DestinationHost != caps.Host || a.DestinationEnrollment != caps.Enrollment {
+			return Failed("protocol_error", "unknown")
+		}
+		if key.Incarnation == caps.StoreIncarnation {
+			if _, err := c.FinishChild(ctx, *a); err != nil {
+				out.AdmissionFailure = reviewFailure(err).Error
+			}
+		}
 	}
 	return success(out)
 }

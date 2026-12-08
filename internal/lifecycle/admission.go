@@ -185,7 +185,7 @@ func (s *CloseService) CancelBirth(ctx context.Context, a api.ChildAdmission) (d
 			return err
 		}
 		d = api.ChildDisposition{Admission: a, Phase: "canceled"}
-		receipt, err := api.EncodeJSON(api.LifecycleLaunchReceipt{Operation: a.Launch, Phase: api.LaunchCanceled, Admission: a.ID})
+		receipt, err := api.EncodeJSON(api.LifecycleLaunchReceipt{Operation: a.Launch, Phase: api.LaunchCanceled, Admission: a.ID, Placement: &a})
 		if err != nil {
 			return err
 		}

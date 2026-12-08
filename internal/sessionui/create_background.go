@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -23,18 +22,21 @@ import (
 // The desktop owns one immutable draft snapshot. Each target gets its own
 // launch, upload scope and first input. Only the execution host decides them.
 type launchDraft struct {
-	ID       string
-	Machine  string
-	Prompt   string
-	Files    []api.ReviewAttachment
-	Choices  []launchChoiceRequest
-	Created  time.Time
-	Complete bool
+	ID        string
+	Machine   string
+	Prompt    string
+	Files     []api.ReviewAttachment
+	Choices   []launchChoiceRequest
+	Created   time.Time
+	Complete  bool
+	Authority api.HostCapabilities
 }
 
 type launchChoiceRequest struct {
 	LaunchID, InputID string
 	Request           api.AgentLaunchRequest
+	Parent            *api.LiveTarget
+	Placement         api.ChildAdmission
 }
 
 type launchProgress struct {
@@ -42,6 +44,7 @@ type launchProgress struct {
 	Ref                              fleetclient.Reference
 	Target                           api.ReviewTarget
 	Epoch                            string
+	Live                             api.LiveTarget
 }
 
 type desktopLaunch struct {
@@ -111,15 +114,35 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 			return nil
 		}
 		seen[key] = true
-		draft.Choices = append(draft.Choices, launchChoiceRequest{r.ID, newUUID(), r.AgentLaunch()})
+		options := r.AgentLaunch()
+		options.Parent = nil
+		draft.Choices = append(draft.Choices, launchChoiceRequest{LaunchID: r.ID, InputID: newUUID(), Request: options, Parent: r.LiveParent})
 	}
 	for _, f := range files {
 		draft.Files = append(draft.Files, f.Descriptor)
 	}
 	m.busy = true
-	client := m.client
+	client, parentContext := m.client, m.ctx
 	files = slices.Clone(files)
 	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parentContext, fleetclient.Timeout)
+		defer cancel()
+		caps, err := client.LifecycleCapabilities(ctx, draft.Machine)
+		if err != nil {
+			return launchDraftSaved{err: err}
+		}
+		draft.Authority = caps
+		for i := range draft.Choices {
+			choice := &draft.Choices[i]
+			key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: choice.LaunchID}
+			choice.LaunchID = key.String()
+			if choice.Parent != nil {
+				choice.Placement, err = client.ChildAdmission(ctx, *choice.Parent, caps, key, api.WorkflowID("attached launch admission", key.String()))
+				if err != nil {
+					return launchDraftSaved{err: err}
+				}
+			}
+		}
 		dir := launchDir(client, draft.ID)
 		for i, f := range files {
 			sealed, err := f.Snapshot(draft.filePath(dir, i))
@@ -132,7 +155,7 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 			}
 		}
 		path := filepath.Join(dir, "draft.json")
-		err := writeLaunchJSON(path, draft)
+		err = writeLaunchJSON(path, draft)
 		if err != nil {
 			// A directory sync can fail after the journal rename. Preserve
 			// the same admitted identities if the complete record is visible.
@@ -246,8 +269,17 @@ func (m *model) advanceDraftRow(run *desktopLaunch, i int, retry bool) tea.Cmd {
 	run.running[i] = true
 	return func() tea.Msg {
 		msg := advanceDraftChoice(ctx, client, draft, i, retry, previous)
-		if open && (msg.row.State == "created" || msg.row.State == "sent") {
-			msg.observed = observeCreatedSession(ctx, client, msg.row.Ref, api.LaunchManaged)
+		if open && msg.row.Live.Valid() && (msg.row.State == "created" || msg.row.State == "sent") {
+			options := draft.Choices[i].Request
+			name, group := "", ""
+			if options.OptionalTmuxName != nil {
+				name = *options.OptionalTmuxName
+			}
+			if options.Group != nil {
+				group = *options.Group
+			}
+			value := fleetclient.ObservedLifecycleLaunch(msg.row.Live, name, options.CWD, group)
+			msg.observed = &value
 		}
 		return msg
 	}
@@ -279,7 +311,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	defer lock.Close()
 	data, err := privatefile.Read(path, 16<<10)
 	if err == nil {
-		if json.Unmarshal(data, &row) != nil || !api.ValidUUID(row.LaunchID) || !api.ValidUUID(row.InputID) {
+		if json.Unmarshal(data, &row) != nil || !api.ValidUUID(row.InputID) {
 			return pending("invalid saved launch progress")
 		}
 		switch row.State {
@@ -294,7 +326,12 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 				return msg
 			}
 			if row.Ref.IsZero() {
-				row.LaunchID = newUUID()
+				original, ok := api.ParseOperationKey(row.LaunchID)
+				if !ok {
+					return pending("saved launch belongs to a previous host state")
+				}
+				original.ID = newUUID()
+				row.LaunchID = original.String()
 			}
 			row.InputID = newUUID()
 			// A refused input made no admission. Recheck the writer's
@@ -310,11 +347,20 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	if d.Complete {
 		return pending("saved launch outcome unavailable")
 	}
+	key, valid := api.ParseOperationKey(row.LaunchID)
+	if !valid || key.Incarnation != d.Authority.StoreIncarnation || d.Authority.Host != d.Machine {
+		return pending("saved launch belongs to a previous host state")
+	}
 	if row.Ref.IsZero() {
-		if choice.Request.Parent != nil {
-			choice.Request.Admission = strings.ReplaceAll(row.LaunchID, "-", "")
+		var placement *api.ChildAdmission
+		if choice.Placement.Launch.Valid() {
+			a := choice.Placement
+			if a.Launch != key {
+				a.Launch, a.ID = key, api.WorkflowID("attached launch admission", key.String())
+			}
+			placement = &a
 		}
-		launch := c.LaunchSelected(ctx, d.Machine, row.LaunchID, choice.Request)
+		launch := c.LaunchSelected(ctx, d.Authority, key, choice.Request, placement)
 		if !launch.OK {
 			return pending(reviewError(launch.Error))
 		}
@@ -325,17 +371,17 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 		if birth.State == "refused" {
 			return save("refused", cmp.Or(birth.Message, birth.Reason))
 		}
-		if birth.State != "created" || birth.Ref.IsZero() {
+		if birth.State != "created" || birth.Ref.IsZero() || birth.Live == nil {
 			return pending("waiting for the selected session")
 		}
-		row.Ref = birth.Ref.Reference
+		row.Ref, row.Live = birth.Ref.Reference, *birth.Live
 		if saved := save("pending", ""); saved.row.Reason != "" {
 			return saved
 		}
 	}
 	if d.Prompt != "" || len(d.Files) > 0 {
 		if row.Epoch == "" {
-			target, epoch, err := c.DraftInputTarget(ctx, row.Ref, choice.Request, row.LaunchID)
+			target, epoch, err := c.DraftInputTarget(ctx, row.Ref, choice.Request, row.Live)
 			if err != nil {
 				return pending(err.Error())
 			}

@@ -342,15 +342,3 @@ func delegationResult(req Request, host peer, task api.AgentDelegation) Result {
 	}
 	return success(value)
 }
-
-// Completion is a distinct mutation from creation and runs once even if the
-// creation deadline elapsed. An uncertain creation keeps the admission pending.
-func (client *Client) completeAdmission(ctx context.Context, parent api.SessionRef, id string, child *api.SessionRef) *Failure {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	input := api.BranchRequest{Action: "complete", ID: id}
-	if child != nil {
-		input.Registration = &api.BranchRegistration{Child: *child, Revision: id}
-	}
-	return client.settleBranch(ctx, parent, input).Error
-}

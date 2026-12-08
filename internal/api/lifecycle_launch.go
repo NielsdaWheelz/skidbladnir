@@ -147,5 +147,6 @@ type LifecycleLaunchReceipt struct {
 	Reason    string              `json:"reason,omitempty"`
 	Effects   *AgentLaunchReceipt `json:"effects,omitempty"`
 	Admission string              `json:"admission,omitempty"`
+	Placement *ChildAdmission     `json:"placement,omitempty"`
 	Custody   string              `json:"custody,omitempty"`
 }

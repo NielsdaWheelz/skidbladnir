@@ -57,6 +57,7 @@ type createDraft struct {
 	trustOffset            int
 	inspection             fleetclient.Ref
 	parent                 *api.SessionRef
+	parentTarget           *api.LiveTarget
 	parentQuery            string
 }
 
@@ -298,8 +299,11 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		}
 		return fleetclient.Request{}, "choose a matching parent or clear the field.", formParent
 	}
-	if m.form.parent != nil && m.parentRow(*m.form.parent) == nil {
-		return fleetclient.Request{}, "selected parent is unavailable. choose a parent or clear the field.", formParent
+	if m.form.parent != nil {
+		row := m.parentRow(*m.form.parent)
+		if row == nil || m.form.parentTarget == nil || !slices.Contains(row.Session.LiveTargets, *m.form.parentTarget) {
+			return fleetclient.Request{}, "selected parent changed · choose it again or clear the field", formParent
+		}
 	}
 	if refusal := m.hostRefusal(); refusal != "" {
 		return fleetclient.Request{}, refusal, formCreate
@@ -330,7 +334,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if err != nil {
 		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
 	}
-	request := fleetclient.Request{Operation: "start", Interface: launch.mode, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent, Interactive: launch.mode == api.LaunchManaged && m.form.parent == nil}
+	request := fleetclient.Request{Operation: "start", Interface: launch.mode, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, LiveParent: m.form.parentTarget, Interactive: launch.mode == api.LaunchManaged && m.form.parent == nil}
 	if launch.mode == api.LaunchNative {
 		request.Profile, request.ExpectedAccount = profile.Key, profile.AccountScope
 	}
@@ -432,9 +436,15 @@ func (m *model) advanceForm() tea.Cmd {
 		m.form.directory = directory
 		m.clearDirectorySearch()
 	case formParent:
-		m.form.parent, m.form.parentQuery = nil, ""
-		if choice := *m.parentSelection.choice; choice != (api.SessionRef{}) {
-			m.form.parent = &choice
+		choice := *m.parentSelection.choice
+		m.form.parent, m.form.parentTarget, m.form.parentQuery = nil, nil, ""
+		if choice != (api.SessionRef{}) {
+			endpoint, err := m.exactParentRow(m.parentRow(choice))
+			if err != nil {
+				m.inform(err.Error())
+				return nil
+			}
+			m.form.parent, m.form.parentTarget = &choice, &endpoint.Target
 		}
 	case formGroup:
 		m.form.group, _ = m.advanceChoice()
@@ -817,7 +827,7 @@ func (m *model) draftKeys() []key {
 			act: func(m *model) tea.Cmd {
 				// Erased parent text leaves the accepted parent; clearing drops it.
 				if m.field == formParent {
-					m.form.parent = nil
+					m.form.parent, m.form.parentTarget = nil, nil
 				}
 				return m.setDraftText("")
 			}})
