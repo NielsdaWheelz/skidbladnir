@@ -1,5 +1,7 @@
 # stock agy follows a replacement workspace
 
+owner waiver for this pr applies to new scratch and worktree grants that require stock-owned directory identity. keep those placements unavailable on unqualified agy paths. [waiver](../agy-session-parity.md#waivers-for-this-pr)
+
 agy workspace approval must bind the conversation to the original directory object, including across a cold reopen. skid currently validates the configured path string. stock acp 1.5.25 uses a path for session setup and terminal tools. a replacement at the same path can receive work approved for the original directory. this holds the scratch and worktree cutover.
 
 on macbook, two stock acp connections with different `--cli_dir_name` settings used the same saved login and reopened the same stock thread under one disposable archive. the shared settings files kept their hashes. stock accepted `session/new` with an empty `trustedWorkspaces` list. after one review approval it read a fixture file in that workspace. that list does not establish a launch or terminal-tool boundary for acp.

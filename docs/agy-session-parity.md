@@ -18,6 +18,16 @@ one profile row, host and interface choice. start with defaults or a first messa
 
 acceptance covers macbook, dev-server, desktop and the physical s22. huawei rejoins after upgrading. out of scope are provisioning, google sign-in, memory capture, renderer/composer design and full in-conversation feature parity. preserve existing queue/steer/attachment grants. [fleet scope](issues/agy-native-cutover.md)
 
+## waivers for this pr
+
+the owner deferred three acceptance gates for this pr. each issue keeps its original resolution criteria.
+
+| deferred gate | behavior in this pr |
+|---|---|
+| [stock writer exclusion](issues/agy-stock-writer-exclusion.md) | opens that depend on unproved stock-wide writer exclusion stay unavailable. attached or resumed skid sessions still bind the exact writer. |
+| [new folder consent](issues/agy-workspace-directory-identity.md) | scratch and worktree grants that depend on unproved directory identity stay unavailable. |
+| [warm managed agy launch completion](issues/agy-managed-launch-latency.md) | keep actual elapsed time visible in evidence. meaningful feedback and the other 400 ms gates still apply. |
+
 ## contracts
 
 **selection and identity.** an enrollment identifies a configured profile. an owner agy session can identify only its canonical login home. use distinct types for these scopes even when their bytes coincide. quota requires matched subscriber evidence.

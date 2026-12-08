@@ -1,5 +1,7 @@
 # two stock agy acp processes accept input on one exact conversation
 
+owner waiver for this pr applies to proving stock-wide exclusion and reopening the affected stock rows. keep their unproved reopen actions unavailable. the issue remains open until the positive stock journey passes. [waiver](../agy-session-parity.md#waivers-for-this-pr)
+
 session parity requires the second open to attach to the existing writer or refuse before it creates a second writer. skid can serialize its own launch requests. an independent stock process bypasses that claim. a uniquely identified stock conversation can therefore have a known address and unproved write authority. [parity contract](../agy-session-parity.md)
 
 on macbook, both stock builds below admitted a second acp process to the original session id while its original process stayed live. each process then accepted its own prompt on that id, emitted updates bearing that id and returned `end_turn`. prompts ran serially while both processes stayed live. both processes exited normally. fixture app data was removed and owner settings were unchanged.
