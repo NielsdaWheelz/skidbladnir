@@ -2,8 +2,10 @@ package fleet
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +24,13 @@ func (l Local) ComputerRoster() map[string]string {
 		}
 	}
 	return roster
+}
+
+// Members includes phones and credential verifiers, even when the local cache
+// predates an offline revocation. A computer roster alone cannot qualify a restore.
+func (l Local) restoreMembership() string {
+	raw, _ := json.Marshal(l.Members)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
 func FetchRestoreSurvey(ctx context.Context, l Local, host string, r api.RestoreSweep) (p api.RestoreSurvey, err error) {

@@ -2,6 +2,7 @@ package api
 
 // RestoreSurvey comes from the authenticated durable authority of one enrolled computer.
 type RestoreSurvey struct {
+	Membership   string            `json:"membership"`
 	Epoch        int64             `json:"epoch,omitempty"`
 	Recovery     StoreIncarnation  `json:"recovery,omitempty"`
 	Held         bool              `json:"held,omitempty"`

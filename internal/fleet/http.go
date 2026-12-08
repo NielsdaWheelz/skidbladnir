@@ -82,6 +82,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		local, _ := s.Watch()
 		p.Roster = local.ComputerRoster()
+		p.Membership = local.restoreMembership()
 		writeJSON(w, http.StatusOK, p)
 	case r.URL.Path == predecessorFamilyPath && r.Method == http.MethodGet:
 		if member.Kind != "computer" {
