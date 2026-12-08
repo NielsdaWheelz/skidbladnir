@@ -165,39 +165,6 @@ func parentAdmissionPath(a api.ChildAdmission) string {
 	return "/v2/instances/" + string(a.Parent.Address.Instance) + "/admissions/" + a.ID
 }
 
-// ProvedClose admits only a positive exact-target result from the effect owner.
-func ProvedClose(effect *api.CloseEffect, requireWriter bool) bool {
-	return effect != nil && effect.Phase == api.EffectClosed && effect.ExitProof != "" &&
-		(effect.Writer == "provider_released" || !requireWriter && effect.Terminal == "closed")
-}
-
-func (c *Client) LifecycleClose(ctx context.Context, dest api.LiveAddress, key api.OperationKey, command api.CloseCommand) (api.LifecycleCloseResult, error) {
-	r, err := lifecycleJSON[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodPut,
-		"/v2/closes/"+key.String(), command)
-	if err == nil && r.Root == dest {
-		return r, nil
-	}
-	if err == nil {
-		err = Failed("close_receipt_target_changed", "unknown").Error
-	}
-	if failure, ok := errors.AsType[*Failure](err); ok && failure.Dispatch == "not_sent" {
-		return r, err
-	}
-	checked, observeErr := c.ObserveLifecycleClose(ctx, dest, key)
-	if observeErr != nil {
-		return checked, errors.Join(err, observeErr)
-	}
-	return checked, nil
-}
-
-func (c *Client) ObserveLifecycleClose(ctx context.Context, dest api.LiveAddress, key api.OperationKey) (api.LifecycleCloseResult, error) {
-	r, err := lifecycleCall[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodGet, "/v2/closes/"+key.String(), nil)
-	if err == nil && r.Root != dest {
-		return api.LifecycleCloseResult{}, errors.New("this operation belongs to another session")
-	}
-	return r, err
-}
-
 // PutCloseParticipant carries a host-owned branch decision to one participant.
 func (c *Client) PutCloseParticipant(ctx context.Context, dest api.LiveAddress, member api.CloseParticipant, action string) (api.MemberReceipt, error) {
 	return lifecycleJSON[api.MemberReceipt](ctx, c, dest.Host, dest.Enrollment, http.MethodPut, participantPath(member),

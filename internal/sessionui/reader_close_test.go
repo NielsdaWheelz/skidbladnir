@@ -29,6 +29,12 @@ func closeFixture(t *testing.T, label string) (model, fleetclient.Row, api.LiveT
 		peers: []fleetclient.Peer{peer}, rows: []browserRow{sessionBrowserRow(&row)}}, row, target
 }
 
+func closeFixtureReceipt(d *branchDialog, result api.LifecycleCloseResult) exactCloseMsg {
+	w := d.lifecycle
+	receipt, err := (fleetclient.CloseSelection{Target: w.target, Key: w.key, Plan: w.plan}).CheckReceipt(result)
+	return exactCloseMsg{dialog: d, receipt: receipt, err: err}
+}
+
 func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	fixture, row, target := closeFixture(t, "host")
 	m := &fixture
@@ -100,7 +106,7 @@ func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 			switch scenario {
 			case "leaf":
 				effect := &api.CloseEffect{Phase: "closed", Terminal: "closed", Writer: "provider_released", ExitProof: "fixture-exit"}
-				m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: root.Address, Phase: "closed", Effect: effect}})
+				m.onExactClose(closeFixtureReceipt(d, api.LifecycleCloseResult{Root: root.Address, Phase: "closed", Effect: effect}))
 				if m.closing != nil || len(d.lifecycle.confirmed) != 1 || d.lifecycle.confirmed[0] != root {
 					t.Fatal("one yes must close only its exact leaf")
 				}
@@ -109,8 +115,11 @@ func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 				child.Address.Instance = api.InstanceID(api.NewUUID())
 				child.Binding = api.ManagedBinding{Conversation: api.NewUUID(), Account: api.BoundSubscriber(strings.Repeat("3", 64)), Epoch: api.NewUUID()}
 				m.peers[0].Sessions[0].Name = row.Session.Name
-				plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: root, Name: row.Session.Name}, {Target: child, Name: "child"}}}
-				if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.busy || m.fold.branch != d {
+				plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Digest: strings.Repeat("1", 64), Members: []api.CloseMember{
+					{Target: root, Name: row.Session.Name, Incarnation: d.lifecycle.key.Incarnation},
+					{Target: child, Name: "child", Incarnation: d.lifecycle.key.Incarnation},
+				}}
+				if cmd := m.onExactClose(closeFixtureReceipt(d, api.LifecycleCloseResult{Root: d.lifecycle.target.Address, Phase: "needs_confirmation", Plan: plan})); cmd != nil || m.busy || m.fold.branch != d {
 					t.Fatal("the first yes must not close a descendant")
 				}
 				q := m.actionStatus().(statusQuestion)
@@ -129,7 +138,7 @@ func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 				binding.Epoch = api.NewUUID()
 				replacement.Binding = binding
 				plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: replacement}, {Target: root}}}
-				if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.busy || m.fold.branch != nil {
+				if cmd := m.onExactClose(closeFixtureReceipt(d, api.LifecycleCloseResult{Root: d.lifecycle.target.Address, Phase: "needs_confirmation", Plan: plan})); cmd != nil || m.busy || m.fold.branch != nil {
 					t.Fatal("a replacement writer must leave only an inline failure")
 				}
 			}
@@ -144,7 +153,7 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 	newer := m.status.begin()
 	m.status.finish(newer, statusReceipt{"copied"})
 	partial := &api.CloseEffect{Phase: "unresolved", Terminal: "outer_closed", Reason: "conversation_exit_unconfirmed"}
-	msg := exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: live.Address, Phase: "unresolved", Effect: partial}}
+	msg := closeFixtureReceipt(d, api.LifecycleCloseResult{Root: live.Address, Phase: "unresolved", Effect: partial})
 	m.onExactClose(msg)
 	m.onExactClose(msg)
 	if m.status.result() != (statusReceipt{"copied"}) || len(m.closeIssues()) != 1 ||
@@ -158,7 +167,7 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 	}
 	_ = m.checkClose(d)
 	proof := &api.CloseEffect{Phase: "closed", Terminal: "closed", Writer: "provider_released", ExitProof: "fixture-exit"}
-	m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: live.Address, Phase: "closed", Effect: proof}})
+	m.onExactClose(closeFixtureReceipt(d, api.LifecycleCloseResult{Root: live.Address, Phase: "closed", Effect: proof}))
 	if len(m.closeIssues()) != 0 || len(m.peers[0].Sessions) != 0 {
 		t.Fatal("verified issue survived, or receipt did not remove the exact writer")
 	}
@@ -190,14 +199,14 @@ func TestCloseStatusScopeAndFit(t *testing.T) {
 	d.phase, m.closing, m.busy = closeSending, d, true
 	m.leaveClose()
 	plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: live}, {Target: live}}}
-	if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.fold.branch != nil || d.phase != closeSettled {
+	if cmd := m.onExactClose(closeFixtureReceipt(d, api.LifecycleCloseResult{Root: d.lifecycle.target.Address, Phase: "needs_confirmation", Plan: plan})); cmd != nil || m.fold.branch != nil || d.phase != closeSettled {
 		t.Fatal("a widened proposal survived leaving its view")
 	}
 	d = m.openCloseTarget(target.Ref, target.Name, target.Label, target.Managed, nil, nil)
 	d.phase, m.closing, m.busy = closeSending, d, true
 	m.leaveClose()
 	effect := &api.CloseEffect{Phase: "closed", Terminal: "closed", Writer: "provider_released", ExitProof: "fixture-exit"}
-	m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: live.Address, Phase: "closed", Effect: effect}})
+	m.onExactClose(closeFixtureReceipt(d, api.LifecycleCloseResult{Root: live.Address, Phase: "closed", Effect: effect}))
 	if !slices.Contains(d.lifecycle.confirmed, live) {
 		t.Fatal("leaving the view suppressed an already authorized leaf")
 	}
@@ -215,14 +224,14 @@ func TestPartialCloseRetainsOnlyUnconfirmedWriter(t *testing.T) {
 	planKey := api.OperationKey{Incarnation: inc, ID: api.NewUUID()}
 	child := root
 	child.Address.Instance = api.InstanceID(api.NewUUID())
-	d.lifecycle.plan = &api.ClosePlan{ID: planKey.ID, Digest: "digest", Members: []api.CloseMember{
+	d.lifecycle.plan = &api.ClosePlan{ID: planKey.ID, Digest: strings.Repeat("1", 64), Members: []api.CloseMember{
 		{Target: root, Incarnation: inc}, {Target: child, Incarnation: inc},
 	}}
 	a := api.CloseAttempt{Root: root.Address, ID: d.lifecycle.key.ID, Plan: planKey, Digest: d.lifecycle.plan.Digest}
 	d.phase = closeSending
 	proof := &api.CloseEffect{Phase: "closed", Terminal: "closed", Writer: "provider_released", ExitProof: "fixture-exit"}
-	m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: root.Address, Phase: "unresolved", Attempt: &a,
-		Members: []api.MemberReceipt{{Participant: api.CloseParticipant{Attempt: a, Instance: child.Address.Instance, Incarnation: inc}, Phase: "closed", Effect: proof}}}})
+	m.onExactClose(closeFixtureReceipt(d, api.LifecycleCloseResult{Root: root.Address, Phase: "unresolved", Attempt: &a,
+		Members: []api.MemberReceipt{{Participant: api.CloseParticipant{Attempt: a, Instance: child.Address.Instance, Incarnation: inc}, Phase: "closed", Effect: proof}}}))
 	if !slices.Equal(d.lifecycle.confirmed, []api.LiveTarget{child}) || len(m.closeIssues()) != 1 || len(m.peers[0].Sessions) != 1 {
 		t.Fatal("closed child must not settle unresolved root")
 	}

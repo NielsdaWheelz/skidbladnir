@@ -74,25 +74,12 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 
 func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command command, stdin io.Reader, stdout, stderr io.Writer) int {
 	target := *command.live
-	reply := func(r api.LifecycleCloseResult, key api.OperationKey, err error) int {
+	reply := func(receipt fleetclient.CloseReceipt, key api.OperationKey, err error) int {
 		op := ""
 		if key.Valid() {
 			op = key.String()
 		}
-		_, managed := target.Binding.(api.ManagedBinding)
-		proved := fleetclient.ProvedClose(r.Effect, managed)
-		if a := r.Attempt; a != nil {
-			proved = a.Root == target.Address && a.ID == key.ID && a.Plan.Incarnation == key.Incarnation &&
-				len(r.Members) > 1 && slices.ContainsFunc(r.Members, func(m api.MemberReceipt) bool {
-				return m.Participant.Instance == target.Address.Instance && fleetclient.ProvedClose(m.Effect, managed)
-			}) && !slices.ContainsFunc(r.Members, func(m api.MemberReceipt) bool {
-				return m.Historical || m.Participant.Attempt != *a || m.Phase != api.MemberClosed || !fleetclient.ProvedClose(m.Effect, false)
-			})
-		}
-		if err == nil && r.Phase == api.CloseClosed && !r.Historical && !proved {
-			err = errors.New("close unconfirmed · receipt lacks exact exit proof")
-		}
-		return lifecycleCLIreply(command, stdout, stderr, r.Phase == api.CloseClosed && proved && r.ParentCleanup == "" && !r.Historical, r, op, err)
+		return lifecycleCLIreply(command, stdout, stderr, err == nil && receipt.Complete(), receipt.Result(), op, err)
 	}
 	if !command.json {
 		fmt.Fprintln(stderr, "checking close")
@@ -100,17 +87,17 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	request, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
 	defer cancel()
 	if key, ok := api.ParseOperationKey(command.request.ID); ok {
-		r, err := client.ObserveLifecycleClose(request, target.Address, key)
+		r, err := client.ObserveLifecycleClose(request, fleetclient.CloseSelection{Target: target, Key: key, RecoverPlan: true})
 		return reply(r, key, err)
 	}
 	incarnation := command.closeIncarnation
 	if incarnation == "" {
 		caps, err := client.LifecycleCapabilities(request, target.Address.Host)
 		if err != nil {
-			return reply(api.LifecycleCloseResult{}, api.OperationKey{}, err)
+			return reply(fleetclient.CloseReceipt{}, api.OperationKey{}, err)
 		}
 		if caps.Enrollment != target.Address.Enrollment {
-			return reply(api.LifecycleCloseResult{}, api.OperationKey{}, errors.New("host enrollment changed · select the session again"))
+			return reply(fleetclient.CloseReceipt{}, api.OperationKey{}, errors.New("host enrollment changed · select the session again"))
 		}
 		incarnation = caps.StoreIncarnation
 	}
@@ -125,14 +112,12 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	} else if !command.request.TerminalOnly {
 		mode = "interrupt"
 	}
-	r, err := client.LifecycleClose(request, target.Address, key, api.CloseCommand{Kind: "leaf", Target: &target, Mode: mode, RunAs: runAs})
+	selection := fleetclient.CloseSelection{Target: target, Key: key}
+	r, err := client.LifecycleClose(request, selection, mode, runAs)
 	cancel()
-	if err != nil || r.Plan == nil || command.json {
+	plan := r.Result().Plan
+	if err != nil || plan == nil || r.Result().Historical || command.json {
 		return reply(r, key, err)
-	}
-	plan := *r.Plan
-	if len(plan.Members) < 2 || plan.ID != key.ID || plan.Members[0].Target != target || plan.RunAs != runAs {
-		return reply(r, key, errors.New("close plan changed · review again"))
 	}
 	for _, member := range plan.Members {
 		host := member.Target.Address.Host
@@ -170,7 +155,8 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	fmt.Fprintf(stderr, "closing branch · check with --id %s --observe\n", key.String())
 	confirmed, cancelConfirm := context.WithTimeout(ctx, fleetclient.Timeout)
 	defer cancelConfirm()
-	r, err = client.LifecycleClose(confirmed, target.Address, key, api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: runAs})
+	selection.Key, selection.Plan = key, plan
+	r, err = client.LifecycleClose(confirmed, selection, mode, runAs)
 	return reply(r, key, err)
 }
 

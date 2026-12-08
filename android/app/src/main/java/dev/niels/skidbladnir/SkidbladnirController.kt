@@ -2544,26 +2544,20 @@ internal class SkidbladnirController(
             } finally {
                 closeActions.finishExact()
             }
-            val receipt = (result as? GatewayResult.Success)?.value
-            val ended = mutableSetOf<LifecycleLiveTarget>()
+            val checked = (result as? GatewayResult.Success)?.value
+            val receipt = checked?.receipt
+            val ended = checked?.ended.orEmpty()
             val summaries = mutableListOf<String>()
             receipt?.effect?.describe()?.takeIf(String::isNotBlank)?.let(summaries::add)
             receipt?.parentCleanup?.takeIf { it == "pending" }?.let { summaries += "parent link cleanup pending" }
-            if (receipt?.phase == LifecycleClosePhase.Closed && close.plan == null &&
-                receipt.effect?.proves(close.exact.target) == true) ended += close.exact.target
             for (member in close.plan?.members.orEmpty()) {
-                val observed = receipt?.members?.firstOrNull {
-                    it.participant.instance == member.target.address.instance &&
-                        it.participant.incarnation == member.incarnation && it.participant.attempt == receipt.attempt
-                }
-                val phase = observed?.phase
+                val observed = checked?.members?.get(member.target)
                 summaries += listOfNotNull(member.name + " on " + closeHostName(member.target.address.host),
-                    phase?.name?.lowercase() ?: "unconfirmed", observed?.effect?.describe()?.takeIf(String::isNotBlank)).joinToString(" · ")
-                if (phase == LifecycleCloseMemberPhase.Closed && observed?.historical == false && observed.effect?.proves(member.target) == true) ended += member.target
+                    observed?.phase?.name?.lowercase() ?: "unconfirmed",
+                    observed?.effect?.describe()?.takeIf(String::isNotBlank)).joinToString(" · ")
             }
-            if (receipt?.historical == true) ended.clear()
             ended.forEach(machines::forget)
-            val plan = receipt?.plan
+            val plan = receipt?.takeUnless { it.historical }?.plan
             val definite = result is GatewayResult.Failure && gatewayRefusedBeforeDispatch(result.failure)
             when {
                 receipt?.historical == true -> {
@@ -2571,7 +2565,7 @@ internal class SkidbladnirController(
                     closeActions.outstanding.remove(close.exact.target)
                     closeActions.recordExact(close, listOf("Historical close · ${receipt.reason ?: receipt.phase}") + summaries)
                 }
-                receipt?.phase == LifecycleClosePhase.NeedsConfirmation && plan != null && plan.members.size > 1 -> {
+                plan != null -> {
                     closeActions.outstanding.remove(close.exact.target)
                     showClose(pending, close.copy(plan = plan, planLabels = plan.members.asReversed().map {
                         it.name + " on " + closeHostName(it.target.address.host)

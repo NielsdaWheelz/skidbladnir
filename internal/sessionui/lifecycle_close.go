@@ -25,7 +25,7 @@ type lifecycleCloseDialog struct {
 
 type exactCloseMsg struct {
 	dialog      *branchDialog
-	result      api.LifecycleCloseResult
+	receipt     fleetclient.CloseReceipt
 	err         error
 	observation bool
 }
@@ -82,14 +82,13 @@ func (m *model) bindCloseSelection(d *branchDialog) error {
 func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
 	work := d.lifecycle
 	target, key, plan := work.target, work.key, work.plan
-	command := api.CloseCommand{Kind: "leaf", Target: &target, Mode: "interrupt", RunAs: api.CloseSelectedLogin}
-	if _, ok := target.Binding.(api.ManagedBinding); ok {
-		command.Mode = "managed"
+	mode := "interrupt"
+	if isManagedClose(target) {
+		mode = "managed"
 	}
 	if plan != nil {
 		key.ID = api.NewUUID()
 		work.key = key
-		command = api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: api.CloseSelectedLogin}
 	}
 	d.phase = closeSending
 	if v := m.rail.visit; v != nil && v.live != nil && *v.live == target {
@@ -97,13 +96,13 @@ func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
 	}
 	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
-		r, err := client.LifecycleClose(ctx, target.Address, key, command)
-		return exactCloseMsg{dialog: d, result: r, err: err}
+		receipt, err := client.LifecycleClose(ctx, fleetclient.CloseSelection{Target: target, Key: key, Plan: plan}, mode, api.CloseSelectedLogin)
+		return exactCloseMsg{dialog: d, receipt: receipt, err: err}
 	}
 }
 
 func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
-	d, r := msg.dialog, msg.result
+	d, r := msg.dialog, msg.receipt.Result()
 	if d.phase != closeSending {
 		return nil
 	}
@@ -113,45 +112,22 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		m.finishClose(d, closeSettled, statusFailure{"historical close · current session unchanged"})
 		return m.resumeCloseVisit(d)
 	}
-	if r.Phase == api.CloseNeedsConfirmation && msg.err == nil {
-		if r.Plan == nil || len(r.Plan.Members) < 2 || r.Plan.Members[0].Target != w.target || r.Plan.ID != w.key.ID || w.plan != nil {
-			msg.err = errors.New("close plan changed · reopen")
-		} else if d.here(m) {
-			w.plan = r.Plan
-			for _, member := range slices.Backward(r.Plan.Members) {
-				host := member.Target.Address.Host
-				if i := m.peerIndex(host); i >= 0 {
-					host = cmp.Or(m.peers[i].Label, host)
-				}
-				w.members = append(w.members, displaytext.SingleLine(cmp.Or(member.Name, string(member.Target.Address.Instance)))+" on "+displaytext.SingleLine(host))
+	if msg.err == nil && r.Plan != nil && d.here(m) {
+		w.plan = r.Plan
+		for _, member := range slices.Backward(r.Plan.Members) {
+			host := member.Target.Address.Host
+			if i := m.peerIndex(host); i >= 0 {
+				host = cmp.Or(m.peers[i].Label, host)
 			}
-			m.finishClose(d, closeAskAll, nil)
-			return nil
+			w.members = append(w.members, displaytext.SingleLine(cmp.Or(member.Name, string(member.Target.Address.Instance)))+" on "+displaytext.SingleLine(host))
 		}
+		m.finishClose(d, closeAskAll, nil)
+		return nil
 	}
-	if msg.err == nil && r.Root == w.target.Address {
-		if w.plan == nil && r.Phase == api.CloseClosed && fleetclient.ProvedClose(r.Effect, isManagedClose(w.target)) {
-			w.confirmed = []api.LiveTarget{w.target}
+	for _, target := range msg.receipt.Ended() {
+		if !slices.Contains(w.confirmed, target) {
+			w.confirmed = append(w.confirmed, target)
 		}
-		if a := r.Attempt; w.plan != nil && a != nil &&
-			a.Root == w.target.Address && a.ID == w.key.ID && a.Plan == (api.OperationKey{Incarnation: w.key.Incarnation, ID: w.plan.ID}) && a.Digest == w.plan.Digest {
-			for _, receipt := range r.Members {
-				if receipt.Historical || receipt.Participant.Attempt != *a || receipt.Phase != api.MemberClosed {
-					continue
-				}
-				for _, member := range w.plan.Members {
-					if member.Target.Address.Instance == receipt.Participant.Instance && member.Incarnation == receipt.Participant.Incarnation &&
-						fleetclient.ProvedClose(receipt.Effect, isManagedClose(member.Target)) && !slices.Contains(w.confirmed, member.Target) {
-						w.confirmed = append(w.confirmed, member.Target)
-					}
-				}
-			}
-		}
-	} else if msg.err == nil && r.Phase != api.CloseNeedsConfirmation {
-		msg.err = errors.New("close receipt belongs to another session")
-	}
-	if r.Phase == api.CloseClosed && (len(w.confirmed) == 0 || w.plan != nil && len(w.confirmed) != len(w.plan.Members)) {
-		msg.err = errors.New("close receipt lacks exact exit proof")
 	}
 	failure, refused := errors.AsType[*fleetclient.Failure](msg.err)
 	notSent := !msg.observation && refused && failure.Dispatch == "not_sent"
@@ -253,9 +229,10 @@ func (m *model) checkClose(d *branchDialog) tea.Cmd {
 	}
 	d.phase = closeSending
 	w := d.lifecycle
-	ctx, client, dest, key := m.ctx, m.client, w.target.Address, w.key
+	ctx, client := m.ctx, m.client
+	selection := fleetclient.CloseSelection{Target: w.target, Key: w.key, Plan: w.plan}
 	return func() tea.Msg {
-		r, err := client.ObserveLifecycleClose(ctx, dest, key)
-		return exactCloseMsg{dialog: d, result: r, err: err, observation: true}
+		receipt, err := client.ObserveLifecycleClose(ctx, selection)
+		return exactCloseMsg{dialog: d, receipt: receipt, err: err, observation: true}
 	}
 }
