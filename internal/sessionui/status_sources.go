@@ -27,9 +27,6 @@ func (m *model) statusForeground() statusForeground {
 	if action != nil {
 		return action
 	}
-	if tty := m.readerTTY; tty != nil && tty.loan != nil {
-		return statusWorking{tty.loan.progress}
-	}
 	if phase := m.paneForeground(); phase != nil {
 		return phase
 	}
@@ -166,7 +163,7 @@ func (m *model) browserStatus() []statusCondition {
 }
 
 func (m *model) ownsStatusKeys() bool {
-	return !m.terminalLent && !m.rail.state.StageKeys &&
+	return !m.rail.state.StageKeys &&
 		(m.managed == nil || m.managed.terminalDrawer == nil || m.managed.terminalDrawer.mode != "live")
 }
 

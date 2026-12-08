@@ -281,7 +281,7 @@ func (p *passageView) reapplyEditor() tea.Cmd {
 	return p.flushEditor()
 }
 
-func (p *passageView) readLocal(savedOnly bool) {
+func (p *passageView) readLocal() {
 	if p.stateDir == "" {
 		p.localUnavailable = true
 		return
@@ -311,11 +311,8 @@ func (p *passageView) readLocal(savedOnly bool) {
 			slices.SortStableFunc(candidates, func(a, b string) int { return claimed[b] - claimed[a] })
 		}
 	}
-	var fresh string
-	if !savedOnly {
-		fresh = filepath.Join(dir, newUUID()+".json")
-		candidates = append(candidates, fresh)
-	}
+	fresh := filepath.Join(dir, newUUID()+".json")
+	candidates = append(candidates, fresh)
 	waitForEditor, earlierDraft := false, false
 	for _, candidate := range candidates {
 		if candidate == fresh && waitForEditor {
@@ -332,8 +329,7 @@ func (p *passageView) readLocal(savedOnly bool) {
 		if err == nil {
 			err = json.Unmarshal(data, &saved)
 		}
-		if (saved.Recipient != nil && !saved.Recipient.valid(p.ref)) ||
-			savedOnly && (err != nil || saved.Recipient == nil || !saved.Recipient.valid(p.ref)) {
+		if saved.Recipient != nil && !saved.Recipient.valid(p.ref) {
 			lock.Close()
 			continue
 		}

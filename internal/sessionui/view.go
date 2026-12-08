@@ -317,7 +317,7 @@ func (m *model) View() tea.View {
 			hint, _ := m.paneHint(statusHintRoom(p.width, count))
 			view.Content = p.markManagedPane(view.Content, region, choice, m.render([]line{statusHints(hint, count, p.width)}))
 		}
-		if !m.terminalLent && !m.rail.state.StageKeys {
+		if !m.rail.state.StageKeys {
 			scope = p.displayedFocusTarget()
 		}
 		if len(painted.lines) == 0 {

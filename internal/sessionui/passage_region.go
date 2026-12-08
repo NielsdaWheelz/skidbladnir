@@ -174,7 +174,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		p.latest = r.page
 		if p.journal == "" && !p.localUnavailable && p.workCurrent && p.latest.Editor != nil {
-			p.readLocal(false)
+			p.readLocal()
 		}
 		p.rememberRecipient()
 		if p.answer != nil && p.answer.ResponseMode == "message" && p.answerManaged && next.Activity != "offline" {

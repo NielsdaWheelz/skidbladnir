@@ -119,8 +119,7 @@ type model struct {
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
 	keepFullHistory       map[api.ReviewThreadRef]bool
-	readerTTY             *readerTerminal
-	terminalLent          bool
+	standalone            bool
 	side                  side
 	inventoryLanes        []*inventoryLane
 	notificationLane      lane
@@ -177,7 +176,7 @@ func (m *model) initRoster() {
 }
 
 func (m *model) Init() tea.Cmd {
-	if m.readerTTY != nil {
+	if m.standalone {
 		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
 	}
 	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput())
@@ -316,7 +315,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if command, handled := m.updateReader(message); handled {
 		return m, command
 	}
-	if m.readerTTY != nil {
+	if m.standalone {
 		switch message.(type) {
 		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:

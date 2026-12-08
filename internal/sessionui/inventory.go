@@ -184,7 +184,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
 			m.forgetContext(index)
 		}
-		if p := m.managed; p != nil && !m.terminalLent {
+		if p := m.managed; p != nil {
 			p.observeInventoryCWD(m.peers[index])
 		}
 		owner.ready = nil
@@ -195,7 +195,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 		trailing = m.refreshInventory(index, false)
 	}
 	var browser tea.Cmd
-	if current && m.readerTTY == nil && !m.blurred {
+	if current && !m.standalone && !m.blurred {
 		browser = tea.Batch(m.refreshBrowserWork(m.peers[index].Machine), m.refreshSavedBrowser())
 	}
 	return tea.Batch(trailing, m.readContext(index), browser)

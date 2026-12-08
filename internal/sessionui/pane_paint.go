@@ -33,7 +33,7 @@ func (m *model) paneControls(painted paintedBrowser, use func(line, int, navRegi
 
 func (m *model) paintPaneFrame(painted paintedBrowser) navFrame {
 	var frame navFrame
-	if m.terminalLent || m.paneModal() || m.managed == nil && m.rail.visit == nil {
+	if m.paneModal() || m.managed == nil && m.rail.visit == nil {
 		return frame
 	}
 	binding := m.currentPaneBinding()

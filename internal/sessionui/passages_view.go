@@ -188,6 +188,7 @@ type passageView struct {
 	name                             string
 	profile                          string
 	cwd                              string
+	inventoryCWD                     string
 	previous                         *passageHistory
 	leave                            func() tea.Msg
 	stateDir                         string

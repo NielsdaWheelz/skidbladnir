@@ -330,9 +330,6 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 		}
 	}
 	m.cancelReaderOpen()
-	if m.rail.client == nil {
-		return m.directTerminal(target)
-	}
 	tab := number
 	if tab == 0 {
 		tab = m.currentTab()

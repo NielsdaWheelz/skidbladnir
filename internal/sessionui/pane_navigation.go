@@ -171,9 +171,6 @@ func (s paneSelection) step(key paneGesture, frame navFrame) (paneSelection, pan
 }
 
 func (m *model) currentPaneBinding() navBinding {
-	if m.terminalLent {
-		return nil
-	}
 	if p := m.managed; p != nil {
 		attached := navManaged{reader: p, epoch: p.latest.Epoch, focus: p.focus}
 		if d := p.terminalDrawer; d != nil && d.mode == "live" {

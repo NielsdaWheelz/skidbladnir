@@ -59,23 +59,6 @@ func (m *model) waitForPaneInput() tea.Cmd {
 }
 
 func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
-	if released, ok := message.(readerTerminalReleased); ok {
-		if tty := m.readerTTY; tty != nil && tty.loan != nil && tty.loan == released.loan {
-			return m.lendReaderTerminal(released.loan.target, released.loan, released.err), true
-		}
-		return nil, true
-	}
-	if tty := m.readerTTY; tty != nil && tty.loan != nil {
-		switch message.(type) {
-		case tea.KeyPressMsg, tea.PasteMsg:
-			tty.loan.ignored = true
-			return nil, true
-		case tea.KeyReleaseMsg, tea.MouseMsg:
-			return nil, true
-		case tea.BlurMsg:
-			tty.loan.revoked = true
-		}
-	}
 	if o := m.navOpening; o != nil {
 		if d, ok := o.destination.(paneManagedOpening); ok {
 			var refusal string
@@ -90,7 +73,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			}
 			if refusal != "" {
 				m.failPaneReader(d.request, refusal)
-				if m.readerTTY != nil && m.managed == nil {
+				if m.standalone && m.managed == nil {
 					return tea.Quit, true
 				}
 				switch message.(type) {
@@ -110,7 +93,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			m.navRoute.prefix = false
 		}
 	}
-	if m.readerTTY != nil && m.managed == nil {
+	if m.standalone && m.managed == nil {
 		return tea.Quit, true
 	}
 	switch input := message.(type) {
@@ -133,7 +116,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			m.navOpening.ignored = true
 			return nil, true
 		}
-		if m.paneModal() || m.terminalLent {
+		if m.paneModal() {
 			return nil, false
 		}
 		if m.nav == nil {
@@ -368,7 +351,7 @@ func (m *model) resumePane(binding navBinding) tea.Cmd {
 	}
 	m.endPaneRoute(compositor.NavYield)
 	m.fail("the pane that yielded has ended")
-	if m.readerTTY != nil && m.managed == nil {
+	if m.standalone && m.managed == nil {
 		return tea.Quit
 	}
 	return nil

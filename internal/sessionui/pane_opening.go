@@ -113,8 +113,8 @@ func (m *model) failPaneReader(open *readerOpen, message string) {
 		if o.start == nil {
 			m.finishPaneOpening(o)
 			m.hideReader()
-			if m.readerTTY != nil && o.refusal != "" {
-				m.readerTTY.err = errors.New(o.refusal)
+			if m.standalone && o.refusal != "" {
+				m.rail.err = errors.New(o.refusal)
 			}
 		}
 	} else if message != "" {
@@ -205,7 +205,7 @@ func (o *paneOpening) readerChanged(p *passageView) bool {
 func (m *model) paneReaderReady(o *paneOpening) bool {
 	d, managed := o.destination.(paneManagedOpening)
 	p := m.managed
-	if !managed || p == nil || d.request.reader != p || o.revoked || m.terminalLent ||
+	if !managed || p == nil || d.request.reader != p || o.revoked ||
 		p.width < 12 || p.height < readerRows || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
 		return false
 	}
@@ -250,18 +250,13 @@ const paneFrameTitle = "skid-private-pane-frame:"
 // the terminal bytes, then admit keys only once the write has succeeded.
 type paneOutput struct {
 	*os.File
-	written      atomic.Uint64
-	failed       atomic.Uint64
-	statusFrame  atomic.Uint64
-	lendingFocus atomic.Bool
+	written     atomic.Uint64
+	failed      atomic.Uint64
+	statusFrame atomic.Uint64
 }
 
 func (output *paneOutput) Write(data []byte) (int, error) {
 	length := len(data)
-	if output.lendingFocus.Load() && bytes.Contains(data, []byte(ansi.ResetModeFocusEvent)) {
-		// The native opening still consumes focus-out across this handoff.
-		data = bytes.ReplaceAll(data, []byte(ansi.ResetModeFocusEvent), nil)
-	}
 	head, frame, marked := bytes.Cut(data, []byte("\x1b]2;"+paneFrameTitle))
 	if !marked {
 		reset := []byte(ansi.SetWindowTitle(""))

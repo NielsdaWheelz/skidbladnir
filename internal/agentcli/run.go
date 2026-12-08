@@ -252,9 +252,8 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   has no text or references, even with files attached. ctrl+c dismisses the
   foreground interaction or asks to stop the current turn.
   ctrl+b then d detaches the whole visit and leaves the agent running.
-  ctrl+] selects work when the managed sidebar is visible. tab and shift+tab
-  cycle, enter activates the marked item, and esc resumes the reader.
-  with work alone, ctrl+] goes back from a quote or side chat or leaves chat.
+  ctrl+right opens held selections. with work alone, ctrl+] goes back from a
+  quote or side chat, or leaves the chat.
   in a native terminal, ctrl+] then d leaves the visit.
   ctrl+] twice sends one literal ctrl+].
   ctrl+b then x in a managed chat asks to close the session and its descendants.
@@ -1724,7 +1723,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			}
 			if _, managed := parsed.live.Binding.(api.ManagedBinding); managed && parsed.shellPane == "" {
 				view := fleetclient.ObservedLifecycleLaunch(*parsed.live, "", "", "")
-				if err := sessionui.RunManaged(ctx, client, view.Session.Ref.Reference, &view.Session, stdin.(*os.File), stdout.(*os.File)); err != nil {
+				if err := sessionui.RunManaged(ctx, client, view.Session, stdin.(*os.File), stdout.(*os.File)); err != nil {
 					fmt.Fprintln(stderr, err)
 					return 1
 				}

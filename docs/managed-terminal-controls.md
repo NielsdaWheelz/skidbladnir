@@ -31,7 +31,7 @@ in the browser, enter opens a live chat or shell in the current numbered tab. sh
 | ctrl+b then x | in managed chat, show the viewed session and its descendants and ask whether to close them. the same confirmation applies to a session with no children. |
 | ctrl+f / ctrl+↑ | find in the whole retained conversation / focus messages for keyboard navigation, even during a turn |
 
-with a visible managed shelf or desktop tab strip, `ctrl+]` selects work. `tab` and `shift+tab` cycle visible regions. `enter` activates the selected item and `esc` returns to the reader. with work alone, `ctrl+]` follows the existing back or leave action.
+in the browser, `ctrl+]` selects work when another pane region is available. `tab` and `shift+tab` cycle visible regions. `enter` activates the selected item and `esc` returns to the reader. with work alone, `ctrl+]` follows the existing back or leave action.
 
 inside a native terminal visit, `ctrl+]` then `d` returns to the desktop list or standalone caller. press `ctrl+]` twice to send it to the foreground program. tab and close controls are in skid chrome. [native controls](native-terminal-controls.md)
 

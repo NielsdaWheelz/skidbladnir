@@ -51,11 +51,6 @@ func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true})
 }
 
-// RunHandoff accepts input only after the first frame of a different terminal.
-func RunHandoff(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
-	return run(ctx, client, target, input, output, stageOptions{opening: true, reservePrefix: true})
-}
-
 // RunStage reports stage presentation and a rejected resize to the compositor.
 func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, navigation *compositor.NavWire, opening bool, onPresent func() error, onResizeRejected func(bool) error) Result {
 	return run(ctx, client, target, input, output, stageOptions{navigation: navigation, opening: opening, onPresent: onPresent, onResizeRejected: onResizeRejected, reservePrefix: true})
