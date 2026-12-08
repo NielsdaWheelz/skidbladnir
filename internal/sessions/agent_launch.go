@@ -293,7 +293,8 @@ func decodeBirth(id string, data []byte) (agentBirth, error) {
 		return birth, errors.New("invalid native assignment claim")
 	}
 	if input := birth.Receipt.FirstInputID; input != "" && (!api.ValidUUID(input) || birth.Provider != agentruntime.ProviderAntigravity.String() ||
-		birth.Receipt.Interface != api.LaunchNative || birth.Receipt.State == "reattached" || birth.Assignment != nil || birth.Conversation != nil || birth.Settings == nil) {
+		birth.Receipt.Interface != api.LaunchNative || birth.Receipt.State == "reattached" || birth.Assignment != nil || birth.Settings == nil || !birth.Settings.ActiveAntigravity ||
+		birth.Conversation != nil && (birth.Receipt.State != "created" || birth.Conversation.Thread != birth.ResumeThread || !birth.matchesConversation(*birth.Conversation))) {
 		return birth, errors.New("invalid native first input claim")
 	}
 	if root := birth.FirstInputRoot; (root != nil) != (birth.Receipt.FirstInputID != "" && birth.Receipt.State == "created") ||

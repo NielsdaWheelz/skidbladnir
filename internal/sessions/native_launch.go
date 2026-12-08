@@ -80,7 +80,7 @@ func (m *Manager) observedNativeVisit(ctx context.Context, provider agentruntime
 		return account, agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID), err
 	}
 	sample, found := agynative.Read(terminal, pane, foreground.PID, foreground.StartIdentity)
-	if !found || sample.Login == "" {
+	if !found {
 		return "", "", errWriterUnavailable
 	}
 	key := agentruntime.MatchProfile(m.Profiles(), provider, env)
@@ -91,7 +91,7 @@ func (m *Manager) observedNativeVisit(ctx context.Context, provider agentruntime
 			return active, sample.Status.ConversationID, nil
 		}
 	}
-	if !ok || !strings.EqualFold(profile.AccountEmail, sample.Login) {
+	if !ok || sample.Login == "" || !strings.EqualFold(profile.AccountEmail, sample.Login) {
 		return "", "", errWriterUnavailable
 	}
 	account, err := agentruntime.AccountScope(profile)
@@ -128,8 +128,16 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		return refuse("workspace_unavailable")
 	}
 	b.Provider = profile.Provider.String()
+	activeOwner := profile.Provider == agentruntime.ProviderAntigravity && (ti.nativeFirstInput || original != nil && original.ActiveAntigravity)
+	if activeOwner && !r.RunAs.UsesSelectedLogin() {
+		return refuse("account_unverified")
+	}
 	if profile.Provider != "" {
-		b.Account, err = agentruntime.AccountScope(profile)
+		scope := agentruntime.AccountScope
+		if activeOwner {
+			scope = agentruntime.ActiveAntigravityScope
+		}
+		b.Account, err = scope(profile)
 		if err != nil {
 			return refuse("account_unavailable")
 		}
@@ -138,7 +146,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if err != nil {
 		return refuse(err.Error())
 	}
-	if ti.nativeFirstInput {
+	if activeOwner {
 		// A shell child can be replaced without changing tmux's pane PID.
 		// This birth makes stock the root that the held input queue guards.
 		command = "exec " + command
@@ -244,10 +252,15 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		}
 		claim = agentWriter{Conversation: owner, Boot: boot, LaunchID: id, NativeGeneration: id, Journal: held.retainedJournal()}
 	}
+	routeThread := b.ResumeThread
+	if activeOwner {
+		// Exact settings and the proved saved address have separate owners.
+		routeThread = ""
+	}
 	b.Settings = &agentLaunchSettings{
-		Profile: r.Profile, CWD: cwd, Model: r.Model, Effort: r.Effort,
+		Profile: r.Profile, CWD: cwd, Model: r.Model, Effort: r.Effort, ActiveAntigravity: activeOwner,
 		CommandDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(command))),
-		RouteDigest:   launchRouteDigest(api.LaunchNative, profile, b.Account, b.ResumeThread),
+		RouteDigest:   launchRouteDigest(api.LaunchNative, profile, b.Account, routeThread),
 	}
 	if original != nil && !original.matches(*b.Settings) {
 		return refuse("original_launch_settings_changed")
@@ -299,7 +312,7 @@ func (m *Manager) activeAntigravityWriter(ctx context.Context, account, thread s
 		return false, err
 	}
 	for _, held := range writers {
-		if !held.Conversation.MatchesAccount(agentruntime.ProviderAntigravity.String(), account) ||
+		if held.NativeGeneration != "" || !held.Conversation.MatchesAccount(agentruntime.ProviderAntigravity.String(), account) ||
 			m.previousWriterExited(held, boot) {
 			continue
 		}
@@ -418,7 +431,17 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *
 		if err != nil || f == nil || a.Provider.String() != c.Provider || a.WorkerSocket != "" {
 			return b.Receipt
 		}
-		account, thread, err := m.observedNativeConversation(ctx, a.Provider, env, *f, target.IdentityToken, target.PaneID)
+		activeScope := ""
+		if b.Settings != nil && b.Settings.ActiveAntigravity {
+			activeScope = c.Account
+			// Stock can publish the requested UUID before loading its account,
+			// model or composer. The UUID alone is not an opened receiver.
+			sample, ok := agynative.Read(target.IdentityToken, target.PaneID, f.PID, f.StartIdentity)
+			if !ok || !sample.Ready() {
+				return b.Receipt
+			}
+		}
+		account, thread, err := m.observedNativeVisit(ctx, a.Provider, env, *f, target.IdentityToken, target.PaneID, activeScope)
 		if err != nil || account != c.Account {
 			return b.Receipt
 		}
