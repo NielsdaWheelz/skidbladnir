@@ -95,7 +95,7 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		value.Failure = failure
 		return success(value)
 	}
-	launch := client.managedStart(ctx, request)
+	launch := client.launchAt(ctx, caps, request)
 	if !launch.OK {
 		value.Failure = launch.Error
 		if launch.Error.ActionID != "" {
@@ -116,7 +116,7 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		}
 		observe := request
 		observe.ID, observe.Observe = birth.Operation.String(), true
-		if result := client.managedStart(ctx, observe); result.OK {
+		if result := client.launchAt(ctx, caps, observe); result.OK {
 			birth = result.Value.(ManagedLaunch)
 		}
 	}

@@ -185,10 +185,11 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	if request.ParentHandle != "" || (request.Parent != nil && request.LiveParent == nil) {
-		return Failed("SessionIdentityMismatch", "not_sent")
+	caps, err := client.LifecycleCapabilities(ctx, host.Machine)
+	if err != nil {
+		return reviewFailure(err)
 	}
-	return client.launchIndependent(ctx, host, request.ID, request.AgentLaunch(), request.LiveParent, request.Observe)
+	return client.launchAt(ctx, caps, request)
 }
 
 // CheckAgentLaunch verifies the execution host before a caller claims a parent

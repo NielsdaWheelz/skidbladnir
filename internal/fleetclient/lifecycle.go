@@ -282,16 +282,16 @@ func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, dest
 	return admission, nil
 }
 
-func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in api.AgentLaunchRequest, parent *api.LiveTarget, observe bool) Result {
-	caps, err := c.LifecycleCapabilities(ctx, host.Machine)
-	if err != nil {
-		return reviewFailure(err)
+func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, request Request) Result {
+	if request.ParentHandle != "" || request.Parent != nil && request.LiveParent == nil {
+		return Failed("SessionIdentityMismatch", "not_sent")
 	}
-	key, scoped := api.ParseOperationKey(id)
+	in, parent := request.AgentLaunch(), request.LiveParent
+	key, scoped := api.ParseOperationKey(request.ID)
 	if !scoped {
 		return Failed("select_original_operation", "not_sent")
 	}
-	if observe {
+	if request.Observe {
 		receipt, err := c.GetLifecycleLaunch(ctx, caps, key)
 		if err == nil && parent != nil && (receipt.Placement == nil || receipt.Placement.Parent != *parent) {
 			return Failed("SessionIdentityMismatch", "not_sent")
