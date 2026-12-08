@@ -1,6 +1,8 @@
-# native agy first-message delivery remains unqualified
+# deploy the qualified native agy first-message reader
 
-ordinary native starts can open the owned terminal. sending the user's saved draft as the exact first turn still needs one provider-owned delivery path and a stock archive witness. preserve the draft until that witness exists. [parity contract](../agy-session-parity.md)
+the isolated candidate sent one native first turn to stock 1.5.26 through the process that owned the held terminal. the signed stock journey verified the exact multiline input in both archive copies, observed the original admitted operation after a lost reply, refused changed bytes and a replaced foreground, and released the terminal after proof. the installed reader still lacks this archive method.
+
+deploy the pinned provider-runtime reader and composed skid gateway together before qualifying the fleet. verify the executable digest at the host boundary. the earlier startup-argument route is still unavailable. [parity contract](../agy-session-parity.md)
 
 on macbook, stock 1.5.26 documents and accepts `--prompt-interactive` as a startup argument. the deployed launch router refuses that argument with exit 64. a disposable probe invoked the stock flag directly and observed its exact fixture marker in the agy process arguments. the os sandbox denied network access and writes to the enrolled home. settings and existing histories were protected. the probe did not send a provider prompt. the receipt and repro are in `~/.local/state/dev-server/evidence/agy-parity-native-target`. [stock flag contract](https://antigravity.google/docs/cli/reference/)
 
