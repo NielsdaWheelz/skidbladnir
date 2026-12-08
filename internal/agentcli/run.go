@@ -353,7 +353,8 @@ skid close REF --id OPERATION_KEY [--observe]
   --json or redirected input/output previews the targets. a single leaf closes.
   --terminal-only closes without interrupting. closure may leave shared or
   remote work running.
-  --id continues a previously confirmed branch. --observe only reads its receipt.
+  --id continues a previously confirmed branch. --observe only reads a receipt.
+  a preview key has no confirmation and can only be observed.
 `},
 	{"read", `skid read HANDLE [--max-bytes N]
   bounded rendered terminal text, at most N bytes (1-32768, default 16384).

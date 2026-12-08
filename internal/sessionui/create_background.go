@@ -308,6 +308,7 @@ func (m *model) openLaunchResult(run *desktopLaunch, i int) tea.Cmd {
 		m.clearDirectorySearch()
 	}
 	value := fleetclient.ObservedLifecycleLaunch(row.Live, name, options.CWD, label)
+	value.Label = m.peers[index].Label
 	return m.adoptCreated(index, value)
 }
 
@@ -553,8 +554,13 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 				if !run.draft.Foreground {
 					return m.openLaunchResult(run, v.index), true
 				}
-				if m.fold.kind == foldDraft && m.form.agentLaunch == run.draft.ID && (v.row.State == "refused" || v.row.State == "created") {
-					return m.settleForegroundLaunch(run), true
+				if m.fold.kind == foldDraft && m.form.agentLaunch == run.draft.ID {
+					if v.row.State == "refused" || v.row.State == "created" {
+						return m.settleForegroundLaunch(run), true
+					}
+					if v.row.Reason != "" {
+						m.inform("check launch · " + displaytext.SingleLine(v.row.Reason))
+					}
 				}
 			}
 			break
