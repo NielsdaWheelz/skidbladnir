@@ -17,43 +17,48 @@ type TerminalVisit struct {
 	rootPID int
 }
 
+// observeTerminalSession reads the selected workspace and its pane owners
+// without resolving detached conversations or normalizing inventory metadata.
+func (manager *Manager) observeTerminalSession(ctx context.Context, id, identity string) (Session, tmuxclient.InventoryRow, error) {
+	server, row, err := manager.resolve(ctx, id, identity)
+	if err != nil {
+		return Session{}, tmuxclient.InventoryRow{}, err
+	}
+	owners, err := manager.tmux.ReadRawPanes(ctx, server)
+	if err != nil {
+		return Session{}, tmuxclient.InventoryRow{}, ErrTerminalUnavailable
+	}
+	return enrichOwnedSession(server, row, manager.settings.Load(), owners[id]), row, nil
+}
+
 func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane string, binding terminal.Binding) (TerminalVisit, error) {
-	inventory, err := manager.List(ctx)
+	session, _, err := manager.observeTerminalSession(ctx, id, identity)
 	if err != nil {
 		return TerminalVisit{}, err
 	}
-	for _, session := range inventory.Sessions {
-		if session.TmuxID != id {
-			continue
+	if session.ActivePaneID == pane {
+		if session.Agent != nil && session.Agent.WorkerSocket != "" {
+			return TerminalVisit{}, managedworker.ErrSessionProtocol
 		}
-		if session.IdentityToken != identity {
-			return TerminalVisit{}, sessionIdentityMismatch()
+		if session.ForegroundFailed() {
+			return TerminalVisit{}, ErrTerminalUnavailable
 		}
-		if session.ActivePaneID == pane {
-			if session.Agent != nil && session.Agent.WorkerSocket != "" {
-				return TerminalVisit{}, managedworker.ErrSessionProtocol
-			}
-			if session.ForegroundFailed() {
-				return TerminalVisit{}, ErrTerminalUnavailable
-			}
-		}
-		target := TerminalTarget{TmuxID: id, IdentityToken: identity, PaneID: pane}
-		switch selected := binding.(type) {
-		case terminal.ImportedBinding:
-			if session.Open().Kind == "direct" && session.ActivePaneID == pane && session.directRoot == string(selected) {
-				target.Root = string(selected)
-				return TerminalVisit{target: target, binding: selected, rootPID: session.directPID}, nil
-			}
-		case terminal.OwnedBinding:
-			for _, owner := range session.RawPanes {
-				if owner.PaneID == pane && owner.Generation == string(selected) {
-					return TerminalVisit{target: target, binding: selected}, nil
-				}
-			}
-		}
-		return TerminalVisit{}, ErrTerminalTargetChanged
 	}
-	return TerminalVisit{}, sessionNotFound()
+	target := TerminalTarget{TmuxID: id, IdentityToken: identity, PaneID: pane}
+	switch selected := binding.(type) {
+	case terminal.ImportedBinding:
+		if session.Open().Kind == "direct" && session.ActivePaneID == pane && session.directRoot == string(selected) {
+			target.Root = string(selected)
+			return TerminalVisit{target: target, binding: selected, rootPID: session.directPID}, nil
+		}
+	case terminal.OwnedBinding:
+		for _, owner := range session.RawPanes {
+			if owner.PaneID == pane && owner.Generation == string(selected) {
+				return TerminalVisit{target: target, binding: selected}, nil
+			}
+		}
+	}
+	return TerminalVisit{}, ErrTerminalTargetChanged
 }
 
 // OpenTerminal uses the admitted pane even if the active pane changed after

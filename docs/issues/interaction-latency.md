@@ -84,6 +84,20 @@ window and the banked usage detail with a private zero-balance fixture.
 
 ## outstanding 400 ms measurements
 
+the v0.40 maintenance patch scopes exact start, attach and close to the
+selected host and pane. on the macbook, seven exited writer records raised
+the stock attach median to 1,139 ms. the candidate served the first rendered
+marker in 41 ms median and 44 ms worst across ten visits. ten authenticated
+exact closes took at most 230 ms for preview and confirmation combined.
+
+the native start fixture ran the authenticated gateway, pinned tmux and a
+local shell profile. nine warm starts reached a rendered marker within 319 ms.
+the first trial took longer than 400 ms. a held-gateway cli rehearsal verified
+progress during slow start, attach and close on a real pty. cold provider
+startup, wan completion and physical phone touch-to-frame still need separate
+measurements. a handset run resolves the phone gap when it measures from
+each action to progress and from warm attach to the first usable frame.
+
 five launches per version of the desktop browser against two loopback inventory peers measured time to the first useful rows. the control took 115–410 ms and the parent-cycle fix took 176–421 ms. one launch in each set exceeded 400 ms. five samples show the miss and leave its cause open. [desktop parent-cycle rehearsal](https://github.com/NielsdaWheelz/skidbladnir/pull/336)
 
 a follow-up alternated eight launches of each public binary through a real macbook pty with two private loopback peers. at `9e4a876`, the first inventory request arrived in 62–81 ms. its first healthy row appeared in 75–93 ms, median 82 ms. at `d82ab00`, those ranges were 66–365 ms and 77–377 ms. the first execution of the newly built current binary, in a separate trial, showed a healthy row at 321 ms. the earlier misses still have no phase trace.

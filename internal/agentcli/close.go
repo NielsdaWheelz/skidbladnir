@@ -25,7 +25,9 @@ func writeClosePreview(writer io.Writer, targets []fleetclient.CloseTarget, term
 }
 
 func interactiveClose(ctx context.Context, client *fleetclient.Client, parsed command, stdin, stdout *os.File, stderr io.Writer) int {
+	stop := waitStatus(stdout, stderr, "checking close targets…")
 	plan, failure := client.PreviewClose(ctx, parsed.request)
+	stop()
 	if failure != nil {
 		return render(parsed, fleetclient.Result{Error: failure}, stdout, stderr)
 	}
@@ -53,7 +55,9 @@ func closeReviewedPlan(ctx context.Context, client *fleetclient.Client, parsed c
 			return 1, ctx.Err() == nil && err == nil
 		}
 	}
+	stop := waitStatus(stdout, stderr, "closing session…")
 	result := fleetclient.Result{OK: true, Value: client.ConfirmClose(ctx, plan)}
+	stop()
 	return render(parsed, result, stdout, stderr), false
 }
 

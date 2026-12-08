@@ -136,6 +136,27 @@ func knownProfileProvider(provider string) bool {
 
 var profileKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
+func normalizeProfiles(profiles []api.Profile) bool {
+	seen := make(map[string]bool, len(profiles))
+	for i, profile := range profiles {
+		if !profileKeyPattern.MatchString(profile.Key) || strings.TrimSpace(profile.Label) == "" || seen[profile.Key] {
+			return false
+		}
+		seen[profile.Key] = true
+		// A reader may keep an unknown profile visible without offering a launch.
+		modes := make([]api.LaunchMode, 0, len(profile.Interfaces))
+		if knownProfileProvider(profile.Provider) {
+			for _, mode := range profile.Interfaces {
+				if mode.Valid() && (mode == api.LaunchNative || profile.Provider != "") && !slices.Contains(modes, mode) {
+					modes = append(modes, mode)
+				}
+			}
+		}
+		profiles[i].Interfaces = modes
+	}
+	return true
+}
+
 // clientSession projects one gateway session. It keeps only what the client depends on: ids that
 // form a reference, the enums it branches on, the group label, and the agent provider, which the
 // hub republishes in notification foregrounds to the phone's closed enum (NotificationState.kt).
@@ -225,22 +246,8 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || !value.Recovery.Known() {
 			return nil, false
 		}
-		profiles := make(map[string]bool, len(value.Profiles))
-		for i, profile := range value.Profiles {
-			if !profileKeyPattern.MatchString(profile.Key) || strings.TrimSpace(profile.Label) == "" || profiles[profile.Key] {
-				return nil, false
-			}
-			profiles[profile.Key] = true
-			// A reader may keep an unknown profile visible without offering a launch.
-			modes := make([]api.LaunchMode, 0, len(profile.Interfaces))
-			if knownProfileProvider(profile.Provider) {
-				for _, mode := range profile.Interfaces {
-					if mode.Valid() && (mode == api.LaunchNative || profile.Provider != "") && !slices.Contains(modes, mode) {
-						modes = append(modes, mode)
-					}
-				}
-			}
-			value.Profiles[i].Interfaces = modes
+		if !normalizeProfiles(value.Profiles) {
+			return nil, false
 		}
 		if value.Profiles == nil {
 			value.Profiles = []api.Profile{}

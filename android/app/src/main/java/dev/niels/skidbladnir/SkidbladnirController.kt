@@ -1902,27 +1902,24 @@ internal class SkidbladnirController(
         val handle = MachineHandle(open.key.machine)
         val machine = machines[handle]?.machine?.takeUnless { state is SkidbladnirUiState.FleetConnect }
         val read = machine?.let {
-            machines.read(handle) { result ->
-                if (sessionOpen !== open) return@read
+            machines.observe(open.key) { result ->
+                if (sessionOpen !== open) return@observe
                 try {
                     when (result) {
                         is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
                         is GatewayResult.Success -> {
-                            val session = result.value.sessions.singleOrNull {
-                                it.conversationId == open.key.conversationId && it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken &&
-                                    it.activePaneId == open.key.paneId && (open.managed == null || it.managed == open.managed)
-                            }
+                            val session = result.value?.takeIf { open.managed == null || it.managed == open.managed }
                             if (session == null) {
                                 notificationFailure("That pane is no longer available.")
-                                return@read
+                                return@observe
                             }
                             open.decision?.let { decision ->
                                 val reader = reader(SessionTarget(handle, session))
-                                val prompt = reader.noticeRequest(session.agent!!.provider, decision)
-                                if (sessionOpen !== open) return@read
+                                val prompt = session.agent?.let { reader.noticeRequest(it.provider, decision) }
+                                if (sessionOpen !== open) return@observe
                                 if (prompt == null) {
                                     notificationFailure("This request is no longer pending.")
-                                    return@read
+                                    return@observe
                                 }
                                 reader.notificationPrompt = prompt
                             }
@@ -2254,20 +2251,6 @@ internal class SkidbladnirController(
         } ?: return
         val plan = close.plan ?: return
         if (closeActions.pending || close.pending || !machines.canMutate(close.target.machineHandle)) return
-        if (!plan.terminalOnly) {
-            for (member in plan.members) {
-                val handle = member.lifetime.machine
-                val row = (machines[handle]?.inventory as? InventoryState.Fresh)?.observedSessionAt(member.lifetime)
-                if (row == null || row.activePaneId != member.node.target.paneId) {
-                    notificationFailure("Refresh the sessions and review the close targets again.")
-                    return
-                }
-                if (row.agent != null && member.managed == null) {
-                    notificationFailure("This branch includes an agent. Use close terminal only.")
-                    return
-                }
-            }
-        }
         val pending = close.copy(pending = true)
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> current.copy(close = pending)

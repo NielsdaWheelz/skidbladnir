@@ -14,11 +14,12 @@ const ManagedSessionProtocol = "managed-session/3"
 const AgentLaunchProtocol = "agent-launch/1"
 
 type PassageSupport struct {
-	AgentLaunch    string `json:"agentLaunch,omitempty"`
-	Gateway        string `json:"gateway"`
-	Worker         string `json:"worker,omitempty"`
-	ManagedGateway string `json:"managedGateway,omitempty"`
-	ManagedWorker  string `json:"managedWorker,omitempty"`
+	AgentLaunch    string    `json:"agentLaunch,omitempty"`
+	Gateway        string    `json:"gateway"`
+	Worker         string    `json:"worker,omitempty"`
+	ManagedGateway string    `json:"managedGateway,omitempty"`
+	ManagedWorker  string    `json:"managedWorker,omitempty"`
+	Profiles       []Profile `json:"profiles"`
 }
 
 // ReviewTextLimit bounds selection, question and control text in UTF-8 bytes.

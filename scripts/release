@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# usage: scripts/release vMAJOR.MINOR.PATCH
-# builds, signs and verifies one release of the clean tip of canonical main, then
+# usage: scripts/release vMAJOR.MINOR.PATCH [release/v0.40]
+# builds, signs and verifies one release of the clean canonical branch tip, then
 # creates it as a github draft. publication, the pins and published-release follow.
 # scripts run from this reviewed checkout; everything built or shipped comes from a
 # fresh clone of the same SHA.
@@ -13,11 +13,14 @@ refuse() {
   exit 1
 }
 
-[[ "$#" -eq 1 ]] || {
-  printf 'usage: %s vMAJOR.MINOR.PATCH\n' "$0" >&2
+[[ "$#" -ge 1 && "$#" -le 2 ]] || {
+  printf 'usage: %s vMAJOR.MINOR.PATCH [release/v0.40]\n' "$0" >&2
   exit 64
 }
 tag="$1"
+branch="${2:-main}"
+[[ "$branch" == main || "$branch" == release/v0.40 && "$tag" == v0.40.* ]] ||
+  refuse 'The v0.40 maintenance branch can only release v0.40 patches'
 [[ "$(uname -s)/$(uname -m)" == Darwin/arm64 && "${SKIDBLADNIR_MAC_SIGNING_IDENTITY:-}" =~ ^[0-9A-Fa-f]{40}$ ]] ||
   refuse 'release requires the native Darwin arm64 signing host and SKIDBLADNIR_MAC_SIGNING_IDENTITY'
 version="$("$repo_dir/scripts/check-release" --android-version "$tag")"
@@ -29,7 +32,7 @@ public_key="$(openssl pkey -in "$key" -pubout)"
 export JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 
-# source: the clean, unreleased tip of canonical main with hosted verify evidence.
+# source: the clean, unreleased tip of the canonical branch with hosted verify evidence.
 # the immutable check is the first gh call, so broken auth fails here and never
 # reaches the fail-open `gh release view` below.
 cd "$repo_dir"
@@ -39,9 +42,9 @@ case "$(git remote get-url origin)" in
 esac
 [[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]] || refuse 'Release requires a clean worktree and index'
 "$repo_dir/scripts/check-release-repository" immutable
-git fetch --quiet origin main --tags
+git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" --tags
 sha="$(git rev-parse HEAD)"
-[[ "$sha" == "$(git rev-parse origin/main)" ]] || refuse 'Release HEAD is not exact origin/main'
+[[ "$sha" == "$(git rev-parse "refs/remotes/origin/$branch")" ]] || refuse "Release HEAD is not exact origin/$branch"
 # the fetch imported every origin tag (or failed), so this loop also refuses $tag
 # itself, local or on origin. a draft has no tag yet; only github knows it. the
 # highest existing code is the previous release, where the notes' changes start.
@@ -59,7 +62,7 @@ done < <(git tag --list 'v*')
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   refuse "Release already exists and will not be replaced: $tag"
 fi
-run_id="$("$repo_dir/scripts/check-release-repository" run "$sha")"
+run_id="$("$repo_dir/scripts/check-release-repository" run "$sha" "$branch")"
 
 # build from a fresh clone of sha, never the checkout: its ignored files must not ship.
 # staging is private and removed on every exit; -f because git objects are read-only.
@@ -176,7 +179,7 @@ notes="$staging/notes.md"
 # shellcheck disable=SC2016 # markdown code spans are literal.
 {
   printf '# Skíðblaðnir %s\n\n' "$tag"
-  printf -- '- Source: `%s`\n- Verify run: `%s`\n' "$sha" "$run_id"
+  printf -- '- Source: `%s` (%s)\n- Verify run: `%s`\n' "$sha" "$branch" "$run_id"
   printf -- '- Android signer SHA-256: `%s`\n' "$(<"$assets/android-signing-cert.sha256")"
   printf -- '- macOS app signer SHA-256: `%s`\n\n' "$(<"$source_dir/internal/install/mac-signing-cert.sha256")"
   # github merges carry the pull request's title as their body; first-parent keeps main's own merges.
