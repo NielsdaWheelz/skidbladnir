@@ -203,6 +203,10 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	device, _ := r.Context().Value(deviceContextKey{}).(string)
+	kind, _ := r.Context().Value(deviceKindContextKey{}).(string)
+	if kind == "phone" || kind == "computer" {
+		req.Author = &api.ReviewActor{Kind: "author", Device: kind}
+	}
 	if _, err := g.submitManagedDelivery(r.Context(), h, id, device, req); err != nil {
 		reviewError(w, err)
 		return

@@ -595,28 +595,44 @@ class CodexWorker:
                 raise
             return {"blocks": [], "next_cursor": ""}
 
-    async def app_reply(self, native: str, turn: str, item: str) -> dict[str, Any] | None:
-        if native != self.thread_id or self._history_mode(native) != "paginated" or _positional_id(item):
-            return None
+    async def app_items(
+        self, native: str, turn: str, items: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        if native != self.thread_id or self._history_mode(native) != "paginated":
+            return {}
+        requested = {item for item in items if not _positional_id(item)}
+        if not requested:
+            return {}
         try:
             result = await self.client.request(
-                "thread/items/read", {"threadId": native, "turnId": turn, "itemIds": [item]},
-                timeout_seconds=2,
+                "thread/items/read",
+                {"threadId": native, "turnId": turn, "itemIds": sorted(requested)},
+                timeout_seconds=0.25,
             )
         except (CodexAppServerResponseError, CodexConnectionUnavailable, ProtocolDefect):
-            return None
+            return {}
         entries = result.get("data") if isinstance(result, dict) else None
-        if not isinstance(entries, list) or len(entries) != 1:
-            return None
-        entry = entries[0]
-        if (not isinstance(entry, dict) or entry.get("turnId") != turn
-                or entry.get("threadId", native) != native):
-            return None
-        value = entry.get("item")
-        if (not isinstance(value, dict) or value.get("id") != item or not isinstance(value.get("text"), str)
-                or value.get("type") != "plan" and _message(value) != "final"):
-            return None
-        return _row(native, native, turn, value, turn)
+        if not isinstance(entries, list):
+            return {}
+        found = {}
+        for entry in entries:
+            if (
+                not isinstance(entry, dict)
+                or entry.get("turnId") != turn
+                or entry.get("threadId", native) != native
+                or not isinstance(item := entry.get("item"), dict)
+                or not isinstance(ident := item.get("id"), str)
+                or ident not in requested
+                or ident in found
+                or not isinstance(item.get("type"), str)
+            ):
+                return {}
+            found[ident] = entry
+        return {
+            ident: _row(native, native, turn, entry["item"], turn)
+            for ident, entry in found.items()
+            if not entry.get("outputDeferred") and entry["item"].get("status") != "inProgress"
+        }
 
     async def shell_source(self, native: str, turn: str, item: str) -> dict[str, Any] | None:
         try:

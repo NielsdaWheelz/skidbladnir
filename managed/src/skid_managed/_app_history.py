@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -491,6 +492,7 @@ class AppHistory:
         body: str,
         *,
         output_schema: dict[str, Any] | None = None,
+        author: dict[str, str] | None = None,
         digest: str = "",
         app_context: dict | None = None,
         clear_app_context: bool = False,
@@ -519,11 +521,15 @@ class AppHistory:
                     kind = "userMessage" if self.provider == "codex" else "user"
                     row = typed_row(block(self.provider, self.native, turn, item, kind, None, body),
                                     "prompt", {}, actor="author", observed=True)
+                    if author is not None:
+                        row["step"]["actor"] = author
                     self.db.execute(
                         """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                            VALUES (coalesce(?,(SELECT sequence FROM next_message)),?,?,?,?,'user',?,?,'live') ON CONFLICT(session,turn,item,kind)
-                           DO UPDATE SET body=excluded.body""",
-                        (self.reserved_positions.get(item), self.session, turn, item, kind, body, _message_source(row)),
+                           DO UPDATE SET body=excluded.body,source=CASE WHEN ?
+                             THEN json_set(messages.source,'$.step.actor',json_extract(excluded.source,'$.step.actor'))
+                             ELSE messages.source END""",
+                        (self.reserved_positions.get(item), self.session, turn, item, kind, body, _message_source(row), author is not None),
                     )
                     self.reserved_positions.pop(item, None)
                 return True
@@ -874,44 +880,97 @@ class AppHistory:
                 (_json(record), self.session, record["id"], _json(record)),
             )
 
-    async def confirm_codex_reply(
-        self, page: dict, direction: str,
-        read: Callable[[str, str, str], Awaitable[dict[str, Any] | None]],
+    async def confirm_codex_rows(
+        self,
+        page: dict,
+        read: Callable[[str, str, list[str]], Awaitable[dict[str, dict[str, Any]]]],
     ) -> None:
-        """A switched app keeps its own order. Seal its last reply only on matching native evidence."""
-        rows = page["blocks"] if direction == "desc" else reversed(page["blocks"])
-        row = next((r for r in rows if r["source"].get("itemKind") in ("agentMessage", "plan")), None)
-        if row is None or row["sealed"] or row.get("startByte") or row.get("moreInItem"):
+        """Seal this page's native whole items in batches, but only after exact readback."""
+        session, native, account = self.session, self.native, self.account
+        candidates: dict[str, list[dict[str, Any]]] = {}
+        for row in page["blocks"]:
+            source = row["source"]
+            if (
+                not row["sealed"]
+                and not row.get("startByte")
+                and not row.get("moreInItem")
+                and self._root(row)
+                and source["provider"] == self.provider == "codex"
+                and source.get("account", account) == account
+                and not source.get("originThread")
+                and not source.get("displayOnly")
+                and not source.get("exportOnly")
+            ):
+                candidates.setdefault(source["turn"], []).append(row)
+        if not candidates:
             return
-        source = row["source"]
-        if (not self._root(row) or source["provider"] != self.provider or source.get("originThread")
-                or source.get("account", self.account) != self.account):
+        # A prompt owns its observed turn outcome, even when an earlier page shows it.
+        settled = {
+            turn: candidates[turn]
+            for (turn,) in self.db.execute(
+                """SELECT DISTINCT turn FROM messages WHERE session=? AND role='user'
+                   AND turn IN (SELECT value FROM json_each(?))
+                   AND json_extract(source,'$.reviewTurn.id')=turn
+                   AND json_extract(source,'$.reviewTurn.state')='done'""",
+                (session, _json(list(candidates))),
+            )
+        }
+        if not settled:
             return
-        turn = source["turn"]
-        # This fact belongs to the original prompt, which can lie on an earlier page.
-        if not self.db.execute(
-            """SELECT 1 FROM messages WHERE session=? AND turn=? AND role='user'
-               AND json_extract(source,'$.reviewTurn.id')=? AND json_extract(source,'$.reviewTurn.state')='done' LIMIT 1""",
-            (self.session, turn, turn),
-        ).fetchone():
+        try:
+            async with asyncio.timeout(0.25):
+                evidence = await asyncio.gather(
+                    *(
+                        read(native, turn, [row["id"] for row in rows])
+                        for turn, rows in settled.items()
+                    )
+                )
+        except TimeoutError:
             return
-        session, native = self.session, self.native
-        verified = await read(native, turn, row["id"])
-        if ((self.session, self.native) != (session, native)
-                or not verified or item_position(verified) != item_position(row)
-                or verified.get("workId") != turn or verified["source"].get("cutoff") != turn
-                or verified["visibleText"] != row["visibleText"]):
+        if (self.session, self.native, self.account) != (session, native, account):
             return
         with self.db:
-            updated = self.db.execute(
-                """UPDATE messages SET source=json_set(source,'$.cutoff',?)
-                   WHERE session=? AND turn=? AND item=? AND kind=? AND body=?
-                     AND json_extract(source,'$.cutoff') IS NULL""",
-                (turn, self.session, turn, row["id"], source["itemKind"], row["visibleText"]),
-            )
-        if updated.rowcount:
-            source["cutoff"] = turn
-            row["sealed"] = True
+            for (turn, rows), verified in zip(settled.items(), evidence, strict=True):
+                for row in rows:
+                    source = row["source"]
+                    match = verified.get(row["id"])
+                    if (
+                        not match
+                        or item_position(match) != item_position(row)
+                        or match.get("workId") != turn
+                        or match["source"].get("cutoff") != turn
+                        or match["source"].get("displayOnly")
+                        or match["source"].get("exportOnly")
+                        or match["visibleText"] != row["visibleText"]
+                    ):
+                        continue
+                    edits = {
+                        key: match[key] for key in ("codeFiles", "editFiles") if match.get(key)
+                    }
+                    updated = self.db.execute(
+                        """UPDATE messages SET source=json_patch(source,?)
+                           WHERE session=? AND turn=? AND item=? AND kind=? AND body=?
+                             AND json_extract(source,'$.projection')=?
+                             AND json_extract(source,'$.cutoff') IS NULL
+                             AND NOT (coalesce(json_extract(source,'$.displayOnly'),0)
+                                      OR coalesce(json_extract(source,'$.exportOnly'),0))
+                             AND EXISTS (SELECT 1 FROM messages prompt
+                               WHERE prompt.session=messages.session AND prompt.turn=messages.turn AND prompt.role='user'
+                                 AND json_extract(prompt.source,'$.reviewTurn.id')=messages.turn
+                                 AND json_extract(prompt.source,'$.reviewTurn.state')='done')""",
+                        (
+                            _json({"cutoff": turn, **edits}),
+                            session,
+                            turn,
+                            row["id"],
+                            source["itemKind"],
+                            row["visibleText"],
+                            source["projection"],
+                        ),
+                    )
+                    if updated.rowcount:
+                        source["cutoff"] = turn
+                        row.update(sealed=True, **edits)
 
     def timeline(self, cursor: str, direction: str) -> dict[str, Any]:
         """Read the app chronology across original native visits."""
@@ -945,6 +1004,7 @@ class AppHistory:
                 turns[native, turn["id"]] = {**turn, "nativeThread": native}
             step = source.pop("step", None)
             role = source.pop("role", None)
+            edits = {key: files for key in ("codeFiles", "editFiles") if (files := source.pop(key, None))}
             selected = source.pop("detail", None)
             shell_lines = source.pop("shellLines", [])
             figures = source.pop("figures", [])
@@ -976,6 +1036,7 @@ class AppHistory:
                 "source": source,
                 "sealed": bool(source.get("cutoff")),
                 "visibleText": body,
+                **edits,
                 **({"role": role} if role else {}),
                 **({"step": step} if step else {}),
             }
@@ -1077,11 +1138,23 @@ class AppHistory:
                 return {**row, "mcpApp": app}
         if _role(source.get("itemKind", "")) != "user" or not self._root(row):
             return row
+        return self._authored_prompt(row)
+
+    def _authored_prompt(self, row: dict[str, Any]) -> dict[str, Any]:
+        source = row["source"]
         match = self.db.execute(
-            "SELECT body,action FROM authored WHERE session=? AND turn=? AND item=?",
-            (self.session, source["turn"], source["item"]),
+            """SELECT a.body,a.action,json_extract(m.source,'$.step.actor')
+               FROM authored a LEFT JOIN messages m
+               ON m.session=a.session AND m.turn=a.turn AND m.item=a.item AND m.kind=?
+               WHERE a.session=? AND a.turn=? AND a.item=?""",
+            (source["itemKind"], self.session, source["turn"], source["item"]),
         ).fetchone()
-        return {**row, "visibleText": match[0], "authoredAction": match[1]} if match else row
+        if not match:
+            return row
+        result = {**row, "visibleText": match[0], "authoredAction": match[1]}
+        if match[2]:
+            result["step"] = {**(row.get("step") or {"id": row["id"]}), "actor": json.loads(match[2])}
+        return result
 
     def pending_questions(self, group: str = "") -> list[dict]:
         rows = self.db.execute(
@@ -1142,6 +1215,8 @@ class AppHistory:
             return
         source = row["source"]
         kind = source["itemKind"]
+        if _role(kind) == "user":
+            row = self._authored_prompt(row)
         reserved = self.reserved_positions.get(source["item"])
         with self.db:
             _reply_figures.retained(self, row)

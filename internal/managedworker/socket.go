@@ -24,6 +24,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	Author                   *api.ReviewActor            `json:"author,omitempty"`
 	StatusBudgetMS           *int                        `json:"status_budget_ms,omitempty"`
 	LinkedFileIndex          *int                        `json:"linked_file_index,omitempty"`
 	MessageQuestionID        string                      `json:"message_question,omitempty"`

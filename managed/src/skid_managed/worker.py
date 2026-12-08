@@ -209,9 +209,16 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
         "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
         "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
         "attachments", "thread_references", "verified_thread_references", "source_segments", "source_offsets",
-        "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive",
+        "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive", "author",
     }:
         return False
+    if "author" in request:
+        author = request["author"]
+        if not isinstance(author, dict) or author.get("kind") != "author" or not (
+            set(author) == {"kind", "device"} and author["device"] in ("phone", "computer")
+            or set(author) == {"kind", "name"} and author["name"] in ("scheduler", "workflow", "worktree handoff", "pull request watch")
+        ):
+            return False
     if "message_question" in request and (
         not _valid_uuid(request["message_question"]) or request.get("scope") != "note"
         or any(request.get(key) for key in (
@@ -710,6 +717,7 @@ class Worker:
                 and history.admit(
                     action, root, item, body,
                     output_schema=entry.get("output_schema"),
+                    author=entry.get("author"),
                     digest=entry["request_digest"],
                     app_context=entry.get("mcp_context"),
                     clear_app_context=bool(entry.get("fresh_context") and entry.get("automatic") != "schedule"),
@@ -2783,7 +2791,7 @@ class Worker:
 
                 page = history.timeline(cursor, direction)
                 if isinstance(self.provider, CodexWorker):
-                    await history.confirm_codex_reply(page, direction, self.provider.app_reply)
+                    await history.confirm_codex_rows(page, self.provider.app_items)
                 return page
             page = await self.provider.page(cursor, direction)
             if history is not None:

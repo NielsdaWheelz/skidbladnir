@@ -135,10 +135,12 @@ func entries(page api.ReviewPage) []entry {
 			steps[key] = f
 			turn.ticks = append(turn.ticks, f)
 		}
-		if s.Verb != "" {
+		// A result can identify its call without knowing the original verb or object.
+		genericResult := s.Verb == api.ReviewCall && f.Verb != "" && f.Verb != api.ReviewCall
+		if s.Verb != "" && !genericResult {
 			f.Verb = s.Verb
 		}
-		if s.Object != "" {
+		if s.Object != "" && !genericResult {
 			f.Object = displaytext.SingleLine(s.Object)
 			if page.WorkspaceCWD != "" && (f.Verb == "read" || f.Verb == "edit" || f.Verb == "write") {
 				f.Object = strings.TrimPrefix(f.Object, workspace)
