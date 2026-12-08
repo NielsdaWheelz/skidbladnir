@@ -137,8 +137,11 @@ func (t *readerTerminal) resumeInput() error {
 	return nil
 }
 
-func (t *readerTerminal) resumeParkedInput() error {
+func (t *readerTerminal) resumeParkedInput(escaped bool) error {
 	t.inputMu.Lock()
+	if escaped {
+		t.reviewInput.EscapeHandled()
+	}
 	_, err := t.reviewInput.Park(t.ctx, t.input, nil)
 	t.inputMu.Unlock()
 	if err != nil {
@@ -193,7 +196,7 @@ func RunNativeLaunch(ctx context.Context, client *fleetclient.Client, target api
 		}
 		v := &visitLaunch{target: target}
 		if clone {
-			seed, refusal := m.launchSeed(target, false)
+			seed, refusal := m.launchSeed(target, false, nil)
 			if refusal != "" {
 				v.status = refusal
 			} else {

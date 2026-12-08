@@ -138,7 +138,7 @@ func (m *model) finishPaneOpening(o *paneOpening) {
 	if o.input != nil {
 		o.input()
 		o.input = nil
-		if err := m.inputTTY.resumeParkedInput(); err != nil {
+		if err := m.inputTTY.resumeParkedInput(false); err != nil {
 			m.inputTTY.err, m.rail.err = err, err
 		}
 	}

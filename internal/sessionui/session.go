@@ -319,7 +319,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 				next = tea.Batch(next, m.paintLaunchKeys(v))
 			}
 			if previousFold == foldDraft && m.fold.kind == foldNone && !v.key.Valid() {
-				next = tea.Batch(next, m.leaveVisitLaunch(""))
+				key, _ := message.(tea.KeyPressMsg)
+				next = tea.Batch(next, m.leaveVisitLaunch("", key.String() == "esc"))
 			}
 		}
 		m.reconcileShelfRoom()

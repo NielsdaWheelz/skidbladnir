@@ -128,7 +128,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		if v := m.launchVisit; v != nil && v.park != nil {
 			cmd := m.finishMovement(input)
 			if input.err != nil {
-				return tea.Batch(cmd, m.leaveVisitLaunch("could not park terminal")), true
+				return tea.Batch(cmd, m.leaveVisitLaunch("could not park terminal", false)), true
 			}
 			return tea.Batch(cmd, m.settleNativeLaunch(v)), true
 		}

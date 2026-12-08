@@ -67,6 +67,14 @@ func (r *ReviewInput) ReturnToWork() func([]byte) []byte {
 // can already be queued in the decoder when an earlier x opens a review.
 func (r *ReviewInput) Track(data []byte) { r.acquire(data, 0, true, nil) }
 
+// EscapeHandled retires a bare Escape the old UI already dispatched. Keep
+// recognizing a late paste opener without eating the next ordinary key.
+func (r *ReviewInput) EscapeHandled() {
+	if bytes.Equal(r.keys.framing, []byte{0x1b}) {
+		_ = r.keys.expired()
+	}
+}
+
 // WorkYHandled accounts for one unmodified y press dispatched to the working
 // UI, including a raw tty's indistinguishable repeat. Skip reported repeats.
 func (r *ReviewInput) WorkYHandled() {

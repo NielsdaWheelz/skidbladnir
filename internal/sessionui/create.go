@@ -145,18 +145,18 @@ func (m *model) openNewDraft() tea.Cmd {
 	return m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, false)
 }
 
-func (m *model) launchSeed(target api.LiveTarget, drawer bool) (createForm, string) {
+func (m *model) launchSeed(target api.LiveTarget, drawer bool, origin navBinding) (createForm, string) {
 	const unavailable = "setup unavailable"
 	if !target.Valid() {
 		return createForm{}, unavailable
 	}
 	peer := m.createWorld().peer(target.Address.Host)
 	if peer == nil || !peer.OK || peer.LifecycleAuthority == nil || peer.LifecycleAuthority.Enrollment != target.Address.Enrollment {
-		return createForm{}, unavailable
+		return createForm{}, unavailable + " · machine observation unavailable"
 	}
 	index := slices.IndexFunc(peer.Sessions, func(s fleetclient.Session) bool { return slices.Contains(s.LiveTargets, target) })
 	if index < 0 {
-		return createForm{}, unavailable
+		return createForm{}, unavailable + " · session not listed at its exact binding"
 	}
 	session := peer.Sessions[index]
 	if session.Connection != nil {
@@ -172,7 +172,15 @@ func (m *model) launchSeed(target api.LiveTarget, drawer bool) (createForm, stri
 		return seed, ""
 	}
 	profile := session.LaunchProfile
-	if agent := session.Agent; agent != nil {
+	if read, ok := origin.(navManaged); ok {
+		binding, managed := target.Binding.(api.ManagedBinding)
+		writer := read.reader.latest.Target
+		if !managed || writer == nil || read.epoch != binding.Epoch || writer.Thread != binding.Conversation ||
+			writer.Account != binding.Account.Scope() || writer.Session.Machine != target.Address.Host {
+			return createForm{}, unavailable + " · focused writer changed"
+		}
+		profile = writer.Profile
+	} else if agent := session.Agent; agent != nil {
 		if profile != "" && agent.Profile != "" && profile != agent.Profile {
 			return createForm{}, unavailable
 		}
@@ -192,7 +200,7 @@ func (m *model) launchSeed(target api.LiveTarget, drawer bool) (createForm, stri
 	p := seed.profile(m.createWorld())
 	if p.Key == "" || !p.Supports(a.mode) || p.Provider != "" && !api.ValidSHA256(p.AccountScope) ||
 		session.Agent != nil && session.Agent.Provider != p.Provider {
-		return createForm{}, unavailable
+		return createForm{}, unavailable + " · launch profile unavailable"
 	}
 	if !a.matchesCopiedAccount(p) {
 		return createForm{}, "profile account changed · use new session"
@@ -202,7 +210,7 @@ func (m *model) launchSeed(target api.LiveTarget, drawer bool) (createForm, stri
 
 func (m *model) openSeededDraft(seed createForm, cwd string) tea.Cmd {
 	if path, _, _ := parseDirectoryDraft(cwd); path != cwd || !strings.HasPrefix(path, "/") {
-		m.refuse("setup unavailable")
+		m.refuse("setup unavailable · directory not proved")
 		return nil
 	}
 	if refusal := m.foldRoom(fold{kind: foldDraft, seeded: true}); refusal != "" {

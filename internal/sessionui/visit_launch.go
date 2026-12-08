@@ -81,10 +81,10 @@ func (m *model) settleNativeLaunch(v *visitLaunch) tea.Cmd {
 	v.park = nil
 	if v.parkAck == compositor.NavLost {
 		v.origin = nil
-		return m.leaveVisitLaunch("session changed · terminal input ended")
+		return m.leaveVisitLaunch("session changed · terminal input ended", false)
 	}
 	if v.parkAck != compositor.NavParked || !m.launchOriginCurrent(v) || m.rail.state.StageKeys || !m.rail.state.Zoomed || !m.rail.state.Focused {
-		return m.leaveVisitLaunch("could not park terminal input")
+		return m.leaveVisitLaunch("could not park terminal input", false)
 	}
 	return m.openVisitDraft(v)
 }
@@ -95,7 +95,7 @@ func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, d
 	}
 	v := &visitLaunch{origin: origin, target: target, park: park}
 	if clone {
-		seed, refusal := m.launchSeed(target, drawer)
+		seed, refusal := m.launchSeed(target, drawer, origin)
 		if refusal != "" {
 			m.fail(refusal)
 			return nil
@@ -128,7 +128,7 @@ func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 
 func (m *model) showVisitDraft(v *visitLaunch, cmd tea.Cmd) tea.Cmd {
 	if m.fold.kind != foldDraft {
-		return m.leaveVisitLaunch("")
+		return m.leaveVisitLaunch("", false)
 	}
 	return tea.Batch(cmd, m.paintLaunchKeys(v))
 }
@@ -182,7 +182,7 @@ func (m *model) launchOriginCurrent(v *visitLaunch) bool {
 	return v.origin == nil || m.currentPaneBinding() == v.origin
 }
 
-func (m *model) leaveVisitLaunch(reason string) tea.Cmd {
+func (m *model) leaveVisitLaunch(reason string, escaped bool) tea.Cmd {
 	v := m.launchVisit
 	m.launchVisit = nil
 	if v.cancelPaint != nil {
@@ -193,7 +193,7 @@ func (m *model) leaveVisitLaunch(reason string) tea.Cmd {
 		t.err = err
 		return tea.Quit
 	}
-	if err := t.resumeParkedInput(); err != nil {
+	if err := t.resumeParkedInput(escaped); err != nil {
 		t.err = err
 		return tea.Quit
 	}
@@ -236,10 +236,10 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 				v.status = "setup unavailable · esc returns"
 				return nil, true
 			}
-			return m.leaveVisitLaunch("setup unavailable"), true
+			return m.leaveVisitLaunch("setup unavailable", false), true
 		}
 		if !m.launchOriginCurrent(v) {
-			return m.leaveVisitLaunch("session changed"), true
+			return m.leaveVisitLaunch("session changed", false), true
 		}
 		return m.showVisitDraft(v, m.openSeededDraft(*v.seed, msg.result.CWD)), true
 	case launchKeys:
@@ -253,11 +253,11 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		}
 		if !m.launchOriginCurrent(v) && !v.key.Valid() {
 			m.closeFold()
-			return m.leaveVisitLaunch("session changed"), true
+			return m.leaveVisitLaunch("session changed", false), true
 		}
 		if msg.input.Blurred && !v.key.Valid() {
 			m.closeFold()
-			return m.leaveVisitLaunch("window lost focus"), true
+			return m.leaveVisitLaunch("window lost focus", false), true
 		}
 		v.ignored = v.ignored || msg.input.Ignored
 		v.revoked = v.revoked || msg.input.Blurred
@@ -290,11 +290,11 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		if msg.String() == "esc" && m.fold.kind == foldNone {
-			return m.leaveVisitLaunch(""), true
+			return m.leaveVisitLaunch("", true), true
 		}
 		if msg.String() == "esc" && v.key.Valid() && m.fold.kind == foldDraft {
 			v.revoked = true
-			return tea.Batch(m.parkCreateDraft("launch parked · N checks the same launch"), m.leaveVisitLaunch("")), true
+			return tea.Batch(m.parkCreateDraft("launch parked · N checks the same launch"), m.leaveVisitLaunch("", true)), true
 		}
 		if v.status != "" {
 			return nil, true
@@ -391,7 +391,7 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		}
 	}
 	if t := m.inputTTY; t.source == nil {
-		if err := t.resumeParkedInput(); err != nil {
+		if err := t.resumeParkedInput(false); err != nil {
 			t.err = err
 			return tea.Quit
 		}
@@ -403,5 +403,5 @@ func (m *model) leaveCreatedLaunch(notice string) tea.Cmd {
 	if m.standalone && m.chat() == nil {
 		m.directNotice = notice
 	}
-	return m.leaveVisitLaunch(notice)
+	return m.leaveVisitLaunch(notice, false)
 }
