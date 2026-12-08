@@ -154,7 +154,7 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 				provider := agentruntime.Provider(b.Provider)
 				if r.State == "created" && !b.NativeAssignment && r.Assignment == nil &&
 					r.NativeInput == nil && !r.NativeArchiveRestored && b.NativeThread == "" &&
-					b.Account != "" && (provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude) {
+					api.ValidSHA256(b.Account) && (provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude) {
 					if present, err := m.tmux.PaneExists(ctx, server, r.Target.PaneID); err == nil && !present {
 						q.Births[b.ID] = LegacyLaunchProof{Phase: "historical",
 							Evidence:      "previous launch created a terminal whose original pane is gone; provider exit unproved",
