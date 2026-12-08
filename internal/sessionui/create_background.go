@@ -36,7 +36,7 @@ type launchChoiceRequest struct {
 	LaunchID, InputID string
 	Request           api.AgentLaunchRequest
 	Parent            *api.LiveTarget
-	Placement         api.ChildAdmission
+	Placement         api.ChildAdmission `json:",omitzero"`
 }
 
 type launchProgress struct {
@@ -44,7 +44,7 @@ type launchProgress struct {
 	Ref                              fleetclient.Reference
 	Target                           api.ReviewTarget
 	Epoch                            string
-	Live                             api.LiveTarget
+	Live                             api.LiveTarget `json:",omitzero"`
 }
 
 type desktopLaunch struct {

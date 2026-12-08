@@ -63,6 +63,18 @@ func (c *Client) LifecycleCapabilities(ctx context.Context, host string) (api.Ho
 	return caps, nil
 }
 
+func (c *Client) RequireLiveTarget(ctx context.Context, target api.LiveTarget) error {
+	if !target.Valid() {
+		return Failed("SessionIdentityMismatch", "not_sent").Error
+	}
+	a := target.Address
+	observed, err := lifecycleCall[api.LiveTarget](ctx, c, a.Host, a.Enrollment, http.MethodGet, "/v2/instances/"+string(a.Instance), nil)
+	if err == nil && observed != target {
+		err = Failed("SessionIdentityMismatch", "not_sent").Error
+	}
+	return err
+}
+
 func (c *Client) PutLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, cmd api.CreateCommand) (api.LifecycleLaunchReceipt, error) {
 	body, err := api.EncodeCreateCommand(cmd)
 	if err != nil {
@@ -346,6 +358,13 @@ func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, 
 		if placement.Launch != key || placement.DestinationHost != caps.Host ||
 			placement.DestinationEnrollment != caps.Enrollment || caps.StoreIncarnation != key.Incarnation {
 			return Failed("SessionIdentityMismatch", "not_sent")
+		}
+		current, err := c.LifecycleCapabilities(ctx, caps.Host)
+		if err != nil {
+			return reviewFailure(err)
+		}
+		if current != caps {
+			return Failed("select_original_operation", "not_sent")
 		}
 		admission, err := c.ReserveChild(ctx, *placement)
 		if err != nil {

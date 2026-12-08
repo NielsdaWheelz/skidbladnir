@@ -42,6 +42,7 @@ with no command, skid opens the session browser.
 
 sessions
   list             sessions on every machine
+  capabilities     current authority for scoped operations
   enter            open managed chat or a shell in this terminal
   start            start an agent or terminal, optionally under a parent
   workspace-trust  inspect, grant or observe Claude workspace trust
@@ -175,6 +176,9 @@ var commandHelp = [...]struct{ name, text string }{
   handle, provider/profile, state, group and directory. --group and
   --unassigned filter what was found. an unavailable machine is listed as
   unavailable and the partial list exits 1.
+`},
+	{"capabilities", `skid capabilities --machine-id HANDLE --json
+  reads one enrolled host's current operation scope.
 `},
 	{"info", `skid info HANDLE [--explain] [--usage-limits]
   --usage-limits reads the allowance for this conversation’s selected account.
@@ -994,6 +998,18 @@ func parse(args []string) (command, error) {
 	if result.request.Operation == "worktree-remove" {
 		return result, result.worktreeRemovalOptions(operands, values)
 	}
+	if result.request.Operation == "capabilities" {
+		if len(operands) != 0 || result.request.MachineID.String() == "" {
+			return result, errors.New("choose one enrolled machine")
+		}
+		for key := range values {
+			if key != "--config" && key != "--machine-id" && key != "--json" {
+				return result, errors.New("option not supported by capabilities")
+			}
+		}
+		result.json = true
+		return result, nil
+	}
 	if values.has("--launch-id") {
 		return result, errors.New("--launch-id is a workspace trust option")
 	}
@@ -1322,11 +1338,12 @@ func parse(args []string) (command, error) {
 		request.ReplyTo = ref
 	}
 	argument := values["--ref"]
-	usesLiveTarget := operation == "enter" || operation == "close" || operation == "shell"
-	if argument == "" && usesLiveTarget && strings.HasPrefix(request.Handle, "s2.") {
+	requiresLiveTarget := operation == "enter" || operation == "close" || operation == "shell"
+	acceptsLiveTarget := requiresLiveTarget || slices.Contains([]string{"info", "read", "wait", "send", "text", "keys", "stop", "side-chat"}, operation)
+	if argument == "" && acceptsLiveTarget && strings.HasPrefix(request.Handle, "s2.") {
 		argument, request.Handle = request.Handle, ""
 	}
-	if strings.HasPrefix(argument, "s2.") && usesLiveTarget {
+	if strings.HasPrefix(argument, "s2.") && acceptsLiveTarget {
 		ref, err := api.DecodeLifecycleReference(argument)
 		target, ok := ref.(api.LiveTarget)
 		if err != nil || !ok || request.Machine != "" || request.Handle != "" {
@@ -1344,7 +1361,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 	}
-	if usesLiveTarget && result.live == nil {
+	if requiresLiveTarget && result.live == nil {
 		return result, errors.New("select the session again using its current reference")
 	}
 	if request.ResumeFrom != "" && operation != "start" {
@@ -1653,6 +1670,15 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return launchBrowser(ctx, config, stdin.(*os.File), stdout.(*os.File), stderr)
 	}
 	parsed.machines = client.Machines()
+	if parsed.request.Operation == "capabilities" {
+		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+		defer cancel()
+		caps, err := client.LifecycleCapabilities(bounded, parsed.request.MachineID.String())
+		if err != nil {
+			return report(fleetclient.Failed("host_scope_unavailable", "not_sent"))
+		}
+		return report(fleetclient.Result{OK: true, Value: caps})
+	}
 	if parsed.live != nil {
 		stopStatus()
 		if parsed.request.Operation == "shell" {
@@ -1673,7 +1699,24 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			fmt.Fprintln(stderr, "select the exact pane from the browser")
 			return 1
 		}
-		return lifecycleCLIclose(ctx, client, parsed, stdin, stdout, stderr)
+		if parsed.request.Operation == "close" {
+			return lifecycleCLIclose(ctx, client, parsed, stdin, stdout, stderr)
+		}
+		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+		err := client.RequireLiveTarget(bounded, *parsed.live)
+		cancel()
+		if err != nil {
+			return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
+		}
+		if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok {
+			parsed.request.Ref = raw.Reference
+		} else if binding, ok := parsed.live.Binding.(api.ManagedBinding); ok {
+			if parsed.request.Epoch != "" && parsed.request.Epoch != binding.Epoch {
+				return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
+			}
+			parsed.request.Ref = fleetclient.Reference{Machine: parsed.live.Address.Host, ConversationID: binding.Conversation}
+			parsed.request.Epoch = binding.Epoch
+		}
 	}
 	if parsed.request.Operation == "worktree-remove" {
 		return report(parsed.worktreeRemoval(ctx, client))
