@@ -92,12 +92,31 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	launch := client.managedStart(ctx, request)
 	if !launch.OK {
 		value.Failure = launch.Error
+		if launch.Error.ActionID != "" {
+			value.LaunchID = launch.Error.ActionID
+		}
 		if launch.Error.Dispatch == "unknown" {
 			value.Creation = "unknown"
 		}
 		return success(value)
 	}
 	birth := launch.Value.(ManagedLaunch)
+	for request.Text != "" && birth.State == "unknown" && birth.Operation.Valid() && ctx.Err() == nil {
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		observe := request
+		observe.ID, observe.Observe = birth.Operation.String(), true
+		if result := client.managedStart(ctx, observe); result.OK {
+			birth = result.Value.(ManagedLaunch)
+		}
+	}
+	if birth.Operation.Valid() {
+		value.LaunchID = birth.Operation.String()
+	}
 	value.Target, value.Handle, value.AdmissionFailure = birth.Ref, birth.Handle, birth.AdmissionFailure
 	value.InspectionRef, value.LaunchReason, value.NativeArchiveRestored = birth.InspectionRef, birth.Reason, birth.NativeArchiveRestored
 	switch birth.State {
@@ -123,16 +142,27 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		return success(value)
 	}
 	ref := birth.Ref.Reference
-	selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
-	if failure != nil {
-		value.Failure = failure
+	if birth.Live != nil {
+		opened := ObservedLifecycleLaunch(*birth.Live, request.Name, request.CWD, request.Group.String())
+		opened.Label = host.Label
+		value.Terminal = &opened
+	}
+	if request.Text == "" && value.Terminal != nil {
 		return success(value)
 	}
-	value.Terminal = &selected.observed
-	if request.Text == "" {
-		return success(value)
-	}
-	if birth.Interface == api.LaunchNative {
+	if birth.Interface == api.LaunchNative || value.Terminal == nil {
+		selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
+		if failure != nil {
+			value.Failure = failure
+			return success(value)
+		}
+		value.Terminal = &selected.observed
+		if request.Text == "" {
+			return success(value)
+		}
+		if birth.Interface != api.LaunchNative {
+			return client.sendManagedFirstInput(ctx, request, birth, value, text, included)
+		}
 		// Native startup may briefly show a shell. Poll the original generation;
 		// only readiness refusals may be retried. Once text might have been pasted,
 		// return the terminal disposition without a second submission.
@@ -172,14 +202,31 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 			}
 		}
 	}
+	return client.sendManagedFirstInput(ctx, request, birth, value, text, included)
+}
+
+func (client *Client) sendManagedFirstInput(ctx context.Context, request Request, birth ManagedLaunch, value StartResult, text string, included bool) Result {
+	ref := birth.Ref.Reference
 	value.InputID = newActionID()
 	value.ReplyAddressIncluded = &included
 	// Readiness may lag birth. Only a live matching view authorizes the one submission.
 	for {
-		view, err := client.managedView(ctx, ref, request.Conversation, "")
+		epoch, expected := "", request.Conversation
+		var err error
+		if birth.Live != nil && birth.Target != nil {
+			var page api.ReviewPage
+			err = client.ReviewLivePage(ctx, *birth.Live, api.ReviewPageRequest{Kind: "conversation", Target: *birth.Target, Latest: true}, &page)
+			if err == nil {
+				epoch, expected = page.Epoch, page.Conversation
+			}
+		} else {
+			var view ManagedView
+			view, err = client.managedView(ctx, ref, expected, "")
+			epoch = view.Epoch
+		}
 		if err == nil {
 			input := client.managedWrite(ctx, Request{
-				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: view.Epoch, Text: text, Conversation: request.Conversation, Interactive: request.Interactive,
+				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: epoch, Text: text, Conversation: expected, Interactive: request.Interactive,
 			}, ref)
 			if input.OK {
 				receipt := input.Value.(api.ReviewReceipt)

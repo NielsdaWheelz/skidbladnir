@@ -1131,7 +1131,8 @@ func parse(args []string) (command, error) {
 		exact := ref.SessionRef()
 		request.Parent = &exact
 	}
-	if values.has("--id") && (!api.ValidUUID(request.ID) ||
+	_, scopedLaunch := api.ParseOperationKey(request.ID)
+	if values.has("--id") && (!api.ValidUUID(request.ID) && !(operation == "start" && scopedLaunch) ||
 		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read" && operation != "pull-requests") {
 		return result, invalid
 	}

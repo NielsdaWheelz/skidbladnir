@@ -5,6 +5,7 @@ the branch is an implementation checkpoint. the 400 ms release gate applies to m
 | checked path | observation |
 |---|---|
 | macbook native host journey | ten samples through authenticated start, first terminal output and exact close followed by row read. maxima 158.4 ms, 76.1 ms and 69.1 ms on the detached integration snapshot. |
+| macbook cli | ten ordinary shell starts and exact closes through the command dispatcher. maxima 86.9 ms for start and 42.9 ms for close. |
 | macbook desktop compositor | ten consecutive key-to-first-draw samples, median 69.1 ms and maximum 87.4 ms. exact input reached the selected pane. each run used one terminal websocket and zero predecessor inventory calls. |
 | macbook native close | ten authenticated samples through row removal, median 45.5 ms and maximum 54.9 ms. used live owned panes, raw processes and a seeded exact store binding. |
 | android | compiled kotlin transport passed seven loopback requests, including a lost close reply observed by the same key. physical rendering and touch-to-frame timing are pending. the handset was absent at the final device check. |
@@ -18,5 +19,7 @@ the branch is an implementation checkpoint. the 400 ms release gate applies to m
 - predecessor publication, installer locks and restore rotation are the authority transitions. the private authority fixture reopens and checks that the restore gate holds. it exercises the store and fleet file boundary.
 
 finish the public CLI, desktop and physical android matrix for warm/cold, zero/seven/1,000 old writers, sleeping peers, blocked history, provider startup, loss and restart. collect monotonic gesture, feedback and presentation spans. run signed activation and restore qualification from the exact candidate. retain receipts and remove temporary journeys after their scoped evidence has been checked.
+
+the release build recipe produced darwin arm64 and cgo-free linux amd64 binaries. the checkpoint binaries grew 18.2% and 18.0% relative to a586d754. linked dependency license files were reopened and hashed.
 
 the 80% code reduction is a measurement target. the branch adds substantial handwritten state and adapter code and misses that target. final measurement needs the pinned replaced-function census, including moved and still-reachable predecessors.

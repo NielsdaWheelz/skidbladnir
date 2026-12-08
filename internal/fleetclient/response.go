@@ -52,18 +52,18 @@ type Session struct {
 }
 
 type Peer struct {
-	Current             *api.CurrentRevision `json:"current,omitempty"`
+	Current             *api.CurrentRevision  `json:"current,omitempty"`
 	LifecycleAuthority  *api.HostCapabilities `json:"lifecycleAuthority,omitempty"`
-	TerminalUnavailable bool                 `json:"terminalUnavailable,omitempty"`
-	Label               string               `json:"label"`
-	Machine             string               `json:"machine"`
-	OK                  bool                 `json:"ok"`
-	ObservedAt          time.Time            `json:"observedAt"`
-	ReceivedAt          time.Time            `json:"-"`
-	Profiles            []api.Profile        `json:"profiles"`
-	Sessions            []Session            `json:"sessions"` // stable numeric tmux id order
-	Recovery            *api.Recovery        `json:"recovery"`
-	Error               *Failure             `json:"error,omitempty"`
+	TerminalUnavailable bool                  `json:"terminalUnavailable,omitempty"`
+	Label               string                `json:"label"`
+	Machine             string                `json:"machine"`
+	OK                  bool                  `json:"ok"`
+	ObservedAt          time.Time             `json:"observedAt"`
+	ReceivedAt          time.Time             `json:"-"`
+	Profiles            []api.Profile         `json:"profiles"`
+	Sessions            []Session             `json:"sessions"` // stable numeric tmux id order
+	Recovery            *api.Recovery         `json:"recovery"`
+	Error               *Failure              `json:"error,omitempty"`
 }
 
 // A failed peer can retain a stale desktop snapshot. Only an accepted
