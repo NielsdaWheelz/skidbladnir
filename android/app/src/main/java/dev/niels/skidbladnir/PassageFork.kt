@@ -24,7 +24,8 @@ import kotlinx.serialization.Serializable
         val credential = api.paired(machine)
         if (operation != null && enrollment != authority.enrollment) throw ReviewCallFailure(null, "Fork host enrollment changed · select the conversation again")
         if (operation == null && predecessor) {
-            val historical = requireNotNull(LifecycleOperationKey.predecessor(machine, id))
+            val historical = LifecycleOperationKey.predecessor(machine, id)
+                ?: throw ReviewCallFailure(null, "Older fork has no verified launch receipt · select it from saved conversations")
             when (val result = GatewayClient.passageForkLaunch(credential, authority, this, historical, null, observe = true, retryUnobserved = false)) {
                 is GatewayResult.Success -> return result.value
                 is GatewayResult.Failure -> {

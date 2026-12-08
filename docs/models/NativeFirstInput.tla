@@ -1,72 +1,43 @@
---------------------------- MODULE NativeFirstInput ---------------------------
+-------------------------- MODULE NativeFirstInput --------------------------
 EXTENDS Naturals
-
 CONSTANT Weak
+VARIABLES phase, foreground, ready, executor, contacts, recorded, released
+vars == <<phase, foreground, ready, executor, contacts, recorded, released>>
 
-VARIABLES phase, foreground, effects, target, archive
-vars == <<phase, foreground, effects, target, archive>>
+Init == /\ phase = "waiting" /\ foreground = "original" /\ ready = FALSE
+        /\ executor = FALSE /\ contacts = 0 /\ recorded = "missing" /\ released = "none"
 
-Init ==
-  /\ phase = "held"
-  /\ foreground = "original"
-  /\ effects = 0
-  /\ target = "none"
-  /\ archive = "absent"
+ObserveReady == /\ phase = "waiting" /\ foreground = "original" /\ ~ready
+                /\ ready' = TRUE /\ UNCHANGED <<phase, foreground, executor, contacts, recorded, released>>
+Claim == /\ phase = "waiting" /\ ready /\ foreground = "original"
+         /\ phase' = "unresolved" /\ executor' = TRUE
+         /\ UNCHANGED <<foreground, ready, contacts, recorded, released>>
+Refuse == /\ (phase = "waiting" /\ foreground = "replacement") \/ (Weak = "refusal" /\ contacts > 0)
+          /\ phase' = "refused"
+          /\ UNCHANGED <<foreground, ready, executor, contacts, recorded, released>>
+LoseReply == /\ phase = "unresolved" /\ executor /\ executor' = FALSE
+             /\ UNCHANGED <<phase, foreground, ready, contacts, recorded, released>>
+Replay == /\ Weak = "resend" /\ phase = "unresolved" /\ ~executor /\ contacts = 1
+          /\ executor' = TRUE /\ UNCHANGED <<phase, foreground, ready, contacts, recorded, released>>
+Replace == /\ foreground = "original" /\ foreground' = "replacement" /\ ready' = FALSE
+           /\ UNCHANGED <<phase, executor, contacts, recorded, released>>
+Dispatch == /\ phase = "unresolved" /\ executor
+            /\ (foreground = "original" \/ Weak = "foreground") /\ contacts < 2
+            /\ contacts' = contacts + 1 /\ executor' = FALSE
+            /\ recorded' = IF foreground = "original" THEN recorded ELSE "wrong-foreground"
+            /\ UNCHANGED <<phase, foreground, ready, released>>
+Persist == /\ contacts > 0 /\ recorded = "missing" /\ recorded' \in {"exact", "different"}
+           /\ UNCHANGED <<phase, foreground, ready, executor, contacts, released>>
+Accept == /\ phase = "unresolved" /\ (recorded = "exact" \/ (Weak = "witness" /\ contacts > 0))
+          /\ phase' = "accepted" /\ UNCHANGED <<foreground, ready, executor, contacts, recorded, released>>
+Release == /\ (phase = "accepted" \/ (Weak = "release" /\ phase = "unresolved"))
+           /\ released = "none" /\ foreground = "original" /\ released' = foreground
+           /\ UNCHANGED <<phase, foreground, ready, executor, contacts, recorded>>
 
-Replace ==
-  /\ foreground = "original"
-  /\ foreground' = "replacement"
-  /\ UNCHANGED <<phase, effects, target, archive>>
-
-Claim ==
-  /\ phase = "held" /\ foreground = "original"
-  /\ phase' = "claimed"
-  /\ UNCHANGED <<foreground, effects, target, archive>>
-
-Attempt ==
-  /\ phase = "claimed" \/ (Weak = "retry" /\ phase = "unresolved")
-  /\ foreground = "original" \/ Weak = "reroute"
-  /\ effects < 2
-  /\ phase' = "unresolved"
-  /\ effects' = effects + 1
-  /\ target' = foreground
-  /\ UNCHANGED <<foreground, archive>>
-
-Loss ==
-  /\ phase = "claimed"
-  /\ phase' = "unresolved"
-  /\ UNCHANGED <<foreground, effects, target, archive>>
-
-Refuse ==
-  /\ phase \in {"held", "claimed"} /\ effects = 0
-  /\ phase' = "refused"
-  /\ UNCHANGED <<foreground, effects, target, archive>>
-
-Persist ==
-  /\ effects > 0 /\ archive = "absent"
-  /\ archive' \in {"exact", "other"}
-  /\ UNCHANGED <<phase, foreground, effects, target>>
-
-Confirm ==
-  /\ phase = "unresolved" /\ effects > 0
-  /\ (archive = "exact" /\ target = "original") \/ Weak = "terminalAck"
-  /\ phase' = "accepted"
-  /\ UNCHANGED <<foreground, effects, target, archive>>
-
-Next == Replace \/ Claim \/ Attempt \/ Loss \/ Refuse \/ Persist \/ Confirm
-
-Spec == Init /\ [][Next]_vars
-
-TypeOK ==
-  /\ phase \in {"held", "claimed", "unresolved", "accepted", "refused"}
-  /\ foreground \in {"original", "replacement"}
-  /\ effects \in 0..2
-  /\ target \in {"none", "original", "replacement"}
-  /\ archive \in {"absent", "exact", "other"}
-
-Once == effects <= 1
-ExactRecipient == effects > 0 => target = "original"
-HonestAcceptance == phase = "accepted" => effects = 1 /\ target = "original" /\ archive = "exact"
-HonestRefusal == phase = "refused" => effects = 0
-
+Spec == Init /\ [][ObserveReady \/ Claim \/ Refuse \/ LoseReply \/ Replay \/ Replace \/ Dispatch \/ Persist \/ Accept \/ Release]_vars
+OneContact == contacts <= 1
+ExactForeground == recorded # "wrong-foreground"
+ReceiptAfterWitness == phase = "accepted" => recorded = "exact"
+ReleaseAfterWitness == released # "none" => released = "original" /\ phase = "accepted" /\ recorded = "exact"
+RefusalBeforeContact == phase = "refused" => contacts = 0
 =============================================================================

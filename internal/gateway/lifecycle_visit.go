@@ -196,11 +196,15 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
+	firstInput := lifecycle.NativeFirstInputService{Store: g.lifecycle, Runtime: g.sessions}
 	var previousError string
 	for ctx.Err() == nil {
 		sample, cancel := context.WithTimeout(ctx, time.Second)
 		err := g.reconcileLifecycleCurrent(sample)
 		cancel()
+		inspectInput, cancelInput := context.WithTimeout(ctx, time.Second)
+		err = errors.Join(err, firstInput.Reconcile(inspectInput))
+		cancelInput()
 		if err != nil && ctx.Err() == nil {
 			if message := err.Error(); message != previousError {
 				g.logger.Warn("Current.ReconciliationFailed", "error", message)

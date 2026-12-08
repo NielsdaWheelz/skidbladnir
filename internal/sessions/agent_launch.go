@@ -41,7 +41,13 @@ type agentBirth struct {
 	Conversation         *api.AgentConversation `json:"conversation,omitempty"`
 	Settings             *agentLaunchSettings   `json:"settings,omitempty"`
 	Assignment           *assignmentClaim       `json:"assignment,omitempty"`
+	FirstInputRoot       *nativeFirstInputRoot  `json:"firstInputRoot,omitempty"`
 	Receipt              api.AgentLaunchReceipt `json:"receipt"`
+}
+
+type nativeFirstInputRoot struct {
+	PID   processinfo.PID
+	Start processinfo.StartIdentity
 }
 
 // The digest binds the whole request; the claim keeps what later reads check.
@@ -285,6 +291,14 @@ func decodeBirth(id string, data []byte) (agentBirth, error) {
 	}
 	if a := birth.Assignment; a != nil && (api.AssignmentLaunchID(a.InputID) != id || a.Caller == "" || birth.Receipt.State == "reattached" || birth.Settings != nil || birth.Conversation != nil) {
 		return birth, errors.New("invalid native assignment claim")
+	}
+	if input := birth.Receipt.FirstInputID; input != "" && (!api.ValidUUID(input) || birth.Provider != agentruntime.ProviderAntigravity.String() ||
+		birth.Receipt.Interface != api.LaunchNative || birth.Receipt.State == "reattached" || birth.Assignment != nil || birth.Conversation != nil || birth.Settings == nil) {
+		return birth, errors.New("invalid native first input claim")
+	}
+	if root := birth.FirstInputRoot; (root != nil) != (birth.Receipt.FirstInputID != "" && birth.Receipt.State == "created") ||
+		root != nil && (root.PID <= 0 || root.Start == "") {
+		return birth, errors.New("invalid native first input receiver")
 	}
 	switch birth.Receipt.State {
 	case "created", "reattached":

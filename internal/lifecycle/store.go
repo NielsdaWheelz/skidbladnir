@@ -76,7 +76,7 @@ func Create(ctx context.Context, directory, host, enrollment, generation string)
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema+reviewedShellSchema); err != nil {
+	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema+reviewedShellSchema+nativeFirstInputSchema); err != nil {
 		return nil, err
 	}
 	incarnation := api.StoreIncarnation(api.NewUUID())
@@ -127,7 +127,7 @@ func Open(ctx context.Context, directory, host, enrollment, generation string) (
 		return nil, errors.New("published lifecycle database does not match installed authority")
 	}
 	if err := closeTx(ctx, db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, reparentSchema+reviewedShellSchema); err != nil {
+		if _, err := tx.ExecContext(ctx, reparentSchema+reviewedShellSchema+nativeFirstInputSchema); err != nil {
 			return err
 		}
 		return upgradeCutover(ctx, tx, host, enrollment)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
 //go:embed raw_pane.conf
@@ -249,6 +250,14 @@ func (client Client) PasteRawTerminal(ctx context.Context, owner RawOwner, comma
 // PasteFirstInput consumes a birth-time input hold in the same tmux queue as
 // paste and submit. A reviewed shell also pins its checkout.
 func (client Client) PasteFirstInput(ctx context.Context, owner RawOwner, pid int, directory, text string, incarnation api.StoreIncarnation, verify func() error) error {
+	return client.pasteFirstInput(ctx, owner, pid, directory, text, incarnation, "", verify)
+}
+
+func (client Client) SubmitFirstPrompt(ctx context.Context, owner RawOwner, start string, text string, incarnation api.StoreIncarnation, verify func() error) error {
+	return client.pasteFirstInput(ctx, owner, owner.ShellPID, owner.CWD, text, incarnation, start, verify)
+}
+
+func (client Client) pasteFirstInput(ctx context.Context, owner RawOwner, pid int, directory, text string, incarnation api.StoreIncarnation, holdUntilProof string, verify func() error) error {
 	if owner.ShellPID != pid {
 		return ErrTargetChanged
 	}
@@ -278,12 +287,25 @@ func (client Client) PasteFirstInput(ctx context.Context, owner RawOwner, pid in
 			step := func(action string) string {
 				return commandText("if-shell", "-F", "-t", target.PaneID, guard, action, commandText("display-message", "-p", "-l", inputUnavailableMarker))
 			}
+			if holdUntilProof != "" {
+				observed, err := processinfo.Observe(processinfo.PID(pid))
+				if err != nil || string(observed.StartIdentity) != holdUntilProof {
+					return ErrTargetChanged
+				}
+				enter += " ; " + step(commandText("select-pane", "-d", "-t", target.PaneID))
+			}
 			paste = step(paste + " ; " + step(enter))
 		} else {
 			paste += " ; " + enter
 		}
 		return raw.write(ctx, target, commandText("select-pane", "-e", "-t", target.PaneID)+" ; "+paste)
 	})
+}
+
+func (client Client) ReleaseFirstPrompt(ctx context.Context, owner RawOwner, incarnation api.StoreIncarnation) error {
+	target := owner.shellTarget()
+	target.ProcessID, target.releaseInput, target.StoreIncarnation = owner.ShellPID, true, string(incarnation)
+	return client.rawServer().write(ctx, target, commandText("select-pane", "-e", "-t", target.PaneID))
 }
 
 // RawGenerationPresent also finds a session whose outer anchor has detached.
