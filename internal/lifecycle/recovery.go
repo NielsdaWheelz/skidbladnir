@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 // Each value is an exact predecessor instance. An empty id means that the
 // checkpoint's session was durably ended and must be omitted.
-func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sources []string) (map[string]api.InstanceID, error) {
+func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sources map[string][]string) (map[string]api.InstanceID, error) {
 	source := make(map[string]api.InstanceID, len(sources))
 	if !api.ValidUUID(operation) || len(sources) == 0 {
 		return nil, ErrFamilyChanged
@@ -28,21 +29,23 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 		if pending {
 			return ErrFamilyPending
 		}
-		for _, token := range sources {
-			if _, found := source[token]; found {
-				return ErrFamilyChanged
+		for pane, tokens := range sources {
+			candidates, err := api.EncodeJSON(tokens)
+			if err != nil {
+				return err
 			}
-			rows, err := tx.QueryContext(ctx, "SELECT id,phase,exit_proof FROM instance WHERE json_extract(CAST(binding AS TEXT),'$.value.session')=?", token)
+			rows, err := tx.QueryContext(ctx, `SELECT id,phase,exit_proof,json_extract(CAST(binding AS TEXT),'$.value.session') FROM instance WHERE pane_id=? AND json_extract(CAST(binding AS TEXT),'$.value.session') IN(SELECT value FROM json_each(?))`, pane, string(candidates))
 			if err != nil {
 				return err
 			}
 			var found bool
+			var token string
 			var id api.InstanceID
 			for rows.Next() {
 				var current api.InstanceID
 				var phase string
 				var proof sql.NullString
-				if err := rows.Scan(&current, &phase, &proof); err != nil {
+				if err := rows.Scan(&current, &phase, &proof, &token); err != nil {
 					rows.Close()
 					return err
 				}
@@ -64,7 +67,7 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 				return err
 			}
 			if !found {
-				return fmt.Errorf("checkpoint session %s is not registered: %w", token, ErrFamilyPending)
+				return fmt.Errorf("checkpoint pane %s is not registered: %w", pane, ErrFamilyPending)
 			}
 			if id != "" {
 				if err := checkUnfenced(ctx, tx, id); err != nil {
@@ -80,7 +83,7 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 					return fmt.Errorf("checkpoint instance %s still owns a family or writer claim: %w", id, ErrFamilyPending)
 				}
 			}
-			source[token] = id
+			source[token+"/"+pane] = id
 		}
 		plan, err := api.EncodeJSON(source)
 		if err != nil {
@@ -114,13 +117,14 @@ func (s *Store) FinishWorkspaceRestore(ctx context.Context, operation string, bi
 			if !ok {
 				return ErrFamilyPending
 			}
+			priorSession, _, _ := strings.Cut(token, "/") // previously committed single-pane plans used a bare session token.
 			switch v := b.(type) {
 			case api.OwnedBinding:
-				if v.Session == token {
+				if v.Session == priorSession {
 					return ErrFamilyChanged
 				}
 			case api.ImportedBinding:
-				if v.Session == token {
+				if v.Session == priorSession {
 					return ErrFamilyChanged
 				}
 			default:

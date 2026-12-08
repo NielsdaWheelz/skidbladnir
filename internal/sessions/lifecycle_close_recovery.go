@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"strconv"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
@@ -13,7 +16,7 @@ import (
 // Install this authority before StartRecovery. The instance registered after
 // recovering an old terminal has a new lifetime even when its display is reused.
 type LifecycleWorkspaceRecovery interface {
-	BeginWorkspaceRestore(context.Context, string, []string) (map[string]api.InstanceID, error)
+	BeginWorkspaceRestore(context.Context, string, map[string][]string) (map[string]api.InstanceID, error)
 	CancelWorkspaceRestore(context.Context, string) error
 	FinishWorkspaceRestore(context.Context, string, map[string]api.SessionBinding) error
 	PrepareWorkspaceCommit(context.Context, string, map[string]api.SessionBinding, []byte) error
@@ -24,74 +27,151 @@ func (m *Manager) SetLifecycleRecovery(authority LifecycleWorkspaceRecovery) {
 	m.recovery.lifecycle = authority
 }
 
-// The legacy recipe identifies a session and pane, but carries no managed
-// custody or cross-host family proof. Refuse those before a new worker or
-// workspace can be born. Omit already closed sessions and their private windows.
+// The checkpoint owns one physical window and pane even when several sessions
+// link to it. SQLite owns the exact registered session that names each pane.
+func workspacePaneSources(c *checkpoint) map[string][]string {
+	windows := map[string][]tmux.WorkspacePane{}
+	for _, w := range c.Windows {
+		windows[w.Key] = w.Panes
+	}
+	sources := map[string][]string{}
+	for _, s := range c.Sessions {
+		token := c.Source.Server.SessionToken(s.Key)
+		for _, l := range s.Links {
+			for _, p := range windows[l.WindowKey] {
+				sources[p.Key] = append(sources[p.Key], token)
+			}
+		}
+	}
+	return sources
+}
+
 func filterLifecycleCheckpoint(source *checkpoint, live map[string]api.InstanceID) (*checkpoint, error) {
 	plan := *source
 	plan.Sessions = nil
 	plan.Windows = nil
 	plan.Agents = map[string]checkpointAgent{}
-	windows := map[string]bool{}
-	for _, s := range source.Sessions {
-		id, known := live[source.Source.Server.SessionToken(s.Key)]
-		if !known {
-			return nil, errors.New("checkpoint session not adjudicated")
+	byPane := map[string]api.InstanceID{}
+	for k, id := range live {
+		_, pane, ok := strings.Cut(k, "/")
+		if !ok {
+			return nil, errors.New("missing checkpoint pane identity")
 		}
-		if id == "" {
-			continue
+		if _, dup := byPane[pane]; dup {
+			return nil, fmt.Errorf("multiple registrations for pane %s", pane)
 		}
-		if len(s.Links) != 1 || s.NativeGroup != "" || s.Family != "" || windows[s.Links[0].WindowKey] {
-			return nil, fmt.Errorf("checkpoint session %s needs family or linked pane proof", s.Key)
-		}
-		plan.Sessions = append(plan.Sessions, s)
-		windows[s.Links[0].WindowKey] = true
+		byPane[pane] = id
 	}
+	windows := map[string]bool{}
 	for _, w := range source.Windows {
-		if !windows[w.Key] {
+		active := 0
+		for _, p := range w.Panes {
+			id, ok := byPane[p.Key]
+			if !ok {
+				return nil, fmt.Errorf("checkpoint pane %s not adjudicated", p.Key)
+			}
+			if id != "" {
+				active++
+				if _, agent := source.Agents[p.Key]; agent {
+					return nil, fmt.Errorf("checkpoint pane %s needs provider custody", p.Key)
+				}
+			}
+		}
+		if active == 0 {
 			continue
 		}
-		if len(w.Panes) != 1 {
-			return nil, fmt.Errorf("checkpoint window %s needs multiple binding proofs", w.Key)
+		if active != len(w.Panes) {
+			return nil, fmt.Errorf("window %s contains both live and ended panes; its saved layout cannot be replayed", w.Key)
 		}
-		pane := w.Panes[0]
-		if _, ok := source.Agents[pane.Key]; ok {
-			return nil, fmt.Errorf("checkpoint pane %s needs managed custody proof", pane.Key)
-		}
+		windows[w.Key] = true
 		plan.Windows = append(plan.Windows, w)
+	}
+	for _, s := range source.Sessions {
+		links := make([]tmux.WorkspaceLink, 0, len(s.Links))
+		active := false
+		for _, l := range s.Links {
+			if windows[l.WindowKey] {
+				links = append(links, l)
+				active = active || l.Index == s.ActiveWindowIndex
+			}
+		}
+		if len(links) == 0 {
+			continue
+		}
+		if s.Family != "" {
+			return nil, fmt.Errorf("checkpoint session %s requires family reconciliation", s.Key)
+		}
+		if !active {
+			s.ActiveWindowIndex = links[0].Index
+		}
+		s.Links = links
+		plan.Sessions = append(plan.Sessions, s)
 	}
 	return &plan, nil
 }
 
-func (m *Manager) restoredBindings(ctx context.Context, source *checkpoint, dest tmux.ServerIdentity, mapping *tmux.WorkspaceMapping) (map[string]api.SessionBinding, error) {
-	inventory, err := m.ObserveCurrentNative(ctx)
-	if err != nil || inventory.Server != dest {
-		return nil, errors.Join(err, tmux.WorkspaceSourceChanged)
+func (m *Manager) workspaceBindings(ctx context.Context, dest tmux.ServerIdentity) (map[string]api.SessionBinding, error) {
+	owners, e := m.tmux.ReadRawPanes(ctx, dest)
+	if e != nil {
+		return nil, e
+	}
+	panes, e := m.tmux.ReadPaneProcesses(ctx, dest)
+	if e != nil {
+		return nil, e
+	}
+	bindings := map[string]api.SessionBinding{}
+	for _, p := range panes {
+		token := dest.SessionToken(p.SessionID)
+		t := api.Target{TmuxID: p.SessionID, IdentityToken: token, PaneID: p.PaneID}
+		key := token + "/" + p.PaneID
+		for _, o := range owners[p.SessionID] {
+			if o.PaneID == p.PaneID && o.ShellPID == p.PID {
+				bindings[key] = api.NewOwnedBinding(t, o.Generation)
+				break
+			}
+		}
+		if bindings[key] != nil {
+			continue
+		}
+		root, e := process.Observe(process.PID(p.PID))
+		if e != nil {
+			return nil, e
+		}
+		if root.ExecutableBase() == "tmux" {
+			return nil, fmt.Errorf("checkpoint pane %s has an unqualified terminal anchor", p.PaneID)
+		}
+		b := api.NewOwnedBinding(t, "")
+		bindings[key] = api.ImportedBinding{Server: b.Server, Session: token, Pane: p.PaneID, Birth: strconv.Itoa(p.PID) + "." + string(root.StartIdentity)}
+	}
+	return bindings, nil
+}
+
+func (m *Manager) restoredBindings(ctx context.Context, source *checkpoint, dest tmux.ServerIdentity, mapping *tmux.WorkspaceMapping, adjudicated map[string]api.InstanceID) (map[string]api.SessionBinding, error) {
+	observed, e := m.workspaceBindings(ctx, dest)
+	if e != nil {
+		return nil, e
 	}
 	result := map[string]api.SessionBinding{}
-	for _, old := range source.Sessions {
-		id, ok := mapping.Sessions[old.Key]
+	for old, id := range adjudicated {
+		if id == "" {
+			continue
+		}
+		token, pane, ok := strings.Cut(old, "/")
 		if !ok {
 			return nil, tmux.WorkspaceSourceChanged
 		}
-		var binding api.SessionBinding
-		for _, s := range inventory.Sessions {
-			if s.TmuxID != id {
-				continue
+		session := ""
+		for _, s := range source.Sessions {
+			if source.Source.Server.SessionToken(s.Key) == token {
+				session = mapping.Sessions[s.Key]
+				break
 			}
-			target := api.Target{TmuxID: id, IdentityToken: dest.SessionToken(id), PaneID: s.ActivePaneID}
-			if len(s.RawPanes) == 1 && s.RawPanes[0].PaneID == target.PaneID {
-				binding = api.NewOwnedBinding(target, s.RawPanes[0].Generation)
-			} else if s.directRoot != "" && s.Open().Kind == "direct" {
-				owned := api.NewOwnedBinding(target, "")
-				binding = api.ImportedBinding{Server: owned.Server, Session: owned.Session, Pane: owned.Pane, Birth: s.directRoot}
-			}
-			break
 		}
-		if binding == nil {
-			return nil, fmt.Errorf("recovered session %s has no exact binding", id)
+		b := observed[dest.SessionToken(session)+"/"+mapping.Panes[pane]]
+		if session == "" || mapping.Panes[pane] == "" || b == nil {
+			return nil, fmt.Errorf("recovered pane %s lacks its exact registered binding", pane)
 		}
-		result[source.Source.Server.SessionToken(old.Key)] = binding
+		result[old] = b
 	}
 	return result, nil
 }
@@ -118,26 +198,15 @@ func (m *Manager) resumeWorkspaceCommit(ctx context.Context) (bool, error) {
 		return true, errors.New("saved restore machine changed")
 	}
 	if len(bindings) > 0 {
-		current, err := m.ObserveCurrentNative(ctx)
+		actual, err := m.workspaceBindings(ctx, saved.Source.Server)
 		if err != nil {
 			return true, err
 		}
-		if current.Server != saved.Source.Server {
-			return true, errors.New("restored server lifetime changed before registration")
-		}
 		observed := map[api.SessionBinding]bool{}
-		for _, s := range current.Sessions {
-			t := api.Target{TmuxID: s.TmuxID, IdentityToken: s.IdentityToken, PaneID: s.ActivePaneID}
-			for _, p := range s.RawPanes {
-				t.PaneID = p.PaneID
-				observed[api.NewOwnedBinding(t, p.Generation)] = true
-			}
-			if s.directRoot != "" {
-				t.PaneID = s.ActivePaneID
-				b := api.NewOwnedBinding(t, "")
-				observed[api.ImportedBinding{Server: b.Server, Session: b.Session, Pane: b.Pane, Birth: s.directRoot}] = true
-			}
+		for _, b := range actual {
+			observed[b] = true
 		}
+
 		for _, b := range bindings {
 			if !observed[b] {
 				return true, errors.New("restored binding changed before registration")

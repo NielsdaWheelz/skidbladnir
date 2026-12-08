@@ -472,15 +472,13 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		return
 	}
 	var restoreID string
+	var adjudicated map[string]api.InstanceID
 	lifecycle := manager.recovery.lifecycle
 	cancelPermit := false
 	if lifecycle != nil {
 		restoreID = api.NewUUID()
-		sources := make([]string, 0, len(recipe.Sessions))
-		for _, s := range recipe.Sessions {
-			sources = append(sources, recipe.Source.Server.SessionToken(s.Key))
-		}
-		adjudicated, err := lifecycle.BeginWorkspaceRestore(restore, restoreID, sources)
+		var err error
+		adjudicated, err = lifecycle.BeginWorkspaceRestore(restore, restoreID, workspacePaneSources(recipe))
 		if err != nil {
 			manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseUnavailable, operation: "lifecycle_restore: " + err.Error()}, api.RecoveryDelayed)
 			return
@@ -612,7 +610,7 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 	}
 	var bindings map[string]api.SessionBinding
 	if lifecycle != nil {
-		bindings, err = manager.restoredBindings(restore, recipe, destination, mapping)
+		bindings, err = manager.restoredBindings(restore, recipe, destination, mapping, adjudicated)
 		var data []byte
 		if err == nil {
 			data, err = api.EncodeJSON(saved)
