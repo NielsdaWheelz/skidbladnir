@@ -115,6 +115,8 @@ type Session struct {
 	ParentRevision      string
 	ParentUnresolved    bool
 	Previous            []api.SessionRef
+
+	ManagedCloseUnqualified bool
 }
 
 // Open describes the surface this captured session owns. An identified agent

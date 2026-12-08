@@ -51,6 +51,8 @@ type Session struct {
 	Connection       *api.Connection    `json:"connection,omitempty"`
 	Execution        *ExecutionContext  `json:"execution,omitempty"`
 	Group            group.Label        `json:"group,omitzero"`
+
+	ManagedCloseUnqualified bool `json:"managedCloseUnqualified,omitempty"`
 }
 
 type Peer struct {
@@ -186,6 +188,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 		unsupported = true
 	}
 	row := Session{Open: open, TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	row.ManagedCloseUnqualified = open.Kind == "managed" && wire.ManagedCloseUnqualified
 	if unsupported {
 		if a := wire.Agent; a != nil && (a.Provider == "" || a.PaneID != wire.ActivePaneID || !(api.PeerForeground{PID: a.PID, StartIdentity: a.StartIdentity}).ValidProcess() || wire.Connection != nil) {
 			return Session{}, false

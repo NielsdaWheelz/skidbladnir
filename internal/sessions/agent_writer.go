@@ -28,7 +28,9 @@ import (
 // happens to open the same thread. A surviving native daemon keeps the worker's
 // generation lock even after its foreground process exits.
 type agentWriter struct {
-	displayTitle     string                    // observed alongside the live writer, never persisted
+	displayTitle        string // observed alongside the live writer, never persisted
+	retirementQualified *bool  // optional in workers from earlier releases
+
 	NativeThread     string                    `json:"nativeThread,omitempty"` // provider thread observed on this exact native process
 	Journal          *managedJournal           `json:"journal,omitempty"`
 	NativeGeneration string                    `json:"nativeGeneration,omitempty"`
