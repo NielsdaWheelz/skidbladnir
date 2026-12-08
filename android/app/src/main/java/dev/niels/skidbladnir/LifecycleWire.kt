@@ -51,6 +51,14 @@ private fun validLifecycleField(value: String) =
         fun parse(text: String) = runCatching {
             LifecycleOperationKey(text.substringBefore('.', ""), text.substringAfter('.', ""))
         }.getOrNull()
+
+        fun predecessor(host: MachineHandle, id: String): LifecycleOperationKey? {
+            if (!uuid.matches(id) || !hostID.matches(host.encoded)) return null
+            val digest = sha256(("skid workflow predecessor lifecycle namespace\u0000" + host.encoded).encodeToByteArray())
+            val namespace = listOf(digest.substring(0, 8), digest.substring(8, 12), digest.substring(12, 16),
+                digest.substring(16, 20), digest.substring(20, 32)).joinToString("-")
+            return LifecycleOperationKey(namespace, id)
+        }
     }
 }
 

@@ -748,7 +748,7 @@ internal class SkidbladnirController(
             claimNavigation()
             cancelDirectorySearch()
             // The host owns the launch parameters. Recovery observes this id and never resubmits them.
-            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile, LaunchMode.Managed), "", "",
+            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile, LaunchMode.Managed, null), "", "",
                 parent = pinned.parent?.let { ParentChoice(it, it.tmuxId) }, newWorktree = pinned.newWorktree,
                 scratch = pinned.scratch, shareId = share.id)
             state = dashboard.copy(forge = ForgeState(form, pending = false, failure = ForgeFailure.None,
@@ -963,7 +963,14 @@ internal class SkidbladnirController(
             forge.quota?.spending != null) return
         val proposed = transform(forge.form)
         if (proposed.machineHandle != null && machines[proposed.machineHandle] == null) return
-        val updated = forge.withForm(proposed)
+        val currentChoice = forge.form.launch as? LaunchChoice.Agent
+        val proposedChoice = proposed.launch as? LaunchChoice.Agent
+        val updated = if (proposed.machineHandle == forge.form.machineHandle &&
+            currentChoice != null && proposedChoice != null && proposedChoice.profile == currentChoice.profile &&
+            proposedChoice.mode != currentChoice.mode && proposedChoice.enrollmentScope != currentChoice.enrollmentScope
+        ) {
+            forge.copy(failure = ForgeFailure.Unresolved(FORGE_ENROLLMENT_CHANGED))
+        } else forge.withForm(proposed)
         val directoryChanged = updated.form.machineHandle != forge.form.machineHandle || updated.form.cwd != forge.form.cwd
         val quotaTargetChanged = updated.quota !== forge.quota
         if (quotaTargetChanged) cancelForgeQuotaRead()
@@ -1505,6 +1512,11 @@ internal class SkidbladnirController(
         if (!machines.canMutate(handle)) return
         if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
         val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == forge.form.profileKey }
+        val selected = draft.launch as? LaunchChoice.Agent
+        if (forge.launchId == null && selected != null && selected.enrollmentScope != profile?.accountScope) {
+            updateForge { it.copy(failure = ForgeFailure.Unresolved(FORGE_ENROLLMENT_CHANGED)) }
+            return
+        }
         if (forge.launchId == null && draft.launch != LaunchChoice.Terminal() &&
             draft.launch !in profile?.launches.orEmpty()) return
         if (share != null && forge.launchId == null &&
@@ -1542,12 +1554,13 @@ internal class SkidbladnirController(
         }
         val authority = machine?.inventory?.lastSnapshot()?.lifecycleAuthority ?: return
         val launchKey = forge.launchId?.let {
-            LifecycleOperationKey.parse(it) ?: run {
+            (share?.forge?.observationKey() ?: LifecycleOperationKey.parse(it)) ?: run {
                 updateForge { active -> active.copy(failure = ForgeFailure.Unresolved("The previous launch belongs to the older gateway protocol.")) }
                 return
             }
         } ?: LifecycleOperationKey(authority.storeIncarnation, shownTrust?.selection?.launchId ?: reviewId())
-        val launchId = launchKey.toString()
+        val launchId = forge.launchId ?: launchKey.toString()
+        val historicalShare = launchId != launchKey.toString()
         val parentChoice = draft.parent
         val parentState = parentChoice?.let { machines[it.lifetime.machine] }
         val parentAuthority = parentState?.inventory?.lastSnapshot()?.lifecycleAuthority
@@ -1560,16 +1573,16 @@ internal class SkidbladnirController(
             return
         }
         val parentAuthorityPinned = parentAuthority?.storeIncarnation
-        val placement = if (parentTarget != null && parentAuthorityPinned != null) LifecycleChildAdmission(
+        val placement = if (!historicalShare && parentTarget != null && parentAuthorityPinned != null) LifecycleChildAdmission(
             launchKey.id, parentTarget, parentAuthorityPinned, handle, authority.enrollment, launchKey,
         ) else null
         val parentCredential = placement?.let { machines.credential(it.parent.address.host) }
         val submission = when {
             shownTrust != null -> draft.copy(cwd = if (draft.scratch) "" else shownTrust.target.cwd, expectedAccount = shownTrust.target.account)
-            draft.retained == null && profile?.accountScope != null -> draft.copy(expectedAccount = profile.accountScope)
-            draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
+            selected != null && (draft.retained == null || draft.additionalDirectories.isNotEmpty()) ->
+                draft.copy(expectedAccount = selected.enrollmentScope)
             else -> draft
-        }.copy(enrollmentScope = profile?.accountScope)
+        }
         if (share != null && forge.launchId == null) {
             val pin = ComposerShareForge(launchId, handle, submission.cwd, checkNotNull(profile).key,
                 checkNotNull(profile.provider), checkNotNull(profile.retainedAccountScope), draft.parent?.lifetime,
@@ -1639,7 +1652,7 @@ internal class SkidbladnirController(
                 }
                 is GatewayResult.Failure -> {
                     val failure = result.failure
-                    if (failure is GatewayFailure.Api && (gatewayRefusedBeforeDispatch(failure) || failure.dispatch == MutationDispatch.PartiallyApplied)) {
+                    if (!historicalShare && failure is GatewayFailure.Api && (gatewayRefusedBeforeDispatch(failure) || failure.dispatch == MutationDispatch.PartiallyApplied)) {
                         if (share != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,

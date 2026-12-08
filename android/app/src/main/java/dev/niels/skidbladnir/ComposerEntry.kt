@@ -116,7 +116,7 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
         if (importing != null || share !in inbox) return
         val target = controller.conversationTarget
         val binding = receiver.binding as? LifecycleBinding.Managed
-        if (pin.launchId != operation.toString() || receiver.address.host != pin.machine ||
+        if (pin.observationKey() != operation || receiver.address.host != pin.machine ||
             binding?.account != pin.account || target?.lifecycleTarget() != receiver) {
             notice = "The destination changed · the share is still in your inbox"
             return
@@ -133,10 +133,13 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
                     page.target?.word("profile") != pin.profile.encoded || !stillSelected()) {
                     throw ReviewCallFailure(null, "The destination changed · the share is still in your inbox")
                 }
+                val selectedShare = if (pin.launchId == operation.toString()) share else {
+                    files.scopeForge(share, operation).also { inbox = files.pending() }
+                }
                 val draft = controller.drafts(target)
                 draft.observe(page)
-                draft.importShare(share, files) { stillSelected() && share in inbox }
-                files.remove(share)
+                draft.importShare(selectedShare, files) { stillSelected() && selectedShare in inbox }
+                files.remove(selectedShare)
                 inbox = files.pending()
                 showMain = target.pane
             } catch (failure: ReviewCallFailure) { notice = failure.message }

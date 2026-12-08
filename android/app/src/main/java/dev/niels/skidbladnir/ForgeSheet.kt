@@ -193,9 +193,15 @@ private fun ForgeFormContent(
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
         profile != null && forge.form.launch in profile.launches
+    val staleEnrollment = forge.launchId == null && profile != null && (forge.form.launch as? LaunchChoice.Agent)?.let {
+        it.enrollmentScope != profile.accountScope
+    } == true
 
     SheetForm(actions = {
         WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), trust) {
+            if (staleEnrollment && forge.failure == ForgeFailure.None) {
+                Text(FORGE_ENROLLMENT_CHANGED, color = noticeToneColor(NoticeTone.Failure))
+            }
             (forge.failure as? ForgeFailure.Unresolved)?.let {
                 Text(it.message, color = noticeToneColor(NoticeTone.Failure))
             }
@@ -287,7 +293,7 @@ private fun ForgeFormContent(
                     for (choice in inventory?.profiles.orEmpty()) {
                         val choices = LaunchMode.entries.mapNotNull { mode ->
                             if (shareId != null && mode != LaunchMode.Managed) return@mapNotNull null
-                            val launch = LaunchChoice.Agent(choice.key, mode)
+                            val launch = choice.launch(mode)
                             val label = "${choice.label} · ${mode.wire}"
                             val ready = launch in choice.launches
                             when {
@@ -301,7 +307,7 @@ private fun ForgeFormContent(
                         }
                         addAll(choices)
                         if (choices.isEmpty() && choice.launches.isEmpty()) add(SessionFormChoice(
-                            LaunchChoice.Agent(choice.key, LaunchMode.Native), "${choice.label} · unavailable", false,
+                            choice.launch(LaunchMode.Native), "${choice.label} · unavailable", false,
                         ))
                     }
                     if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal(), "Terminal", fieldsEnabled))

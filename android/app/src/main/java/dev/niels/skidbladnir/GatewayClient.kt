@@ -178,7 +178,7 @@ private sealed interface LaunchDefaults {
 
 internal fun encodeForgeAgentOptions(draft: ForgeDraft): JsonElement? {
     val choice = draft.launch as LaunchChoice.Agent
-    val enrollment = draft.enrollmentScope ?: return null
+    val enrollment = choice.enrollmentScope ?: return null
     val retained = draft.retained
     val fork = retained?.takeIf { draft.newWorktree }
     val owner = choice.mode == LaunchMode.Managed && draft.parent == null && fork == null
