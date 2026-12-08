@@ -163,8 +163,23 @@ internal suspend fun GatewayClient.runReviewedShell(
 }
 
 internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val incarnation: String, val mode: String)
-@Serializable internal data class LifecycleClosePlan(val id: String, val digest: String, val members: List<LifecycleCloseMember>)
-@Serializable internal data class LifecycleCloseMember(val name: String, val target: LifecycleLiveTarget)
+@Serializable internal data class LifecycleClosePlan(val id: String, val digest: String, val members: List<LifecycleCloseMember>) {
+    init {
+        require(LifecycleOperationKey.parse("$id.$id") != null && digest.matches(Regex("[0-9a-f]{64}")) && members.isNotEmpty())
+        require(members.map { it.target.address }.toSet().size == members.size)
+        val seen = mutableSetOf<LifecycleLiveTarget>()
+        for (member in members.asReversed()) {
+            require(seen.containsAll(member.children.orEmpty()))
+            seen += member.target
+        }
+    }
+}
+@Serializable internal data class LifecycleCloseMember(
+    val name: String, val target: LifecycleLiveTarget, val incarnation: String,
+    val revision: Long, val children: List<LifecycleLiveTarget>? = null, val mode: String,
+) {
+    init { LifecycleOperationKey(incarnation, incarnation) }
+}
 @Serializable internal data class LifecycleCloseEffect(
     val terminal: String? = null, val exitProof: String? = null, val interrupt: String? = null,
     val writer: String? = null, val reason: String? = null,
@@ -175,16 +190,21 @@ internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val
 }
 @Serializable internal data class LifecycleCloseReceipt(
     val phase: String,
+    val historical: Boolean = false,
     val reason: String? = null,
     val plan: LifecycleClosePlan? = null,
+    val attempt: LifecycleCloseAttempt? = null,
     val effect: LifecycleCloseEffect? = null,
     val members: List<LifecycleCloseMemberReceipt> = emptyList(),
     val parentCleanup: String? = null,
 )
 @Serializable internal data class LifecycleCloseMemberReceipt(
     val participant: LifecycleParticipant, val phase: String, val effect: LifecycleCloseEffect? = null,
+    val historical: Boolean = false,
 )
-@Serializable internal data class LifecycleParticipant(val instance: String)
+@Serializable internal data class LifecycleParticipant(
+    val attempt: LifecycleCloseAttempt, val instance: String, val incarnation: String,
+)
 
 internal suspend fun GatewayClient.executeLifecycleClose(
     credential: MachineCredential, selection: LifecycleCloseSelection, key: LifecycleOperationKey,

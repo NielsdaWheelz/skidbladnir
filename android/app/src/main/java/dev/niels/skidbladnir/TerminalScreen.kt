@@ -230,7 +230,8 @@ internal fun TerminalScreen(
     state.close?.let { close ->
         CloseConfirmation(
             state = close,
-            actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.attempt.status),
+            actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.attempt.status) ||
+                close.operation != null && state.machine.access == MachineAccess.Ready,
             onDismiss = controller::dismissClose,
             onConfirm = controller::confirmClose,
             terminalInput = true,

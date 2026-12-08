@@ -219,7 +219,9 @@ internal fun DashboardScreen(
     state.close?.let { close ->
         CloseConfirmation(
             state = close,
-            actionAdmissible = machines.singleOrNull { it.machine.handle == close.target.machineHandle }?.canMutate == true,
+            actionAdmissible = machines.singleOrNull { it.machine.handle == close.target.machineHandle }?.let {
+                it.canMutate || close.operation != null && it.access == MachineAccess.Ready
+            } == true,
             onDismiss = controller::dismissClose,
             onConfirm = controller::confirmClose,
         )

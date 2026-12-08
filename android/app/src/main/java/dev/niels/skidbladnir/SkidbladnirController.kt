@@ -2279,7 +2279,9 @@ internal class SkidbladnirController(
         } ?: return
         val handle = close.target.machineHandle
         val credential = machines.credential(handle) ?: return
-        if (closeActions.pending || close.pending || !machines.canMutate(handle)) return
+        if (closeActions.pending || close.pending || close.operation == null && !machines.canMutate(handle) ||
+            machines[handle]?.access != MachineAccess.Ready
+        ) return
         val key = close.operation ?: LifecycleOperationKey(close.exact.incarnation, reviewId())
         val pending = close.copy(pending = true, operation = key)
         if (!showClose(close, pending)) return
@@ -2287,7 +2289,11 @@ internal class SkidbladnirController(
         closeActions.beginExact()
         app.launch {
             val result = try {
-                GatewayClient.executeLifecycleClose(credential, close.exact, key, close.plan, close.operation != null)
+                val observed = GatewayClient.executeLifecycleClose(credential, close.exact, key, close.plan, close.operation != null)
+                val receipt = (observed as? GatewayResult.Success)?.value
+                if (close.plan != null && receipt?.attempt != null) {
+                    GatewayClient.advanceLifecycleBranch(close.exact, key, close.plan, receipt, machines::credential)
+                } else observed
             } finally {
                 closeActions.finishExact()
             }
@@ -2302,16 +2308,24 @@ internal class SkidbladnirController(
             }
             for (member in close.plan?.members.orEmpty()) {
                 refreshed += member.target.address.host
-                val observed = receipt?.members?.firstOrNull { it.participant.instance == member.target.address.instance }
+                val observed = receipt?.members?.firstOrNull {
+                    it.participant.instance == member.target.address.instance &&
+                        it.participant.incarnation == member.incarnation && it.participant.attempt == receipt.attempt
+                }
                 val phase = observed?.phase ?: "unconfirmed"
                 summaries += listOfNotNull(member.name + " on " + member.target.address.host.encoded, phase.replace('_', ' '),
                     observed?.effect?.describe()?.takeIf(String::isNotBlank)).joinToString(" · ")
                 if (phase == "closed" || phase == "observed_ended") ended += member.target.lifecycleLifetime()
             }
+            if (receipt?.historical == true) ended.clear()
             ended.forEach(machines::forget)
             val plan = receipt?.plan
             val definite = result is GatewayResult.Failure && gatewayRefusedBeforeDispatch(result.failure)
             when {
+                receipt?.historical == true -> {
+                    showClose(pending, null)
+                    closeActions.recordExact(close, listOf("Historical close · ${receipt.reason ?: receipt.phase}") + summaries)
+                }
                 receipt?.phase == "needs_confirmation" && plan != null && plan.members.size > 1 ->
                     showClose(pending, close.copy(plan = plan, operation = null))
                 receipt?.phase == "closed" -> showClose(pending, null)
