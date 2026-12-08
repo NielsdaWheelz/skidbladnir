@@ -206,6 +206,8 @@ red, green, refactor per lane, with dev-server's `scripts/rehearse-worktree` on 
 10. **latency.** ten samples each for a typed character, enter, tab, opening the picker, up, left, and a page-driven verb change, in a 2,000-row chat at 200×60. every maximum under 400 ms including probe uncertainty. publish all.
 11. **cut.** `scripts/check` on the joined revision. refactor, rerun. keep named evidence outside scratch, reopen and hash it, record fixture teardown separately, then delete the probes and every journey. the evidence and the model are what remain. an adversarial opus review of the joined revision covers focus, dispatch and the answer.
 
+open gates are tracked in [typed commands](issues/typed-command-verbs.md), [blocked attachments](issues/managed-composer-attachment-qualification.md), [page latency](issues/managed-composer-page-latency.md) and [size](issues/managed-composer-size.md).
+
 ## formal check
 
 [model](models/ComposerContract.tla) · [config](models/ComposerContract.cfg). tlc `2026.12.06` (tla2tools `v1.8.0`) exhausted **743,808 distinct states** at depth 21 with two offers and found no violation on macbook. `Consent` says enter compacts only under an offer current when this draft began, or chosen by key. `Choice` says an answer given by key holds for that offer until another appears. `Honest` and `Painted` tie dispatch to the contract of an unchanged frame. `Shape` assigns each effect its own admissible state. `OneFlight` prevents a second delivery while one is outstanding.
