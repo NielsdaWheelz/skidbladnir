@@ -27,7 +27,6 @@ type branchDialog struct {
 	source      browserRowKey
 	request     fleetclient.Request
 	name, label string
-	actor       api.PeerForeground
 	terminal    *fleetclient.RawTerminalTarget
 	drawer      navManaged
 	native      *visit
@@ -45,7 +44,7 @@ func (m *model) openClose() tea.Cmd {
 	if row.key.id != "" && row.key.ref.Generation == "" {
 		terminal = &fleetclient.RawTerminalTarget{Reference: row.key.ref, Generation: row.key.id}
 	}
-	d := m.openCloseTarget(row.key.ref, row.owner.Session.Name, row.owner.Label, row.key.actor, terminal, nil)
+	d := m.openCloseTarget(row.key.ref, row.owner.Session.Name, row.owner.Label, terminal, nil)
 	if d == nil {
 		return nil
 	}
@@ -53,7 +52,7 @@ func (m *model) openClose() tea.Cmd {
 	return m.previewClose(d)
 }
 
-func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, actor api.PeerForeground, terminal *fleetclient.RawTerminalTarget, reader *passageView) *branchDialog {
+func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, terminal *fleetclient.RawTerminalTarget, reader *passageView) *branchDialog {
 	if m.closing != nil {
 		m.fail("a close is still pending")
 		return nil
@@ -61,7 +60,7 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 	if m.busy || m.fold.branch != nil {
 		return nil
 	}
-	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, actor: actor, terminal: terminal, reader: reader}
+	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, terminal: terminal, reader: reader}
 	if err := m.bindCloseSelection(d); err != nil {
 		m.fail(err.Error())
 		return nil
@@ -202,7 +201,7 @@ func (m *model) finishCloseReview(msg closeReviewFinished) tea.Cmd {
 	if err := errors.Join(m.inputTTY.restore(), result.RestoreErr); err != nil {
 		if result.Effect.Valid() {
 			state := "close receipt available"
-			if ProvedCloseReview(result) {
+			if result.Receipt.Closed() {
 				state = "close proved"
 			}
 			fmt.Fprintf(m.inputTTY.output, "\r\n%s · check %s\r\n", state, result.Effect)
@@ -220,7 +219,7 @@ func (m *model) finishCloseReview(msg closeReviewFinished) tea.Cmd {
 		}
 		return cmd
 	}
-	return m.onExactClose(exactCloseMsg{dialog: d, result: result.Receipt, err: result.Err})
+	return m.onExactClose(exactCloseMsg{dialog: d, receipt: result.Receipt, err: result.Err})
 }
 
 func (m *model) cancelBranch() tea.Cmd {

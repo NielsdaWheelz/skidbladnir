@@ -1553,7 +1553,8 @@ class ClaudeWorker:
         return False
 
     async def close_selected(self) -> bool:
-        return await self.client.close_selected_process()
+        # EOF alone can wait for the active turn or its pending approval.
+        return await self.client.close_selected_process(interrupt=self.busy())
 
     async def delivery_position(
         self, action: str, expected: ComposedInput | None = None, root_hint: str = ""

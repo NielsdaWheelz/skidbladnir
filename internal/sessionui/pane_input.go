@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	tea "charm.land/bubbletea/v2"
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
@@ -377,7 +376,7 @@ func (m *model) parkNative(event compositor.NavEvent) tea.Cmd {
 	if v != nil && origin == (navNative{v}) && m.currentPaneBinding() == origin && event.SameWire(begin) && event.Anchor == begin.Anchor &&
 		m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
 		raw := &fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation, Live: v.live}
-		if d := m.openCloseTarget(v.ref, v.name, v.host, api.PeerForeground{}, raw, nil); d != nil {
+		if d := m.openCloseTarget(v.ref, v.name, v.host, raw, nil); d != nil {
 			m.nav, m.navRoute = nil, nil
 			m.parkClose = &paneClosePark{event: event, dialog: d}
 			d.native, d.onCancel = v, func() tea.Cmd { return m.resumeCloseVisit(d) }

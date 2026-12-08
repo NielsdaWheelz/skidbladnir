@@ -20,7 +20,13 @@ import (
 	"golang.org/x/term"
 )
 
-const closeConsequence = "unfinished work may be lost · on affected codex builds another program may stop"
+func closeConsequence(plan *api.ClosePlan) string {
+	work := "unfinished work may be lost"
+	if slices.ContainsFunc(plan.Members, func(m api.CloseMember) bool { _, terminal := m.Target.BindingTarget(); return terminal }) {
+		work = "current terminal work and other unfinished work may be lost"
+	}
+	return work + " · on affected codex builds another program may stop"
+}
 
 type closeReview struct {
 	title   string
@@ -57,7 +63,7 @@ func describeClose(plan *api.ClosePlan, hosts map[string]string) closeReview {
 type CloseReviewResult struct {
 	Plan       *api.ClosePlan
 	Effect     api.OperationKey
-	Receipt    api.LifecycleCloseResult
+	Receipt    fleetclient.CloseReceipt
 	Err        error
 	RestoreErr error
 }
@@ -165,7 +171,7 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 			return err
 		}
 		width := max(1, columns-1)
-		lines := wrappedParagraphs([]string{view.title, closeConsequence}, width)
+		lines := wrappedParagraphs([]string{view.title, closeConsequence(plan)}, width)
 		members := wrappedParagraphs(view.members, width)
 		hints := keyHintRows(width, "y close", "n cancel")
 		if len(lines)+len(members)+len(hints) > rows {
@@ -232,7 +238,7 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 				// A proved exit can remove the row while this request is
 				// still returning. Losing the view must not cancel its receipt.
 				bounded, finish := context.WithTimeout(context.WithoutCancel(ctx), fleetclient.Timeout)
-				receipt, err := client.LifecycleClose(bounded, target.Address, key, api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: api.CloseSelectedLogin})
+				receipt, err := client.LifecycleClose(bounded, fleetclient.CloseSelection{Target: target, Key: key, Plan: plan}, mode, api.CloseSelectedLogin)
 				finish()
 				return CloseReviewResult{Plan: plan, Effect: key, Receipt: receipt, Err: err}
 			case "n", "esc":
@@ -255,78 +261,22 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 	return CloseReviewResult{Err: err}
 }
 
-// ClosedTargets never uses an inventory disappearance as a stop receipt.
-func (review CloseReviewResult) ClosedTargets() []api.LiveTarget {
-	if review.Plan == nil {
-		return nil
-	}
-	var closed []api.LiveTarget
-	for _, member := range review.Plan.Members {
-		_, managed := member.Target.Binding.(api.ManagedBinding)
-		if proof := review.memberReceipt(member); proof != nil && proof.Phase == api.MemberClosed && fleetclient.ProvedClose(proof.Effect, managed) {
-			closed = append(closed, member.Target)
-		}
-	}
-	return closed
-}
-
-func (review CloseReviewResult) memberReceipt(member api.CloseMember) *api.MemberReceipt {
-	p, a, r := review.Plan, review.Receipt.Attempt, review.Receipt
-	if a == nil || r.Historical || r.Root != p.Members[0].Target.Address || a.Root != r.Root ||
-		a.ID != review.Effect.ID || a.Plan != (api.OperationKey{Incarnation: review.Effect.Incarnation, ID: p.ID}) || a.Digest != p.Digest {
-		return nil
-	}
-	i := slices.IndexFunc(r.Members, func(proof api.MemberReceipt) bool {
-		return proof.Participant.Instance == member.Target.Address.Instance && proof.Participant.Incarnation == member.Incarnation &&
-			proof.Participant.Attempt == *a && !proof.Historical
-	})
-	if i < 0 {
-		return nil
-	}
-	return &r.Members[i]
-}
-
-// CloseNotSent uses only exact member receipts. An unresolved envelope can
-// still prove a refusal before any participant was stopped.
-func (review CloseReviewResult) CloseNotSent() bool {
-	if review.Plan == nil || len(review.Plan.Members) == 0 {
-		return false
-	}
-	for _, member := range review.Plan.Members {
-		if !refusedBeforeEffect(review.memberReceipt(member)) {
-			return false
-		}
-	}
-	return true
-}
-
-func refusedBeforeEffect(proof *api.MemberReceipt) bool {
-	if proof == nil || proof.Effect == nil || proof.Effect.Phase != api.EffectRefused ||
-		(proof.Phase != api.MemberRefused && proof.Phase != api.MemberAborted) {
-		return false
-	}
-	e := proof.Effect
-	return (e.Terminal == "" || e.Terminal == "not_sent") && (e.Interrupt == "" || e.Interrupt == "not_sent")
-}
-
-func ProvedCloseReview(review CloseReviewResult) bool {
-	return review.Plan != nil && len(review.Plan.Members) != 0 && review.Receipt.Phase == api.CloseClosed && len(review.ClosedTargets()) == len(review.Plan.Members)
-}
-
 func CloseReviewProgress(review CloseReviewResult, hosts map[string]string) []string {
 	if review.Plan == nil || len(review.Plan.Members) == 0 {
 		return nil
 	}
 	lines := describeClose(review.Plan, hosts).members
-	closed := review.ClosedTargets()
+	closed, terminals := review.Receipt.Ended(), review.Receipt.TerminalOnly()
 	for i, member := range review.Plan.Members {
 		state := "not confirmed closed"
 		if slices.Contains(closed, member.Target) {
 			state = "closed"
-		} else if proof := review.memberReceipt(member); refusedBeforeEffect(proof) {
+		} else if slices.Contains(terminals, member.Target) {
+			state = "terminal closed · conversation exit unconfirmed"
+		} else if reason, ok := review.Receipt.Refusal(member.Target); ok {
 			state = "close not sent"
-			if proof.Effect.Reason != "" {
-				state += " · " + strings.ReplaceAll(proof.Effect.Reason, "_", " ")
+			if reason != "" {
+				state += " · " + strings.ReplaceAll(reason, "_", " ")
 			}
 		}
 		lines[i] += " · " + state

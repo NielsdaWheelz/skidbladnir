@@ -1030,12 +1030,12 @@ class CodexWorker:
 
     async def close_selected(self) -> bool:
         # Managed launches always have one dedicated app-server. Interrupt
-        # only its selected turn, then let the owning parent drain or reap it.
+        # only its selected turn, then wait for the owning parent to reap it.
         if root := self.root_id:
             with suppress(CodexAppServerResponseError, AgentRuntimeError, AgentRuntimeDefect, OSError, TimeoutError):
                 async with asyncio.timeout(0.1):
                     await self.client.request("turn/interrupt", {"threadId": self.thread.id, "turnId": root})
-        if not await self.client.drain_managed(explicit=True):
+        if not await self.client.drain_managed():
             raise ProtocolDefect("The owned Codex app-server exit was not confirmed")
         return True
 

@@ -53,13 +53,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
-		pin, ok := m.nativeClosePin(birth, target, owner.ShellPID, provider)
-		if !ok {
-			return api.CloseEffect{Phase: "refused", Reason: "target_changed", Terminal: "not_sent"}
-		}
-		if mode == "interrupt" && pin.Provider && pin.PID == 0 {
-			return api.CloseEffect{Phase: "refused", Reason: "conversation_owner_unverified", Terminal: "not_sent"}
-		}
+		pin := m.nativeClosePin(birth, target, owner.ShellPID, provider)
 		if err := m.saveNativeClosePin(effectID, pin); err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
@@ -103,13 +97,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		target, _ := t.BindingTarget()
 		rootPID, _, _ := strings.Cut(b.Birth, ".")
 		pid, _ := strconv.Atoi(rootPID)
-		pin, ok := m.nativeClosePin(agentBirth{}, target, pid, provider)
-		if !ok {
-			return api.CloseEffect{Phase: "refused", Reason: "target_changed", Terminal: "not_sent"}
-		}
-		if mode == "interrupt" && pin.Provider && pin.PID == 0 {
-			return api.CloseEffect{Phase: "refused", Reason: "conversation_owner_unverified", Terminal: "not_sent"}
-		}
+		pin := m.nativeClosePin(agentBirth{}, target, pid, provider)
 		if err := m.saveNativeClosePin(effectID, pin); err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
@@ -240,18 +228,37 @@ func (m *Manager) selectedWorkerClose(ctx context.Context, w agentWriter, b api.
 		return receipt, err
 	}
 	receipt, err := read()
+	pending := false
 	if errors.Is(err, os.ErrNotExist) {
-		op := "session-close-selected"
+		request := func(ctx context.Context, op string) (managedworker.Response, error) {
+			return managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{
+				Op: op, SessionProtocol: api.ManagedSessionProtocol, ID: id, Thread: b.Conversation, Epoch: b.Epoch,
+			})
+		}
+		var event managedworker.Response
+		var callErr error
 		if observe {
-			op = "session-close-observe"
+			event, callErr = request(ctx, "session-close-observe")
+		} else {
+			// Reserve part of the dispatch wait for a same-key observation.
+			// Neither socket timeout ends the work already accepted by the worker.
+			wait, cancel := context.WithTimeout(ctx, 4*time.Second)
+			event, callErr = request(wait, "session-close-selected")
+			timedOut := errors.Is(wait.Err(), context.DeadlineExceeded)
+			cancel()
+			if callErr == nil && event.State == "refused" && event.Reason == "target_changed" {
+				return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
+			}
+			if timedOut && ctx.Err() == nil {
+				event, callErr = request(ctx, "session-close-observe")
+			}
 		}
-		event, callErr := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{
-			Op: op, SessionProtocol: api.ManagedSessionProtocol, ID: id, Thread: b.Conversation, Epoch: b.Epoch,
-		})
-		if !observe && callErr == nil && event.State == "refused" && event.Reason == "target_changed" {
-			return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
-		}
+		pending = callErr == nil && event.State == string(managedworker.ClosePending) &&
+			event.ID == id && event.Thread == b.Conversation && event.Epoch == b.Epoch
 		receipt, err = read()
+	}
+	if pending && errors.Is(err, os.ErrNotExist) {
+		return api.CloseEffect{Phase: api.EffectPending}
 	}
 	if err != nil || receipt.ID != id || receipt.Thread != b.Conversation || receipt.Epoch != b.Epoch {
 		return unresolved
@@ -296,55 +303,52 @@ type nativeClosePin struct {
 	Start    processinfo.StartIdentity
 }
 
-// A shell can replace its foreground without respawning the pane. Only a
-// provider installed as the guarded pane root supplies exact process proof.
-func (m *Manager) nativeClosePin(birth agentBirth, target api.Target, root int, provider string) (nativeClosePin, bool) {
+// The terminal guard authorizes the effect. This pin can only improve what
+// we report afterward. An opaque or replaced foreground proves no exit.
+func (m *Manager) nativeClosePin(birth agentBirth, target api.Target, root int, provider string) nativeClosePin {
 	pin := nativeClosePin{Provider: true}
 	foreground, err := processinfo.ObserveForeground(processinfo.PID(root))
 	if err != nil {
-		return pin, birth.FirstInputRoot == nil && birth.Conversation == nil
+		return pin
 	}
 	a, isAgent := agentruntime.Classify(foreground)
 	if birth.FirstInputRoot != nil || birth.Conversation != nil {
 		if birth.Receipt.Target == nil || *birth.Receipt.Target != target {
-			return pin, false
+			return pin
 		}
 		if first := birth.FirstInputRoot; first != nil &&
 			(first.PID != foreground.PID || first.Start != foreground.StartIdentity) {
-			return pin, false
+			return pin
 		}
 		if birth.Conversation != nil {
 			w, err := m.readWriter(*birth.Conversation)
 			if err != nil || w.NativeGeneration != birth.Receipt.LaunchID || w.Target == nil || *w.Target != target ||
 				w.PID != foreground.PID || w.Start != foreground.StartIdentity {
-				return pin, false
+				return pin
 			}
 		}
 		if !isAgent || a.Provider.String() != birth.Provider {
-			return pin, false
+			return pin
 		}
 	}
 	if !isAgent && provider == "" && birth.Provider == "" &&
 		processinfo.InteractiveRootShell(processinfo.PID(root), foreground, m.settings.Load().shellPath) {
-		return nativeClosePin{}, true
+		return nativeClosePin{}
 	}
 	if isAgent && provider != "" && a.Provider.String() != registeredProvider(provider) {
-		return pin, false
+		return pin
 	}
 	if isAgent && a.Provider == agentruntime.ProviderCodex {
 		// Stock can otherwise attach to a process shared by other threads.
 		args, err := processinfo.ObserveForegroundArguments(processinfo.PID(root), foreground)
-		if errors.Is(err, processinfo.ErrForegroundMismatch) {
-			return pin, false
-		}
 		if err != nil || len(args) < 2 || args[1] != "--no-daemon" {
-			return pin, true
+			return pin
 		}
 	}
 	if isAgent && foreground.PID == processinfo.PID(root) {
 		pin.PID, pin.Start = foreground.PID, foreground.StartIdentity
 	}
-	return pin, true
+	return pin
 }
 
 func (m *Manager) nativeClosePinPath(id string) string {
@@ -372,6 +376,7 @@ func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof
 	if !pin.Provider {
 		return api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed", ExitProof: proof}
 	}
+	partial := api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed", ExitProof: proof}
 	if pin.PID > 0 && pin.Start != "" {
 		wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
@@ -385,12 +390,12 @@ func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof
 			}
 			select {
 			case <-wait.Done():
-				return api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed"}
+				return partial
 			case <-tick.C:
 			}
 		}
 	}
-	return api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed"}
+	return partial
 }
 
 func (m *Manager) importedClose(ctx context.Context, t api.LiveTarget, mode string) (tmux.ImportedCloseTarget, error) {

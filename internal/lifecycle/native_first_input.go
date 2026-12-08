@@ -287,7 +287,7 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 			if err != nil {
 				return err
 			}
-			if sameBinding && phase == "closing" {
+			if sameBinding && (phase == "closing" || phase == "unresolved") {
 				return ErrPendingBinding
 			}
 			if !sameBinding {

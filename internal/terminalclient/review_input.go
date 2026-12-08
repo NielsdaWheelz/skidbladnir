@@ -126,7 +126,7 @@ func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(Re
 					if legacyY {
 						r.lastPlainY = ordinal
 					}
-				} else if legacyY && q == 0 {
+				} else if legacyY && (q == 0 || q != r.question) {
 					r.earlyY = true
 				}
 			}

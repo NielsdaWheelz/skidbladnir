@@ -114,10 +114,12 @@ func (m *model) restoreBrowser(data []byte) {
 	}
 }
 
-func (m *model) checkOutstandingCloses() tea.Cmd {
+func (m *model) checkOutstandingCloses(pendingOnly bool) tea.Cmd {
 	var commands []tea.Cmd
 	for _, issue := range m.unresolvedCloses {
-		commands = append(commands, m.checkClose(issue.dialog))
+		if !pendingOnly || issue.dialog.lifecycle.closing {
+			commands = append(commands, m.checkClose(issue.dialog))
+		}
 	}
 	return tea.Batch(commands...)
 }

@@ -124,19 +124,18 @@ func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget
 		p.fail("no live session to close")
 		return nil
 	}
-	ref, name, actor := p.ref, p.name, p.tabWriter
+	ref, name := p.ref, p.name
 	if terminal != nil {
-		ref, name, actor = terminal.Reference, terminal.Handle(), api.PeerForeground{}
+		ref, name = terminal.Reference, terminal.Handle()
 		if row := p.browser.rowForReference(ref); row != nil {
 			name = row.Session.Name
-			actor = sessionBrowserRow(row).key.actor
 		}
 	}
 	label := ref.Machine
 	if index := p.browser.peerIndex(ref.Machine); index >= 0 {
 		label = p.browser.peers[index].Label
 	}
-	return p.browser.openCloseTarget(ref, name, label, actor, terminal, p)
+	return p.browser.openCloseTarget(ref, name, label, terminal, p)
 }
 
 func (m *model) closeReaders() {
