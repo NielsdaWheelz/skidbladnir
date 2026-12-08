@@ -184,10 +184,12 @@ private fun ForgeFormContent(
     val canUseShare = shareId == null || share != null && (forge.launchId != null ||
         forge.form.managed && profile?.managed == true && profile.provider != null && !profile.retainedAccountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
-    val managedCheckoutOptions = forge.form.managed && profile?.managed == true && profile.provider != AgentProvider.Antigravity
-    val placements = (forge.form.launch as? LaunchChoice.Agent)?.let { profile?.placements?.get(it.mode.wire) }.orEmpty()
+    val mode = (forge.form.launch as? LaunchChoice.Agent)?.mode?.wire
+    val placements = profile?.placements?.get(mode).orEmpty()
     val canSetWorktree = WorkspacePlacement.Worktree.wire in placements
     val canSetScratch = retained == null && WorkspacePlacement.Scratch.wire in placements
+    val canAddPaths = if (forge.form.newWorktree) canSetWorktree
+        else profile?.extraDirectories?.get(mode) is ExtraDirectoryCapability.Allowed
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
         profile != null && forge.form.launch in profile.launches
@@ -204,7 +206,9 @@ private fun ForgeFormContent(
                 onClick = { controller.forge(trust) },
                 enabled = !pickingFiles && canUseShare && forge.admissibleSubmission() != null &&
                     (if (receiptRead) selected?.access == MachineAccess.Ready
-                    else selected?.canMutate == true && canSubmitProfile && canSubmitConversation),
+                    else selected?.canMutate == true && canSubmitProfile && canSubmitConversation &&
+                        (!forge.form.newWorktree || canSetWorktree) && (!forge.form.scratch || canSetScratch) &&
+                        (forge.form.additionalDirectoryText.isEmpty() || canAddPaths)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (forge.pending) {
@@ -320,7 +324,7 @@ private fun ForgeFormContent(
                     if (forge.form.scratch) "scratch" else if (forge.form.newWorktree) "worktree" else "folder",
                 ) { checkout -> controller.updateForgeDraft { it.copy(newWorktree = checkout == "worktree", scratch = checkout == "scratch") } }
             }
-            if (managedCheckoutOptions && forge.launchId == null) {
+            if (canAddPaths && forge.launchId == null) {
                 OutlinedTextField(
                     value = forge.form.additionalDirectoryText,
                     onValueChange = { value ->
@@ -333,7 +337,7 @@ private fun ForgeFormContent(
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                 )
-                if (!forge.form.newWorktree && profile.provider == AgentProvider.Claude && forge.form.additionalDirectoryText.isNotBlank()) {
+                if (!forge.form.newWorktree && profile?.provider == AgentProvider.Claude && forge.form.additionalDirectoryText.isNotBlank()) {
                     SessionChoiceField(
                         "Additional folder trust",
                         listOf(SessionFormChoice(false, "Use existing trust", fieldsEnabled),

@@ -56,6 +56,13 @@ func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults,
 	return page, nil
 }
 
+// LaunchProfiles reports the configured profiles and the host's access ceiling from one snapshot.
+func (m *Manager) LaunchProfiles() ([]agentruntime.Profile, []string) {
+	runtime := m.settings.Load()
+	ceiling := capNewThreadPermission(api.PermissionLabels[len(api.PermissionLabels)-1], runtime.newThreadMaxPermission)
+	return runtime.profiles, slices.Clone(api.PermissionLabels[:slices.Index(api.PermissionLabels[:], ceiling)+1])
+}
+
 func capNewThreadPermission(permission, maximum string) string {
 	ceiling := api.PermissionLabel(maximum)
 	if maximum == "supervised" {

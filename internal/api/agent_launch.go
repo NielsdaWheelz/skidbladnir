@@ -181,6 +181,7 @@ type AgentLaunchReceipt struct {
 	Interface             LaunchMode              `json:"interface,omitempty"`
 	Open                  *SessionOpen            `json:"open,omitempty"`
 	NativeInput           *NativeInputDisposition `json:"nativeInput,omitempty"`
+	FirstInputID          string                  `json:"firstInputId,omitempty"`
 	Assignment            *AssignmentBinding      `json:"assignment,omitempty"`
 	LaunchID              string                  `json:"launchId"`
 	State                 string                  `json:"state"`

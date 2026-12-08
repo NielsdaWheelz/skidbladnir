@@ -182,8 +182,9 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 		if len(cursor) == 0 {
 			capabilities := g.lifecycle.Capabilities()
 			page.Authority = &capabilities
-			for _, profile := range g.sessions.Profiles() {
-				page.Profiles = append(page.Profiles, apiProfile(profile))
+			profiles, levels := g.sessions.LaunchProfiles()
+			for _, profile := range profiles {
+				page.Profiles = append(page.Profiles, apiProfile(profile, levels))
 			}
 		}
 		writeJSONWithin(w, http.StatusOK, page, api.CurrentPageBytes, &errorRequestTooLarge)

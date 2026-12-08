@@ -74,6 +74,16 @@ func (p Profile) Placements(mode api.LaunchMode) []api.WorkspacePlacement {
 	return []api.WorkspacePlacement{api.PlacementFolder}
 }
 
+func (p Profile) ExtraDirectories(mode api.LaunchMode) api.ExtraDirectoryCapability {
+	if mode == api.LaunchNative {
+		return api.ExtraDirectoriesNative
+	}
+	if mode == api.LaunchManaged && (p.Provider == ProviderCodex || p.Provider == ProviderClaude) {
+		return api.ExtraDirectoriesAllowed
+	}
+	return api.ExtraDirectoriesUnqualified
+}
+
 // ConfiguredProvider maps an admitted configuration spelling to its public identity.
 func ConfiguredProvider(name string) Provider {
 	switch name {

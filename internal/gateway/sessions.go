@@ -89,12 +89,23 @@ func (gateway *Gateway) setSessionGroup(writer http.ResponseWriter, request *htt
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-func apiProfile(profile agentruntime.Profile) api.Profile {
+func apiProfile(profile agentruntime.Profile, levels []string) api.Profile {
 	wire := api.Profile{Interfaces: profile.Interfaces(), Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String(), NativeAssignment: profile.NativeAssignment}
 	if len(wire.Interfaces) != 0 {
 		wire.Placements = make(map[api.LaunchMode][]api.WorkspacePlacement, len(wire.Interfaces))
+		wire.ExtraDirectories = make(map[api.LaunchMode]api.ExtraDirectoryCapability, len(wire.Interfaces))
+		wire.Access = make(map[api.LaunchMode]api.LaunchAccess, len(wire.Interfaces))
 		for _, mode := range wire.Interfaces {
 			wire.Placements[mode] = profile.Placements(mode)
+			wire.ExtraDirectories[mode] = profile.ExtraDirectories(mode)
+			switch {
+			case mode == api.LaunchNative:
+				wire.Access[mode] = api.FixedLaunchAccess(api.AccessProviderSettings)
+			case profile.Provider == agentruntime.ProviderAntigravity:
+				wire.Access[mode] = api.FixedLaunchAccess(api.AccessSandboxedReview)
+			default:
+				wire.Access[mode] = api.SelectableLaunchAccess(levels)
+			}
 		}
 	}
 	if profile.NativeUnavailable != "" || profile.ManagedUnavailable != "" {
