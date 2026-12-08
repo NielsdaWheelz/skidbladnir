@@ -78,6 +78,7 @@ from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
 from ._question_files import attached_answer, prompt_files, retain_prompt_files
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
+from ._selection import Selection
 from ._worker_review import EditorTooLarge, ReviewInputs, question_queue_digest, replace_file
 from ._workflow_output import MAX_CHARS, WorkflowOutput, workflow_prompt
 from .codex_app_server import CodexAppServerResponseError
@@ -95,6 +96,7 @@ from .errors import (
 )
 
 if TYPE_CHECKING:
+    from ._session_interaction import Interaction
     from ._worker_codex import CodexWorker
 
 _WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WORKER_WIRE_LIMIT)
@@ -136,6 +138,25 @@ class Attention(TypedDict):
         "provider_failed",
     ]
     resets_at: NotRequired[int]
+
+
+class _PendingStatus(TypedDict):
+    kind: Interaction
+    id: str
+    request_id: NotRequired[str]
+
+
+class _WorkerStatus(TypedDict):
+    state: Literal["idle", "working", "needs-input", "unavailable"]
+    draft: bool
+    interaction: NotRequired[Interaction]
+    attention: NotRequired[Attention]
+    pending_interaction: NotRequired[_PendingStatus]
+    thread: NotRequired[str]
+    epoch: NotRequired[str]
+    session_protocol: NotRequired[str]
+    execution_backend: NotRequired[str]
+    selection: NotRequired[Selection]
 
 
 @dataclass(frozen=True)
@@ -312,6 +333,7 @@ class Provider(Protocol):
     @property
     def root_id(self) -> str | None: ...
     async def capture_settings(self) -> dict[str, Any]: ...
+    async def inventory_selection(self, budget_ms: int) -> Selection: ...
     async def unread_revision(self) -> str: ...
     async def fork_point(self) -> dict[str, object]: ...
     async def page(
@@ -1359,11 +1381,8 @@ class Worker:
         self._discard_unsubmitted_files(original)
         self.inputs.recall(action, target, revision, witness, note=note)
 
-    def _review_controls(self) -> dict[str, Any]:
-        pending = self.session.pending_interactions
-        interaction = pending[0] if pending else None
-        root = self.provider.root_id or ""
-        state = (
+    def _status_fields(self) -> _WorkerStatus:
+        state: Literal["idle", "working", "needs-input", "unavailable"] = (
             "unavailable"
             if not self.can_receive
             else "needs-input"
@@ -1372,6 +1391,46 @@ class Worker:
             if self.turn is not None or self.steering or self.provider.busy()
             else "idle"
         )
+        return {
+            "state": state,
+            "draft": self.session.draft,
+            **({"attention": attention} if self.provider.connected and (attention := self.provider.attention) else {}),
+        }
+
+    async def _inventory_status(self, budget_ms: int) -> _WorkerStatus:
+        provider, thread, epoch = self.provider, self.conversation.public, self.editor.epoch
+        selection: Selection = {}
+        if provider.connected and not self.retiring and not self.closed.is_set():
+            selection = await provider.inventory_selection(budget_ms)
+        if (
+            self.provider is not provider or self.conversation.public != thread or self.editor.epoch != epoch
+            or not provider.connected or self.retiring or self.closed.is_set()
+        ):
+            selection = {}
+        return {
+            **self._status(),
+            "thread": self.conversation.public,
+            "epoch": self.editor.epoch,
+            "session_protocol": _SESSION_PROTOCOL,
+            "execution_backend": _EXECUTION_BACKEND,
+            "selection": selection,
+        }
+
+    def _status(self) -> _WorkerStatus:
+        status = self._status_fields()
+        if prompt := self.session.pending_prompt:
+            pending: _PendingStatus = {"kind": prompt.kind, "id": prompt.id}
+            if prompt.request_id:
+                pending["request_id"] = prompt.request_id
+            status.update(interaction=prompt.kind, pending_interaction=pending)
+        return status
+
+    def _review_controls(self) -> dict[str, Any]:
+        status = self._status_fields()
+        state = status["state"]
+        pending = self.session.pending_interactions
+        interaction = pending[0] if pending else None
+        root = self.provider.root_id or ""
         verified = self.qualified_operations
         reasons: dict[str, str] = {}
         if not self.can_receive or self.closed.is_set() or self.retiring:
@@ -1543,8 +1602,7 @@ class Worker:
                 self.inputs.entries.get(self.retiring, {}).get("state") == "applied"
                 and self.inputs.entries[self.retiring].get("operation") == "session.restart"
             ) else {}),
-            "state": state,
-            "draft": self.session.draft,
+            **status,
             "thread": self.provider.thread_id,
             "display_title": self.provider.session_title or self.conversation.row.get("initialTitle") or "",
             "additional_directories": self.additional_directories,
@@ -1571,11 +1629,6 @@ class Worker:
             "pending_interaction": interaction,
             "pending_interactions": pending,
             **({"interaction": interaction["kind"]} if interaction else {}),
-            **(
-                {"attention": self.provider.attention}
-                if self.provider.connected and self.provider.attention
-                else {}
-            ),
         }
 
     def _journal_request(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -3386,17 +3439,15 @@ class Worker:
                     await self.claude_context_sample()
                     response = self._review_controls()
                     response.update(await self.provider.fork_point())
+                case {"op": "status", "status_budget_ms": int(budget_ms)} if (
+                    request.keys() == {"op", "status_budget_ms"}
+                    and type(budget_ms) is int and budget_ms >= 0
+                ):
+                    response = await self._inventory_status(budget_ms)
                 case {"op": "status"} if request.keys() == {"op"}:
-                    controls = self._review_controls()
-                    response = {
-                        k: controls[k]
-                        for k in ("state", "draft", "interaction", "attention")
-                        if k in controls
-                    }
-                    if pending := controls.get("pending_interaction"):
-                        response.update(thread=controls["thread"], epoch=controls["epoch"], pending_interaction={
-                            k: pending[k] for k in ("kind", "id", "request_id") if k in pending
-                        })
+                    response = self._status()
+                    if "pending_interaction" in response:
+                        response.update(thread=app, epoch=self.editor.epoch)
                 case {
                     "op": ("managed-editor" | "managed-editor-receipt") as operation,
                     "edit_id": str(edit_id),
@@ -3757,7 +3808,10 @@ class Worker:
                 for anchor in match.get("parts", ()):
                     if anchor.get("source", {}).get("thread") == native:
                         anchor["source"] = {**anchor["source"], "thread": app}
-            writer.write(json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n")
+            encoded = json.dumps(
+                response, ensure_ascii=False, separators=(",", ":") if request["op"] == "status" else None
+            )
+            writer.write(encoded.encode("utf-8") + b"\n")
             await writer.drain()
         except (ValueError, TimeoutError, OSError):
             return

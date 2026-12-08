@@ -192,6 +192,8 @@ class _PluginSelection:
 @dataclass
 class ControlState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    selection_revision: int = 0
+    selection_changes: int = 0
     mode: str | None = None
     before_plan: str | None = None
     permission_limits: tuple[bool, bool] | None = None
@@ -1500,11 +1502,16 @@ def _inspection(worker: ClaudeWorker, subtype: str, reply: dict[str, Any]) -> ob
 
 @contextmanager
 def _confirm_mutation(worker: ClaudeWorker):
+    state = worker.claude_controls
+    state.selection_revision += 1
+    state.selection_changes += 1
     try:
         yield
     except (asyncio.CancelledError, TimeoutError, ProtocolDefect, SdkUnavailable):
         worker.connected = False
         raise
+    finally:
+        state.selection_changes -= 1
 
 async def _change_workspace(worker: ClaudeWorker, arguments: dict[str, Any]) -> str:
 

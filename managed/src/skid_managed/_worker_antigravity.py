@@ -20,6 +20,7 @@ from ._input_attachments import ANTIGRAVITY_IMAGE, ComposedInput, Input, require
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._process import ManagedProcess, ProcessLimits
 from ._review_items import block
+from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
 from .errors import LaunchRefused, ProtocolDefect, UnsupportedCapability
 from .worker import Outcome
@@ -111,14 +112,12 @@ class AntigravityWorker:
         self._grant = grant
         self.review_workspace = str(cwd)
         self.thread_id = ""
-        self.model = ""
-        self.effort = ""
         self._version_two = False
         self._session_close = False
         self._image_input = False
         self._ready = False
         self._config: list[dict[str, Any]] = []
-        self._startup_config: tuple[str, object] | None = None
+        self._startup_config: dict[str, object] | None = None
         self._config_revision = 0
         self._segment = 0
         self._prompt: _Prompt | None = None
@@ -138,6 +137,19 @@ class AntigravityWorker:
     @property
     def attachment_types(self) -> tuple[str, ...]:
         return (ANTIGRAVITY_IMAGE,) if self._image_input else ()
+
+    @property
+    def model(self) -> str:
+        value = self._selection("model").get("currentValue") if self.connected else None
+        return value if isinstance(value, str) else ""
+
+    @property
+    def effort(self) -> str:
+        value = self._selection("thought_level").get("currentValue") if self.connected else None
+        return value if isinstance(value, str) else ""
+
+    async def inventory_selection(self, _budget_ms: int) -> Selection:
+        return selection(self.model, self.effort)
 
     def qualification_settings(self) -> dict[str, object]:
         return {
@@ -284,8 +296,11 @@ class AntigravityWorker:
         if resume:
             method = "session/resume"
             parameters["sessionId"] = resume
+        def collect_after_reply() -> None:
+            self._startup_config = {}
+
         try:
-            _, opened = await self._acp.request(method, parameters)
+            _, opened = await self._acp.request(method, parameters, on_reply=collect_after_reply)
         except AcpResponseError as error:
             if error.code != -32000:
                 raise
@@ -299,7 +314,7 @@ class AntigravityWorker:
                 raise LaunchRefused("provider_unavailable") from None
             await authenticate()
             try:
-                _, opened = await self._acp.request(method, parameters)
+                _, opened = await self._acp.request(method, parameters, on_reply=collect_after_reply)
             except AcpResponseError as retry_error:
                 if retry_error.code == -32000:
                     raise LaunchRefused("sign_in_required") from None
@@ -324,8 +339,8 @@ class AntigravityWorker:
 
         self.thread_id = native
         self._set_config(opened.get("configOptions", []))
-        if self._startup_config and self._startup_config[0] == native:
-            self._set_config(self._startup_config[1])
+        if self._startup_config is not None and native in self._startup_config:
+            self._set_config(self._startup_config[native])
         self._startup_config = None
         selections: dict[str, tuple[str, str]] = {}
         for category, expected in (("model", model), ("thought_level", effort)):
@@ -350,17 +365,20 @@ class AntigravityWorker:
             params = {"sessionId": native, "configId": config_id, "value": expected}
             if self._version_two:
                 params["type"] = "id"
-            revision = self._config_revision
-            _, selected = await self._acp.request("session/set_config_option", params)
-            if self._config_revision == revision:
+            reply_revision = -1
+
+            def note_reply() -> None:
+                nonlocal reply_revision
+                reply_revision = self._config_revision
+
+            _, selected = await self._acp.request("session/set_config_option", params, on_reply=note_reply)
+            if self._config_revision == reply_revision:
                 self._set_config(selected.get("configOptions", []))
         if any(
             self._selection(category, config_id).get("currentValue") != expected
             for category, (config_id, expected) in selections.items()
         ):
             raise LaunchRefused("selection_unverified")
-        self.model = self._selection("model").get("currentValue") or ""
-        self.effort = self._selection("thought_level").get("currentValue") or ""
         self._ready = True
 
     def _set_config(self, options: object) -> None:
@@ -368,12 +386,17 @@ class AntigravityWorker:
         self._config_revision += 1
 
     def _selection(self, category: str, config_id: str | None = None) -> dict[str, Any]:
-        key = "configId" if self._version_two else "id"
-        return next((
+        options = [
             option for option in self._config
-            if option.get("category") == category and option.get("type") == "select"
-            and (config_id is None or option.get(key) == config_id)
-        ), {})
+            if option.get("category") == category
+        ]
+        key = "configId" if self._version_two else "id"
+        if (
+            len(options) == 1 and options[0].get("type") == "select"
+            and (config_id is None or options[0].get(key) == config_id)
+        ):
+            return options[0]
+        return {}
 
     def on_notification(self, method: str, params: dict[str, Any]) -> None:
         if method != "session/update":
@@ -382,8 +405,8 @@ class AntigravityWorker:
         kind = update.get("sessionUpdate")
         if not isinstance(native, str) or _object(params.get("_meta")).get("isReplay") is True:
             return
-        if not self.thread_id and kind == "config_option_update":
-            self._startup_config = native, update.get("configOptions")
+        if not self.thread_id and kind == "config_option_update" and self._startup_config is not None:
+            self._startup_config[native] = update.get("configOptions")
         if native != self.thread_id:
             return
         if kind == "config_option_update":

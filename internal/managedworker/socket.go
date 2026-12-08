@@ -12,6 +12,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 )
 
 type ArchiveSide struct {
@@ -23,6 +24,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	StatusBudgetMS           *int                        `json:"status_budget_ms,omitempty"`
 	LinkedFileIndex          *int                        `json:"linked_file_index,omitempty"`
 	MessageQuestionID        string                      `json:"message_question,omitempty"`
 	MCPAppSource             string                      `json:"mcp_app_source,omitempty"`
@@ -84,6 +86,9 @@ type ClaudeMemorySource struct {
 }
 
 type Response struct {
+	Selection        *sessionselection.Selection `json:"selection"`
+	ExecutionBackend string                      `json:"execution_backend"`
+
 	DisplayTitle            string                   `json:"display_title"`
 	ClaudeMemorySource      *ClaudeMemorySource      `json:"claude_memory_source,omitempty"`
 	MCPAppResult            json.RawMessage          `json:"mcp_app_result"`
@@ -219,6 +224,9 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 }
 
 func responseLimit(request Request) int64 {
+	if request.Op == "status" && request.StatusBudgetMS != nil {
+		return 6144
+	}
 	limit := int64(4096)
 	switch request.Op {
 	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history":

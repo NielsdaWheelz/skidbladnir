@@ -62,6 +62,7 @@ from ._review_items import (
     visible_text,
 )
 from ._review_steps import codex_step
+from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
 from ._workflow_output import HANDOFF, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
@@ -120,6 +121,11 @@ class _Turn:
             self.answer = item["text"]
         elif item["type"] == "plan" and item["text"].strip():
             self.completed_plan = item["text"]
+
+
+@dataclass(slots=True)
+class _UnconfirmedSelection:
+    read_started: bool = False
 
 
 @dataclass
@@ -204,7 +210,6 @@ class CodexWorker:
         client: CodexAppServerClient,
         thread: CodexThread,
         session: SessionInteraction,
-        effort: str | None,
     ) -> None:
         self.client = client
         self.launch_writable_roots: list[str] = []
@@ -215,8 +220,13 @@ class CodexWorker:
             session.bind_native_view(thread.id)
         self.view = session.review_view
         self.view.question_owner = (session.question_files, "codex", thread.id)
-        self.effort = effort
         self.effective = dict(thread.settings)
+        self._selection: Selection | _UnconfirmedSelection = selection(
+            self.effective.get("model"), self.effective.get("reasoningEffort"),
+        )
+        self._selection_pending = False
+        self._selection_read: asyncio.Task[object] | None = None
+        self._selection_reroute: str | None = None
         metadata = self.effective["thread"]
         self.session_title = metadata.get("name") if isinstance(metadata, dict) else None
         if isinstance(metadata, dict):
@@ -416,7 +426,7 @@ class CodexWorker:
                 raise
             if (additional_dirs or moving) and thread.settings.get("runtimeWorkspaceRoots") != workspace_roots:
                 raise ProtocolDefect("Codex did not confirm the selected workspace roots")
-            worker = cls(client, thread, session, effort)
+            worker = cls(client, thread, session)
             worker.launch_writable_roots = workspace_roots[1:]
             worker.feedback_account = account
             if (home := environment.get("CODEX_HOME")) and Path(home).is_absolute():
@@ -429,7 +439,7 @@ class CodexWorker:
                         "launch_permission_unconfirmed",
                         message="Codex did not confirm the requested permission profile, sandbox, approval policy and reviewer",
                     )
-                await controls.initialize(worker)
+                await controls.initialize(worker, launch_effort=effort)
                 if saved_modes or select_auto:
                     worker.permits = lambda operation: bool(
                         qualification
@@ -457,6 +467,9 @@ class CodexWorker:
                 if not await client.drain_managed():
                     worker._reader.cancel()
                 await asyncio.gather(worker._reader, return_exceptions=True)
+                if reading := worker._selection_read:
+                    reading.cancel()
+                    await asyncio.gather(reading, return_exceptions=True)
                 for task in worker._stop_lineage.late_tasks:
                     task.cancel()
                 await asyncio.gather(*worker._stop_lineage.late_tasks, return_exceptions=True)
@@ -798,12 +811,67 @@ class CodexWorker:
     def model(self) -> str:
         return str(self.effective.get("model") or "") if not self.rerouted else ""
 
+    def begin_selection_change(self) -> None:
+        self._selection_pending = True
+        self._selection = _UnconfirmedSelection()
+
+    def finish_selection_change(self, confirmed: bool) -> None:
+        self._selection_pending = False
+        if not confirmed:
+            self._selection = _UnconfirmedSelection()
+
+    async def inventory_selection(self, budget_ms: int) -> Selection:
+        if not self.connected or self._selection_pending or self._selection_reroute is not None:
+            return {}
+        observed = self._selection
+        if not isinstance(observed, _UnconfirmedSelection):
+            return observed
+
+        budget = min(100, budget_ms - 50)
+        if budget <= 0 or observed.read_started:
+            return {}
+        if self._selection_read is not None and not self._selection_read.done():
+            return {}
+
+        observed.read_started = True
+        task = asyncio.create_task(self.client.request(
+            "thread/read", {"threadId": self.thread.id, "includeTurns": False}
+        ))
+        self._selection_read = task
+        # Timing out the inventory must not cancel a websocket send and
+        # make the eventual native reply appear unsolicited to its reader.
+        task.add_done_callback(lambda settled: None if settled.cancelled() else settled.exception())
+        done, _ = await asyncio.wait({task}, timeout=budget / 1000)
+        if not done or not self.connected or self._selection is not observed or self._selection_pending:
+            return {}
+        try:
+            reply = task.result()
+        except (CodexAppServerResponseError, CodexConnectionUnavailable, ProtocolDefect, TimeoutError, OSError):
+            return {}
+        thread = reply.get("thread") if isinstance(reply, dict) else None
+        if not isinstance(thread, dict) or thread.get("id") != self.thread.id:
+            return {}
+        status = thread.get("status")
+        # Persisted settings can be present in the same response with notLoaded.
+        if not isinstance(status, dict) or status.get("type") not in ("idle", "active"):
+            return {}
+        self._selection = selection(thread.get("model"), thread.get("reasoningEffort"))
+        return self._selection
+
     def _observe_settings(self, message: CodexNotification) -> None:
         if message.params.get("threadId") != self.thread.id:
             return
         if message.method == "model/rerouted":
             # A provider-selected safety route has no reproducible launch grant.
             self.rerouted = True
+            self._selection = _UnconfirmedSelection()
+            turn = message.params.get("turnId")
+            self._selection_reroute = turn if isinstance(turn, str) else ""
+        elif message.method == "turn/completed" and self._selection_reroute:
+            turn = message.params.get("turn")
+            if isinstance(turn, dict) and turn.get("id") == self._selection_reroute:
+                self._selection_reroute = None
+                self._selection = _UnconfirmedSelection()
         elif message.method == "thread/settings/updated":
             values = message.params["threadSettings"]
             if not isinstance(values, dict):
@@ -828,6 +896,7 @@ class CodexWorker:
                     self.effective.pop(key, None)
             self.effective["reasoningEffort"] = values.get("effort")
             self.effective["sandbox"] = values["sandboxPolicy"]
+            self._selection = selection(values.get("model"), values.get("effort"))
             if _codex_standing.policy(self.effective) != previous:
                 self._standing = _codex_standing.Standing()
 
@@ -1147,7 +1216,6 @@ class CodexWorker:
                         {
                             **params,
                             "rootTurnId": marker,
-                            **({"effort": self.effort} if self.effort else {}),
                         },
                         # turn/start may steer an automatic root even after an idle sample.
                         on_write=check_write,

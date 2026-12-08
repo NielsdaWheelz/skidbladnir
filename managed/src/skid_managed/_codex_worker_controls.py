@@ -363,7 +363,7 @@ async def refresh_models(worker: CodexWorker, state: _Controls) -> None:
     )
 
 
-async def initialize(worker: CodexWorker) -> None:
+async def initialize(worker: CodexWorker, *, launch_effort: str | None) -> None:
     state = worker._native_controls = _Controls()
     metadata = _object(worker.thread.settings.get("thread"))
     state.paginated = metadata.get("historyMode") == "paginated"
@@ -390,7 +390,7 @@ async def initialize(worker: CodexWorker) -> None:
             if item.get("mode") in ("default", "plan")
         }
     default_effort = (
-        worker.effort
+        launch_effort
         if _current_mode(worker, state) == "plan"
         else worker.effective.get("reasoningEffort")
     )
@@ -2078,23 +2078,33 @@ async def _witness(
 ) -> tuple[int, str]:
     ids: list[int] = []
     dispatched = False
+    settings_change = method == "thread/settings/update"
 
     def on_write() -> None:
         nonlocal dispatched
         authorize()
         dispatched = True
+        if settings_change:
+            worker.begin_selection_change()
 
     def replied(number: int) -> None:
         ids.append(number)
         if on_native_reply is not None:
             on_native_reply(f"codex-rpc/{number}")
 
-    async with _observe_result(
-        state, lambda event, params: match(event, params) if dispatched else None
-    ) as witnessed:
-        await worker.client.request(method, args, on_result_id=replied, on_write=on_write)
-        async with asyncio.timeout(120):
-            return ids[0], await witnessed
+    confirmed = False
+    try:
+        async with _observe_result(
+            state, lambda event, params: match(event, params) if dispatched else None
+        ) as witnessed:
+            await worker.client.request(method, args, on_result_id=replied, on_write=on_write)
+            async with asyncio.timeout(120):
+                receipt = await witnessed
+                confirmed = True
+                return ids[0], receipt
+    finally:
+        if settings_change and dispatched:
+            worker.finish_selection_change(confirmed)
 
 
 def _settings_match(values: _Args, args: _Args) -> bool:
@@ -2176,8 +2186,6 @@ async def _update_model(
         seen,
         on_native_reply,
     )
-    # Turn/start must use Core's new effort instead of an earlier launch override.
-    worker.effort = state.settings["effort"]
     if worker.qualification_settings() != {**before, **selection} or not worker.permits("send"):
         raise ProtocolDefect("Codex did not enter the verified settings for the selected model")
     return f"codex-rpc/{request_id}"
@@ -2273,7 +2281,6 @@ async def _update_settings(
         raise ProtocolDefect(
             "Codex did not report the verified settings for this permission preset"
         )
-    worker.effort = state.settings.get("effort")
     state.permission_notice = None
     return f"codex-rpc/{request_id}"
 
@@ -3555,7 +3562,6 @@ async def _dispatch(
                 },
                 seen,
             )
-            worker.effort = state.settings["effort"]
             state.interaction_unconfirmed = False
             native = f"codex-rpc/{rpc}"
         case "settings.memory" | "settings.memory.enable" | "memory.reset":

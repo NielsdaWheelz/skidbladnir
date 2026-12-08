@@ -71,6 +71,10 @@ class SessionInteraction:
         return self._prompts[0].kind if self._prompts else None
 
     @property
+    def pending_prompt(self) -> PendingPrompt | None:
+        return next((prompt for prompt in self._prompts if not prompt.answer.done()), None)
+
+    @property
     def pending_interactions(self) -> list[dict[str, Any]]:
         return [
             {
