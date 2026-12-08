@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/http"
+	"sync"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -22,9 +23,11 @@ func (g *Gateway) passageProtocol(w http.ResponseWriter, r *http.Request) {
 	for i, profile := range configured {
 		profiles[i] = apiProfile(profile)
 	}
-	reviewResult(w, api.PassageSupport{
-		Gateway: api.PassageProtocol, Worker: g.sessions.InstalledPassageProtocol(r.Context()),
-		AgentLaunch: api.AgentLaunchProtocol, ManagedGateway: api.ManagedSessionProtocol, ManagedWorker: g.sessions.InstalledSessionProtocol(r.Context()),
-		Profiles: profiles,
-	}, nil)
+	support := api.PassageSupport{Gateway: api.PassageProtocol, AgentLaunch: api.AgentLaunchProtocol,
+		ManagedGateway: api.ManagedSessionProtocol, Profiles: profiles}
+	var checks sync.WaitGroup
+	checks.Go(func() { support.Worker = g.sessions.InstalledPassageProtocol(r.Context()) })
+	support.ManagedWorker = g.sessions.InstalledSessionProtocol(r.Context())
+	checks.Wait()
+	reviewResult(w, support, nil)
 }
