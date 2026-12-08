@@ -17,7 +17,6 @@ type closePhase uint8
 
 const (
 	closeAskOne closePhase = iota
-	closeChecking
 	closeAskAll
 	closeSending
 	closeSettled
@@ -193,7 +192,7 @@ func (m *model) cancelBranch() tea.Cmd {
 
 func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	d := msg.dialog
-	if d.phase != closeSending && d.phase != closeChecking {
+	if d.phase != closeSending {
 		return nil
 	}
 	d.phase = closeSettled

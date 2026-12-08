@@ -106,7 +106,7 @@ func (m *model) actionStatus() statusForeground {
 		case closeAskAll:
 			_, fit, _ := d.body(m.branchSpace(d))
 			return statusQuestion{text: fmt.Sprintf("close all %d sessions?", len(d.plan.Targets)), yes: "enter", bodyFits: fit}
-		case closeChecking, closeSending:
+		case closeSending:
 			return statusWorking{"closing " + d.name + "…"}
 		}
 	}

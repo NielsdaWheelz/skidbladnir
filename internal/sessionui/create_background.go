@@ -140,6 +140,7 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 		draft.Files = append(draft.Files, f.Descriptor)
 	}
 	m.busy = true
+	m.inform("saving launch on " + peer.Label)
 	client, parentContext := m.client, m.ctx
 	files = slices.Clone(files)
 	return func() tea.Msg {
