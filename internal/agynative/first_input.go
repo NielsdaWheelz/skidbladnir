@@ -52,7 +52,7 @@ func VerifyFirstInput(ctx context.Context, home, thread, digest string) FirstInp
 		response.Result.ConversationID == thread && response.Result.SHA256 == digest {
 		return FirstInputAccepted
 	}
-	if response.Error.Code == "source_conflict" || response.Error.Code == "unsupported" {
+	if response.Error.Code == "source_conflict" {
 		return FirstInputConflict
 	}
 	return FirstInputPending

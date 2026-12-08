@@ -202,9 +202,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 		sample, cancel := context.WithTimeout(ctx, time.Second)
 		err := g.reconcileLifecycleCurrent(sample)
 		cancel()
-		inspectInput, cancelInput := context.WithTimeout(ctx, time.Second)
-		err = errors.Join(err, firstInput.Reconcile(inspectInput))
-		cancelInput()
+		err = errors.Join(err, firstInput.Reconcile(ctx))
 		if err != nil && ctx.Err() == nil {
 			if message := err.Error(); message != previousError {
 				g.logger.Warn("Current.ReconciliationFailed", "error", message)

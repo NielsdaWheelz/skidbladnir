@@ -12,9 +12,12 @@ ObserveReady == /\ phase = "waiting" /\ foreground = "original" /\ ~ready
 Claim == /\ phase = "waiting" /\ ready /\ foreground = "original"
          /\ phase' = "unresolved" /\ executor' = TRUE
          /\ UNCHANGED <<foreground, ready, contacts, recorded, released>>
-Refuse == /\ (phase = "waiting" /\ foreground = "replacement") \/ (Weak = "refusal" /\ contacts > 0)
+Refuse == /\ (phase = "waiting" /\ foreground = "replacement")
+              \/ (phase = "unresolved" /\ executor /\ contacts = 0)
+              \/ (Weak = "refusal" /\ contacts > 0)
           /\ phase' = "refused"
-          /\ UNCHANGED <<foreground, ready, executor, contacts, recorded, released>>
+          /\ executor' = FALSE
+          /\ UNCHANGED <<foreground, ready, contacts, recorded, released>>
 LoseReply == /\ phase = "unresolved" /\ executor /\ executor' = FALSE
              /\ UNCHANGED <<phase, foreground, ready, contacts, recorded, released>>
 Replay == /\ Weak = "resend" /\ phase = "unresolved" /\ ~executor /\ contacts = 1
@@ -30,7 +33,7 @@ Persist == /\ contacts > 0 /\ recorded = "missing" /\ recorded' \in {"exact", "d
            /\ UNCHANGED <<phase, foreground, ready, executor, contacts, released>>
 Accept == /\ phase = "unresolved" /\ (recorded = "exact" \/ (Weak = "witness" /\ contacts > 0))
           /\ phase' = "accepted" /\ UNCHANGED <<foreground, ready, executor, contacts, recorded, released>>
-Release == /\ (phase = "accepted" \/ (Weak = "release" /\ phase = "unresolved"))
+Release == /\ (phase \in {"accepted", "refused"} \/ (Weak = "release" /\ phase = "unresolved"))
            /\ released = "none" /\ foreground = "original" /\ released' = foreground
            /\ UNCHANGED <<phase, foreground, ready, executor, contacts, recorded>>
 
@@ -38,6 +41,7 @@ Spec == Init /\ [][ObserveReady \/ Claim \/ Refuse \/ LoseReply \/ Replay \/ Rep
 OneContact == contacts <= 1
 ExactForeground == recorded # "wrong-foreground"
 ReceiptAfterWitness == phase = "accepted" => recorded = "exact"
-ReleaseAfterWitness == released # "none" => released = "original" /\ phase = "accepted" /\ recorded = "exact"
+ReleaseAfterWitness == released # "none" => released = "original" /\
+    ((phase = "accepted" /\ recorded = "exact") \/ (phase = "refused" /\ contacts = 0))
 RefusalBeforeContact == phase = "refused" => contacts = 0
 =============================================================================

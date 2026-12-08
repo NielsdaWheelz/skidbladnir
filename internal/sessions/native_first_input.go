@@ -2,12 +2,14 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 type NativeFirstInputOrigin struct {
@@ -17,21 +19,31 @@ type NativeFirstInputOrigin struct {
 	Subscriber string
 }
 
-// SendNativeFirstInput spends a launch's untouched terminal hold. The claim
-// commits the exact checked origin after buffering and before sending any bytes.
-func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarget, key api.OperationKey, text string, claim func(NativeFirstInputOrigin) error) (ready bool, err error) {
+var ErrNativeFirstInputNotSent = errors.New("the terminal received no first input")
+
+func (m *Manager) nativeFirstInputBirth(target api.LiveTarget, key api.OperationKey) (agentBirth, api.Target, error) {
 	binding, owned := target.Binding.(api.OwnedBinding)
 	address, valid := target.BindingTarget()
 	if !owned || !valid {
-		return false, ErrTerminalTargetChanged
+		return agentBirth{}, api.Target{}, ErrTerminalTargetChanged
 	}
 	birth, err := m.readBirth(binding.Generation)
 	if err != nil || birth.Receipt.FirstInputID != key.ID || birth.Receipt.State != "created" ||
 		birth.Receipt.Target == nil || *birth.Receipt.Target != address || birth.Settings == nil || birth.FirstInputRoot == nil {
-		return false, ErrTerminalTargetChanged
+		return agentBirth{}, api.Target{}, ErrTerminalTargetChanged
+	}
+	return birth, address, nil
+}
+
+// SendNativeFirstInput spends a launch's untouched terminal hold. The claim
+// commits the exact checked origin after buffering and before sending any bytes.
+func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarget, key api.OperationKey, text string, claim func(NativeFirstInputOrigin) error) (ready bool, err error) {
+	birth, address, err := m.nativeFirstInputBirth(target, key)
+	if err != nil {
+		return false, err
 	}
 	pane := TerminalTargetFrom(address)
-	owner, err := m.rawOwner(ctx, pane, binding.Generation)
+	owner, err := m.rawOwner(ctx, pane, birth.Receipt.LaunchID)
 	if err != nil || owner.CWD != birth.Settings.CWD || process.PID(owner.ShellPID) != birth.FirstInputRoot.PID {
 		return false, ErrTerminalTargetChanged
 	}
@@ -79,13 +91,19 @@ func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarge
 	if err != nil || !ready {
 		return ready, err
 	}
-	return true, m.tmux.SubmitFirstPrompt(ctx, *owner, string(want.Start), text, key.Incarnation, func() error {
+	err = m.tmux.SubmitFirstPrompt(ctx, *owner, string(want.Start), text, key.Incarnation, func() error {
 		current, ready, err := origin()
 		if err != nil || !ready || current != want {
 			return ErrTerminalTargetChanged
 		}
 		return claim(want)
 	})
+	// A sole outer refusal marker, unlike a partially completed queue or a
+	// lost tmux reply, proves neither Paste nor Enter ran.
+	if errors.Is(err, tmux.ErrTargetChanged) || errors.Is(err, tmux.ErrUnavailable) {
+		err = errors.Join(ErrNativeFirstInputNotSent, err)
+	}
+	return true, err
 }
 
 // Observation belongs to the bound original process even when a reply was
@@ -105,19 +123,25 @@ func (m *Manager) ObserveNativeFirstInput(ctx context.Context, target api.LiveTa
 	return thread, agynative.VerifyFirstInput(ctx, origin.Home, thread, digest)
 }
 
-func (m *Manager) ReleaseNativeFirstInput(ctx context.Context, target api.LiveTarget, key api.OperationKey, origin NativeFirstInputOrigin) error {
-	binding, owned := target.Binding.(api.OwnedBinding)
-	address, valid := target.BindingTarget()
-	if !owned || !valid {
+func (m *Manager) ReleaseNativeFirstInput(ctx context.Context, target api.LiveTarget, key api.OperationKey) error {
+	birth, address, err := m.nativeFirstInputBirth(target, key)
+	if err != nil {
+		return err
+	}
+	owner, err := m.rawOwner(ctx, TerminalTargetFrom(address), birth.Receipt.LaunchID)
+	if err != nil {
+		return err
+	}
+	root := *birth.FirstInputRoot
+	if owner.ShellPID != int(root.PID) {
 		return ErrTerminalTargetChanged
 	}
-	owner, err := m.rawOwner(ctx, TerminalTargetFrom(address), binding.Generation)
-	if err != nil || owner.ShellPID != int(origin.PID) {
+	observed, err := process.Observe(root.PID)
+	if errors.Is(err, process.ErrProcessAbsent) || err == nil && observed.StartIdentity != root.Start {
 		return ErrTerminalTargetChanged
 	}
-	front, err := process.ObserveForeground(origin.PID)
-	if err != nil || front.PID != origin.PID || front.StartIdentity != origin.Start {
-		return ErrTerminalTargetChanged
+	if err != nil {
+		return err
 	}
 	return m.tmux.ReleaseFirstPrompt(ctx, *owner, key.Incarnation)
 }

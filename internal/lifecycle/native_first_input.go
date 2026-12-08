@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS native_first_input (
  origin BLOB,thread TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '', released INTEGER NOT NULL DEFAULT 0 CHECK(released IN (0,1)),
  CHECK((state IN ('unresolved','accepted')) = (origin IS NOT NULL)),
  CHECK(state!='accepted' OR thread!=''),
- CHECK(released=0 OR state='accepted'),
+ CHECK(released=0 OR state IN ('accepted','refused')),
  PRIMARY KEY(incarnation,id)
 ) STRICT;
 `
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS native_first_input (
 type NativeFirstInputRuntime interface {
 	SendNativeFirstInput(context.Context, api.LiveTarget, api.OperationKey, string, func(sessions.NativeFirstInputOrigin) error) (bool, error)
 	ObserveNativeFirstInput(context.Context, api.LiveTarget, sessions.NativeFirstInputOrigin, string, string) (string, agynative.FirstInputProof)
-	ReleaseNativeFirstInput(context.Context, api.LiveTarget, api.OperationKey, sessions.NativeFirstInputOrigin) error
+	ReleaseNativeFirstInput(context.Context, api.LiveTarget, api.OperationKey) error
 }
 
 type NativeFirstInputService struct {
@@ -104,12 +104,13 @@ func (s NativeFirstInputService) Put(ctx context.Context, owner string, key api.
 	if err != nil {
 		return api.NativeFirstInputReceipt{}, err
 	}
+	claimed := false
 	_, err = s.Runtime.SendNativeFirstInput(ctx, target, key, text, func(origin sessions.NativeFirstInputOrigin) error {
 		encoded, err := json.Marshal(origin)
 		if err != nil {
 			return err
 		}
-		return closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 			if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 				return err
 			}
@@ -124,12 +125,23 @@ func (s NativeFirstInputService) Put(ctx context.Context, owner string, key api.
 			}
 			return err
 		})
+		claimed = err == nil
+		return err
 	})
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if errors.Is(err, sessions.ErrTerminalTargetChanged) {
-		_, err = s.Store.db.ExecContext(settle, `UPDATE native_first_input SET state='refused',reason='target_unverified'
-			WHERE incarnation=? AND id=? AND state='waiting'`, key.Incarnation, key.ID)
+	var refusedFrom api.NativeFirstInputState
+	var refusal string
+	if !claimed && errors.Is(err, sessions.ErrTerminalTargetChanged) {
+		refusedFrom, refusal = api.NativeInputWaiting, "target_unverified"
+	} else if claimed && errors.Is(err, sessions.ErrNativeFirstInputNotSent) {
+		refusedFrom, refusal = api.NativeInputUnresolved, "terminal_input_blocked"
+	}
+	if refusal != "" {
+		if _, err := s.Store.db.ExecContext(settle, `UPDATE native_first_input SET state='refused',reason=?,origin=NULL
+			WHERE incarnation=? AND id=? AND state=? AND thread='' AND reason=''`, refusal, key.Incarnation, key.ID, refusedFrom); err != nil {
+			return api.NativeFirstInputReceipt{}, err
+		}
 	}
 	if errors.Is(err, ErrGated) || errors.Is(err, ErrIncarnation) {
 		return api.NativeFirstInputReceipt{}, err
@@ -140,8 +152,10 @@ func (s NativeFirstInputService) Put(ctx context.Context, owner string, key api.
 // Reconcile uses the existing host refresh, including after a gateway restart.
 // A lost client must never keep a proved first-input terminal held.
 func (s NativeFirstInputService) Reconcile(ctx context.Context) error {
-	rows, err := s.Store.db.QueryContext(ctx, `SELECT f.id,f.owner,f.target FROM native_first_input f JOIN instance i ON i.id=f.instance
-		WHERE f.incarnation=? AND i.phase='active' AND f.released=0 AND f.reason='' AND f.state IN ('unresolved','accepted')`, s.Store.incarnation)
+	read, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	rows, err := s.Store.db.QueryContext(read, `SELECT f.id,f.owner,f.target FROM native_first_input f JOIN instance i ON i.id=f.instance
+		WHERE f.incarnation=? AND i.phase='active' AND f.released=0 AND (f.state IN ('accepted','refused') OR f.state='unresolved' AND f.reason='')`, s.Store.incarnation)
 	if err != nil {
 		return err
 	}
@@ -166,11 +180,12 @@ func (s NativeFirstInputService) Reconcile(ctx context.Context) error {
 		return err
 	}
 	for _, row := range pending {
-		if _, err := s.Get(ctx, row.owner, api.OperationKey{Incarnation: s.Store.incarnation, ID: row.id}, row.target); err != nil {
-			return err
-		}
+		observe, cancel := context.WithTimeout(ctx, time.Second)
+		_, observed := s.Get(observe, row.owner, api.OperationKey{Incarnation: s.Store.incarnation, ID: row.id}, row.target)
+		cancel()
+		err = errors.Join(err, observed)
 	}
-	return nil
+	return err
 }
 
 func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.OperationKey, target api.LiveTarget) (api.NativeFirstInputReceipt, error) {
@@ -190,14 +205,14 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 	if json.Unmarshal(encodedTarget, &exact) != nil || exact != target {
 		return r, ErrBinding
 	}
-	if r.State == api.NativeInputWaiting || r.State == api.NativeInputRefused || r.Reason != "" || key.Incarnation != s.Store.incarnation {
+	if r.State == api.NativeInputWaiting || r.State == api.NativeInputUnresolved && r.Reason != "" || key.Incarnation != s.Store.incarnation {
 		return r, nil
 	}
-	var origin sessions.NativeFirstInputOrigin
-	if err := json.Unmarshal(encodedOrigin, &origin); err != nil {
-		return r, err
-	}
 	if r.State == api.NativeInputUnresolved {
+		var origin sessions.NativeFirstInputOrigin
+		if err := json.Unmarshal(encodedOrigin, &origin); err != nil {
+			return r, err
+		}
 		thread, proof := s.Runtime.ObserveNativeFirstInput(ctx, target, origin, r.ConversationID, r.SHA256)
 		if thread == "" || thread == r.ConversationID && proof == agynative.FirstInputPending {
 			return r, nil
@@ -226,11 +241,14 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 			}
 		}
 	}
-	if r.State == api.NativeInputAccepted && !released && s.Runtime.ReleaseNativeFirstInput(ctx, target, key, origin) == nil {
-		// Release is idempotent. A failure here leaves it observable after a restart.
-		_, err = s.Store.db.ExecContext(ctx, `UPDATE native_first_input SET released=1 WHERE incarnation=? AND id=? AND state='accepted'`, key.Incarnation, key.ID)
-		if err != nil {
-			return r, err
+	if (r.State == api.NativeInputAccepted || r.State == api.NativeInputRefused) && !released {
+		release := s.Runtime.ReleaseNativeFirstInput(ctx, target, key)
+		if release == nil || errors.Is(release, sessions.ErrTerminalTargetChanged) {
+			// Only the exact original root may be released. Its replacement has no hold from this operation.
+			_, err = s.Store.db.ExecContext(ctx, `UPDATE native_first_input SET released=1 WHERE incarnation=? AND id=? AND state=?`, key.Incarnation, key.ID, r.State)
+			if err != nil {
+				return r, err
+			}
 		}
 	}
 	return r, nil
