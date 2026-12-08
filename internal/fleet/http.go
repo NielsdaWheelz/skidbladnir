@@ -60,6 +60,21 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == predecessorFamilyPath && r.Method == http.MethodGet:
+		if member.Kind != "computer" {
+			writeError(w, errNotComputer)
+			return
+		}
+		if s.options.FrozenFamily == nil {
+			http.Error(w, "no frozen predecessor", http.StatusConflict)
+			return
+		}
+		p, e := s.options.FrozenFamily(r.Context())
+		if e != nil {
+			http.Error(w, "no frozen predecessor", http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, p)
 	case r.URL.Path == parentEditPath || r.URL.Path == parentEditPath+"/settle":
 		s.serveParentEdit(w, r, member)
 	case r.Method == "GET" && r.URL.Path == "/v1/fleet":

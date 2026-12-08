@@ -3,7 +3,6 @@ package install
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -42,7 +41,7 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil {
 		return false, err
 	}
-	if err := errors.Join(old.CheckParentGrants(ctx), review.New(i.dirs.State, old.Local.Machine, "").CheckLifecycleAsideBirths()); err != nil {
+	if err := review.New(i.dirs.State, old.Local.Machine, "").CheckLifecycleAsideBirths(); err != nil {
 		return false, err
 	}
 	if config.Machine.String() != old.Local.Machine {
@@ -126,32 +125,20 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil {
 		return false, err
 	}
-	resolve := func(ref api.SessionRef) (api.LiveTarget, error) {
-		var found api.LiveTarget
-		for binding, target := range targets {
-			if ref.Machine != target.Address.Host {
-				continue
-			}
-			if native, ok := target.BindingTarget(); ok && native.SessionRef(ref.Machine) == ref ||
-				ref.ConversationID != "" && matchesManagedBinding(binding, ref.ConversationID) {
-				if found.Valid() && found != target {
-					return api.LiveTarget{}, fmt.Errorf("predecessor session %s has multiple pane bindings", ref.Address())
-				}
-				found = target
-			}
-		}
-		if !found.Valid() {
-			return api.LiveTarget{}, fmt.Errorf("qualify the exact predecessor target %s/%s", ref.Machine, ref.Address())
-		}
-		return found, nil
+	snapshot, _, err := frozenFamily(ctx, old, store, generation, targets, family, manager)
+	if err != nil {
+		return false, err
 	}
-	inspect := func(ref api.SessionRef) (api.BranchNode, error) {
-		if ref.Machine != old.Local.Machine {
-			return api.BranchNode{}, fmt.Errorf("remote family proof for %s/%s is unavailable", ref.Machine, ref.Address())
+	snapshot.Roster = map[string]string{}
+	for _, m := range old.Local.Members {
+		if m.Kind == "computer" {
+			snapshot.Roster[m.Machine] = m.DeviceID
 		}
-		return manager.InspectBranch(ctx, ref.Address(), ref.IdentityToken)
 	}
-	if err = store.StageFamily(ctx, family, resolve, inspect); err != nil {
+	if err := old.CheckParentGrants(ctx); err != nil {
+		return false, err
+	}
+	if err := store.StagePredecessorSnapshot(ctx, snapshot, family); err != nil {
 		return false, err
 	}
 	if err = store.Verify(ctx); err != nil {
@@ -183,16 +170,16 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil || finalFamily.SHA256 != family.SHA256 {
 		return false, errors.Join(err, errors.New("family evidence changed before publication"))
 	}
-	if err = store.SetGate(ctx, false); err != nil {
+	if len(snapshot.Roster) == 1 {
+		if err = store.CompletePredecessor(ctx, map[string]api.PredecessorPublication{old.Local.Machine: {Snapshot: snapshot}}); err != nil {
+			return false, err
+		}
+	}
+	if err = store.Verify(ctx); err != nil {
 		return false, err
 	}
 	if err = store.Seal(ctx, i.dirs.State); err != nil {
 		return false, err
 	}
 	return true, old.Publish(generation)
-}
-
-func matchesManagedBinding(binding api.SessionBinding, thread string) bool {
-	managed, ok := binding.(api.ManagedBinding)
-	return ok && managed.Conversation == thread
 }

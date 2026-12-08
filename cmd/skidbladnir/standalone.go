@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"io"
 	"net"
 	"os"
@@ -69,6 +70,10 @@ func serveStandalone(stdout io.Writer) (result error) {
 		}
 	}()
 	control, err := fleet.Open(fleet.Options{
+		FrozenFamily: func(ctx context.Context) (api.PredecessorPublication, error) {
+			p, _, err := lifecycleStore.PredecessorPublication(ctx)
+			return p, err
+		},
 		PrepareLifecycle: func(local fleet.Local) error {
 			store, err := lifecycle.Bootstrap(ctx, state, local.Machine, local.DeviceID, local.LifecycleGeneration)
 			if err != nil {
@@ -142,6 +147,10 @@ func serveStandalone(stdout io.Writer) (result error) {
 		observer = notifier.New(notifier.Config{FleetID: local.FleetID, Client: client, StatePath: observerPath, Push: local.Push, Sender: sender, Members: local.Members, Logger: logger})
 	}
 	monitor := pressure.NewMonitor()
+	cutoverCtx, stopCutover := context.WithCancel(ctx)
+	cutoverDone := make(chan struct{})
+	go func() { defer close(cutoverDone); runPredecessorCutover(cutoverCtx, lifecycleStore, control, logger) }()
+	defer func() { stopCutover(); <-cutoverDone }()
 	gatewayHandler := gateway.New(gateway.Config{Lifecycle: lifecycleStore, Agents: agents, Sessions: manager, Workdir: workingDirectories, Checkout: checkout.New(home, git), Pressure: monitor, Fleet: control, Notifications: observer, Logger: logger, Machine: handle, StateDir: state})
 	// Bind before workers start so their first local fleet request can connect.
 	listener, err := net.Listen("tcp", fleet.LocalAddress)

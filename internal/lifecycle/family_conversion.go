@@ -17,6 +17,9 @@ import (
 // holds the authority/workspace gates across these calls and publication.
 // In particular inspect must refer to the same qualified snapshot as resolve.
 func (s *Store) StageFamily(ctx context.Context, ledger sessions.PredecessorFamily, resolve func(api.SessionRef) (api.LiveTarget, error), inspect func(api.SessionRef) (api.BranchNode, error)) error {
+	return s.stageFamily(ctx, ledger, resolve, inspect, "", nil)
+}
+func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFamily, resolve func(api.SessionRef) (api.LiveTarget, error), inspect func(api.SessionRef) (api.BranchNode, error), decision string, snapshots map[string]api.PredecessorSnapshot) error {
 	if closeDigest(ledger.Bytes) != ledger.SHA256 || len(ledger.Bytes) == 0 {
 		return errors.New("predecessor family digest changed")
 	}
@@ -30,8 +33,21 @@ func (s *Store) StageFamily(ctx context.Context, ledger sessions.PredecessorFami
 	}
 	links := map[string]link{}
 	prove := func(parent, child api.SessionRef, revision string) error {
+		var cutover string
 		if parent.Machine != child.Machine {
-			return fmt.Errorf("cross-host predecessor edge %s/%s → %s/%s needs paired incarnation-qualified adoption", parent.Machine, parent.Address(), child.Machine, child.Address())
+			remote := child.Machine
+			if remote == s.host {
+				remote = parent.Machine
+			} else if parent.Machine != s.host {
+				return ErrFamilyChanged
+			}
+			if snapshots[remote].Capabilities.Host != remote {
+				return ErrFamilyChanged
+			}
+			cutover = decision
+			if !api.ValidSHA256(cutover) {
+				return fmt.Errorf("cross-host predecessor edge %s/%s → %s/%s needs paired incarnation-qualified adoption", parent.Machine, parent.Address(), child.Machine, child.Address())
+			}
 		}
 		if resolve == nil || inspect == nil {
 			return errors.New("exact predecessor snapshots unavailable")
@@ -51,6 +67,12 @@ func (s *Store) StageFamily(ctx context.Context, ledger sessions.PredecessorFami
 		raw, err := api.EncodeJSON([]any{parent, child, revision})
 		if err != nil {
 			return err
+		}
+		if cutover != "" {
+			raw, err = api.EncodeJSON([]any{p, c, revision, cutover})
+			if err != nil {
+				return err
+			}
 		}
 		key := "legacy/" + closeDigest(raw)
 		if prior, ok := links[key]; ok {
@@ -142,10 +164,19 @@ func (s *Store) StageFamily(ctx context.Context, ledger sessions.PredecessorFami
 		if !gated {
 			return errors.New("predecessor family staging requires an offline store")
 		}
+		digest := ledger.SHA256
+		if decision != "" {
+			seal, err := api.EncodeJSON([]any{digest, decision})
+			if err != nil {
+				return err
+			}
+			digest = closeDigest(seal)
+		}
 		var prior []byte
-		err := tx.QueryRowContext(ctx, "SELECT ledger FROM predecessor_family WHERE singleton=1").Scan(&prior)
+		var priorDigest string
+		err := tx.QueryRowContext(ctx, "SELECT digest,ledger FROM predecessor_family WHERE singleton=1").Scan(&priorDigest, &prior)
 		if err == nil {
-			if bytes.Equal(prior, ledger.Bytes) {
+			if priorDigest == digest && bytes.Equal(prior, ledger.Bytes) {
 				return nil
 			}
 			return ErrCloseConflict
@@ -190,12 +221,56 @@ func (s *Store) StageFamily(ctx context.Context, ledger sessions.PredecessorFami
 				if err != nil {
 					return err
 				}
-				if _, err := tx.ExecContext(ctx, "INSERT INTO predecessor_parent(child,parent,edge_key) VALUES(?,?,?)", l.child.Address.Instance, parent, l.key); err != nil {
+				inc := s.incarnation
+				if l.parent.Address.Host != s.host {
+					inc = snapshots[l.parent.Address.Host].Capabilities.StoreIncarnation
+				}
+				if _, err := tx.ExecContext(ctx, "INSERT INTO predecessor_parent(child,parent,edge_key,parent_incarnation) VALUES(?,?,?,?)", l.child.Address.Instance, parent, l.key, inc); err != nil {
 					return err
 				}
 			}
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO predecessor_family(singleton,digest,ledger) VALUES(1,?,?)", ledger.SHA256, ledger.Bytes)
+		_, err = tx.ExecContext(ctx, "INSERT INTO predecessor_family(singleton,digest,ledger) VALUES(1,?,?)", digest, ledger.Bytes)
 		return err
 	})
+}
+
+func (store *Store) stageFrozenFamily(ctx context.Context, ledger sessions.PredecessorFamily, snapshots map[string]api.PredecessorSnapshot, decision string) error {
+	nodes := map[api.SessionRef]api.PredecessorNode{}
+	for host, s := range snapshots {
+		if host != s.Capabilities.Host {
+			return ErrFamilyChanged
+		}
+		for _, n := range s.Nodes {
+			if !n.Live.Valid() || n.Live.Address.Host != host || n.Live.Address.Enrollment != s.Capabilities.Enrollment {
+				return ErrFamilyChanged
+			}
+			ref := n.Node.Target.SessionRef(host)
+			if _, exists := nodes[ref]; exists {
+				return fmt.Errorf("ambiguous predecessor %s/%s", host, ref.Address())
+			}
+			if native, ok := n.Live.BindingTarget(); ok && native.SessionRef(host) != ref {
+				return ErrFamilyChanged
+			}
+			if b, ok := n.Live.Binding.(api.ManagedBinding); ok && ref != (api.SessionRef{Machine: host, ConversationID: b.Conversation}) {
+				return ErrFamilyChanged
+			}
+			nodes[ref] = n
+		}
+	}
+	resolve := func(ref api.SessionRef) (api.LiveTarget, error) {
+		n, ok := nodes[ref]
+		if !ok {
+			return api.LiveTarget{}, ErrFamilyChanged
+		}
+		return n.Live, nil
+	}
+	inspect := func(ref api.SessionRef) (api.BranchNode, error) {
+		n, ok := nodes[ref]
+		if !ok {
+			return api.BranchNode{}, ErrFamilyChanged
+		}
+		return n.Node, nil
+	}
+	return store.stageFamily(ctx, ledger, resolve, inspect, decision, snapshots)
 }

@@ -27,6 +27,7 @@ import (
 var errRestart = errors.New("fleet identity changed; restarting skid")
 
 type Options struct {
+	FrozenFamily                                    func(context.Context) (api.PredecessorPublication, error)
 	PrepareLifecycle                                func(Local) error
 	Directory, ConfigPath, HandlePath, ObserverPath string
 	Name                                            string // hostname: bootstrap display name only

@@ -73,7 +73,7 @@ func Create(ctx context.Context, directory, host, enrollment, generation string)
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema); err != nil {
+	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema); err != nil {
 		return nil, err
 	}
 	incarnation := api.StoreIncarnation(api.NewUUID())
@@ -122,6 +122,14 @@ func Open(ctx context.Context, directory, host, enrollment, generation string) (
 	}
 	if format != Format || storedHost != host || storedGeneration != generation || !api.ValidUUID(string(store.incarnation)) {
 		return nil, errors.New("published lifecycle database does not match installed authority")
+	}
+	if err := closeTx(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, reparentSchema); err != nil {
+			return err
+		}
+		return upgradeCutover(ctx, tx, host, enrollment)
+	}); err != nil {
+		return nil, err
 	}
 	return store, nil
 }
@@ -209,7 +217,7 @@ func (s *Store) Capabilities() api.HostCapabilities {
 
 // SetGate is called by the offline authority owner after verification.
 func (s *Store) SetGate(ctx context.Context, gated bool) error {
-	result, err := s.db.ExecContext(ctx, "UPDATE meta SET gated=? WHERE singleton=1 AND incarnation=? AND (? OR restore_pending=0)", gated, s.incarnation, gated)
+	result, err := s.db.ExecContext(ctx, "UPDATE meta SET gated=? WHERE singleton=1 AND incarnation=? AND (? OR (restore_pending=0 AND NOT EXISTS(SELECT 1 FROM predecessor_cutover WHERE active=0)))", gated, s.incarnation, gated)
 	if err != nil {
 		return err
 	}

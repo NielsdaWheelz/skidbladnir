@@ -3,7 +3,7 @@ package lifecycle
 const closeSchema = `
 CREATE TABLE workspace_restore (singleton INTEGER PRIMARY KEY CHECK(singleton=1), operation TEXT NOT NULL, incarnation TEXT NOT NULL, plan BLOB NOT NULL, bindings BLOB, checkpoint BLOB) STRICT;
 CREATE TABLE predecessor_family (singleton INTEGER PRIMARY KEY CHECK(singleton=1), digest TEXT NOT NULL, ledger BLOB NOT NULL) STRICT;
-CREATE TABLE predecessor_parent (child TEXT PRIMARY KEY REFERENCES instance(id), parent BLOB NOT NULL, edge_key TEXT NOT NULL) STRICT;
+CREATE TABLE predecessor_parent (child TEXT PRIMARY KEY REFERENCES instance(id), parent BLOB NOT NULL, parent_incarnation TEXT, edge_key TEXT NOT NULL) STRICT;
 CREATE TABLE edge (
  parent TEXT NOT NULL REFERENCES instance(id), admission TEXT NOT NULL UNIQUE,
  request BLOB NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','linked','canceled','retired')),
