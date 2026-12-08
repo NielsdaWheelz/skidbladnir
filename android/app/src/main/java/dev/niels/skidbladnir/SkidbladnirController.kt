@@ -2547,6 +2547,7 @@ internal class SkidbladnirController(
             val checked = (result as? GatewayResult.Success)?.value
             val receipt = checked?.receipt
             val ended = checked?.ended.orEmpty()
+            val retired = ended + checked?.terminalOnly.orEmpty()
             val summaries = mutableListOf<String>()
             receipt?.effect?.describe()?.takeIf(String::isNotBlank)?.let(summaries::add)
             receipt?.parentCleanup?.takeIf { it == "pending" }?.let { summaries += "parent link cleanup pending" }
@@ -2556,7 +2557,7 @@ internal class SkidbladnirController(
                     observed?.phase?.name?.lowercase() ?: "unconfirmed",
                     observed?.effect?.describe()?.takeIf(String::isNotBlank)).joinToString(" · ")
             }
-            ended.forEach(machines::forget)
+            retired.forEach(machines::forget)
             val plan = receipt?.takeUnless { it.historical }?.plan
             val definite = result is GatewayResult.Failure && gatewayRefusedBeforeDispatch(result.failure)
             when {
@@ -2591,9 +2592,9 @@ internal class SkidbladnirController(
             }
             if (result is GatewayResult.Failure) machines.accessFailure(handle, result.failure)
             val terminal = state as? SkidbladnirUiState.Terminal
-            if (terminal != null && terminal.target.lifecycleTarget(terminal.attempt.rawPane) in ended) {
+            if (terminal != null && terminal.target.lifecycleTarget(terminal.attempt.rawPane) in retired) {
                 attachment?.detach()
-                publishDashboard()
+                publishDashboard(close = terminal.close?.takeIf { it.operation == key })
             }
             val reader = state as? SkidbladnirUiState.Conversation
             if (reader != null && reader.target.lifecycleTarget() in ended) publishDashboard()
@@ -2719,6 +2720,7 @@ internal class SkidbladnirController(
     private fun publishDashboard(
         notice: String? = null,
         carry: ForgeCarry = forgeCarry(state),
+        close: CloseState? = null,
     ) {
         val dashboardNotice = notice ?: pendingDashboardNotice
         pendingDashboardNotice = null
@@ -2729,7 +2731,7 @@ internal class SkidbladnirController(
             notice = dashboardNotice,
             forge = carry.forge,
             forgeRecovery = carry.recovery,
-            close = null,
+            close = close,
         )
     }
 

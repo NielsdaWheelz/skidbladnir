@@ -460,9 +460,12 @@ internal sealed interface LifecycleCloseAuthority {
     val phase: LifecycleCloseEffectPhase, val terminal: String? = null, val exitProof: String? = null,
     val interrupt: String? = null, val writer: String? = null, val reason: String? = null,
 ) {
-    fun describe(): String = if (terminal == "outer_closed") "terminal closed · conversation exit unconfirmed" else listOfNotNull(terminal?.let { "terminal: " + it.replace('_', ' ') },
-        interrupt?.let { "interrupt: " + it.replace('_', ' ') }, writer?.let { "writer: " + it.replace('_', ' ') },
-        reason?.replace('_', ' ')).joinToString(" · ")
+    fun describe(): String = when (terminal) {
+        "outer_closed" -> if (exitProof.isNullOrEmpty()) "terminal exit unconfirmed" else "terminal closed · conversation exit unconfirmed"
+        else -> listOfNotNull(terminal?.let { "terminal: " + it.replace('_', ' ') },
+            interrupt?.let { "interrupt: " + it.replace('_', ' ') }, writer?.let { "writer: " + it.replace('_', ' ') },
+            reason?.replace('_', ' ')).joinToString(" · ")
+    }
 }
 @Serializable internal enum class LifecycleClosePhase(val effectPhase: LifecycleCloseEffectPhase? = null) {
     @SerialName("needs_confirmation") NeedsConfirmation,
@@ -510,6 +513,7 @@ internal sealed interface LifecycleCloseAuthority {
 internal class CheckedLifecycleClose private constructor(
     val receipt: LifecycleCloseReceipt,
     val ended: Set<LifecycleLiveTarget> = emptySet(),
+    val terminalOnly: Set<LifecycleLiveTarget> = emptySet(),
     val members: Map<LifecycleLiveTarget, LifecycleCloseMemberReceipt> = emptyMap(),
 ) {
     companion object {
@@ -534,7 +538,10 @@ internal class CheckedLifecycleClose private constructor(
             if (attempt == null) {
                 require(plan == null && receipt.members.isEmpty())
                 checkEffect(receipt.effect, receipt.phase.effectPhase, target)
-                return CheckedLifecycleClose(receipt, if (receipt.phase == LifecycleClosePhase.Closed) setOf(target) else emptySet())
+                return CheckedLifecycleClose(receipt,
+                    ended = if (receipt.phase == LifecycleClosePhase.Closed) setOf(target) else emptySet(),
+                    terminalOnly = if (terminalExit(receipt.effect, target)) setOf(target) else emptySet(),
+                )
             }
             require(plan != null && plan.members.size > 1 && plan.members.first().target == target &&
                 plan.members.first().incarnation == key.storeIncarnation && receipt.effect == null &&
@@ -545,17 +552,23 @@ internal class CheckedLifecycleClose private constructor(
             require(expected.size == plan.members.size)
             val members = mutableMapOf<LifecycleLiveTarget, LifecycleCloseMemberReceipt>()
             val ended = mutableSetOf<LifecycleLiveTarget>()
+            val terminalOnly = mutableSetOf<LifecycleLiveTarget>()
             for (member in receipt.members) {
                 val original = requireNotNull(expected.remove(member.participant)).target
                 members[original] = member
                 if (member.historical) continue
                 checkEffect(member.effect, member.phase.effectPhase, original)
                 if (member.phase == LifecycleCloseMemberPhase.Closed) ended += original
+                if (terminalExit(member.effect, original)) terminalOnly += original
             }
             if (receipt.phase == LifecycleClosePhase.Closed) require(ended.size == plan.members.size)
             if (receipt.phase == LifecycleClosePhase.Refused) require(receipt.members.isEmpty())
-            return CheckedLifecycleClose(receipt, ended, members)
+            return CheckedLifecycleClose(receipt, ended, terminalOnly, members)
         }
+
+        private fun terminalExit(effect: LifecycleCloseEffect?, target: LifecycleLiveTarget): Boolean =
+            target.binding !is LifecycleBinding.Managed && effect?.phase == LifecycleCloseEffectPhase.Unresolved &&
+                effect.terminal == "outer_closed" && !effect.exitProof.isNullOrEmpty()
 
         private fun checkEffect(effect: LifecycleCloseEffect?, phase: LifecycleCloseEffectPhase?, target: LifecycleLiveTarget) {
             when (phase) {
