@@ -348,6 +348,7 @@ func (m *model) startInitialPrompt(request fleetclient.Request, background bool)
 	}
 	p.waiting, p.background, p.notice = true, background || isolated, "starting…"
 	base := strings.TrimSpace(p.base)
+	profiles := slices.Clone(m.draftPeer().Profiles)
 	parent, client := m.ctx, m.client
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
@@ -358,6 +359,12 @@ func (m *model) startInitialPrompt(request fleetclient.Request, background bool)
 			member.ID = newUUID()
 			if isolated {
 				member.ExpectedAccount = t.account
+				for _, profile := range profiles {
+					if profile.Key == t.profile {
+						member.EnrollmentScope = api.EnrollmentScope(profile.AccountScope)
+						break
+					}
+				}
 				member.Profile, member.DefaultsRevision, member.Effort = t.profile, "", nil
 				opts, err := client.AsideModels(ctx, scope.machine, t.profile, t.account)
 				if err != nil || !slices.Contains(opts, t.model) {

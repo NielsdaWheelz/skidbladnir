@@ -592,6 +592,7 @@ func (f createForm) request(w createWorld) (fleetclient.Request, formField, stri
 	if a, ok := f.target.(agentTarget); ok {
 		p := f.profile(w)
 		request.Kind, request.Profile, request.Interface = fleetclient.LaunchAgent, a.profile, a.mode
+		request.EnrollmentScope = api.EnrollmentScope(p.AccountScope)
 		request.ExpectedAccount, request.Interactive = p.AccountScope, a.mode == api.LaunchManaged && request.Parent == nil
 		request.NewWorktree, request.Scratch = f.checkout().worktree, f.isScratch()
 		if request.NewWorktree && !f.supportsPlacement(w, api.PlacementWorktree) ||

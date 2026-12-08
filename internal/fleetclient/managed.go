@@ -158,9 +158,6 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 	if (request.Profile != "" || request.ResumeFrom != "") && request.Interactive && request.Parent == nil && !request.Delegate && request.ForkFrom == nil {
 		body.RunAs = api.UseSelectedLogin()
 		if request.Conversation == nil && request.ResumeFrom == "" {
-			if body.EnrollmentScope == "" {
-				body.EnrollmentScope = api.EnrollmentScope(request.ExpectedAccount)
-			}
 			body.ExpectedAccount = ""
 		}
 	} else if request.ExpectedAccount != "" {
@@ -210,14 +207,7 @@ func (request Request) withLaunchEnrollment(caps api.LaunchHostCapabilities) Req
 		return request
 	}
 	if request.EnrollmentScope == "" {
-		if request.ExpectedAccount != "" && request.Conversation == nil {
-			request.EnrollmentScope = api.EnrollmentScope(request.ExpectedAccount)
-		} else {
-			request.EnrollmentScope = caps.LaunchProfiles[request.Profile]
-		}
-	}
-	if request.ExpectedAccount == "" && !request.Interactive {
-		request.ExpectedAccount = string(request.EnrollmentScope)
+		request.EnrollmentScope = caps.LaunchProfiles[request.Profile]
 	}
 	return request
 }

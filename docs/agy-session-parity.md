@@ -35,7 +35,7 @@ the owner deferred three acceptance gates for this pr. each issue keeps its orig
 ```text
 fresh profile   = selected(profileKey, enrollmentScope) | hostDefault
 defaults        = inherit | reviewed(revision)
-runAs           = selectedLogin | exact(expectedAccountScope)
+runAs           = selectedLogin | exact(expectedAccountScope) | configured
 model / effort  = inherit | explicit(providerOptionId)
 account binding = ownerHome(homeScope, observed) | subscriber(subscriberScope)
 observed        = unverified | verified(subscriberScope, tier)
@@ -51,7 +51,7 @@ saved target    = SavedAddress(enrollment, host, provider/account/thread) [exist
 {"operation":{"storeIncarnation":"<uuid>","id":"<uuid>"},"phase":"opened","target":{"address":{"enrollment":"<device>","host":"<machine>","instance":"<uuid>"},"binding":{"kind":"managed","value":{"conversation":"<public thread>","account":{"kind":"ownerHome","value":{"homeScope":"<home id>","observed":{"kind":"unverified","value":{}}}},"epoch":"<uuid>"}}}}
 ```
 
-`selectedLogin` requires an explicit paired owner action. `exact{account}` requires the enrollment guard and qualified provider proof. agy needs the subscriber and tier bound to the same connection. `reviewed{revision}` fences only a preview. implicit fresh skid starts use `hostDefault{}` and omit `runAs`. the host resolves the configured profile and applies its ordinary account requirement. only an explicit selected profile can ask for `selectedLogin`. native starts require a profile and use stock settings. persist the account requirement with the saved binding. exact reopen inherits its policy, address and interface. catalog resume selects an interface and retains the saved policy. an existing writer in the other interface returns `writer_in_use` with its exact open target.
+`selectedLogin` requires an explicit paired owner action. `exact{account}` requires the enrollment guard and qualified provider proof. agy needs the subscriber and tier bound to the same connection. `reviewed{revision}` fences only a preview. implicit fresh skid starts use `hostDefault{}` and omit `runAs`. the host resolves the configured profile and applies its ordinary account requirement. only an explicit selected profile can ask for `selectedLogin`. `configured{}` preserves an explicit profile choice without asserting an account. the host still requires the provider's normal account proof, including an exact live subscriber for unattended agy. enrollment and subscriber pins remain independent. native starts require a profile and use stock settings. persist the account requirement with the saved binding. exact reopen inherits its policy, address and interface. catalog resume selects an interface and retains the saved policy. an existing writer in the other interface returns `writer_in_use` with its exact open target.
 
 **launch.** resolve once. persist profile, account requirement, workspace, settings, permission ceiling and immutable request fingerprint in the launch permit before arming. recheck trust, process and connection at dispatch. record observed inherited settings. every explicit setting must match stock. a mismatch after creation yields a partial receipt with zero first inputs. a stale preview refuses before provider contact. an identical retry observes the original operation. changed arguments conflict. plain enter uses the profile already present in inventory and performs zero additional defaults or profile-list reads. the cli obtains the selected enrollment in its existing host authority read.
 

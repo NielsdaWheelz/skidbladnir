@@ -32,11 +32,11 @@ type lifecycleAgentOptions struct {
 }
 
 type lifecycleSelection struct {
-	Profile  lifecycleVariant `json:"profile" required:"true"`
-	Defaults lifecycleVariant `json:"defaults" required:"true"`
-	RunAs    *LaunchAuthority `json:"runAs,omitempty"`
-	Model    *string          `json:"model,omitempty"`
-	Effort   *string          `json:"effort,omitempty"`
+	Profile  lifecycleVariant  `json:"profile" required:"true"`
+	Defaults lifecycleVariant  `json:"defaults" required:"true"`
+	RunAs    *lifecycleVariant `json:"runAs,omitempty"`
+	Model    *string           `json:"model,omitempty"`
+	Effort   *string           `json:"effort,omitempty"`
 }
 
 type selectedEnrollment struct {
@@ -62,7 +62,7 @@ type lifecycleResumeCreate struct {
 func (o lifecycleAgentOptions) request() (AgentLaunchRequest, error) {
 	s := o.Selection
 	r := AgentLaunchRequest{
-		LaunchProtocol: AgentLaunchProtocol, CWD: o.CWD, RunAs: s.RunAs,
+		LaunchProtocol: AgentLaunchProtocol, CWD: o.CWD,
 		Model: s.Model, Effort: s.Effort, OptionalTmuxName: o.OptionalTmuxName,
 		Objective: o.Objective, Group: o.Group, ForkFrom: o.ForkFrom, Scratch: o.Scratch,
 		NewWorktree: o.NewWorktree, RestoreArchive: o.RestoreArchive, SelectedRetained: o.SelectedRetained,
@@ -90,7 +90,26 @@ func (o lifecycleAgentOptions) request() (AgentLaunchRequest, error) {
 			return r, errLaunchSelection
 		}
 		r.Profile, r.EnrollmentScope = selection.ProfileKey, selection.EnrollmentScope
-		r.ExpectedAccount = string(s.RunAs.account)
+		switch s.RunAs.Kind {
+		case "configured":
+			if strictjson.Decode(s.RunAs.Value, &struct{}{}) != nil {
+				return r, errLaunchSelection
+			}
+		case "selectedLogin":
+			if strictjson.Decode(s.RunAs.Value, &struct{}{}) != nil {
+				return r, errLaunchSelection
+			}
+			r.RunAs = UseSelectedLogin()
+		case "exact":
+			var exact launchSubscriber
+			if strictjson.Decode(s.RunAs.Value, &exact) != nil || !ValidSHA256(string(exact.Account)) {
+				return r, errLaunchSelection
+			}
+			r.ExpectedAccount = string(exact.Account)
+			r.RunAs = PinSubscriber(r.ExpectedAccount)
+		default:
+			return r, errLaunchSelection
+		}
 	default:
 		return r, errLaunchSelection
 	}
@@ -137,17 +156,21 @@ func lifecycleOptions(r AgentLaunchRequest) (lifecycleAgentOptions, error) {
 	s := lifecycleSelection{
 		Profile:  lifecycleVariant{Kind: "hostDefault", Value: []byte("{}")},
 		Defaults: lifecycleVariant{Kind: "inherit", Value: []byte("{}")},
-		RunAs:    r.RunAs, Model: r.Model, Effort: r.Effort,
+		Model:    r.Model, Effort: r.Effort,
 	}
 	if r.Profile != "" {
-		if s.RunAs == nil && ValidSHA256(r.ExpectedAccount) {
-			s.RunAs = PinSubscriber(r.ExpectedAccount)
+		s.RunAs = &lifecycleVariant{Kind: "configured", Value: []byte("{}")}
+		switch {
+		case r.RunAs.UsesSelectedLogin():
+			s.RunAs.Kind = "selectedLogin"
+		case r.ExpectedAccount != "":
+			value, err := EncodeJSON(launchSubscriber{Account: SubscriberScope(r.ExpectedAccount)})
+			if err != nil {
+				return o, err
+			}
+			s.RunAs = &lifecycleVariant{Kind: "exact", Value: value}
 		}
-		enrollment := r.EnrollmentScope
-		if enrollment == "" {
-			enrollment = EnrollmentScope(r.ExpectedAccount)
-		}
-		value, err := EncodeJSON(selectedEnrollment{ProfileKey: r.Profile, EnrollmentScope: enrollment})
+		value, err := EncodeJSON(selectedEnrollment{ProfileKey: r.Profile, EnrollmentScope: r.EnrollmentScope})
 		if err != nil {
 			return o, err
 		}

@@ -48,7 +48,7 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 	in := api.AgentLaunchRequest{
 		LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol,
 		Profile: task.Profile, CWD: task.LaunchCWD, Model: task.Model, Effort: task.Effort,
-		ExpectedAccount: task.ExpectedAccount, Scratch: task.Scratch, NewWorktree: task.NewWorktree,
+		ExpectedAccount: task.ExpectedAccount, EnrollmentScope: task.EnrollmentScope, Scratch: task.Scratch, NewWorktree: task.NewWorktree,
 		DelegatedWorktree: task.Worktree, DelegationModes: &task.Modes,
 		AdditionalDirectories: task.AdditionalDirectories, TrustAdditionalDirs: task.TrustAdditionalDirs,
 	}
@@ -61,7 +61,7 @@ func (g *Gateway) startLifecycleDelegation(ctx context.Context, task *api.AgentD
 	if a := task.Assignment; a != nil {
 		in = api.AgentLaunchRequest{
 			LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative, Profile: task.Profile, CWD: task.LaunchCWD,
-			Model: task.Model, Effort: task.Effort, ExpectedAccount: task.ExpectedAccount,
+			Model: task.Model, Effort: task.Effort, ExpectedAccount: task.ExpectedAccount, EnrollmentScope: task.EnrollmentScope,
 			Assignment: &api.NativeAssignment{InputID: task.InputID, Brief: task.Prompt, Grant: task.Modes,
 				OwnConversationTaskControl: a.OwnConversationTaskControl, Billing: a.Billing, Files: a.Files,
 				Parent: &api.AssignmentTask{Session: task.Parent.Session, Task: task.ID}},

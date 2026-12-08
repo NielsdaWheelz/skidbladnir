@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
@@ -105,7 +106,12 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 		scope.Provider, scope.Profile, scope.Account, scope.CWD = current.Provider, current.Profile, current.Account, current.CWD
 		return g.resumeConversation(ctx, task.Launch, scope)
 	}
-	request := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account}
+	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(scope.Profile))
+	if !ok {
+		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
+	}
+	enrollment := api.EnrollmentScope(agentruntime.ConfiguredAccountScope(profile))
+	request := api.AgentLaunchRequest{EnrollmentScope: enrollment, LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account}
 	if scope.Model != "" {
 		request.Model = &scope.Model
 	}
@@ -138,7 +144,12 @@ func (g *Gateway) resumeConversation(ctx context.Context, key api.OperationKey, 
 			return target, controls, nil
 		}
 	}
-	request := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account, SelectedRetained: true}
+	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(scope.Profile))
+	if !ok {
+		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
+	}
+	enrollment := api.EnrollmentScope(agentruntime.ConfiguredAccountScope(profile))
+	request := api.AgentLaunchRequest{EnrollmentScope: enrollment, LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account, SelectedRetained: true}
 	host := g.lifecycle.Capabilities()
 	return g.launchScheduledDestination(ctx, key, api.ResumeCreate{
 		Saved: api.SavedAddress{Host: host.Host, Enrollment: host.Enrollment, Conversation: conversation}, Options: request,
