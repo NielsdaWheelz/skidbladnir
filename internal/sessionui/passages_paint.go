@@ -14,6 +14,13 @@ import (
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
+// A painted stage retains its input map until the replacement is flushed.
+type stagePaint struct {
+	rows    []string
+	caret   *tea.Cursor
+	pointer func(tea.MouseMsg) tea.Cmd
+}
+
 type passageHit struct {
 	x, y, width int
 	target      pointerTarget
@@ -72,17 +79,23 @@ func (p *passageView) view(shown statusPresentation) tea.View {
 		view.ReportFocus = true
 		return view
 	}
-	content := p.paintWithStatus(shown)
+	paint := p.paintStage(shown)
+	view := tea.NewView(strings.Join(paint.rows, "\n"))
+	view.Cursor, view.OnMouse = paint.caret, paint.pointer
+	view.AltScreen, view.ReportFocus, view.MouseMode = true, true, tea.MouseModeCellMotion
+	return view
+}
+
+func (p *passageView) paintStage(shown statusPresentation) stagePaint {
+	rows := p.paintWithStatus(shown)
 	if h := p.pointerPress; h.target.kind != 0 && passageHitAt(p.pointerHits, h.x, h.y) != h {
 		p.pointerPressChanged = true
 	}
-	if p.browser != nil && p.browser.ground.noColor {
-		content = ansi.Strip(content)
+	if p.ground.noColor {
+		for i, row := range rows {
+			rows[i] = ansi.Strip(row)
+		}
 	}
-	view := tea.NewView(content)
-	view.AltScreen = true
-	view.ReportFocus = true
-	view.MouseMode = tea.MouseModeCellMotion
 	// The terminal may still show this frame while a later layout is pending.
 	panelHits, panelX, panelWidth := p.panelHits, p.startX, p.textW
 	panel := p.work
@@ -99,7 +112,7 @@ func (p *passageView) view(shown statusPresentation) tea.View {
 	if p.terminalDrawer != nil {
 		shell = p.terminalDrawer.painted
 	}
-	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+	pointer := func(msg tea.MouseMsg) tea.Cmd {
 		p.shellHit = shell
 		mouse := msg.Mouse()
 		p.clickedRead = readingButtonAt(readButtons, mouse.X, mouse.Y)
@@ -127,14 +140,14 @@ func (p *passageView) view(shown statusPresentation) tea.View {
 		}
 		return nil
 	}
-	return view
+	return stagePaint{rows: rows, pointer: pointer}
 }
 
 // readerRows is the reader's least height: in fewer it draws nothing.
 const readerRows = 8
 
 func (p *passageView) paint() string {
-	return p.paintWithStatus(p.browser.statusFrame(p.width, p.width, measureFooter(p.height, false).body()))
+	return strings.Join(p.paintWithStatus(p.browser.statusFrame(p.width, p.width, measureFooter(p.height, false).body())), "\n")
 }
 
 func (p *passageView) issueHintCount(shown statusPresentation) int {
@@ -144,8 +157,9 @@ func (p *passageView) issueHintCount(shown statusPresentation) int {
 	return 0
 }
 
-func (p *passageView) paintWithStatus(shown statusPresentation) string {
+func (p *passageView) paintWithStatus(shown statusPresentation) []string {
 	p.panelHits = nil
+	p.keysPaint = passageKeys{}
 	p.promptHit = promptHint{}
 	p.shelfX, p.composerY = -1, -1
 	p.readButtons = nil
@@ -165,7 +179,7 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 	}
 	p.textW = max(1, p.width-rail)
 	if p.height < 1 || p.width < 1 {
-		return ""
+		return nil
 	}
 	geometry := measureFooter(p.height, false)
 	count := p.issueHintCount(shown)
@@ -179,16 +193,17 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 		for i, row := range rows[:min(len(rows), geometry.body())] {
 			lines[i] = p.ground.renderLine(row)
 		}
+		p.keysPaint.words = "↑↓ read · n cancel"
 		if geometry.hints > geometry.status {
-			lines[geometry.hints] = hints("↑↓ read · n cancel", p.width)
+			lines[geometry.hints] = hints(p.keysPaint.words, p.width)
 		}
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.height < readerRows || p.width < 12 {
 		if geometry.hints > geometry.status || len(shown.row) == 0 {
 			lines[geometry.hints] = hints("", p.width)
 		}
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	place := func(x, y, width int, value string) {
 		if y < 0 || y >= len(lines) || y == geometry.status || x < 0 || x >= p.width || width <= 0 {
@@ -214,6 +229,7 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 	}
 	stage := func(y int, text string) {
 		if y == geometry.hints {
+			p.keysPaint.words = text
 			placeHints(hints(text, p.textW))
 		} else {
 			place(p.startX, y, p.textW, text)
@@ -234,11 +250,11 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			hint = "enter open file · esc back"
 		}
 		p.paintModalFooter(stage, hint)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.outputActions != nil {
 		p.paintOutputActions(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if v := p.attachmentPreview; v != nil {
 		stage(2, "preview · "+displaytext.SingleLine(v.name))
@@ -246,11 +262,11 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			stage(4+i, line)
 		}
 		p.paintModalFooter(stage, "↑↓ scroll · esc back")
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.attachmentPicker != nil {
 		p.paintAttachments(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if selected := p.promptEdit; selected != nil {
 		stage(2, bold("edit from here?"))
@@ -267,7 +283,7 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			row++
 		}
 		p.paintModalFooter(stage, "esc cancel")
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.lifecycle != nil {
 		content := p.lifecycle.lines()
@@ -275,7 +291,7 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			stage(2+i, v)
 		}
 		p.paintModalFooter(stage, content[len(content)-1])
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if len(p.switchChoices) != 0 {
 		stage(2, bold("switch provider"))
@@ -290,35 +306,35 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			stage(5+i, label)
 		}
 		p.paintModalFooter(stage, "↑↓ profile · enter switch · esc cancel")
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.detail != nil {
 		p.paintDetail(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.work != nil && p.threadPicker == nil && p.answer == nil {
 		p.paintWork(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.inputHistory != nil {
 		p.paintInputHistory(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.threadPicker != nil {
 		p.paintThreadPicker(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.workspacePicker != nil {
 		p.paintWorkspace(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.transcript != nil && p.transcript.mode != "" {
 		p.paintTranscript(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.stashPicker != nil {
 		p.paintStash(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.child != nil && p.focus == passageEditor && p.commandsMenu == nil && !p.modelOpen() {
 		stage(2, bold("new session"))
@@ -331,7 +347,7 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 				stage(4+i, displaytext.SingleLine(text))
 			}
 			p.paintModalFooter(stage, "esc back")
-			return strings.Join(lines, "\n")
+			return lines
 		}
 		for i, text := range child {
 			stage(4+i, displaytext.SingleLine(text))
@@ -364,42 +380,16 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 	if p.modelOpen() {
 		right = ""
 	}
-	// Drop secondary shortcuts whole when the model takes up the remaining cells.
-	if p.focus == passageEditor && panel == nil && p.child == nil {
-		room := statusHintRoom(p.textW-2, count)
-		if right != "" {
-			modelWidth := ansi.StringWidth(ansi.Truncate(right, p.textW/2, "…"))
-			first, _, _ := strings.Cut(footer, " · ")
-			if ansi.StringWidth(first)+1+modelWidth > room {
-				right = ""
-			} else {
-				room -= 1 + modelWidth
-			}
-		}
-		for ansi.StringWidth(footer) > room {
-			cut := strings.LastIndex(footer, " · ")
-			if cut < 0 {
-				break
-			}
-			footer = footer[:cut]
-		}
+	p.keysPaint = passageKeys{
+		words: footer, model: right,
+		rank:      p.focus == passageEditor && panel == nil && p.child == nil,
+		clickable: p.answer == nil && p.commandsMenu == nil && p.child == nil && p.terminalDrawer == nil && !p.onShelf(p.startX+p.textW-1),
 	}
-	footerRoom := p.textW
-	if right != "" {
-		footerRoom -= 1 + min(ansi.StringWidth(right), p.textW/2)
-	}
-	if count > 0 && footerRoom < len(issuesHint) {
-		right = ""
-		footerRoom = p.textW
-	}
-	footer = ansi.Truncate(footer, statusHintRoom(footerRoom, count), "…")
-	footerLine := frameLine(statusHints(keyWords(footer), count, footerRoom), right, p.textW)
-	if right != "" && p.answer == nil && p.commandsMenu == nil && p.child == nil && p.terminalDrawer == nil && !p.onShelf(p.startX+p.textW-1) {
-		if scope := p.modelScope(); scope.epoch != "" {
-			last := &footerLine[len(footerLine)-1]
-			last.under = ansi.UnderlineSingle
-			width := ansi.StringWidth(last.text)
-			p.pointerHits = append(p.pointerHits, passageHit{p.startX + p.textW - width, p.height - 1, width, pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: right}, nil})
+	footerLine := p.keysLine(p.textW, count)
+	if len(footerLine) > 0 {
+		last := footerLine[len(footerLine)-1]
+		if last.pointer != nil {
+			p.pointerHits = append(p.pointerHits, passageHit{p.startX + p.textW - last.pointer.cells, p.height - 1, last.pointer.cells, last.pointer.target, nil})
 		}
 	}
 	placeHints(p.ground.renderLine(footerLine))
@@ -479,7 +469,54 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			shelfLine(p.shelfY+i, label)
 		}
 	}
-	return strings.Join(lines, "\n")
+	return lines
+}
+
+type passageKeys struct {
+	words, model    string
+	rank, clickable bool
+}
+
+func (p *passageView) keysLine(width, count int) line {
+	footer, right := p.keysPaint.words, p.keysPaint.model
+	// Drop secondary shortcuts whole when the model takes up the remaining cells.
+	if p.keysPaint.rank {
+		room := statusHintRoom(width-2, count)
+		if right != "" {
+			modelWidth := ansi.StringWidth(ansi.Truncate(right, width/2, "…"))
+			first, _, _ := strings.Cut(footer, " · ")
+			if ansi.StringWidth(first)+1+modelWidth > room {
+				right = ""
+			} else {
+				room -= 1 + modelWidth
+			}
+		}
+		for ansi.StringWidth(footer) > room {
+			cut := strings.LastIndex(footer, " · ")
+			if cut < 0 {
+				break
+			}
+			footer = footer[:cut]
+		}
+	}
+	footerRoom := width
+	if right != "" {
+		footerRoom -= 1 + min(ansi.StringWidth(right), width/2)
+	}
+	if count > 0 && footerRoom < len(issuesHint) {
+		right = ""
+		footerRoom = width
+	}
+	footer = ansi.Truncate(footer, statusHintRoom(footerRoom, count), "…")
+	keys := frameLine(statusHints(keyWords(footer), count, footerRoom), right, width)
+	if right != "" && p.keysPaint.clickable {
+		if scope := p.modelScope(); scope.epoch != "" {
+			last := keys[len(keys)-1:]
+			last[0].under = ansi.UnderlineSingle
+			last.mark(pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: right})
+		}
+	}
+	return keys
 }
 
 func (p *passageView) paintModalFooter(stage func(int, string), hints ...string) int {

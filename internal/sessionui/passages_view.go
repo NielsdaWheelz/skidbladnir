@@ -81,6 +81,7 @@ type passageDetach struct {
 }
 
 type passageView struct {
+	keysPaint     passageKeys
 	now           func() time.Time
 	heardAt       time.Time
 	clockTicking  bool
