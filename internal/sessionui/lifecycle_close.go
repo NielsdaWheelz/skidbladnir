@@ -15,10 +15,11 @@ import (
 // Captured with the selected row. A newer incarnation must never receive a
 // retry under a freshly minted key.
 type lifecycleCloseDialog struct {
-	target    api.LiveTarget
-	key       api.OperationKey
-	plan      *api.ClosePlan
-	confirmed []api.LiveTarget
+	target      api.LiveTarget
+	key         api.OperationKey
+	plan        *api.ClosePlan
+	confirmed   []api.LiveTarget
+	checkFailed bool
 }
 
 type exactCloseMsg struct {
@@ -83,6 +84,15 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		return nil
 	}
 	w := d.lifecycle
+	if msg.observation {
+		w.checkFailed = msg.err != nil
+		if w.checkFailed {
+			// F3 is a read of an outstanding issue. A failed read supplies
+			// no new disposition for its members or their terminal visits.
+			d.phase = closeSettled
+			return nil
+		}
+	}
 	if r.Historical {
 		m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(prior unresolvedClose) bool { return prior.dialog == d })
 		m.finishClose(d, statusFailure{"historical close · current session unchanged"}, nil)

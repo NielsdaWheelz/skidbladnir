@@ -20,9 +20,13 @@ func (m *model) closeIssues() []statusCondition {
 	var issues []statusCondition
 	for _, issue := range m.unresolvedCloses {
 		d := issue.dialog
+		summary := issue.summary
+		if d.lifecycle.checkFailed {
+			summary = "check failed · " + summary
+		}
 		item := statusIssue{
 			kind: "close", machine: d.lifecycle.target.Address.Host, source: d.lifecycle.key.String(),
-			subject: d.request.Ref.Encode(), text: d.name + " · " + issue.summary + " · f3 checks close",
+			subject: d.request.Ref.Encode(), text: d.name + " · " + summary + " · f3 checks close",
 		}
 		if len(issue.members) > 1 {
 			issues = append(issues, statusCatalog{issue: item, detail: strings.Join(issue.members, " / ")})
