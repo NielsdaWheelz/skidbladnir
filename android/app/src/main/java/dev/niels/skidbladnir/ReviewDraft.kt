@@ -893,13 +893,13 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             receipt = api.read<SideChatReceipt>(host, "PUT", submit, body, lifecycle = true)
             checkReceipt(receipt)
         }
-        if (receipt.state == "refused" || receipt.state == "created" && receipt.ready == null && receipt.reason != null) {
+        if (receipt.state in setOf("refused", "ended") || receipt.state == "created" && receipt.ready == null && receipt.reason != null) {
             persist { copy(sideChat = null) }
-            throw ReviewCallFailure(null, receipt.reason ?: "Side chat refused")
+            throw ReviewCallFailure(null, receipt.reason ?: "Side chat ${receipt.state}")
         }
         if (attempt.digest == null) persist { copy(sideChat = attempt.copy(digest = receipt.digest)) }
         if (receipt.state != "created" || receipt.child == null || receipt.ready == null || receipt.readyEpoch.isNullOrBlank()) {
-            throw ReviewCallFailure(null, "Side chat is still opening · check again")
+            throw ReviewCallFailure(null, receipt.reason ?: "Side chat is still opening · check again")
         }
         return receipt
     }

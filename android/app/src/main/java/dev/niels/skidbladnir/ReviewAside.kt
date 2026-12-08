@@ -324,6 +324,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         var turn = api.read<JsonObject>(home.machine, "PUT", turnPath,
             asideWrite { put("context", prepared.manifest); put("mode", "direct"); citations?.let { put("citationManifest", it) } })
         turn = resume(turn, prepared.manifest)
+        if (showEnded(turn)) return
         val launched = turn.confirmedChild()
         hasExistingChild = launched != null
         val receipt = turn.objectAt("receipt")?.word("state")
@@ -352,6 +353,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         if (retained.word("asideId") != aside || retained.word("actionId") != action) throw ReviewCallFailure(null, "child question changed")
         val host = retained.objectAt("launch")?.objectAt("setup")?.word("machine")?.let(::MachineHandle) ?: return
         val turn = resume(retained, null)
+        if (showEnded(turn)) return
         val target = turn.confirmedChild()
         hasExistingChild = target != null
         if (turn.objectAt("launch")?.objectAt("setup")?.objectAt("placement") == null && target == null) {
@@ -370,9 +372,19 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
                 receipt?.word("state") == "unknown" -> "child opened · delivery unknown · inspect the child"
                 receipt?.word("state") == "refused" -> "child opened · question not sent"
                 target != null -> "child opened"
-                else -> "child opening pending"
+                else -> turn.objectAt("launchReceipt")?.word("reason") ?: "child opening pending"
             }
         }
+    }
+
+    private fun showEnded(turn: JsonObject): Boolean {
+        val frame = turn.objectAt("launchReceipt") ?: return false
+        if (frame.word("state") != "ended") return false
+        child = null
+        canResume = false
+        canFinish = true
+        status = frame.word("reason") ?: "Child ended"
+        return true
     }
 
     private suspend fun reopenRefusedQuestion(turn: JsonObject, host: MachineHandle): Boolean {
@@ -428,6 +440,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             if (turn.objectAt("receipt")?.word("state") == "refused") return turn
             turn = bind(turn, manifest, setup, host)
         }
+        if (turn.objectAt("launchReceipt")?.word("state") == "ended") return turn
         return reconcileInput(turn, host, manifest)
     }
 
@@ -474,7 +487,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             throw ReviewCallFailure(null, "Child launch placement differs")
         }
         val retained = turn.objectAt("launchReceipt")
-        if (retained?.word("state") == "refused" || pinned == null) return turn
+        if (retained?.word("state") in setOf("refused", "ended") || pinned == null) return turn
         suspend fun observe(): JsonObject = api.read(host, "GET", launchPath, lifecycle = true)
         var child = try { observe() } catch (e: ReviewCallFailure) { if (e.missing) null else throw e }
         fun checkBirth(value: JsonObject) {
@@ -520,10 +533,10 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         val born = child ?: return turn
         suspend fun bound(observed: JsonObject) = api.read<JsonObject>(home.machine, "PUT", turnPath + "binding", asideWrite {
             put("launch", observed)
-            observed.objectAt("ready")?.let { put("target", it) }
+            if (observed.word("state") == "created") observed.objectAt("ready")?.let { put("target", it) }
         })
         when (born.word("state")) {
-            "refused" -> if (born.objectAt("ready") != null) throw ReviewCallFailure(null, "refused child has a writable target")
+            "refused", "ended" -> if (born.objectAt("ready") != null) throw ReviewCallFailure(null, "unavailable child has a writable target")
             "created" -> if (born.objectAt("child") == null) throw ReviewCallFailure(null, "child missing from launch")
             else -> throw ReviewCallFailure(null, "unknown launch state")
         }
@@ -534,10 +547,11 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             delay(350)
             val observed = observe()
             checkBirth(observed)
-            if (observed.word("state") !in setOf("created", "refused") || observed.objectAt("child") != born.objectAt("child")) {
+            if (observed.word("state") in setOf("refused", "ended")) return bound(observed)
+            if (observed.word("state") != "created" || observed.objectAt("child") != born.objectAt("child")) {
                 throw ReviewCallFailure(null, "child launch changed")
             }
-            if (observed.objectAt("ready") != null || observed.word("state") == "refused") { out = bound(observed); return out }
+            if (observed.objectAt("ready") != null) { out = bound(observed); return out }
         }
         return out
     }
