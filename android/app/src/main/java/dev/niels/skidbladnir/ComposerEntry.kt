@@ -111,11 +111,16 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
     private fun selected(target: SessionTarget) =
         controller.conversationTarget?.pane == target.pane
 
-    fun applyShare(share: ComposerShare, target: SessionTarget) {
+    fun applyShare(share: ComposerShare, operation: LifecycleOperationKey, receiver: LifecycleLiveTarget) {
         val pin = share.forge ?: return
-        if (importing != null || share !in inbox || target.machineHandle != pin.machine) return
-        val receiver = target.lifecycleTarget()
-        val binding = receiver?.binding as? LifecycleBinding.Managed ?: return
+        if (importing != null || share !in inbox) return
+        val target = controller.conversationTarget
+        val binding = receiver.binding as? LifecycleBinding.Managed
+        if (pin.launchId != operation.toString() || receiver.address.host != pin.machine ||
+            binding?.account != pin.account || target?.lifecycleTarget() != receiver) {
+            notice = "The destination changed · the share is still in your inbox"
+            return
+        }
         fun stillSelected() = controller.conversationTarget?.lifecycleTarget() == receiver
         importing = share.id
         scope.launch {
@@ -124,7 +129,7 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
                 reader.poll(expected = null, fullPage = true)
                 val page = reader.latest ?: throw ReviewCallFailure(null, "The destination draft is unavailable")
                 if (!reader.workCurrent || page.conversation != ReviewConversation(pin.provider.name, pin.account, binding.conversation) ||
-                    binding.account != pin.account || page.epoch != binding.epoch || page.environmentId != pin.machine.encoded ||
+                    page.epoch != binding.epoch || page.environmentId != pin.machine.encoded ||
                     page.target?.word("profile") != pin.profile.encoded || !stillSelected()) {
                     throw ReviewCallFailure(null, "The destination changed · the share is still in your inbox")
                 }

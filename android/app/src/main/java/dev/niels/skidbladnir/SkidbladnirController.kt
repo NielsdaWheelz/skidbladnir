@@ -1627,14 +1627,15 @@ internal class SkidbladnirController(
                         composerEntry.inbox.singleOrNull { it.id == original.id && it.forge?.launchId == launchId }
                     }
                     val pin = pinnedShare?.forge
-                    val binding = target.session.managedLiveTarget?.binding as? LifecycleBinding.Managed
+                    val receiver = target.lifecycleTarget()
+                    val binding = receiver?.binding as? LifecycleBinding.Managed
                     if (share != null && (pin == null || binding?.account != pin.account)) {
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, failure = ForgeFailure.Unresolved("Shared draft destination changed · check launch")) }
                         return@mutate
                     }
                     enterCreatedTerminal(target)
-                    if (pinnedShare != null) composerEntry.applyShare(pinnedShare, target)
+                    if (pinnedShare != null) composerEntry.applyShare(pinnedShare, launchKey, checkNotNull(receiver))
                 }
                 is GatewayResult.Failure -> {
                     val failure = result.failure
