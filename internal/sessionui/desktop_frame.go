@@ -116,7 +116,11 @@ func (m *model) stageContent(chrome paintedBrowser, stage stagePaint) string {
 		}
 		rows[y] = value
 	}
-	return strings.Join(rows, "\n")
+	content := strings.Join(rows, "\n")
+	if m.ground.noColor {
+		return ansi.Strip(content)
+	}
+	return content
 }
 
 func (m *model) narrowSelections(p *passageView) selectionPanel {
