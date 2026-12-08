@@ -127,7 +127,12 @@ internal data class ForgeForm(
 
     fun submission(): ForgeDraft? {
         val selected = launch ?: return null
-        if (machineHandle == null || parentQuery.isNotEmpty()) return null
+        if (machineHandle == null) return null
+        if (retained?.nativePrior != null) {
+            if (selected !is LaunchChoice.Agent || shareId != null) return null
+            return ForgeDraft(machineHandle, retained.cwd, selected.copy(mode = LaunchMode.Native), "", "", retained = retained)
+        }
+        if (parentQuery.isNotEmpty()) return null
         if (shareId != null && (selected !is LaunchChoice.Agent || retained != null)) return null
         if (newWorktree && retained != null && retained.archived) return null
         if (scratch && (retained != null || newWorktree || selected !is LaunchChoice.Agent)) return null

@@ -193,8 +193,9 @@ private fun ForgeFormContent(
     val canAddPaths = !exactNative && (if (forge.form.newWorktree) canSetWorktree
         else profile?.extraDirectories?.get(mode) is ExtraDirectoryCapability.Allowed)
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.canReopen(retained) == true
+    val selectedAgent = if (exactNative) agent?.copy(mode = LaunchMode.Native) else agent
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
-        profile != null && agent?.enrollmentScope != null && agent in profile.launches
+        profile != null && selectedAgent?.enrollmentScope != null && selectedAgent in profile.launches
     val staleEnrollment = forge.launchId == null && profile != null && (forge.form.launch as? LaunchChoice.Agent)?.let {
         it.enrollmentScope != profile.accountScope
     } == true
@@ -290,7 +291,7 @@ private fun ForgeFormContent(
                 color = Muted,
             )
         } else {
-            SessionChoiceField(
+            if (!exactNative) SessionChoiceField(
                 "Launch on ${selected.machine.label.text}",
                 buildList<SessionFormChoice<LaunchChoice?>> {
                     for (choice in inventory?.profiles.orEmpty()) {

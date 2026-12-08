@@ -351,7 +351,8 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
     val existing = receipt.phase == "refused" && receipt.reason == "writer_in_use"
     if (receipt.phase == "opened" || existing && draft.shareId == null) {
         val target = receipt.target ?: return unresolved()
-        val name = draft.optionalTmuxName.ifBlank { (draft.launch as? LaunchChoice.Agent)?.profile?.encoded ?: "shell" }
+            val name = if (prior != null) checkNotNull(selected).title
+                else draft.optionalTmuxName.ifBlank { (draft.launch as? LaunchChoice.Agent)?.profile?.encoded ?: "shell" }
         val row = LifecycleCurrentRow(target, name, group = draft.group?.text, workspace = draft.cwd)
         val display = currentDisplay(row) ?: return unresolved()
         val notice = if (existing) "The conversation is already open." else warning

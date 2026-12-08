@@ -166,14 +166,9 @@ internal fun ForgeState.selectConversation(request: ForgeConversationRequest, ro
     val offered = if (request.worktrees) page.worktrees.orEmpty().any { it.state == "resumable" && it.owner == row }
         else row in page.conversations
     if (picker.request !== request || !offered || !request.scope.canReopen(row)) return this
-    val launch = form.launch as? LaunchChoice.Agent ?: return this
-    val next = if (row.nativePrior == null) form else form.copy(
-        launch = launch.copy(mode = LaunchMode.Native),
-        optionalTmuxName = "", group = GroupDraft.Chosen(""), parent = null, parentQuery = "",
-        additionalDirectoryText = "", trustAdditionalDirs = false,
-    )
     return copy(
-        form = next.copy(retained = row, newWorktree = false, scratch = false, scopedDefaults = null, options = null),
+        form = if (row.nativePrior != null) form.copy(retained = row)
+            else form.copy(retained = row, newWorktree = false, scratch = false, scopedDefaults = null, options = null),
         workspaceTrust = workspaceTrust.takeIf { row.nativePrior == null && row == form.retained },
         failure = ForgeFailure.None,
         surface = ForgeSurface.Form,
