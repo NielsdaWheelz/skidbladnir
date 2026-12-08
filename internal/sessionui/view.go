@@ -335,7 +335,7 @@ func (m *model) View() tea.View {
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
 		if d := m.fold.branch; p.diff != nil && m.status.inspection == nil &&
-			(d == nil || d.reader != p || d.phase != closeAskOne && d.phase != closeAskAll) {
+			(d == nil || d.reader != p) {
 			width, height := m.windowSize()
 			for diff := p.diff; diff != nil; diff = diff.parent {
 				diff.width, diff.height = width, height

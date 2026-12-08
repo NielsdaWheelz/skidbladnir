@@ -1,7 +1,6 @@
 package sessionui
 
 import (
-	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -121,19 +120,22 @@ func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget
 	if !p.visible() {
 		return nil
 	}
-	ref, name, actor := p.ref, p.name, p.tabWriter
+	if terminal == nil && p.live == nil {
+		p.fail("no live session to close")
+		return nil
+	}
+	ref, name := p.ref, p.name
 	if terminal != nil {
-		ref, name, actor = terminal.Reference, terminal.Handle(), api.PeerForeground{}
+		ref, name = terminal.Reference, terminal.Handle()
 		if row := p.browser.rowForReference(ref); row != nil {
 			name = row.Session.Name
-			actor = sessionBrowserRow(row).key.actor
 		}
 	}
 	label := ref.Machine
 	if index := p.browser.peerIndex(ref.Machine); index >= 0 {
 		label = p.browser.peers[index].Label
 	}
-	return p.browser.openCloseTarget(ref, name, label, actor, terminal, p)
+	return p.browser.openCloseTarget(ref, name, label, terminal, p)
 }
 
 func (m *model) closeReaders() {
@@ -400,17 +402,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	}
 	if d := m.fold.branch; d != nil && d.reader != nil && d.reader == p {
-		switch input := message.(type) {
+		switch message.(type) {
 		case tea.KeyPressMsg:
 			if !m.busy {
-				for _, entry := range m.branchKeys() {
-					if slices.Contains(entry.keys, input.String()) {
-						if entry.refusal(m) != "" {
-							return nil, true
-						}
-						return entry.act(m), true
-					}
-				}
 				return m.cancelBranch(), true
 			}
 			return nil, true
@@ -437,27 +431,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			return nil, m.paintedPointer.target.kind != pointerTab && m.touch.pressed.kind != pointerTab
 		}
 	}
-	if k, ok := message.(tea.KeyPressMsg); ok {
-		if from := m.detachFrom; from != nil {
-			m.detachFrom = nil
-			if from != p || m.rail.moving {
-				from.detachKey = nil
-				return nil, true
-			}
-		}
-		if p != nil && !m.rail.moving && k.String() == "ctrl+b" {
-			m.detachFrom = p
-		}
-	} else {
-		switch message.(type) {
-		case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
-			if from := m.detachFrom; from != nil {
-				from.detachKey = nil
-				m.detachFrom = nil
-			}
-		}
-	}
-
 	var owner *passageView
 	switch event := message.(type) {
 	case passageTerminalEvent:

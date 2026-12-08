@@ -109,15 +109,17 @@ func (m *model) restoreBrowser(data []byte) {
 			d := &branchDialog{phase: closeSettled, name: check.Name, label: check.Host,
 				request:   fleetclient.Request{Ref: check.Ref},
 				lifecycle: &lifecycleCloseDialog{target: check.Target, key: check.Key, plan: check.Plan}}
-			m.unresolvedCloses = append(m.unresolvedCloses, unresolvedClose{d, "checking close"})
+			m.unresolvedCloses = append(m.unresolvedCloses, unresolvedClose{dialog: d, summary: "checking close"})
 		}
 	}
 }
 
-func (m *model) checkOutstandingCloses() tea.Cmd {
+func (m *model) checkOutstandingCloses(pendingOnly bool) tea.Cmd {
 	var commands []tea.Cmd
 	for _, issue := range m.unresolvedCloses {
-		commands = append(commands, m.checkClose(issue.dialog))
+		if !pendingOnly || issue.dialog.lifecycle.closing {
+			commands = append(commands, m.checkClose(issue.dialog))
+		}
 	}
 	return tea.Batch(commands...)
 }

@@ -9,7 +9,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
@@ -73,13 +72,6 @@ type passageChip struct {
 	quote       *api.ReviewComment
 }
 
-type passageDetach struct {
-	epoch  string
-	drawer *passageTerminal
-	live   bool
-	shell  *compositor.ShellDrawer
-}
-
 type passageView struct {
 	keysPaint     passageKeys
 	now           func() time.Time
@@ -113,7 +105,6 @@ type passageView struct {
 	modelPicker                      *passageModelPicker
 	historyCycle                     *passageHistoryCycle
 	historyHint                      *passageHistoryHint
-	detachKey                        *passageDetach
 	lastEscape                       time.Time
 	stashPicker                      *passageStashPicker
 	stashing                         bool
@@ -479,48 +470,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if k.String() != "esc" {
 			p.lastEscape = time.Time{}
 		}
-		drawer := p.terminalDrawer
-		live := drawer != nil && drawer.mode == "live"
-		var shell *compositor.ShellDrawer
-		if live {
-			shell = drawer.stage
-		}
-		if pending := p.detachKey; pending != nil {
-			p.detachKey = nil
-			if pending.drawer != drawer || pending.live != live || pending.shell != shell || drawer == nil && pending.epoch != p.latest.Epoch {
-				return p, nil
-			}
-			switch k.String() {
-			case "d":
-				if drawer == nil {
-					return p, p.detach()
-				}
-				p.closeHostTerminal()
-				return p, nil
-			case "x":
-				if live {
-					p.closeDrawerShell(drawer)
-					return p, nil
-				}
-				if drawer == nil {
-					p.closeViewedSession(nil)
-					return p, nil
-				}
-			}
-			if shell == nil {
-				return p, nil
-			}
-			_ = drawer.stage.Key("C-b", "")
-			if k.String() == "ctrl+b" {
-				return p, nil
-			}
-		} else if k.String() == "ctrl+b" {
-			p.detachKey = &passageDetach{epoch: p.latest.Epoch, drawer: drawer, live: live, shell: shell}
-			return p, nil
-		}
 	case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
 		p.lastEscape = time.Time{}
-		p.detachKey = nil
 	}
 
 	switch msg.(type) {
@@ -531,12 +482,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// The keystroke that adopts a history entry can also submit it. Later
 	// input waits for its pending transfer to settle.
 	if edit := p.local.Edit; edit != nil && edit == priorEdit && edit.Request.RequireIdle {
-		switch input := msg.(type) {
+		switch msg.(type) {
 		case tea.KeyPressMsg:
-			if input.String() != "ctrl+]" {
-				p.fail("finishing stash edit · ctrl+] closes the reader")
-				return p, p.flushEditor()
-			}
+			p.fail("finishing stash edit · ctrl+] d detaches")
+			return p, p.flushEditor()
 		case tea.PasteMsg, tea.MouseMsg:
 			return p, nil
 		}
@@ -544,12 +493,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.diff != nil {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
-			if value.String() == "ctrl+]" && p.browser.nav == nil {
-				p.diff = nil
-				p.browser.side.owe()
-				return p, p.key(value)
-			}
-			if value.String() == "ctrl+c" || value.String() == "ctrl+]" {
+			if value.String() == "ctrl+c" {
 				value = tea.KeyPressMsg{Code: tea.KeyEscape}
 				msg = value
 			}
@@ -1021,19 +965,6 @@ func (p *passageView) takePlainPaste() bool {
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	previousEscape := p.lastEscape
 	p.lastEscape = time.Time{}
-	if key.String() == "ctrl+]" {
-		if p.terminalDrawer != nil {
-			return p.terminalKey(key)
-		}
-		if p.browser.nav == nil {
-			p.sendAfterEdit = nil
-			if p.previous != nil {
-				return p.back()
-			}
-			return p.leave
-		}
-		key = tea.KeyPressMsg{Code: tea.KeyEscape}
-	}
 
 	if p.commandsMenu != nil {
 		return p.actionPanelKey(key)

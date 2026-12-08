@@ -103,15 +103,7 @@ func (p *passageView) paintRows(width, height int) []string {
 	p.startX, p.startY = 0, 1
 	lines := make([]string, max(0, height))
 	if !p.fitsStage() {
-		p.keysPaint.words = "ctrl+] leave"
-		return lines
-	}
-	if d := p.browser.fold.branch; d != nil && d.reader == p && d.phase == closeAskAll {
-		rows := d.lines(p.browser.branchSpace(d))
-		for i, row := range rows[:min(len(rows), height)] {
-			lines[i] = ansi.Truncate(p.ground.renderLine(row), width, "…")
-		}
-		p.keysPaint.words = "↑↓ read · n cancel"
+		p.keysPaint.words = "ctrl+] d leave"
 		return lines
 	}
 	rail := 0

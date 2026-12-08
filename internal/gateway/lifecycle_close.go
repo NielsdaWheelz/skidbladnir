@@ -21,7 +21,7 @@ type lifecycleAdmissionCommand struct {
 	Action    string             `json:"action" required:"true"`
 }
 
-func (g *Gateway) registerLifecycleClose() {
+func (g *Gateway) registerLifecycleClose(host context.Context) {
 	g.registerReparent()
 	g.routes.HandleFunc("GET /v2/closes/{op}", g.lifecycleClose)
 	g.routes.HandleFunc("PUT /v2/closes/{op}", g.lifecycleClose)
@@ -35,7 +35,7 @@ func (g *Gateway) registerLifecycleClose() {
 	g.routes.HandleFunc("PUT /v2/admissions/{admission}", g.lifecycleBirth)
 	if g.lifecycle != nil && g.sessions != nil {
 		caps := g.lifecycle.Capabilities()
-		g.closes = lifecycle.NewCloseService(g.lifecycle, g.sessions, g.peers)
+		g.closes = lifecycle.NewCloseService(host, g.lifecycle, g.sessions, g.peers)
 		g.closeWake = make(chan struct{}, 1)
 		g.launches.ParentProof = func(ctx context.Context, admission api.ChildAdmission) (api.ChildDisposition, error) {
 			if admission.Parent.Address.Host == caps.Host {

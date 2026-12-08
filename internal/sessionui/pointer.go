@@ -58,10 +58,6 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 			case foldNone:
 				m.leaveClose()
 				m.move(delta)
-			case foldBranch:
-				if painted.preview == m.fold.branch && m.currentPointer(mouse.X, mouse.Y).preview == painted.preview {
-					m.scrollBranch(delta)
-				}
 			}
 		case tea.MouseWheelLeft, tea.MouseWheelRight:
 			if m.fold.kind == foldNone {
@@ -168,9 +164,6 @@ func (m *model) foldClick(t pointerTarget) bool {
 // A row click may park a lost draft and act on the clicked row. A click on a
 // tab follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
-	if d := m.fold.branch; d != nil && d.reader != nil && d.phase == closeAskAll {
-		return false
-	}
 	if !target.shown.ref.IsZero() && target.shown != m.shown() {
 		return false
 	}

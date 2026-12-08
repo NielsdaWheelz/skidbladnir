@@ -1,6 +1,8 @@
 package sessionui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	tea "charm.land/bubbletea/v2"
@@ -11,13 +13,12 @@ import (
 type closePhase uint8
 
 const (
-	closeAskOne closePhase = iota
-	closeAskAll
+	closeLoading closePhase = iota
 	closeSending
 	closeSettled
 )
 
-// The first yes covers the selected session. A larger plan needs its own yes.
+// A dialog retains the exact origin while its tty is lent to close review.
 type branchDialog struct {
 	lifecycle   *lifecycleCloseDialog
 	phase       closePhase
@@ -25,11 +26,10 @@ type branchDialog struct {
 	source      browserRowKey
 	request     fleetclient.Request
 	name, label string
-	actor       api.PeerForeground
 	terminal    *fleetclient.RawTerminalTarget
+	drawer      navManaged
 	native      *visit
-	codex       bool
-	offset      int
+	cancel      context.CancelFunc
 	onCancel    func() tea.Cmd
 	reader      *passageView
 }
@@ -40,13 +40,15 @@ func (m *model) openClose() tea.Cmd {
 	if row.key.id != "" && row.key.ref.Generation == "" {
 		terminal = &fleetclient.RawTerminalTarget{Reference: row.key.ref, Generation: row.key.id}
 	}
-	if d := m.openCloseTarget(row.key.ref, row.owner.Session.Name, row.owner.Label, row.key.actor, terminal, nil); d != nil {
-		d.source = row.key
+	d := m.openCloseTarget(row.key.ref, row.owner.Session.Name, row.owner.Label, terminal, nil)
+	if d == nil {
+		return nil
 	}
-	return nil
+	d.source = row.key
+	return m.previewClose(d)
 }
 
-func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, actor api.PeerForeground, terminal *fleetclient.RawTerminalTarget, reader *passageView) *branchDialog {
+func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, terminal *fleetclient.RawTerminalTarget, reader *passageView) *branchDialog {
 	if m.closing != nil {
 		m.fail("a close is still pending")
 		return nil
@@ -54,112 +56,150 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 	if m.busy || m.fold.branch != nil {
 		return nil
 	}
-	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, actor: actor, terminal: terminal, reader: reader}
+	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, terminal: terminal, reader: reader}
 	if err := m.bindCloseSelection(d); err != nil {
 		m.fail(err.Error())
 		return nil
-	}
-	if row := m.rowForReference(ref); row != nil {
-		d.codex = row.Session.Agent != nil && row.Session.Agent.Provider == "Codex"
 	}
 	m.fold = fold{kind: foldBranch, branch: d}
 	return d
 }
 
 func (d *branchDialog) here(m *model) bool {
-	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != nil && d.reader != m.chat() {
+	if m.fold.branch != d || m.blurred || d.reader != nil && d.reader != m.chat() {
+		return false
+	}
+	if d.drawer.reader != nil {
+		return !m.rail.state.StageKeys && m.samePaneReader(d.drawer)
+	}
+	if !m.ownsStatusKeys() {
 		return false
 	}
 	if d.source == (browserRowKey{}) {
 		return true
 	}
 	row := m.selectedEntry()
-	return row != nil && row.key == d.source
+	return m.keysOwner() == keysList && row != nil && row.key == d.source
 }
 
-// Render exactly the evidence used to admit enter. Scrolling a wrapped name
-// partly offscreen cannot count that fragment as a complete target.
-func (d *branchDialog) body(capacity, width int) (lines []line, namedTarget bool, last int) {
-	if d.phase != closeAskAll || capacity < 1 || width < 1 {
+type closeReviewAccepted struct {
+	dialog   *branchDialog
+	plan     *api.ClosePlan
+	key      api.OperationKey
+	origin   navBinding
+	reply    chan<- bool
+	canceled <-chan struct{}
+}
+
+func (m *model) acceptCloseReview(review closeReviewAccepted) {
+	d := review.dialog
+	current := m.closeInput == d && d.phase == closeLoading && d.here(m)
+	switch origin := review.origin.(type) {
+	case navNative:
+		current = current && m.currentPaneBinding() == origin
+	case navManaged:
+		current = current && m.samePaneReader(origin)
+	}
+	// The sender and the tty owner must both accept this handoff. Once they
+	// rendezvous, later view loss cannot revoke the admitted effect.
+	select {
+	case review.reply <- current:
+		if !current {
+			return
+		}
+	case <-review.canceled:
 		return
 	}
-	names := d.lifecycle.members
+	d.lifecycle.plan, d.lifecycle.key, d.phase = review.plan, review.key, closeSending
+	d.operation = m.status.beginEffect()
+	m.closing = d
+	if v := d.native; v != nil && m.nativeVisit() == v {
+		m.rail.closing = &closingVisit{visit: v, proposal: d}
+	}
+}
 
-	var rows []string
-	var ends []int
-	for _, name := range names {
-		rows = append(rows, wrapped(name, width)...)
-		ends = append(ends, len(rows))
+type closeReviewFinished struct {
+	dialog *branchDialog
+	result CloseReviewResult
+}
+
+func (m *model) previewClose(d *branchDialog) tea.Cmd {
+	if d == nil || !d.here(m) || m.closeInput != nil {
+		return nil
 	}
-	room := capacity
-	scroll := len(rows) > room && room > 1
-	if scroll {
-		room--
+	tty := m.inputTTY
+	if tty == nil {
+		return m.cancelBranch()
 	}
-	last = max(0, len(rows)-room)
-	start := min(d.offset, last)
-	end := min(len(rows), start+room)
-	for _, row := range rows[start:end] {
-		lines = append(lines, line{{text: row, preview: d}})
+	if err := tty.Close(); err != nil {
+		m.fail(err.Error())
+		return m.cancelBranch()
 	}
-	begin := 0
-	for _, after := range ends {
-		if start <= begin && after <= end {
-			namedTarget = true
-			break
+	input := tty.reviewInput
+	input.LeaveWork()
+	ctx, cancel := context.WithCancel(m.ctx)
+	d.cancel, m.closeInput = cancel, d
+	hosts := make(map[string]string, len(m.peers))
+	for _, peer := range m.peers {
+		hosts[peer.Machine] = peer.Label
+	}
+	client, target, key, name := m.client, d.lifecycle.target, d.lifecycle.key, d.name
+	var origin navBinding
+	if d.reader != nil || d.native != nil {
+		origin = m.currentPaneBinding()
+	}
+	done := make(chan closeReviewFinished, 1)
+	m.navOutput.preserveCloseFocus.Store(true)
+	tty.done.Go(func() {
+		defer cancel()
+		err := tty.program.ReleaseTerminal()
+		m.navOutput.preserveCloseFocus.Store(false)
+		result := CloseReviewResult{Err: err}
+		if err == nil {
+			result = reviewTerminalClose(ctx, client, target, key, name, hosts, tty.input, tty.output, input, func(plan *api.ClosePlan, effect api.OperationKey) bool {
+				decision := make(chan bool)
+				tty.program.Send(closeReviewAccepted{dialog: d, plan: plan, key: effect, origin: origin, reply: decision, canceled: ctx.Done()})
+				select {
+				case admitted := <-decision:
+					return admitted
+				case <-ctx.Done():
+					return false
+				}
+			})
 		}
-		begin = after
-	}
-	if scroll {
-		lines = append(lines, line{{text: fmt.Sprintf("%d–%d of %d · ↑↓ scroll", start+1, end, len(rows)), role: quietRole}})
-	}
-	return
-}
-func (d *branchDialog) lines(capacity, width int) []line {
-	lines, _, _ := d.body(capacity, width)
-	return lines
-}
-func (m *model) scrollBranch(delta int) {
-	d := m.fold.branch
-	_, _, last := d.body(m.branchSpace(d))
-	d.offset = max(0, min(last, d.offset+delta))
-}
-
-func (m *model) branchSpace(d *branchDialog) (capacity, width int) {
-	if p := d.reader; p != nil {
-		return max(0, p.height), max(1, p.width-1)
-	}
-	f := m.chrome()
-	return m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart)
-}
-
-func (m *model) branchKeys() []key {
-	d := m.fold.branch
-	keys := []key{
-		{keys: []string{"x"}, keep: true, act: func(*model) tea.Cmd { return nil }},
-		{keys: []string{"n", "esc", "q"}, show: "n", label: "cancel", keep: true, act: (*model).cancelBranch},
-		{keys: []string{"up", "k"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
-		{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollBranch(1); return nil }},
-	}
-	confirm := "y"
-	if d.phase == closeAskAll {
-		// A held y arrives as repeated ordinary keypresses on some terminals.
-		confirm = "enter"
-		keys = append(keys, key{keys: []string{"y"}, act: func(*model) tea.Cmd { return nil }})
-	}
-	return append(keys, key{keys: []string{confirm}, show: confirm, label: "close", rank: 1,
-		can: func(m *model) string {
-			if !m.statusCanConfirm() {
-				return "enlarge to confirm"
-			}
-			return ""
-		},
-		act: func(m *model) tea.Cmd {
-			m.busy, m.closing = true, d
-			d.operation = m.status.beginEffect()
-			return m.sendExactClose(d)
-		},
+		done <- closeReviewFinished{dialog: d, result: result}
 	})
+	return func() tea.Msg { return <-done }
+}
+
+func (m *model) finishCloseReview(msg closeReviewFinished) tea.Cmd {
+	d, result := msg.dialog, msg.result
+	if m.closeInput != d {
+		return nil
+	}
+	m.closeInput, d.cancel = nil, nil
+	if err := errors.Join(m.inputTTY.restore(), result.RestoreErr); err != nil {
+		if result.Effect.Valid() {
+			state := "close receipt available"
+			if result.Receipt.Closed() {
+				state = "close proved"
+			}
+			fmt.Fprintf(m.inputTTY.output, "\r\n%s · check %s\r\n", state, result.Effect)
+		}
+		m.inputTTY.err, m.rail.err = err, err
+		return tea.Quit
+	}
+	if !result.Effect.Valid() {
+		if m.fold.branch != d {
+			return nil
+		}
+		cmd := m.cancelBranch()
+		if result.Err != nil && !errors.Is(result.Err, context.Canceled) {
+			m.fail(result.Err.Error())
+		}
+		return cmd
+	}
+	return m.onExactClose(exactCloseMsg{dialog: d, receipt: result.Receipt, err: result.Err})
 }
 
 func (m *model) cancelBranch() tea.Cmd {

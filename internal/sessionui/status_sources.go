@@ -188,7 +188,7 @@ func (m *model) statusAtFooter() statusForeground {
 	footer := m.footer()
 	q.bodyFits = q.bodyFits && footer.status >= 0 && footer.hints > footer.status
 	if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
-		q.bodyFits = q.bodyFits && (m.fold.kind == foldConfirm || m.fold.branch != nil && m.fold.branch.phase == closeAskOne)
+		q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
 	}
 	return q
 }
