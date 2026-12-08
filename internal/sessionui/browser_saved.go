@@ -22,6 +22,10 @@ const savedPageSize = 30
 const settledPreviewSize = 10
 const settledMoreSize = 25
 
+func settledBrowserKey() browserRowKey {
+	return browserRowKey{kind: browserSource, id: "settled"}
+}
+
 type savedBrowser struct {
 	closedOnly                    bool
 	backIndex                     int
@@ -492,7 +496,7 @@ func (m *model) savedBrowserRows() []browserRow {
 		case total > 0:
 			heading += fmt.Sprintf(" %d+", total)
 		}
-		rows = append(rows, browserRow{key: browserRowKey{kind: browserSource, id: "settled"}, title: heading, hasChildren: true})
+		rows = append(rows, browserRow{key: settledBrowserKey(), title: heading, hasChildren: true})
 		visible = visible[:min(total, settledPreviewSize)]
 		if !b.settledExpanded {
 			visible = nil
@@ -602,7 +606,11 @@ func (m *model) savedBrowserRows() []browserRow {
 		}
 		source("filters", "filters · "+savedShelfLabel(b.shelf)+" · "+filter, "", retainedScope{})
 	}
-	for _, change := range b.pending {
+	return rows
+}
+
+func (m *model) appendPendingRows(rows []browserRow) []browserRow {
+	for _, change := range m.savedBrowser.pending {
 		q := change.Request
 		scope := retainedScope{change.Machine, q.Profile, q.Conversation.Provider, q.Conversation.Account}
 		rows = append(rows, browserRow{key: browserRowKey{kind: browserPending, scope: scope, id: change.ID}, section: "pending changes", title: savedChangeLabel(change), detail: "check again · " + scope.profile + " on " + scope.machine})

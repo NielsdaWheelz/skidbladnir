@@ -79,14 +79,48 @@ func (m *model) chrome() frame {
 func (m *model) viewport() frame {
 	f := m.chrome()
 	tableHeight := f.body - len(f.fold)
-	if m.cursor >= 0 && tableHeight > 0 {
-		f.top = min(max(0, f.top, m.cursor-tableHeight+1), m.cursor)
-		for {
-			f.rows = m.tableViewport(f.top, tableHeight)
-			if f.rows[len(f.rows)-1].index >= m.cursor {
-				break
+	if m.cursor < 0 || tableHeight <= 0 {
+		return f
+	}
+	shelf := -1
+	if m.fold.kind == foldNone && m.fold.lost == nil {
+		shelf = m.browserKeyIndex(settledBrowserKey())
+	}
+	if shelf >= 0 && len(m.rows) <= tableHeight {
+		// Measure the entire list independently of the current scroll origin.
+		rows := m.tableViewport(0, tableHeight)
+		if len(rows) == len(m.rows) {
+			gap := tableHeight - rows[len(rows)-1].line - 1
+			for i := shelf; i < len(rows); i++ {
+				rows[i].line += gap
+				if rows[i].heading >= 0 {
+					rows[i].heading += gap
+				}
 			}
-			f.top++
+			f.top, f.rows = 0, rows
+			return f
+		}
+	}
+	f.top = min(max(0, f.top, m.cursor-tableHeight+1), m.cursor)
+	var last tablePlacement
+	for {
+		f.rows = m.tableViewport(f.top, tableHeight)
+		last = f.rows[len(f.rows)-1]
+		if last.index >= m.cursor {
+			break
+		}
+		f.top++
+	}
+	if shelf < 0 || last.index != len(m.rows)-1 || last.line == tableHeight-1 {
+		return f
+	}
+	// Recover the earliest page that still reaches the tail. Each row uses
+	// at least one line, and a section heading may use the spare line.
+	for top := max(0, len(m.rows)-tableHeight); top < f.top; top++ {
+		rows := m.tableViewport(top, tableHeight)
+		if rows[len(rows)-1].index == last.index {
+			f.top, f.rows = top, rows
+			break
 		}
 	}
 	return f
