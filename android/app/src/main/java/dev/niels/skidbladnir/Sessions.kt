@@ -273,17 +273,12 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
     val notice: RecoveryNotice? = null,
 )
 
-@Serializable private data class WireCreatedSession(val session: TmuxSession)
-
 internal fun decodeSessionsResponse(encoded: String): SessionsResponse {
     val inventory = productJson.decodeFromString<SessionsResponse>(encoded)
     val ids = HashSet<String>(inventory.sessions.size)
     require(inventory.sessions.all { ids.add(it.conversationId ?: it.tmuxId) }) { "duplicate session address" }
     return inventory
 }
-
-internal fun decodeCreatedSession(encoded: String): TmuxSession =
-    productJson.decodeFromString<WireCreatedSession>(encoded).session
 
 internal object InstantSerializer : KSerializer<Instant> {
     override val descriptor = PrimitiveSerialDescriptor("dev.niels.skidbladnir.Instant", PrimitiveKind.STRING)

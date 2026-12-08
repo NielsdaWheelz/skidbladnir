@@ -56,6 +56,7 @@ internal sealed interface SkidbladnirUiState {
         val rename: SessionEdit? = null,
         val stop: TerminalStop? = null,
         val shellPending: Boolean = false,
+        val shellLaunch: SourceShellLaunch? = null,
         val excerptDestination: TerminalDraftTarget? = null,
     ) : SkidbladnirUiState {
         val target: SessionTarget get() = attempt.target
@@ -199,6 +200,8 @@ internal class SkidbladnirController(
     val draftRecovery = prepareDraftLayout(applicationContext.noBackupFilesDir)
     // A session can visit multiple panes. Keep each reader and private draft at its own address.
     private val readers = mutableMapOf<PaneRef, ConversationReader>()
+    private val shellLaunchKeys = applicationContext.getSharedPreferences("source-shell-launches-v2", Context.MODE_PRIVATE)
+    private val checkingShellLaunches = mutableMapOf<LifecycleLiveTarget, SourceShellLaunch>()
     private val drafts = mutableStateMapOf<PaneRef, SessionDrafts>()
     var savedComposer by mutableStateOf<Pair<SessionDrafts, Composer>?>(null)
     val savedComposers get() = drafts.values.filter { draft ->
@@ -1707,7 +1710,7 @@ internal class SkidbladnirController(
         val remote = shown.connection != null
         if (source.attempt != attempt || source.target.session.activePaneId != shown.activePaneId ||
             remote != (source.target.session.connection != null) ||
-            source.shellPending || source.close != null || source.rename != null || source.stop != null) return
+            source.shellLaunch != null || source.shellPending || source.close != null || source.rename != null || source.stop != null) return
         if (!terminalActionAdmissible(source.machine.canMutate, attempt.status)) return
         val handle = source.target.machineHandle
         if (!machines.canMutate(handle)) return
@@ -1727,7 +1730,24 @@ internal class SkidbladnirController(
             verifyVisibleInventory()
             return
         }
-        createLocalTerminal(source) { GatewayClient.createShell(it, source.target) }
+        val authority = source.machine.inventory.lastSnapshot()?.lifecycleAuthority ?: return
+        val target = source.target.lifecycleTarget(attempt.rawPane)?.takeIf {
+            it.address.host == handle && it.address.enrollment == authority.enrollment &&
+                (it.binding is LifecycleBinding.Owned || it.binding is LifecycleBinding.Imported)
+        } ?: return
+        rememberedShellLaunch(target)?.let {
+            state = source.copy(shellLaunch = it)
+            return
+        }
+        val launch = SourceShellLaunch(target, LifecycleOperationKey(authority.storeIncarnation, reviewId()))
+        launchLocalTerminal(source, launch, observe = false)
+    }
+
+    fun checkShellLaunch() {
+        val source = state as? SkidbladnirUiState.Terminal ?: return
+        val launch = source.shellLaunch ?: return
+        if (source.shellPending || source.close != null || source.rename != null || source.stop != null) return
+        launchLocalTerminal(source, launch, observe = true)
     }
 
     fun runOutputCommand(target: SessionTarget, run: ReviewShellRun) {
@@ -1774,25 +1794,54 @@ internal class SkidbladnirController(
         }
     }
 
-    private fun createLocalTerminal(source: SkidbladnirUiState.Terminal,
-        create: suspend (MachineCredential) -> GatewayResult<TmuxSession>) {
+    private fun rememberedShellLaunch(source: LifecycleLiveTarget): SourceShellLaunch? =
+        shellLaunchKeys.getString(source.encodeLifecycleReference(), null)?.let(LifecycleOperationKey::parse)
+            ?.let { SourceShellLaunch(source, it) }
+
+    private fun launchLocalTerminal(source: SkidbladnirUiState.Terminal, launch: SourceShellLaunch, observe: Boolean) {
         val handle = source.target.machineHandle
-        state = source.copy(shellPending = true)
-        machines.mutate(handle, Reservation.Inventory, create) { _, result ->
-            machines.refresh(handle)
-            val current = state as? SkidbladnirUiState.Terminal ?: return@mutate
-            if (current.attempt != source.attempt || !current.shellPending) return@mutate
+        if (machines[handle]?.access != MachineAccess.Ready) return
+        val credential = machines.credential(handle) ?: return
+        if (checkingShellLaunches.putIfAbsent(launch.source, launch) != null) return
+        val localKey = launch.source.encodeLifecycleReference()
+        val authority = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
+        val mayRetry = machines.canMutate(handle) && authority != null && authority.enrollment == launch.source.address.enrollment &&
+            authority.storeIncarnation == launch.key.storeIncarnation
+        state = source.copy(shellLaunch = launch, shellPending = true)
+        app.launch {
+            val result = try {
+                val pinned = observe || withContext(Dispatchers.IO) {
+                    shellLaunchKeys.edit().putString(localKey, launch.key.toString()).commit()
+                }
+                if (pinned) GatewayClient.launchShellFrom(credential, launch, observe, mayRetry)
+                else GatewayResult.Failure(gatewayApiFailure("ShellLaunchKeyUnavailable",
+                    "Could not save the shell launch key", MutationDispatch.NotSent))
+            } finally {
+                checkingShellLaunches.remove(launch.source)
+            }
+            val failure = (result as? GatewayResult.Failure)?.failure
+            val done = result is GatewayResult.Success || failure != null && gatewayRefusedBeforeDispatch(failure) ||
+                (failure as? GatewayFailure.Api)?.wireCode == "ShellLaunchEnded"
+            if (done) shellLaunchKeys.edit().remove(localKey).apply()
+            val current = state as? SkidbladnirUiState.Terminal
+            if (current?.shellLaunch != launch) {
+                if (result is GatewayResult.Success) notificationFailure("New shell opened on ${credential.machine.label.text}")
+                if (failure != null) notificationFailure(gatewayFailureMessage(failure))
+                return@launch
+            }
+            state = current.copy(shellPending = false, shellLaunch = launch.takeUnless { done })
             when (result) {
-                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(handle, result.value), source.excerptDestination)
+                is GatewayResult.Success -> {
+                    val latest = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
+                    if (latest != null && (latest.enrollment != launch.source.address.enrollment || latest.storeIncarnation != launch.key.storeIncarnation)) {
+                        notificationFailure("Shell launch opened before the host authority changed")
+                        return@launch
+                    }
+                    val display = requireNotNull(currentDisplay(LifecycleCurrentRow(result.value, "terminal")))
+                    enterTerminal(handle, display.copy(lifecycleTargets = listOf(result.value)), excerptDestination = current.excerptDestination)
+                }
                 is GatewayResult.Failure -> {
-                    val definite = gatewayRefusedBeforeDispatch(result.failure)
-                    if (definite) machines.settle(handle) else machines.fail(handle, result.failure)
-                    val active = state as? SkidbladnirUiState.Terminal ?: return@mutate
-                    state = active.copy(shellPending = false)
-                    val message = if (definite) {
-                        gatewayFailureMessage(result.failure)
-                    } else "Terminal creation outcome unknown. Inspect the session collection before creating another."
-                    android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
+                    if (!machines.accessFailure(handle, result.failure)) notificationFailure(gatewayFailureMessage(result.failure))
                 }
             }
         }
@@ -2012,6 +2061,8 @@ internal class SkidbladnirController(
             state = SkidbladnirUiState.Conversation(target)
             return
         }
+        val exact = target.lifecycleTarget(rawPane)
+        val checking = exact?.let(checkingShellLaunches::get)
         state = SkidbladnirUiState.Terminal(
             machine = machine,
             machines = machines.all,
@@ -2020,6 +2071,8 @@ internal class SkidbladnirController(
             },
             textSize = textSize.state,
             close = null,
+            shellLaunch = checking ?: exact?.let(::rememberedShellLaunch),
+            shellPending = checking != null,
             excerptDestination = excerptDestination,
         )
         publish()

@@ -384,7 +384,12 @@ private fun TerminalSessionSheet(
     val sheetFree = state.close == null && state.rename == null && session.openNotice == null
     val renameEnabled = sheetFree && actionAdmissible
     val actionsEnabled = foregroundShown && state.stop == null && sheetFree && actionAdmissible
-    val shellEnabled = foregroundShown && !state.shellPending && sheetFree && actionAdmissible
+    val target = state.target.lifecycleTarget(state.attempt.rawPane)
+    val authority = state.machine.inventory.lastSnapshot()?.lifecycleAuthority
+    val exactNative = target != null && authority?.enrollment == target.address.enrollment &&
+        (target.binding is LifecycleBinding.Owned || target.binding is LifecycleBinding.Imported)
+    val shellEnabled = foregroundShown && !state.shellPending && sheetFree && state.stop == null && actionAdmissible &&
+        (session.connection != null || exactNative)
     val textSize = state.textSize
     val context = execution.remotePlace?.let {
         listOfNotNull(it, execution.profile, "terminal on $owner").joinToString(" · ")
@@ -452,8 +457,14 @@ private fun TerminalSessionSheet(
             Column(Modifier.padding(top = 12.dp)) {
                 if (session.rawPanes.isNotEmpty() && sheetFree) RawPaneRows(state, controller, onDismiss)
                 ActionRow("rename", onDismiss, renameEnabled) { controller.openRename(state.attempt) }
-                key(session.activePaneId, session.connection != null) {
-                    ActionRow("new terminal on $owner", onDismiss, shellEnabled) { controller.newTerminalFrom(state.attempt, session) }
+                if (state.shellLaunch != null) {
+                    ActionRow(if (state.shellPending) "checking shell launch…" else "check shell launch", onDismiss,
+                        !state.shellPending && sheetFree && state.stop == null && state.machine.access == MachineAccess.Ready,
+                        perform = controller::checkShellLaunch)
+                } else {
+                    key(session.activePaneId, session.connection != null) {
+                        ActionRow("new terminal on $owner", onDismiss, shellEnabled) { controller.newTerminalFrom(state.attempt, session) }
+                    }
                 }
                 ActionRow(
                     if (textSize is TerminalTextSizeState.Ready) "text size · ${textSize.nominalSp}" else "text size",

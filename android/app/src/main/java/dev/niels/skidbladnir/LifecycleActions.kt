@@ -20,6 +20,59 @@ import kotlinx.serialization.json.put
     val effects: AgentLaunchReceipt? = null,
 )
 
+internal data class SourceShellLaunch(val source: LifecycleLiveTarget, val key: LifecycleOperationKey)
+
+internal suspend fun GatewayClient.launchShellFrom(
+    credential: MachineCredential, launch: SourceShellLaunch, observe: Boolean, retryUnobserved: Boolean,
+): GatewayResult<LifecycleLiveTarget> {
+    val source = launch.source
+    val key = launch.key
+    val route = listOf("v2", "launches", key.toString())
+    val command = buildJsonObject {
+        put("kind", "shell_from")
+        put("value", buildJsonObject {
+            put("source", productJson.encodeToJsonElement(LifecycleLiveTarget.serializer(), source))
+        })
+    }.toString()
+    suspend fun receipt(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null, { raw ->
+        productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
+            require(it.operation == key)
+            val target = it.target
+            require(target == null || target.address.host == source.address.host &&
+                target.address.enrollment == source.address.enrollment && target.address != source.address &&
+                target.binding is LifecycleBinding.Owned)
+        }
+    }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
+    fun unresolved(message: String?) = GatewayResult.Failure(gatewayApiFailure("AgentLaunchUnresolved",
+        listOfNotNull(message, "check shell launch $key").joinToString(" · "), MutationDispatch.Unknown))
+    if (source.address.host != credential.machine.handle) return GatewayResult.Failure(gatewayApiFailure(
+        "MachineIdentityMismatch", "Shell launch host changed", MutationDispatch.NotSent))
+    var result = if (observe) receipt(null) else receipt(command)
+    if (observe && retryUnobserved && (result as? GatewayResult.Failure)?.failure.let {
+            it is GatewayFailure.Api && it.wireCode == "OperationUnobserved" && it.httpStatus == 404
+        }
+    ) {
+        // A missing receipt can race the original PUT. Reuse its exact key and command.
+        result = receipt(command)
+        if (result is GatewayResult.Failure && gatewayRefusedBeforeDispatch(result.failure)) return result
+    } else if (!observe && result is GatewayResult.Failure) {
+        if (gatewayRefusedBeforeDispatch(result.failure)) return result
+        result = receipt(null)
+    }
+    val launchReceipt = when (result) {
+        is GatewayResult.Success -> result.value
+        is GatewayResult.Failure -> return unresolved(gatewayFailureMessage(result.failure))
+    }
+    return when (launchReceipt.phase) {
+        "opened" -> launchReceipt.target?.let { GatewayResult.Success(it) } ?: unresolved("Shell launch has no open target")
+        "refused", "canceled" -> GatewayResult.Failure(gatewayApiFailure("InvalidRequest",
+            launchReceipt.reason ?: "Shell launch ${launchReceipt.phase}", MutationDispatch.NotSent))
+        "ended" -> GatewayResult.Failure(gatewayApiFailure("ShellLaunchEnded",
+            launchReceipt.reason ?: "The new shell has ended", MutationDispatch.PartiallyApplied))
+        else -> unresolved(launchReceipt.reason ?: "Shell launch ${launchReceipt.phase}")
+    }
+}
+
 @Serializable internal data class LifecycleChildAdmission(
     val id: String,
     val parent: LifecycleLiveTarget,

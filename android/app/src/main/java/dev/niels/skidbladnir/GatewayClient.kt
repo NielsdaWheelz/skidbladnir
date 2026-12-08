@@ -371,11 +371,6 @@ internal object GatewayClient {
         }, AGENT_CALL_TIMEOUT_MILLIS)
     }
 
-    suspend fun createShell(credential: MachineCredential, source: SessionTarget): GatewayResult<TmuxSession> = call(
-        credential, "POST", listOf("v1", "sessions", source.session.tmuxId, "shell"),
-        productJson.encodeToString(SessionIdentityRequest(source.session.identityToken)), 201, ::decodeCreatedSession,
-    )
-
     suspend fun stopTerminal(credential: MachineCredential, target: SessionTarget): GatewayResult<TerminalWriteResult> = call(
         credential, "POST", listOf("v1", "sessions", target.session.tmuxId, "terminal", "keys"),
         productJson.encodeToString(TerminalControlRequest(target.session.identityToken, target.session.activePaneId, keys = listOf("ctrl-c"), root = target.session.open.target?.root)),
