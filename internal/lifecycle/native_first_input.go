@@ -158,7 +158,8 @@ func (s NativeFirstInputService) Reconcile(ctx context.Context) error {
 	read, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	rows, err := s.Store.db.QueryContext(read, `SELECT f.id,f.owner,f.target FROM native_first_input f JOIN instance i ON i.id=f.instance
-		WHERE f.incarnation=? AND i.phase='active' AND f.released=0 AND (f.state IN ('accepted','refused') OR f.state='unresolved' AND f.reason='')`, s.Store.incarnation)
+		WHERE f.incarnation=? AND f.released=0 AND
+		(f.state='accepted' OR i.phase='active' AND (f.state='refused' OR f.state='unresolved' AND f.reason=''))`, s.Store.incarnation)
 	if err != nil {
 		return err
 	}
@@ -229,9 +230,9 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 		switch proof {
 		case agynative.FirstInputAccepted:
 			r.State = api.NativeInputAccepted
-			savedScope, err = agentruntime.ActiveAntigravityScope(agentruntime.Profile{Provider: agentruntime.ProviderAntigravity, Home: origin.Home})
-			if err != nil {
-				return r, err
+			savedScope = origin.Scope
+			if !api.ValidSHA256(savedScope) {
+				return r, ErrBinding
 			}
 		case agynative.FirstInputConflict:
 			r.Reason = "stock_archive_mismatch"

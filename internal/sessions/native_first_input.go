@@ -17,6 +17,7 @@ type NativeFirstInputOrigin struct {
 	PID        process.PID
 	Start      process.StartIdentity
 	Home       string
+	Scope      string
 	Boot       string
 	Subscriber string
 }
@@ -87,11 +88,15 @@ func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarge
 		if err != nil || home != profile.Home {
 			return NativeFirstInputOrigin{}, false, ErrTerminalTargetChanged
 		}
+		scope, err := agentruntime.ActiveAntigravityScope(profile)
+		if err != nil || scope != birth.Account {
+			return NativeFirstInputOrigin{}, false, ErrTerminalTargetChanged
+		}
 		boot, err := process.BootIdentity()
 		if err != nil {
 			return NativeFirstInputOrigin{}, false, err
 		}
-		return NativeFirstInputOrigin{PID: pid, Start: front.StartIdentity, Home: home, Boot: boot, Subscriber: api.BriefSHA256(sample.StarterSubscriber())}, true, nil
+		return NativeFirstInputOrigin{PID: pid, Start: front.StartIdentity, Home: home, Scope: scope, Boot: boot, Subscriber: api.BriefSHA256(sample.StarterSubscriber())}, true, nil
 	}
 	want, ready, err := origin()
 	if err != nil || !ready {
@@ -138,11 +143,7 @@ func (m *Manager) BindNativeFirstInput(ctx context.Context, target api.LiveTarge
 	defer m.release()
 	birth, address, err := m.nativeFirstInputBirth(target, key)
 	if err != nil || !api.ValidUUID(conversation.Thread) || !conversation.MatchesAccount(birth.Provider, birth.Account) ||
-		origin.Boot == "" || origin.PID != birth.FirstInputRoot.PID || origin.Start != birth.FirstInputRoot.Start {
-		return errWriterUnavailable
-	}
-	profile, ok := m.Profile(agentruntime.ProfileKey(birth.Settings.Profile))
-	if !ok || profile.Home != origin.Home || birth.Settings.RouteDigest != launchRouteDigest(api.LaunchNative, profile, birth.Account, "") {
+		origin.Scope != birth.Account || origin.Boot == "" || origin.PID != birth.FirstInputRoot.PID || origin.Start != birth.FirstInputRoot.Start {
 		return errWriterUnavailable
 	}
 	if birth.Conversation != nil {
@@ -172,20 +173,20 @@ func (m *Manager) ReleaseNativeFirstInput(ctx context.Context, target api.LiveTa
 	if err != nil {
 		return err
 	}
-	owner, err := m.rawOwner(ctx, TerminalTargetFrom(address), birth.Receipt.LaunchID)
-	if err != nil {
-		return err
-	}
 	root := *birth.FirstInputRoot
-	if owner.ShellPID != int(root.PID) {
-		return ErrTerminalTargetChanged
-	}
 	observed, err := process.Observe(root.PID)
 	if errors.Is(err, process.ErrProcessAbsent) || err == nil && observed.StartIdentity != root.Start {
 		return ErrTerminalTargetChanged
 	}
 	if err != nil {
 		return err
+	}
+	owner, err := m.rawOwner(ctx, TerminalTargetFrom(address), birth.Receipt.LaunchID)
+	if err != nil {
+		return err
+	}
+	if owner.ShellPID != int(root.PID) {
+		return ErrTerminalTargetChanged
 	}
 	return m.tmux.ReleaseFirstPrompt(ctx, *owner, key.Incarnation)
 }

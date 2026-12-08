@@ -74,7 +74,20 @@ func (m *Manager) ObserveNativeExit(ctx context.Context, binding api.SessionBind
 	}
 	if owned, ok := binding.(api.OwnedBinding); ok {
 		birth, err := m.readBirth(owned.Generation)
-		if err == nil && birth.Settings != nil && birth.Settings.ActiveAntigravity && birth.Conversation != nil {
+		if err == nil && birth.Settings != nil && birth.Settings.ActiveAntigravity {
+			if root := birth.FirstInputRoot; root != nil {
+				if birth.Receipt.Target == nil || *birth.Receipt.Target != target {
+					return "", errWriterUnavailable
+				}
+				observed, err := process.Observe(root.PID)
+				if errors.Is(err, process.ErrProcessAbsent) || err == nil && observed.StartIdentity != root.Start {
+					return NativeOwnerWriterExitProof(owned), nil
+				}
+				return "", err
+			}
+			if birth.Conversation == nil {
+				return "", errWriterUnavailable
+			}
 			held, err := m.readWriter(*birth.Conversation)
 			if err != nil || held.NativeGeneration != owned.Generation || held.Target == nil || *held.Target != target || held.PID <= 0 || held.Start == "" {
 				return "", errWriterUnavailable
