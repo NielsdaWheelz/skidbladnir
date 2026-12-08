@@ -24,7 +24,8 @@ func (m *Manager) MatchLifecycleWriter(ctx context.Context, p LifecycleLaunchPer
 	// These fields identify a saved visit. Any additional requested effect
 	// or launch setting needs a new writer and cannot be fulfilled by a visit.
 	selection := api.AgentLaunchRequest{LaunchProtocol: r.LaunchProtocol, SessionProtocol: r.SessionProtocol,
-		Interface: r.Interface, Profile: r.Profile, ExpectedAccount: r.ExpectedAccount, CWD: r.CWD, Conversation: r.Conversation,
+		Interface: r.Interface, Profile: r.Profile, ExpectedAccount: r.ExpectedAccount, EnrollmentScope: r.EnrollmentScope,
+		CWD: r.CWD, Conversation: r.Conversation,
 		SelectedRetained: r.SelectedRetained, DefaultsRevision: r.DefaultsRevision, ResumeFrom: r.ResumeFrom, RunAs: r.RunAs}
 	if !reflect.DeepEqual(r, selection) {
 		return receipt, errors.New("the existing session already has its own launch settings and parent")
