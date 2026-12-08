@@ -1542,7 +1542,7 @@ class ClaudeHistory:
             index = self.positions.get(item)
             return self.visible[index]["turn"] if index is not None else None
 
-    def observed_replies(self, items: tuple[str, ...]) -> list[dict[str, Any]]:
+    def observed_slots(self, items: tuple[str, ...]) -> list[dict[str, Any]]:
         """Read only the observed content slots still on this thread's canonical branch."""
         path = self.locate(self.thread, str(self.cwd))
         if path is None:
@@ -1553,10 +1553,10 @@ class ClaudeHistory:
             selected = set(items)
             for item in dict.fromkeys(slot.rsplit("/", 1)[0] for slot in items):
                 index = self.review_positions.get(item)
-                if index is not None and self.review_rows[index]["type"] == "assistant":
+                if index is not None and self.review_rows[index]["type"] in ("user", "assistant"):
                     rows.extend(
                         row for row in self._blocks(stream, self.review_rows[index])
-                        if row["id"] in selected and row["source"]["itemKind"] == "assistant"
+                        if row["id"] in selected
                     )
             return rows
 

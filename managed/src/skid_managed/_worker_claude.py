@@ -96,7 +96,11 @@ _SDK_CHECKPOINTS = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"
 _NO_CHECKPOINTS = "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING"
 _CHECKPOINT_REWINDS = ("rewind_files", "rewind_both")
 _INIT_JOURNAL_ERRORS = (OSError, SessionMismatch, json.JSONDecodeError, UnicodeDecodeError)
-type _UnboundReplies = dict[str, tuple[str | None, list[dict[str, Any]]]]
+@dataclass(frozen=True)
+class _UnboundMessage:
+    model_id: str | None
+    rows: list[dict[str, Any]]
+    raw: bytes | None
 
 
 def _private_assistant(message: dict[str, Any]) -> bool:
@@ -1899,7 +1903,7 @@ class ClaudeWorker:
     async def _read_stream(
         self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests
     ) -> None:
-        deferred: _UnboundReplies = {}
+        deferred: dict[str, _UnboundMessage] = {}
         try:
             await self._consume_stream(guidance, permissions, deferred)
         finally:
@@ -1907,7 +1911,7 @@ class ClaudeWorker:
             if deferred and app is not None and app.native == self.thread_id:
                 try:
                     # The journal can flush between the final result and EOF.
-                    await self._save_deferred_replies(app, deferred, [], None)
+                    await self._save_deferred_messages(app, deferred, [], None)
                 finally:
                     orphaned = [slot for slot in app.reserved_positions if slot.rsplit("/", 1)[0] in deferred]
                     if orphaned:
@@ -1916,7 +1920,8 @@ class ClaudeWorker:
                         self.session.review_view.note_gap("provider_projection_unverified")
 
     async def _consume_stream(
-        self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests, deferred: _UnboundReplies
+        self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests,
+        deferred: dict[str, _UnboundMessage],
     ) -> None:
         # The pinned SDK's typed decoder drops command receipts, workflow detail and origin.
         query = self.client._query
@@ -2067,21 +2072,26 @@ class ClaudeWorker:
                     if turn:
                         display_roots = [turn]
                     elif (
-                        kind == "assistant" and item and not message.get("isReplay") and not _private_assistant(message)
-                        and not message.get("run_id")
+                        item and item not in deferred and not message.get("isReplay")
+                        and not _private_assistant(message) and not message.get("run_id")
                         and app is not None and app.native == self.thread_id
                     ):
                         native_message = message.get("message") or {}
-                        rows = [
-                            row for row in content_blocks(self.thread_id, "", item, "assistant", native_message.get("content"))
-                            if row["source"]["itemKind"] == "assistant"
-                        ]
+                        rows = content_blocks(
+                            self.thread_id, "", item, kind, native_message.get("content"),
+                            tool_result=message.get("tool_use_result"),
+                            timestamp=message.get("timestamp"), observed=True,
+                        )
                         if rows:
                             app.reserve_positions([r["id"] for r in rows])
-                            deferred.setdefault(item, (native_message.get("id"), rows))
+                            model_id = native_message.get("id")
+                            deferred[item] = _UnboundMessage(
+                                model_id if kind == "assistant" and isinstance(model_id, str) else None,
+                                rows, getattr(message, "raw", None),
+                            )
             if (kind == "result" and not nested and not message.get("isReplay") and deferred
                     and app is not None and app.native == self.thread_id):
-                projected_final = await self._save_deferred_replies(app, deferred, echoes, message.get("begun_message_ids"))
+                projected_final = await self._save_deferred_messages(app, deferred, echoes, message.get("begun_message_ids"))
             await self._display(message, display_roots, key or self.tasks.owner(message), projected_final)
             self.changed.set()
             self.changed = asyncio.Event()
@@ -2174,35 +2184,52 @@ class ClaudeWorker:
                     )
                     self._finish(root, outcome)
 
-    async def _save_deferred_replies(
-        self, app: AppHistory, deferred: _UnboundReplies,
+    async def _save_deferred_messages(
+        self, app: AppHistory, deferred: dict[str, _UnboundMessage],
         echoes: list[Any], begun: object,
     ) -> str | None:
-        # After a tool round, an assistant callback may precede its journal entry.
+        # Callbacks author the slots and their bytes. Only the canonical
+        # journal (or an exact model request in a result) supplies the root.
+        observed = {
+            row["id"]: (row, message.raw)
+            for message in deferred.values() for row in message.rows
+            if row["id"] in app.reserved_positions
+        }
         try:
-            canonical = await asyncio.to_thread(self.history.observed_replies, tuple(app.reserved_positions))
+            canonical = await asyncio.to_thread(self.history.observed_slots, tuple(observed))
         except _INIT_JOURNAL_ERRORS:
             canonical = []
             self.session.review_view.note_gap("provider_projection_unverified")
-        located: list[tuple[dict[str, Any], Literal["native", "live"]]] = [
-            (row, "native") for row in canonical
-        ]
+        located: list[tuple[dict[str, Any], Literal["native", "live"], bytes | None]] = []
+        for row in canonical:
+            callback, raw = observed[row["id"]]
+            if (
+                row["source"]["itemKind"] == callback["source"]["itemKind"]
+                and row["step"]["id"] == callback["step"]["id"]
+                and row["visibleText"] == callback["visibleText"]
+            ):
+                # _blocks keeps the selected native record as a private
+                # attribute. Use the observed SDK envelope for this slot.
+                setattr(row, "raw", raw)
+                located.append((row, "native", None))
         owner = self.pending.get(echoes[0]) if len(echoes) == 1 and isinstance(echoes[0], str) else None
         if owner is not None and owner.bound and isinstance(begun, list):
             # A result names its exact model requests. With one known user root,
             # this links a still-unflushed callback without using its answer text.
-            for item, (model_id, rows) in deferred.items():
-                if not isinstance(model_id, str) or not model_id or model_id not in begun or item in self.history.removed:
+            already_located = {row["id"] for row in canonical}
+            for item, message in deferred.items():
+                if not message.model_id or message.model_id not in begun or item in self.history.removed:
                     continue
-                for row in rows:
-                    row["source"]["turn"] = owner.id
-                    located.append((row, "live"))
+                for row in message.rows:
+                    if row["id"] not in already_located:
+                        row["source"]["turn"] = owner.id
+                        located.append((row, "live", message.raw))
         retained = {}
-        for row, origin in located:
+        for row, origin, raw in located:
             if row["id"] in app.reserved_positions:
                 if isinstance(row, _reply_figures.ReplyMarkdown):
                     row.completed_here = True
-                self.session.review_view.observe(row, retain=True, history_origin=origin)
+                self.session.review_view.observe(row, retain=True, history_origin=origin, raw=raw)
                 if row["id"] not in app.reserved_positions:
                     retained[row["id"]] = row
         projected = None
@@ -2211,7 +2238,7 @@ class ClaudeWorker:
             # Multiple echoes can suppress only the pane copy of a canonical reply.
             # Every additional input must already have been admitted to the same root.
             inputs = set(echoes)
-            canonical_roots = {row["source"]["turn"] for row in canonical}
+            canonical_roots = {row["source"]["turn"] for row, origin, _ in located if origin == "native"}
             confirmed = [
                 turn for turn in inputs & canonical_roots
                 if (root := self.pending.get(turn)) is not None and root.bound and inputs - {turn} <= root.steered
@@ -2219,7 +2246,10 @@ class ClaudeWorker:
             if len(confirmed) == 1:
                 projected_root = confirmed[0]
         if projected_root and isinstance(begun, list) and begun and isinstance(begun[-1], str):
-            finals = [rows for model_id, rows in deferred.values() if model_id == begun[-1]]
+            finals = [
+                replies for message in deferred.values() if message.model_id == begun[-1]
+                and (replies := [row for row in message.rows if row.get("role") == "reply"])
+            ]
             if len(finals) == 1:
                 parts = [retained.get(row["id"]) for row in finals[0]]
                 if all(part and part["source"]["turn"] == projected_root for part in parts):
