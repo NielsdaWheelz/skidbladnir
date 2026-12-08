@@ -14,6 +14,9 @@ const (
 	MaximumColumns    = 1024
 	MinimumRows       = 5
 	MaximumRows       = 512
+	TargetHeader      = "Skidbladnir-Target"
+	ColumnsHeader     = "Skidbladnir-Columns"
+	RowsHeader        = "Skidbladnir-Rows"
 )
 
 var ErrInvalidFrame = errors.New("invalid terminal frame")

@@ -110,11 +110,11 @@ func (client Client) AutomaticWindowNames(ctx context.Context, expected ServerId
 }
 
 func (client Client) ReadPaneProcesses(ctx context.Context, expected ServerIdentity) ([]PaneProcess, error) {
-	panes, _, err := client.readOuterPaneProcesses(ctx, expected)
+	panes, _, err := client.readOuterPaneProcesses(ctx, expected, "", "")
 	if err != nil || len(panes) == 0 {
 		return panes, err
 	}
-	anchors, err := client.readRawAnchors(ctx)
+	anchors, err := client.readRawAnchors(ctx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -128,8 +128,13 @@ func (client Client) ReadPaneProcesses(ctx context.Context, expected ServerIdent
 
 // The outer pane PID is the anchor itself. Keep it until ownership has been
 // joined; controls and checkout-holder inspection need the shell behind it.
-func (client Client) readOuterPaneProcesses(ctx context.Context, expected ServerIdentity) ([]PaneProcess, map[string]int, error) {
-	list := commandText("list-panes", "-a", "-F", inventoryFields("session_id", "pane_id", "pane_pid", "pane_current_path", "window_id", "window_index", "pane_index", "session_attached"))
+func (client Client) readOuterPaneProcesses(ctx context.Context, expected ServerIdentity, session, pane string) ([]PaneProcess, map[string]int, error) {
+	args := []string{"-a"}
+	if session != "" {
+		args = []string{"-s", "-t", session, "-f", "#{==:#{pane_id}," + formatLiteral(pane) + "}"}
+	}
+	args = append(args, "-F", inventoryFields("session_id", "pane_id", "pane_pid", "pane_current_path", "window_id", "window_index", "pane_index", "session_attached"))
+	list := commandText("list-panes", args...)
 	server, transcript, err := client.batch(ctx, commandText("if-shell", "-F", "#{server_sessions}", list, ""))
 	if err != nil {
 		return nil, nil, err
@@ -285,6 +290,33 @@ func (client Client) ReadSession(ctx context.Context, id string) (InventoryCaptu
 	}
 	row.LocalSession = metadata
 	return InventoryCapture{Server: server, Rows: []InventoryRow{row}}, nil
+}
+
+// PaneExists observes a globally unique pane ID on the expected server. A
+// linked pane can leave a session and return, so session-scoped absence alone
+// cannot establish pane exit.
+func (client Client) PaneExists(ctx context.Context, expected ServerIdentity, pane string) (bool, error) {
+	if !ValidID(pane, '%') {
+		return false, ErrTargetChanged
+	}
+	script := commandText("if-shell", "-F", "-t", pane,
+		"#{==:#{pane_id},"+formatLiteral(pane)+"}",
+		commandText("display-message", "-p", "-l", "P"+pane),
+		commandText("display-message", "-p", "-l", "D"+pane))
+	server, transcript, err := client.batch(ctx, script)
+	if err != nil {
+		return false, err
+	}
+	if server != expected {
+		return false, WorkspaceSourceChanged
+	}
+	if string(transcript) == "D"+pane+"\n" {
+		return false, nil
+	}
+	if string(transcript) != "P"+pane+"\n" {
+		return false, WorkspaceProtocolInvalid
+	}
+	return true, nil
 }
 
 func parseRow(input []byte) (InventoryRow, []byte, error) {

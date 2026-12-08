@@ -23,7 +23,7 @@ from ._question_files import prompt_files
 from ._question_history import QuestionFiles
 
 
-def replace_file(path: Path, *parts: bytes, exclusive: bool = False) -> None:
+def replace_file(path: Path, *parts: bytes, exclusive: bool = False) -> bool:
     descriptor, name = tempfile.mkstemp(prefix=".worker-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
@@ -35,7 +35,7 @@ def replace_file(path: Path, *parts: bytes, exclusive: bool = False) -> None:
             try:
                 os.link(name, path)
             except FileExistsError:
-                return
+                return False
         else:
             os.replace(name, path)
         directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -43,6 +43,7 @@ def replace_file(path: Path, *parts: bytes, exclusive: bool = False) -> None:
             os.fsync(directory)
         finally:
             os.close(directory)
+        return True
     finally:
         Path(name).unlink(missing_ok=True)
 

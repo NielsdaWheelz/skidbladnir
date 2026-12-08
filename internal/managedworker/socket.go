@@ -289,6 +289,27 @@ type View struct {
 }
 
 func ReadView(ctx context.Context, path, provider, account string, request api.ReviewPageRequest) (View, error) {
+	return readView(ctx, path, provider, account, request, nil)
+}
+
+// ReadWriterView admits the page on the very connection that proves its
+// writer's OS process incarnation. A rebound socket cannot serve the old visit.
+func ReadWriterView(ctx context.Context, path string, actor api.ReviewTarget, request api.ReviewPageRequest) (View, error) {
+	expected := process.Observation{PID: process.PID(actor.Foreground.PID), StartIdentity: process.StartIdentity(actor.Foreground.StartIdentity)}
+	if expected.PID <= 0 || expected.StartIdentity == "" {
+		return View{}, process.ErrForegroundMismatch
+	}
+	view, err := readView(ctx, path, actor.Foreground.Provider, actor.Account, request, &expected)
+	if err == nil && actor.Thread != "" && actor.Thread != view.Thread {
+		return View{}, ErrReviewThreadChanged
+	}
+	if err == nil && request.Epoch != "" && request.Epoch != view.Epoch {
+		return View{}, ErrReviewViewStale
+	}
+	return view, err
+}
+
+func readView(ctx context.Context, path, provider, account string, request api.ReviewPageRequest, expected *process.Observation) (View, error) {
 	var result struct {
 		View
 		State           string `json:"state"`
@@ -306,10 +327,10 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 			input.LinkedFileIndex = &link.LinkIndex
 		}
 	}
-	if input.Delta && CheckSessionProtocol(ctx, path) != nil {
+	if input.Delta && expected == nil && CheckSessionProtocol(ctx, path) != nil {
 		input.Delta = false
 	}
-	if err := call(ctx, path, input, &result, api.PromptResponseLimit+1); err != nil {
+	if err := exchange(ctx, path, input, &result, api.PromptResponseLimit+1, expected); err != nil {
 		if errors.Is(err, io.EOF) && errors.Is(CheckPassageProtocol(ctx, path), ErrPassageProtocol) {
 			return View{}, ErrPassageProtocol
 		}

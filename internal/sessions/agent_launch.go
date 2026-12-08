@@ -31,15 +31,16 @@ var (
 )
 
 type agentBirth struct {
-	RestoreNative bool                   `json:"restoreNative,omitempty"`
-	ResumeThread  string                 `json:"resumeThread,omitempty"` // native address submitted by this specific raw launch
-	Digest        string                 `json:"digest"`
-	Provider      string                 `json:"provider,omitempty"`
-	Account       string                 `json:"account,omitempty"`
-	Conversation  *api.AgentConversation `json:"conversation,omitempty"`
-	Settings      *agentLaunchSettings   `json:"settings,omitempty"`
-	Assignment    *assignmentClaim       `json:"assignment,omitempty"`
-	Receipt       api.AgentLaunchReceipt `json:"receipt"`
+	ReattachedGeneration string                 `json:"reattachedGeneration,omitempty"`
+	RestoreNative        bool                   `json:"restoreNative,omitempty"`
+	ResumeThread         string                 `json:"resumeThread,omitempty"` // native address submitted by this specific raw launch
+	Digest               string                 `json:"digest"`
+	Provider             string                 `json:"provider,omitempty"`
+	Account              string                 `json:"account,omitempty"`
+	Conversation         *api.AgentConversation `json:"conversation,omitempty"`
+	Settings             *agentLaunchSettings   `json:"settings,omitempty"`
+	Assignment           *assignmentClaim       `json:"assignment,omitempty"`
+	Receipt              api.AgentLaunchReceipt `json:"receipt"`
 }
 
 // The digest binds the whole request; the claim keeps what later reads check.
@@ -223,6 +224,11 @@ func (manager *Manager) readBirth(id string) (agentBirth, error) {
 	if err != nil {
 		return birth, err
 	}
+	return decodeBirth(id, data)
+}
+
+func decodeBirth(id string, data []byte) (agentBirth, error) {
+	var birth agentBirth
 	if strictjson.Decode(data, &birth) != nil || birth.Receipt.LaunchID != id || !api.ValidSHA256(birth.Digest) {
 		return birth, errors.New("invalid agent launch record")
 	}
@@ -299,12 +305,16 @@ func (manager *Manager) writeBirth(birth agentBirth) error {
 }
 
 func (manager *Manager) AgentLaunch(ctx context.Context, id string) (api.AgentLaunchReceipt, error) {
+	return manager.observeLaunch(ctx, id, nil)
+}
+
+func (manager *Manager) observeLaunch(ctx context.Context, id string, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
 	birth, err := manager.readBirth(id)
 	if err != nil {
 		return birth.Receipt, err
 	}
 	if birth.Assignment != nil {
-		return manager.observeAssignmentBirth(ctx, birth)
+		return manager.observeAssignmentBirth(ctx, birth, permit)
 	}
 	if birth.Receipt.State != "unknown" {
 		return manager.currentLaunchOpen(ctx, birth), nil
@@ -317,16 +327,16 @@ func (manager *Manager) AgentLaunch(ctx context.Context, id string) (api.AgentLa
 	if err != nil {
 		return api.AgentLaunchReceipt{}, err
 	}
-	receipt := manager.observeAgentBirth(ctx, birth)
+	receipt := manager.observeAgentBirth(ctx, birth, permit)
 	if receipt.Open == nil && receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {
 		receipt.Open = &api.SessionOpen{Kind: "managed", Target: receipt.Target}
 	}
 	return receipt, nil
 }
 
-func (manager *Manager) observeAgentBirth(ctx context.Context, birth agentBirth) api.AgentLaunchReceipt {
+func (manager *Manager) observeAgentBirth(ctx context.Context, birth agentBirth, permit *LifecycleLaunchPermit) api.AgentLaunchReceipt {
 	if birth.Receipt.Interface == api.LaunchNative {
-		return manager.observeNativeBirth(ctx, birth)
+		return manager.observeNativeBirth(ctx, birth, permit, nil)
 	}
 	return manager.observeBirth(ctx, birth)
 }
@@ -658,12 +668,12 @@ func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
 // LaunchAgent reserves the birth before tmux sees it. A crash after reservation
 // can leave unknown forever; repeating the request never creates another pane.
 func (manager *Manager) LaunchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label) (api.AgentLaunchReceipt, error) {
-	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "", nil, true)
+	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "", nil, true, nil)
 }
 
 // Scheduled runs keep the settings selected when their task was admitted.
 func (manager *Manager) LaunchScheduledAgent(ctx context.Context, id string, request api.AgentLaunchRequest) (api.AgentLaunchReceipt, error) {
-	return manager.launchAgent(ctx, id, request, group.Label{}, "", "", nil, "", "", nil, false)
+	return manager.launchAgent(ctx, id, request, group.Label{}, "", "", nil, "", "", nil, false, nil)
 }
 
 // Both kinds of aside have an independent birth and independent first input.
@@ -682,10 +692,10 @@ func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.Re
 	if setup.Effort != "" {
 		request.Effort = &setup.Effort
 	}
-	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from, native, setup.ForkTurn, nil, false)
+	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from, native, setup.ForkTurn, nil, false, nil)
 }
 
-func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, transfer *conversationHandoff, ordinary bool) (api.AgentLaunchReceipt, error) {
+func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, transfer *conversationHandoff, ordinary bool, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
 	if !api.ValidUUID(id) {
 		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")
 	}
@@ -696,7 +706,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		return api.AgentLaunchReceipt{}, err
 	}
 	var confirmed tmux.ServerIdentity
-	defer manager.finishMutation(ctx, &confirmed)
+	defer manager.finishLaunchMutation(ctx, &confirmed, permit)
 	var switchDigest string
 	if transfer != nil {
 		selected, e := manager.threadHandoff(transfer.Source.Thread)
@@ -724,7 +734,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if birth.Digest != digest {
 			return api.AgentLaunchReceipt{}, ErrAgentLaunchConflict
 		}
-		return manager.observeAgentBirth(ctx, birth), nil
+		return manager.observeAgentBirth(ctx, birth, permit), nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return api.AgentLaunchReceipt{}, err
@@ -740,9 +750,12 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 		mode = original.Receipt.Interface
 	}
+	if permit != nil && (mode == api.LaunchManaged) != (permit.Server == (tmux.ServerIdentity{})) {
+		return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
+	}
 	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, Interface: mode, State: "unknown"}}
 	if mode == api.LaunchNative {
-		return manager.launchNative(ctx, request, birth, label, &confirmed)
+		return manager.launchNative(ctx, request, birth, label, &confirmed, permit)
 	}
 	if request.SessionProtocol != api.ManagedSessionProtocol || manager.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol || manager.InstalledPassageProtocol(ctx) != api.PassageProtocol {
 		if ctx.Err() != nil {
@@ -790,12 +803,24 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return birth.Receipt, manager.writeBirth(birth)
 		}
 	}
+	selectionID := id
+	if permit != nil && permit.TrustOperation != "" {
+		if !api.ValidUUID(permit.TrustOperation) {
+			return api.AgentLaunchReceipt{}, ErrWorkspaceTrustInvalid
+		}
+		selectionID = permit.TrustOperation
+	}
 	if request.Scratch {
 		if request.CWD != "" || request.Conversation != nil || request.ForkFrom != nil || request.NewWorktree || request.ResumeFrom != "" {
 			return api.AgentLaunchReceipt{}, errors.New("scratch requires a fresh conversation")
 		}
 		// The idempotent folder allocation precedes the regular managed writer reservation.
-		request.CWD, err = manager.newScratch(id)
+		if permit != nil && permit.TrustOperation != "" {
+			if err = manager.bindLaunchSelection(*permit); err != nil {
+				return api.AgentLaunchReceipt{}, err
+			}
+		}
+		request.CWD, err = manager.newScratch(selectionID)
 		if err != nil {
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 			return birth.Receipt, manager.writeBirth(birth)
@@ -876,6 +901,12 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			request.Conversation, birth.Conversation = c, c
 		}
 	}
+	if permit != nil && err == nil {
+		expected := permit.Conversation
+		if expected == nil || !expected.MatchesAccount(birth.Provider, birth.Account) || (c != nil && *expected != *c) || (c == nil && expected.Thread != id) {
+			err = errors.New("reserved conversation changed")
+		}
+	}
 	if fork := request.ForkFrom; err == nil && fork != nil {
 		if !request.NewWorktree || c != nil || request.RestoreArchive || request.SelectedRetained ||
 			!fork.MatchesAccount(birth.Provider, birth.Account) || !api.ValidUUID(fork.Thread) {
@@ -941,7 +972,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			if err != nil {
 				return err
 			}
-			grant, readErr := manager.readTrust(id)
+			grant, readErr := manager.readTrust(selectionID)
 			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 				return readErr
 			}
@@ -952,6 +983,12 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 					return err
 				}
 				if actual == grant.CWD {
+					if permit != nil && permit.TrustOperation != "" {
+						if err := manager.bindLaunchSelection(*permit); err != nil {
+							return err
+						}
+					}
+					// Both the router and worker verify this actual executor.
 					homeTrustLaunch = id
 				}
 			}
@@ -964,6 +1001,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return err
 		}
 		input.Worker.ProfileCommand = compactionCommand(window, command)
+		if permit != nil {
+			input.Worker.ProfileCommand = "SKID_BIRTH_PUBLIC=" + quoteLaunchArgument(permit.Conversation.Thread) + " SKID_BIRTH_ACCOUNT=" + quoteLaunchArgument(permit.Conversation.Account) + " SKID_BIRTH_NATIVE=" + quoteLaunchArgument(permit.NativeThread) + " " + input.Worker.ProfileCommand + " --birth-permit " + quoteLaunchArgument(permit.Generation)
+		}
 		if request.TrustAdditionalDirs {
 			input.Worker.ProfileCommand += " " + quoteLaunchArgument("--trust-additional-dirs")
 		}
@@ -1039,6 +1079,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 				birth.Receipt.State, birth.Receipt.Reason = "refused", "the existing session already has its own launch settings and parent"
 			} else {
 				birth.Receipt.State, birth.Receipt.Target = "reattached", held.Target
+				if permit != nil {
+					birth.ReattachedGeneration = held.LaunchID
+				}
 			}
 		default:
 			// The old generation has ended. Keep its exact worker-owned history,
@@ -1064,7 +1107,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	if birth.Receipt.State == "unknown" {
 		// The durable birth now owns this dispatch, even if its caller disconnects.
-		if input.Parent != nil {
+		if input.Parent != nil && permit == nil {
 			err = manager.checkManagedBirthParent(input)
 		}
 		if err == nil {
@@ -1097,7 +1140,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		// The pre-effect reservation survived. Never answer not_sent after contact.
 		return api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}, nil
 	}
-	receipt := manager.observeAgentBirth(ctx, birth)
+	receipt := manager.observeAgentBirth(ctx, birth, permit)
 	if receipt.Open == nil && receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {
 		receipt.Open = &api.SessionOpen{Kind: "managed", Target: receipt.Target}
 	}

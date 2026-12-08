@@ -332,6 +332,10 @@ func (manager *Manager) saveRetirement(attempt retirementAttempt) error {
 var errRetireRefused = errors.New("the native provider refused retirement")
 
 func (manager *Manager) driveRetirement(ctx context.Context, attempt retirementAttempt) error {
+	return manager.applyRetirement(ctx, attempt, manager.saveRetirement)
+}
+
+func (manager *Manager) applyRetirement(ctx context.Context, attempt retirementAttempt, persist func(retirementAttempt) error) error {
 	w := attempt.Writer
 	if attempt.Receipt.State == "blocked" {
 		return errRetireRefused
@@ -359,7 +363,7 @@ func (manager *Manager) driveRetirement(ctx context.Context, attempt retirementA
 		if err == nil && event.State == "blocked" && (event.ID == "" && event.Reason != "" && event.Reason != "target_changed" && event.Reason != "draining" ||
 			event.ID == attempt.Receipt.ID && event.Thread == attempt.Receipt.Thread && event.Epoch == attempt.Receipt.Epoch) {
 			attempt.Receipt.State = "blocked"
-			if err := manager.saveRetirement(attempt); err != nil {
+			if err := persist(attempt); err != nil {
 				return err
 			}
 			return fmt.Errorf("%w: %s", errRetireRefused, event.Reason)
@@ -376,11 +380,11 @@ func (manager *Manager) driveRetirement(ctx context.Context, attempt retirementA
 			case "retired":
 				if manager.previousWriterExited(w, w.Boot) {
 					attempt.Receipt.State = "retired"
-					return manager.saveRetirement(attempt)
+					return persist(attempt)
 				}
 			case "blocked":
 				attempt.Receipt.State = "blocked"
-				if err := manager.saveRetirement(attempt); err != nil {
+				if err := persist(attempt); err != nil {
 					return err
 				}
 				return errRetireRefused

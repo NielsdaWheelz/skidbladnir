@@ -70,7 +70,7 @@ func (manager *Manager) create(ctx context.Context, input createInput, shell *Sh
 		return ObservedSession{}, err
 	}
 	var confirmed tmuxclient.ServerIdentity
-	defer manager.finishMutation(ctx, &confirmed)
+	defer manager.finishLaunchMutation(ctx, &confirmed, input.launchPermit)
 	return manager.createLocked(ctx, input, shell, &confirmed)
 }
 
@@ -93,9 +93,13 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 		sourceID, sourceServer = shell.TmuxID, server
 		input.CWD, input.Group = row.CWD, group.DecodeMetadata(row.LocalSession.Group)
 	}
-	branches, err := manager.readBranches()
-	if err != nil && input.Parent != nil {
-		return ObservedSession{}, err
+	var branches branchStore
+	if input.launchPermit == nil {
+		var err error
+		branches, err = manager.readBranches()
+		if err != nil && input.Parent != nil {
+			return ObservedSession{}, err
+		}
 	}
 	cwd, profile, err := manager.validateCreate(input)
 	if err != nil {
@@ -112,13 +116,18 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	if err != nil {
 		return ObservedSession{}, err
 	}
+	if permit := input.launchPermit; permit != nil && (!present || serverObservation.Identity != permit.Server) {
+		return ObservedSession{}, tmuxclient.WorkspaceSourceChanged
+	}
 	server, err := manager.admitServer(ctx, serverObservation, present)
 	if err != nil {
 		return ObservedSession{}, err
 	}
 	if input.Parent != nil && input.Parent.Machine == manager.recovery.machine.String() {
-		if err := branches.checkBirthReservation(*input.Parent, input.Admission); err != nil {
-			return ObservedSession{}, err
+		if input.launchPermit == nil {
+			if err := branches.checkBirthReservation(*input.Parent, input.Admission); err != nil {
+				return ObservedSession{}, err
+			}
 		}
 		// The same host gate also guards headless parent closes. A terminal
 		// parent supplies a second guard inside tmux's child creation queue.
@@ -137,7 +146,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	if err != nil {
 		return ObservedSession{}, err
 	}
-	if input.Parent != nil {
+	if input.Parent != nil && input.launchPermit == nil {
 		for _, row := range current.Rows {
 			f, err := decodeFamily(row.LocalSession.Family)
 			if err != nil {
@@ -190,12 +199,20 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 		encodedGroup := base64.RawURLEncoding.EncodeToString([]byte(input.Group.String()))
 		commandArgs = append(commandArgs, ";", "set-option", "-t", exactName, "--", tmuxclient.GroupOption, encodedGroup)
 	}
-	commandArgs = append(commandArgs,
-		";", "display-message", "-p", "-t", exactName,
-		"#{"+tmuxclient.ServerEpochOption+"}|#{pid}|#{start_time}|#{session_id}")
+	identityFormat := "#{" + tmuxclient.ServerEpochOption + "}|#{pid}|#{start_time}|#{session_id}"
+	if input.launchPermit != nil {
+		identityFormat += "|#{pane_id}"
+	}
+	commandArgs = append(commandArgs, ";", "display-message", "-p", "-t", exactName, identityFormat)
 	// A directory that vanished since validation fails the tmux client's chdir,
 	// which maps to the same answer.
-	output, accepted, err := manager.tmux.CreateSession(ctx, cwd, sourceID, server, commandArgs)
+	var output string
+	var accepted bool
+	if input.launchPermit != nil {
+		output, accepted, err = manager.tmux.CreateLaunchSession(ctx, cwd, sourceID, server, generation, name, commandArgs)
+	} else {
+		output, accepted, err = manager.tmux.CreateSession(ctx, cwd, sourceID, server, commandArgs)
+	}
 	if !accepted {
 		if err != nil {
 			var pathError *os.PathError
@@ -203,6 +220,9 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 				return ObservedSession{}, newSessionError(ErrorWorkingDirectoryUnavailable, "That directory is unavailable.")
 			}
 			return ObservedSession{}, err
+		}
+		if input.launchPermit != nil {
+			return ObservedSession{}, errors.Join(ErrCreateDispatchUnknown, sessionIdentityMismatch())
 		}
 		return ObservedSession{}, sessionIdentityMismatch()
 	}
@@ -223,6 +243,13 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 		return ObservedSession{}, errors.New("tmux create returned an invalid session id")
 	}
 	identityFields := strings.Split(identityLine, "|")
+	var exactPane string
+	if input.launchPermit != nil {
+		if len(identityFields) != 5 || !tmuxclient.ValidID(identityFields[4], '%') {
+			return ObservedSession{}, tmuxclient.WorkspaceProtocolInvalid
+		}
+		exactPane, identityFields = identityFields[4], identityFields[:4]
+	}
 	if len(identityFields) != 4 || identityFields[3] != id {
 		return ObservedSession{}, errors.New("tmux create returned an invalid server identity")
 	}
@@ -237,20 +264,24 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	if len(created.Rows) == 0 {
 		return ObservedSession{}, errors.New("created tmux session is absent from inventory")
 	}
-	if created.Server != server {
+	if created.Server != server || (exactPane != "" && created.Rows[0].PaneID != exactPane) {
 		return ObservedSession{}, tmuxclient.WorkspaceSourceChanged
 	}
 	// Under the mutation lock, this is the snapshot validateCreate admitted
 	// the profile from.
 	session := enrichSession(server, created.Rows[0], manager.settings.Load())
 	if generation != "" {
-		owners, err := manager.waitRawOwner(ctx, server, id, generation)
+		owners, err := manager.waitRawOwner(ctx, server, id, exactPane, generation)
 		if err != nil {
 			return ObservedSession{ObservedAt: time.Now().UTC(), Session: session}, err
 		}
 		session = enrichOwnedSession(server, created.Rows[0], manager.settings.Load(), owners)
 	}
-	projectMembership(&session, created.Rows[0], branches)
+	if input.launchPermit == nil {
+		projectMembership(&session, created.Rows[0], branches)
+	} else {
+		session.Parent = input.Parent
+	}
 	observed := ObservedSession{ObservedAt: time.Now().UTC(), Session: session}
 	// The target is captured; a later failure retains it for the caller.
 	if err := manager.RequireServer(ctx, server); err != nil {
@@ -331,20 +362,31 @@ func (launch *workerLaunch) command(stateDir, environment string, profile agentr
 	return strings.Join(append(assignments, profileCommand), " "), nil
 }
 
-func (manager *Manager) waitRawOwner(parent context.Context, server tmuxclient.ServerIdentity, id, generation string) ([]tmuxclient.RawOwner, error) {
+func (manager *Manager) waitRawOwner(parent context.Context, server tmuxclient.ServerIdentity, id, exactPane, generation string) ([]tmuxclient.RawOwner, error) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	// The native attached client registers asynchronously after tmux creates its outer pane.
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		raw, err := manager.tmux.ReadRawPanes(ctx, server)
-		if err != nil {
-			return nil, err
-		}
-		for _, owner := range raw[id] {
-			if owner.Generation == generation {
-				return raw[id], nil
+		if exactPane != "" {
+			// The generation may not exist on an already-running inner server yet.
+			owner, err := manager.tmux.ReadRawPane(ctx, server, id, exactPane, generation)
+			if err == nil {
+				return []tmuxclient.RawOwner{*owner}, nil
+			}
+			if errors.Is(err, tmuxclient.WorkspaceSourceChanged) {
+				return nil, err
+			}
+		} else {
+			raw, err := manager.tmux.ReadRawPanes(ctx, server)
+			if err != nil {
+				return nil, err
+			}
+			for _, owner := range raw[id] {
+				if owner.Generation == generation {
+					return raw[id], nil
+				}
 			}
 		}
 		select {

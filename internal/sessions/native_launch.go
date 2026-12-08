@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -102,7 +101,7 @@ func (m *Manager) observedNativeVisit(ctx context.Context, provider agentruntime
 // launchNative runs under the same host mutation gate as a managed birth.
 // The launch UUID is also the generation of the owned raw terminal, so a lost
 // tmux reply can be observed without issuing the launch a second time.
-func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b agentBirth, label group.Label, confirmed *tmux.ServerIdentity) (api.AgentLaunchReceipt, error) {
+func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b agentBirth, label group.Label, confirmed *tmux.ServerIdentity, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
 	id := b.Receipt.LaunchID
 	refuse := func(reason string) (api.AgentLaunchReceipt, error) {
 		b.Receipt.State, b.Receipt.Reason = "refused", reason
@@ -124,7 +123,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if r.Objective != nil {
 		ti.Objective = *r.Objective
 	}
-	input := createInput{TerminalInput: ti, nativeGeneration: id}
+	input := createInput{TerminalInput: ti, nativeGeneration: id, launchPermit: permit}
 	cwd, profile, err := m.validateCreate(input)
 	if err != nil {
 		return refuse(err.Error())
@@ -172,6 +171,9 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 			return refuse("conversation_unverified")
 		}
 		owner := api.AgentConversation{Provider: c.Provider, Account: c.Account, Thread: app}
+		if permit != nil && (permit.Conversation == nil || *permit.Conversation != owner || permit.NativeThread != native) {
+			return refuse("reserved conversation changed")
+		}
 		b.Conversation = &owner
 		b.ResumeThread = native
 		if profile.Provider == agentruntime.ProviderCodex {
@@ -281,7 +283,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		}
 		return refuse(err.Error())
 	}
-	return m.observeNativeBirth(dispatch, b), nil
+	return m.observeNativeBirth(dispatch, b, permit, &created), nil
 }
 
 // The active store carries an opaque home binding even when stock ACP provides
@@ -336,7 +338,7 @@ func (m *Manager) nativeCodexRoute(generation string) (pid processinfo.PID, refu
 	return processinfo.PID(n), ""
 }
 
-func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.AgentLaunchReceipt {
+func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *LifecycleLaunchPermit, created *ObservedSession) api.AgentLaunchReceipt {
 	if b.Receipt.State != "unknown" {
 		return b.Receipt
 	}
@@ -367,7 +369,22 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 			return done.Receipt
 		}
 	}
-	target, err := m.rawGenerationTarget(ctx, id)
+	var target *api.Target
+	var owner *tmux.RawOwner
+	var err error
+	switch {
+	case permit != nil && created != nil && created.Session.activeRawOwner != nil && created.Session.activeRawOwner.Generation == id:
+		target, owner = created.Target(), created.Session.activeRawOwner
+	case permit != nil:
+		session, pane, e := m.tmux.ObserveLaunch(ctx, permit.Server, id)
+		if e != nil {
+			return b.Receipt
+		}
+		owner, err = m.tmux.ReadRawPane(ctx, permit.Server, session, pane, id)
+		target = &api.Target{TmuxID: session, IdentityToken: permit.Server.SessionToken(session), PaneID: pane}
+	default:
+		target, err = m.rawGenerationTarget(ctx, id)
+	}
 	if err != nil || target == nil {
 		return b.Receipt
 	}
@@ -378,28 +395,25 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		if err != nil || held.NativeGeneration != id {
 			return b.Receipt
 		}
-		server, err := parseLifetime(target.TmuxID, target.IdentityToken)
-		if err != nil {
-			return b.Receipt
-		}
-		owners, err := m.tmux.ReadRawPanes(ctx, server)
-		if err != nil {
-			return b.Receipt
-		}
-		rows := owners[target.TmuxID]
-		i := slices.IndexFunc(rows, func(o tmux.RawOwner) bool { return o.PaneID == target.PaneID && o.Generation == id })
-		if i < 0 {
-			return b.Receipt
+		if owner == nil {
+			server, err := parseLifetime(target.TmuxID, target.IdentityToken)
+			if err != nil {
+				return b.Receipt
+			}
+			owner, err = m.tmux.ReadRawPane(ctx, server, target.TmuxID, target.PaneID, id)
+			if err != nil {
+				return b.Receipt
+			}
 		}
 		if b.Provider == agentruntime.ProviderCodex.String() && held.PID == 0 && held.Target == nil {
-			if shell, e := processinfo.Observe(processinfo.PID(rows[i].ShellPID)); e == nil {
+			if shell, e := processinfo.Observe(processinfo.PID(owner.ShellPID)); e == nil {
 				held.PID, held.Start = shell.PID, shell.StartIdentity
 				if m.writeWriter(held) != nil {
 					return b.Receipt
 				}
 			}
 		}
-		f, a, env, err := paneWriter(processinfo.PID(rows[i].ShellPID))
+		f, a, env, err := paneWriter(processinfo.PID(owner.ShellPID))
 		if err != nil || f == nil || a.Provider.String() != c.Provider || a.WorkerSocket != "" {
 			return b.Receipt
 		}
@@ -412,7 +426,7 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		}
 		if a.Provider == agentruntime.ProviderCodex {
 			profile, ok := m.Profile(agentruntime.ProfileKey(b.Settings.Profile))
-			if !ok || f.PID != dispatchPID || f.PID != processinfo.PID(rows[i].ShellPID) || held.PID != f.PID || held.Start != f.StartIdentity {
+			if !ok || f.PID != dispatchPID || f.PID != processinfo.PID(owner.ShellPID) || held.PID != f.PID || held.Start != f.StartIdentity {
 				return b.Receipt
 			}
 			owned, bypass := m.codexResumeOwner(ctx, *f, cmp.Or(profile.AuthHome, profile.Home), b.ResumeThread)
@@ -429,7 +443,7 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		if err != nil || app != c.Thread || current != thread {
 			return b.Receipt
 		}
-		after, err := processinfo.ObserveForeground(processinfo.PID(rows[i].ShellPID))
+		after, err := processinfo.ObserveForeground(processinfo.PID(owner.ShellPID))
 		if err != nil || after != *f {
 			return b.Receipt
 		}

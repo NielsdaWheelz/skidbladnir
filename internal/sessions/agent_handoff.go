@@ -422,7 +422,7 @@ func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.Age
 		if err != nil {
 			return h.receipt(), err
 		}
-		birth, err := m.launchAgent(ctx, id, launch, label, "", "", nil, "", "", &h, false)
+		birth, err := m.launchAgent(ctx, id, launch, label, "", "", nil, "", "", &h, false, nil)
 		if errors.Is(err, ErrAgentLaunchConflict) {
 			// A different birth digest after release is not proof the receiver
 			// never started. Preserve the handoff and its original launch id.

@@ -18,42 +18,48 @@ type TerminalVisit struct {
 }
 
 func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane string, binding terminal.Binding) (TerminalVisit, error) {
-	inventory, err := manager.List(ctx)
+	server, row, err := manager.resolve(ctx, id, identity)
 	if err != nil {
 		return TerminalVisit{}, err
 	}
-	for _, session := range inventory.Sessions {
-		if session.TmuxID != id {
-			continue
+	target := TerminalTarget{TmuxID: id, IdentityToken: identity, PaneID: pane}
+	var owners []tmuxclient.RawOwner
+	switch selected := binding.(type) {
+	case terminal.OwnedBinding:
+		owner, err := manager.tmux.ReadRawPane(ctx, server, id, pane, string(selected))
+		if err != nil {
+			return TerminalVisit{}, err
 		}
-		if session.IdentityToken != identity {
-			return TerminalVisit{}, sessionIdentityMismatch()
+		if row.PaneID != pane {
+			return TerminalVisit{target: target, binding: selected}, nil
 		}
-		if session.ActivePaneID == pane {
-			if session.Agent != nil && session.Agent.WorkerSocket != "" {
-				return TerminalVisit{}, managedworker.ErrSessionProtocol
-			}
-			if session.ForegroundFailed() {
-				return TerminalVisit{}, ErrTerminalUnavailable
-			}
+		owners = []tmuxclient.RawOwner{*owner}
+	case terminal.ImportedBinding:
+		if row.PaneID != pane {
+			return TerminalVisit{}, ErrTerminalTargetChanged
 		}
-		target := TerminalTarget{TmuxID: id, IdentityToken: identity, PaneID: pane}
-		switch selected := binding.(type) {
-		case terminal.ImportedBinding:
-			if session.Open().Kind == "direct" && session.ActivePaneID == pane && session.directRoot == string(selected) {
-				target.Root = string(selected)
-				return TerminalVisit{target: target, binding: selected, rootPID: session.directPID}, nil
-			}
-		case terminal.OwnedBinding:
-			for _, owner := range session.RawPanes {
-				if owner.PaneID == pane && owner.Generation == string(selected) {
-					return TerminalVisit{target: target, binding: selected}, nil
-				}
-			}
+		owned, err := manager.tmux.HasRawAnchor(ctx, server, id)
+		if err != nil {
+			return TerminalVisit{}, err
 		}
+		if owned {
+			return TerminalVisit{}, ErrTerminalTargetChanged
+		}
+		target.Root = string(selected)
+	default:
 		return TerminalVisit{}, ErrTerminalTargetChanged
 	}
-	return TerminalVisit{}, sessionNotFound()
+	session := enrichOwnedSession(server, row, manager.settings.Load(), owners)
+	if session.Agent != nil && session.Agent.WorkerSocket != "" {
+		return TerminalVisit{}, managedworker.ErrSessionProtocol
+	}
+	if session.ForegroundFailed() {
+		return TerminalVisit{}, ErrTerminalUnavailable
+	}
+	if target.Root != "" && (session.Open().Kind != "direct" || session.directRoot != target.Root) {
+		return TerminalVisit{}, ErrTerminalTargetChanged
+	}
+	return TerminalVisit{target: target, binding: binding, rootPID: session.directPID}, nil
 }
 
 // OpenTerminal uses the admitted pane even if the active pane changed after
@@ -87,16 +93,7 @@ func (manager *Manager) rawOwner(ctx context.Context, target TerminalTarget, gen
 	if err := manager.requireManagedLifetime(ctx, server); err != nil {
 		return nil, err
 	}
-	owners, err := manager.tmux.ReadRawPanes(ctx, server)
-	if err != nil {
-		return nil, err
-	}
-	for _, owner := range owners[target.TmuxID] {
-		if owner.PaneID == target.PaneID && owner.Generation == generation {
-			return &owner, nil
-		}
-	}
-	return nil, ErrTerminalTargetChanged
+	return manager.tmux.ReadRawPane(ctx, server, target.TmuxID, target.PaneID, generation)
 }
 
 func (manager *Manager) ReadShellGrid(ctx context.Context, target TerminalTarget, generation string) (api.TerminalGrid, error) {
@@ -114,8 +111,17 @@ func (manager *Manager) RunCreatedShell(ctx context.Context, created ObservedSes
 		return ErrTerminalTargetChanged
 	}
 	pane := row.RawPanes[0]
-	target := TerminalTarget{TmuxID: row.TmuxID, IdentityToken: row.IdentityToken, PaneID: pane.PaneID}
-	owner, err := manager.rawOwner(ctx, target, pane.Generation)
+	target := api.Target{TmuxID: row.TmuxID, IdentityToken: row.IdentityToken, PaneID: pane.PaneID}
+	return manager.RunBoundShell(ctx, api.NewOwnedBinding(target, pane.Generation), cwd, command, validate)
+}
+
+func (manager *Manager) RunBoundShell(ctx context.Context, binding api.OwnedBinding, cwd, command string, validate func() error) error {
+	address, ok := (api.LiveTarget{Binding: binding}).BindingTarget()
+	if !ok {
+		return ErrTerminalTargetChanged
+	}
+	target := TerminalTarget{TmuxID: address.TmuxID, IdentityToken: address.IdentityToken, PaneID: address.PaneID}
+	owner, err := manager.rawOwner(ctx, target, binding.Generation)
 	if err != nil {
 		return err
 	}
@@ -123,7 +129,7 @@ func (manager *Manager) RunCreatedShell(ctx context.Context, created ObservedSes
 		return ErrTerminalTargetChanged
 	}
 	return manager.tmux.RunShellCommand(ctx, *owner, command, func() error {
-		current, err := manager.rawOwner(ctx, target, pane.Generation)
+		current, err := manager.rawOwner(ctx, target, binding.Generation)
 		if err != nil {
 			return err
 		}

@@ -100,14 +100,16 @@ func tmuxFailure(ctx context.Context, phase api.RecoveryPhase, operation string,
 }
 
 type workspaceRecovery struct {
-	path       string
-	machine    machine.Handle
-	owner      context.Context
-	lock       *os.File
-	recipe     *checkpoint
-	fact       api.Recovery
-	observe    func(RecoveryChange)
-	lastChange RecoveryChange
+	lifecycle      LifecycleWorkspaceRecovery
+	checkpointWake chan tmuxclient.ServerIdentity
+	path           string
+	machine        machine.Handle
+	owner          context.Context
+	lock           *os.File
+	recipe         *checkpoint
+	fact           api.Recovery
+	observe        func(RecoveryChange)
+	lastChange     RecoveryChange
 }
 
 // StartRecovery takes the checkpoint lock, reads the checkpoint and runs the
@@ -121,6 +123,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 		return func() error { return nil }, nil
 	}
 	manager.recovery.owner = ctx
+	manager.recovery.checkpointWake = make(chan tmuxclient.ServerIdentity, 1)
 	manager.recovery.observe = observe
 	lock, failure := manager.acquireRecoveryLock(false)
 	if failure == nil {
@@ -169,8 +172,10 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				manager.reconcileRecovery(ctx, nil)
+			case expected := <-manager.recovery.checkpointWake:
+				manager.reconcileRecovery(ctx, &expected)
 			}
-			manager.reconcileRecovery(ctx, nil)
 		}
 	}()
 	return func() error {
@@ -256,6 +261,25 @@ func (manager *Manager) finishMutation(mutation context.Context, confirmed *tmux
 	manager.reconcileRecovery(ctx, confirmed)
 }
 
+// A lifecycle birth has its own durable dispatch and exact tmux witness.
+// Schedule the latest confirmed lifetime on the recovery owner's joined loop.
+// The mutation gate serializes producers, so replacing a pending request never
+// blocks. The same lifetime captures all earlier changes when it runs.
+func (manager *Manager) finishLaunchMutation(ctx context.Context, confirmed *tmuxclient.ServerIdentity, permit *LifecycleLaunchPermit) {
+	if permit == nil {
+		manager.finishMutation(ctx, confirmed)
+		return
+	}
+	if wake := manager.recovery.checkpointWake; confirmed.Epoch != "" && wake != nil {
+		select {
+		case <-wake:
+		default:
+		}
+		wake <- *confirmed
+	}
+	manager.release()
+}
+
 // Periodic reconciliation may restore a lost workspace. A confirmed mutation
 // may only checkpoint its expected server. The gate stays held from admission
 // through the opening snapshot, then releases for provider metadata.
@@ -270,6 +294,12 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 		}
 	}()
 	if manager.recovery.lock == nil || manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.owner.Err() != nil {
+		return
+	}
+	if resumed, err := manager.resumeWorkspaceCommit(parent); err != nil {
+		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseUnavailable, operation: "lifecycle_finish: " + err.Error()}, api.RecoveryDelayed)
+		return
+	} else if resumed {
 		return
 	}
 	recipe := manager.recovery.recipe
@@ -439,6 +469,56 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseNotEmpty, operation: "restore_preflight"}, api.RecoveryBroken)
 		return
 	}
+	var restoreID string
+	lifecycle := manager.recovery.lifecycle
+	cancelPermit := false
+	if lifecycle != nil {
+		restoreID = api.NewUUID()
+		sources := make([]string, 0, len(recipe.Sessions))
+		for _, s := range recipe.Sessions {
+			sources = append(sources, recipe.Source.Server.SessionToken(s.Key))
+		}
+		adjudicated, err := lifecycle.BeginWorkspaceRestore(restore, restoreID, sources)
+		if err != nil {
+			manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseUnavailable, operation: "lifecycle_restore: " + err.Error()}, api.RecoveryDelayed)
+			return
+		}
+		cancelPermit = true
+		defer func() {
+			if cancelPermit {
+				if err := lifecycle.CancelWorkspaceRestore(context.WithoutCancel(restore), restoreID); err != nil {
+					manager.failRecovery(osFailure(api.RecoveryPhaseRestore, "lifecycle_release", err, api.RecoveryCauseIO), api.RecoveryBroken)
+				}
+			}
+		}()
+		recipe, err = filterLifecycleCheckpoint(recipe, adjudicated)
+		if err != nil {
+			manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseUnavailable, operation: "lifecycle_restore: " + err.Error()}, api.RecoveryDelayed)
+			return
+		}
+		if len(recipe.Sessions) == 0 {
+			data, e := api.EncodeJSON(recipe)
+			if e == nil {
+				e = lifecycle.PrepareWorkspaceCommit(restore, restoreID, nil, data)
+			}
+			if e != nil {
+				manager.failRecovery(osFailure(api.RecoveryPhaseRestore, "lifecycle_witness", e, api.RecoveryCauseIO), api.RecoveryBroken)
+				return
+			}
+			cancelPermit = false
+			if f := manager.writeCheckpoint(*recipe); f != nil {
+				manager.failRecovery(f, api.RecoveryBroken)
+				return
+			}
+			if err := lifecycle.FinishWorkspaceRestore(restore, restoreID, nil); err != nil {
+				manager.failRecovery(osFailure(api.RecoveryPhaseRestore, "lifecycle_finish", err, api.RecoveryCauseIO), api.RecoveryBroken)
+				return
+			}
+			cancelPermit = false
+			manager.commitCheckpoint(*recipe, api.RecoveryTracking, nil)
+			return
+		}
+	}
 	for _, agent := range recipe.Agents {
 		if agent.Managed && agent.Resume != nil {
 			if manager.InstalledSessionProtocol(restore) != api.ManagedSessionProtocol || manager.InstalledPassageProtocol(restore) != api.PassageProtocol {
@@ -497,15 +577,18 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		return
 	}
 	manager.recovery.recipe = &claimed
+	cancelPermit = false
 	manager.startRecoveryWriters(restore, recipe.Source, resumes, startup, &counts)
 	mapping, err := manager.tmux.WithShell(settings.shellPath).RestoreWorkspace(restore, destination, shell, recipe.workspace(), startup)
 	if err != nil {
 		manager.failRecovery(tmuxFailure(restore, api.RecoveryPhaseRestore, "restore_execute", err), api.RecoveryBroken)
 		return
 	}
-	if err := manager.restoreBranches(restore, *recipe, destination, mapping.Sessions); err != nil {
-		manager.failRecovery(tmuxFailure(restore, api.RecoveryPhaseRestore, "restore_ownership", err), api.RecoveryBroken)
-		return
+	if lifecycle == nil {
+		if err := manager.restoreBranches(restore, *recipe, destination, mapping.Sessions); err != nil {
+			manager.failRecovery(tmuxFailure(restore, api.RecoveryPhaseRestore, "restore_ownership", err), api.RecoveryBroken)
+			return
+		}
 	}
 	capture, err := manager.tmux.ReadInventory(restore, destination)
 	if err != nil {
@@ -525,9 +608,30 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseTimeout, operation: "restore_execute"}, api.RecoveryBroken)
 		return
 	}
+	var bindings map[string]api.SessionBinding
+	if lifecycle != nil {
+		bindings, err = manager.restoredBindings(restore, recipe, destination, mapping)
+		var data []byte
+		if err == nil {
+			data, err = api.EncodeJSON(saved)
+		}
+		if err == nil {
+			err = lifecycle.PrepareWorkspaceCommit(restore, restoreID, bindings, data)
+		}
+		if err != nil {
+			manager.failRecovery(osFailure(api.RecoveryPhaseRestore, "lifecycle_witness", err, api.RecoveryCauseIO), api.RecoveryBroken)
+			return
+		}
+	}
 	if failure := manager.writeCheckpoint(saved); failure != nil {
 		manager.failRecovery(failure, api.RecoveryBroken)
 		return
+	}
+	if lifecycle != nil {
+		if err := lifecycle.FinishWorkspaceRestore(restore, restoreID, bindings); err != nil {
+			manager.failRecovery(osFailure(api.RecoveryPhaseRestore, "lifecycle_register", err, api.RecoveryCauseIO), api.RecoveryBroken)
+			return
+		}
 	}
 	manager.commitCheckpoint(saved, api.RecoveryRecovered, &counts)
 }

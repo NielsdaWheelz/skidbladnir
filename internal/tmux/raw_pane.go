@@ -137,10 +137,18 @@ type RawOwner struct {
 }
 
 // readRawAnchors observes the permanent clients on the private server.
-func (client Client) readRawAnchors(ctx context.Context) (map[int]RawOwner, error) {
+func (client Client) readRawAnchors(ctx context.Context, generation string) (map[int]RawOwner, error) {
 	filter := "#{==:#{client_tty},#{SKID_RAW_ANCHOR}}"
 	fields := inventoryFields("client_pid", "SKID_RAW_PANE", "session_id", "session_name", "pane_id", "pane_pid", "pane_current_path", "pane_current_command", "session_windows", "window_panes", "session_attached", "client_tty", "SKID_RAW_ANCHOR", "pane_title")
-	server, data, err := client.rawServer().batch(ctx, commandText("list-clients", "-f", filter, "-F", fields))
+	args := []string{"-f", filter, "-F", fields}
+	list := commandText("list-clients", args...)
+	if generation != "" {
+		target := "=" + generation
+		list = commandText("if-shell", "-F", "-t", target,
+			"#{==:#{session_name},"+formatLiteral(generation)+"}",
+			commandText("list-clients", append(args, "-t", target)...), "")
+	}
+	server, data, err := client.rawServer().batch(ctx, list)
 	if err != nil {
 		return nil, err
 	}
@@ -172,11 +180,44 @@ func (client Client) readRawAnchors(ctx context.Context) (map[int]RawOwner, erro
 // ReadRawPanes locates the anchor in both running servers. Session links can put
 // one physical pane in more than one outer session, so results are keyed by session.
 func (client Client) ReadRawPanes(ctx context.Context, outer ServerIdentity) (map[string][]RawOwner, error) {
-	anchors, err := client.readRawAnchors(ctx)
+	return client.readRawPanes(ctx, outer, "", "", "")
+}
+
+// ReadRawPane joins only the selected private generation and its outer pane.
+// The session-scoped pane query also proves that a linked window belongs there.
+func (client Client) ReadRawPane(ctx context.Context, outer ServerIdentity, session, pane, generation string) (*RawOwner, error) {
+	if !ValidID(session, '$') || !ValidID(pane, '%') || !api.ValidUUID(generation) {
+		return nil, ErrTargetChanged
+	}
+	owners, err := client.readRawPanes(ctx, outer, session, pane, generation)
+	if err != nil {
+		return nil, err
+	}
+	for _, owner := range owners[session] {
+		if owner.PaneID == pane && owner.Generation == generation {
+			return &owner, nil
+		}
+	}
+	return nil, ErrTargetChanged
+}
+
+// HasRawAnchor limits an imported visit to an ordinary tmux session. A private
+// anchor that is still starting cannot confer authority to attach to its tty.
+func (client Client) HasRawAnchor(ctx context.Context, outer ServerIdentity, session string) (bool, error) {
+	filter := "#{m:* terminal-own *,#{pane_start_command}}"
+	server, data, err := client.batch(ctx, commandText("list-panes", "-s", "-t", session, "-f", filter, "-F", "#{pane_id}"))
+	if err == nil && server != outer {
+		err = WorkspaceSourceChanged
+	}
+	return len(data) != 0, err
+}
+
+func (client Client) readRawPanes(ctx context.Context, outer ServerIdentity, session, pane, generation string) (map[string][]RawOwner, error) {
+	anchors, err := client.readRawAnchors(ctx, generation)
 	if err != nil || len(anchors) == 0 {
 		return nil, err
 	}
-	panes, attached, err := client.readOuterPaneProcesses(ctx, outer)
+	panes, attached, err := client.readOuterPaneProcesses(ctx, outer, session, pane)
 	if err != nil {
 		return nil, err
 	}

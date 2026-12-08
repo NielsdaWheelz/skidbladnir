@@ -3445,6 +3445,17 @@ class Worker:
                     and _valid_uuid(ident) and _valid_digest(digest)
                 ):
                     response = await _usage_recovery.dispatch_due(self, ident, digest)
+                case {"op": "lifecycle-birth"} if request.keys() == {"op"}:
+                    response = {
+                        "session_protocol": _SESSION_PROTOCOL,
+                        "generation": self.conversation.launch_id,
+                        "provider": self.conversation.scope["provider"],
+                        "native_thread": native,
+                        "thread": self.conversation.public,
+                        "account": self.input_account,
+                        "epoch": self.editor.epoch,
+                        "ready": bool(self.provider.connected and not self.retiring and not self.closed.is_set()),
+                    }
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()
@@ -3974,6 +3985,8 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         )
     except (AgentRuntimeError, OSError):
         raise LaunchRefused("retained_selection_changed") from None
+    if options.birth_permit and os.environ.get("SKID_BIRTH_ACCOUNT") != worker.input_account:
+        raise LaunchRefused("reserved_account_changed")
     if not subscriber:
         worker.input_history = profile_home.resolve() / "history.jsonl"
     cwd = Path.cwd()
@@ -4051,6 +4064,11 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             generation,
         )
         resume = binding.resolve(requested or saved or None, restore_app=restore_app) or ""
+        if options.birth_permit and (
+            binding.public != os.environ.get("SKID_BIRTH_PUBLIC")
+            or resume != os.environ.get("SKID_BIRTH_NATIVE", "")
+        ):
+            raise LaunchRefused("reserved_conversation_changed")
         if saved and resume != saved:
             replacements, _ = AppHistory.context_visits(options.results, binding.public)
             if replacements.get(saved) != resume:
@@ -4096,6 +4114,8 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):
                 raise LaunchRefused("retained_selection_changed") from None
         if replace_empty:
+            if options.birth_permit:
+                raise LaunchRefused("reserved_native_conversation_missing")
             if not eligible:
                 raise LaunchRefused("native_conversation_missing")
             if "session.start" not in qualified:
@@ -4497,6 +4517,7 @@ def main() -> None:
         parser.add_argument("--socket", type=Path, required=True)
         parser.add_argument("--results", type=Path, required=True)
         parser.add_argument("--executable")
+        parser.add_argument("--birth-permit")
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--add-dir", action="append", type=Path, default=[])
@@ -4600,6 +4621,18 @@ def main() -> None:
         lock = options.results / f"managed-{options.socket.name}.lock"
         with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), "rb+") as owner:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if options.birth_permit is not None:
+                permit = options.birth_permit
+                if not _valid_uuid(permit) or permit != os.environ.get("SKID_LAUNCH_ID"):
+                    raise SystemExit("invalid managed launch permit")
+                # Revocation and all delayed executors compete on one permanent
+                # name, even if a resumed conversation reuses an older socket.
+                path = options.results / f"birth-{permit}.permit"
+                if not replace_file(path, b"consumed\n", exclusive=True):
+                    raise SystemExit("managed launch permit already settled")
+                if sys.platform == "darwin":
+                    with path.open("rb+") as sealed:
+                        fcntl.fcntl(sealed, fcntl.F_FULLFSYNC)
             if claim := os.environ.get("SKID_CHECKPOINT_CLAIM"):
                 # The gateway replaces this record under the same journal lock.
                 # A delayed, superseded child must leave the new owner's socket

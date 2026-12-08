@@ -39,6 +39,7 @@ type createInput struct {
 	Profile          string
 	Model, Effort    *string
 	Worker           *workerLaunch
+	launchPermit     *LifecycleLaunchPermit
 	nativeGeneration string
 	holdInput        bool
 	nativeLaunch     string // a qualified assignment command replaces the ordinary native launch

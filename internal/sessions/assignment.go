@@ -120,12 +120,15 @@ func (manager *Manager) AssignmentReplay(ctx context.Context, id string, request
 	if birth.Assignment == nil || birth.Digest != digest {
 		return api.AgentLaunchReceipt{}, true, ErrAgentLaunchConflict
 	}
-	receipt, err := manager.observeAssignmentBirth(ctx, birth)
+	receipt, err := manager.observeAssignmentBirth(ctx, birth, nil)
 	return receipt, true, err
 }
 
 // LaunchAssignment claims, admits and dispatches one assignment.
 func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request api.AgentLaunchRequest, caller string) (api.AgentLaunchReceipt, error) {
+	return manager.launchAssignment(ctx, id, request, caller, nil)
+}
+func (manager *Manager) launchAssignment(ctx context.Context, id string, request api.AgentLaunchRequest, caller string, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
 	if !request.ValidAssignment(id) || caller == "" {
 		return api.AgentLaunchReceipt{}, errors.New("invalid native assignment")
 	}
@@ -133,7 +136,7 @@ func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request
 		return api.AgentLaunchReceipt{}, err
 	}
 	var confirmed tmuxclient.ServerIdentity
-	defer manager.finishMutation(ctx, &confirmed)
+	defer manager.finishLaunchMutation(ctx, &confirmed, permit)
 	digest, err := assignmentDigest(request, caller)
 	if err != nil {
 		return api.AgentLaunchReceipt{}, err
@@ -249,7 +252,13 @@ func (manager *Manager) LaunchAssignment(ctx context.Context, id string, request
 	launch := strings.Join([]string{"exec", quoteLaunchArgument(helper), "open", quoteLaunchArgument(work), quoteLaunchArgument(pin[0]), quoteLaunchArgument(pin[1])}, " ")
 	terminal := createInput{
 		TerminalInput: TerminalInput{CWD: work, NativeProfile: request.Profile, ExpectedAccount: request.ExpectedAccount},
-		nativeLaunch:  launch, nativeGeneration: id, holdInput: true,
+		nativeLaunch:  launch, nativeGeneration: id, holdInput: true, launchPermit: permit,
+	}
+	if permit != nil {
+		terminal.Parent, terminal.Admission, err = permit.parent()
+		if err != nil {
+			return birth.Receipt, err
+		}
 	}
 	created, err := manager.createLocked(ctx, terminal, nil, &confirmed)
 	target := created.Target()
@@ -293,7 +302,10 @@ func readAssignment(dir string) (Assignment, error) {
 // A restart only looks for the original raw generation. A recycled pane number
 // cannot become a child. Taking the mutation lock distinguishes a live launch
 // from an interrupted one before returning a terminal unknown.
-func (manager *Manager) observeAssignmentBirth(ctx context.Context, birth agentBirth) (api.AgentLaunchReceipt, error) {
+func (manager *Manager) observeAssignmentBirth(ctx context.Context, birth agentBirth, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
+	if permit != nil && (permit.Generation != birth.Receipt.LaunchID || permit.AssignmentCaller == "" || permit.AssignmentCaller != birth.Assignment.Caller || api.AssignmentLaunchID(birth.Assignment.InputID) != permit.Generation) {
+		return api.AgentLaunchReceipt{}, ErrAgentLaunchConflict
+	}
 	if birth.Receipt.State == "unknown" {
 		if err := manager.acquire(ctx); err != nil {
 			return birth.Receipt, err
@@ -305,7 +317,17 @@ func (manager *Manager) observeAssignmentBirth(ctx context.Context, birth agentB
 			return birth.Receipt, err
 		}
 		if birth.Receipt.State == "unknown" {
-			recovered, err := manager.rawGenerationTarget(ctx, birth.Receipt.LaunchID)
+			var recovered *api.Target
+			if permit == nil {
+				recovered, err = manager.rawGenerationTarget(ctx, birth.Receipt.LaunchID)
+			} else {
+				var owned api.OwnedBinding
+				owned, err = manager.ObserveLifecycleTerminal(ctx, *permit)
+				if err == nil {
+					target, _ := (api.LiveTarget{Binding: owned}).BindingTarget()
+					recovered = &target
+				}
+			}
 			if err != nil {
 				return birth.Receipt, err
 			}

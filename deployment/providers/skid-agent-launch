@@ -125,7 +125,7 @@ main() {
   worker="$(realpath "$release/managed/bin/skid-managed-worker")" || return 78
   [[ -f "$native" && -x "$native" && -f "$worker" && -x "$worker" ]] || return 78
 
-  local -a resume=() options=()
+  local -a resume=() options=() birth_permit=()
   if [[ "$operation" == launch ]]; then
     [[ "$#" -ge 2 && "$1" == "$native" && "$2" == "$worker" ]] || return 78
     shift 2
@@ -140,6 +140,11 @@ main() {
   local trust_additional_dirs=''
   while (($#)); do
     case "$1" in
+      --birth-permit)
+        [[ "$operation" == launch && -z "${birth_permit[*]:-}" && -n "${2:-}" && "$2" == "$SKID_LAUNCH_ID" ]] || return 64
+        birth_permit=("$1" "$2")
+        shift 2
+        ;;
       --writer-image)
         [[ "$provider" == codex && "$operation" == launch && "${2:-}" =~ ^[0-9a-f]{64}$ ]] || return 64
         local image_digest
@@ -305,7 +310,7 @@ main() {
     export SKID_REPLY_TO="$address"
   fi
   exec "$worker" "$provider" --executable "$native" --socket "$SKID_MANAGED_SOCKET" \
-    --results "$SKID_MANAGED_RESULTS" "${options[@]}"
+    --results "$SKID_MANAGED_RESULTS" "${options[@]}" "${birth_permit[@]}"
 }
 
 main "$@"
