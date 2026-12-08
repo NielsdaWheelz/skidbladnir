@@ -617,8 +617,8 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 			if bootErr != nil || !manager.previousWriterExited(held, boot) {
 				return nil, errWriterUnavailable
 			}
-			// Lifecycle keeps the writer claim until the close and its family
-			// settle together. Only predecessor launches need the file fence.
+			// The lifecycle store owns writer claims. Only predecessor launches
+			// consult this file fence.
 			if manager.recovery.lifecycle == nil {
 				branches, err := manager.readBranches()
 				if err != nil {
