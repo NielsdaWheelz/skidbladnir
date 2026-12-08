@@ -193,8 +193,8 @@ private fun ForgeFormContent(
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
         profile != null && forge.form.launch in profile.launches
-    val staleEnrollment = forge.launchId == null && (forge.form.launch as? LaunchChoice.Agent)?.let {
-        it.enrollmentScope != profile?.accountScope
+    val staleEnrollment = forge.launchId == null && profile != null && (forge.form.launch as? LaunchChoice.Agent)?.let {
+        it.enrollmentScope != profile.accountScope
     } == true
 
     SheetForm(actions = {

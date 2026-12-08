@@ -19,7 +19,7 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey, val mode: LaunchMode, val enrollmentScope: String? = null) : LaunchChoice
+    data class Agent(val profile: ProfileKey, val mode: LaunchMode, val enrollmentScope: String?) : LaunchChoice
     data class Terminal(val profile: ProfileKey? = null, val expectedAccount: String? = null) : LaunchChoice
 }
 
@@ -165,7 +165,8 @@ internal data class ForgeState(
         val conversationContextChanged = machineChanged || profileChanged || proposed.cwd != form.cwd
         val scoped = when {
             machineChanged -> proposed.copy(
-                cwd = "", launch = null, retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
+                cwd = "", launch = proposed.launch.takeIf { it == LaunchChoice.Terminal() }, retained = null,
+                newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
             )
             profileChanged -> proposed.copy(retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false)
             conversationContextChanged -> proposed.copy(retained = null)

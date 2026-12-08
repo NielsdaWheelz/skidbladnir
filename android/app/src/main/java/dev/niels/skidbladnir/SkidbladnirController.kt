@@ -748,7 +748,7 @@ internal class SkidbladnirController(
             claimNavigation()
             cancelDirectorySearch()
             // The host owns the launch parameters. Recovery observes this id and never resubmits them.
-            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile, LaunchMode.Managed), "", "",
+            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile, LaunchMode.Managed, null), "", "",
                 parent = pinned.parent?.let { ParentChoice(it, it.tmuxId) }, newWorktree = pinned.newWorktree,
                 scratch = pinned.scratch, shareId = share.id)
             state = dashboard.copy(forge = ForgeState(form, pending = false, failure = ForgeFailure.None,
@@ -967,9 +967,9 @@ internal class SkidbladnirController(
         val proposedChoice = proposed.launch as? LaunchChoice.Agent
         val updated = if (proposed.machineHandle == forge.form.machineHandle &&
             currentChoice != null && proposedChoice != null && proposedChoice.profile == currentChoice.profile &&
-            proposedChoice.enrollmentScope != currentChoice.enrollmentScope
+            proposedChoice.mode != currentChoice.mode && proposedChoice.enrollmentScope != currentChoice.enrollmentScope
         ) {
-            forge.withForm(proposed.copy(launch = null)).copy(failure = ForgeFailure.Unresolved(FORGE_ENROLLMENT_CHANGED))
+            forge.copy(failure = ForgeFailure.Unresolved(FORGE_ENROLLMENT_CHANGED))
         } else forge.withForm(proposed)
         val directoryChanged = updated.form.machineHandle != forge.form.machineHandle || updated.form.cwd != forge.form.cwd
         val quotaTargetChanged = updated.quota !== forge.quota
@@ -1578,8 +1578,8 @@ internal class SkidbladnirController(
         val parentCredential = placement?.let { machines.credential(it.parent.address.host) }
         val submission = when {
             shownTrust != null -> draft.copy(cwd = if (draft.scratch) "" else shownTrust.target.cwd, expectedAccount = shownTrust.target.account)
-            draft.retained == null && profile?.accountScope != null -> draft.copy(expectedAccount = profile.accountScope)
-            draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
+            selected != null && (draft.retained == null || draft.additionalDirectories.isNotEmpty()) ->
+                draft.copy(expectedAccount = selected.enrollmentScope)
             else -> draft
         }
         if (share != null && forge.launchId == null) {
