@@ -1,0 +1,7 @@
+# recover a managed close interrupted before worker admission
+
+at `8af510ab`, the host commits the closing fence before contacting the worker. if the host dies in that interval, replay observes the original operation. the worker has no retirement marker to return. the host can keep a healthy writer fenced indefinitely. the same empty observation is possible while the original request is still in transit. releasing the fence on an empty observation could let that old request retire a writer after the host reported refusal. [host admission and replay](../../internal/lifecycle/close.go) · [managed observer](../../internal/sessions/lifecycle_close.go) · [worker admission](../../managed/src/skid_managed/worker.py)
+
+the december 8 macbook model `CloseRecovery` checks both orderings for one operation, one writer epoch and one crash. observing forever admits a stuck state. releasing on absence admits a late effect. this is a model and source diagnosis. the gateway and worker crash journey remains unverified.
+
+resolve when the effect owner can atomically settle or revoke the original key and epoch, including an as-yet unseen request. kill the gateway after its durable intent, both before send and with a delayed packet. restart, observe the original key, deliver the delayed packet and verify its one durable disposition. a completed or refused operation must remain immutable. a provider that lacks the required witness must retain custody and show the reason. macbook evidence is under `~/.local/state/dev-server/evidence/skid-close-design-qDFTzvN8/verified`.

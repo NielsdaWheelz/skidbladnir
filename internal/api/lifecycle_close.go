@@ -136,26 +136,57 @@ type CloseParticipant struct {
 	Incarnation StoreIncarnation `json:"incarnation"`
 }
 
+type CloseEffectPhase string
+
+const (
+	EffectClosed     CloseEffectPhase = "closed"
+	EffectRefused    CloseEffectPhase = "refused"
+	EffectUnresolved CloseEffectPhase = "unresolved"
+)
+
 type CloseEffect struct {
-	Phase     string `json:"phase"` // closed, refused before effect, or unresolved
-	Reason    string `json:"reason,omitempty"`
-	Interrupt string `json:"interrupt,omitempty"`
-	Terminal  string `json:"terminal,omitempty"`
-	Writer    string `json:"writer,omitempty"`
-	ExitProof string `json:"exitProof,omitempty"`
+	Phase     CloseEffectPhase `json:"phase"`
+	Reason    string           `json:"reason,omitempty"`
+	Interrupt string           `json:"interrupt,omitempty"`
+	Terminal  string           `json:"terminal,omitempty"`
+	Writer    string           `json:"writer,omitempty"`
+	ExitProof string           `json:"exitProof,omitempty"`
 }
+
+type CloseMemberPhase string
+
+const (
+	MemberPrepared    CloseMemberPhase = "prepared"
+	MemberAborted     CloseMemberPhase = "aborted"
+	MemberDispatching CloseMemberPhase = "dispatching"
+	MemberRefused     CloseMemberPhase = "refused"
+	MemberUnresolved  CloseMemberPhase = "unresolved"
+	MemberClosed      CloseMemberPhase = "closed"
+	MemberUnavailable CloseMemberPhase = "unavailable"
+)
 
 type MemberReceipt struct {
 	ParentCleanup string           `json:"parentCleanup,omitempty"`
 	Historical    bool             `json:"historical,omitempty"`
 	Participant   CloseParticipant `json:"participant"`
-	Phase         string           `json:"phase"`
+	Phase         CloseMemberPhase `json:"phase"`
 	Effect        *CloseEffect     `json:"effect,omitempty"`
 }
 
+type ClosePhase string
+
+const (
+	CloseNeedsConfirmation ClosePhase = "needs_confirmation"
+	CloseClosing           ClosePhase = "closing"
+	CloseRefused           ClosePhase = "refused"
+	CloseUnresolved        ClosePhase = "unresolved"
+	CloseClosed            ClosePhase = "closed"
+)
+
 type LifecycleCloseResult struct {
+	Historical    bool            `json:"historical,omitempty"`
 	Root          LiveAddress     `json:"root,omitzero"`
-	Phase         string          `json:"phase"`
+	Phase         ClosePhase      `json:"phase"`
 	Reason        string          `json:"reason,omitempty"`
 	Plan          *ClosePlan      `json:"plan,omitempty"`
 	Attempt       *CloseAttempt   `json:"attempt,omitempty"`

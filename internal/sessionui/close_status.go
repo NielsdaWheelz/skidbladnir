@@ -5,65 +5,36 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
 // Retain the attempt and its exact target after the originating reader closes.
 type unresolvedClose struct {
-	operation  api.OperationKey
-	attempt    statusOperation
-	raw        *fleetclient.RawTerminalTarget
-	target     fleetclient.CloseTarget
-	writerExit bool
-	summary    string
+	dialog  *branchDialog
+	summary string
 }
 
 func (m *model) closeIssues() []statusCondition {
 	var issues []statusCondition
 	for _, issue := range m.unresolvedCloses {
-		t := issue.target
-		kind, message := "close", "close unconfirmed for "+t.Name
-		if issue.writerExit {
-			kind, message = "writer-exit", "writer exit unconfirmed for "+t.Name
-		}
-		if issue.summary != "" {
-			message = issue.summary + " · " + message
-		}
-		source := fmt.Sprintf("session/%s/%d/%s", t.Managed.Provider, t.Managed.PID, t.Managed.StartIdentity)
-		if issue.operation.Valid() {
-			message += " · check " + issue.operation.String()
-			source = issue.operation.String()
-		}
-		if issue.raw != nil {
-			source += "/" + issue.raw.Encode()
-		}
-		issues = append(issues, statusIssue{kind: kind, machine: t.Ref.Machine, source: source, subject: t.Ref.Encode(), text: message})
+		d := issue.dialog
+		issues = append(issues, statusIssue{
+			kind: "close", machine: d.lifecycle.target.Address.Host, source: d.lifecycle.key.String(),
+			subject: d.request.Ref.Encode(), text: d.name + " · " + issue.summary + " · f3 checks close",
+		})
 	}
 	return issues
 }
 
-// The caller accepts only replies from current inventory reads. A close receipt
-// fences each affected machine before scheduling its first subsequent read.
+// Inventory absence does not settle an unresolved close.
 func (m *model) reconcileCloses(peer fleetclient.Peer) {
-	if !peer.OK || peer.TerminalUnavailable {
-		return
-	}
-	m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(issue statusIssue) bool {
-		return issue.machine == peer.Machine && !slices.ContainsFunc(peer.Sessions, func(session fleetclient.Session) bool {
-			return session.Ref.Reference.Encode() == issue.subject
+	if peer.OK && !peer.TerminalUnavailable {
+		m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(issue statusIssue) bool {
+			return issue.machine == peer.Machine && !slices.ContainsFunc(peer.Sessions, func(session fleetclient.Session) bool {
+				return session.Ref.Reference.Encode() == issue.subject
+			})
 		})
-	})
-	m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(issue unresolvedClose) bool {
-		t := issue.target
-		if t.Ref.Machine != peer.Machine || issue.writerExit || issue.operation.Valid() {
-			return false
-		}
-		// A live target can still disappear after this inventory. A replacement
-		// writer in the same tmux lifetime is likewise no proof of the terminal's
-		// fate. Only absence of the lifetime settles a possibly late close.
-		return !slices.ContainsFunc(peer.Sessions, func(s fleetclient.Session) bool { return s.Ref.SessionEqual(t.Ref) })
-	})
+	}
 }
 
 // Losing the answering view retires its question. A submitted leaf still
@@ -112,10 +83,10 @@ func (m *model) actionStatus() statusForeground {
 	if d := m.fold.branch; d != nil && d.here(m) {
 		switch d.phase {
 		case closeAskOne:
-			return statusQuestion{text: "close " + d.name + " on " + d.label + "?", yes: "y", bodyFits: true}
+			return statusQuestion{text: "close " + d.name + " on " + d.label + "?", yes: "y", bodyFits: true, consequence: d.consequence()}
 		case closeAskAll:
 			_, fit, _ := d.body(m.branchSpace(d))
-			return statusQuestion{text: fmt.Sprintf("close all %d sessions?", len(d.plan.Targets)), yes: "enter", bodyFits: fit}
+			return statusQuestion{text: fmt.Sprintf("close all %d sessions?", len(d.lifecycle.members)), yes: "enter", bodyFits: fit, consequence: d.consequence()}
 		case closeSending:
 			return statusWorking{"closing " + d.name + "…"}
 		}
@@ -164,4 +135,11 @@ func (m *model) actionStatus() statusForeground {
 		}
 	}
 	return nil
+}
+
+func (d *branchDialog) consequence() string {
+	if d.codex || d.lifecycle.plan != nil {
+		return "unfinished work may be lost · codex may stop another program"
+	}
+	return "unfinished work may be lost"
 }

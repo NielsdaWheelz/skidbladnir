@@ -87,11 +87,12 @@ func (s *Store) RecordObservedExit(ctx context.Context, target api.LiveTarget, p
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE instance SET phase='ended',exit_proof=?
 			WHERE id=? AND phase='active' AND binding=?
-			AND (? OR NOT EXISTS(SELECT 1 FROM writer_claim w JOIN native_first_input f ON f.saved_scope=w.account AND f.thread=w.native_thread
-			  WHERE w.instance=? AND w.provider='antigravity' AND f.state='accepted'))
+			AND NOT EXISTS(SELECT 1 FROM writer_claim WHERE instance=? AND NOT (? AND provider='antigravity'))
+			AND (? OR NOT EXISTS(SELECT 1 FROM native_first_input WHERE instance=? AND state IN ('waiting','unresolved')))
 			AND NOT EXISTS(SELECT 1 FROM participant WHERE instance=? AND phase IN ('prepared','dispatching','unresolved'))
 			AND NOT EXISTS(SELECT 1 FROM parent_participant WHERE instance=? AND phase IN ('prepared','applied'))`,
-			proof, target.Address.Instance, binding, writerExited, target.Address.Instance, target.Address.Instance, target.Address.Instance)
+			proof, target.Address.Instance, binding, target.Address.Instance, writerExited,
+			writerExited, target.Address.Instance, target.Address.Instance, target.Address.Instance)
 		if err != nil {
 			return err
 		}
@@ -103,6 +104,9 @@ func (s *Store) RecordObservedExit(ctx context.Context, target api.LiveTarget, p
 			if _, err := tx.ExecContext(ctx, "DELETE FROM writer_claim WHERE instance=? AND provider='antigravity'", target.Address.Instance); err != nil {
 				return err
 			}
+		}
+		if err := settleEndedFirstInput(ctx, tx, target.Address.Instance); err != nil {
+			return err
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended' WHERE child_instance=? AND phase='opened'", target.Address.Instance)
 		return err

@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcli"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/install"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -57,7 +58,9 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "rail", "stage", "checkout-diff":
-		return agentcli.RunPane(context.Background(), arguments[0], arguments[1:], stdin, stdout)
+		return agentcli.RunPane(context.Background(), arguments[0], arguments[1:], stdin, stdout, sessionui.BrowserRelease{
+			Running: releaseVersion, Newer: func() (string, string) { return install.NewerBrowser(releaseVersion) },
+		})
 	case "terminal-context":
 		if err := terminalContext(arguments[1:]); err != nil {
 			fmt.Fprintln(stderr, "terminal context unavailable")

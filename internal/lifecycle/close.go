@@ -6,7 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -24,7 +24,8 @@ func validClose(c api.CloseCommand) bool {
 func readClose(row *sql.Row, owner string, request []byte) (r api.LifecycleCloseResult, err error) {
 	var stored, receipt []byte
 	var kind, who string
-	if err = row.Scan(&kind, &who, &stored, &receipt); err != nil {
+	var executor sql.NullString
+	if err = row.Scan(&kind, &who, &stored, &receipt, &executor); err != nil {
 		return
 	}
 	if kind != "close" || who != owner || request != nil && !bytes.Equal(request, stored) {
@@ -32,6 +33,12 @@ func readClose(row *sql.Row, owner string, request []byte) (r api.LifecycleClose
 	}
 	if err = json.Unmarshal(receipt, &r); err != nil {
 		return r, err
+	}
+	if executor.String != hostCloseExecutor {
+		r.Historical = true
+		if r.Phase == "closing" {
+			r.Phase, r.Reason = "unresolved", "pre_cutover_unconfirmed"
+		}
 	}
 	if r.Attempt != nil {
 		r.Root = r.Attempt.Root
@@ -44,32 +51,40 @@ func readClose(row *sql.Row, owner string, request []byte) (r api.LifecycleClose
 	return r, err
 }
 
-const closeQuery = "SELECT kind,owner,request,receipt FROM operation WHERE incarnation=? AND id=?"
+const closeQuery = "SELECT kind,owner,request,receipt,executor FROM operation WHERE incarnation=? AND id=?"
+
+// Pre-cutover receipts lack this marker and cannot authorize new work or
+// revoke a key in the new worker journal.
+const hostCloseExecutor = "close/4"
 
 func (s *CloseService) Get(ctx context.Context, owner string, key api.OperationKey) (api.LifecycleCloseResult, error) {
-	r, err := readClose(s.Store.db.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, nil)
+	r, err := readClose(s.store.db.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, nil)
 	if errors.Is(err, ErrCloseConflict) && owner != "" {
 		// An enrolled client can resume an already confirmed branch. The
 		// operation's original device still owns all same-key PUTs.
 		var original string
-		if e := s.Store.db.QueryRowContext(ctx, `SELECT owner FROM operation WHERE incarnation=? AND id=? AND kind='close' AND json_type(CAST(receipt AS TEXT),'$.attempt')='object'`, key.Incarnation, key.ID).Scan(&original); e == nil {
+		if e := s.store.db.QueryRowContext(ctx, `SELECT owner FROM operation WHERE incarnation=? AND id=? AND kind='close' AND json_type(CAST(receipt AS TEXT),'$.attempt')='object'`, key.Incarnation, key.ID).Scan(&original); e == nil {
 			owner = original
-			r, err = readClose(s.Store.db.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, nil)
+			r, err = readClose(s.store.db.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, nil)
 		} else if !errors.Is(e, sql.ErrNoRows) {
 			return r, e
 		}
 	}
-	if err == nil && key.Incarnation == s.Store.Incarnation() && r.ParentCleanup == "pending" && r.Attempt == nil {
+	if err != nil {
+		return r, err
+	}
+	r.Historical = r.Historical || key.Incarnation != s.store.Incarnation()
+	if r.Historical {
+		return r, nil
+	}
+	if r.ParentCleanup == "pending" && r.Attempt == nil {
 		var id api.InstanceID
-		if err := s.Store.db.QueryRowContext(ctx, "SELECT instance FROM operation WHERE incarnation=? AND id=?", key.Incarnation, key.ID).Scan(&id); err != nil {
+		if err := s.store.db.QueryRowContext(ctx, "SELECT instance FROM operation WHERE incarnation=? AND id=?", key.Incarnation, key.ID).Scan(&id); err != nil {
 			return r, err
 		}
 		r.ParentCleanup, err = s.parentCleanup(ctx, id)
 	}
-	if err == nil && r.Attempt != nil && (r.Phase == "closing" || r.Phase == "unresolved" || r.ParentCleanup == "pending") && key.Incarnation == s.Store.Incarnation() {
-		return s.progress(ctx, key, owner, r)
-	}
-	if err == nil && r.Reason != "checking_family" && r.Attempt == nil && (r.Phase == "closing" || r.Phase == "unresolved") && key.Incarnation == s.Store.Incarnation() {
+	if err == nil && r.Reason != "checking_family" && r.Attempt == nil && (r.Phase == "closing" || r.Phase == "unresolved") {
 		return s.observeLeaf(ctx, owner, key, r)
 	}
 	return r, err
@@ -84,7 +99,7 @@ func insertClose(ctx context.Context, tx *sql.Tx, key api.OperationKey, owner st
 	if instance != "" {
 		id = instance
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO operation(incarnation,id,owner,kind,request,fingerprint,phase,revision,instance,receipt) VALUES(?,?,?,'close',?,?,?,1,?,?)", key.Incarnation, key.ID, owner, request, []byte(closeDigest(request)), r.Phase, id, body)
+	_, err = tx.ExecContext(ctx, "INSERT INTO operation(incarnation,id,owner,kind,request,fingerprint,phase,revision,instance,receipt,executor) VALUES(?,?,?,'close',?,?,?,1,?,?,?)", key.Incarnation, key.ID, owner, request, []byte(closeDigest(request)), r.Phase, id, body, hostCloseExecutor)
 	return err
 }
 
@@ -93,7 +108,7 @@ func updateClose(ctx context.Context, tx *sql.Tx, key api.OperationKey, r api.Li
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE operation SET phase=?,revision=revision+1,receipt=? WHERE incarnation=? AND id=?", r.Phase, b, key.Incarnation, key.ID)
+	_, err = tx.ExecContext(ctx, "UPDATE operation SET phase=?,revision=revision+1,receipt=? WHERE incarnation=? AND id=? AND receipt IS NOT ?", r.Phase, b, key.Incarnation, key.ID, b)
 	return err
 }
 
@@ -113,13 +128,13 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		}
 	}()
 	var provider string
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+	err = closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
 		prior, err := readClose(tx.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, request)
 		if !errors.Is(err, sql.ErrNoRows) {
 			r = prior
 			replay = err == nil
-			if err == nil && r.Reason == "checking_family" && key.Incarnation == s.Store.Incarnation() {
-				if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+			if err == nil && r.Reason == "checking_family" && key.Incarnation == s.store.Incarnation() {
+				if err := s.store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 					return err
 				}
 				var snapshot []byte
@@ -130,7 +145,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			}
 			return err
 		}
-		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+		if err := s.store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 			return err
 		}
 		if cmd.Kind == "confirm" {
@@ -165,16 +180,10 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			}
 			_, err = tx.ExecContext(ctx, "UPDATE operation SET permit=? WHERE incarnation=? AND id=?", snapshot, key.Incarnation, key.ID)
 			return err
-		case s.Runtime == nil:
+		case s.runtime == nil:
 			r = api.LifecycleCloseResult{Phase: "refused", Reason: "runtime_unavailable"}
 		default:
 			provider, err = closeProvider(ctx, tx, *cmd.Target)
-			if errors.Is(err, errNativeCloseCustody) {
-				r = api.LifecycleCloseResult{Phase: "refused", Effect: &api.CloseEffect{
-					Phase: "refused", Reason: "native_drain_unverified", Terminal: "not_sent",
-				}}
-				break
-			}
 			if err != nil {
 				return err
 			}
@@ -197,13 +206,13 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 	if preview != nil {
 		plan, previewErr := s.preview(ctx, key, *preview, cmd.RunAs)
 		ctx = context.WithoutCancel(ctx)
-		err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		err = closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
 			prior, err := readClose(tx.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, request)
 			if err != nil || prior.Reason != "checking_family" {
 				r = prior
 				return err
 			}
-			if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+			if err := s.store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 				return err
 			}
 			if previewErr != nil {
@@ -228,10 +237,10 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		}
 		return r, nil
 	}
-	effect := s.Runtime.CloseTarget(ctx, key, *cmd.Target, cmd.Mode, provider, cmd.RunAs)
+	effect := s.dispatchClose(ctx, key, *cmd.Target, cmd.Mode, provider)
 	ctx = context.WithoutCancel(ctx)
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
-		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+	err = closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		if err := s.store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 			return err
 		}
 		latest, err := readClose(tx.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, nil)
@@ -242,7 +251,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			r = latest
 			return nil
 		}
-		result, err := finishEffect(ctx, tx, *cmd.Target, effect)
+		result, err := finishEffect(ctx, tx, *cmd.Target, provider, effect)
 		if err != nil {
 			return err
 		}
@@ -250,28 +259,72 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		return updateClose(ctx, tx, key, r)
 	})
 	if err == nil {
-		s.Store.publishCurrent(ctx)
+		s.store.publishCurrent(ctx)
 	}
 	return
 }
 
-func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, e api.CloseEffect) (api.LifecycleCloseResult, error) {
+// Leaving the client does not cancel an already authorized dispatch. A slow
+// effect still has a bounded foreground wait and keeps the original key.
+func (s *CloseService) dispatchClose(ctx context.Context, key api.OperationKey, target api.LiveTarget, mode, provider string) api.CloseEffect {
+	run, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.runtime.CloseTarget(run, key, target, mode, provider, api.CloseSelectedLogin)
+}
+
+func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provider string, e api.CloseEffect) (api.LifecycleCloseResult, error) {
 	id := target.Address.Instance
-	if e.Phase == "closed" && e.ExitProof == "" || e.Phase != "closed" && e.Phase != "refused" && e.Phase != "unresolved" {
+	binding, err := api.EncodeSessionBinding(target.Binding)
+	if err != nil {
+		return api.LifecycleCloseResult{}, err
+	}
+	var exact, pendingInput bool
+	if err := tx.QueryRowContext(ctx, `SELECT binding IS ? AND phase IN ('closing','active'),
+		EXISTS(SELECT 1 FROM native_first_input WHERE instance=i.id AND state='unresolved') FROM instance i WHERE id=?`, binding, id).
+		Scan(&exact, &pendingInput); err != nil {
+		return api.LifecycleCloseResult{}, err
+	}
+	if !exact {
+		e.Phase, e.Reason = "unresolved", "target_changed"
+		return api.LifecycleCloseResult{Phase: api.CloseUnresolved, Effect: &e}, nil
+	}
+	needWriterExit := provider != "" || pendingInput
+	switch e.Phase {
+	case "closed":
+		switch {
+		case needWriterExit && e.Writer != "provider_released":
+			e.Phase, e.Reason, e.ExitProof = "unresolved", "conversation_exit_unconfirmed", ""
+		case e.ExitProof == "":
+			e.Phase, e.Reason = "unresolved", "unverified_exit"
+		}
+	case "refused":
+		if e.ExitProof != "" || e.Terminal != "" && e.Terminal != "not_sent" || e.Interrupt != "" && e.Interrupt != "not_sent" ||
+			e.Writer != "" && e.Writer != "retirement_refused" {
+			e.Phase, e.Reason = "unresolved", "effects_unconfirmed"
+		}
+	case "unresolved":
+	default:
 		e.Phase = "unresolved"
 		e.Reason = "unverified_exit"
 	}
-	r := api.LifecycleCloseResult{Phase: e.Phase, Effect: &e}
-	var err error
+	r := api.LifecycleCloseResult{Phase: api.ClosePhase(e.Phase), Effect: &e}
 	switch {
-	case e.Phase == "closed" || e.Phase == "unresolved" && e.Terminal == "observed_ended" && e.ExitProof != "":
+	case e.Phase == "closed" || !needWriterExit && e.Phase == "unresolved" && e.Terminal == "observed_ended" && e.ExitProof != "":
 		if _, err = tx.ExecContext(ctx, "UPDATE instance SET phase='ended',exit_proof=? WHERE id=?", e.ExitProof, id); err != nil {
 			return r, err
 		}
-		if _, managed := target.Binding.(api.ManagedBinding); managed {
-			if _, err = tx.ExecContext(ctx, "DELETE FROM writer_claim WHERE instance=?", id); err != nil {
+		if provider != "" {
+			released, err := tx.ExecContext(ctx, "DELETE FROM writer_claim WHERE instance=? AND provider=?", id, provider)
+			if err != nil {
 				return r, err
 			}
+			n, err := released.RowsAffected()
+			if err != nil || n != 1 {
+				return r, errors.Join(err, ErrWriterClaim)
+			}
+		}
+		if err := settleEndedFirstInput(ctx, tx, id); err != nil {
+			return r, err
 		}
 		res, err := tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended' WHERE child_instance=? AND phase='opened'", id)
 		if err != nil {
@@ -294,71 +347,64 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, e api.
 				r.ParentCleanup = "pending"
 			}
 		}
-	case e.Phase == "refused" || e.Phase == "unresolved" && e.Terminal == "not_sent" && e.Interrupt == "written":
-		_, err = tx.ExecContext(ctx, "UPDATE instance SET phase='active' WHERE id=?", id)
+	case e.Phase == "refused":
+		_, err = tx.ExecContext(ctx, "UPDATE instance SET phase='active' WHERE id=? AND phase='closing'", id)
 	}
 	return r, err
 }
 
-var errNativeCloseCustody = fmt.Errorf("%w: native provider writer exit cannot be proved by terminal close", ErrFamilyPending)
+type closeWriterQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
 
-func closeProvider(ctx context.Context, tx *sql.Tx, t api.LiveTarget) (string, error) {
-	b, ok := t.Binding.(api.ManagedBinding)
-	if !ok {
-		// A native job can survive losing its terminal. The provider claim
-		// must not be released solely because its pane or raw server exited.
-		var held bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM writer_claim WHERE instance=?)", t.Address.Instance).Scan(&held); err != nil {
-			return "", err
-		}
-		if held {
-			return "", errNativeCloseCustody
-		}
-		return "", nil
-	}
+func closeProvider(ctx context.Context, q closeWriterQuery, t api.LiveTarget) (string, error) {
 	var provider string
-	err := tx.QueryRowContext(ctx, "SELECT provider FROM writer_claim WHERE instance=? AND account=? AND conversation=?", t.Address.Instance, b.Account.Scope(), b.Conversation).Scan(&provider)
+	b, ok := t.Binding.(api.ManagedBinding)
+	if ok {
+		err := q.QueryRowContext(ctx, "SELECT provider FROM writer_claim WHERE instance=? AND account=? AND conversation=?", t.Address.Instance, b.Account.Scope(), b.Conversation).Scan(&provider)
+		return provider, err
+	}
+	err := q.QueryRowContext(ctx, "SELECT provider FROM writer_claim WHERE instance=?", t.Address.Instance).Scan(&provider)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
 	return provider, err
 }
 
-type closeObserver interface {
-	ObserveCloseTarget(context.Context, api.OperationKey, api.LiveTarget, string, string) (api.CloseEffect, bool)
-}
-
-func (s *CloseService) observeEffect(ctx context.Context, key api.OperationKey, target api.LiveTarget, mode string) (api.CloseEffect, bool) {
+func (s *CloseService) observeEffect(ctx context.Context, key api.OperationKey, target api.LiveTarget, mode string) (api.CloseEffect, string, bool) {
 	if _, active := s.executing.Load(target.Address.Instance); active {
-		return api.CloseEffect{}, false
+		return api.CloseEffect{}, "", false
 	}
 	if historical, err := s.historical(ctx, key.Incarnation); err != nil || historical {
-		return api.CloseEffect{}, false
+		return api.CloseEffect{}, "", false
 	}
-	observer, ok := s.Runtime.(closeObserver)
-	if !ok {
-		return api.CloseEffect{}, false
+	if s.runtime == nil {
+		return api.CloseEffect{}, "", false
 	}
-	var provider string
-	if b, ok := target.Binding.(api.ManagedBinding); ok {
-		err := s.Store.db.QueryRowContext(ctx, "SELECT provider FROM writer_claim WHERE instance=? AND account=? AND conversation=?", target.Address.Instance, b.Account.Scope(), b.Conversation).Scan(&provider)
-		if err != nil {
-			return api.CloseEffect{}, false
-		}
+	provider, err := closeProvider(ctx, s.store.db, target)
+	if err != nil {
+		return api.CloseEffect{}, "", false
 	}
-	return observer.ObserveCloseTarget(ctx, key, target, mode, provider)
+	effect, found := s.runtime.ObserveCloseTarget(ctx, key, target, mode, provider)
+	return effect, provider, found
 }
 
 func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.OperationKey, prior api.LifecycleCloseResult) (api.LifecycleCloseResult, error) {
 	var raw []byte
-	if err := s.Store.db.QueryRowContext(ctx, "SELECT request FROM operation WHERE incarnation=? AND id=?", key.Incarnation, key.ID).Scan(&raw); err != nil {
+	if err := s.store.db.QueryRowContext(ctx, "SELECT request FROM operation WHERE incarnation=? AND id=?", key.Incarnation, key.ID).Scan(&raw); err != nil {
 		return prior, err
 	}
 	var cmd api.CloseCommand
 	if err := json.Unmarshal(raw, &cmd); err != nil {
 		return prior, err
 	}
-	if cmd.Target == nil || prior.Effect != nil && (prior.Effect.Terminal == "observed_ended" || prior.Effect.Terminal == "not_sent" && prior.Effect.Interrupt == "written") {
+	if cmd.Target == nil {
 		return prior, nil
 	}
-	e, ok := s.observeEffect(ctx, key, *cmd.Target, cmd.Mode)
+	if _, active := s.executing.Load(cmd.Target.Address.Instance); active {
+		return prior, nil
+	}
+	e, provider, ok := s.observeEffect(ctx, key, *cmd.Target, cmd.Mode)
 	if !ok {
 		if prior.Phase == "closing" {
 			prior.Phase = "unresolved"
@@ -366,8 +412,8 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 		}
 		return prior, nil
 	}
-	err := closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
-		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+	err := closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		if err := s.store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 			return err
 		}
 		latest, err := readClose(tx.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, nil)
@@ -378,7 +424,7 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 			prior = latest
 			return nil
 		}
-		prior, err = finishEffect(ctx, tx, *cmd.Target, e)
+		prior, err = finishEffect(ctx, tx, *cmd.Target, provider, e)
 		if err != nil {
 			return err
 		}
@@ -388,7 +434,7 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 		return prior, nil
 	}
 	if err == nil {
-		s.Store.publishCurrent(ctx)
+		s.store.publishCurrent(ctx)
 	}
 	return prior, err
 }

@@ -252,6 +252,19 @@ class AntigravityWorker:
         await self._acp.finish()
         return True
 
+    async def close_selected(self) -> bool:
+        if self._session_close and self.connected:
+            try:
+                async with asyncio.timeout(2):
+                    _, receipt = await self._acp.request("session/close", {"sessionId": self.thread_id})
+                    if not receipt:
+                        return True
+            except (AcpResponseError, ProtocolDefect, TimeoutError):
+                pass
+        # ACP was launched as a dedicated stdio child, never a profile daemon.
+        await self._acp.close()
+        return True
+
     async def open(self, expected_account: str | None, tier: str | None, model: str | None,
                    effort: str | None, resume: str | None) -> None:
         # T3 sends both initialize shapes. Some stock agents report version 2

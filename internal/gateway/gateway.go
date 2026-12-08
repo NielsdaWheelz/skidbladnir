@@ -51,6 +51,7 @@ type Config struct {
 
 type Gateway struct {
 	closes           *lifecycle.CloseService
+	closeWake        chan struct{}
 	lifecycle        *lifecycle.Store
 	current          *sessions.CurrentService
 	launches         lifecycle.LaunchService

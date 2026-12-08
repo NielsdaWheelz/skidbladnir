@@ -111,22 +111,6 @@ type ParentEditReceipt struct {
 	Grant       *ParentGrant `json:"grant,omitempty"`
 }
 
-type BranchRequest struct {
-	Protocol      int                 `json:"protocol"`
-	Action        string              `json:"action"`
-	IdentityToken string              `json:"identityToken"`
-	ID            string              `json:"id,omitempty"`
-	Machine       string              `json:"machine,omitempty"`
-	CloseID       string              `json:"closeId,omitempty"`
-	Mode          string              `json:"mode,omitempty"`
-	Expected      *BranchNode         `json:"expected,omitempty"`
-	Registration  *BranchRegistration `json:"registration,omitempty"`
-	Edit          *ParentEdit         `json:"edit,omitempty"`
-	Grant         *ParentGrant        `json:"grant,omitempty"`
-	Reservation   *BranchReservation  `json:"reservation,omitempty"`
-	Receipt       *ParentEditReceipt  `json:"receipt,omitempty"`
-}
-
 type BranchReservation struct {
 	ID            string              `json:"id"`
 	Parent        SessionRef          `json:"parent"`

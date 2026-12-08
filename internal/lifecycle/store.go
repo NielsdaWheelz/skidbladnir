@@ -76,7 +76,7 @@ func Create(ctx context.Context, directory, host, enrollment, generation string)
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema+reviewedShellSchema+nativeFirstInputSchema); err != nil {
+	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema+reviewedShellSchema+nativeFirstInputSchema+sealCloseCutover); err != nil {
 		return nil, err
 	}
 	incarnation := api.StoreIncarnation(api.NewUUID())

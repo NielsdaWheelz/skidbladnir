@@ -133,7 +133,7 @@ func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget
 	if index := p.browser.peerIndex(ref.Machine); index >= 0 {
 		label = p.browser.peers[index].Label
 	}
-	return p.browser.openCloseTarget(ref, name, label, actor, terminal)
+	return p.browser.openCloseTarget(ref, name, label, actor, terminal, p)
 }
 
 func (m *model) closeReaders() {
@@ -434,10 +434,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case exactCloseMsg:
 		if event.dialog.reader != nil {
 			return m.onExactClose(event), true
-		}
-	case branchClosedMsg:
-		if event.dialog.reader != nil {
-			return m.onBranchClosed(event), true
 		}
 	}
 	if d := m.fold.branch; d != nil && d.reader != nil && d.reader == p {

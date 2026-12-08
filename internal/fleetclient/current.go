@@ -168,6 +168,14 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		cursor = page.Next
 	}
 	slices.SortFunc(peer.Sessions, CompareSessions)
+	for i := range peer.Sessions {
+		row := &peer.Sessions[i]
+		if len(row.LiveTargets) == 1 {
+			if ref, err := api.EncodeLifecycleReference(row.LiveTargets[0]); err == nil {
+				row.CloseRef = "s2c." + string(authority.StoreIncarnation) + "." + ref
+			}
+		}
+	}
 	peer.Current, peer.LifecycleAuthority, peer.ReceivedAt = &revision, &authority, time.Now()
 	return peer, nil
 }

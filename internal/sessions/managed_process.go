@@ -92,7 +92,6 @@ func (manager *Manager) detachedWriter(ctx context.Context, held agentWriter, id
 		title = controls.Lifecycle.Title
 	}
 	held.displayTitle = strings.TrimSpace(displaytext.SingleLine(title))
-	held.retirementQualified = controls.RetirementQualified
 	held.PID, held.Start = worker.PID, worker.StartIdentity
 	held.Target = &api.Target{ConversationID: controls.Thread}
 	return held, nil
@@ -218,17 +217,9 @@ func (manager *Manager) resolveManaged(ctx context.Context, thread string, confi
 	if err != nil {
 		return Session{}, err
 	}
-	// Older workers exposed no qualification flag. None of those workers
-	// qualified Antigravity close. Existing Codex and Claude controls still
-	// check their exact worker before dispatch.
-	closeUnqualified := profile.Provider == agentruntime.ProviderAntigravity
-	if live.retirementQualified != nil {
-		closeUnqualified = !*live.retirementQualified
-	}
 	return Session{
 		ConversationID: thread, ConversationAccount: owner.Account, CWD: owner.CWD, TmuxName: label, NameMode: naming, LaunchProfile: profile.Key, AgentLabel: profile.Label,
-		ManagedCloseUnqualified: closeUnqualified,
-		Objective:               settings.Objective, Group: workspace, family: settings.Family,
+		Objective: settings.Objective, Group: workspace, family: settings.Family,
 		Agent: &agentruntime.Agent{Provider: profile.Provider, Profile: profile.Key, PID: live.PID, StartIdentity: live.Start, WorkerSocket: live.Socket},
 	}, nil
 }

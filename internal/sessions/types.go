@@ -69,13 +69,6 @@ type SetGroupInput struct {
 	Group         group.Label
 }
 
-type KillInput struct {
-	Managed       *api.PeerForeground
-	CloseID       string
-	TmuxID        string
-	IdentityToken string
-}
-
 type Naming struct {
 	Mode api.NameMode
 	Name string
@@ -118,8 +111,6 @@ type Session struct {
 	ParentRevision      string
 	ParentUnresolved    bool
 	Previous            []api.SessionRef
-
-	ManagedCloseUnqualified bool
 }
 
 // Open describes the surface this captured session owns. An identified agent

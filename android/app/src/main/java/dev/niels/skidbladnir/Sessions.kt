@@ -223,7 +223,6 @@ internal sealed interface TerminalBinding {
     val open: SessionOpen,
     val rawPanes: List<RawPane> = emptyList(),
     @kotlinx.serialization.Transient val lifecycleTargets: List<LifecycleLiveTarget> = emptyList(),
-    val managedCloseUnqualified: Boolean = false,
 ) {
     val nativeStatus: NativeStatus? get() = terminalStatus?.native?.takeIf {
         terminalStatus.source == "native" && terminalStatus.reason == "recognized" && agent?.provider == AgentProvider.Antigravity

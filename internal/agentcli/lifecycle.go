@@ -2,15 +2,19 @@ package agentcli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/muesli/cancelreader"
 )
 
@@ -29,6 +33,45 @@ func lifecycleCLIshell(ctx context.Context, client *fleetclient.Client, command 
 	return lifecycleCLIreply(command, stdout, stderr, receipt.Phase == api.LaunchOpened, receipt, operation, err)
 }
 
+func enterNative(ctx context.Context, client *fleetclient.Client, command command, raw fleetclient.RawTerminalTarget, input, output *os.File, stderr io.Writer) int {
+	// Capture the host authority with the initial selection, before the close chord.
+	observation, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+	selected := client.CurrentPeer(observation, command.live.Address.Host)
+	cancel()
+	name, host := raw.Reference.TmuxID, command.live.Address.Host
+	if selected.OK {
+		peer := selected.Value.(fleetclient.Peer)
+		for _, row := range peer.Sessions {
+			if slices.Contains(row.LiveTargets, *command.live) && peer.LifecycleAuthority != nil {
+				name, host, command.closeIncarnation = row.Name, peer.Label, peer.LifecycleAuthority.StoreIncarnation
+				break
+			}
+		}
+	}
+	for {
+		result := terminalclient.Run(ctx, client, raw, input, output)
+		if result.NotificationErr != nil {
+			fmt.Fprintln(stderr, "notifications unavailable")
+		}
+		if result.RestoreErr == nil && errors.Is(result.Err, terminalclient.ErrCloseRequested) {
+			fmt.Fprintf(stderr, "close %s on %s? unfinished work may be lost. on affected codex builds another program may stop. type y to close: ", displaytext.SingleLine(name), displaytext.SingleLine(host))
+			answer, err := bufio.NewReader(io.LimitReader(input, 32)).ReadString('\n')
+			if err != nil {
+				return 0
+			}
+			if strings.TrimSpace(answer) == "y" {
+				return lifecycleCLIclose(ctx, client, command, input, output, stderr)
+			}
+			continue
+		}
+		if err := errors.Join(result.Err, result.RestoreErr); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
+}
+
 func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command command, stdin io.Reader, stdout, stderr io.Writer) int {
 	target := *command.live
 	reply := func(r api.LifecycleCloseResult, key api.OperationKey, err error) int {
@@ -36,7 +79,20 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 		if key.Valid() {
 			op = key.String()
 		}
-		return lifecycleCLIreply(command, stdout, stderr, r.Phase == "closed" && r.ParentCleanup == "", r, op, err)
+		_, managed := target.Binding.(api.ManagedBinding)
+		proved := fleetclient.ProvedClose(r.Effect, managed)
+		if a := r.Attempt; a != nil {
+			proved = a.Root == target.Address && a.ID == key.ID && a.Plan.Incarnation == key.Incarnation &&
+				len(r.Members) > 1 && slices.ContainsFunc(r.Members, func(m api.MemberReceipt) bool {
+				return m.Participant.Instance == target.Address.Instance && fleetclient.ProvedClose(m.Effect, managed)
+			}) && !slices.ContainsFunc(r.Members, func(m api.MemberReceipt) bool {
+				return m.Historical || m.Participant.Attempt != *a || m.Phase != api.MemberClosed || !fleetclient.ProvedClose(m.Effect, false)
+			})
+		}
+		if err == nil && r.Phase == api.CloseClosed && !r.Historical && !proved {
+			err = errors.New("close unconfirmed · receipt lacks exact exit proof")
+		}
+		return lifecycleCLIreply(command, stdout, stderr, r.Phase == api.CloseClosed && proved && r.ParentCleanup == "" && !r.Historical, r, op, err)
 	}
 	if !command.json {
 		fmt.Fprintln(stderr, "checking close")
@@ -45,29 +101,20 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	defer cancel()
 	if key, ok := api.ParseOperationKey(command.request.ID); ok {
 		r, err := client.ObserveLifecycleClose(request, target.Address, key)
-		if err != nil || command.request.Observe {
-			return reply(r, key, err)
-		}
-		a := r.Attempt
-		if a == nil || a.ID != key.ID || a.Plan.Incarnation != key.Incarnation {
-			return reply(r, key, errors.New("no confirmed branch for this operation"))
-		}
-		if a.Root != target.Address {
-			return reply(r, key, errors.New("this operation belongs to another session"))
-		}
-		if r.Phase == "closing" || r.Phase == "unresolved" || r.ParentCleanup == "pending" {
-			r, err = client.RunLifecyclePlan(request, *a)
-		}
 		return reply(r, key, err)
 	}
-	caps, err := client.LifecycleCapabilities(request, target.Address.Host)
-	if err != nil {
-		return reply(api.LifecycleCloseResult{}, api.OperationKey{}, err)
+	incarnation := command.closeIncarnation
+	if incarnation == "" {
+		caps, err := client.LifecycleCapabilities(request, target.Address.Host)
+		if err != nil {
+			return reply(api.LifecycleCloseResult{}, api.OperationKey{}, err)
+		}
+		if caps.Enrollment != target.Address.Enrollment {
+			return reply(api.LifecycleCloseResult{}, api.OperationKey{}, errors.New("host enrollment changed · select the session again"))
+		}
+		incarnation = caps.StoreIncarnation
 	}
-	if caps.Enrollment != target.Address.Enrollment {
-		return reply(api.LifecycleCloseResult{}, api.OperationKey{}, errors.New("host enrollment changed · select the session again"))
-	}
-	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
+	key := api.OperationKey{Incarnation: incarnation, ID: api.NewUUID()}
 	var runAs api.CloseAuthority
 	if command.request.Interactive {
 		runAs = api.CloseSelectedLogin
@@ -95,18 +142,11 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 				break
 			}
 		}
-		action := "close terminal"
-		switch member.Mode {
-		case "interrupt":
-			action = "interrupt and close terminal"
-		case "managed":
-			action = "retire writer"
-		}
 		name := displaytext.SingleLine(member.Name)
 		if name == "" {
 			name = string(member.Target.Address.Instance)
 		}
-		fmt.Fprintf(stderr, "  %s on %s · %s\n", name, displaytext.SingleLine(host), action)
+		fmt.Fprintf(stderr, "  %s on %s\n", name, displaytext.SingleLine(host))
 	}
 	if terminalFile(stdin) == nil || terminalFile(stdout) == nil {
 		return reply(r, key, err)
@@ -115,7 +155,7 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	if err != nil {
 		return reply(r, key, err)
 	}
-	fmt.Fprintf(stderr, "close all %d sessions? type yes to confirm: ", len(plan.Members))
+	fmt.Fprintf(stderr, "close all %d sessions? unfinished work may be lost. affected codex builds can stop another program. type yes to confirm: ", len(plan.Members))
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { reader.Cancel(); close(done) })
 	answer, err := bufio.NewReader(io.LimitReader(reader, 32)).ReadString('\n')
@@ -127,17 +167,10 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 		return reply(r, key, errors.New("cancelled"))
 	}
 	key.ID = api.NewUUID()
-	fmt.Fprintf(stderr, "closing branch · continue with --id %s\n", key.String())
+	fmt.Fprintf(stderr, "closing branch · check with --id %s --observe\n", key.String())
 	confirmed, cancelConfirm := context.WithTimeout(ctx, fleetclient.Timeout)
 	defer cancelConfirm()
 	r, err = client.LifecycleClose(confirmed, target.Address, key, api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: runAs})
-	if err == nil {
-		a := r.Attempt
-		if a == nil || a.Root != target.Address || a.Plan != (api.OperationKey{Incarnation: key.Incarnation, ID: plan.ID}) || a.ID != key.ID || a.Digest != plan.Digest {
-			return reply(r, key, errors.New("close plan changed · review again"))
-		}
-		r, err = client.RunLifecyclePlan(confirmed, *a)
-	}
 	return reply(r, key, err)
 }
 
@@ -159,11 +192,18 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 		}
 	}
 	if close, valid := value.(api.LifecycleCloseResult); valid && failure == nil {
-		message = close.Phase
-		if close.Effect != nil && close.Effect.Reason == "native_drain_unverified" {
-			message = "provider retirement unverified"
-		} else if close.Effect != nil && close.Effect.Reason != "" {
-			message += " · " + strings.ReplaceAll(close.Effect.Reason, "_", " ")
+		message = string(close.Phase)
+		if close.Historical {
+			message = "historical close · " + message
+		}
+		reason := close.Reason
+		if close.Effect != nil {
+			reason = cmp.Or(close.Effect.Reason, reason)
+		}
+		if close.Effect != nil && close.Effect.Terminal == "outer_closed" {
+			message = "terminal closed · conversation exit unconfirmed"
+		} else if reason != "" {
+			message += " · " + strings.ReplaceAll(reason, "_", " ")
 		}
 		if close.ParentCleanup == "pending" {
 			message += " · parent cleanup pending"

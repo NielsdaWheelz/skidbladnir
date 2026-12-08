@@ -56,14 +56,12 @@ type closingVisit struct {
 	disconnect string
 }
 
-func (m *model) settleClosingVisit(proposal *branchDialog, report fleetclient.CloseReport) {
+func (m *model) settleClosingVisit(proposal *branchDialog) {
 	match := m.rail.closing
 	if match == nil || match.proposal != proposal {
 		return
 	}
-	match.closed = slices.ContainsFunc(report.Targets, func(t fleetclient.CloseOutcome) bool {
-		return t.Terminal == "closed" && t.Ref.SessionEqual(match.visit.ref)
-	})
+	match.closed = match.visit.live != nil && slices.Contains(proposal.lifecycle.confirmed, *match.visit.live)
 	if match.disconnect != "" && !match.closed && m.status.operation == proposal.operation {
 		m.showVisitFailure(match.disconnect)
 	}
@@ -508,6 +506,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		}
 		return resized
 	}
+	closing := m.rail.closing != nil && m.rail.closing.visit == current
 	m.rail.visit = nil
 	m.losePaneVisit(current)
 	m.failPaneNative(current)
@@ -536,7 +535,10 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	if attempt != nil && state.Visit != attempt.id {
 		m.showVisitFailure("attach failed for " + attempt.subject())
 	}
-	refresh := tea.Batch(resized, m.refresh(true))
+	refresh := resized
+	if !closing {
+		refresh = tea.Batch(resized, m.refresh(true))
+	}
 	p := current.returnTo
 	if m.managed != nil {
 		return refresh

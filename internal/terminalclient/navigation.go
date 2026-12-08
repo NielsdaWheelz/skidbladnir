@@ -12,6 +12,12 @@ import (
 type stageMode uint8
 
 const (
+	closePrefix compositor.NavKey = 255
+	closeSuffix compositor.NavKey = 254
+)
+const closeChordTimeout = 300 * time.Millisecond
+
+const (
 	stageWork stageMode = iota
 	stageNavigate
 )
@@ -24,17 +30,19 @@ type sentStroke struct {
 // stageNavigation holds the unread part of the current tty read while a
 // decision is pending. Guest output does not wait for a keyboard decision.
 type stageNavigation struct {
-	wire     *compositor.NavWire
-	mode     stageMode
-	lifetime uint64
-	sequence uint64
-	pending  *sentStroke
-	tail     []byte
-	held     map[string][]byte
+	wire                      *compositor.NavWire
+	mode                      stageMode
+	lifetime                  uint64
+	sequence                  uint64
+	pending                   *sentStroke
+	tail                      []byte
+	held                      map[string][]byte
+	closePrefix, closeRelease []byte
+	closeBy                   time.Time
 }
 
 func (s *stageNavigation) request(key compositor.NavKey, token inputToken) error {
-	if key == compositor.NavBegin {
+	if key == compositor.NavBegin || key == compositor.NavClose && s.mode == stageWork {
 		s.lifetime++
 		s.sequence = 0
 	} else if key != compositor.NavReady {
@@ -103,15 +111,56 @@ func reportedRelease(token inputToken) (id string, release []byte) {
 	return "", nil
 }
 
+func (s *stageNavigation) flushClose(out []byte) []byte {
+	if len(s.closePrefix) != 0 && len(s.closeRelease) == 0 {
+		s.paired(inputToken{kind: keyPress, key: closePrefix, wire: s.closePrefix}, true)
+	}
+	out = append(append(out, s.closePrefix...), s.closeRelease...)
+	s.closePrefix, s.closeRelease, s.closeBy = nil, nil, time.Time{}
+	return out
+}
+
 func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forward func([]byte) error) (bool, error) {
 	var out []byte
 	var detach bool
 	var err error
+	now := time.Now()
+	if !s.closeBy.IsZero() && !now.Before(s.closeBy) {
+		out = s.flushClose(out)
+	}
 	accept := func(token inputToken) bool {
 		var command compositor.NavKey
 		switch s.mode {
 		case stageWork:
-			if token.kind == keyPress && token.key == escapePrefix && len(keys.prefix) == 0 {
+			if len(s.closePrefix) != 0 {
+				switch {
+				case token.key == closePrefix && token.kind == keyRelease:
+					s.closeRelease = bytes.Clone(token.wire)
+					return false
+				case token.key == closePrefix && token.kind == keyRepeat:
+					return false
+				case token.kind == terminalData:
+					out = append(out, token.wire...)
+					return false
+				case token.key == closeSuffix && token.kind == keyPress:
+					s.closePrefix, s.closeRelease, s.closeBy = nil, nil, time.Time{}
+					if s.wire == nil {
+						err = ErrCloseRequested
+						return true
+					}
+					command = compositor.NavClose
+				default:
+					out = s.flushClose(out)
+				}
+			}
+			if command != 0 {
+				break
+			}
+			if token.kind == keyPress && token.key == closePrefix && len(keys.prefix) == 0 {
+				s.closePrefix, s.closeBy = bytes.Clone(token.wire), now.Add(closeChordTimeout)
+				return false
+			}
+			if s.wire != nil && token.kind == keyPress && token.key == escapePrefix && len(keys.prefix) == 0 {
 				command = compositor.NavBegin
 			} else if token.kind == keyRelease || token.kind == mouseRelease {
 				if s.paired(token, false) || len(keys.prefix) != 0 && token.key == escapePrefix {
@@ -125,6 +174,9 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 				}
 			}
 		case stageNavigate:
+			if token.key == closeSuffix || token.key == closePrefix {
+				token.key = otherKey
+			}
 			switch token.kind {
 			case keyRelease, mouseRelease:
 				if s.paired(token, false) {
@@ -150,12 +202,14 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 		return err != nil || s.pending != nil
 	}
 	if expired {
-		accept(keys.expired())
+		if !keys.deadline.IsZero() && !now.Before(keys.deadline) {
+			accept(keys.expired())
+		}
 	} else {
-		s.tail = keys.scan(data, time.Now(), accept)
+		s.tail = keys.scan(data, now, accept)
 	}
-	if err == nil {
-		err = forward(out)
+	if send := forward(out); send != nil {
+		err = send
 	}
 	return detach, err
 }

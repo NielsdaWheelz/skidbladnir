@@ -2,11 +2,11 @@
 
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
 import tempfile
-import threading
 from pathlib import Path
 
 
@@ -26,15 +26,24 @@ def main() -> int:
             if fds:
                 os.close(fds[0])
 
-            def drain_on_close() -> None:
-                os.read(0, 1)
-                child.send_signal(signal.SIGHUP)
-
-            threading.Thread(target=drain_on_close, daemon=True).start()
             try:
                 os.write(1, (json.dumps([child.pid, str(path)]) + "\n").encode())
             except BrokenPipeError:
                 pass  # The closed input pipe also requests the native drain.
+            while child.poll() is None:
+                readable, _, _ = select.select([0], [], [], 0.2)
+                if not readable:
+                    continue
+                explicit = os.read(0, 1) == b"x"
+                child.send_signal(signal.SIGHUP)
+                if explicit:
+                    try:
+                        child.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        child.kill()  # This parent is the only reaper.
+                        child.wait()
+                    return 0
+                break
             return child.wait()
 
 

@@ -22,6 +22,7 @@ var (
 
 type CloseRuntime interface {
 	CloseTarget(context.Context, api.OperationKey, api.LiveTarget, string, string, api.CloseAuthority) api.CloseEffect
+	ObserveCloseTarget(context.Context, api.OperationKey, api.LiveTarget, string, string) (api.CloseEffect, bool)
 }
 
 // These reads authenticate the specific owner directly. A coordinator's
@@ -30,19 +31,24 @@ type ClosePeers interface {
 	Family(context.Context, api.LiveTarget) (api.CloseMember, error)
 	Decision(context.Context, api.CloseAttempt) (api.CloseDecision, error)
 	ParticipantStatus(context.Context, api.LiveAddress, api.CloseParticipant) (api.MemberReceipt, error)
+	PutCloseParticipant(context.Context, api.LiveAddress, api.CloseParticipant, string) (api.MemberReceipt, error)
 	BirthStatus(context.Context, api.ChildAdmission) (api.ChildDisposition, error)
+	FinishChild(context.Context, api.ChildAdmission) (api.ChildDisposition, error)
 }
 
 type CloseService struct {
-	executing        sync.Map // exact instance -> authorized operation in this process
-	Store            *Store
-	Host, Enrollment string
-	Peers            ClosePeers
-	Runtime          CloseRuntime
+	executing sync.Map // exact instance -> authorized operation in this process
+	store     *Store
+	peers     ClosePeers
+	runtime   CloseRuntime
+}
+
+func NewCloseService(store *Store, runtime CloseRuntime, peers ClosePeers) *CloseService {
+	return &CloseService{store: store, runtime: runtime, peers: peers}
 }
 
 func (s *CloseService) local(a api.LiveAddress) bool {
-	return a.Host == s.Host && a.Enrollment == s.Enrollment
+	return a.Host == s.store.host && a.Enrollment == s.store.enrollment
 }
 
 func closeTx(ctx context.Context, db *sql.DB, run func(*sql.Tx) error) error {
@@ -85,7 +91,7 @@ func (s *CloseService) family(ctx context.Context, tx *sql.Tx, t api.LiveTarget)
 	if moving {
 		return api.CloseMember{}, ErrFamilyPending
 	}
-	m := api.CloseMember{Target: t, Incarnation: s.Store.Incarnation(), Mode: closeMode(t), Children: []api.LiveTarget{}}
+	m := api.CloseMember{Target: t, Incarnation: s.store.Incarnation(), Mode: closeMode(t), Children: []api.LiveTarget{}}
 	var binding []byte
 	var phase string
 	if err := tx.QueryRowContext(ctx, "SELECT binding,phase,family_revision,name FROM instance WHERE id=?", t.Address.Instance).Scan(&binding, &phase, &m.Revision, &m.Name); err != nil {
@@ -122,7 +128,7 @@ func (s *CloseService) family(ctx context.Context, tx *sql.Tx, t api.LiveTarget)
 }
 
 func (s *CloseService) Family(ctx context.Context, t api.LiveTarget) (m api.CloseMember, err error) {
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error { var e error; m, e = s.family(ctx, tx, t); return e })
+	err = closeTx(ctx, s.store.db, func(tx *sql.Tx) error { var e error; m, e = s.family(ctx, tx, t); return e })
 	return
 }
 
@@ -139,8 +145,8 @@ func (s *CloseService) preview(ctx context.Context, key api.OperationKey, root a
 			var err error
 			if s.local(child.Address) {
 				node, err = s.Family(ctx, child)
-			} else if s.Peers != nil {
-				node, err = s.Peers.Family(ctx, child)
+			} else if s.peers != nil {
+				node, err = s.peers.Family(ctx, child)
 			} else {
 				return plan, ErrCloseUnavailable
 			}

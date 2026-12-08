@@ -85,6 +85,23 @@ type ClaudeMemorySource struct {
 	Created bool   `json:"created"`
 }
 
+type CloseState string
+
+const (
+	ClosePending    CloseState = "pending"
+	CloseRefused    CloseState = "refused"
+	CloseClosed     CloseState = "closed"
+	CloseUnresolved CloseState = "unresolved"
+)
+
+type CloseReceipt struct {
+	ID     string     `json:"id" required:"true"`
+	Thread string     `json:"thread" required:"true"`
+	Epoch  string     `json:"epoch" required:"true"`
+	State  CloseState `json:"state" required:"true"`
+	Reason string     `json:"reason" required:"true"`
+}
+
 type Response struct {
 	Selection        *sessionselection.Selection `json:"selection"`
 	ExecutionBackend string                      `json:"execution_backend"`
@@ -145,10 +162,6 @@ type Response struct {
 }
 
 type WorkView struct {
-	RetirementQualified *bool `json:"retirement_qualified"`
-
-	PreparedClose    string                      `json:"prepared_close"`
-	CloseAfterStop   bool                        `json:"close_after_stop"`
 	ResumeCompaction *api.ReviewResumeCompaction `json:"resume_compaction"`
 	PromptSuggestion *api.ReviewPromptSuggestion `json:"prompt_suggestion"`
 

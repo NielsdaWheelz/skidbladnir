@@ -18,10 +18,6 @@ func readPlan(row *sql.Row) (p api.ClosePlan, err error) {
 	return
 }
 
-func (s *CloseService) Plan(ctx context.Context, k api.OperationKey) (api.ClosePlan, error) {
-	return readPlan(s.Store.db.QueryRowContext(ctx, "SELECT plan FROM close_plan WHERE incarnation=? AND id=?", k.Incarnation, k.ID))
-}
-
 func (s *CloseService) confirm(ctx context.Context, tx *sql.Tx, k api.OperationKey, c api.CloseCommand) (api.LifecycleCloseResult, error) {
 	p, err := readPlan(tx.QueryRowContext(ctx, "SELECT plan FROM close_plan WHERE incarnation=? AND id=?", k.Incarnation, c.Plan))
 	if err != nil {
@@ -41,7 +37,11 @@ func (s *CloseService) Decision(ctx context.Context, a api.CloseAttempt) (api.Cl
 		return d, ErrFamilyChanged
 	}
 	var b []byte
-	err := s.Store.db.QueryRowContext(ctx, "SELECT c.plan,a.decision FROM close_plan c JOIN close_attempt a ON a.plan_incarnation=c.incarnation AND a.plan=c.id WHERE c.incarnation=? AND c.id=? AND a.id=?", a.Plan.Incarnation, a.Plan.ID, a.ID).Scan(&b, &d.Decision)
+	var executor sql.NullString
+	err := s.store.db.QueryRowContext(ctx, `SELECT c.plan,a.decision,o.executor
+		FROM close_plan c JOIN close_attempt a ON a.plan_incarnation=c.incarnation AND a.plan=c.id
+		JOIN operation o ON o.incarnation=a.plan_incarnation AND o.id=a.id AND o.kind='close'
+		WHERE c.incarnation=? AND c.id=? AND a.id=?`, a.Plan.Incarnation, a.Plan.ID, a.ID).Scan(&b, &d.Decision, &executor)
 	if err != nil {
 		return d, err
 	}
@@ -51,7 +51,11 @@ func (s *CloseService) Decision(ctx context.Context, a api.CloseAttempt) (api.Cl
 	if len(d.Plan.Members) == 0 || d.Plan.Members[0].Target.Address != a.Root || d.Plan.Digest != a.Digest {
 		return d, ErrCloseConflict
 	}
-	d.Historical, err = s.historical(ctx, a.Plan.Incarnation)
+	if executor.String != hostCloseExecutor {
+		d.Historical = true
+	} else {
+		d.Historical, err = s.historical(ctx, a.Plan.Incarnation)
+	}
 	return d, err
 }
 
@@ -65,8 +69,8 @@ func (s *CloseService) memberStatus(ctx context.Context, a api.CloseAttempt, m a
 	var err error
 	if s.local(m.Target.Address) {
 		r, err = s.ParticipantStatus(ctx, q)
-	} else if s.Peers != nil {
-		r, err = s.Peers.ParticipantStatus(ctx, m.Target.Address, q)
+	} else if s.peers != nil {
+		r, err = s.peers.ParticipantStatus(ctx, m.Target.Address, q)
 	} else {
 		err = ErrCloseUnavailable
 	}
@@ -76,43 +80,19 @@ func (s *CloseService) memberStatus(ctx context.Context, a api.CloseAttempt, m a
 	return r, err
 }
 
-// Commit verifies every durable receipt directly. A participant cannot release
-// its prepare between this read and commit without the root's durable abort.
-func (s *CloseService) Decide(ctx context.Context, a api.CloseAttempt, choice string) (api.CloseDecision, error) {
-	d, err := s.Decision(ctx, a)
-	if err != nil {
-		return d, err
-	}
-	if d.Historical {
-		return d, ErrIncarnation
-	}
-	if choice != "commit" && choice != "abort" {
-		return d, ErrFamilyChanged
-	}
-	if d.Decision == choice {
-		return d, nil
-	}
-	if d.Decision != "preparing" {
-		return d, ErrCloseConflict
-	}
-	if choice == "commit" {
-		for _, m := range d.Plan.Members {
-			r, err := s.memberStatus(ctx, a, m)
-			if err != nil {
-				return d, err
-			}
-			if r.Phase != "prepared" {
-				return d, ErrFamilyPending
-			}
-		}
-	}
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
-		if err := s.Store.checkMutation(ctx, tx, a.Plan.Incarnation); err != nil {
+// The root has already obtained each durable prepare from its owner. A
+// participant cannot release it without the root's durable abort.
+func (s *CloseService) decide(ctx context.Context, d api.CloseDecision, choice string) error {
+	a := d.Attempt
+	return closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		if err := s.store.checkMutation(ctx, tx, a.Plan.Incarnation); err != nil {
 			return err
 		}
-		for _, m := range d.Plan.Members {
-			if err := checkRestoredPeer(ctx, tx, m.Target.Address.Enrollment, m.Incarnation); err != nil {
-				return err
+		if choice == "commit" {
+			for _, m := range d.Plan.Members {
+				if err := checkRestoredPeer(ctx, tx, m.Target.Address.Enrollment, m.Incarnation); err != nil {
+					return err
+				}
 			}
 		}
 		res, err := tx.ExecContext(ctx, "UPDATE close_attempt SET decision=? WHERE plan_incarnation=? AND plan=? AND id=? AND decision='preparing'", choice, a.Plan.Incarnation, a.Plan.ID, a.ID)
@@ -131,22 +111,17 @@ func (s *CloseService) Decide(ctx context.Context, a api.CloseAttempt, choice st
 		}
 		return nil
 	})
-	if err != nil {
-		return d, err
-	}
-	d.Decision = choice
-	return d, nil
 }
 
 func (s *CloseService) verifiedPlan(ctx context.Context, q api.CloseParticipant) (d api.CloseDecision, m api.CloseMember, err error) {
-	if !q.Attempt.Root.Valid() || !q.Attempt.Plan.Valid() || !api.ValidUUID(q.Attempt.ID) || !api.ValidUUID(string(q.Instance)) || q.Incarnation != s.Store.Incarnation() {
+	if !q.Attempt.Root.Valid() || !q.Attempt.Plan.Valid() || !api.ValidUUID(q.Attempt.ID) || !api.ValidUUID(string(q.Instance)) || q.Incarnation != s.store.Incarnation() {
 		err = ErrFamilyChanged
 		return
 	}
 	if s.local(q.Attempt.Root) {
 		d, err = s.Decision(ctx, q.Attempt)
-	} else if s.Peers != nil {
-		d, err = s.Peers.Decision(ctx, q.Attempt)
+	} else if s.peers != nil {
+		d, err = s.peers.Decision(ctx, q.Attempt)
 	} else {
 		err = ErrCloseUnavailable
 	}
@@ -195,57 +170,56 @@ func readMember(row *sql.Row, q api.CloseParticipant) (r api.MemberReceipt, err 
 	return
 }
 func (s *CloseService) ParticipantStatus(ctx context.Context, q api.CloseParticipant) (api.MemberReceipt, error) {
-	r, err := readMember(s.Store.db.QueryRowContext(ctx, participantQuery, memberKey(q)...), q)
+	r, err := readMember(s.store.db.QueryRowContext(ctx, participantQuery, memberKey(q)...), q)
 	if err == nil {
 		r.Historical, err = s.historical(ctx, q.Incarnation)
 	}
 	if err == nil && !r.Historical && r.ParentCleanup == "pending" {
 		r.ParentCleanup, err = s.parentCleanup(ctx, q.Instance)
 	}
-	if err != nil || r.Historical || r.Phase != "dispatching" && r.Phase != "unresolved" || q.Incarnation != s.Store.Incarnation() {
+	if err != nil || r.Historical || r.Phase != "dispatching" && r.Phase != "unresolved" || q.Incarnation != s.store.Incarnation() {
 		return r, err
-	}
-	if _, ok := s.Runtime.(closeObserver); !ok {
-		return r, nil
 	}
 	_, m, err := s.verifiedPlan(ctx, q)
 	if err != nil {
 		return r, nil
 	}
-	effect, ok := s.observeEffect(ctx, api.OperationKey{ID: q.Attempt.ID, Incarnation: q.Incarnation}, m.Target, m.Mode)
+	effect, provider, ok := s.observeEffect(ctx, api.OperationKey{ID: q.Attempt.ID, Incarnation: q.Incarnation}, m.Target, m.Mode)
 	if !ok {
 		return r, nil
 	}
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+	return s.finishMember(ctx, q, m.Target, provider, effect, r)
+}
+
+func (s *CloseService) finishMember(ctx context.Context, q api.CloseParticipant, target api.LiveTarget, provider string, effect api.CloseEffect, r api.MemberReceipt) (api.MemberReceipt, error) {
+	err := closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
 		if err := checkRestoredPeer(ctx, tx, q.Attempt.Root.Enrollment, q.Attempt.Plan.Incarnation); err != nil {
 			return err
 		}
-		if err := s.Store.checkMutation(ctx, tx, q.Incarnation); err != nil {
+		if err := s.store.checkMutation(ctx, tx, q.Incarnation); err != nil {
 			return err
 		}
 		current, err := readMember(tx.QueryRowContext(ctx, participantQuery, memberKey(q)...), q)
 		if err != nil {
 			return err
 		}
-		if current.Phase == "closed" || current.Phase == "refused" {
+		if current.Phase == "closed" || current.Phase == "refused" || current.Effect != nil && *current.Effect == effect {
 			r = current
 			return nil
 		}
-		result, err := finishEffect(ctx, tx, m.Target, effect)
+		result, err := finishEffect(ctx, tx, target, provider, effect)
 		if err != nil {
 			return err
 		}
-		r.Phase, r.Effect, r.ParentCleanup = result.Phase, result.Effect, result.ParentCleanup
-		if effect.Terminal == "observed_ended" && effect.ExitProof != "" {
-			r.Phase = "observed_ended"
-		}
+		r.Phase, r.Effect, r.ParentCleanup = api.CloseMemberPhase(result.Phase), result.Effect, result.ParentCleanup
+		r.Participant = q
 		return saveMember(ctx, tx, r)
 	})
 	if errors.Is(err, ErrGated) {
 		return r, nil
 	}
 	if err == nil {
-		s.Store.publishCurrent(ctx)
+		s.store.publishCurrent(ctx)
 	}
 	return r, err
 }
@@ -292,7 +266,7 @@ func (s *CloseService) allowMember(ctx context.Context, action string, d api.Clo
 		return nil
 	}
 	for _, other := range d.Plan.Members {
-		var needed string
+		var needed api.CloseMemberPhase
 		if action == "prepare" && containsChild(other, m.Target) {
 			needed = "prepared"
 		}
@@ -306,7 +280,7 @@ func (s *CloseService) allowMember(ctx context.Context, action string, d api.Clo
 		if err != nil {
 			return err
 		}
-		if needed == "closed" && (r.Phase == "refused" || r.Phase == "observed_ended" || r.Phase == "partial") {
+		if needed == "closed" && r.Phase == "refused" {
 			return errChildRefused
 		}
 		if r.Phase != needed {
@@ -317,6 +291,14 @@ func (s *CloseService) allowMember(ctx context.Context, action string, d api.Clo
 }
 
 func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, action string) (r api.MemberReceipt, err error) {
+	defer func() {
+		// A known rejection of prepare proves no dispatch. Transport failures
+		// are not reclassified as rejection.
+		if action == "prepare" && (errors.Is(err, ErrFamilyChanged) || errors.Is(err, ErrCloseConflict) || errors.Is(err, ErrIncarnation)) {
+			r = api.MemberReceipt{Participant: q, Phase: "refused", Effect: &api.CloseEffect{Phase: "refused", Reason: "family_changed", Terminal: "not_sent"}}
+			err = nil
+		}
+	}()
 	d, m, err := s.verifiedPlan(ctx, q)
 	if err != nil {
 		return r, err
@@ -329,30 +311,23 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 	if err == nil && (action == "prepare" && prior.Phase == "prepared" || action == "abort" && prior.Phase == "aborted" || action == "execute" && prior.Phase != "prepared") {
 		return prior, nil
 	}
-	if _, imported := m.Target.Binding.(api.ImportedBinding); imported && action == "prepare" {
-		check, ok := s.Runtime.(interface {
-			CanCloseImported(context.Context, api.LiveTarget, string) bool
-		})
-		if !ok || !check.CanCloseImported(ctx, m.Target, m.Mode) {
-			return r, ErrFamilyChanged
-		}
-	}
 	admission := s.allowMember(ctx, action, d, m)
 	if admission != nil && !errors.Is(admission, errChildRefused) {
 		return r, admission
 	}
 	dispatch := false
+	k := api.OperationKey{Incarnation: q.Incarnation, ID: q.Attempt.ID}
 	defer func() {
 		if dispatch {
-			s.executing.CompareAndDelete(q.Instance, q.Attempt.ID)
+			s.executing.CompareAndDelete(q.Instance, k)
 		}
 	}()
 	var provider string
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+	err = closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
 		if err := checkRestoredPeer(ctx, tx, q.Attempt.Root.Enrollment, q.Attempt.Plan.Incarnation); err != nil {
 			return err
 		}
-		if err := s.Store.checkMutation(ctx, tx, q.Incarnation); err != nil {
+		if err := s.store.checkMutation(ctx, tx, q.Incarnation); err != nil {
 			return err
 		}
 		prior, err := readMember(tx.QueryRowContext(ctx, participantQuery, memberKey(q)...), q)
@@ -375,12 +350,10 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 				r = prior
 				return nil
 			}
-			if _, managed := m.Target.Binding.(api.ManagedBinding); !managed {
-				if _, err := closeProvider(ctx, tx, m.Target); err != nil {
-					return err
-				}
-			}
 			node, err := s.family(ctx, tx, m.Target)
+			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrFamilyPending) {
+				return ErrFamilyChanged
+			}
 			if err != nil {
 				return err
 			}
@@ -401,6 +374,9 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 				return ErrFamilyChanged
 			}
 			if err := checkUnfenced(ctx, tx, q.Instance); err != nil {
+				if errors.Is(err, ErrFamilyPending) {
+					return ErrFamilyChanged
+				}
 				return err
 			}
 			r.Phase = "prepared"
@@ -417,7 +393,7 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 				r.Effect = &api.CloseEffect{Phase: "refused", Reason: "child_refused", Terminal: "not_sent"}
 				break
 			}
-			if s.Runtime == nil {
+			if s.runtime == nil {
 				return ErrCloseUnavailable
 			}
 			provider, err = closeProvider(ctx, tx, m.Target)
@@ -426,7 +402,7 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 			}
 			r.Phase = "dispatching"
 			dispatch = true
-			s.executing.Store(q.Instance, q.Attempt.ID)
+			s.executing.Store(q.Instance, k)
 			if _, err := tx.ExecContext(ctx, "UPDATE instance SET phase='closing' WHERE id=?", q.Instance); err != nil {
 				return err
 			}
@@ -436,48 +412,15 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 	if err != nil || !dispatch {
 		return r, err
 	}
-	k := api.OperationKey{Incarnation: q.Incarnation, ID: q.Attempt.ID}
-	effect := s.Runtime.CloseTarget(ctx, k, m.Target, m.Mode, provider, d.Plan.RunAs)
-	ctx = context.WithoutCancel(ctx)
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
-		if err := checkRestoredPeer(ctx, tx, q.Attempt.Root.Enrollment, q.Attempt.Plan.Incarnation); err != nil {
-			return err
-		}
-		if err := s.Store.checkMutation(ctx, tx, q.Incarnation); err != nil {
-			return err
-		}
-		latest, err := readMember(tx.QueryRowContext(ctx, participantQuery, memberKey(q)...), q)
-		if err != nil {
-			return err
-		}
-		if latest.Phase == "closed" || latest.Phase == "refused" {
-			r = latest
-			return nil
-		}
-		result, err := finishEffect(ctx, tx, m.Target, effect)
-		if err != nil {
-			return err
-		}
-		r.Phase, r.ParentCleanup = result.Phase, result.ParentCleanup
-		if effect.Terminal == "observed_ended" && effect.ExitProof != "" {
-			r.Phase = "observed_ended"
-		} else if effect.Terminal == "not_sent" && effect.Interrupt == "written" {
-			r.Phase = "partial"
-		}
-		r.Effect = result.Effect
-		return saveMember(ctx, tx, r)
-	})
-	if err == nil {
-		s.Store.publishCurrent(ctx)
-	}
-	return
+	effect := s.dispatchClose(ctx, k, m.Target, m.Mode, provider)
+	return s.finishMember(context.WithoutCancel(ctx), q, m.Target, provider, effect, r)
 }
 
 // Historical observations may be displayed but cannot prove a live freeze or
 // authorize dispatch after an offline restore or while the host is gated.
 func (s *CloseService) historical(ctx context.Context, want api.StoreIncarnation) (bool, error) {
 	var historical bool
-	err := s.Store.db.QueryRowContext(ctx, "SELECT incarnation!=? OR gated OR EXISTS(SELECT 1 FROM workspace_restore) FROM meta WHERE singleton=1", want).Scan(&historical)
+	err := s.store.db.QueryRowContext(ctx, "SELECT incarnation!=? OR gated OR EXISTS(SELECT 1 FROM workspace_restore) FROM meta WHERE singleton=1", want).Scan(&historical)
 	return historical, err
 }
 

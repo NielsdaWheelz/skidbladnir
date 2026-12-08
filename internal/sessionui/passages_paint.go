@@ -37,7 +37,7 @@ func (p *passageView) view(shown statusPresentation) tea.View {
 		return view
 	}
 	d := p.browser.fold.branch
-	if p.diff != nil && (d == nil || d.reader != p || d.phase != closeAskAll) {
+	if p.diff != nil && (d == nil || d.reader != p || d.phase != closeAskOne && d.phase != closeAskAll) {
 		p.paintCodeQuotes()
 		shown.issueCount = p.issueHintCount(shown)
 		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
@@ -151,6 +151,10 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 	count := p.issueHintCount(shown)
 	lines := make([]string, p.height)
 	geometry.paintStatus(shown.row, func(y int, row line) { lines[y] = p.ground.renderLine(row) })
+	consequence := shown.question.consequence
+	if consequence != "" {
+		lines[geometry.hints] = p.ground.renderLine(statusLine(consequence, quietRole, p.width))
+	}
 	hints := func(text string, width int) string {
 		return p.ground.renderLine(statusHints(line{{text: ansi.Truncate(text, statusHintRoom(width, count), "…")}}, count, width))
 	}
@@ -159,19 +163,19 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 		for i, row := range rows[:min(len(rows), geometry.body())] {
 			lines[i] = p.ground.renderLine(row)
 		}
-		if geometry.hints > geometry.status {
+		if geometry.hints > geometry.status && consequence == "" {
 			lines[geometry.hints] = hints("↑↓ read · n cancel", p.width)
 		}
 		return strings.Join(lines, "\n")
 	}
 	if p.height < readerRows || p.width < 12 {
-		if geometry.hints > geometry.status || len(shown.row) == 0 {
+		if consequence == "" && (geometry.hints > geometry.status || len(shown.row) == 0) {
 			lines[geometry.hints] = hints("", p.width)
 		}
 		return strings.Join(lines, "\n")
 	}
 	place := func(x, y, width int, value string) {
-		if y < 0 || y >= len(lines) || y == geometry.status || x < 0 || x >= p.width || width <= 0 {
+		if y < 0 || y >= len(lines) || y == geometry.status || y == geometry.hints && consequence != "" || x < 0 || x >= p.width || width <= 0 {
 			return
 		}
 		prior := ansi.Truncate(lines[y], x, "")

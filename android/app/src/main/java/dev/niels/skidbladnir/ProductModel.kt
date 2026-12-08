@@ -203,10 +203,8 @@ internal data class ForgeState(
  * Single owner of destructive copy: the close confirmation's title and body name the verb and its
  * exact target from this one string, so the dialog cannot name a different session from the one acted on.
  */
-internal fun closeActionLabel(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean = false): String =
-    "${if (target.session.managed) MANAGED_CLOSE_ACTION else if (terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION}: ${target.session.tmuxName} on ${label.text}"
-internal fun closeConfirmationTitle(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean = false): String =
-    closeActionLabel(label, target, terminalOnly) + "?"
+internal fun closeConfirmationTitle(label: MachineLabel, target: SessionTarget): String =
+    "$CLOSE_SESSION_ACTION: ${target.session.tmuxName} on ${label.text}?"
 
 /** Every restriction has copy for the inventory and forge. Only loss of trust uses the failure tone. */
 internal sealed class MachineRestriction(

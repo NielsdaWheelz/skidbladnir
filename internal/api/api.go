@@ -173,8 +173,6 @@ type Session struct {
 	ActiveCommand    string         `json:"activeCommand,omitempty"`
 	AttachedClients  int            `json:"attachedClients"`
 
-	ManagedCloseUnqualified bool `json:"managedCloseUnqualified,omitempty"`
-
 	// Status is the host's copy of TerminalStatus, PresentStatus, for the phone; go clients
 	// render it themselves.
 	Status StatusPresentation `json:"status"`

@@ -292,6 +292,8 @@ func (m *model) paint() paintedBrowser {
 		hints := statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
 		if m.status.inspection != nil {
 			hints = shown.inspectionHints
+		} else if consequence := shown.question.consequence; consequence != "" {
+			hints = statusLine(consequence, quietRole, statusWidth)
 		}
 		painted.lines[f.footer.hints] = hints
 	}

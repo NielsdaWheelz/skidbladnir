@@ -208,6 +208,22 @@ def session_client(
     transport = SessionTransport("", native)
 
     class SessionClient(ClaudeSDKClient):
+        async def close_selected_process(self) -> bool:
+            process = transport._process
+            if process is None:
+                return False
+            try:
+                async with asyncio.timeout(2):
+                    await transport.end_input()
+                    await process.wait()
+            except TimeoutError:
+                # The pinned SDK owns this subprocess; use its existing
+                # bounded teardown rather than signal a rediscovered pid.
+                await transport.close()
+            if process.returncode is None:
+                raise NativeWriterExitUnconfirmed()
+            return True
+
         async def disconnect(self) -> None:
             process = transport._process
             try:

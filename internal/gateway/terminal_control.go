@@ -203,16 +203,6 @@ func terminalFailure(err error) apiError {
 		failure = errorTerminalUnavailable
 		failure.Message = "could not confirm terminal input. inspect the terminal before trying again."
 		failure.Dispatch = "unknown"
-	case errors.Is(err, sessions.ErrManagedCloseUnconfirmed):
-		failure = apiError{api.Error{Code: "ManagedCloseUnconfirmed", Message: err.Error(), Dispatch: "unknown"}, http.StatusConflict}
-	case errors.Is(err, sessions.ErrManagedWriterExitUnconfirmed):
-		failure = apiError{api.Error{Code: "ManagedWriterExitUnconfirmed", Message: err.Error(), Dispatch: "unknown"}, http.StatusConflict}
-	case errors.Is(err, sessions.ErrManagedCloseBlocked):
-		failure = apiError{api.Error{Code: "ManagedCloseBlocked", Message: err.Error(), Dispatch: "not_sent"}, http.StatusConflict}
-	case errors.Is(err, sessions.ErrSessionDeleteUnknown):
-		failure = errorTerminalUnavailable
-		failure.Message = "could not confirm terminal closure. refresh before trying again."
-		failure.Dispatch = "unknown"
 	case errors.Is(err, agentcontrol.ErrInvalidInput):
 		failure = errorInvalidRequest
 	default:

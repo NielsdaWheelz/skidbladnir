@@ -3,52 +3,128 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-// Refresh the root's copy from exact participant receipts. Missing answers do
-// not erase evidence. After restore these old operation keys are read-only.
-func (s *CloseService) progress(ctx context.Context, key api.OperationKey, owner string, prior api.LifecycleCloseResult) (api.LifecycleCloseResult, error) {
-	a := *prior.Attempt
-	d, err := s.Decision(ctx, a)
+// Only the gateway's maintenance loop drives confirmed families. A fresh
+// service after restart discovers the same root decisions from the store.
+func (s *CloseService) reconcileFamilies(ctx context.Context) error {
+	rows, err := s.store.db.QueryContext(ctx, `SELECT owner,receipt FROM operation
+		WHERE incarnation=? AND kind='close' AND executor=? AND instance IS NULL
+		AND (phase IN ('closing','unresolved') OR phase='closed' AND json_extract(CAST(receipt AS TEXT),'$.parentCleanup')='pending')`,
+		s.store.Incarnation(), hostCloseExecutor)
 	if err != nil {
-		return prior, err
+		return err
 	}
-	if d.Decision != "commit" {
-		return prior, nil
+	defer rows.Close()
+	type root struct {
+		owner   string
+		attempt api.CloseAttempt
 	}
+	var pending []root
+	for rows.Next() {
+		var r root
+		var raw []byte
+		if err := rows.Scan(&r.owner, &raw); err != nil {
+			return err
+		}
+		var receipt api.LifecycleCloseResult
+		if err := json.Unmarshal(raw, &receipt); err != nil {
+			return err
+		}
+		if receipt.Attempt == nil {
+			return ErrCloseConflict
+		}
+		r.attempt = *receipt.Attempt
+		pending = append(pending, r)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, r := range pending {
+		err = errors.Join(err, s.reconcileFamily(ctx, r.owner, r.attempt))
+	}
+	return err
+}
+
+func (s *CloseService) putMember(ctx context.Context, a api.CloseAttempt, m api.CloseMember, action string) (r api.MemberReceipt, err error) {
+	q := who(a, m)
+	if s.local(m.Target.Address) {
+		r, err = s.Participant(ctx, q, action)
+	} else if s.peers != nil {
+		r, err = s.peers.PutCloseParticipant(ctx, m.Target.Address, q, action)
+	} else {
+		err = ErrCloseUnavailable
+	}
+	if err == nil && (r.Participant != q || r.Historical) {
+		err = ErrCloseConflict
+	}
+	return r, err
+}
+
+func (s *CloseService) reconcileFamily(ctx context.Context, owner string, a api.CloseAttempt) error {
+	d, err := s.Decision(ctx, a)
+	if err != nil || d.Historical || d.Decision == "abort" {
+		return err
+	}
+	if d.Decision == "preparing" {
+		for _, m := range d.Plan.Members {
+			r, err := s.putMember(ctx, a, m, "prepare")
+			if err != nil {
+				return err
+			}
+			if r.Phase == "refused" {
+				return s.decide(ctx, d, "abort")
+			}
+			if r.Phase != "prepared" {
+				return ErrCloseConflict
+			}
+		}
+		if err := s.decide(ctx, d, "commit"); err != nil {
+			return err
+		}
+	}
+	// Each owner independently verifies its children. An ambiguous participant
+	// delivery is observed under its original key, never sent to the runtime again.
 	seen := make([]api.MemberReceipt, len(d.Plan.Members))
-	for i, m := range d.Plan.Members {
+	for i := len(seen) - 1; i >= 0; i-- {
+		m := d.Plan.Members[i]
 		r, err := s.memberStatus(ctx, a, m)
+		if err == nil && r.Phase == "prepared" {
+			r, err = s.putMember(ctx, a, m, "execute")
+			if errors.Is(err, ErrFamilyPending) {
+				r, err = s.memberStatus(ctx, a, m)
+			}
+		}
 		if err == nil {
 			seen[i] = r
 		} else {
 			seen[i] = api.MemberReceipt{Participant: who(a, m), Phase: "unavailable"}
 		}
 	}
-	var r api.LifecycleCloseResult
-	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
-		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+	key := api.OperationKey{Incarnation: a.Plan.Incarnation, ID: a.ID}
+	return closeTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		if err := s.store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 			return err
 		}
 		latest, err := readClose(tx.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, nil)
 		if err != nil {
 			return err
 		}
-		r = latest
+		r := latest
 		if latest.Phase == "closed" && latest.ParentCleanup != "pending" {
 			return nil
 		}
 		complete := true
-		r.Phase = "closing"
 		r.ParentCleanup = ""
 		for i := range seen {
 			if len(latest.Members) == len(seen) {
 				old := latest.Members[i]
 				switch old.Phase {
-				case "closed", "refused", "observed_ended", "partial":
+				case "closed", "refused":
 					if seen[i].Phase == old.Phase && !seen[i].Historical {
 						old.ParentCleanup = seen[i].ParentCleanup
 					}
@@ -66,7 +142,7 @@ func (s *CloseService) progress(ctx context.Context, key api.OperationKey, owner
 				complete = false
 			}
 			switch seen[i].Phase {
-			case "refused", "unresolved", "unavailable", "observed_ended", "partial":
+			case "refused", "unresolved", "unavailable":
 				r.Phase = "unresolved"
 			}
 		}
@@ -76,8 +152,4 @@ func (s *CloseService) progress(ctx context.Context, key api.OperationKey, owner
 		}
 		return updateClose(ctx, tx, key, r)
 	})
-	if errors.Is(err, ErrGated) || errors.Is(err, ErrIncarnation) {
-		return prior, nil
-	}
-	return r, err
 }

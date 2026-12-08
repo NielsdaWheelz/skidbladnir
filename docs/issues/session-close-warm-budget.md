@@ -1,0 +1,7 @@
+# stock codex close misses the warm budget
+
+the macbook managed codex personal fixture closed the exact selected conversation and kept a separate stock sibling alive in ten consecutive trials. the candidate was `99f310a8acc0a5fe2343d984e46333df10d81df9`. every trial missed 400 ms before the host and browser were even involved. the worker socket request, proof read and worker exit took 419.2–484.3 ms. this is a failure of the release gate, not a percentile estimate or a cold-path allowance.
+
+the fixture ran directly against the release worker protocol and stock provider under the dev-server rehearsal runner. it used idle throwaway conversations and verified the reply, exact receipt, worker exit and surviving sibling for every trial. android lint and build passed on that snapshot. its go compile had separate source errors corrected after the snapshot.
+
+resolve by timing native shutdown, durable receipt, worker custody release and client rendering separately. then repeat the complete warmed journeys for all advertised paths, including ten interleaved sibling checks, without relaxing the deadline or claiming success from UI removal alone. the macbook evidence is `~/.local/state/dev-server/evidence/skid-session-close-refactor-20261208/stock.txt`. reopened sha256 is `c3b96a3b2fe648d423c3aca0c8a7d2353f9599f708e377cbabf8f76978b25de2`. rehearsal checkout cleanup was confirmed separately.

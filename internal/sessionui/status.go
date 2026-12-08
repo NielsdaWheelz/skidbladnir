@@ -14,8 +14,9 @@ import (
 
 type statusForeground interface{ foregroundStatus() }
 type statusQuestion struct {
-	text, yes string
-	bodyFits  bool
+	text, yes   string
+	bodyFits    bool
+	consequence string
 }
 type statusWorking struct{ text string }
 type statusResize struct{ text string }
@@ -29,7 +30,7 @@ func (q statusQuestion) prompt() string {
 }
 
 func (q statusQuestion) fits(width int) bool {
-	return q.bodyFits && ansi.StringWidth(q.prompt()) <= width
+	return q.bodyFits && max(ansi.StringWidth(q.prompt()), ansi.StringWidth(q.consequence)) <= width
 }
 
 type statusResult interface{ resultStatus() }

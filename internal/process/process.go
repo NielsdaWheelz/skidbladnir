@@ -107,6 +107,17 @@ func ObserveForegroundEnvironment(terminalPID PID, expected Observation) (map[st
 	return environment, readErr
 }
 
+func ObserveForegroundArguments(terminalPID PID, expected Observation) ([]string, error) {
+	arguments, err := observeArguments(expected.PID)
+	if after, err := ObserveForeground(terminalPID); err != nil || after != expected {
+		return nil, ErrForegroundMismatch
+	}
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(arguments), "\x00"), "\x00"), nil
+}
+
 // ObserveCurrentDirectory reads pid's cwd, then requires pid to still equal
 // expected, the caller's fresh sample. A stable missing cwd is the read error.
 func ObserveCurrentDirectory(pid PID, expected Observation) (string, error) {

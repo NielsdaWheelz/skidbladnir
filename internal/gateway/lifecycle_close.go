@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-
 	"encoding/base64"
 	"net/http"
 	"net/url"
@@ -11,11 +10,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
-
-type lifecycleDecisionCommand struct {
-	Attempt  api.CloseAttempt `json:"attempt" required:"true"`
-	Decision string           `json:"decision" required:"true"`
-}
 
 type lifecycleParticipantCommand struct {
 	Participant api.CloseParticipant `json:"participant" required:"true"`
@@ -33,7 +27,6 @@ func (g *Gateway) registerLifecycleClose() {
 	g.routes.HandleFunc("PUT /v2/closes/{op}", g.lifecycleClose)
 	g.routes.Handle("GET /v2/instances/{instance}/family", endpoint{HandlerFunc: g.lifecycleFamily, query: true})
 	g.routes.Handle("GET /v2/plans/{plan}", endpoint{HandlerFunc: g.lifecyclePlan, query: true})
-	g.routes.HandleFunc("PUT /v2/plans/{plan}/attempts/{attempt}/decision", g.lifecycleDecision)
 	g.routes.Handle("GET /v2/plans/{plan}/participants/{instance}", endpoint{HandlerFunc: g.lifecycleParticipant, query: true})
 	g.routes.HandleFunc("PUT /v2/plans/{plan}/participants/{instance}", g.lifecycleParticipant)
 	g.routes.Handle("GET /v2/instances/{instance}/admissions/{admission}", endpoint{HandlerFunc: g.lifecycleAdmission, query: true})
@@ -42,7 +35,8 @@ func (g *Gateway) registerLifecycleClose() {
 	g.routes.HandleFunc("PUT /v2/admissions/{admission}", g.lifecycleBirth)
 	if g.lifecycle != nil && g.sessions != nil {
 		caps := g.lifecycle.Capabilities()
-		g.closes = &lifecycle.CloseService{Store: g.lifecycle, Host: caps.Host, Enrollment: caps.Enrollment, Runtime: g.sessions, Peers: g.peers}
+		g.closes = lifecycle.NewCloseService(g.lifecycle, g.sessions, g.peers)
+		g.closeWake = make(chan struct{}, 1)
 		g.launches.ParentProof = func(ctx context.Context, admission api.ChildAdmission) (api.ChildDisposition, error) {
 			if admission.Parent.Address.Host == caps.Host {
 				return g.closes.ChildStatus(ctx, admission)
@@ -96,6 +90,12 @@ func (g *Gateway) lifecycleClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := g.closes.Put(r.Context(), owner, key, command)
+	if err == nil && command.Kind == "confirm" && result.Phase == "closing" {
+		select {
+		case g.closeWake <- struct{}{}:
+		default:
+		}
+	}
 	if command.Target != nil {
 		result.Root = command.Target.Address
 	} else if result.Attempt != nil {
@@ -127,11 +127,6 @@ func (g *Gateway) lifecyclePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	if r.URL.RawQuery == "" {
-		result, err := g.closes.Plan(r.Context(), key)
-		replyLifecycle(w, result, err)
-		return
-	}
 	a, ok := lifecycleQuery[api.CloseAttempt](w, r)
 	if !ok {
 		return
@@ -141,19 +136,6 @@ func (g *Gateway) lifecyclePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := g.closes.Decision(r.Context(), a)
-	replyLifecycle(w, result, err)
-}
-
-func (g *Gateway) lifecycleDecision(w http.ResponseWriter, r *http.Request) {
-	command, ok := decodeJSON[lifecycleDecisionCommand](w, r)
-	if !ok {
-		return
-	}
-	if command.Attempt.Plan.String() != r.PathValue("plan") || command.Attempt.ID != r.PathValue("attempt") {
-		writeError(w, errorInvalidRequest)
-		return
-	}
-	result, err := g.closes.Decide(r.Context(), command.Attempt, command.Decision)
 	replyLifecycle(w, result, err)
 }
 
@@ -180,6 +162,10 @@ func (g *Gateway) lifecycleParticipant(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		result, err := g.closes.ParticipantStatus(r.Context(), member)
 		replyLifecycle(w, result, err)
+		return
+	}
+	if g.lifecycleOwner(r) != member.Attempt.Root.Enrollment {
+		writeLifecycleError(w, lifecycle.ErrLaunchOwner)
 		return
 	}
 	result, err := g.closes.Participant(r.Context(), member, action)

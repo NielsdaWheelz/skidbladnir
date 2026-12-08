@@ -600,7 +600,7 @@ internal fun CloseConfirmation(
     onConfirm: () -> Unit,
     terminalInput: Boolean = false,
 ) {
-    val verb = if (state.target.session.managed) MANAGED_CLOSE_ACTION else if (state.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION
+    val verb = CLOSE_SESSION_ACTION
     // No ornament near destructive surfaces: the cut-corner shape only.
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -611,7 +611,7 @@ internal fun CloseConfirmation(
             Text(if (count > 1) {
                 val hosts = members.distinctBy { it.target.address.host }.size
                 "$verb: ${members.first().name} and all ${count - 1} ${if (count == 2) "descendant" else "descendants"} on $hosts ${if (hosts == 1) "machine" else "machines"}?"
-            } else closeConfirmationTitle(state.machine.label, state.target, state.terminalOnly))
+            } else closeConfirmationTitle(state.machine.label, state.target))
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -619,12 +619,10 @@ internal fun CloseConfirmation(
                     state.pending -> "$verb in progress…"
                     state.operation != null -> "closure unconfirmed · check the original close"
                     !actionAdmissible -> "${state.machine.label.text} inventory is not fresh. cancel and check again."
-                    state.plan == null || state.plan.members.size == 1 -> closeConfirmationBody(state.machine.label, state.target, state.terminalOnly)
-                    state.terminalOnly -> "close these sessions, descendants first, without sending interrupts."
-                    else -> "send an interrupt to each captured pane, descendants first. close its session only after the write is confirmed and that pane is still selected."
+                    else -> closeConsequence(state.plan != null || state.target.session.agent?.provider == AgentProvider.Codex)
                 })
                 if (state.plan != null && state.plan.members.size > 1) {
-                    state.plan.members.forEach { member -> Text(member.name + " on " + member.target.address.host.encoded, fontFamily = NidavellirType.Data) }
+                    state.planLabels.forEach { name -> Text(name, fontFamily = NidavellirType.Data) }
                 }
             }
         },
@@ -716,7 +714,7 @@ internal fun CloseReport(detail: CloseDetail, controller: SkidbladnirController)
         text = {
             key(detail.id) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (detail.root.conversationId != null) MANAGED_CLOSE_ACTION else if (detail.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION)
+                    Text(CLOSE_SESSION_ACTION)
                     detail.summary.forEach { Text(it) }
                 }
             }
