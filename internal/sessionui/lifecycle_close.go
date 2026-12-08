@@ -236,7 +236,11 @@ func (m *model) finishClose(d *branchDialog, notice statusResult, retired []api.
 	if m.fold.branch == d {
 		m.fold = fold{}
 	}
-	m.status.finish(d.operation, notice)
+	// A closing receipt releases the view while its original status operation
+	// waits for the observation that settles the effect.
+	if !d.lifecycle.closing {
+		m.status.finish(d.operation, notice)
+	}
 	m.settleClosingVisit(d, retired)
 }
 
