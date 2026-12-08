@@ -10,9 +10,13 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-func QualifiedFirstInput(ctx context.Context, digest string) bool {
+func FirstInputPin(ctx context.Context) string {
 	answer, err := exec.CommandContext(ctx, "provider-runtime-agy-assignment", "--first-input-pin").Output()
-	return err == nil && string(answer) == digest+"\n"
+	pin, terminated := strings.CutSuffix(string(answer), "\n")
+	if err != nil || !terminated || !api.ValidSHA256(pin) {
+		return ""
+	}
+	return pin
 }
 
 func (s Sample) Ready() bool {

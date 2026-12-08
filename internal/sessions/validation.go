@@ -155,12 +155,26 @@ func (manager *Manager) nativeCommand(ctx context.Context, profile agentruntime.
 			options = append(options, opt.name, *opt.value)
 		}
 	}
+	var firstInputPin chan string
+	if input.nativeFirstInput {
+		check, cancel := context.WithCancel(ctx)
+		defer cancel()
+		firstInputPin = make(chan string, 1)
+		go func() { firstInputPin <- agynative.FirstInputPin(check) }()
+	}
 	native, digest, err := manager.checkNative(ctx, profile, options)
 	if err != nil {
 		return "", err
 	}
-	if input.nativeFirstInput && !agynative.QualifiedFirstInput(ctx, digest) {
-		return "", newSessionError(ErrorProfileUnknown, "native_first_input_unavailable")
+	if firstInputPin != nil {
+		var pin string
+		select {
+		case pin = <-firstInputPin:
+		case <-ctx.Done():
+		}
+		if pin != digest {
+			return "", newSessionError(ErrorProfileUnknown, "native_first_input_unavailable")
+		}
 	}
 	launch := append([]string{manager.launchRouter, "launch-native", string(profile.Key), "antigravity", profile.Home, native, digest}, options...)
 	for i, arg := range launch {
