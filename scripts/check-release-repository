@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# usage: check-release-repository {immutable | run SOURCE_SHA}
+# usage: check-release-repository {immutable | run SOURCE_SHA [release/v0.40]}
 # proves the github side of a release: the original public repository, then either
-# immutable releases or a successful push verify run on main for exactly SOURCE_SHA,
+# immutable releases or a successful verify push run on the selected release line,
 # whose id `run` prints.
 repo='NielsdaWheelz/skidbladnir'
 repo_id=1386409483
-[[ "${1:-}" == immutable || "${1:-}" == run ]] || {
-  printf 'usage: %s {immutable|run SOURCE_SHA}\n' "$0" >&2
+branch="${3:-main}"
+[[ "${1:-}" == immutable && "$#" -eq 1 ||
+   "${1:-}" == run && "${2:-}" =~ ^[0-9a-f]{40}$ && "$#" -le 3 &&
+     ( "$branch" == main || "$branch" == release/v0.40 ) ]] || {
+  printf 'usage: %s {immutable|run SOURCE_SHA [release/v0.40]}\n' "$0" >&2
   exit 64
 }
 
@@ -29,16 +32,16 @@ if [[ "$1" == immutable ]]; then
     exit 1
   }
 else
-  run_id="$(gh run list --repo "$repo" --workflow verify.yml --branch main --event push --commit "$2" \
+  run_id="$(gh run list --repo "$repo" --workflow verify.yml --branch "$branch" --event push --commit "$2" \
     --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
   [[ "$run_id" =~ ^[1-9][0-9]*$ ]] || {
     printf 'No successful verify run exists for source SHA %s\n' "$2" >&2
     exit 1
   }
   gh api --method GET "repos/$repo/actions/runs/$run_id" |
-    jq -e --arg sha "$2" --argjson id "$repo_id" '
+    jq -e --arg sha "$2" --arg branch "$branch" --argjson id "$repo_id" '
       .repository.id == $id and .head_repository.id == $id and
-      .head_sha == $sha and .head_branch == "main" and
+      .head_sha == $sha and .head_branch == $branch and
       .event == "push" and .status == "completed" and
       .conclusion == "success" and
       (.path | test("(^|/)\\.github/workflows/verify\\.yml(@.*)?$"))

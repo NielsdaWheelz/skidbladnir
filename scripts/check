@@ -91,12 +91,17 @@ case "$gate" in
     fi
     ;;
   published-release)
-    [[ "$#" -eq 2 ]] || {
-      printf 'usage: scripts/check published-release TAG SOURCE_SHA\n' >&2
+    [[ "$#" -ge 2 && "$#" -le 3 ]] || {
+      printf 'usage: scripts/check published-release TAG SOURCE_SHA [release/v0.40]\n' >&2
       exit 64
     }
     published_tag="$1"
     published_sha="$2"
+    published_branch="${3:-main}"
+    [[ "$published_branch" == main || "$published_branch" == release/v0.40 && "$published_tag" == v0.40.* ]] || {
+      printf 'The v0.40 maintenance branch can only release v0.40 patches.\n' >&2
+      exit 64
+    }
     "$repo_dir/scripts/check-release" --android-version "$published_tag" >/dev/null || {
       printf 'Published release tag is not canonical.\n' >&2
       exit 1
@@ -212,10 +217,10 @@ case "$gate" in
       printf 'Upstream does not pin the exact public tag, source, and all five asset digests.\n' >&2
       exit 1
     }
-    "$repo_dir/scripts/check-release-repository" run "$published_sha" >/dev/null
+    "$repo_dir/scripts/check-release-repository" run "$published_sha" "$published_branch" >/dev/null
     ;;
   '')
-    printf 'usage: %s {static|verify [all|host|android|none]|published-release TAG SOURCE_SHA}\n' "$0" >&2
+    printf 'usage: %s {static|verify [all|host|android|none]|published-release TAG SOURCE_SHA [release/v0.40]}\n' "$0" >&2
     exit 64
     ;;
   *)
