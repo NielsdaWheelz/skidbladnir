@@ -173,9 +173,9 @@ func (m *Manager) CheckPredecessorHandoffs() error {
 		return err
 	}
 	for _, path := range paths {
-		id, _ := strings.CutPrefix(path.Name(), "handoff-")
+		id, prefixed := strings.CutPrefix(path.Name(), "handoff-")
 		id, ok := strings.CutSuffix(id, ".json")
-		if !ok || !api.ValidUUID(id) {
+		if !prefixed || !ok || !api.ValidUUID(id) {
 			continue
 		}
 		h, err := m.handoffByID(id)
