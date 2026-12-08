@@ -31,12 +31,11 @@ func (gateway *Gateway) observeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	observedAt := time.Now().UTC()
-	protocol := r.Header.Get(api.StatusProtocolHeader)
-	if !in.Matches(apiSession(session, protocol)) {
+	row := apiSession(gateway.agents.EnrichCreated(ctx, session), r.Header.Get(api.StatusProtocolHeader))
+	if !in.Matches(row) {
 		writeError(w, errorTerminalTargetChanged)
 		return
 	}
-	row := apiSession(gateway.agents.EnrichCreated(ctx, session), protocol)
 	if session.TmuxID != "" {
 		if err := gateway.sessions.ResolveSession(ctx, session.TmuxID, session.IdentityToken); err != nil {
 			writeError(w, terminalFailure(err))
