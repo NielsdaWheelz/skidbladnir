@@ -273,6 +273,12 @@ func (client Client) pasteFirstInput(ctx context.Context, owner RawOwner, pid in
 		target.StoreIncarnation = string(incarnation)
 	}
 	return raw.withPasteBuffer(ctx, target, text, func(paste string) error {
+		if holdUntilProof != "" {
+			observed, err := processinfo.Observe(processinfo.PID(pid))
+			if err != nil || string(observed.StartIdentity) != holdUntilProof {
+				return ErrTargetChanged
+			}
+		}
 		if err := verify(); err != nil {
 			return err
 		}
@@ -288,10 +294,6 @@ func (client Client) pasteFirstInput(ctx context.Context, owner RawOwner, pid in
 				return commandText("if-shell", "-F", "-t", target.PaneID, guard, action, commandText("display-message", "-p", "-l", inputUnavailableMarker))
 			}
 			if holdUntilProof != "" {
-				observed, err := processinfo.Observe(processinfo.PID(pid))
-				if err != nil || string(observed.StartIdentity) != holdUntilProof {
-					return ErrTargetChanged
-				}
 				enter += " ; " + step(commandText("select-pane", "-d", "-t", target.PaneID))
 			}
 			paste = step(paste + " ; " + step(enter))
