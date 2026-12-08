@@ -321,6 +321,14 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 	if err == nil && (action == "prepare" && prior.Phase == "prepared" || action == "abort" && prior.Phase == "aborted" || action == "execute" && prior.Phase != "prepared") {
 		return prior, nil
 	}
+	if _, imported := m.Target.Binding.(api.ImportedBinding); imported && action == "prepare" {
+		check, ok := s.Runtime.(interface {
+			CanCloseImported(context.Context, api.LiveTarget, string) bool
+		})
+		if !ok || !check.CanCloseImported(ctx, m.Target, m.Mode) {
+			return r, ErrFamilyChanged
+		}
+	}
 	admission := s.allowMember(ctx, action, d, m)
 	if admission != nil && !errors.Is(admission, errChildRefused) {
 		return r, admission
@@ -349,15 +357,17 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 			}
 			r.Phase = "aborted"
 		case "prepare":
-			if _, imported := m.Target.Binding.(api.ImportedBinding); imported {
-				return ErrFamilyChanged
-			}
 			if !missing {
 				if prior.Phase != "prepared" {
 					return ErrCloseConflict
 				}
 				r = prior
 				return nil
+			}
+			if _, managed := m.Target.Binding.(api.ManagedBinding); !managed {
+				if _, err := closeProvider(ctx, tx, m.Target); err != nil {
+					return err
+				}
 			}
 			node, err := s.family(ctx, tx, m.Target)
 			if err != nil {
@@ -435,7 +445,9 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 			return err
 		}
 		r.Phase, r.ParentCleanup = result.Phase, result.ParentCleanup
-		if effect.Terminal == "not_sent" && effect.Interrupt == "written" {
+		if effect.Terminal == "observed_ended" && effect.ExitProof != "" {
+			r.Phase = "observed_ended"
+		} else if effect.Terminal == "not_sent" && effect.Interrupt == "written" {
 			r.Phase = "partial"
 		}
 		r.Effect = result.Effect

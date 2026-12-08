@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -66,9 +67,32 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		}
 		return api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed", ExitProof: server.SessionToken(target.TmuxID) + "/" + b.Pane + "/" + b.Generation}
 	case api.ImportedBinding:
-		// tmux exposes the live pane pid but cannot test the process birth in a
-		// synchronous queue predicate. A userspace precheck would leave a race.
-		return api.CloseEffect{Phase: "refused", Reason: "imported_close_guard_unavailable", Terminal: "not_sent"}
+		bound, err := m.importedClose(ctx, t, mode)
+		if err != nil {
+			reason := "terminal_changed"
+			if errors.Is(err, tmux.ErrAttachmentCapabilityMissing) {
+				reason = "imported_close_guard_unavailable"
+			}
+			return api.CloseEffect{Phase: "refused", Reason: reason, Terminal: "not_sent"}
+		}
+		interrupt, terminal := m.tmux.CloseImportedSession(ctx, bound, effectID, string(t.Address.Instance))
+		outcome := api.CloseEffect{Phase: "unresolved", Interrupt: interrupt, Terminal: terminal}
+		switch {
+		case terminal == "closed":
+			return importedCloseEvidence(b, mode)
+		case terminal == "unknown":
+			outcome.Reason = "terminal_reply_lost"
+		case interrupt == "unknown":
+			outcome.Reason = "interrupt_reply_lost"
+		case interrupt == "written":
+			outcome.Reason = "terminal_changed_after_interrupt"
+			if proof, err := m.ObserveNativeExit(ctx, b); err == nil && proof != "" {
+				outcome.Terminal, outcome.ExitProof = "observed_ended", proof
+			}
+		default:
+			outcome.Phase, outcome.Reason = "refused", "terminal_changed"
+		}
+		return outcome
 	case api.ManagedBinding:
 		if mode != "managed" || provider == "" {
 			break
@@ -145,6 +169,37 @@ func (m *Manager) ObserveCloseTarget(ctx context.Context, key api.OperationKey, 
 			e.Interrupt = "written"
 		}
 		return e, true
+	case api.ImportedBinding:
+		native, ok := t.BindingTarget()
+		if !ok {
+			return api.CloseEffect{}, false
+		}
+		server, err := parseLifetime(native.TmuxID, native.IdentityToken)
+		if err != nil {
+			return api.CloseEffect{}, false
+		}
+		instance := string(t.Address.Instance)
+		value, _ := m.tmux.ReadCloseMarker(ctx, server, effectID, instance)
+		switch value {
+		case "closed":
+			return importedCloseEvidence(b, mode), true
+		case "", "revoked":
+			if m.tmux.RevokeUnarmedClose(ctx, server, effectID, instance) {
+				return api.CloseEffect{Phase: "refused", Reason: "close_revoked_before_effect", Terminal: "not_sent"}, true
+			}
+		}
+		if proof, err := m.ObserveNativeExit(ctx, b); err == nil && proof != "" {
+			e := api.CloseEffect{Phase: "unresolved", Reason: "close_attribution_unknown", Terminal: "observed_ended", ExitProof: proof}
+			if value == "interrupted" {
+				e.Interrupt = "written"
+			} else if mode == "interrupt" {
+				e.Interrupt = "unknown"
+			}
+			return e, true
+		}
+		if value == "interrupted" {
+			return api.CloseEffect{Phase: "unresolved", Reason: "terminal_reply_lost", Interrupt: "written", Terminal: "unknown"}, true
+		}
 	case api.ManagedBinding:
 		w, err := m.readWriter(api.AgentConversation{Provider: provider, Account: b.Account, Thread: b.Conversation})
 		if err != nil || w.PID <= 0 || w.Start == "" {
@@ -185,4 +240,39 @@ func (m *Manager) waitRawExit(ctx context.Context, generation string) bool {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+}
+
+func (m *Manager) importedClose(ctx context.Context, t api.LiveTarget, mode string) (tmux.ImportedCloseTarget, error) {
+	native, ok := t.BindingTarget()
+	if !ok || native.Root == "" || mode != "terminal" && mode != "interrupt" {
+		return tmux.ImportedCloseTarget{}, tmux.ErrTargetChanged
+	}
+	server, err := parseLifetime(native.TmuxID, native.IdentityToken)
+	if err != nil {
+		return tmux.ImportedCloseTarget{}, err
+	}
+	if err := m.requireManagedLifetime(ctx, server); err != nil {
+		return tmux.ImportedCloseTarget{}, err
+	}
+	pidText, _, _ := strings.Cut(native.Root, ".")
+	pid, err := strconv.Atoi(pidText)
+	if err != nil {
+		return tmux.ImportedCloseTarget{}, err
+	}
+	return m.tmux.ResolveImportedClose(ctx, tmux.PaneTarget{Server: server, SessionID: native.TmuxID, PaneID: native.PaneID, Root: native.Root, ProcessID: pid}, mode == "interrupt")
+}
+
+func (m *Manager) CanCloseImported(ctx context.Context, t api.LiveTarget, mode string) bool {
+	bound, err := m.importedClose(ctx, t, mode)
+	return err == nil && m.tmux.CheckImportedClose(ctx, bound)
+}
+
+// The terminal is the registered surface. The synchronous kill proves exit of
+// that exact session and pane. Descendant jobs can survive losing their pty.
+func importedCloseEvidence(b api.ImportedBinding, mode string) api.CloseEffect {
+	e := api.CloseEffect{Phase: "closed", Terminal: "closed", ExitProof: "tmux_session_closed/" + b.Session + "/" + b.Pane + "/" + b.Birth}
+	if mode == "interrupt" {
+		e.Interrupt = "written"
+	}
+	return e
 }

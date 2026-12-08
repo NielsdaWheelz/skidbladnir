@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -158,6 +159,10 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			r = api.LifecycleCloseResult{Phase: "refused", Reason: "runtime_unavailable"}
 		default:
 			provider, err = closeProvider(ctx, tx, *cmd.Target)
+			if errors.Is(err, errNativeCloseCustody) {
+				r = api.LifecycleCloseResult{Phase: "refused", Reason: "native_writer_custody_unverified"}
+				break
+			}
 			if err != nil {
 				return err
 			}
@@ -251,8 +256,10 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, e api.
 		if _, err = tx.ExecContext(ctx, "UPDATE instance SET phase='ended',exit_proof=? WHERE id=?", e.ExitProof, id); err != nil {
 			return r, err
 		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM writer_claim WHERE instance=?", id); err != nil {
-			return r, err
+		if _, managed := target.Binding.(api.ManagedBinding); managed {
+			if _, err = tx.ExecContext(ctx, "DELETE FROM writer_claim WHERE instance=?", id); err != nil {
+				return r, err
+			}
 		}
 		res, err := tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended' WHERE child_instance=? AND phase='opened'", id)
 		if err != nil {
@@ -281,9 +288,20 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, e api.
 	return r, err
 }
 
+var errNativeCloseCustody = fmt.Errorf("%w: native provider writer exit cannot be proved by terminal close", ErrFamilyPending)
+
 func closeProvider(ctx context.Context, tx *sql.Tx, t api.LiveTarget) (string, error) {
 	b, ok := t.Binding.(api.ManagedBinding)
 	if !ok {
+		// A native job can survive losing its terminal. The provider claim
+		// must not be released solely because its pane or raw server exited.
+		var held bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM writer_claim WHERE instance=?)", t.Address.Instance).Scan(&held); err != nil {
+			return "", err
+		}
+		if held {
+			return "", errNativeCloseCustody
+		}
 		return "", nil
 	}
 	var provider string
