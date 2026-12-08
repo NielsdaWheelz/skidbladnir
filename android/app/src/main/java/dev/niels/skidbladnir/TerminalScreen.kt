@@ -291,10 +291,15 @@ private suspend fun startTerminalRenderer(context: Context): WebViewStartUpResul
             }
         }
     }.build()
-    WebViewCompat.startUpWebView(context, config, object : WebViewOutcomeReceiver<WebViewStartUpResult, WebViewStartupException> {
+    val receiver = object : WebViewOutcomeReceiver<WebViewStartUpResult, WebViewStartupException> {
         override fun onResult(result: WebViewStartUpResult) { startup.complete(result) }
         override fun onError(error: WebViewStartupException) { startup.complete(null) }
-    })
+    }
+    try {
+        WebViewCompat.startUpWebView(context, config, receiver)
+    } catch (_: RuntimeException) {
+        return null
+    }
     return startup.await()
 }
 
