@@ -24,10 +24,7 @@ import kotlinx.serialization.Serializable
         val credential = api.paired(machine)
         if (operation != null && enrollment != authority.enrollment) throw ReviewCallFailure(null, "Fork host enrollment changed · select the conversation again")
         if (operation == null && predecessor) {
-            val digest = sha256(("skid workflow predecessor lifecycle namespace\u0000" + machine.encoded).encodeToByteArray())
-            val namespace = listOf(digest.substring(0, 8), digest.substring(8, 12), digest.substring(12, 16),
-                digest.substring(16, 20), digest.substring(20, 32)).joinToString("-")
-            val historical = LifecycleOperationKey(namespace, id)
+            val historical = requireNotNull(LifecycleOperationKey.predecessor(machine, id))
             when (val result = GatewayClient.passageForkLaunch(credential, authority, this, historical, null, observe = true, retryUnobserved = false)) {
                 is GatewayResult.Success -> return result.value
                 is GatewayResult.Failure -> {

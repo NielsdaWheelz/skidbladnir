@@ -35,7 +35,9 @@ internal const val FORGE_ENROLLMENT_CHANGED = "profile enrollment changed · cho
     val parent: SessionLifetime?,
     val scratch: Boolean,
     val newWorktree: Boolean,
-)
+) {
+    fun observationKey() = LifecycleOperationKey.parse(launchId) ?: LifecycleOperationKey.predecessor(machine, launchId)
+}
 
 internal data class ForgeDraft(
     val machineHandle: MachineHandle,

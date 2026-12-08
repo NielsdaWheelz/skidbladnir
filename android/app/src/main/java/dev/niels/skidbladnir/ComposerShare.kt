@@ -148,6 +148,17 @@ internal class ComposerShares(context: Context) {
         true
     }
 
+    // Called after observing the historical receipt and its exact live page.
+    fun scopeForge(share: ComposerShare, operation: LifecycleOperationKey): ComposerShare = synchronized(records) {
+        val dir = directory(share.id)
+        val pin = share.forge
+        if (pin == null || pin.observationKey() != operation || read(dir) != share)
+            throw ReviewCallFailure(null, "Shared draft changed · check launch again")
+        val scoped = share.copy(forge = pin.copy(launchId = operation.toString()))
+        write(dir, scoped)
+        scoped
+    }
+
     fun remove(share: ComposerShare): Unit = synchronized(records) {
         val dir = directory(share.id)
         val trash = File(root, ".removed-${share.id}")

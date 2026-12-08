@@ -1554,12 +1554,13 @@ internal class SkidbladnirController(
         }
         val authority = machine?.inventory?.lastSnapshot()?.lifecycleAuthority ?: return
         val launchKey = forge.launchId?.let {
-            LifecycleOperationKey.parse(it) ?: run {
+            (share?.forge?.observationKey() ?: LifecycleOperationKey.parse(it)) ?: run {
                 updateForge { active -> active.copy(failure = ForgeFailure.Unresolved("The previous launch belongs to the older gateway protocol.")) }
                 return
             }
         } ?: LifecycleOperationKey(authority.storeIncarnation, shownTrust?.selection?.launchId ?: reviewId())
-        val launchId = launchKey.toString()
+        val launchId = forge.launchId ?: launchKey.toString()
+        val historicalShare = launchId != launchKey.toString()
         val parentChoice = draft.parent
         val parentState = parentChoice?.let { machines[it.lifetime.machine] }
         val parentAuthority = parentState?.inventory?.lastSnapshot()?.lifecycleAuthority
@@ -1572,7 +1573,7 @@ internal class SkidbladnirController(
             return
         }
         val parentAuthorityPinned = parentAuthority?.storeIncarnation
-        val placement = if (parentTarget != null && parentAuthorityPinned != null) LifecycleChildAdmission(
+        val placement = if (!historicalShare && parentTarget != null && parentAuthorityPinned != null) LifecycleChildAdmission(
             launchKey.id, parentTarget, parentAuthorityPinned, handle, authority.enrollment, launchKey,
         ) else null
         val parentCredential = placement?.let { machines.credential(it.parent.address.host) }
@@ -1651,7 +1652,7 @@ internal class SkidbladnirController(
                 }
                 is GatewayResult.Failure -> {
                     val failure = result.failure
-                    if (failure is GatewayFailure.Api && (gatewayRefusedBeforeDispatch(failure) || failure.dispatch == MutationDispatch.PartiallyApplied)) {
+                    if (!historicalShare && failure is GatewayFailure.Api && (gatewayRefusedBeforeDispatch(failure) || failure.dispatch == MutationDispatch.PartiallyApplied)) {
                         if (share != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
