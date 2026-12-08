@@ -16,6 +16,7 @@ type LaunchAuthority struct {
 }
 
 type SubscriberScope string
+type EnrollmentScope string
 
 func UseSelectedLogin() *LaunchAuthority { return &LaunchAuthority{selectedLogin: true} }
 
@@ -107,6 +108,7 @@ type AgentLaunchRequest struct {
 	SelectedRetained bool               `json:"selectedRetained,omitempty"`
 	DefaultsRevision string             `json:"defaultsRevision,omitempty"`
 	ExpectedAccount  string             `json:"expectedAccount,omitempty"`
+	EnrollmentScope  EnrollmentScope    `json:"enrollmentScope,omitempty"`
 	DelegationModes  *DelegationModes   `json:"delegationModes,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
 	RunAs            *LaunchAuthority   `json:"runAs,omitempty"`
@@ -129,6 +131,12 @@ func (r AgentLaunchRequest) ValidInterface() bool {
 		return false
 	}
 	if r.RunAs != nil && !r.RunAs.UsesSelectedLogin() && (!ValidSHA256(string(r.RunAs.account)) || string(r.RunAs.account) != r.ExpectedAccount) {
+		return false
+	}
+	if r.EnrollmentScope != "" && (!r.RunAs.UsesSelectedLogin() || !ValidSHA256(string(r.EnrollmentScope))) {
+		return false
+	}
+	if r.RunAs.UsesSelectedLogin() && r.Conversation == nil && r.ExpectedAccount != "" {
 		return false
 	}
 	if r.RunAs.UsesSelectedLogin() && (r.Parent != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
@@ -157,7 +165,7 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 	return ValidUUID(request.ResumeFrom) && request.ResumeFrom != id && request.Conversation != nil &&
 		request.Profile == "" && request.CWD == "" && request.Model == nil && request.Effort == nil &&
 		request.OptionalTmuxName == nil && request.Objective == nil && request.Group == nil &&
-		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" && request.DefaultsRevision == "" &&
+		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" && request.EnrollmentScope == "" && request.DefaultsRevision == "" &&
 		request.ForkFrom == nil && len(request.AdditionalDirectories) == 0 && !request.TrustAdditionalDirs &&
 		!request.RequireGitProject && request.WorktreeRepositories == nil && request.WorktreeBranch == "" && request.WorktreeBaseRef == "" && !request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
 }

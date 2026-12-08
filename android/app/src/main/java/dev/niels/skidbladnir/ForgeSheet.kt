@@ -187,8 +187,7 @@ private fun ForgeFormContent(
     val managedCheckoutOptions = forge.form.managed && profile?.managed == true && profile.provider != AgentProvider.Antigravity
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
-        profile != null && forge.form.launch in profile.launches &&
-        (retained != null || !forge.form.managed || forge.form.defaults?.effective?.selection?.matches(profile) == true)
+        profile != null && forge.form.launch in profile.launches
 
     SheetForm(actions = {
         WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), trust) {

@@ -147,6 +147,7 @@ private sealed interface LaunchAuthority {
     val conversation: ReviewConversation? = null,
     val forkFrom: ReviewConversation? = null,
     val expectedAccount: String? = null,
+    val enrollmentScope: String? = null,
     val runAs: LaunchAuthority? = null,
     val restoreArchive: Boolean = false,
     val newWorktree: Boolean = false,
@@ -160,6 +161,8 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
     val choice = draft.launch as LaunchChoice.Agent
     val selected = draft.retained
     val fork = selected?.takeIf { draft.newWorktree }
+    val owner = choice.mode == LaunchMode.Managed && draft.parent == null
+    val freshOwner = owner && selected == null
     return productJson.encodeToString(AgentLaunchRequest(
         mode = choice.mode.wire, sessionProtocol = if (choice.mode == LaunchMode.Managed) MANAGED_SESSION_PROTOCOL else "",
         profile = choice.profile.encoded, cwd = draft.cwd,
@@ -167,9 +170,10 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, objective = draft.objective.ifEmpty { null },
         group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
         conversation = selected?.conversation?.takeIf { fork == null }, forkFrom = fork?.conversation,
-        expectedAccount = draft.expectedAccount ?: selected?.conversation?.account,
+        expectedAccount = if (freshOwner) null else draft.expectedAccount ?: selected?.conversation?.account,
+        enrollmentScope = if (freshOwner) draft.expectedAccount else null,
         runAs = when {
-            choice.mode == LaunchMode.Managed && draft.parent == null -> LaunchAuthority.SelectedLogin()
+            owner -> LaunchAuthority.SelectedLogin()
             else -> (draft.expectedAccount ?: selected?.conversation?.account)?.let {
                 LaunchAuthority.Exact(LaunchAuthority.Subscriber(it))
             }

@@ -156,6 +156,9 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 	}
 	if request.Interactive && request.Parent == nil && !request.Delegate {
 		body.RunAs = api.UseSelectedLogin()
+		if request.Conversation == nil && request.ResumeFrom == "" {
+			body.EnrollmentScope, body.ExpectedAccount = api.EnrollmentScope(request.ExpectedAccount), ""
+		}
 	} else if request.ExpectedAccount != "" {
 		body.RunAs = api.PinSubscriber(request.ExpectedAccount)
 	}

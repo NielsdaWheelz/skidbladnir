@@ -1508,7 +1508,6 @@ internal class SkidbladnirController(
             draft.launch !in profile?.launches.orEmpty()) return
         if (share != null && forge.launchId == null &&
             (!forge.form.managed || profile?.managed != true || profile.provider == null || profile.retainedAccountScope.isNullOrBlank())) return
-        if (forge.launchId == null && draft.retained == null && forge.form.managed && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
         if (forge.launchId == null && draft.retained == null && draft.expectedAccount != null && draft.expectedAccount != profile?.accountScope) {
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account changed. Choose the profile again.")) }
             return

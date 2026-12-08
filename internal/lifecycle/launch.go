@@ -348,6 +348,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	var predecessor api.InstanceID
 	if selected.shell != nil {
 		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, key.Incarnation, record.generation.String)
+		permit.Background = owner == backgroundLaunchOwner
 		if err == nil && selected.source != nil {
 			if binding, managed := selected.source.Binding.(api.ManagedBinding); managed {
 				var writer api.ReviewConversation

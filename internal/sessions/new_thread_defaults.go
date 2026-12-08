@@ -105,7 +105,8 @@ func (m *Manager) resolveNewThread(request *api.AgentLaunchRequest) (permission 
 	if s == nil {
 		return "", nil, errors.New("no enrolled profile is available for this new conversation")
 	}
-	if request.ExpectedAccount != "" && request.ExpectedAccount != s.Account {
+	if request.ExpectedAccount != "" && request.ExpectedAccount != s.Account ||
+		request.EnrollmentScope != "" && request.EnrollmentScope != api.EnrollmentScope(s.Account) {
 		return "", nil, errors.New("the selected profile account changed")
 	}
 	if request.Profile != "" || request.Model != nil || request.Effort != nil {

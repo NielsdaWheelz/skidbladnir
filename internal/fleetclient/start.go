@@ -2,6 +2,7 @@ package fleetclient
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -214,24 +215,17 @@ func (client *Client) sendManagedFirstInput(ctx context.Context, request Request
 	ref := birth.Ref.Reference
 	value.InputID = newActionID()
 	value.ReplyAddressIncluded = &included
-	// Readiness may lag birth. Only a live matching view authorizes the one submission.
+	if birth.Live == nil {
+		value.Failure = Failed("SessionIdentityMismatch", "not_sent").Error
+		return success(value)
+	}
+	choice := request.AgentLaunch()
 	for {
-		epoch, expected := "", request.Conversation
-		var err error
-		if birth.Live != nil && birth.Target != nil {
-			var page api.ReviewPage
-			err = client.ReviewLivePage(ctx, *birth.Live, api.ReviewPageRequest{Kind: "conversation", Target: *birth.Target, Latest: true}, &page)
-			if err == nil {
-				epoch, expected = page.Epoch, page.Conversation
-			}
-		} else {
-			var view ManagedView
-			view, err = client.managedView(ctx, ref, expected, "")
-			epoch = view.Epoch
-		}
+		target, epoch, err := client.DraftInputTarget(ctx, ref, choice, *birth.Live)
 		if err == nil {
 			input := client.managedWrite(ctx, Request{
-				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: epoch, Text: text, Conversation: expected, Interactive: request.Interactive,
+				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: epoch, Text: text, ReviewTarget: &target,
+				Interactive: request.Interactive,
 			}, ref)
 			if input.OK {
 				receipt := input.Value.(api.ReviewReceipt)
@@ -242,6 +236,11 @@ func (client *Client) sendManagedFirstInput(ctx context.Context, request Request
 					value.Prompt = "unknown"
 				}
 			}
+			return success(value)
+		}
+		var failure *Failure
+		if errors.As(err, &failure) && (failure.Code == "SessionIdentityMismatch" || failure.Code == "ReviewStale") {
+			value.Failure = failure
 			return success(value)
 		}
 		timer := time.NewTimer(300 * time.Millisecond)

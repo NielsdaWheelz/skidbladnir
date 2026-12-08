@@ -58,7 +58,8 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     var revision by remember { mutableIntStateOf(0) }
     var problem by remember(handle, cwd, explicitProfile) { mutableStateOf<String?>(null) }
     var expanded by remember(handle, cwd, explicitProfile) { mutableStateOf(false) }
-    LaunchedEffect(handle, cwd, explicitProfile, profiles, revision) {
+    LaunchedEffect(expanded, handle, cwd, explicitProfile, profiles, revision) {
+        if (!expanded) return@LaunchedEffect
         problem = null
         try {
             val parameters = buildMap { put("cwd", cwd); explicitProfile?.let { put("profile", it.encoded) } }
@@ -76,6 +77,7 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
             problem = failure.message ?: "Could not read new-thread defaults."
         }
     }
+    TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(if (expanded) "Close new-thread options" else "New-thread options") }
     val report = form.defaults
     if (problem != null) {
         Text(problem.orEmpty(), color = Muted)
@@ -101,7 +103,6 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     if (active?.provider == AgentProvider.Antigravity.name) Text("Antigravity applies its managed sandbox and review policy.", color = Muted)
     else if (form.parent != null) Text("Supervised · parent branch", color = Muted)
     else if (effective.permission.isNotBlank()) Text("${effective.permission} preference · subject to native policy", color = Muted)
-    TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(if (expanded) "Close new-thread options" else "New-thread options") }
     if (!expanded) return
     val scopes = (if (explicitProfile != null) listOf("This launch") else emptyList()) +
         (if (cwd.isNotEmpty()) listOf("This project") else emptyList()) + "This machine"
