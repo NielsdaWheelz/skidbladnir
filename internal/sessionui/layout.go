@@ -520,7 +520,7 @@ func (m *model) tableLines(f frame) []line {
 			}
 		}
 		finished := line{lip, sign}
-		indent := min(node.depth*2, max(0, f.columns.name-3))
+		indent := min(node.depth*2, max(0, f.columns.name-1))
 		if showNames {
 			finished = append(finished, span{text: strings.Repeat(" ", 1+indent)})
 		}
