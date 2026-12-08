@@ -1,5 +1,7 @@
 package dev.niels.skidbladnir
 
+import android.content.Context
+import android.view.View
 import android.view.WindowInsets as PlatformWindowInsets
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,6 +57,18 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.doOnPreDraw
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewOutcomeReceiver
+import androidx.webkit.WebViewStartUpConfig
+import androidx.webkit.WebViewStartUpResult
+import androidx.webkit.WebViewStartupException
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The page exists and is still attachable, so its font and recovery surfaces are live. */
 internal fun terminalPageLive(connection: TerminalUiStatus): Boolean = when (connection) {
@@ -80,6 +95,8 @@ internal fun terminalTextSizeSheet(
 internal fun TerminalScreen(
     state: SkidbladnirUiState.Terminal,
     controller: SkidbladnirController,
+    rendererReady: Boolean,
+    onRendererReady: () -> Unit,
     onDetach: () -> Unit,
 ) {
     var modifiers by remember(state.attempt) { mutableStateOf(TerminalModifiers()) }
@@ -88,6 +105,15 @@ internal fun TerminalScreen(
     val target = state.target
     val pane = state.attempt.rawPane
     val paneAvailable = state.attempt.rawPaneAvailable
+    val view = LocalView.current
+    val startRenderer = !rendererReady && paneAvailable && state.attempt.status == TerminalUiStatus.Preparing
+    LaunchedEffect(state.attempt, view, startRenderer) {
+        if (!startRenderer) return@LaunchedEffect
+        awaitTerminalDraw(view)
+        val started = withTimeoutOrNull(10_000L) { startTerminalRenderer(view.context.applicationContext) }
+        if (started != null) onRendererReady()
+        else state.attempt.reconnectRequired("The terminal renderer could not start.")
+    }
     val openNotice = target.session.openNotice
     val inputAdmissible = state.attempt.rawInputAllowed && terminalInputAdmissible(state.attempt.status, state.attempt.viewport)
     val textSizeSheet = terminalTextSizeSheet(state.textSize, state.attempt.status)
@@ -144,7 +170,7 @@ internal fun TerminalScreen(
                         .weight(1f),
                 ) {
                     val textSize = state.textSize
-                    if (paneAvailable && textSize is TerminalTextSizeState.Ready) {
+                    if (rendererReady && paneAvailable && textSize is TerminalTextSizeState.Ready) {
                         key(state.attempt) {
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
@@ -239,6 +265,37 @@ internal fun TerminalScreen(
     }
     state.rename?.let { RenameSheet(it, state, controller) }
     textSizeSheet?.let { TerminalTextSizeSheet(it, state.attempt.status, controller) }
+}
+
+private suspend fun awaitTerminalDraw(view: View): Unit = suspendCancellableCoroutine { continuation ->
+    val afterDraw = Runnable { continuation.resume(Unit) }
+    // A posted continuation runs after the traversal that paints the native terminal chrome.
+    val listener = view.doOnPreDraw { view.post(afterDraw) }
+    continuation.invokeOnCancellation {
+        listener.removeListener()
+        view.removeCallbacks(afterDraw)
+    }
+    view.invalidate()
+}
+
+private suspend fun startTerminalRenderer(context: Context): WebViewStartUpResult? {
+    val startup = CompletableDeferred<WebViewStartUpResult?>()
+    val executor = Dispatchers.IO.asExecutor()
+    val config = WebViewStartUpConfig.Builder { task ->
+        executor.execute {
+            try {
+                task.run()
+            } catch (_: RuntimeException) {
+                // Older providers can throw in AndroidX's fallback before returning a typed error.
+                startup.complete(null)
+            }
+        }
+    }.build()
+    WebViewCompat.startUpWebView(context, config, object : WebViewOutcomeReceiver<WebViewStartUpResult, WebViewStartupException> {
+        override fun onResult(result: WebViewStartUpResult) { startup.complete(result) }
+        override fun onError(error: WebViewStartupException) { startup.complete(null) }
+    })
+    return startup.await()
 }
 
 // The whole top chrome: one stratum, one row. Detach leads; the rest of the

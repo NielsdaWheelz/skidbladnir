@@ -21,6 +21,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -186,6 +188,7 @@ internal fun SkidbladnirApp(
     onAttachmentPick: (ReviewAttachmentPick) -> Unit,
 ) {
     val state = controller.state
+    val terminalRendererReady = remember { mutableStateOf(false) }
     ComposerEntryDialogs(controller)
     controller.savedComposer?.let { (draft, composer) ->
         SavedComposer(draft, composer, onAttachmentPick, close = { controller.savedComposer = null })
@@ -246,6 +249,8 @@ internal fun SkidbladnirApp(
         is SkidbladnirUiState.Terminal -> TerminalScreen(
             state = state,
             controller = controller,
+            rendererReady = terminalRendererReady.value,
+            onRendererReady = { terminalRendererReady.value = true },
             onDetach = controller::detachToSessions,
         )
     }
