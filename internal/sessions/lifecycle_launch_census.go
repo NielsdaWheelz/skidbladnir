@@ -50,13 +50,24 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 		return nil
 	}
 	known := map[api.SessionBinding]LegacyLaunchProof{}
+	released := map[api.AgentConversation]bool{}
 	for _, w := range writers.Writers {
 		if w.Phase == "active" {
 			if err := claim(w.Conversation, w.NativeThread, w.Binding); err != nil {
 				return nil, err
 			}
 			known[w.Binding] = w
+		} else if w.Phase == "ended" && w.NativeThread != "" {
+			alias := w.Conversation
+			alias.Thread = w.NativeThread
+			released[alias] = true
 		}
+	}
+	for alias := range released {
+		if seenThreads[alias] != nil {
+			return nil, errors.New("the released Claude thread still has a live writer")
+		}
+		seenThreads[alias] = nil // The detached census must check this account and alias too.
 	}
 	server, present, err := m.tmux.InspectServer(ctx)
 	if err != nil {
@@ -127,6 +138,11 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 		scopes[pane.PID] = scope
 		p := m.qualifyLegacyPane(ctx, server.Identity, pane, owners[pane.SessionID], scope, observed, known)
 		if p.Conversation != nil && p.Blocker == "" {
+			alias := *p.Conversation
+			alias.Thread = p.NativeThread
+			if released[alias] {
+				return nil, errors.New("the released Claude thread still has a live terminal writer")
+			}
 			if err := claim(*p.Conversation, p.NativeThread, p.Binding); err != nil {
 				return nil, err
 			}

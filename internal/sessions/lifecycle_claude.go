@@ -11,6 +11,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 // The predecessor is fenced and its worker has exited. The generation and
@@ -52,9 +53,16 @@ func (m *Manager) releasedLegacyClaude(ctx context.Context, w agentWriter) strin
 	if err != nil {
 		return ""
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
 	command := exec.CommandContext(ctx, executables[0], "agents", "--json", "--all")
 	command.Dir = profile.Home
-	command.Env = append(command.Environ(), "CLAUDE_CONFIG_DIR="+profile.Home, "LC_ALL=C")
+	command.Env = []string{"HOME=" + home, "LC_ALL=C", "PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.TempDir()}
+	if profile.Home != filepath.Join(home, ".claude") {
+		command.Env = append(command.Env, "CLAUDE_CONFIG_DIR="+profile.Home)
+	}
 	output, err := command.Output()
 	if err != nil || !claudeRosterConfirmsIdle(output, native) {
 		return ""
@@ -64,15 +72,26 @@ func (m *Manager) releasedLegacyClaude(ctx context.Context, w agentWriter) strin
 	if threadErr != nil || leaseErr != nil || last != native || generation != w.LaunchID {
 		return ""
 	}
+	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
 	return native
 }
 
 func claudeRosterConfirmsIdle(output []byte, native string) bool {
-	var rows []struct {
-		Kind, ID, SessionID, State, Status string
-		PID                                *int
+	var framed json.RawMessage
+	if len(output) > 65536 || strictjson.Decode(output, &framed) != nil {
+		return false
 	}
-	if len(output) > 65536 || json.Unmarshal(output, &rows) != nil || rows == nil {
+	var rows []struct {
+		Kind      string `json:"kind"`
+		ID        string `json:"id"`
+		SessionID string `json:"sessionId"`
+		State     string `json:"state"`
+		Status    string `json:"status"`
+		PID       *int   `json:"pid"`
+	}
+	if json.Unmarshal(framed, &rows) != nil || rows == nil {
 		return false
 	}
 	for _, row := range rows {
