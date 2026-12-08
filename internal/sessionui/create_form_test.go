@@ -56,9 +56,9 @@ func TestCreateFormWalk(t *testing.T) {
 					allowed := formField(field) == f.focus
 					switch f.focus {
 					case formMachine:
-						allowed = allowed || field == int(formDirectory) || field == int(formGroup)
+						allowed = allowed || field == int(formDirectory) || field == int(formGroup) || field == int(formPaths)
 					case formProfile:
-						allowed = allowed || field == int(formInterface) || field == int(formDirectory)
+						allowed = allowed || field == int(formInterface) || field == int(formDirectory) || field == int(formPaths)
 					case formInterface:
 						allowed = allowed || field == int(formDirectory)
 					case formDirectory:
@@ -66,6 +66,12 @@ func TestCreateFormWalk(t *testing.T) {
 					}
 					if !allowed {
 						fail("settlement changed an unrelated value")
+					}
+				}
+				if f.machine.Handle != next.machine.Handle || f.agent().profile != next.agent().profile {
+					if len(next.extraDirs.selected()) != 0 || len(next.worktreeRepos.selected()) != 0 ||
+						next.extraDirs.pending != "" || next.worktreeRepos.pending != "" || next.trustedExtraDirs != (retainedScope{}) {
+						fail("changed scope kept directory consent")
 					}
 				}
 				if f.focus < formName && f.fieldPresent(w, f.focus) {

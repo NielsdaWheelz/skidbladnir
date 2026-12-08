@@ -481,7 +481,14 @@ func (m *model) compactionWindow(save bool) tea.Cmd {
 func (m *model) newThreadEditorKeys() []key {
 	v := m.form.defaults
 	e := v.editor
+	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
+		m.form.defaults = nil
+		return nil
+	}}
 	if e.waiting {
+		if v.page.DefaultsRevision == "" {
+			return []key{back}
+		}
 		return nil
 	}
 	if w := e.window; w != nil && w.open {
@@ -532,7 +539,7 @@ func (m *model) newThreadEditorKeys() []key {
 		}
 	}
 	keys := []key{
-		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { m.form.defaults = nil; return nil }},
+		back,
 		{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
 		{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return step(-1) }},
 		apply,
