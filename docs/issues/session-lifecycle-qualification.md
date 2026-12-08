@@ -1,6 +1,6 @@
 # qualify lifecycle performance and confirm implementation invariants
 
-the branch is an implementation checkpoint. the 400 ms release gate applies to meaningful feedback on all paths and to actual completion under the predeclared warm local fixture.
+the 400 ms prototype release gate covers meaningful feedback on supported paths and actual completion under the predeclared warm local fixture.
 
 | checked path | observation |
 |---|---|
@@ -19,7 +19,7 @@ the branch is an implementation checkpoint. the 400 ms release gate applies to m
 - the current snapshot, native admission and managed socket peer check bind publication and input to the selected route and epoch. the desktop fixture poisoned unrelated writer history. the managed socket fixture refused stale process and writer epochs.
 - predecessor publication, installer locks and restore rotation are the authority transitions. the private authority fixture reopens and checks that the restore gate holds. it exercises the store and fleet file boundary.
 
-finish the remaining public matrix. the physical native path passes its usb fixture. separately qualify slow history, sleeping peers, managed first input, managed attach and close, notify-to-attach and two-host handset families through their normal transports. signed linux cutover, destructive fixture restore, downgrade rejection and real darwin worker adoption have scoped evidence in the authority issue. power loss on darwin and a production provider retirement contract still gate release.
+the owner deferred abrupt darwin power-loss tests, the remaining public journeys and safe codex shutdown qualification beyond the prototype release. follow-up verification covers slow history, sleeping peers, managed first input, managed attach and close, notification-to-attach and two-host handset families. skid continues to refuse operations that require unverified codex shutdown. existing cutover and restore evidence is recorded separately. [codex shutdown issue](managed-codex-session-close.md) · [cutover evidence](session-lifecycle-authority.md)
 
 the release build recipe produced darwin arm64 and linux amd64 binaries on macbook. the isolated signed fixture uses its own signing key. artifacts and notices were reopened and hashed separately from cleanup.
 
