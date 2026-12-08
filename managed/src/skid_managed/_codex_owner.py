@@ -1,4 +1,4 @@
-"""Own one Codex daemon until its worker closes the pipe, then drain it."""
+"""Own one private Codex app-server until its worker closes the pipe, then drain it."""
 
 import json
 import os
@@ -32,18 +32,9 @@ def main() -> int:
                 pass  # The closed input pipe also requests the native drain.
             while child.poll() is None:
                 readable, _, _ = select.select([0], [], [], 0.2)
-                if not readable:
-                    continue
-                explicit = os.read(0, 1) == b"x"
-                child.send_signal(signal.SIGHUP)
-                if explicit:
-                    try:
-                        child.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        child.kill()  # This parent is the only reaper.
-                        child.wait()
-                    return 0
-                break
+                if readable:
+                    child.send_signal(signal.SIGHUP)
+                    break
             return child.wait()
 
 
