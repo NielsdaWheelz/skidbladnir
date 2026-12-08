@@ -1,0 +1,9 @@
+# qualify codex provider retirement
+
+macbook's signed codex 0.174.0 returns `native_drain_unverified` before closing an indexed managed writer. the pinned provider retains a process killer after a finished tool command. upstream records an unrelated process killed after pid reuse on darwin. graceful drain of an active turn does not establish safe teardown of completed commands. [pinned process owner](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/utils/pty/src/process.rs) · [upstream defect](https://github.com/openai/codex/issues/64711) · [graceful app-server shutdown](https://github.com/openai/codex/pull/21831)
+
+an isolated one-profile grant proved ten no-turn sessions could close and leave their exact indexed rows in 315–344 ms. the grant was removed. the test protected the installed account and ran against a private gateway and private workers. see `~/.local/state/dev-server/evidence/skid-lifecycle-completion/retire-probe-exact` and `retire-red-medium`.
+
+provider switching, moving the current conversation to a worktree, and archive/delete operations that would stop a live writer depend on the same retirement guarantee. an earlier handoff stopped a real private codex writer and failed to start its successor. the candidate refused before effect and the original writer answered at the same epoch. new handoffs have no mutation route. settled predecessor receipts remain readable, and unsettled handoffs or checkout dispositions block conversion. see `handoff-red` and `handoff-green` under the same evidence root.
+
+resolve with a signed provider build that can prove drained tool ownership and exact native exit after completed and active work, including lost acknowledgement, restart and sealed results. qualify each supported profile on the declared production platforms. route live moves and archive/delete through the verified retire and indexed succession operations, and exercise their no-loss public journeys.

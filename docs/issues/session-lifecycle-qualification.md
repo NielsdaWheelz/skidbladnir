@@ -4,13 +4,13 @@ the branch is an implementation checkpoint. the 400 ms release gate applies to m
 
 | checked path | observation |
 |---|---|
-| macbook native host journey | thirty samples across zero, seven and 1,000 retired native writer records at `16fbfaac`. maxima 95.8 ms to an openable receipt, 54.3 ms to terminal bytes, and 49.6 ms to exact close plus indexed row read. |
-| macbook cli | ten ordinary shell starts and exact closes through the command dispatcher. maxima 86.9 ms for start and 42.9 ms for close. |
+| macbook native host journey | thirty samples across zero, seven and 1,000 retired native writer records at `7886aed6`. maxima 91.9 ms to an openable receipt, 55.5 ms to terminal bytes, and 69.6 ms to exact close plus indexed row read. the host fixture excludes client paint. |
+| macbook cli | ten ordinary shell starts and exact closes through the command dispatcher. maxima 166.0 ms for start and 50.1 ms for close at `7886aed6`. the named branch refused a different root, resumed the original confirmed attempt and observed parent cleanup. |
 | macbook desktop compositor | ten consecutive key-to-first-draw samples, median 69.1 ms and maximum 87.4 ms. exact input reached the selected pane. each run used one terminal websocket and zero predecessor inventory calls. |
 | macbook native close | ten authenticated samples through row removal, median 45.5 ms and maximum 54.9 ms. used live owned panes, raw processes and a seeded exact store binding. |
 | macbook real managed codex | two authenticated, zero-turn launches reached openable receipts in 2,971–3,539 ms. first host replies at 653–689 ms. the later run returned `dispatching` after the wrapper started and opened on the same key. exact review pages took 5.5–7.4 ms. close refused before effect with `native_drain_unverified`; this installed image lacks a qualified retirement contract. |
-| android | compiled kotlin transport passed seven loopback requests, including a lost close reply observed by the same key. physical rendering and touch-to-frame timing are pending. the handset was absent at the final device check. |
-| formal models | ten guarded configurations passed in a detached rehearsal. sixteen checked-in weakened configurations produced counterexamples. the design evidence also covers four generated weakenings. |
+| android over usb | `9154812a` on the samsung sm-s906w. from touch release, eleven starts drew terminal output in 257–355 ms (median 278), ten warm attaches in 248–330 ms (median 287), and eleven exact leaf closes drew the dashboard in 200–303 ms (median 240). maximum feedback was 199 ms on warm attach, 154 ms on start and 220 ms on close. cold attach drew native feedback in 240 ms and terminal output in 760 ms. both client and gateway ran the candidate in an isolated transport. see `device-overlap-final/summary.json`. |
+| formal models | sixteen strong configurations exhausted their state bounds. all 24 negative controls failed on their expected invariant or action property. `models-release-checkpoint` contains the pinned inputs and reopened log hashes. |
 
 ### implementation and model boundaries
 
@@ -19,8 +19,8 @@ the branch is an implementation checkpoint. the 400 ms release gate applies to m
 - the current snapshot, native admission and managed socket peer check bind publication and input to the selected route and epoch. the desktop fixture poisoned unrelated writer history. the managed socket fixture refused stale process and writer epochs.
 - predecessor publication, installer locks and restore rotation are the authority transitions. the private authority fixture reopens and checks that the restore gate holds. it exercises the store and fleet file boundary.
 
-finish the public CLI, desktop and physical android matrix for warm/cold, zero/seven/1,000 old writers, sleeping peers, blocked history, provider startup, loss and restart. collect monotonic gesture, feedback and presentation spans. run signed activation and restore qualification from the exact candidate. retain receipts and remove temporary journeys after their scoped evidence has been checked.
+finish the remaining public matrix. the physical native path passes its usb fixture. separately qualify slow history, sleeping peers, managed first input, managed attach and close, notify-to-attach and two-host handset families through their normal transports. signed linux cutover, destructive fixture restore, downgrade rejection and real darwin worker adoption have scoped evidence in the authority issue. power loss on darwin and a production provider retirement contract still gate release.
 
-the release build recipe produced darwin arm64 and cgo-free linux amd64 binaries. the checkpoint binaries grew 18.2% and 18.0% relative to a586d754. linked dependency license files were reopened and hashed.
+the release build recipe produced darwin arm64 and linux amd64 binaries on macbook. the isolated signed fixture uses its own signing key. artifacts and notices were reopened and hashed separately from cleanup.
 
-the 80% code reduction is a measurement target. the branch adds substantial handwritten state and adapter code and misses that target. final measurement needs the pinned replaced-function census, including moved and still-reachable predecessors.
+the 80% removal target was missed. the whole-changed-go-file census is reported separately from the required replaced-symbol census. the latter was not pinned before implementation, so its ratio cannot be certified. the measured 174 changed production go files went from 39,603 to 50,922 nonblank lines and 12,891 to 16,164 decision nodes. this scope includes new storage and reconciliation code and the removed predecessor paths.
