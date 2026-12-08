@@ -41,7 +41,7 @@ const (
 
 type createDraft struct {
 	defaults               *draftDefaults
-	options                *api.NewThreadSelection
+	options                *reviewedLaunchOptions
 	send                   *createPrompt
 	machine                fleetclient.Machine
 	name, directory, group string
@@ -89,6 +89,7 @@ type launchChoice struct {
 	mode    api.LaunchMode
 	kind    fleetclient.LaunchKind
 	profile string
+	account string
 }
 
 func (m *model) draftPeer() *fleetclient.Peer {
@@ -188,9 +189,24 @@ func profileUnavailable(p api.Profile) string {
 func (m *model) openDraft(form createDraft, field int, seeded bool) tea.Cmd {
 	m.fold = fold{kind: foldDraft, seeded: seeded}
 	m.form, m.field = form, field
+	if !seeded && field == formProfile && form.parent == nil && form.launch == (launchChoice{kind: fleetclient.LaunchAgent}) {
+		if peer := m.draftPeer(); peer != nil && peer.OK {
+			for _, p := range peer.Profiles {
+				mode := api.LaunchNative
+				if p.Supports(api.LaunchManaged) {
+					mode = api.LaunchManaged
+				}
+				if p.Supports(mode) {
+					m.form.launch = launchChoice{mode: mode, kind: fleetclient.LaunchAgent, profile: p.Key, account: p.AccountScope}
+					m.field = formCreate
+					break
+				}
+			}
+		}
+	}
 	m.defaultDirectories()
 	m.startCandidate()
-	return m.loadNewThreadDefaults()
+	return nil
 }
 
 func (m *model) seededDraft() tea.Cmd {
@@ -201,7 +217,7 @@ func (m *model) seededDraft() tea.Cmd {
 	case session.LaunchProfile != "":
 		for _, p := range m.peers[m.peerIndex(row.Machine)].Profiles {
 			if p.Key == session.LaunchProfile && (p.Supports(api.LaunchManaged) || p.Supports(api.LaunchNative)) {
-				launch = launchChoice{kind: fleetclient.LaunchAgent, profile: p.Key}
+				launch = launchChoice{kind: fleetclient.LaunchAgent, profile: p.Key, account: p.AccountScope}
 				break
 			}
 		}
@@ -347,21 +363,20 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
 	}
 	request := fleetclient.Request{Operation: "start", Interface: launch.mode, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, LiveParent: m.form.parentTarget, Interactive: launch.mode == api.LaunchManaged && m.form.parent == nil}
-	if launch.mode == api.LaunchNative {
-		request.Profile, request.ExpectedAccount = profile.Key, profile.AccountScope
-	}
-	if launch.mode == api.LaunchManaged && m.form.retained == nil {
-		v := m.defaultsCurrent()
-		if v == nil || v.page.Effective.Selection == nil {
-			return fleetclient.Request{}, "review new-thread defaults for this project · ctrl-e to retry", formProfile
+	if launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
+		if launch.account != profile.AccountScope {
+			return fleetclient.Request{}, "the selected profile account changed · choose it again", formProfile
 		}
-		request.ExpectedAccount = v.page.Effective.Selection.Account
-		request.DefaultsRevision = v.page.DefaultsRevision
-		if options := m.form.options; options != nil {
-			if options.Account != request.ExpectedAccount || options.Profile != v.page.Effective.Selection.Profile {
-				return fleetclient.Request{}, "the selected profile account changed · review new-thread settings", formProfile
+		if profile.Provider != "" && !api.ValidSHA256(launch.account) {
+			return fleetclient.Request{}, "the selected profile account is unavailable", formProfile
+		}
+		request.ExpectedAccount = launch.account
+		if options := m.form.options; launch.mode == api.LaunchManaged && options != nil {
+			if !options.matches(m.form.machine.Handle, m.newThreadCWD(), launch) {
+				return fleetclient.Request{}, "launch settings changed · ctrl-e to review", formProfile
 			}
 			request.Model, request.Effort = &options.Model, &options.Effort
+			request.DefaultsRevision = options.revision
 		}
 	}
 	request.NewWorktree, request.Scratch = m.form.newWorktree, m.form.scratch
@@ -438,12 +453,6 @@ func (m *model) advanceChoice() (string, string) {
 
 func (m *model) advanceForm() tea.Cmd {
 	switch m.field {
-	case formProfile:
-		// Advancing accepts the displayed account. A later directory change
-		// can update its settings, but cannot choose another profile.
-		if m.form.launch.profile == "" {
-			m.form.launch.profile = m.draftProfile().Key
-		}
 	case formDirectory:
 		directory, _ := m.directoryAcceptance()
 		if m.form.directory != directory {
@@ -465,7 +474,7 @@ func (m *model) advanceForm() tea.Cmd {
 	case formGroup:
 		m.form.group, _ = m.advanceChoice()
 	}
-	return tea.Batch(m.stepForm(1), m.refreshChangedDefaults())
+	return m.stepForm(1)
 }
 
 func (m *model) stepForm(step int) tea.Cmd {
@@ -560,19 +569,17 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		if m.field == formProfile {
 			launch.kind = fleetclient.LaunchAgent
 			launch.profile = cycleChoice(profileChoices(peer.Profiles), profile.Key, direction)
-			if launch.profile == profile.Key && launch.kind == m.form.launch.kind {
-				return nil
-			}
 			for _, p := range peer.Profiles {
-				if p.Key == launch.profile && !p.Supports(launch.mode) {
-					launch.mode = ""
+				if p.Key == launch.profile {
+					launch.account = p.AccountScope
+					if !p.Supports(launch.mode) {
+						launch.mode = ""
+					}
+					break
 				}
 			}
 		} else {
 			launch.mode = cycleChoice(interfaceChoices(profile), launch.mode, direction)
-			if launch.mode != "" {
-				launch.profile = profile.Key
-			}
 		}
 		if launch == m.form.launch {
 			return nil
@@ -580,13 +587,10 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		if m.form.retained != nil && m.form.retained.scope.profile != launch.profile {
 			m.form.retained = nil
 		}
-		m.form.launch, m.form.options = launch, nil
+		m.form.launch, m.form.options, m.form.defaults = launch, nil, nil
 		m.form.extraDirs, m.form.worktreeRepos, m.form.trustedExtraDirs = directoryDraftList{}, directoryDraftList{}, retainedScope{}
 		m.form.newWorktree, m.form.scratch = false, false
-		if m.needsThreadDefaults() && m.defaultsCurrent() != nil {
-			return nil
-		}
-		return m.loadNewThreadDefaults()
+		return nil
 	case formMachine:
 		previous := m.form.machine.Handle
 		m.cycleMachine(direction)
@@ -602,8 +606,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 				}
 			}
 			m.defaultDirectories()
-			m.form.options = nil
-			return m.loadNewThreadDefaults()
+			m.form.options, m.form.defaults = nil, nil
 		}
 	}
 	return nil
@@ -769,7 +772,7 @@ func (m *model) draftKeys() []key {
 			keys = append(keys, key{keys: []string{"alt+s"}, show: "alt-s", label: label, rank: 2,
 				act: func(m *model) tea.Cmd {
 					m.form.scratch, m.form.newWorktree = !m.form.scratch, false
-					return m.loadNewThreadDefaults()
+					return nil
 				}})
 		}
 		label := "new worktree"
@@ -800,7 +803,7 @@ func (m *model) draftKeys() []key {
 		keys = append(keys, key{keys: []string{"ctrl+n"}, show: "ctrl-n", label: "new conversation", rank: 3,
 			act: func(m *model) tea.Cmd {
 				m.form.retained = nil
-				return m.loadNewThreadDefaults()
+				return nil
 			}})
 	}
 	switch m.field {

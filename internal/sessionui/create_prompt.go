@@ -67,7 +67,7 @@ func (m *model) openInitialPrompt() tea.Cmd {
 	p := m.form.send
 	p.windowPicker = localWindowPicker()
 	p.open, p.field, p.notice = true, "", ""
-	return m.refreshChangedDefaults()
+	return nil
 }
 
 // An initial message owns local file selections until the user chooses to start it.
@@ -380,7 +380,7 @@ func (m *model) checkNextDraftWorkspace() tea.Cmd {
 			p.notice = "host unavailable"
 			return nil
 		}
-		profile := cmp.Or(req.Profile, m.resolvedDraftProfile())
+		profile := req.Profile
 		i := slices.IndexFunc(peer.Profiles, func(t api.Profile) bool {
 			return t.Supports(api.LaunchManaged) && t.Key == profile && t.AccountScope == req.ExpectedAccount
 		})

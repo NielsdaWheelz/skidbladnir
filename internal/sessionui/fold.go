@@ -499,12 +499,8 @@ func (m *model) draftLines(capacity, width int) []line {
 		}
 		switch field {
 		case formProfile:
-			if values[field] == "" && m.form.defaults != nil {
-				if m.form.defaults.problem == "" && m.form.defaults.page.DefaultsRevision == "" {
-					value = "reading profile…"
-				} else {
-					value = "choose a profile"
-				}
+			if values[field] == "" {
+				value = "choose a profile"
 			}
 			if selected := m.form.retained; selected != nil {
 				note = retainedLabel(selected.row)
@@ -531,8 +527,13 @@ func (m *model) draftLines(capacity, width int) []line {
 				} else if profile.Key != "" {
 					value = "unavailable"
 				}
-			} else if focused && m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
-				note = m.newThreadLabel()
+			}
+			if options := m.form.options; options != nil {
+				if options.matches(m.form.machine.Handle, m.newThreadCWD(), m.form.launch) {
+					note = strings.Join([]string{cmp.Or(options.Model, "provider model"), cmp.Or(options.Effort, "provider effort")}, " · ")
+				} else {
+					note = "settings changed · ctrl-e to review"
+				}
 			}
 			if profile.Provider == "Antigravity" && m.form.launch.mode == api.LaunchManaged {
 				value += " · active login"
@@ -540,7 +541,7 @@ func (m *model) draftLines(capacity, width int) []line {
 			if peer := m.draftPeer(); peer != nil && !peer.OK && profile.Key != "" {
 				value += " · stale"
 			}
-			if reason := profileUnavailable(profile); focused && reason != "" {
+			if reason := profileUnavailable(profile); focused && note == "" && reason != "" {
 				note = reason
 			}
 		case formMachine:
