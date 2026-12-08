@@ -102,9 +102,14 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
         Text("$source · $label · $model · $effort")
     } else if (report.unavailable.isNotBlank()) Text(report.unavailable, color = Muted)
     else if (explicitProfile == null) Text("Choose a launch profile or set a default.", color = Muted)
-    if (active?.provider == AgentProvider.Antigravity.name) Text("Antigravity applies its managed sandbox and review policy.", color = Muted)
-    else if (form.parent != null) Text("Supervised · parent branch", color = Muted)
-    else if (effective.permission.isNotBlank()) Text("${effective.permission} preference · subject to native policy", color = Muted)
+    val access = active?.let { selection -> profiles.singleOrNull(selection::matches) }?.access?.get(LaunchMode.Managed.wire)
+    when {
+        access is LaunchAccess.Fixed && access.value.policy == LaunchAccessPolicy.SandboxedReview ->
+            Text("Sandboxed · tools follow the provider review policy", color = Muted)
+        form.parent != null -> Text("Supervised · parent branch", color = Muted)
+        access is LaunchAccess.Selectable && effective.permission.isNotBlank() ->
+            Text("${effective.permission} preference · subject to native policy", color = Muted)
+    }
     if (!expanded) return
     val scopes = (if (explicitProfile != null) listOf("This launch") else emptyList()) +
         (if (cwd.isNotEmpty()) listOf("This project") else emptyList()) + "This machine"
@@ -201,8 +206,11 @@ private fun PreferenceEditor(
             modifier = Modifier.fillMaxWidth(), label = { Text("Reasoning effort") }, placeholder = { Text("Provider default") },
             singleLine = true, enabled = editable)
     }
-    if (scope != "This launch" && profile?.provider != AgentProvider.Antigravity) {
-        val permissions = listOf("", "Supervised", "Auto-accept edits", "Auto", "Full access")
+    val selectable = (if (choice == null) profiles else listOfNotNull(profile))
+        .flatMap { (it.access[LaunchMode.Managed.wire] as? LaunchAccess.Selectable)?.value?.levels.orEmpty() }
+        .distinct()
+    if (scope != "This launch" && selectable.isNotEmpty()) {
+        val permissions = listOf("") + selectable
         SessionChoiceField("Permission preference", permissions.map { SessionFormChoice(it, it.ifEmpty { "Inherit" }, editable) }, permission) { permission = it }
     }
     problem?.let { Text(it, color = Muted) }

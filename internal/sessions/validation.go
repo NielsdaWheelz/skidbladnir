@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
@@ -158,6 +159,9 @@ func (manager *Manager) nativeCommand(ctx context.Context, profile agentruntime.
 	if err != nil {
 		return "", err
 	}
+	if input.nativeFirstInput && !agynative.QualifiedFirstInput(ctx, digest) {
+		return "", newSessionError(ErrorProfileUnknown, "native_first_input_unavailable")
+	}
 	launch := append([]string{manager.launchRouter, "launch-native", string(profile.Key), "antigravity", profile.Home, native, digest}, options...)
 	for i, arg := range launch {
 		launch[i] = quoteLaunchArgument(arg)
@@ -214,7 +218,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	switch profile.Provider {
 	case agentruntime.ProviderAntigravity:
 		if profile.AccountEmail == "" || request.Parent != nil || request.DelegationModes != nil ||
-			request.DelegatedWorktree != nil || request.NewWorktree || request.ForkFrom != nil || len(request.AdditionalDirectories) != 0 {
+			request.DelegatedWorktree != nil || request.NewWorktree || request.ForkFrom != nil {
 			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "managed antigravity requires a qualified direct subscriber session")
 		}
 		if request.RunAs.UsesSelectedLogin() {
@@ -229,6 +233,9 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	case agentruntime.ProviderCodex, agentruntime.ProviderClaude:
 	default:
 		return "", "", newSessionError(ErrorProfileUnknown, "this profile has no managed provider")
+	}
+	if len(request.AdditionalDirectories) != 0 && !profile.ExtraDirectories(api.LaunchManaged).Allowed() {
+		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "additional directories are unavailable for this profile")
 	}
 	if !validAdditionalDirectories(request.AdditionalDirectories) {
 		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "use an absolute additional directory on the selected machine")

@@ -63,15 +63,17 @@ const (
 )
 
 type Profile struct {
-	Placements          map[LaunchMode][]WorkspacePlacement `json:"placements,omitempty"`
-	Unavailable         map[LaunchMode]string               `json:"unavailable,omitempty"`
-	Interfaces          []LaunchMode                        `json:"interfaces"`
-	NativeAssignment    bool                                `json:"nativeAssignment,omitempty"`
-	AccountScope        string                              `json:"accountScope,omitempty"`
-	ManagedAccountScope string                              `json:"managedAccountScope,omitempty"`
-	Key                 string                              `json:"key"`
-	Label               string                              `json:"label"`
-	Provider            string                              `json:"provider,omitempty"`
+	ExtraDirectories    map[LaunchMode]ExtraDirectoryCapability `json:"extraDirectories,omitempty"`
+	Access              map[LaunchMode]LaunchAccess             `json:"access,omitempty"`
+	Placements          map[LaunchMode][]WorkspacePlacement     `json:"placements,omitempty"`
+	Unavailable         map[LaunchMode]string                   `json:"unavailable,omitempty"`
+	Interfaces          []LaunchMode                            `json:"interfaces"`
+	NativeAssignment    bool                                    `json:"nativeAssignment,omitempty"`
+	AccountScope        string                                  `json:"accountScope,omitempty"`
+	ManagedAccountScope string                                  `json:"managedAccountScope,omitempty"`
+	Key                 string                                  `json:"key"`
+	Label               string                                  `json:"label"`
+	Provider            string                                  `json:"provider,omitempty"`
 }
 
 // RetainedAccountScope selects the provider scope used by the managed picker.

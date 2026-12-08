@@ -3,6 +3,7 @@ package dev.niels.skidbladnir
 import java.time.DateTimeException
 import java.time.Instant
 import java.util.UUID
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -12,6 +13,7 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonClassDiscriminator
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
 @Serializable(with = AgentProviderSerializer::class)
@@ -32,6 +34,31 @@ internal enum class WorkspacePlacement(val wire: String) {
     Folder("folder"), Scratch("scratch"), Worktree("worktree"),
 }
 
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+internal sealed interface ExtraDirectoryCapability {
+    @Serializable data object Empty
+    @Serializable data class Reason(val reason: String)
+    @Serializable @SerialName("allowed") data class Allowed(val value: Empty) : ExtraDirectoryCapability
+    @Serializable @SerialName("unavailable") data class Unavailable(val value: Reason) : ExtraDirectoryCapability
+}
+
+@Serializable internal enum class LaunchAccessPolicy {
+    @SerialName("provider_settings") ProviderSettings,
+    @SerialName("sandboxed_review") SandboxedReview,
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+internal sealed interface LaunchAccess {
+    @Serializable data class Levels(val levels: List<String>)
+    @Serializable data class Policy(val policy: LaunchAccessPolicy)
+    @Serializable @SerialName("selectable") data class Selectable(val value: Levels) : LaunchAccess
+    @Serializable @SerialName("fixed") data class Fixed(val value: Policy) : LaunchAccess
+}
+
 @Serializable internal data class ProfileChoice(
     val key: ProfileKey,
     val label: String,
@@ -41,6 +68,8 @@ internal enum class WorkspacePlacement(val wire: String) {
     val managedAccountScope: String? = null,
     val unavailable: Map<String, String> = emptyMap(),
     val placements: Map<String, List<String>> = emptyMap(),
+    val extraDirectories: Map<String, ExtraDirectoryCapability> = emptyMap(),
+    val access: Map<String, LaunchAccess> = emptyMap(),
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
