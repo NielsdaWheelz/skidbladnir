@@ -84,6 +84,16 @@ func (p Profile) ExtraDirectories(mode api.LaunchMode) api.ExtraDirectoryCapabil
 	return api.ExtraDirectoriesUnqualified
 }
 
+func (p Profile) LaunchAccess(mode api.LaunchMode, levels []string) api.LaunchAccess {
+	if mode == api.LaunchNative {
+		return api.FixedLaunchAccess(api.AccessProviderSettings)
+	}
+	if p.Provider == ProviderAntigravity {
+		return api.FixedLaunchAccess(api.AccessSandboxedReview)
+	}
+	return api.SelectableLaunchAccess(levels)
+}
+
 // ConfiguredProvider maps an admitted configuration spelling to its public identity.
 func ConfiguredProvider(name string) Provider {
 	switch name {

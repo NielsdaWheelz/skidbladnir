@@ -215,6 +215,9 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 		}
 		options = append(options, "--"+option.name, value)
 	}
+	if len(request.AdditionalDirectories) != 0 && !profile.ExtraDirectories(api.LaunchManaged).Allowed() {
+		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "additional directories are unavailable for this profile")
+	}
 	switch profile.Provider {
 	case agentruntime.ProviderAntigravity:
 		if profile.AccountEmail == "" || request.Parent != nil || request.DelegationModes != nil ||
@@ -233,9 +236,6 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	case agentruntime.ProviderCodex, agentruntime.ProviderClaude:
 	default:
 		return "", "", newSessionError(ErrorProfileUnknown, "this profile has no managed provider")
-	}
-	if len(request.AdditionalDirectories) != 0 && !profile.ExtraDirectories(api.LaunchManaged).Allowed() {
-		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "additional directories are unavailable for this profile")
 	}
 	if !validAdditionalDirectories(request.AdditionalDirectories) {
 		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "use an absolute additional directory on the selected machine")
