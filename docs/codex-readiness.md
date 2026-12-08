@@ -33,4 +33,4 @@ ten final turns stayed within 400 ms on the connected desktop. the worst upper b
 
 the screen classifier removed 201 net lines. the full skid production diff added 108 net lines. the companion tmux parser and watch added 188 c/header lines and removed four, excluding blank lines, comments and brace-only lines. its 37 new decision sites already exceed the proposed five-site target. the replacement missed the size target across both repositories.
 
-mac evidence is under `~/.local/state/dev-server/evidence/` in `skid-codex-idle-red-20261208-ff39`, `skid-codex-idle-timing-mac-20261208-ff46` and the notification rehearsal ending `ff47`. the prototype was qualified in isolation. no fleet was updated.
+the macbook checks used stock codex 0.174.0. host and android engineering checks and the macos and linux-amd64 tmux builds passed. the prototype was qualified in isolation. no fleet was updated.
