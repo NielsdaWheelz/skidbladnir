@@ -5,8 +5,10 @@
     var pagePort = null;
     var pageFailed = false;
     var fitScheduled = false;
+    var viewportRevision = 0;
     var fontsSettled = false;
     var modifiers = { control: false, alt: false, shift: false };
+    var inputEnabled = false;
     var pendingProvenKey = null;
     var compositionActive = false;
     var imeContainmentScheduled = false;
@@ -137,6 +139,7 @@
     }
 
     function acceptInput(value, keyProven) {
+        if (!inputEnabled) return;
         var armed = modifiers;
         setModifiers(false, false, false);
         if (keyProven && armed.control) value = controlValue(value);
@@ -164,7 +167,7 @@
         if (!dimensions || dimensions.cols < minimumColumns || dimensions.rows < minimumRows) {
             if (fontsSettled && pagePort && !viewportTooSmallPublished) {
                 viewportTooSmallPublished = true;
-                send({ kind: "ViewportTooSmall" });
+                send({ kind: "ViewportTooSmall", revision: viewportRevision });
             }
             return;
         }
@@ -176,7 +179,7 @@
             viewportTooSmallPublished = false;
             lastPublishedColumns = columns;
             lastPublishedRows = rows;
-            send({ kind: "Resize", columns: columns, rows: rows });
+            send({ kind: "Resize", columns: columns, rows: rows, revision: viewportRevision });
         }
     }
 
@@ -808,10 +811,18 @@
         var kind = payload && payload.kind;
         if (kind === "Accessory" && typeof payload.key === "string") {
             acceptAccessory(payload.key);
+        } else if (kind === "InputEnabled" && typeof payload.enabled === "boolean") {
+            inputEnabled = payload.enabled;
         } else if (kind === "ResetInputState") {
             resetInputState();
         } else if (kind === "FontSize" && typeof payload.fontSizeCssPx === "number") {
             terminal.options.fontSize = payload.fontSizeCssPx;
+            scheduleFit();
+        } else if (kind === "ReportViewport" && Number.isSafeInteger(payload.revision)) {
+            if (payload.revision < viewportRevision) return;
+            viewportRevision = payload.revision;
+            lastPublishedColumns = lastPublishedRows = 0;
+            viewportTooSmallPublished = false;
             scheduleFit();
         } else if (kind === "ClearSelection" && Number.isSafeInteger(payload.releaseId)) {
             if (payload.releaseId === releaseId && gesture !== null &&

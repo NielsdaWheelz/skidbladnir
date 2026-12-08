@@ -536,7 +536,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 if (reader.workCurrent) drafts.flush()
             } },
             note = { c -> composer = Composer.Note; drafts.quoteNote(c) },
-            ask = { c -> question = ChildQuestion(controller.reviewGateway, target.pane, drafts.childDraft, c, drafts::saveChild) },
+            ask = { c -> question = ChildQuestion(controller.reviewGateway, target.pane, target.lifecycleTarget(), drafts.childDraft, c, drafts::saveChild) },
             jump = ::jump)
         (reader.latest?.takeIf { reader.workCurrent } ?: drafts.composerPage ?: reader.latest)?.let { page ->
             val managed = MANAGED_SESSION_PROTOCOL in page.capabilities
@@ -683,7 +683,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
         if (drafts.childDraft != null && question == null) {
             TextButton(onClick = {
-                question = ChildQuestion(controller.reviewGateway, target.pane, drafts.childDraft, null, drafts::saveChild)
+                question = ChildQuestion(controller.reviewGateway, target.pane, target.lifecycleTarget(), drafts.childDraft, null, drafts::saveChild)
             }) { Text("Continue question") }
         }
     }

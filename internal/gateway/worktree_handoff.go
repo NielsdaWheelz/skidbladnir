@@ -2,10 +2,8 @@ package gateway
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -111,59 +109,19 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		return settle("refused", "invalid worktree request")
 	}
 	move := &api.AgentWorktreeMove{Branch: petition.Branch, BaseRef: petition.BaseRef, RunSetupScript: petition.RunSetupScript, StartFromOrigin: petition.StartFromOrigin, ContinuationPrompt: petition.ContinuationPrompt}
-	out, err := g.sessions.ObserveSwitch(ctx, id)
+	out, err := g.sessions.ObserveSwitch(id)
 	if err == nil && out.Request.Worktree != nil {
 		// The host chose this bit on first admission. It is absent from a provider petition.
 		move.AllowProjectCommands = out.Request.Worktree.AllowProjectCommands
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		c := api.AgentConversation{Provider: petition.Provider, Account: petition.Account, Thread: petition.Thread}
-		pane, ok := g.sessions.RecordedConversationPane(c)
-		if !ok {
-			return settle("refused", "the source writer has no live claim")
-		}
-		session, target, err := g.reviewDestination(ctx, pane)
-		if err != nil {
-			return err
-		}
-		if session.Agent == nil || filepath.Base(session.Agent.WorkerSocket) != petition.Socket ||
-			target.Account != c.Account || target.Profile != petition.Profile || target.Foreground.Provider != c.Provider {
-			return settle("refused", "the source writer changed")
-		}
-		socket := session.Agent.WorkerSocket
-		controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
-		if err != nil {
-			return err
-		}
-		if controls.Thread != c.Thread || controls.Epoch != petition.Epoch || controls.Workspace != petition.CWD {
-			return settle("refused", "the source visit changed")
-		}
-		if controls.State != "idle" && (petition.Root == "" || controls.CurrentRoot != petition.Root) {
-			return settle("refused", "the initiating turn changed")
-		}
-		confirmation, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "worktree-request-confirm", SessionProtocol: api.ManagedSessionProtocol, Thread: c.Thread, Epoch: controls.Epoch, ID: id, Digest: fmt.Sprintf("%x", sha256.Sum256(raw))})
-		if err != nil {
-			return err
-		}
-		if confirmation.State != "confirmed" {
-			return settle("refused", "the source writer did not confirm this tool call")
-		}
-		move.AllowProjectCommands = confirmation.DelegationModes.Permission == "Full access"
-		target.Thread = c.Thread
-		out.Request = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: target, Epoch: petition.Epoch, Profile: petition.Profile, ExpectedAccount: c.Account, Worktree: move}
-	} else if err != nil {
-		return err
-	} else if out.Request.From.Thread != petition.Thread || out.Request.From.Account != petition.Account || out.Request.Epoch != petition.Epoch || out.Request.Profile != petition.Profile || !reflect.DeepEqual(out.Request.Worktree, move) {
-		return settle("refused", "the id belongs to another handoff")
+		return settle("refused", "moving a live conversation requires verified provider retirement · the source remains open")
 	}
-	if out.ID == "" || out.Phase == "closing" || out.Phase == "released" {
-		out, err = g.sessions.SwitchFromTurn(ctx, id, out.Request, petition.Root)
-		if errors.Is(err, sessions.ErrSwitchRefused) || errors.Is(err, sessions.ErrAgentLaunchConflict) {
-			return settle("refused", err.Error())
-		}
-		if err != nil {
-			return err
-		}
+	if err != nil {
+		return err
+	}
+	if out.Request.From.Thread != petition.Thread || out.Request.From.Account != petition.Account || out.Request.Epoch != petition.Epoch || out.Request.Profile != petition.Profile || !reflect.DeepEqual(out.Request.Worktree, move) {
+		return settle("refused", "the id belongs to another handoff")
 	}
 	if out.State == "created" {
 		result, err = g.sessions.WorktreeMoveResult(out)
@@ -178,7 +136,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 }
 
 func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) error {
-	out, err := g.sessions.ObserveSwitch(ctx, id)
+	out, err := g.sessions.ObserveSwitch(id)
 	if err != nil {
 		return err
 	}

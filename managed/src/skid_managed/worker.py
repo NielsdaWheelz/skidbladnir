@@ -380,7 +380,6 @@ class Worker:
         self.restart_target = ""
         self.review_changed: dict[str, asyncio.Event] = {}
         self.closed = asyncio.Event()
-        self.parked_archive_inputs: set[str] = set()
         self.retiring: str | None = None
         self.view = self.session.review_view
         self.compaction_changed = asyncio.Event()
@@ -639,8 +638,8 @@ class Worker:
         self, action: str, state: str, *, root: str = "", item: str = "", reason: str = ""
     ) -> None:
         entry = self.inputs.entries[action]
-        if action in self.parked_archive_inputs or (
-            entry["state"] == "interrupted" and entry.get("reason") in ("cancelled_before_dispatch_by_archive", "cancelled_before_dispatch_by_delete")
+        if entry["state"] == "interrupted" and entry.get("reason") in (
+            "cancelled_before_dispatch_by_archive", "cancelled_before_dispatch_by_delete"
         ):
             return
 
@@ -957,7 +956,11 @@ class Worker:
         finally:
             self.queue_task = None
 
-    def _retirement_blocker(self, action: str = "", *, allow_sealed_results: bool = False) -> str:
+    def _retirement_blocker(
+        self, action: str = "", *, allow_sealed_results: bool = False, interactive: bool = False,
+    ) -> str:
+        if not action and self.interactive_only and not interactive:
+            return "account_unverified"
         if not action and "session.retire" not in self.qualified_operations:
             return "native_drain_unverified"
         if (
@@ -982,7 +985,7 @@ class Worker:
                     return "unacknowledged_result"
         return ""
 
-    async def _retire(self, ident: str, thread: str, epoch: str) -> dict[str, str]:
+    async def _retire(self, ident: str, thread: str, epoch: str, *, interactive: bool) -> dict[str, str]:
         if thread != self.provider.thread_id or epoch != self.editor.epoch:
             return {"state": "blocked", "reason": "target_changed"}
         attempts = self.inputs.data.setdefault("retirements", {})
@@ -992,7 +995,9 @@ class Worker:
             return previous
         if self.retiring:
             return {"state": "blocked", "reason": "draining"}
-        if reason := self._retirement_blocker(allow_sealed_results=True):
+        if reason := self._retirement_blocker(
+            allow_sealed_results=not self.interactive_only, interactive=interactive,
+        ):
             return {"state": "blocked", "reason": reason}
         receipt = {
             "id": ident,
@@ -1626,6 +1631,8 @@ class Worker:
         verified = self.qualified_operations
         if request["thread"] != self.provider.thread_id or request["epoch"] != self.editor.epoch:
             self.inputs.settle(action, "refused", reason="target_changed")
+        elif operation in ("thread.archive", "thread.delete"):
+            self.inputs.settle(action, "refused", reason="requires_indexed_retirement")
         elif operation == "message.edit":
             await _prompt_edit.apply(self, request)
         elif operation == "worktree.repository.add":
@@ -1761,8 +1768,6 @@ class Worker:
         elif offer.get("_queued_goal") or (operation == "goal.clear" and request.get("goal_command") and request.get("mode") == "queue"):
             await _goal_delivery.enqueue(self, request, offer)
         elif operation in (
-            "thread.archive",
-            "thread.delete",
             "thread.change_cwd",
             "claude.cwd.set",
         ) and (reason := self._retirement_blocker(action)):
@@ -2705,70 +2710,6 @@ class Worker:
             for row in self.provider.work()
         )
 
-    async def _stop_for_handoff(self, ident: str, thread: str, epoch: str) -> dict[str, str]:
-        from ._conversations import handoff
-
-        app = self.conversation.public
-        transfer = handoff(self.results, self.conversation.environment, app)
-        if (
-            not transfer
-            or transfer["id"] != ident
-            or transfer["phase"] != "closing"
-            or transfer["source"]["native"] != thread
-            or thread != self.provider.thread_id
-            or epoch != self.editor.epoch
-            or not self.conversation.history
-        ):
-            return {"state": "blocked", "reason": "target_changed"}
-        if self.retiring:
-            return {"state": "blocked", "reason": "draining"}
-        move = transfer.get("request", {}).get("worktree")
-        initiating = transfer.get("initiatingRoot")
-        if move and (
-            self.provider.review_workspace != transfer["source"]["cwd"]
-            or tuple(transfer.get("sourceDirectories", ())) != self.additional_directories
-            or transfer.get("sourceEditorId") != self.inputs.editor.get("id")
-        ):
-            return {"state": "blocked", "reason": "target_changed"}
-        if move and initiating and self.provider.root_id:
-            if self.provider.root_id != initiating or self.session_background_work():
-                return {"state": "blocked", "reason": "work_changed"}
-            # A retry joins the same native stop. Never interrupt a later turn.
-            if self.inputs.data.get("worktree_interrupt") != ident:
-                self.inputs.data["worktree_interrupt"] = ident
-                self.inputs.save()
-                try:
-                    await native_controls.require(self.provider, native_controls.Interruption).interrupt(initiating)
-                except ValueError:
-                    pass  # The selected turn can complete before the native request.
-                except UnsupportedCapability as error:
-                    return {"state": "blocked", "reason": error.reason}
-                except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):
-                    # A transport failure can follow the write. Keep the original
-                    # writer and report uncertainty instead of sending a second stop.
-                    return {"state": "blocked", "reason": "native_interrupt_unconfirmed"}
-            return {"state": "waiting"}
-        reason = self._retirement_blocker(ident, allow_sealed_results=True)
-        if self.provider.input_blocked() or self.session_background_work():
-            reason = "work_pending"
-        if reason:
-            if move and initiating and reason == "work_pending" and self.turn and not self.provider.root_id:
-                return {"state": "waiting"}
-            return {"state": "blocked", "reason": reason}
-        self.conversation.history.freeze(ident, self.inputs.editor)
-        receipt = {"id": ident, "thread": app, "epoch": epoch, "state": "stopping"}
-        if move:
-            receipt["resumeNative"] = not self.conversation.history.empty_visit(
-                self.results, self.conversation.row
-            )
-        else:
-            # The provider may discard this empty native thread on exit. Save
-            # its verified settings while this exact visit still owns them.
-            self.conversation.history.mark_empty(self.reopen_settings)
-        replace_file(self.results / f"handoff-stop-{ident}.json", json.dumps(receipt).encode())
-        self.retiring = ident
-        return receipt
-
     async def _view_page(self, request: dict[str, Any], account: str) -> dict[str, Any]:
         from ._review_items import in_conversation
         from ._worker_feedback import feedback_offers
@@ -3171,7 +3112,6 @@ class Worker:
         return parent
 
     async def request(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        end_writer = False
         try:
             async with asyncio.timeout(5):
                 request = json.loads(await reader.readline())
@@ -3240,7 +3180,6 @@ class Worker:
                     and self.input_account == account
                 ):
                     response = dict(_app_lifecycle.park_side(self, ident), thread=app, id=ident)
-                    end_writer = response["state"] == "parked"
                 case {"op": "mcp-app", "session_protocol": protocol, "thread": str(target),
                       "account": str(account), "id": str(ident), "mcp_app": dict(command)} if (
                     protocol == _SESSION_PROTOCOL and target == native
@@ -3278,26 +3217,10 @@ class Worker:
                             auto=request.get("settlement_snapshot"),
                             blocked="this conversation has running delegated tasks" if request.get("archive_delegating") else "",
                         )
-                        end_writer = bool(
-                            self.retiring == ident
-                            and command.get("operation") in ("archive", "delete", "settle")
-                        )
-                case {
-                    "op": "session-handoff-stop",
-                    "session_protocol": protocol,
-                    "id": str(ident),
-                    "thread": str(thread),
-                    "epoch": str(epoch),
-                } if (
-                    protocol == _SESSION_PROTOCOL
-                    and _valid_uuid(ident)
-                    and request.keys() == {"op", "session_protocol", "id", "thread", "epoch"}
-                ):
-                    response = await self._stop_for_handoff(ident, thread, epoch)
-                    if response["state"] == "stopping":
-                        self.closed.set()
-                case {"op": "session-retire-status"} if request.keys() == {"op"}:
-                    reason = "draining" if self.retiring else self._retirement_blocker(allow_sealed_results=True)
+                case {"op": "session-retire-status"} if request.keys() - {"interactive"} == {"op"}:
+                    reason = "draining" if self.retiring else self._retirement_blocker(
+                        allow_sealed_results=not self.interactive_only, interactive=request.get("interactive") is True,
+                    )
                     response = {
                         "state": "blocked" if reason else "ready",
                         "thread": self.provider.thread_id,
@@ -3314,9 +3237,9 @@ class Worker:
                     protocol == _SESSION_PROTOCOL
                     and _valid_uuid(ident)
                     and _valid_uuid(epoch)
-                    and request.keys() == {"op", "session_protocol", "id", "thread", "epoch"}
+                    and request.keys() - {"interactive"} == {"op", "session_protocol", "id", "thread", "epoch"}
                 ):
-                    response = await self._retire(ident, thread, epoch)
+                    response = await self._retire(ident, thread, epoch, interactive=request.get("interactive") is True)
                     if response["state"] == "retired":
                         self.closed.set()
                 case {"op": "session-protocol"} if request.keys() == {"op"}:
@@ -3446,6 +3369,17 @@ class Worker:
                     and _valid_uuid(ident) and _valid_digest(digest)
                 ):
                     response = await _usage_recovery.dispatch_due(self, ident, digest)
+                case {"op": "lifecycle-birth"} if request.keys() == {"op"}:
+                    response = {
+                        "session_protocol": _SESSION_PROTOCOL,
+                        "generation": self.conversation.launch_id,
+                        "provider": self.conversation.scope["provider"],
+                        "native_thread": native,
+                        "thread": self.conversation.public,
+                        "account": self.input_account,
+                        "epoch": self.editor.epoch,
+                        "ready": bool(self.provider.connected and not self.retiring and not self.closed.is_set()),
+                    }
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()
@@ -3707,11 +3641,6 @@ class Worker:
                     }
                 ):
                     response = await self._review_action(request)
-                    end_writer = operation in ("thread.archive", "thread.delete") and getattr(
-                        getattr(self.provider, "_native_controls", None),
-                        "removal_dispatched",
-                        False,
-                    )
                 case {"op": "review-input"} if _valid_review_input(request):
                     response = await self._review_input(request)
                 case {
@@ -3728,8 +3657,6 @@ class Worker:
                         await self._observe_binding(action)
                         self._track_result(action)
                         response = self.inputs.receipt(entry)
-                        if action in self.parked_archive_inputs and not entry.get("accepted_item"):
-                            response["reason"] = "parent_archive_pending"
                 case {
                     "op": "feedback-save",
                     "session_protocol": protocol,
@@ -3840,9 +3767,6 @@ class Worker:
                 await writer.wait_closed()
             except OSError:
                 pass
-            if end_writer:
-                # The action receipt is durable and its reply has been flushed.
-                self.closed.set()
 
 
 def _valid_digest(value: Any) -> bool:
@@ -3975,6 +3899,8 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         )
     except (AgentRuntimeError, OSError):
         raise LaunchRefused("retained_selection_changed") from None
+    if options.birth_permit and os.environ.get("SKID_BIRTH_ACCOUNT") != worker.input_account:
+        raise LaunchRefused("reserved_account_changed")
     if not subscriber:
         worker.input_history = profile_home.resolve() / "history.jsonl"
     cwd = Path.cwd()
@@ -4052,6 +3978,11 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             generation,
         )
         resume = binding.resolve(requested or saved or None, restore_app=restore_app) or ""
+        if options.birth_permit and (
+            binding.public != os.environ.get("SKID_BIRTH_PUBLIC")
+            or resume != os.environ.get("SKID_BIRTH_NATIVE", "")
+        ):
+            raise LaunchRefused("reserved_conversation_changed")
         if saved and resume != saved:
             replacements, _ = AppHistory.context_visits(options.results, binding.public)
             if replacements.get(saved) != resume:
@@ -4097,6 +4028,8 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):
                 raise LaunchRefused("retained_selection_changed") from None
         if replace_empty:
+            if options.birth_permit:
+                raise LaunchRefused("reserved_native_conversation_missing")
             if not eligible:
                 raise LaunchRefused("native_conversation_missing")
             if "session.start" not in qualified:
@@ -4498,6 +4431,7 @@ def main() -> None:
         parser.add_argument("--socket", type=Path, required=True)
         parser.add_argument("--results", type=Path, required=True)
         parser.add_argument("--executable")
+        parser.add_argument("--birth-permit")
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--add-dir", action="append", type=Path, default=[])
@@ -4603,6 +4537,18 @@ def main() -> None:
         lock = options.results / f"managed-{options.socket.name}.lock"
         with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), "rb+") as owner:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if options.birth_permit is not None:
+                permit = options.birth_permit
+                if not _valid_uuid(permit) or permit != os.environ.get("SKID_LAUNCH_ID"):
+                    raise SystemExit("invalid managed launch permit")
+                # Revocation and all delayed executors compete on one permanent
+                # name, even if a resumed conversation reuses an older socket.
+                path = options.results / f"birth-{permit}.permit"
+                if not replace_file(path, b"consumed\n", exclusive=True):
+                    raise SystemExit("managed launch permit already settled")
+                if sys.platform == "darwin":
+                    with path.open("rb+") as sealed:
+                        fcntl.fcntl(sealed, fcntl.F_FULLFSYNC)
             if claim := os.environ.get("SKID_CHECKPOINT_CLAIM"):
                 # The gateway replaces this record under the same journal lock.
                 # A delayed, superseded child must leave the new owner's socket

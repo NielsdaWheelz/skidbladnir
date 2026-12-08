@@ -220,7 +220,7 @@ func (g *Gateway) verifyAsideInput(action string, in api.ReviewInput, socket str
 		socket != g.sessions.AgentLaunchSocket(ref.AsideID) {
 		return review.ErrStale
 	}
-	child, _, err := g.reviews.AsideChild(ref.AsideID)
+	child, err := g.reviews.AsideChild(ref.AsideID)
 	if err != nil {
 		return err
 	}

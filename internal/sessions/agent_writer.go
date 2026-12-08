@@ -83,7 +83,16 @@ func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error)
 	if err != nil {
 		return held, err
 	}
-	if strictjson.Decode(data, &held) != nil || held.Conversation != c || !api.ValidUUID(held.LaunchID) || held.Boot == "" || held.BirthID != "" && !api.ValidUUID(held.BirthID) {
+	held, err = manager.decodeWriter(manager.writerPath(c), data)
+	if err == nil && held.Conversation != c {
+		err = errors.New("the saved conversation writer could not be verified")
+	}
+	return held, err
+}
+
+func (manager *Manager) decodeWriter(path string, data []byte) (agentWriter, error) {
+	var held agentWriter
+	if strictjson.Decode(data, &held) != nil || manager.writerPath(held.Conversation) != path || !api.ValidUUID(held.LaunchID) || held.Boot == "" || held.BirthID != "" && !api.ValidUUID(held.BirthID) {
 		return held, errors.New("the saved conversation writer could not be verified")
 	}
 	if held.FencedRecovery && (held.BirthID == "" || held.Socket == "" || held.NativeGeneration != "") {
@@ -101,7 +110,7 @@ func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error)
 		}
 		return held, nil
 	}
-	if _, err = managedworker.SocketKey(filepath.Dir(manager.recovery.path), held.Socket); err != nil {
+	if _, err := managedworker.SocketKey(filepath.Dir(manager.recovery.path), held.Socket); err != nil {
 		return held, err
 	}
 	return held, nil

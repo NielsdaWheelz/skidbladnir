@@ -9,10 +9,15 @@ import java.time.format.FormatStyle
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Required
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -32,7 +37,7 @@ import okio.BufferedSink
 
 private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 private const val MAXIMUM_HTTP_BODY_BYTES = 64 * 1024
-private const val AGENT_CALL_TIMEOUT_MILLIS = 15_000L
+internal const val AGENT_CALL_TIMEOUT_MILLIS = 15_000L
 
 internal fun String.oneShotJsonBody(): RequestBody {
     val encoded = toRequestBody(jsonMediaType)
@@ -60,6 +65,7 @@ internal sealed interface GatewayFailure {
         val httpStatus: Int? = null,
         val wireCode: String = code.name,
         val launchAttention: AgentLaunchAttention? = null,
+        val actionId: String? = null,
     ) : GatewayFailure
     data object Transport : GatewayFailure
 }
@@ -83,7 +89,9 @@ internal fun Response.readGatewayBody(limit: Int = MAXIMUM_HTTP_BODY_BYTES): Str
     return bytes.decodeToString(throwOnInvalidSequence = true)
 }
 
-@Serializable private class ErrorEnvelope(val code: String, val message: String, val dispatch: String? = null)
+@Serializable private class ErrorEnvelope(
+    val code: String, val message: String, val dispatch: String? = null, val actionId: String? = null,
+)
 
 /**
  * An untyped proxy status or a body that is not a gateway error envelope is a lost response.
@@ -101,41 +109,64 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
             else -> return GatewayFailure.Transport
         }
         if (envelope.code.isEmpty() || (status in 502..504 && dispatch == null)) return GatewayFailure.Transport
-        gatewayApiFailure(envelope.code, envelope.message, dispatch, status)
+        gatewayApiFailure(envelope.code, envelope.message, dispatch, status).copy(actionId = envelope.actionId)
     } catch (_: IllegalArgumentException) { // includes SerializationException
         GatewayFailure.Transport
     }
 }
 
-@Serializable private data class CreateTerminalRequest(
-    @kotlinx.serialization.Required val kind: String = "terminal",
-    val profile: String? = null,
-    val expectedAccount: String? = null,
-    val cwd: String,
-    val optionalTmuxName: String? = null,
-    val group: String? = null,
-    val parent: SessionLifetime? = null,
-    val admission: String? = null,
-    val protocol: Int? = null,
-)
-@Serializable private data class AgentLaunchRequest(
-    @kotlinx.serialization.Required val launchProtocol: String = AGENT_LAUNCH_PROTOCOL,
-    @kotlinx.serialization.SerialName("interface") val mode: String,
-    val sessionProtocol: String,
-    val profile: String? = null,
-    val cwd: String,
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+internal sealed interface LaunchAuthority {
+    @Serializable data object Empty
+    @Serializable data class Subscriber(val account: String)
+
+    @Serializable
+    @SerialName("selectedLogin")
+    data class SelectedLogin(@Required val value: Empty = Empty) : LaunchAuthority
+
+    @Serializable
+    @SerialName("exact")
+    data class Exact(val value: Subscriber) : LaunchAuthority
+}
+
+@Serializable
+private data class SelectedEnrollment(val profileKey: String, val enrollmentScope: String)
+
+@Serializable
+private data class LaunchProfile(@Required val kind: String = "selected", val value: SelectedEnrollment)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+private sealed interface LaunchDefaults {
+    @Serializable data object Empty
+    @Serializable data class Revision(val revision: String)
+
+    @Serializable @SerialName("inherit")
+    data class Inherit(@Required val value: Empty = Empty) : LaunchDefaults
+
+    @Serializable @SerialName("reviewed")
+    data class Reviewed(val value: Revision) : LaunchDefaults
+}
+
+@Serializable private data class AgentLaunchSelection(
+    val profile: LaunchProfile,
+    val defaults: LaunchDefaults,
+    val runAs: LaunchAuthority,
     val model: String? = null,
     val effort: String? = null,
-    val defaultsRevision: String? = null,
+)
+
+@Serializable private data class AgentLaunchOptions(
+    @SerialName("interface") val mode: String,
+    val cwd: String,
+    val selection: AgentLaunchSelection,
     val optionalTmuxName: String? = null,
     val objective: String? = null,
     val group: String? = null,
-    val parent: SessionLifetime? = null,
-    val admission: String? = null,
-    val conversation: ReviewConversation? = null,
     val forkFrom: ReviewConversation? = null,
-    val expectedAccount: String? = null,
-    val interactive: Boolean = false,
     val restoreArchive: Boolean = false,
     val newWorktree: Boolean = false,
     val scratch: Boolean = false,
@@ -144,25 +175,48 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
 )
-internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): String {
+
+internal fun encodeForgeAgentOptions(draft: ForgeDraft): JsonElement? {
     val choice = draft.launch as LaunchChoice.Agent
-    val selected = draft.retained
-    val fork = selected?.takeIf { draft.newWorktree }
-    return productJson.encodeToString(AgentLaunchRequest(
-        mode = choice.mode.wire, sessionProtocol = if (choice.mode == LaunchMode.Managed) MANAGED_SESSION_PROTOCOL else "",
-        profile = choice.profile.encoded, cwd = draft.cwd,
-        model = draft.options?.model, effort = draft.options?.effort, defaultsRevision = draft.scopedDefaults?.report?.defaultsRevision,
+    val enrollment = choice.enrollmentScope ?: return null
+    val retained = draft.retained
+    val fork = retained?.takeIf { draft.newWorktree }
+    val owner = choice.mode == LaunchMode.Managed && draft.parent == null && fork == null
+    val authority = if (owner) LaunchAuthority.SelectedLogin() else {
+        val account = draft.expectedAccount ?: retained?.conversation?.account ?: return null
+        LaunchAuthority.Exact(LaunchAuthority.Subscriber(account))
+    }
+    return productJson.encodeToJsonElement(AgentLaunchOptions(
+        mode = if (choice.mode == LaunchMode.Managed) "skid" else "native",
+        cwd = draft.cwd,
+        selection = AgentLaunchSelection(
+            profile = LaunchProfile(value = SelectedEnrollment(choice.profile.encoded, enrollment)),
+            defaults = draft.options?.let { LaunchDefaults.Reviewed(LaunchDefaults.Revision(it.revision)) } ?: LaunchDefaults.Inherit(),
+            runAs = authority,
+            model = draft.options?.selection?.model,
+            effort = draft.options?.selection?.effort,
+        ),
         optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, objective = draft.objective.ifEmpty { null },
-        group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
-        conversation = selected?.conversation?.takeIf { fork == null }, forkFrom = fork?.conversation,
-        expectedAccount = draft.expectedAccount ?: selected?.conversation?.account,
-        interactive = choice.mode == LaunchMode.Managed && draft.parent == null,
+        group = draft.group?.text, forkFrom = fork?.conversation,
         worktreeRepositories = draft.additionalDirectories.takeIf { draft.newWorktree && it.isNotEmpty() },
         additionalDirectories = if (draft.newWorktree) emptyList() else draft.additionalDirectories,
         trustAdditionalDirs = !draft.newWorktree && draft.trustAdditionalDirs,
-        restoreArchive = selected?.archived == true, selectedRetained = selected != null && fork == null, newWorktree = draft.newWorktree, scratch = draft.scratch,
+        restoreArchive = retained?.archived == true, selectedRetained = retained != null && fork == null,
+        newWorktree = draft.newWorktree, scratch = draft.scratch,
     ))
 }
+
+internal fun encodePassageAgentOptions(fork: PassageFork, cwd: String, enrollment: String): JsonElement =
+    productJson.encodeToJsonElement(AgentLaunchOptions(
+        mode = "skid",
+        cwd = cwd,
+        selection = AgentLaunchSelection(
+            profile = LaunchProfile(value = SelectedEnrollment(fork.profile, enrollment)),
+            defaults = LaunchDefaults.Inherit(),
+            runAs = LaunchAuthority.Exact(LaunchAuthority.Subscriber(fork.conversation.account)),
+        ),
+        restoreArchive = fork.restoreArchive,
+    ))
 @Serializable private data class WorkspaceTrustInspect(val profile: String, val cwd: String, val launchId: String, val scratch: Boolean = false)
 
 @Serializable private data class AgentConversationsRequest(val profile: String, val cwd: String?, val query: String?, val shelf: String, val move: ConversationMove? = null)
@@ -204,16 +258,8 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         return listOfNotNull(label, reason.replace('_', ' '), reset).joinToString(" · ")
     }
 }
-internal const val AGENT_LAUNCH_PROTOCOL = "agent-launch/1"
-
-@Serializable internal data class AgentLaunchSupport(
-    val gateway: String, val agentLaunch: String? = null, val managedGateway: String? = null, val managedWorker: String? = null,
-)
-
-internal fun agentLaunchUpgrade(label: String) = "Update Skid on the execution host ($label) before starting an agent."
 
 @Serializable private data class DirectoryListingRequest(val directory: String)
-@Serializable private data class CloseTerminalRequest(val identityToken: String, val closeId: String, val protocol: Int, val managed: PeerForeground?)
 @Serializable private data class WireSessionNaming(val mode: NameMode, val name: String? = null)
 @Serializable private data class RenameSessionRequest(
     val identityToken: String,
@@ -350,44 +396,6 @@ internal object GatewayClient {
         200, { productJson.decodeFromString<TerminalContext>(it) },
     )
 
-    suspend fun createTerminal(credential: MachineCredential, draft: ForgeDraft, admission: String? = null): GatewayResult<TmuxSession> = call(
-        credential, "POST", listOf("v1", "sessions"),
-        productJson.encodeToString(CreateTerminalRequest(
-            profile = (draft.launch as LaunchChoice.Terminal).profile?.encoded, expectedAccount = draft.expectedAccount,
-            cwd = draft.cwd, optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, group = draft.group?.text,
-            parent = draft.parent?.lifetime, admission = admission, protocol = BRANCH_PROTOCOL.takeIf { draft.parent != null },
-        )),
-        201, ::decodeCreatedSession,
-    )
-
-    suspend fun checkAgentLaunch(credential: MachineCredential, mode: LaunchMode): GatewayResult<Unit> {
-        val result = call(credential, "GET", listOf("v1", "passage-protocol"), null, 200,
-            { productJson.decodeFromString<AgentLaunchSupport>(it).also { support -> require(support.gateway.isNotBlank()) } })
-        val label = credential.machine.label.text
-        when (result) {
-            is GatewayResult.Success -> {
-                if (result.value.agentLaunch != AGENT_LAUNCH_PROTOCOL) return GatewayResult.Failure(gatewayApiFailure(
-                    "AgentLaunchProtocolMismatch", agentLaunchUpgrade(label), MutationDispatch.NotSent))
-                if (mode == LaunchMode.Native || (result.value.managedGateway == MANAGED_SESSION_PROTOCOL &&
-                    result.value.managedWorker == MANAGED_SESSION_PROTOCOL)) return GatewayResult.Success(Unit)
-            }
-            is GatewayResult.Failure -> when (val failure = result.failure) {
-                GatewayFailure.Transport -> return GatewayResult.Failure(GatewayFailure.Api(
-                    ApiErrorCode.InternalError, "Could not verify launch support on $label. Check the connection and try again.",
-                    MutationDispatch.NotSent))
-                is GatewayFailure.Api -> {
-                    // Older gateways use this exact error for an unrecognized route.
-                    if (failure.httpStatus != 400 || failure.code != ApiErrorCode.InvalidRequest ||
-                        failure.message != "The request is not valid.") {
-                        return GatewayResult.Failure(failure.copy(dispatch = MutationDispatch.NotSent))
-                    }
-                }
-            }
-        }
-        return GatewayResult.Failure(gatewayApiFailure("ManagedSessionProtocolMismatch",
-            agentLaunchUpgrade(label), MutationDispatch.NotSent))
-    }
-
     private val workspaceTrustPath = listOf("v1", "agent-workspace-trust")
 
     suspend fun inspectWorkspaceTrust(
@@ -424,49 +432,10 @@ internal object GatewayClient {
         }, AGENT_CALL_TIMEOUT_MILLIS)
     }
 
-    suspend fun agentLaunch(
-        credential: MachineCredential, id: String, draft: ForgeDraft? = null, admission: String? = null,
-    ): GatewayResult<AgentLaunchReceipt> {
-        val body = draft?.let { encodeAgentLaunchRequest(it, admission) }
-        return call(credential, if (body == null) "GET" else "PUT", listOf("v1", "agent-sessions", id), body, 200, { encoded ->
-            productJson.decodeFromString<AgentLaunchReceipt>(encoded).also { receipt ->
-                require(receipt.launchId == id)
-                fun BranchTarget.exact() = managed || conversationId == null && identityToken.isNotBlank() &&
-                    tmuxId.matches(Regex("[$][0-9]+")) && paneId.matches(Regex("%[0-9]+"))
-                when (receipt.state) {
-                    "created", "reattached" -> require(receipt.target?.exact() == true &&
-                        receipt.target.managed == (receipt.mode == LaunchMode.Managed.wire) && receipt.terminal == null)
-                    "refused" -> require(receipt.target == null && !receipt.reason.isNullOrBlank() && receipt.terminal?.let { it.exact() && !it.managed } != false)
-                    "claimed", "unknown" -> require(receipt.target?.exact() != false && receipt.terminal == null)
-                    else -> throw IllegalArgumentException("invalid launch receipt")
-                }
-            }.let { receipt ->
-                // Tmux can allocate a pane before the provider proves a managed birth.
-                if (receipt.state in setOf("claimed", "unknown")) receipt.copy(target = null) else receipt
-            }
-        }, AGENT_CALL_TIMEOUT_MILLIS)
-    }
-
-    suspend fun createShell(credential: MachineCredential, source: SessionTarget): GatewayResult<TmuxSession> = call(
-        credential, "POST", listOf("v1", "sessions", source.session.tmuxId, "shell"),
-        productJson.encodeToString(SessionIdentityRequest(source.session.identityToken)), 201, ::decodeCreatedSession,
-    )
-
     suspend fun stopTerminal(credential: MachineCredential, target: SessionTarget): GatewayResult<TerminalWriteResult> = call(
         credential, "POST", listOf("v1", "sessions", target.session.tmuxId, "terminal", "keys"),
         productJson.encodeToString(TerminalControlRequest(target.session.identityToken, target.session.activePaneId, keys = listOf("ctrl-c"), root = target.session.open.target?.root)),
         200, { productJson.decodeFromString<TerminalWriteResult>(it) }, AGENT_CALL_TIMEOUT_MILLIS,
-    )
-
-    suspend fun interruptAndCloseTerminal(credential: MachineCredential, session: SessionLifetime, pane: BranchTarget, closeId: String): GatewayResult<TerminalCloseResult> = call(
-        credential, "POST", listOf("v1", "sessions", session.tmuxId, "terminal", "close"),
-        productJson.encodeToString(TerminalControlRequest(session.identityToken, pane.paneId, closeId, BRANCH_PROTOCOL, root = pane.root)),
-        200, { productJson.decodeFromString<TerminalCloseResult>(it) }, AGENT_CALL_TIMEOUT_MILLIS,
-    )
-
-    suspend fun closeSession(credential: MachineCredential, session: SessionLifetime, closeId: String, managed: PeerForeground?): GatewayResult<Unit> = call(
-        credential, "DELETE", listOf("v1", "sessions", session.conversationId ?: session.tmuxId),
-        productJson.encodeToString(CloseTerminalRequest(session.identityToken, closeId, BRANCH_PROTOCOL, managed)), 204, {},
     )
 
     suspend fun renameSession(
@@ -485,13 +454,23 @@ internal object GatewayClient {
         productJson.encodeToString(GroupRequest(target.session.identityToken, label?.text.orEmpty())), 204, {},
     )
 
-    internal fun terminalRequest(credential: MachineCredential, target: SessionTarget, pane: TerminalBinding): Request =
-        authorizedRequest(credential, listOf("v1", "sessions", target.session.tmuxId, "terminal"))
+    internal fun terminalRequest(
+        credential: MachineCredential, target: SessionTarget, pane: TerminalBinding,
+        live: LifecycleLiveTarget?, size: TerminalViewport.Fitted,
+    ): Request {
+        if (live != null) return authorizedRequest(credential, listOf("v2", "instances", live.address.instance, "terminal"))
+            .header("Sec-WebSocket-Protocol", TERMINAL_TOUCH_PROTOCOL)
+            .header(LIFECYCLE_TARGET_HEADER, live.encodeLifecycleReference())
+            .header(LIFECYCLE_COLUMNS_HEADER, size.columns.toString())
+            .header(LIFECYCLE_ROWS_HEADER, size.rows.toString())
+            .build()
+        return authorizedRequest(credential, listOf("v1", "sessions", target.session.tmuxId, "terminal"))
             .header("Skidbladnir-Session-Identity", target.session.identityToken)
             .header("Skidbladnir-Pane-Id", pane.paneId)
             .header("Sec-WebSocket-Protocol", TERMINAL_TOUCH_PROTOCOL)
             .header(pane.header, pane.value)
             .build()
+    }
 
     /**
      * Every ordinary bearer request is bound to a pinned machine; there is no headerless variant.
@@ -509,6 +488,7 @@ internal object GatewayClient {
             .header("Skidbladnir-Machine", credential.machine.handle.encoded)
             .header("Skidbladnir-Passage-Protocol", "1")
             .header("Skidbladnir-Status-Protocol", "screen/1")
+            .apply { if (segments.firstOrNull() == "v2") header(LIFECYCLE_HEADER, LIFECYCLE_PROTOCOL) }
     }
 
     /**
@@ -528,8 +508,13 @@ internal object GatewayClient {
         maximumResponseBytes: Int = MAXIMUM_HTTP_BODY_BYTES,
         conflictBody: Boolean = false, // a 409 carrying the operation's own result, as the managed editor answers a stale revision
         linkedFileRead: Boolean = false,
+        lifecycleTarget: LifecycleLiveTarget? = null,
+        alternateResponse: Pair<Int, (String) -> Value>? = null,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.oneShotJsonBody()).build())
+        val request = authorizedRequest(credential, segments, query)
+            .apply { lifecycleTarget?.let { header(LIFECYCLE_TARGET_HEADER, it.encodeLifecycleReference()) } }
+            .method(method, body?.oneShotJsonBody()).build()
+        val call = client.newCall(request)
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -542,8 +527,11 @@ internal object GatewayClient {
                     response.use {
                         val ownBody = it.isSuccessful || conflictBody && it.code == 409
                         val text = it.readGatewayBody(if (ownBody) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES)
-                        if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) GatewayResult.Success(decode(text))
-                        else decodeGatewayHttpFailure(it.code, text, linkedFileRead).let { failure ->
+                        if (alternateResponse != null && it.code == alternateResponse.first) {
+                            GatewayResult.Success(alternateResponse.second(text))
+                        } else if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) {
+                            GatewayResult.Success(decode(text))
+                        } else decodeGatewayHttpFailure(it.code, text, linkedFileRead).let { failure ->
                             // The managed editor returns its authoritative state alongside the 409 envelope.
                             if (conflictBody && it.code == 409 &&
                                 (failure !is GatewayFailure.Api || failure.wireCode == "ReviewEditorConflict")) GatewayResult.Success(decode(text))

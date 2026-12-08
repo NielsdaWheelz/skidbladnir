@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"context"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -27,6 +28,9 @@ type Config struct {
 }
 
 type TerminalInput struct {
+	nativeFirstInput bool
+	// Reviewed shells validate their offer immediately before birth and reserve first input.
+	BeforeBirth                                 func(context.Context) error `json:"-"`
 	NativeProfile, ExpectedAccount              string
 	Model, Effort                               *string
 	CWD, OptionalTmuxName, Admission, Objective string
@@ -39,6 +43,7 @@ type createInput struct {
 	Profile          string
 	Model, Effort    *string
 	Worker           *workerLaunch
+	launchPermit     *LifecycleLaunchPermit
 	nativeGeneration string
 	holdInput        bool
 	nativeLaunch     string // a qualified assignment command replaces the ordinary native launch
@@ -55,11 +60,6 @@ type workerLaunch struct {
 	RetainedAccount                        string
 	NewThreadPermission                    string
 	CheckpointClaim                        string
-}
-
-type ShellInput struct {
-	TmuxID        string
-	IdentityToken string
 }
 
 type SetGroupInput struct {

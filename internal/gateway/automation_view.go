@@ -89,7 +89,14 @@ func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, 
 	native := in
 	since, hostRev, _ := strings.Cut(in.Since, "~automation-")
 	native.Since = since
-	v, err := managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
+	_, exact := ctx.Value(lifecycleManagedPageKey{}).(lifecycleManagedPage)
+	read := func() (managedworker.View, error) {
+		if exact {
+			return managedworker.ReadWriterView(ctx, socket, actor, native)
+		}
+		return managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
+	}
+	v, err := read()
 	var editorAvailable bool
 	v.AvailableActions, editorAvailable = g.memoryEditorActions(ctx, v.AvailableActions)
 	if err != nil || !in.Latest || in.WorkID != "" || in.Detail != nil || in.Kind == "edits" || v.SessionProtocol != api.ManagedSessionProtocol {
@@ -120,7 +127,7 @@ func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, 
 	} else if in.Since != "" && revision != hostRev && v.Unchanged {
 		native.Since, native.Delta = "", false
 		native.Conversation = &api.ReviewConversation{Provider: actor.Foreground.Provider, Account: actor.Account, Thread: v.Thread}
-		v, err = managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
+		v, err = read()
 		if err != nil {
 			return v, nil, err
 		}

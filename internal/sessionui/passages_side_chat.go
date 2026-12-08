@@ -14,22 +14,24 @@ import (
 )
 
 type passageSideChat struct {
-	Source   api.ReviewSideChatFrom      `json:"source"`
-	ID       string                      `json:"id"`
-	InputID  string                      `json:"inputId"`
-	Original []api.ReviewSegment         `json:"original"`
-	Question string                      `json:"question"`
-	Refs     []api.ReviewThreadReference `json:"refs,omitempty"`
-	Note     bool                        `json:"note,omitempty"`
-	Sent     bool                        `json:"sent,omitempty"`
+	Operation api.OperationKey            `json:"operation,omitzero"`
+	Source    api.ReviewSideChatFrom      `json:"source"`
+	ID        string                      `json:"id"`
+	InputID   string                      `json:"inputId"`
+	Original  []api.ReviewSegment         `json:"original"`
+	Question  string                      `json:"question"`
+	Refs      []api.ReviewThreadReference `json:"refs,omitempty"`
+	Note      bool                        `json:"note,omitempty"`
+	Sent      bool                        `json:"sent,omitempty"`
 }
 
 type passageSideChatResult struct {
-	view    *passageView
-	id      string
-	child   api.ReviewAsideChild
-	receipt *api.ReviewReceipt
-	err     error
+	operation api.OperationKey
+	view      *passageView
+	id        string
+	child     api.ReviewAsideChild
+	receipt   *api.ReviewReceipt
+	err       error
 }
 
 func sideChatQuestion(draft []api.ReviewSegment) (string, bool) {
@@ -122,11 +124,23 @@ func (p *passageView) checkSideChat(create bool) tea.Cmd {
 		out := passageSideChatResult{view: p, id: pending.ID}
 		ctx, cancel := context.WithTimeout(p.ctx, 15*time.Second)
 		defer cancel()
+		if create && !pending.Operation.Valid() {
+			var caps api.HostCapabilities
+			caps, out.err = p.client.LifecycleCapabilities(ctx, pending.Source.Target.Session.Machine)
+			if out.err == nil {
+				out.operation = api.OperationKey{Incarnation: caps.StoreIncarnation, ID: pending.ID}
+			}
+			return out
+		}
+		id := pending.ID
+		if pending.Operation.Valid() {
+			id = pending.Operation.String()
+		}
 		for {
-			out.child, out.err = p.client.SideChat(ctx, pending.ID, pending.Source, create)
+			out.child, out.err = p.client.SideChat(ctx, id, pending.Source, create)
 			create = false
 			if out.err != nil || out.child.Ready != nil ||
-				out.child.State == "refused" || out.child.Reason != "" && out.child.State == "created" {
+				out.child.State == "refused" || out.child.State == "ended" || out.child.Reason != "" && out.child.State == "created" {
 				return out
 			}
 			select {
@@ -144,6 +158,14 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 		return nil
 	}
 	p.sideChatBusy = false
+	if out.operation.Valid() {
+		pending.Operation = out.operation
+		if !p.persist() {
+			pending.Operation = api.OperationKey{}
+			return nil
+		}
+		return p.checkSideChat(true)
+	}
 	keepQuestion := func() bool {
 		if pending.Original != nil || pending.Question == "" {
 			return true
@@ -154,7 +176,7 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	var refusal *fleetclient.Failure
 	if out.child.Ready == nil && errors.As(out.err, &refusal) &&
 		refusal.Dispatch == "not_sent" && refusal.Code != "ReviewNotFound" ||
-		out.err == nil && out.child.State == "refused" {
+		out.err == nil && (out.child.State == "refused" || out.child.State == "ended") {
 		p.fail("side chat refused")
 		if out.err == nil && out.child.Reason != "" {
 			p.appendResult(" · " + out.child.Reason)

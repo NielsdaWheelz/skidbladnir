@@ -19,7 +19,7 @@ type ArchiveSide struct {
 	Thread     string `json:"thread"`
 	Native     string `json:"native"`
 	Account    string `json:"account"`
-	Socket     string `json:"socket,omitempty"`
+	Blocked    string `json:"blocked,omitempty"`
 }
 
 type Request struct {
@@ -30,9 +30,6 @@ type Request struct {
 	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
-	SettlementSnapshot       *api.SettlementSnapshot     `json:"settlement_snapshot,omitempty"`
-	ArchiveDelegating        bool                        `json:"archive_delegating,omitempty"`
-	ArchiveSides             []ArchiveSide               `json:"archive_sides,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`
 	Interactive              bool                        `json:"interactive,omitempty"`
@@ -217,6 +214,11 @@ func (v WorkView) PublicWork() []api.ReviewWork {
 // only this request, never the worker or its turn.
 func Call(ctx context.Context, path string, request Request) (Response, error) {
 	var result Response
+	err := call(ctx, path, request, &result, responseLimit(request))
+	return result, err
+}
+
+func responseLimit(request Request) int64 {
 	limit := int64(4096)
 	switch request.Op {
 	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history":
@@ -224,8 +226,7 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	case "mcp-app", "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references", "prompt-offer", "shell-block":
 		limit = api.ReviewResponseLimit
 	}
-	err := call(ctx, path, request, &result, limit)
-	return result, err
+	return limit
 }
 
 type EditorEdit struct {
@@ -291,6 +292,27 @@ type View struct {
 }
 
 func ReadView(ctx context.Context, path, provider, account string, request api.ReviewPageRequest) (View, error) {
+	return readView(ctx, path, provider, account, request, nil)
+}
+
+// ReadWriterView admits the page on the very connection that proves its
+// writer's OS process incarnation. A rebound socket cannot serve the old visit.
+func ReadWriterView(ctx context.Context, path string, actor api.ReviewTarget, request api.ReviewPageRequest) (View, error) {
+	expected := process.Observation{PID: process.PID(actor.Foreground.PID), StartIdentity: process.StartIdentity(actor.Foreground.StartIdentity)}
+	if expected.PID <= 0 || expected.StartIdentity == "" {
+		return View{}, process.ErrForegroundMismatch
+	}
+	view, err := readView(ctx, path, actor.Foreground.Provider, actor.Account, request, &expected)
+	if err == nil && actor.Thread != "" && actor.Thread != view.Thread {
+		return View{}, ErrReviewThreadChanged
+	}
+	if err == nil && request.Epoch != "" && request.Epoch != view.Epoch {
+		return View{}, ErrReviewViewStale
+	}
+	return view, err
+}
+
+func readView(ctx context.Context, path, provider, account string, request api.ReviewPageRequest, expected *process.Observation) (View, error) {
 	var result struct {
 		View
 		State           string `json:"state"`
@@ -308,10 +330,10 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 			input.LinkedFileIndex = &link.LinkIndex
 		}
 	}
-	if input.Delta && CheckSessionProtocol(ctx, path) != nil {
+	if input.Delta && expected == nil && CheckSessionProtocol(ctx, path) != nil {
 		input.Delta = false
 	}
-	if err := call(ctx, path, input, &result, api.PromptResponseLimit+1); err != nil {
+	if err := exchange(ctx, path, input, &result, api.PromptResponseLimit+1, expected); err != nil {
 		if errors.Is(err, io.EOF) && errors.Is(CheckPassageProtocol(ctx, path), ErrPassageProtocol) {
 			return View{}, ErrPassageProtocol
 		}
@@ -496,7 +518,7 @@ func CallWriter(ctx context.Context, path string, pid process.PID, start process
 		return response, process.ErrForegroundMismatch
 	}
 	expected := process.Observation{PID: pid, StartIdentity: start}
-	err := exchange(ctx, path, request, &response, 4096, &expected)
+	err := exchange(ctx, path, request, &response, responseLimit(request), &expected)
 	return response, err
 }
 

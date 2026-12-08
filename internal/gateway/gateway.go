@@ -22,6 +22,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/notifier"
 	"github.com/NielsdaWheelz/skidbladnir/internal/pressure"
@@ -35,6 +36,7 @@ import (
 const MaximumBodyBytes int64 = api.RequestBodyLimit
 
 type Config struct {
+	Lifecycle     *lifecycle.Store
 	Agents        *agentcontrol.Service
 	Sessions      *sessions.Manager
 	Workdir       *workdir.Service
@@ -48,6 +50,10 @@ type Config struct {
 }
 
 type Gateway struct {
+	closes           *lifecycle.CloseService
+	lifecycle        *lifecycle.Store
+	current          *sessions.CurrentService
+	launches         lifecycle.LaunchService
 	agents           *agentcontrol.Service
 	sessions         *sessions.Manager
 	workdir          *workdir.Service
@@ -89,14 +95,19 @@ type endpoint struct {
 func New(config Config) *Gateway {
 	dirs, _ := appdir.All()
 	managedLibexec := filepath.Join(dirs.Data, "current", "managed", "libexec")
+	var incarnation api.StoreIncarnation
+	if config.Lifecycle != nil {
+		incarnation = config.Lifecycle.Incarnation()
+	}
 	gateway := &Gateway{
+		lifecycle:        config.Lifecycle,
 		pullWatchChanged: make(chan struct{}, 1),
 		agents:           config.Agents,
 		sessions:         config.Sessions,
 		workdir:          config.Workdir,
 		checkout:         config.Checkout,
 		reviews:          review.New(config.StateDir, config.Machine.String(), managedLibexec),
-		schedules:        automation.New(config.StateDir),
+		schedules:        automation.New(config.StateDir, incarnation),
 		pressure:         config.Pressure,
 		fleet:            config.Fleet,
 		notifications:    config.Notifications,
@@ -105,6 +116,15 @@ func New(config Config) *Gateway {
 		stateDir:         config.StateDir,
 		live:             make(map[*liveConnection]struct{}),
 		closedDevices:    make(map[string]bool),
+	}
+	if config.Sessions != nil && config.Lifecycle != nil {
+		config.Sessions.SetAppHistoryWriterGuard(func(ctx context.Context, thread string) error {
+			err := config.Lifecycle.RequireRetiredAppWriter(ctx, thread)
+			if errors.Is(err, lifecycle.ErrWriterClaim) {
+				return sessions.ErrAppLifecycleWriterLive
+			}
+			return err
+		})
 	}
 	gateway.workflows = automation.NewWorkflows(config.StateDir, managedLibexec, gateway.workflowAgent)
 	if config.Fleet != nil {
@@ -116,22 +136,19 @@ func New(config Config) *Gateway {
 	}
 	// Each pattern without its method is the route name in the request log.
 	gateway.routes = http.NewServeMux()
+	gateway.registerLifecycleRoutes()
+	gateway.registerLifecycleClose()
 	// A session mutation's error answers were not dispatched unless the handler says unknown. PATCH
 	// rename is not one: its InternalError can follow a tmux naming effect.
 	mutation := func(pattern string, handler http.HandlerFunc) {
 		gateway.routes.Handle(pattern, endpoint{HandlerFunc: handler, notSent: true})
 	}
 	gateway.routes.HandleFunc("GET /v1/conversations/{conversationId}/predecessor", gateway.managedPredecessor)
-	gateway.routes.HandleFunc("GET /v1/sessions", gateway.listSessions)
 	mutation("PUT "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
 	gateway.routes.HandleFunc("GET "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
 	mutation("PUT "+api.AgentDelegationsPath+"{id}/interrupt", gateway.interruptDelegatedInput)
-	mutation("PUT /v1/agent-sessions/{launchId}", gateway.putAgentLaunch)
-	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}", gateway.getAgentLaunch)
 	mutation("PUT /v1/agent-sessions/{launchId}/stops/{stopId}", gateway.putAssignmentStop)
 	gateway.routes.Handle("GET /v1/agent-assignments/{input}/attention", endpoint{HandlerFunc: gateway.assignmentAttention, query: true})
-	mutation("PUT "+agentSwitchRoute, gateway.agentSwitch)
-	gateway.routes.HandleFunc("GET "+agentSwitchRoute, gateway.agentSwitch)
 	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
 	gateway.routes.HandleFunc("GET /v1/workflow-hooks", gateway.workflowHooks)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/archived-draft", gateway.archivedDraft)
@@ -147,13 +164,8 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("POST "+api.AgentWorkspaceTrustPath, gateway.inspectWorkspaceTrust)
 	mutation("PUT "+api.AgentWorkspaceTrustPath+"/{id}", gateway.grantWorkspaceTrust)
 	gateway.routes.HandleFunc("GET "+api.AgentWorkspaceTrustPath+"/{id}", gateway.observeWorkspaceTrust)
-	mutation("POST /v1/sessions", gateway.createSession)
-	mutation("POST /v1/sessions/{tmuxId}/shell", gateway.createShell)
-	mutation("POST /v1/sessions/{tmuxId}/branch", gateway.sessionBranch)
 	mutation("PUT /v1/sessions/{tmuxId}/group", gateway.setSessionGroup)
 	gateway.routes.HandleFunc("PATCH /v1/sessions/{tmuxId}", gateway.renameSession)
-	mutation("DELETE /v1/sessions/{tmuxId}", gateway.killSession)
-	gateway.routes.HandleFunc("GET /v1/sessions/{tmuxId}/terminal", gateway.openTerminal)
 	mutation("POST /v1/sessions/{tmuxId}/terminal/{operation}", gateway.terminalOperation)
 	mutation("POST /v1/sessions/{session}/peer-address", gateway.managedPeerAddress)
 	gateway.routes.HandleFunc("POST /v1/sessions/{tmuxId}/checkout", gateway.readCheckout)
@@ -216,7 +228,8 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		gateway.deliverWorkflowHook(tracked, request)
 		return
 	}
-	if request.URL.RawPath != "" || !strings.HasPrefix(path, "/v1") {
+	direct := strings.HasPrefix(path, "/v2/")
+	if request.URL.RawPath != "" || !(direct || strings.HasPrefix(path, "/v1/")) {
 		writeError(tracked, errorInvalidRequest)
 		return
 	}
@@ -257,6 +270,14 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writeError(tracked, errorMachineIdentityMismatch)
 		return
 	}
+	if direct && path != "/v2/capabilities" {
+		versions := request.Header.Values(api.LifecycleProtocolHeader)
+		if len(versions) != 1 || versions[0] != api.LifecycleProtocol || gateway.lifecycle == nil || gateway.sessions == nil {
+			tracked.dispatch = "not_sent"
+			writeError(tracked, errorLifecycleVersion)
+			return
+		}
+	}
 	if strings.HasPrefix(path, "/v1/review") || strings.Contains(path, "/managed/") {
 		versions := request.Header.Values(api.PassageProtocolHeader)
 		if len(versions) != 1 || versions[0] != api.PassageProtocol {
@@ -270,7 +291,7 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	switch route {
-	case "/v1/agent-sessions/{launchId}":
+	case "/v1/agent-sessions/{launchId}", "/v2/launches/{op}":
 		if request.Method == http.MethodPut {
 			tracked.requestLimit = api.PromptWireLimit
 		}
@@ -278,8 +299,6 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		tracked.requestLimit = api.QuestionAnswerWireLimit
 	case "/v1/review-input/{a}", api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
 		tracked.requestLimit = api.PromptWireLimit
-	case agentSwitchRoute:
-		tracked.requestLimit = api.WorktreeContinuationWireLimit
 	}
 	if request.ContentLength > tracked.requestLimit {
 		writeError(tracked, errorRequestTooLarge)

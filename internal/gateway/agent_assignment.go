@@ -13,54 +13,27 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-// The claiming member is part of the claim. A managed parent's task must name
-// this exact input, brief, grant and corpus before its gateway may claim it.
-func (g *Gateway) putAssignment(w http.ResponseWriter, r *http.Request, id string, input api.AgentLaunchRequest) {
-	member, err := g.fleet.Authenticate(r)
-	if err != nil {
-		writeError(w, errorUnauthenticated)
-		return
-	}
-	if !input.ValidAssignment(id) {
-		writeError(w, errorInvalidRequest)
-		return
-	}
-	receipt, found, err := g.sessions.AssignmentReplay(r.Context(), id, input, member.DeviceID)
-	if !found {
-		if parent := input.Assignment.Parent; parent != nil && !g.delegatedAssignment(r.Context(), member.Machine, input) {
-			reviewError(w, review.ErrStale)
-			return
-		}
-		receipt, err = g.sessions.LaunchAssignment(r.Context(), id, input, member.DeviceID)
-	}
-	switch {
-	case errors.Is(err, sessions.ErrAgentLaunchConflict):
-		writeError(w, apiError{api.Error{Code: "AgentLaunchConflict", Message: err.Error()}, http.StatusConflict})
-	case err != nil:
-		failure := errorInternal
-		failure.Dispatch = "unknown" // the claim may already be recorded; repeat its id
-		writeError(w, failure)
-	default:
-		writeAgentLaunch(w, receipt)
-	}
-}
-
-func (g *Gateway) delegatedAssignment(ctx context.Context, caller string, in api.AgentLaunchRequest) bool {
+func (g *Gateway) checkDelegatedAssignment(ctx context.Context, caller string, in api.AgentLaunchRequest) error {
 	a := in.Assignment
 	if caller != a.Parent.Session.Machine {
-		return false
+		return lifecycle.ErrLaunchCommand
 	}
 	var task api.AgentDelegation
 	if err := g.peers.Review(ctx, a.Parent.Session.Machine, http.MethodGet, api.AgentDelegationsPath+a.Parent.Task, nil, &task); err != nil {
-		return false
+		return errors.Join(lifecycle.ErrFamilyPending, err)
 	}
-	return task.State == "starting" && task.InputAttempted && task.ID == a.Parent.Task && task.InputID == a.InputID && task.Machine == g.machine.String() && task.Parent.Session == a.Parent.Session &&
+	matches := task.State == "starting" && task.InputAttempted && task.ID == a.Parent.Task && task.InputID == a.InputID && task.Machine == g.machine.String() && task.Parent.Session == a.Parent.Session &&
 		task.Profile == in.Profile && task.ExpectedAccount == in.ExpectedAccount && task.Modes == a.Grant && task.Prompt == a.Brief && task.LaunchCWD == in.CWD && reflect.DeepEqual(task.Model, in.Model) && reflect.DeepEqual(task.Effort, in.Effort) &&
 		task.Assignment != nil && task.Assignment.OwnConversationTaskControl == a.OwnConversationTaskControl && task.Assignment.Billing == a.Billing && reflect.DeepEqual(task.Assignment.Files, a.Files)
+	if !matches {
+		return lifecycle.ErrLaunchCommand
+	}
+	return nil
 }
 
 // Stock agy offers only a terminal interrupt with no target turn, which a

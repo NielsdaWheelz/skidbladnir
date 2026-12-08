@@ -125,11 +125,11 @@ func (d *lostDraft) verdict(m *model) string {
 			return "save unconfirmed"
 		}
 	}
-	if e := d.parent; e != nil {
-		if e.applied != nil {
+	if e := d.parent; e != nil && e.exact != nil {
+		if e.exact.phase == "done" {
 			return "previous parent change committed"
 		}
-		if e.retry != nil || e == m.parentEditor && m.busy && m.pending.Operation == "set-parent" {
+		if e.exact.request != nil {
 			return "save unconfirmed"
 		}
 	}

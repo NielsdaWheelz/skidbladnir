@@ -178,7 +178,7 @@ internal fun ForgeConversationScreen(
                         TextButton(enabled = enabled, onClick = { reading = row }) { Text("Read history") }
                         Row(Modifier.fillMaxWidth()) {
                             TextButton(
-                                enabled = enabled, onClick = { controller.selectForgeConversation(request, row) },
+                                enabled = enabled && request.scope.canReopen(row), onClick = { controller.selectForgeConversation(request, row) },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
                                 Column(Modifier.fillMaxWidth()) {

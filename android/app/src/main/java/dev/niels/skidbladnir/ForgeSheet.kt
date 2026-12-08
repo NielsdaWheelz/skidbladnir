@@ -184,14 +184,27 @@ private fun ForgeFormContent(
     val canUseShare = shareId == null || share != null && (forge.launchId != null ||
         forge.form.managed && profile?.managed == true && profile.provider != null && !profile.retainedAccountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
-    val managedCheckoutOptions = forge.form.managed && profile?.managed == true && profile.provider != AgentProvider.Antigravity
-    val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
+    val agent = forge.form.launch as? LaunchChoice.Agent
+    val mode = agent?.mode?.wire
+    val placements = profile?.placements?.get(mode).orEmpty()
+    val exactNative = retained?.nativePrior != null
+    val canSetWorktree = !exactNative && WorkspacePlacement.Worktree.wire in placements
+    val canSetScratch = retained == null && WorkspacePlacement.Scratch.wire in placements
+    val canAddPaths = !exactNative && (if (forge.form.newWorktree) canSetWorktree
+        else profile?.extraDirectories?.get(mode) is ExtraDirectoryCapability.Allowed)
+    val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.canReopen(retained) == true
+    val selectedAgent = if (exactNative) agent?.copy(mode = LaunchMode.Native) else agent
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
-        profile != null && forge.form.launch in profile.launches &&
-        (retained != null || !forge.form.managed || forge.form.defaults?.effective?.selection?.matches(profile) == true)
+        profile != null && selectedAgent?.enrollmentScope != null && selectedAgent in profile.launches
+    val staleEnrollment = forge.launchId == null && profile != null && (forge.form.launch as? LaunchChoice.Agent)?.let {
+        it.enrollmentScope != profile.accountScope
+    } == true
 
     SheetForm(actions = {
         WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), trust) {
+            if (staleEnrollment && forge.failure == ForgeFailure.None) {
+                Text(FORGE_ENROLLMENT_CHANGED, color = noticeToneColor(NoticeTone.Failure))
+            }
             (forge.failure as? ForgeFailure.Unresolved)?.let {
                 Text(it.message, color = noticeToneColor(NoticeTone.Failure))
             }
@@ -214,6 +227,7 @@ private fun ForgeFormContent(
                     selected == null -> "Choose a machine"
                     trustAction != null -> trustAction
                     retained?.archived == true -> "Restore on ${selected.machine.label.text}"
+                    exactNative -> "Resume native on ${selected.machine.label.text}"
                     retained != null -> "Resume on ${selected.machine.label.text}"
                     else -> "Create on ${selected.machine.label.text}"
                 })
@@ -277,19 +291,20 @@ private fun ForgeFormContent(
                 color = Muted,
             )
         } else {
-            SessionChoiceField(
+            if (!exactNative) SessionChoiceField(
                 "Launch on ${selected.machine.label.text}",
                 buildList<SessionFormChoice<LaunchChoice?>> {
                     for (choice in inventory?.profiles.orEmpty()) {
                         val choices = LaunchMode.entries.mapNotNull { mode ->
                             if (shareId != null && mode != LaunchMode.Managed) return@mapNotNull null
-                            val launch = LaunchChoice.Agent(choice.key, mode)
+                            val launch = choice.launch(mode)
                             val label = "${choice.label} · ${mode.wire}"
                             val ready = launch in choice.launches
                             when {
-                                ready -> SessionFormChoice<LaunchChoice?>(launch,
+                                ready && launch.enrollmentScope != null -> SessionFormChoice<LaunchChoice?>(launch,
                                     if (choice.provider == AgentProvider.Antigravity && mode == LaunchMode.Managed) "$label · active login" else label,
                                     fieldsEnabled)
+                                ready -> SessionFormChoice<LaunchChoice?>(launch, "$label · profile enrollment unavailable", false)
                                 mode.wire in choice.unavailable -> SessionFormChoice<LaunchChoice?>(launch,
                                     "$label · ${profileReadiness(choice.unavailable.getValue(mode.wire))}", false)
                                 else -> null
@@ -297,7 +312,7 @@ private fun ForgeFormContent(
                         }
                         addAll(choices)
                         if (choices.isEmpty() && choice.launches.isEmpty()) add(SessionFormChoice(
-                            LaunchChoice.Agent(choice.key, LaunchMode.Native), "${choice.label} · unavailable", false,
+                            choice.launch(LaunchMode.Native), "${choice.label} · unavailable", false,
                         ))
                     }
                     if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal(), "Terminal", fieldsEnabled))
@@ -307,18 +322,18 @@ private fun ForgeFormContent(
             if (retained == null && (forge.form.launch == null || forge.form.managed) && fieldsEnabled) {
                 NewThreadSettings(forge.form, selected, fieldsEnabled, controller)
             }
-            if (managedCheckoutOptions && (retained == null || !retained.archived)) {
+            if ((canSetWorktree || canSetScratch) && (retained == null || !retained.archived)) {
                 SessionChoiceField(
                     "Checkout",
                     buildList {
                         add(SessionFormChoice("folder", if (retained == null) "Use this folder" else "Resume here", fieldsEnabled))
-                        add(SessionFormChoice("worktree", if (retained == null) "New worktree" else "Fork in new worktree", fieldsEnabled))
-                        if (retained == null) add(SessionFormChoice("scratch", "No project", fieldsEnabled))
+                        if (canSetWorktree) add(SessionFormChoice("worktree", if (retained == null) "New worktree" else "Fork in new worktree", fieldsEnabled))
+                        if (canSetScratch) add(SessionFormChoice("scratch", "No project", fieldsEnabled))
                     },
                     if (forge.form.scratch) "scratch" else if (forge.form.newWorktree) "worktree" else "folder",
                 ) { checkout -> controller.updateForgeDraft { it.copy(newWorktree = checkout == "worktree", scratch = checkout == "scratch") } }
             }
-            if (managedCheckoutOptions && forge.launchId == null) {
+            if (canAddPaths && forge.launchId == null) {
                 OutlinedTextField(
                     value = forge.form.additionalDirectoryText,
                     onValueChange = { value ->
@@ -331,7 +346,7 @@ private fun ForgeFormContent(
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                 )
-                if (!forge.form.newWorktree && profile.provider == AgentProvider.Claude && forge.form.additionalDirectoryText.isNotBlank()) {
+                if (!forge.form.newWorktree && profile?.provider == AgentProvider.Claude && forge.form.additionalDirectoryText.isNotBlank()) {
                     SessionChoiceField(
                         "Additional folder trust",
                         listOf(SessionFormChoice(false, "Use existing trust", fieldsEnabled),
@@ -360,7 +375,7 @@ private fun ForgeFormContent(
                 ) {
                     Text(if (retained == null) "Browse conversations" else "Choose another conversation")
                 }
-                if (managedCheckoutOptions && forge.form.conversationDirectoryFilter() != null) {
+                if (canSetWorktree && forge.form.conversationDirectoryFilter() != null) {
                     TextButton(onClick = {
                         focus.clearFocus()
                         keyboard?.hide()
@@ -371,7 +386,7 @@ private fun ForgeFormContent(
             if (retained != null) {
                 Text(if (canSubmitConversation) retained.selectionLabel else "Profile changed or unavailable.",
                     style = MaterialTheme.typography.bodyLarge)
-                Text("Uses the saved working directory.", color = Muted)
+                Text(if (exactNative) "Uses the saved native terminal settings." else "Uses the saved working directory.", color = Muted)
                 TextButton(
                     onClick = { controller.updateForgeDraft { it.copy(retained = null) } },
                     enabled = editable,
@@ -381,6 +396,7 @@ private fun ForgeFormContent(
                 Text(notice.message, color = noticeToneColor(notice.tone))
             }
         }
+        if (exactNative) return@SheetForm
         OutlinedTextField(
             value = forge.form.optionalTmuxName,
             onValueChange = { value ->
@@ -435,7 +451,8 @@ private fun ForgeFormContent(
         )
         val choices = machines.filter { it.canMutate }.flatMap { machine ->
             machine.inventory.lastSnapshot()?.sessions.orEmpty().filterNot { it.parentUnresolved }.map { session ->
-                ParentChoice(SessionTarget(machine.machine.handle, session).lifetime, "${session.tmuxName} on ${machine.machine.label.text}")
+                val target = SessionTarget(machine.machine.handle, session)
+                ParentChoice(target.lifetime, "${session.tmuxName} on ${machine.machine.label.text}", target.lifecycleTarget())
             }
         }.sortedBy { it.label }
         val chosen = forge.form.parent

@@ -43,6 +43,7 @@ type passageRead struct {
 	currentVisit bool
 	parked       bool
 	view         *passageView
+	live         *api.LiveTarget
 	kind         passageReadKind
 	req          api.ReviewPageRequest
 	page         api.ReviewPage
@@ -216,6 +217,7 @@ type passageView struct {
 	follow                           bool
 	book                             transcriptBook
 	window                           api.ReviewPage
+	live                             *api.LiveTarget
 	latest                           api.ReviewPage
 	shelf                            []api.ReviewCitation
 	row                              int
@@ -427,16 +429,23 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 	if appLatest {
 		request.Conversation = nil
 	}
+	live := p.live
 	return func() tea.Msg {
 		var page api.ReviewPage
-		err := p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
+		read := func() error {
+			if live != nil {
+				return p.client.ReviewLivePage(ctx, *live, request, &page)
+			}
+			return p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
+		}
+		err := read()
 		changed := appLatest && err == nil && page.Conversation != nil && (parked || expected != nil && (originEpoch == "" || *expected != *page.Conversation) || originEpoch != "" && page.Epoch != originEpoch)
 		if changed && (page.Unchanged || page.RetainBlocks != nil || page.BaseRevision != "") {
 			request.Since, request.Delta = "", false
 			page = api.ReviewPage{}
-			err = p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
+			err = read()
 		}
-		return passageRead{view: p, kind: kind, req: request, page: page, window: generation, originEpoch: originEpoch, err: err, currentVisit: changed && err == nil}
+		return passageRead{view: p, live: live, kind: kind, req: request, page: page, window: generation, originEpoch: originEpoch, err: err, currentVisit: changed && err == nil}
 	}
 }
 
@@ -669,6 +678,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case readingMessageResult:
 		return p, p.receiveMessage(event)
 	case passageRead:
+		if event.live != p.live {
+			return p, nil
+		}
 		cmd := p.accept(event)
 		if event.view == p && event.kind == passageLatest && p.wantedWork != nil && (event.err != nil || p.latest.Revision != "" || p.workCurrent) {
 			visit := *p.wantedWork

@@ -189,6 +189,9 @@ func (p *passageView) submitChild() tea.Cmd {
 	cp := child.Profile
 	destination := api.ReviewAsideSetup{Machine: cp.Machine, Profile: cp.Profile.Key, Provider: cp.Profile.Provider, Account: cp.Profile.AccountScope,
 		CWD: child.CWD, Supervisor: p.ref.SessionRef(), Model: child.Model}
+	if child.Manifest != nil {
+		destination.Placement = child.Manifest.Destination.Placement
+	}
 	if child.RetryDestination != nil && *child.RetryDestination != destination && child.Manifest == nil {
 		child.AsideID, child.RetryDestination, child.Trust = newUUID(), nil, nil
 	}
@@ -227,6 +230,11 @@ func (p *passageView) submitChild() tea.Cmd {
 		p.fail("choose a finished reply for history")
 		return nil
 	}
+	if p.live == nil {
+		p.fail("conversation changed · reopen before preparing a child")
+		return nil
+	}
+	parent, aside := *p.live, child.AsideID
 	request := api.ReviewContextPrepare{Source: p.ref.SessionRef(), Range: selectedRange, Question: slices.Clone(child.Segments),
 		Destination: destination}
 	child.ActionID = newUUID()
@@ -238,6 +246,15 @@ func (p *passageView) submitChild() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 40*time.Second)
 		defer cancel()
+		caps, err := p.client.LifecycleCapabilities(ctx, request.Destination.Machine)
+		if err != nil {
+			return passageChildResponse{view: p, child: child, err: err}
+		}
+		key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: aside}
+		request.Destination.Placement, err = p.client.ChildAdmission(ctx, parent, caps, key, api.WorkflowID("review aside admission", key.String()))
+		if err != nil {
+			return passageChildResponse{view: p, child: child, err: err}
+		}
 		manifest, err := p.client.PrepareAsideContext(ctx, request, action)
 		if err != nil {
 			return passageChildResponse{view: p, child: child, err: err}

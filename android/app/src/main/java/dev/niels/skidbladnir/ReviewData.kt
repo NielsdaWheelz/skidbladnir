@@ -359,11 +359,11 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         credential(machine)?.takeIf { it.machine.origin != null } ?: throw ReviewCallFailure(null, "machine unavailable", notSent = true)
 
     suspend inline fun <reified T> read(machine: MachineHandle, method: String, path: List<String>,
-        body: JsonObject? = null, query: Map<String, String> = emptyMap(), conflictBody: Boolean = false): T =
-        productJson.decodeFromString<T>(request(machine, method, path, body, query, conflictBody))
+        body: JsonObject? = null, query: Map<String, String> = emptyMap(), conflictBody: Boolean = false, lifecycle: Boolean = false): T =
+        productJson.decodeFromString<T>(request(machine, method, path, body, query, conflictBody, lifecycle))
 
     suspend fun request(machine: MachineHandle, method: String, path: List<String>, body: JsonObject? = null,
-        query: Map<String, String> = emptyMap(), conflictBody: Boolean = false): String {
+        query: Map<String, String> = emptyMap(), conflictBody: Boolean = false, lifecycle: Boolean = false): String {
         val encoded = body?.toString()
         val editor = path.size in 5..6 && path.first() == "sessions" && path[2] == "managed" && path[3] == "editor"
         val delivery = path.size == 4 && path.first() == "reviews" && path[2] == "deliveries"
@@ -384,10 +384,29 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
             editor || path == listOf("review-pages") || path == listOf("review-input-history") -> PROMPT_RESPONSE_BYTES
             else -> REVIEW_RESPONSE_BYTES
         }
-        return when (val result = GatewayClient.call(paired(machine), method, listOf("v1") + path, encoded, null, { it },
+        return when (val result = GatewayClient.call(paired(machine), method, listOf(if (lifecycle) "v2" else "v1") + path, encoded, null, { it },
             query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = responseLimit,
             conflictBody = conflictBody, linkedFileRead = method == "POST" && body?.objectAt("linkedFile") != null &&
                 (path == listOf("review-pages") || path == listOf("app-history")))) {
+            is GatewayResult.Success -> result.value
+            is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
+        }
+    }
+
+    suspend fun lifecycleAuthority(machine: MachineHandle): LifecycleAuthority =
+        read<LifecycleAuthority>(machine, "GET", listOf("capabilities"), lifecycle = true).also {
+            if (it.host != machine) throw ReviewCallFailure(null, "machine authority changed", notSent = true)
+        }
+
+    suspend fun readLifecyclePage(target: LifecycleLiveTarget, body: JsonObject): ConversationPage {
+        val encoded = body.toString()
+        if (encoded.encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
+            throw ReviewCallFailure(413, "request exceeds the review transport limit", "RequestTooLarge", notSent = true)
+        }
+        val path = listOf("v2", "instances", target.address.instance, "review-pages")
+        return when (val result = GatewayClient.call(paired(target.address.host), "POST", path, encoded, 200,
+            { productJson.decodeFromString<ConversationPage>(it) }, client = GatewayClient.reviewHttp,
+            maximumResponseBytes = PROMPT_RESPONSE_BYTES, linkedFileRead = body.objectAt("linkedFile") != null, lifecycleTarget = target)) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
         }

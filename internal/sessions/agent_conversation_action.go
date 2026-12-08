@@ -114,6 +114,10 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 			}}
 		}
 		receipt, err := manager.appLifecycleAction(ctx, input.Conversation.Thread, id, change, delegating, nil)
+		if first && errors.Is(err, ErrAppLifecycleWriterLive) {
+			record.Receipt.State = "refused"
+			return record.Receipt, store()
+		}
 		if !first && errors.Is(err, os.ErrNotExist) {
 			return record.Receipt, nil
 		}
@@ -157,6 +161,11 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, reque
 		selected.Thread, native = app, resolved
 		record.NativeThread = native
 		if deleteArchived {
+			if err := manager.requireRetiredAppWriter(ctx, selected.Thread); errors.Is(err, ErrAppLifecycleWriterLive) {
+				return result, store()
+			} else if err != nil {
+				return result, err
+			}
 			// Reserve only a currently offered exact archive. A retry may
 			// subsequently observe its absence without issuing a second delete.
 			page, err := manager.readAgentConversations(ctx, profile, input.CWD, "", selected.Thread)

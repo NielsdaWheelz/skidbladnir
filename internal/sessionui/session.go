@@ -213,9 +213,6 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 	}
 	ctx, client, operation := m.ctx, m.client, m.status.beginEffect()
 	return func() tea.Msg {
-		if request.Operation == "start" && request.ID != "" {
-			return actionMsg{operation: operation, owner: owner, machine: machine, subject: subject, result: createAgent(ctx, client, request, subject)}
-		}
 		return actionMsg{operation: operation, owner: owner, machine: machine, subject: subject, result: client.Execute(ctx, request)}
 	}
 }
@@ -303,9 +300,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		return m, nil
 	}
-	if r, ok := message.(createPrepared); ok {
-		return m, m.settleCreatePreparation(r)
-	}
 	if r, ok := message.(defaultsRead); ok {
 		return m, m.settleDefaults(r)
 	}
@@ -324,7 +318,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	if m.readerTTY != nil {
 		switch message.(type) {
-		case fleetMsg, inventoryMsg, notificationMsg, tickMsg,
+		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
 		default:
 			return m, nil
@@ -438,6 +432,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		m.status.finish(message.operation, result)
 	case inventoryMsg:
 		command = m.acceptInventory(message)
+	case currentWatchMsg:
+		command = m.acceptCurrentWatch(message)
 	case contextMsg:
 		command = m.acceptContext(message)
 	case notificationMsg:
@@ -448,8 +444,12 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = tea.Batch(m.readRail(nil), m.onAction(message))
 	case branchClosedMsg:
 		command = tea.Batch(m.readRail(nil), m.onBranchClosed(message))
-	case branchPreviewMsg:
-		command = m.onPreview(message)
+	case parentReadMsg:
+		command = m.onParentRead(message)
+	case parentWriteMsg:
+		command = m.onParentWrite(message)
+	case exactCloseMsg:
+		command = m.onExactClose(message)
 	case searchMsg:
 		command = m.onSearch(message)
 	case createTrustResponse:
@@ -549,32 +549,18 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	if operation == "start" && result.OK {
 		created := result.Value.(fleetclient.StartResult)
 		launchReason = created.LaunchReason
-		if created.Creation == "created" && m.form.agentLaunch != nil && m.form.agentLaunch.ID == created.LaunchID {
-			m.rememberSession(m.form.recall)
-			m.form.recall = nil
-		}
-		if m.form.agentLaunch != nil && m.form.agentLaunch.ID == created.LaunchID &&
-			(created.Failure == nil || created.Creation == "not_sent") {
-			m.form.agentLaunch = nil
-			m.form.inspection = created.InspectionRef
-		}
 		if created.Failure != nil {
 			failure := *created.Failure
 			failure.Target = created.Target
 			result = fleetclient.Result{Error: &failure}
-		} else {
+		} else if created.Terminal != nil {
 			result.Value = *created.Terminal
+		} else {
+			result = fleetclient.Failed("launch_unresolved", "unknown")
 		}
 	}
 	if !result.OK && index >= 0 {
 		m.invalidateAccess(message.machine, result.Error)
-	}
-	if operation == "set-parent" || operation == "settle-parent" {
-		m.completeParent(message.operation, message.subject, result)
-		if operation == "settle-parent" && result.OK {
-			return m.refresh(true)
-		}
-		return m.refreshMutation(index)
 	}
 	if !result.OK {
 		m.onActionFailure(message.operation, operation, message.subject, result.Error, launchReason)

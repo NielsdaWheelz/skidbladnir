@@ -19,6 +19,47 @@ internal sealed interface TerminalViewport {
     data object TooSmall : TerminalViewport
 }
 
+/** An unbound page can prepare geometry. Its input and callbacks belong to one eventual visit. */
+internal class TerminalPageBinding<Owner : Any> {
+    var owner: Owner? = null
+        private set
+    var ready = false
+        private set
+    var viewport: TerminalViewport = TerminalViewport.Pending
+        private set
+    var viewportRevision = 0
+        private set
+
+    fun bind(owner: Owner): Boolean {
+        if (this.owner != null) return false
+        this.owner = owner
+        return true
+    }
+
+    fun inputOwner(enabled: Boolean): Owner? = owner?.takeIf { enabled }
+
+    fun acceptsEvent(kind: String): Boolean = when (kind) {
+        "OutputApplied", "ModifierState", "ImeRequested", "SelectionStarted",
+        "SelectionAvailable", "SelectionCleared", "SelectionTooLarge" -> owner != null
+        else -> true // The normal port validator still rejects unknown messages.
+    }
+
+    fun markReady() {
+        ready = true
+    }
+
+    fun invalidateViewport() {
+        viewport = TerminalViewport.Pending
+        viewportRevision++
+    }
+
+    fun resize(next: TerminalViewport, revision: Int): Boolean {
+        if (revision != viewportRevision) return false
+        viewport = next
+        return true
+    }
+}
+
 internal fun terminalActionAdmissible(machineCanMutate: Boolean, connection: TerminalUiStatus): Boolean =
     machineCanMutate && when (connection) {
         is TerminalUiStatus.Connected, is TerminalUiStatus.ReconnectRequired -> true
@@ -35,9 +76,11 @@ internal class TerminalAttachment(
     target: SessionTarget,
     val rawPane: RawPane?,
     private val notifications: NotificationOwner,
+    val preparedPage: ShellPagePreparation? = null,
     private val accessFailure: (GatewayFailure) -> Boolean,
 ) : TerminalConnectionObserver {
     private val binding = target.session.terminalBinding(rawPane)
+    private val live = target.lifecycleTarget(rawPane)
     var target by mutableStateOf(target)
         private set
     var status by mutableStateOf<TerminalUiStatus>(TerminalUiStatus.Preparing)
@@ -49,6 +92,7 @@ internal class TerminalAttachment(
     private var detached = false
     private var page: TerminalPage? = null
     private var connection: TerminalConnection? = null
+    private var attachedClients: Int? = null
     private var unpresentedVisit: Deferred<NotificationRow?>? = null
     val presented: Boolean get() = connection != null && unpresentedVisit == null
     val rawPaneAvailable: Boolean get() =
@@ -56,6 +100,10 @@ internal class TerminalAttachment(
     val rawInputAllowed: Boolean get() = !detached && rawPaneAvailable
 
     fun observe(session: TmuxSession) {
+        if (live != null && live !in session.lifecycleTargets) {
+            reconnectRequired("Selected pane changed. Choose it again from Sessions.")
+            return
+        }
         target = target.copy(session = session)
         if (binding != null && !rawPaneAvailable) reconnectRequired("Selected pane is no longer available.")
     }
@@ -82,12 +130,18 @@ internal class TerminalAttachment(
         val ready = page ?: return
         val fit = viewport as? TerminalViewport.Fitted ?: return
         val life = target.lifetime
-        unpresentedVisit = notifications.beginVisit(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId))
-        connection = TerminalConnection(GatewayClient, credential, target, pane, fit, ready, this).also { it.start() }
+        if (target.session.lifecycleTargets.isNotEmpty() && live == null) {
+            reconnectRequired("Selected pane is no longer available.")
+            return
+        }
+        unpresentedVisit = notifications.beginVisit(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), live)
+        connection = TerminalConnection(GatewayClient, credential, target, pane, live, fit, ready, this).also { it.start() }
     }
 
     override fun onConnected(attachedClients: Int) {
-        if (!detached) status = TerminalUiStatus.Connected(attachedClients)
+        if (detached) return
+        this.attachedClients = attachedClients
+        if (presented) status = TerminalUiStatus.Connected(attachedClients)
     }
 
     override fun onResizeRejected(columns: Int, rows: Int) {
@@ -104,11 +158,12 @@ internal class TerminalAttachment(
         val visit = unpresentedVisit ?: return
         if (!owns(source)) return
         unpresentedVisit = null
+        attachedClients?.let { status = TerminalUiStatus.Connected(it) }
         notifications.presented(visit)
     }
 
     fun send(bytes: ByteArray) {
-        if (rawInputAllowed && status is TerminalUiStatus.Connected) connection?.send(bytes)
+        if (rawInputAllowed && terminalInputAdmissible(status, viewport)) connection?.send(bytes)
     }
 
     fun sendAccessory(accessory: TerminalAccessory) {

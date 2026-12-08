@@ -2,7 +2,9 @@ package fleetclient
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -10,108 +12,63 @@ import (
 
 // start owns one bounded create/readiness/input composition. It never retries a write.
 func (client *Client) startTerminal(ctx context.Context, request Request) Result {
-	var selected peer
-	var found bool
-	if id := request.MachineID.String(); id != "" {
-		selected, found = client.peerByMachine(id)
-	} else {
-		selected, found = client.peerByLabel(request.Machine)
-	}
+	host, found := client.LifecycleHost(request.Machine, request.MachineID.String())
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	value := StartResult{Label: selected.Label, Machine: selected.Machine, Creation: "not_sent", Prompt: "not_requested"}
-	finish := func() Result {
-		result := success(value)
-		if _, err := result.Encode("start"); err != nil {
-			value.Terminal = nil
-			value.Failure = Failed("output_limit", "unknown").Error
-			result = success(value)
+	if request.LiveParent == nil && (request.Parent != nil || request.ParentHandle != "") {
+		return Failed("SessionIdentityMismatch", "not_sent")
+	}
+	caps, err := client.LifecycleCapabilities(ctx, host)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
+	command := api.ShellCreate{CWD: request.CWD, Name: request.Name, Group: request.Group.String()}
+	if command.CWD == "" {
+		command.CWD = "~"
+	}
+	if request.LiveParent != nil {
+		a, err := client.lifecycleReserveChild(ctx, *request.LiveParent, caps, key)
+		if err != nil {
+			return reviewFailure(err)
 		}
-		return result
+		command.Placement = &a
 	}
-	cwd := request.CWD
-	if cwd == "" {
-		cwd = "~"
+	receipt, err := client.PutLifecycleLaunch(ctx, caps, key, command)
+	selected, _ := client.peerByMachine(host)
+	result := StartResult{Machine: host, Label: selected.Label, LaunchID: key.String(), Creation: "unknown", Prompt: "not_requested"}
+	if err != nil {
+		result.Failure = reviewFailure(err).Error
+		return success(result)
 	}
-	parent := request.Parent
-	if request.ParentHandle != "" {
-		resolved, failure := client.resolve(ctx, Request{Operation: "parent", Handle: request.ParentHandle})
-		if failure != nil {
-			value.Failure = failure
-			return finish()
-		}
-		exact := resolved.ref.SessionRef()
-		parent = &exact
+	if receipt.Phase == api.LaunchRefused || receipt.Phase == api.LaunchCanceled {
+		result.Creation, result.LaunchReason = "refused", receipt.Reason
+		result.Failure = Failed("launch_refused", "not_sent").Error
+	} else if receipt.Phase == api.LaunchOpened {
+		observed := ObservedLifecycleLaunch(*receipt.Target, request.Name, request.CWD, request.Group.String())
+		result.Creation, result.Target, result.Terminal = "created", observed.Session.Ref, &observed
+		result.Handle, _ = api.EncodeLifecycleReference(*receipt.Target)
 	}
-	admission := ""
-	protocol := 0
-	if parent != nil {
-		value.Failure = client.checkBranchWriter(ctx, parent.Machine)
-		if value.Failure == nil && parent.Machine != selected.Machine {
-			value.Failure = client.checkBranchWriter(ctx, selected.Machine)
-		}
-		if value.Failure != nil {
-			return finish()
-		}
-		protocol = api.BranchProtocol
-		admission = NewBranchID()
-	}
-	body, _ := json.Marshal(struct {
-		Profile         string          `json:"profile,omitempty"`
-		ExpectedAccount string          `json:"expectedAccount,omitempty"`
-		Model           *string         `json:"model,omitempty"`
-		Effort          *string         `json:"effort,omitempty"`
-		Kind            LaunchKind      `json:"kind"`
-		CWD             string          `json:"cwd"`
-		Name            string          `json:"optionalTmuxName,omitempty"`
-		Group           string          `json:"group,omitempty"`
-		Parent          *api.SessionRef `json:"parent,omitempty"`
-		Admission       string          `json:"admission,omitempty"`
-		Protocol        int             `json:"protocol,omitempty"`
-	}{request.Profile, request.ExpectedAccount, request.Model, request.Effort, LaunchTerminal, cwd, request.Name, request.Group.String(), parent, admission, protocol})
-	if len(body) > MaximumInputBytes {
-		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
-		return finish()
-	}
-	if parent != nil {
-		reservation := client.branch(ctx, *parent, api.BranchRequest{Action: "reserve", ID: admission, Machine: selected.Machine})
-		if !reservation.OK {
-			value.Failure = reservation.Error
-			if reservation.Error.Dispatch == "unknown" {
-				value.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, nil)
-			}
-			return finish()
+	if command.Placement != nil {
+		if _, err := client.FinishChild(ctx, *command.Placement); err != nil {
+			result.AdmissionFailure = reviewFailure(err).Error
 		}
 	}
-	created := client.callMachine(ctx, value.Machine, "start", "", body)
-	if !created.OK {
-		failure := *created.Error
-		value.Target, failure.Target = failure.Target, Ref{}
-		value.Failure = &failure
-		if !value.Target.IsZero() {
-			value.Creation = "created"
-			value.Handle = value.Target.Handle()
-		} else if failure.Dispatch == "unknown" {
-			value.Creation = "unknown"
+	return success(result)
+}
+
+func ObservedLifecycleLaunch(target api.LiveTarget, name, workspace, group string) ObservedSession {
+	if name == "" {
+		name = "terminal"
+		if _, managed := target.Binding.(api.ManagedBinding); managed {
+			name = "conversation"
 		}
-		if parent != nil && value.Creation != "unknown" {
-			var child *api.SessionRef
-			if value.Creation == "created" {
-				exact := value.Target.SessionRef()
-				child = &exact
-			}
-			value.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, child)
-		}
-		return finish()
 	}
-	observed := created.Value.(ObservedSession)
-	value.Creation, value.Target, value.Handle, value.Terminal = "created", observed.Session.Ref, observed.Session.TerminalHandle, &observed
-	if parent != nil {
-		child := value.Target.SessionRef()
-		value.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, &child)
-	}
-	return finish()
+	now := time.Now()
+	row, _ := currentSession(api.CurrentRow{Target: target, Name: name, Workspace: workspace, Group: group, ObservedAt: now})
+	row.LiveTargets = []api.LiveTarget{target}
+	return ObservedSession{Machine: target.Address.Host, ObservedAt: now.UTC().Format(time.RFC3339Nano), Session: row}
 }
 
 func (client *Client) startManaged(ctx context.Context, request Request) Result {
@@ -126,25 +83,73 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		}
 		return client.startDelegation(ctx, request, host)
 	}
-	request.ID = newActionID()
+	if !request.validLaunchParent() {
+		return Failed("SessionIdentityMismatch", "not_sent")
+	}
+	authority, err := client.launchHostCapabilities(ctx, host.Machine)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	caps := authority.HostCapabilities
+	request = request.withLaunchEnrollment(authority)
+	request.ID = (api.OperationKey{Incarnation: caps.StoreIncarnation, ID: newActionID()}).String()
+	if request.Interface == api.LaunchNative && request.Interactive {
+		request.FirstInputID = api.WorkflowID("native first input", request.ID)
+	}
 	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: request.ID, Creation: "not_sent", Prompt: "not_requested"}
-	if request.Text != "" {
-		value.Prompt = "not_sent"
+	if request.Text != "" || request.FirstInputID != "" {
+		value.Prompt, value.InputID = "not_sent", request.FirstInputID
 	}
 	text, included, failure := client.withReplyAddress(ctx, request)
 	if failure != nil {
 		value.Failure = failure
 		return success(value)
 	}
-	launch := client.managedStart(ctx, request)
+	var firstBody []byte
+	var firstDigest string
+	if request.FirstInputID != "" {
+		if !api.ValidNativeFirstInputText(request.Text) || included && !api.ValidNativeFirstInputText(text) {
+			value.Failure = Failed("native_first_input_refused", "not_sent").Error
+			value.Failure.Message = "use a native prompt without commands, surrounding whitespace or control characters"
+			return success(value)
+		}
+		firstBody, err = api.EncodeJSON(struct {
+			Text string `json:"text"`
+		}{text})
+		if err != nil || len(firstBody) > api.PromptWireLimit {
+			value.Failure = Failed("input_limit", "not_sent").Error
+			return success(value)
+		}
+		firstDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	}
+	launch := client.launchAt(ctx, caps, request)
 	if !launch.OK {
 		value.Failure = launch.Error
+		if launch.Error.ActionID != "" {
+			value.LaunchID = launch.Error.ActionID
+		}
 		if launch.Error.Dispatch == "unknown" {
 			value.Creation = "unknown"
 		}
 		return success(value)
 	}
 	birth := launch.Value.(ManagedLaunch)
+	for request.Text != "" && birth.State == "unknown" && birth.Operation.Valid() && ctx.Err() == nil {
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		observe := request
+		observe.ID, observe.Observe = birth.Operation.String(), true
+		if result := client.launchAt(ctx, caps, observe); result.OK {
+			birth = result.Value.(ManagedLaunch)
+		}
+	}
+	if birth.Operation.Valid() {
+		value.LaunchID = birth.Operation.String()
+	}
 	value.Target, value.Handle, value.AdmissionFailure = birth.Ref, birth.Handle, birth.AdmissionFailure
 	value.InspectionRef, value.LaunchReason, value.NativeArchiveRestored = birth.InspectionRef, birth.Reason, birth.NativeArchiveRestored
 	switch birth.State {
@@ -170,16 +175,30 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		return success(value)
 	}
 	ref := birth.Ref.Reference
-	selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
-	if failure != nil {
-		value.Failure = failure
+	if birth.Live != nil {
+		opened := ObservedLifecycleLaunch(*birth.Live, request.Name, request.CWD, request.Group.String())
+		opened.Label = host.Label
+		value.Terminal = &opened
+	}
+	if request.FirstInputID != "" {
+		return client.sendNativeFirstInput(ctx, birth, value, firstBody, firstDigest, included)
+	}
+	if request.Text == "" && value.Terminal != nil {
 		return success(value)
 	}
-	value.Terminal = &selected.observed
-	if request.Text == "" {
-		return success(value)
-	}
-	if birth.Interface == api.LaunchNative {
+	if birth.Interface == api.LaunchNative || value.Terminal == nil {
+		selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
+		if failure != nil {
+			value.Failure = failure
+			return success(value)
+		}
+		value.Terminal = &selected.observed
+		if request.Text == "" {
+			return success(value)
+		}
+		if birth.Interface != api.LaunchNative {
+			return client.sendManagedFirstInput(ctx, request, birth, value, text, included)
+		}
 		// Native startup may briefly show a shell. Poll the original generation;
 		// only readiness refusals may be retried. Once text might have been pasted,
 		// return the terminal disposition without a second submission.
@@ -219,14 +238,24 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 			}
 		}
 	}
+	return client.sendManagedFirstInput(ctx, request, birth, value, text, included)
+}
+
+func (client *Client) sendManagedFirstInput(ctx context.Context, request Request, birth ManagedLaunch, value StartResult, text string, included bool) Result {
+	ref := birth.Ref.Reference
 	value.InputID = newActionID()
 	value.ReplyAddressIncluded = &included
-	// Readiness may lag birth. Only a live matching view authorizes the one submission.
+	if birth.Live == nil {
+		value.Failure = Failed("SessionIdentityMismatch", "not_sent").Error
+		return success(value)
+	}
+	choice := request.AgentLaunch()
 	for {
-		view, err := client.managedView(ctx, ref, request.Conversation, "")
+		target, epoch, err := client.DraftInputTarget(ctx, ref, choice, *birth.Live)
 		if err == nil {
 			input := client.managedWrite(ctx, Request{
-				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: view.Epoch, Text: text, Conversation: request.Conversation, Interactive: request.Interactive,
+				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: epoch, Text: text, ReviewTarget: &target,
+				Interactive: request.Interactive,
 			}, ref)
 			if input.OK {
 				receipt := input.Value.(api.ReviewReceipt)
@@ -237,6 +266,11 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 					value.Prompt = "unknown"
 				}
 			}
+			return success(value)
+		}
+		var failure *Failure
+		if errors.As(err, &failure) && (failure.Code == "SessionIdentityMismatch" || failure.Code == "ReviewStale") {
+			value.Failure = failure
 			return success(value)
 		}
 		timer := time.NewTimer(300 * time.Millisecond)
@@ -340,16 +374,4 @@ func delegationResult(req Request, host peer, task api.AgentDelegation) Result {
 		value.Failure = &Failure{Code: "DelegationFailed", Dispatch: "unknown", Message: task.Reason}
 	}
 	return success(value)
-}
-
-// Completion is a distinct mutation from creation and runs once even if the
-// creation deadline elapsed. An uncertain creation keeps the admission pending.
-func (client *Client) completeAdmission(ctx context.Context, parent api.SessionRef, id string, child *api.SessionRef) *Failure {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	input := api.BranchRequest{Action: "complete", ID: id}
-	if child != nil {
-		input.Registration = &api.BranchRegistration{Child: *child, Revision: id}
-	}
-	return client.settleBranch(ctx, parent, input).Error
 }

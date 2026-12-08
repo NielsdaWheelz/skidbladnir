@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
@@ -103,19 +103,38 @@ func (s *Service) publishParentSlot(slot api.ParentSlot) error {
 // before the child or destination has any receipt. Only the old hub can settle
 // the participants or finish publishing a journal interrupted between copies.
 func CheckPredecessorAdmissions(directory string) error {
-	d, err := readDocument(directory)
+	data, err := privatefile.Read(filepath.Join(directory, "fleet.json"), maximumStateBytes)
+	var d document
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err == nil {
-		if d.Machine == "" || d.Fleet.State.Hub == "" || d.Fleet.State.FleetID == "" ||
-			(d.Authority != nil) != (d.Machine == d.Fleet.State.Hub) {
+		var source struct {
+			Machine   json.RawMessage `json:"machine"`
+			Fleet     membership      `json:"fleet"`
+			Authority *authority      `json:"authority"`
+		}
+		if e := json.Unmarshal(data, &source); e != nil {
+			return e
+		}
+		if e := json.Unmarshal(source.Machine, &d.Machine.ID); e != nil {
+			if e := json.Unmarshal(source.Machine, &d.Machine); e != nil || !api.ValidUUID(d.Machine.Generation) {
+				return errParentJournal
+			}
+		}
+		d.Fleet, d.Authority = source.Fleet, source.Authority
+		if _, handleErr := machine.Parse(d.Machine.ID); handleErr != nil || d.Fleet.State.Hub == "" || d.Fleet.State.FleetID == "" ||
+			(d.Authority != nil) != (d.Machine.ID == d.Fleet.State.Hub) {
 			return errParentJournal
 		}
 		if d.Authority == nil {
 			return nil // The current hub owns this member's parent grants.
 		}
 	}
+	return checkLocalParentAdmissions(directory, d)
+}
+
+func checkLocalParentAdmissions(directory string, d document) error {
 	if d.Authority == nil || d.Authority.ParentSlot == nil {
 		// A pre-journal installation has no slot, marker or witness. Any
 		// surviving part must be reconciled by the original gateway.
@@ -167,40 +186,19 @@ func (s *Service) readParentJournal() (parentJournal, error) {
 	if err := privatefile.Sync(filepath.Join(s.options.Directory, "parent-edit.json")); err != nil {
 		return parentJournal{}, errParentJournal
 	}
-	known := slotDigest(*s.doc.Authority.ParentSlot)
-	if slotDigest(journal.Slot) != known {
-		if journal.Previous != known {
-			return parentJournal{}, errParentJournal
-		}
-		if err := s.publishParentSlot(journal.Slot); err != nil {
-			return parentJournal{}, errParentJournal
-		}
+	if slotDigest(journal.Slot) != slotDigest(*s.doc.Authority.ParentSlot) {
+		return parentJournal{}, errParentJournal
 	}
 	return journal, nil
 }
 
-// VerifyParentGrant checks the active hub. False proves that the grant is
-// stale; an unavailable journal or hub leaves the answer unknown.
-func (s *Service) VerifyParentGrant(ctx context.Context, grant api.ParentGrant) (bool, error) {
-	var slot api.ParentSlot
-	if s.isHub() {
-		s.mu.Lock()
-		journal, err := s.readParentJournal()
-		s.mu.Unlock()
-		if err != nil {
-			return false, err
-		}
-		slot = journal.Slot
-	} else {
-		target, err := s.hubTarget()
-		if err != nil {
-			return false, err
-		}
-		if err := hubCall(ctx, target, http.MethodGet, parentEditPath, nil, &slot); err != nil {
-			return false, err
-		}
-	}
-	return slot.Grant != nil && slot.Grant.Equal(grant), nil
+// One authenticated reply identifies the retired grant writer and its slot.
+type frozenParentSlot struct {
+	api.ParentSlot
+	Host       string `json:"host"`
+	Enrollment string `json:"enrollment"`
+	Fleet      string `json:"fleet"`
+	Retired    string `json:"retiredAtLifecycleGeneration"`
 }
 
 func (s *Service) serveParentEdit(w http.ResponseWriter, r *http.Request, member Member) {
@@ -208,88 +206,60 @@ func (s *Service) serveParentEdit(w http.ResponseWriter, r *http.Request, member
 		writeError(w, errNotComputer)
 		return
 	}
-	var acquire api.ParentGrant
-	var settle api.ParentSettlement
-	switch {
-	case r.Method == http.MethodGet && r.URL.Path == parentEditPath:
-	case r.Method == http.MethodPut && r.URL.Path == parentEditPath:
-		if err := readBody(r, &acquire); err != nil {
-			writeError(w, err)
-			return
-		}
-		if !sessions.ValidParentGrant(acquire) {
-			writeError(w, invalidRequest())
-			return
-		}
-	case r.Method == http.MethodPost && r.URL.Path == parentEditPath+"/settle":
-		if err := readBody(r, &settle); err != nil {
-			writeError(w, err)
-			return
-		}
-	default:
-		http.NotFound(w, r)
+	if r.Method != http.MethodGet || r.URL.Path != parentEditPath {
+		writeError(w, &Error{Code: "LifecycleProtocolMismatch", Message: "the predecessor parent grant is read-only", Status: http.StatusConflict})
 		return
 	}
-	slot, err := s.parentSlot(r.Method, acquire, settle)
-	respond(w, slot, err)
-}
-
-func (s *Service) parentSlot(method string, acquire api.ParentGrant, settle api.ParentSettlement) (api.ParentSlot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	journal, err := s.readParentJournal()
+	j, err := s.readParentJournal()
 	if err != nil {
-		return api.ParentSlot{}, err
+		writeError(w, err)
+		return
 	}
-	slot := journal.Slot
-	switch method {
-	case http.MethodGet:
-		return slot, nil
-	case http.MethodPut:
-		if slot.Grant != nil && slot.Grant.Equal(acquire) {
-			return slot, nil
-		}
-		if slot.Grant != nil || slot.Epoch != acquire.Epoch || slot.Generation != acquire.Generation {
-			return api.ParentSlot{}, conflict("parent edit slot changed. review its current operation.")
-		}
-		for _, participant := range []string{acquire.Edit.Child.Machine, acquire.Edit.Parent.Machine} {
-			if !slices.ContainsFunc(s.doc.Fleet.State.Machines, func(m Machine) bool { return participant == m.Machine }) {
-				return api.ParentSlot{}, conflict("parent edit participant is outside this fleet.")
-			}
-		}
-		slot.Grant = &acquire
-	case http.MethodPost:
-		if !terminalParentReceipts(settle) {
-			return api.ParentSlot{}, conflict("matching child and destination decisions are required to settle this grant.")
-		}
-		// Both participants carry terminal receipts. A later generation in
-		// this epoch already acknowledges their grant, even after reply loss.
-		if slot.Settles(settle.Grant) {
-			return slot, nil
-		}
-		if slot.Grant == nil || !slot.Grant.Equal(settle.Grant) {
-			return api.ParentSlot{}, conflict("parent edit slot changed. review its current operation.")
-		}
-		slot.Grant = nil
-		slot.Generation++
-	}
-	journal.Previous = slotDigest(journal.Slot)
-	journal.Slot = slot
-	if err := s.writeParentJournal(journal); err != nil {
-		return api.ParentSlot{}, errParentJournal
-	}
-	if err := s.publishParentSlot(slot); err != nil {
-		return api.ParentSlot{}, errParentJournal
-	}
-	return slot, nil
+	l := s.doc.local()
+	writeJSON(w, http.StatusOK, frozenParentSlot{j.Slot, l.Machine, l.DeviceID, l.FleetID, l.LifecycleGeneration})
 }
 
-func terminalParentReceipts(settle api.ParentSettlement) bool {
-	g, child, dest := settle.Grant, settle.Child, settle.Destination
-	if !sessions.ValidParentEditReceipt(child) || !sessions.ValidBranchReservation(dest) ||
-		child.Grant == nil || !child.Grant.Equal(g) || dest.Grant == nil || !dest.Grant.Equal(g) {
-		return false
+// The caller holds the offline authority lock. On a member, only the enrolled
+// successor hub can prove the old grant writer has retired. An idle stock slot
+// can acquire a new grant immediately after its reply.
+func (a PredecessorAuthority) CheckParentGrants(ctx context.Context) error {
+	l := a.Local
+	if _, e := machine.Parse(l.Hub); e != nil || !ValidID(l.FleetID) {
+		return errParentJournal
 	}
-	return child.Disposition == api.ParentEditCommitted && dest.Disposition == api.BranchCompleted ||
-		child.Disposition == api.ParentEditAborted && dest.Disposition == api.BranchCanceled
+	var hub *authority
+	if raw, ok := a.fields["authority"]; ok {
+		if err := json.Unmarshal(raw, &hub); err != nil {
+			return err
+		}
+	}
+	if (l.Hub == l.Machine) != (hub != nil) {
+		return errParentJournal
+	}
+	if hub != nil {
+		if hub.ParentSlot == nil {
+			return errParentJournal
+		}
+		d := document{Authority: hub}
+		d.Fleet.State.FleetID = l.FleetID
+		return checkLocalParentAdmissions(filepath.Dir(a.fleetPath), d)
+	}
+	want := l.Computer(l.Hub)
+	if !api.ValidEnrollment(want) {
+		return errParentJournal
+	}
+	var proof frozenParentSlot
+	err := hubCall(ctx, l.Target(l.Hub), http.MethodGet, parentEditPath, nil, &proof)
+	if err != nil {
+		return fmt.Errorf("verify retired parent grants on hub %s before member conversion: %w", l.Hub, err)
+	}
+	if proof.Host != l.Hub || proof.Fleet != l.FleetID || proof.Enrollment != want || !api.ValidUUID(proof.Retired) || !sessions.ValidBranchID(proof.Epoch) || proof.Generation == 0 {
+		return fmt.Errorf("convert hub %s first and verify its retired parent grant for enrollment %s", l.Hub, want)
+	}
+	if proof.Grant != nil {
+		return fmt.Errorf("unsettled predecessor parent grant %s on hub %s", proof.Grant.Edit.ID, l.Hub)
+	}
+	return nil
 }

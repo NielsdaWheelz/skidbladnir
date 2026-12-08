@@ -47,6 +47,8 @@ type Request struct {
 	TrustVerb        string
 	TrustLaunchID    string
 	ID               string
+	FirstInputID     string
+	LaunchEnrollment string
 	AnswerActionID   string
 	Epoch            string
 	Mode             string
@@ -61,6 +63,7 @@ type Request struct {
 	Scratch          bool
 	NewWorktree      bool
 	ResumeFrom       string
+	EnrollmentScope  api.EnrollmentScope
 	ExpectedAccount  string
 	HistoryScope     string
 	UsageLimits      bool
@@ -79,14 +82,14 @@ type Request struct {
 	Name             string
 	Handle           string
 	Machine          string
-	MachineID        machine.Handle  // start by captured identity
+	MachineID        machine.Handle // start by captured identity
+	LiveParent       *api.LiveTarget
+	ShellSource      *api.LiveTarget
 	Parent           *api.SessionRef // exact selection, independent of pane
-	ParentEdit       *api.ParentEdit
-	ParentGrant      *api.ParentGrant
-	ParentHandle     string     // explicit CLI selection to resolve
-	Ref              Reference  // the exact captured target; zero means resolve Handle
-	ReplyTo          Reference  // an explicit return destination
-	PeerSource       PeerSource // automatic return destination
+	ParentHandle     string          // explicit CLI selection to resolve
+	Ref              Reference       // the exact captured target; zero means resolve Handle
+	ReplyTo          Reference       // an explicit return destination
+	PeerSource       PeerSource      // automatic return destination
 	ReplyAddress     ReplyAddress
 	Kind             LaunchKind
 	Profile          string

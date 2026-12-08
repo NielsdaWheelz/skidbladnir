@@ -58,7 +58,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		m.editSearch(change(m.view.words))
 	case m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused:
 		m.editMetadataText(change(m.metadata.draft))
-	case m.fold.kind == foldParent && !m.parentEditor.settling && m.parentEditor.choosing():
+	case m.fold.kind == foldParent && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
 	case m.fold.kind == foldConversations && m.fold.conversations.history != nil:
 		return nil
@@ -82,7 +82,7 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 			return m.pasteInitialPrompt(text)
 		}
 		return m.editInitialPrompt(change)
-	case m.fold.kind == foldDraft && m.form.agentLaunch == nil && m.form.trust == nil:
+	case m.fold.kind == foldDraft && m.form.agentLaunch == "" && m.form.trust == nil:
 		return m.editForm(change, erase)
 	}
 	return nil
@@ -123,7 +123,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.busy && m.fold.lost == nil {
 		return nil
 	}
-	if m.fold.lost == nil && m.fold.kind == foldParent && (m.parentEditor.locked() || m.parentEditor.settling) {
+	if m.fold.lost == nil && m.fold.kind == foldParent && m.parentEditor.locked() {
 		return nil
 	}
 	if pressed == "ctrl+r" {
@@ -194,13 +194,6 @@ func (k key) refusal(m *model) string {
 }
 
 func (m *model) keys() []key {
-	if p := m.form.preparing; m.fold.kind == foldDraft && p != nil {
-		return []key{{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd {
-			p.cancel()
-			m.form.preparing, m.busy = nil, false
-			return nil
-		}}}
-	}
 	if m.busy {
 		// The submitted request retains the writer. Its vanished draft can
 		// still be edited, parked, inspected, copied, or discarded locally.
@@ -367,7 +360,7 @@ func (m *model) tableKeys() []key {
 				seed := createForm{machine: defaultMachine}
 				if r := m.createRecall; r.Profile != "" {
 					seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
-					seed.target = agentTarget{r.Profile, r.Interface}
+					seed.target = agentTarget{profile: r.Profile, mode: r.Interface}
 				}
 				form := openCreateForm(m.createWorld(), seed)
 				return m.openDraft(createDraft{createForm: form}, false)

@@ -29,8 +29,6 @@ type terminalRequest struct {
 	Generation     string              `json:"generation,omitempty"`
 	Review         *bool               `json:"review"`
 	IdentityToken  string              `json:"identityToken"`
-	CloseID        string              `json:"closeId,omitempty"`
-	Protocol       int                 `json:"protocol"`
 	PaneID         string              `json:"paneId"`
 	Text           *string             `json:"text"`
 	Keys           []string            `json:"keys"`
@@ -53,18 +51,18 @@ func (input terminalRequest) shaped(operation string) bool {
 		}
 	}
 	if input.InitialProfile != "" && operation != "send" || input.Review != nil && operation != "inspect" ||
-		input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
-		input.Protocol != 0 && operation != "close" || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') {
+		input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') {
 		return false
 	}
-	if input.Foreground != nil && (operation != "address" && operation != "send" || !api.ValidPeerForeground(*input.Foreground)) {
+	if input.Foreground != nil && (operation != "address" && operation != "send" && operation != "stop" || !api.ValidPeerForeground(*input.Foreground)) {
 		return false
 	}
 	if input.Generation != "" && (!api.ValidUUID(input.Generation) || input.Root != "" ||
 		operation != "grid" && !listeners && operation != "send" && operation != "inspect" && operation != "stop") {
 		return false
 	}
-	if operation == "send" && (input.Foreground == nil || input.Generation == "" && input.Root == "") {
+	if operation == "send" && input.Foreground == nil ||
+		(operation == "send" || operation == "stop" && input.Foreground != nil) && input.Generation == "" && input.Root == "" {
 		return false
 	}
 
@@ -73,7 +71,7 @@ func (input terminalRequest) shaped(operation string) bool {
 		return api.ValidUUID(input.Generation) && input.Text == nil && input.Keys == nil && input.MaxBytes == nil && input.Explain == nil
 	case "inspect":
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil
-	case "close", "address", "stop":
+	case "address", "stop":
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil && input.Explain == nil
 	case "read":
 		return input.Text == nil && input.Keys == nil && input.Explain == nil &&
@@ -117,10 +115,6 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	}
 	input, ok := decodeJSON[terminalRequest](writer, request)
 	if !ok {
-		return
-	}
-	if operation == "close" && input.CloseID != "" && input.Protocol != api.BranchProtocol {
-		writeError(writer, errorBranchProtocolMismatch)
 		return
 	}
 	if !input.shaped(operation) {
@@ -174,51 +168,13 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "address":
 		result, err = gateway.agents.TerminalAddress(ctx, gateway.machine.String(), target, input.Foreground)
 	case "stop":
-		result, err = gateway.agents.StopNative(ctx, target)
+		result, err = gateway.agents.StopNative(ctx, target, input.Foreground)
 	case "send":
 		result, err = gateway.agents.TerminalSend(ctx, target, valueOf(input.Text), input.InitialProfile, *input.Foreground)
 	case "text":
 		result, err = gateway.agents.Text(ctx, target, valueOf(input.Text))
 	case "keys":
 		result, err = gateway.agents.Keys(ctx, target, input.Keys)
-	case "close":
-		// BeginClose freezes the session and rechecks any direct pane before interruption.
-		deadline, _ := ctx.Deadline()
-		validationContext, cancelValidation := context.WithDeadline(ctx, deadline.Add(-2*time.Second))
-		closeID, validationErr := gateway.sessions.BeginClose(validationContext, id, target.IdentityToken, target.PaneID, target.Root, "interrupt", input.CloseID)
-
-		cancelValidation()
-		if validationErr != nil {
-			writeError(writer, terminalFailure(validationErr))
-			return
-		}
-		closed := api.CloseResult{Interrupt: "not_sent", Terminal: "not_closed"}
-		stopDeadline := time.Now().Add(2 * time.Second)
-		if cap := deadline.Add(-8 * time.Second); cap.Before(stopDeadline) {
-			stopDeadline = cap
-		}
-		stopContext, cancelStop := context.WithDeadline(ctx, stopDeadline)
-		stopped, stopErr := gateway.agents.Keys(stopContext, target, []string{"ctrl-c"})
-		cancelStop()
-		if stopErr == nil {
-			closed.Interrupt = stopped.Outcome
-		} else if terminalFailure(stopErr).Dispatch == "unknown" {
-			closed.Interrupt = "unknown"
-		}
-		if closed.Interrupt != "written" {
-			// The captured pane was refused or its input outcome is unknown.
-			// No deletion was dispatched; finish only this local close attempt.
-			gateway.finishClose(ctx, target.IdentityToken, closeID, false)
-			result = closed
-			break
-		}
-		closeErr := gateway.closeSession(ctx, sessions.KillInput{TmuxID: id, IdentityToken: target.IdentityToken, CloseID: closeID})
-		if closeErr == nil {
-			closed.Terminal = "closed"
-		} else if terminalFailure(closeErr).Dispatch == "unknown" {
-			closed.Terminal = "unknown"
-		}
-		result = closed
 	}
 	if err != nil {
 		writeError(writer, terminalFailure(err))

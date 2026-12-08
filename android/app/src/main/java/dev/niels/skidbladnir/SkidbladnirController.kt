@@ -21,9 +21,14 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import okio.utf8Size
+
+internal class ShellPagePreparation
 
 internal sealed interface SkidbladnirUiState {
     data object Booting : SkidbladnirUiState
@@ -45,7 +50,7 @@ internal sealed interface SkidbladnirUiState {
         val stop: TerminalStop? = null,
     ) : SkidbladnirUiState
 
-    data class Conversation(val target: SessionTarget, val shellPending: Boolean = false) : SkidbladnirUiState
+    data class Conversation(val target: SessionTarget, val shellRun: ReviewShellRun? = null) : SkidbladnirUiState
 
     data class Terminal(
         val machine: MachineState,
@@ -56,6 +61,8 @@ internal sealed interface SkidbladnirUiState {
         val rename: SessionEdit? = null,
         val stop: TerminalStop? = null,
         val shellPending: Boolean = false,
+        val shellLaunch: SourceShellLaunch? = null,
+        val stagedShellPage: ShellPagePreparation? = null,
         val excerptDestination: TerminalDraftTarget? = null,
     ) : SkidbladnirUiState {
         val target: SessionTarget get() = attempt.target
@@ -93,25 +100,14 @@ internal data class CloseState(
     val machine: PairedMachine,
     val target: SessionTarget,
     val pending: Boolean,
-    val terminalOnly: Boolean = false,
-    val plan: BranchPlan? = null,
+    val terminalOnly: Boolean,
+    val exact: LifecycleCloseSelection,
+    val plan: LifecycleClosePlan? = null,
+    val operation: LifecycleOperationKey? = null,
 ) {
-    // An in-flight tree walk discovers its participants incrementally. A revoked host can rejoin before it ends.
-    private val retiredDuringPreview = mutableSetOf<MachineHandle>()
-
-    fun allowsPreview(handle: MachineHandle) = handle !in retiredDuringPreview
-
-    fun afterAuthorityChange(changed: Set<MachineHandle>): CloseState? {
-        if (plan == null) retiredDuringPreview += changed
-        return takeUnless { affectedBy(changed) }
+    fun afterAuthorityChange(changed: Set<MachineHandle>): CloseState? = takeUnless {
+        target.machineHandle in changed || plan?.members?.any { it.target.address.host in changed } == true
     }
-
-    fun reviewed(plan: BranchPlan): CloseState? = copy(plan = plan).takeUnless { it.affectedBy(retiredDuringPreview) }
-
-    private fun affectedBy(changed: Set<MachineHandle>): Boolean = target.machineHandle in changed || plan?.members?.any { member ->
-        member.lifetime.machine in changed || member.node.relationship.parent?.machine in changed ||
-            member.obsolete.any { it.child.machine in changed }
-    } == true
 }
 
 internal data class ForgeCarry(val forge: ForgeState?, val recovery: ForgeRecovery?)
@@ -210,6 +206,9 @@ internal class SkidbladnirController(
     val draftRecovery = prepareDraftLayout(applicationContext.noBackupFilesDir)
     // A session can visit multiple panes. Keep each reader and private draft at its own address.
     private val readers = mutableMapOf<PaneRef, ConversationReader>()
+    private val shellLaunchKeys = applicationContext.getSharedPreferences("source-shell-launches-v2", Context.MODE_PRIVATE)
+    private val checkingShellLaunches = mutableStateMapOf<LifecycleLiveTarget, SourceShellLaunch>()
+    private var dashboardShellOpen: SourceShellLaunch? = null
     private val drafts = mutableStateMapOf<PaneRef, SessionDrafts>()
     var savedComposer by mutableStateOf<Pair<SessionDrafts, Composer>?>(null)
     val savedComposers get() = drafts.values.filter { draft ->
@@ -229,7 +228,9 @@ internal class SkidbladnirController(
             .filter { it.isFile && retiredDraft.matches(it.name) }.forEach { it.delete() }
     }
 
-    fun reader(target: SessionTarget) = reader(target.pane)
+    fun reader(target: SessionTarget) = reader(target.pane).also { reader ->
+        reader.bindLifecycleTarget(target.session.managedLiveTarget?.takeIf { it.address.host == target.machineHandle })
+    }
     private fun reader(pane: PaneRef) = readers.getOrPut(pane) { ConversationReader(reviewGateway, pane) }
     fun drafts(target: SessionTarget) = drafts(target.pane)
     private fun drafts(pane: PaneRef): SessionDrafts = drafts.getOrPut(pane) {
@@ -237,12 +238,21 @@ internal class SkidbladnirController(
     }
 
     suspend fun openClaimedFork(source: SessionTarget, fork: PassageFork) {
-        val pane = drafts(source).claimFork(fork)
-        reader(pane).poll(fork.expectedConversation())
+        val live = drafts(source).claimFork(fork)
+        val binding = live.binding as? LifecycleBinding.Managed ?: throw ReviewCallFailure(null, "Fork launch returned a different surface")
+        val expected = fork.conversation.copy(thread = binding.conversation)
+        val session = currentDisplay(LifecycleCurrentRow(live, "conversation"))
+            ?.copy(lifecycleTargets = listOf(live)) ?: throw ReviewCallFailure(null, "Fork target unavailable")
+        val target = SessionTarget(live.address.host, session)
+        val reader = reader(target)
+        reader.poll(expected, fullPage = true)
+        val page = reader.latest
+        if (!reader.workCurrent || page?.conversation != expected || page.epoch != binding.epoch || page.target?.word("profile") != fork.profile) {
+            throw ReviewCallFailure(null, "Fork writer could not be verified · select the conversation from current sessions")
+        }
         if (conversationTarget?.pane != source.pane) return
-        val life = pane.lifetime
         claimNavigation()
-        openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId, life.conversationId), managed = true)
+        enterTerminal(target.machineHandle, target.session)
     }
 
     suspend fun switchProvider(parent: SessionTarget, profile: ProfileChoice?) {
@@ -290,13 +300,22 @@ internal class SkidbladnirController(
         val lifetime = address.lifetime(parent.machineHandle)
         val childPane = PaneRef(lifetime, address.paneId)
         if (lifetime == parent.lifetime || !childPane.matches(ready)) throw ReviewCallFailure(null, "Side chat target changed · check again")
-        val childReader = reader(childPane)
+        val session = if (receipt.operation == null) awaitSession(lifetime) else {
+            val live = receipt.live ?: throw ReviewCallFailure(null, "Side chat binding unavailable · check again")
+            val binding = live.binding as? LifecycleBinding.Managed
+            val original = parent.lifecycleTarget()
+            if (live.lifecycleLifetime() != lifetime || binding?.conversation != thread || binding.account != account ||
+                binding.epoch != receipt.readyEpoch || live.address.enrollment != original?.address?.enrollment) {
+                throw ReviewCallFailure(null, "Side chat binding changed · check again")
+            }
+            currentDisplay(LifecycleCurrentRow(live, "side chat"))?.copy(lifecycleTargets = listOf(live))
+        }
+        if (session?.managed != true) throw ReviewCallFailure(null, "Side chat target unavailable · check again")
+        val childReader = reader(SessionTarget(parent.machineHandle, session))
         childReader.poll(ReviewConversation(provider, account, thread), fullPage = true)
         val page = childReader.latest
-        val session = awaitSession(lifetime)
         if (!childReader.workCurrent || page?.target != ready || page.epoch != receipt.readyEpoch ||
-            page.environmentId != source.environmentId || session?.managed != true ||
-            conversationTarget?.pane != parent.pane) {
+            page.environmentId != source.environmentId || conversationTarget?.pane != parent.pane) {
             throw ReviewCallFailure(null, "Side chat target unavailable · check again")
         }
         val parentDraft = drafts(parent)
@@ -304,7 +323,9 @@ internal class SkidbladnirController(
         if (conversationTarget?.pane != parent.pane) return
         parentDraft.finishSideChat(receipt)
         if (conversationTarget?.pane == parent.pane) {
-            openTerminal(SessionTarget(parent.machineHandle, session))
+            claimNavigation()
+            enterTerminal(parent.machineHandle, session)
+            if (receipt.operation == null) notificationFailure("Older side chat opened for review · unsent question remains in your draft")
         }
     }
 
@@ -402,7 +423,7 @@ internal class SkidbladnirController(
             .map { ChildProfileChoice(host.machine.handle, host.machine.label.text, it) }
     }
 
-    private val branches = Branches(machines::credential)
+    val parentEdits = ParentEdits(applicationContext, store, app, machines::credential) { machines.refresh(it) }
     var inspectingClose by NavigationSelection<Long?>(null, ::claimNavigation)
 
     private val textSize = TerminalTextSize(applicationContext, app, ::publish)
@@ -411,7 +432,9 @@ internal class SkidbladnirController(
     private var conversationRead: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
-    private class PendingOpen(val key: NotificationKey, val managed: Boolean?, val decision: NotificationDecision?) {
+    private class PendingOpen(
+        val key: NotificationKey, val managed: Boolean?, val decision: NotificationDecision?, val native: SessionTarget?,
+    ) {
         var read: Job? = null
     }
     private var sessionOpen: PendingOpen? = null
@@ -419,23 +442,6 @@ internal class SkidbladnirController(
     private var retainedForgeCarry: ForgeCarry? = null
 
     init {
-        app.launch {
-            closeActions.latest.collect { outcome ->
-                if (outcome == null) return@collect
-                for (ref in outcome.closed) machines.forget(ref)
-                val current = state
-                fun awaiting(close: CloseState?) = close?.pending == true && close.plan === outcome.plan
-                when (current) {
-                    is SkidbladnirUiState.Dashboard -> if (awaiting(current.close)) state = current.copy(close = null)
-                    is SkidbladnirUiState.Terminal -> if (current.target.lifetime in outcome.closed) {
-                        attachment?.detach()
-                        publishDashboard()
-                    } else if (awaiting(current.close)) state = current.copy(close = null)
-                    else -> Unit
-                }
-                machines.refresh(outcome.plan.members.mapTo(mutableSetOf()) { it.lifetime.machine })
-            }
-        }
         textSize.read()
     }
 
@@ -742,7 +748,7 @@ internal class SkidbladnirController(
             claimNavigation()
             cancelDirectorySearch()
             // The host owns the launch parameters. Recovery observes this id and never resubmits them.
-            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile, LaunchMode.Managed), "", "",
+            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile, LaunchMode.Managed, null), "", "",
                 parent = pinned.parent?.let { ParentChoice(it, it.tmuxId) }, newWorktree = pinned.newWorktree,
                 scratch = pinned.scratch, shareId = share.id)
             state = dashboard.copy(forge = ForgeState(form, pending = false, failure = ForgeFailure.None,
@@ -957,7 +963,14 @@ internal class SkidbladnirController(
             forge.quota?.spending != null) return
         val proposed = transform(forge.form)
         if (proposed.machineHandle != null && machines[proposed.machineHandle] == null) return
-        val updated = forge.withForm(proposed)
+        val currentChoice = forge.form.launch as? LaunchChoice.Agent
+        val proposedChoice = proposed.launch as? LaunchChoice.Agent
+        val updated = if (proposed.machineHandle == forge.form.machineHandle &&
+            currentChoice != null && proposedChoice != null && proposedChoice.profile == currentChoice.profile &&
+            proposedChoice.mode != currentChoice.mode && proposedChoice.enrollmentScope != currentChoice.enrollmentScope
+        ) {
+            forge.copy(failure = ForgeFailure.Unresolved(FORGE_ENROLLMENT_CHANGED))
+        } else forge.withForm(proposed)
         val directoryChanged = updated.form.machineHandle != forge.form.machineHandle || updated.form.cwd != forge.form.cwd
         val quotaTargetChanged = updated.quota !== forge.quota
         if (quotaTargetChanged) cancelForgeQuotaRead()
@@ -1187,11 +1200,12 @@ internal class SkidbladnirController(
 
     private fun activeForge() = (state as? SkidbladnirUiState.Dashboard)?.forge
 
-    fun setNewThreadSelection(selection: ThreadSelection?) {
+    fun setNewThreadSelection(selection: ThreadSelection?, revision: String) {
         updateForgeDraft { form ->
             val choice = form.launch as? LaunchChoice.Agent
-            if (choice == null || selection != null && selection.profile != choice.profile.encoded) form
-            else form.copy(options = selection)
+            if (choice == null || form.defaults?.defaultsRevision != revision ||
+                selection != null && selection.profile != choice.profile.encoded) form
+            else form.copy(options = selection?.let { ReviewedThreadSelection(it, revision) })
         }
     }
 
@@ -1485,7 +1499,6 @@ internal class SkidbladnirController(
         val forge = current.forge ?: return
         val draft = forge.admissibleSubmission() ?: return
         val handle = draft.machineHandle
-        val agent = draft.launch as? LaunchChoice.Agent
         val share = draft.shareId?.let { id -> composerEntry.inbox.singleOrNull { it.id == id } ?: return }
         if (share != null && share.forge?.launchId != forge.launchId) return
         if (forge.workspaceTrust !== shownTrust) return
@@ -1497,13 +1510,18 @@ internal class SkidbladnirController(
             return
         }
         if (!machines.canMutate(handle)) return
-        if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
+        if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.canReopen(it) != true } == true) return
         val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == forge.form.profileKey }
+        val selected = draft.launch as? LaunchChoice.Agent
+        if (forge.launchId == null && selected != null &&
+            (selected.enrollmentScope == null || selected.enrollmentScope != profile?.accountScope)) {
+            updateForge { it.copy(failure = ForgeFailure.Unresolved(FORGE_ENROLLMENT_CHANGED)) }
+            return
+        }
         if (forge.launchId == null && draft.launch != LaunchChoice.Terminal() &&
             draft.launch !in profile?.launches.orEmpty()) return
         if (share != null && forge.launchId == null &&
             (!forge.form.managed || profile?.managed != true || profile.provider == null || profile.retainedAccountScope.isNullOrBlank())) return
-        if (forge.launchId == null && draft.retained == null && forge.form.managed && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
         if (forge.launchId == null && draft.retained == null && draft.expectedAccount != null && draft.expectedAccount != profile?.accountScope) {
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account changed. Choose the profile again.")) }
             return
@@ -1535,15 +1553,39 @@ internal class SkidbladnirController(
             }
             if (shownTrust.phase != WorkspaceTrustPhase.Ready) return
         }
-        val launchId = forge.launchId ?: shownTrust?.selection?.launchId ?: if (agent != null) reviewId() else null
+        val authority = machine?.inventory?.lastSnapshot()?.lifecycleAuthority ?: return
+        val launchKey = forge.launchId?.let {
+            (share?.forge?.observationKey() ?: LifecycleOperationKey.parse(it)) ?: run {
+                updateForge { active -> active.copy(failure = ForgeFailure.Unresolved("The previous launch belongs to the older gateway protocol.")) }
+                return
+            }
+        } ?: LifecycleOperationKey(authority.storeIncarnation, shownTrust?.selection?.launchId ?: reviewId())
+        val launchId = forge.launchId ?: launchKey.toString()
+        val historicalShare = share != null && launchKey.storeIncarnation != authority.storeIncarnation
+        val parentChoice = draft.parent
+        val parentState = parentChoice?.let { machines[it.lifetime.machine] }
+        val parentAuthority = parentState?.inventory?.lastSnapshot()?.lifecycleAuthority
+        val parentTarget = parentChoice?.live?.takeIf {
+            it.address.enrollment == parentAuthority?.enrollment &&
+                parentState?.inventory?.observedSessionAt(parentChoice.lifetime)?.lifecycleTargets?.contains(it) == true
+        }
+        if (parentChoice != null && parentTarget == null && forge.launchId == null) {
+            updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected parent changed. Choose an active parent again.")) }
+            return
+        }
+        val parentAuthorityPinned = parentAuthority?.storeIncarnation
+        val placement = if (!historicalShare && parentTarget != null && parentAuthorityPinned != null) LifecycleChildAdmission(
+            launchKey.id, parentTarget, parentAuthorityPinned, handle, authority.enrollment, launchKey,
+        ) else null
+        val parentCredential = placement?.let { machines.credential(it.parent.address.host) }
         val submission = when {
             shownTrust != null -> draft.copy(cwd = if (draft.scratch) "" else shownTrust.target.cwd, expectedAccount = shownTrust.target.account)
-            draft.retained == null && profile?.accountScope != null -> draft.copy(expectedAccount = profile.accountScope)
-            draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
+            selected != null && (draft.retained == null || draft.additionalDirectories.isNotEmpty()) ->
+                draft.copy(expectedAccount = selected.enrollmentScope)
             else -> draft
         }
         if (share != null && forge.launchId == null) {
-            val pin = ComposerShareForge(checkNotNull(launchId), handle, submission.cwd, checkNotNull(profile).key,
+            val pin = ComposerShareForge(launchId, handle, submission.cwd, checkNotNull(profile).key,
                 checkNotNull(profile.provider), checkNotNull(profile.retainedAccountScope), draft.parent?.lifetime,
                 draft.scratch, draft.newWorktree)
             if (!composerEntry.pinForge(share, pin)) {
@@ -1560,33 +1602,32 @@ internal class SkidbladnirController(
                 surface = ForgeSurface.Form,
             ),
         )
-        machines.mutate(handle, Reservation.Inventory, call = {
-            if (launchId == null) branches.create(it, submission)
-            else branches.createAgent(it, submission, launchId, observe = forge.launchId != null)
+        machines.mutate(handle, if (historicalShare) Reservation.None else Reservation.Inventory, call = {
+            GatewayClient.executeLifecycleLaunch(it, authority, launchKey, submission, observe = forge.launchId != null, placement, parentCredential)
         }, beforeAccessLoss = { failure ->
             if (forge.launchId == null && gatewayRefusedBeforeDispatch(failure)) {
-                if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
+                if (share != null) composerEntry.releaseForge(share.id, launchId)
                 updateForge { active ->
                     if (active.pending && active.form === forge.form) active.copy(launchId = null, workspaceTrust = null)
                     else active
                 }
             }
         }) { _, result ->
-            machines.refresh(handle)
+            if (!historicalShare) machines.refresh(handle)
             val active = (state as? SkidbladnirUiState.Dashboard)?.forge ?: return@mutate
             if (!active.pending || active.form !== forge.form) return@mutate
             when (result) {
                 is GatewayResult.Success -> {
                     val session = result.value.session
                     if (session == null) {
-                        if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
+                        if (share != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         publishDashboard(notice = result.value.warning, carry = ForgeCarry(null, null))
                         return@mutate
                     }
                     val target = SessionTarget(handle, session)
                     result.value.refusal?.let { rejection ->
-                        if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
+                        if (share != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
                             failure = ForgeFailure.InspectTerminal(rejection, target.pane)) }
@@ -1600,34 +1641,27 @@ internal class SkidbladnirController(
                         composerEntry.inbox.singleOrNull { it.id == original.id && it.forge?.launchId == launchId }
                     }
                     val pin = pinnedShare?.forge
-                    if (share != null && (pin == null || target.session.agent?.provider != pin.provider ||
-                            target.session.agent.profile?.let { it != pin.profile } == true)) {
+                    val receiver = target.lifecycleTarget()
+                    val binding = receiver?.binding as? LifecycleBinding.Managed
+                    if (share != null && (pin == null || binding?.account != pin.account)) {
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, failure = ForgeFailure.Unresolved("Shared draft destination changed · check launch")) }
                         return@mutate
                     }
                     enterCreatedTerminal(target)
-                    if (pinnedShare != null) composerEntry.applyShare(pinnedShare, target)
+                    if (pinnedShare != null) composerEntry.applyShare(pinnedShare, launchKey, checkNotNull(receiver))
                 }
                 is GatewayResult.Failure -> {
                     val failure = result.failure
-                    if (failure is GatewayFailure.Api && (gatewayRefusedBeforeDispatch(failure) || failure.dispatch == MutationDispatch.PartiallyApplied)) {
-                        if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
+                    if (!historicalShare && failure is GatewayFailure.Api && (gatewayRefusedBeforeDispatch(failure) || failure.dispatch == MutationDispatch.PartiallyApplied)) {
+                        if (share != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
-                            form = if (failure.wireCode == "new_thread_defaults_changed") it.form.copy(scopedDefaults = null) else it.form,
                             failure = ForgeFailure.Definite(failure), surface = ForgeSurface.Form) }
-                    } else if (launchId != null) {
+                    } else {
                         updateForge { it.copy(pending = false,
                             failure = ForgeFailure.Unresolved((failure as? GatewayFailure.Api)?.takeIf { it.wireCode == "AgentLaunchUnresolved" }?.message
                                 ?: "Launch outcome unknown · check launch $launchId")) }
-                    } else {
-                        machines.fail(handle, failure)
-                        val dashboard = state as? SkidbladnirUiState.Dashboard ?: return@mutate
-                        state = dashboard.copy(
-                            forge = null,
-                            forgeRecovery = ForgeRecovery.RefreshRequired(checkNotNull(active.form.submission())),
-                        )
                     }
                 }
             }
@@ -1717,7 +1751,7 @@ internal class SkidbladnirController(
         val remote = shown.connection != null
         if (source.attempt != attempt || source.target.session.activePaneId != shown.activePaneId ||
             remote != (source.target.session.connection != null) ||
-            source.shellPending || source.close != null || source.rename != null || source.stop != null) return
+            source.shellLaunch != null || source.shellPending || source.close != null || source.rename != null || source.stop != null) return
         if (!terminalActionAdmissible(source.machine.canMutate, attempt.status)) return
         val handle = source.target.machineHandle
         if (!machines.canMutate(handle)) return
@@ -1737,60 +1771,252 @@ internal class SkidbladnirController(
             verifyVisibleInventory()
             return
         }
-        createLocalTerminal(source) { GatewayClient.createShell(it, source.target) }
+        val authority = source.machine.inventory.lastSnapshot()?.lifecycleAuthority ?: return
+        val target = source.target.lifecycleTarget(attempt.rawPane)?.takeIf {
+            it.address.host == handle && it.address.enrollment == authority.enrollment &&
+                (it.binding is LifecycleBinding.Owned || it.binding is LifecycleBinding.Imported)
+        } ?: return
+        rememberedShellLaunch(target)?.let {
+            state = source.copy(shellLaunch = it)
+            return
+        }
+        val launch = SourceShellLaunch(target, LifecycleOperationKey(authority.storeIncarnation, reviewId()))
+        launchLocalTerminal(source, launch, observe = false)
+    }
+
+    fun checkShellLaunch() {
+        val source = state as? SkidbladnirUiState.Terminal ?: return
+        val launch = source.shellLaunch ?: return
+        if (source.shellPending || source.close != null || source.rename != null || source.stop != null) return
+        launchLocalTerminal(source, launch, observe = true)
     }
 
     fun runOutputCommand(target: SessionTarget, run: ReviewShellRun) {
         val source = state as? SkidbladnirUiState.Conversation ?: return
         val reader = reader(target)
+        val handle = target.machineHandle
         if (source.target.pane != target.pane || !reader.workCurrent || reader.latest?.epoch != run.epoch ||
-            reader.latest?.target != run.target || source.shellPending || !machines.canMutate(target.machineHandle)) return
+            reader.latest?.target != run.target || source.shellRun != null || !machines.canMutate(handle)) return
+        val exact = source.target.lifecycleTarget() ?: return
+        val writer = exact.binding as? LifecycleBinding.Managed ?: return
+        if (writer.epoch != run.epoch || writer.account != run.target.word("account") || writer.conversation != run.target.word("thread")) return
+        val authority = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority ?: return
+        if (authority.host != handle || exact.address.enrollment != authority.enrollment) return
+        fun ordered(element: JsonElement): JsonElement = when (element) {
+            is JsonObject -> JsonObject(element.toSortedMap().mapValues { ordered(it.value) })
+            is JsonArray -> JsonArray(element.map(::ordered))
+            else -> element
+        }
+        val canonical = run.copy(target = ordered(run.target) as JsonObject)
+        val fingerprint = sha256((exact.encodeLifecycleReference() + "\n" +
+            productJson.encodeToString(ReviewShellRun.serializer(), canonical)).encodeToByteArray())
+        val localKey = "review/$fingerprint"
+        val original = shellLaunchKeys.getString(localKey, null)?.let(LifecycleOperationKey::parse)
+        val key = original ?: LifecycleOperationKey(authority.storeIncarnation, reviewId())
+        val retryUnobserved = authority.storeIncarnation == key.storeIncarnation
         claimNavigation()
-        val pending = source.copy(shellPending = true)
-        state = pending
-        machines.mutate(target.machineHandle, Reservation.Inventory, { credential ->
-            GatewayClient.call(credential, "POST", listOf("v1", "reviews", target.lifetime.reviewHandle, "shell-blocks"),
-                productJson.encodeToString(ReviewShellRun.serializer(), run), 201, { raw ->
-                    decodeCreatedSession(raw).also { session ->
-                        val pane = session.rawPanes.single()
-                        require(session.agent == null && session.connection == null &&
-                            pane.paneId == session.activePaneId && pane.generation.isNotBlank())
-                    }
-                })
+        state = source.copy(shellRun = run)
+        machines.mutate(handle, Reservation.None, { credential ->
+            val pinned = original != null || withContext(Dispatchers.IO) {
+                shellLaunchKeys.edit().putString(localKey, key.toString()).commit()
+            }
+            if (pinned) GatewayClient.runReviewedShell(credential, exact, canonical, key, original != null, retryUnobserved)
+            else GatewayResult.Failure(gatewayApiFailure("ShellLaunchKeyUnavailable", "Could not save the shell command key", MutationDispatch.NotSent))
         }) { _, result ->
-            machines.refresh(target.machineHandle)
+            val outcome = (result as? GatewayResult.Success)?.value
+            val failure = (result as? GatewayResult.Failure)?.failure
+            if (outcome is ReviewedShell.Sent || outcome is ReviewedShell.Status && !outcome.historical && !outcome.paused && outcome.input in setOf("refused", "sent") ||
+                original == null && failure != null && gatewayRefusedBeforeDispatch(failure)
+            ) shellLaunchKeys.edit().remove(localKey).apply()
             val active = state as? SkidbladnirUiState.Conversation ?: return@mutate
-            if (active.target.lifetime != target.lifetime || !active.shellPending) return@mutate
-            state = active.copy(shellPending = false)
-            when (result) {
-                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(target.machineHandle, result.value), excerptDestination(target))
+            if (active.target.lifetime != target.lifetime || active.shellRun !== run) return@mutate
+            state = active.copy(shellRun = null)
+            reader.notice = when (outcome) {
+                is ReviewedShell.Sent -> {
+                    enterTerminal(handle, outcome.session, excerptDestination = excerptDestination(target))
+                    null
+                }
+                is ReviewedShell.Status -> {
+                    val summary = outcome.reason ?: "Command ${outcome.input}"
+                    val birth = outcome.birth?.let { "shell $it" }
+                    val check = when {
+                        outcome.historical -> "historical command receipt"
+                        outcome.paused -> "host updating · check this command again"
+                        outcome.input == "unresolved" -> "command outcome unknown · inspect before running again"
+                        outcome.input in setOf("pending", "sending") -> "select the same output action to check"
+                        else -> null
+                    }
+                    val message = listOfNotNull(summary, birth, check, key.toString()).joinToString(" · ")
+                    if (outcome.terminal != null && outcome.input in setOf("refused", "unresolved")) {
+                        enterTerminal(handle, outcome.terminal, excerptDestination = excerptDestination(target))
+                        notificationFailure(message)
+                    }
+                    message
+                }
+                null -> listOfNotNull(failure?.let(::gatewayFailureMessage),
+                    "select the same output action to check $key".takeUnless { failure != null && gatewayRefusedBeforeDispatch(failure) }).joinToString(" · ")
+            }
+        }
+    }
+
+    fun dashboardShellLaunches(): List<SourceShellLaunch> = shellLaunchKeys.all.mapNotNull { (reference, stored) ->
+        val launch = SourceShellLaunch.restore(reference, stored) ?: return@mapNotNull null
+        val snapshot = machines[launch.source.address.host]?.inventory?.lastSnapshot() ?: return@mapNotNull null
+        launch.takeIf { it.needsDashboardRecovery(snapshot) }
+    }.sortedBy { it.key.toString() }
+
+    fun checkingDashboardShell(launch: SourceShellLaunch): Boolean = launch.source in checkingShellLaunches
+
+    fun checkDashboardShell(launch: SourceShellLaunch) {
+        if (state !is SkidbladnirUiState.Dashboard || rememberedShellLaunch(launch.source) != launch) return
+        val host = launch.source.address.host
+        val machine = machines[host]?.takeIf { it.access == MachineAccess.Ready } ?: return
+        val fresh = machine.inventory as? InventoryState.Fresh ?: return
+        if (!launch.needsDashboardRecovery(fresh.snapshot)) return
+        val authority = fresh.snapshot.lifecycleAuthority ?: return
+        val credential = machines.credential(host) ?: return
+        if (checkingShellLaunches.putIfAbsent(launch.source, launch) != null) return
+        claimNavigation()
+        dashboardShellOpen = launch
+        app.launch {
+            val result = try {
+                GatewayClient.observeLostSourceShell(credential, authority, launch)
+            } finally {
+                checkingShellLaunches.remove(launch.source)
+            }
+            if (dashboardShellOpen != launch || state !is SkidbladnirUiState.Dashboard) return@launch
+            dashboardShellOpen = null
+            val latest = machines[host]
+            val currentAuthority = latest?.inventory?.lastSnapshot()?.lifecycleAuthority
+            if (latest?.access != MachineAccess.Ready || currentAuthority != null && currentAuthority != authority ||
+                !sameAuthority(credential, machines.credential(host))
+            ) {
+                notificationFailure("Could not confirm shell launch under the original host authority.")
+                return@launch
+            }
+            val recovery = when (result) {
+                is GatewayResult.Success -> result.value
                 is GatewayResult.Failure -> {
-                    if (gatewayRefusedBeforeDispatch(result.failure)) machines.settle(target.machineHandle) else machines.fail(target.machineHandle, result.failure)
-                    notificationFailure(gatewayFailureMessage(result.failure))
+                    if (!machines.accessFailure(host, result.failure)) notificationFailure(gatewayFailureMessage(result.failure))
+                    return@launch
+                }
+            }
+            when (recovery) {
+                is SourceShellRecovery.Opened -> {
+                    val display = currentDisplay(LifecycleCurrentRow(recovery.target, "terminal"))
+                    if (display == null) {
+                        notificationFailure("Could not display the recovered shell.")
+                        return@launch
+                    }
+                    enterTerminal(host, display.copy(lifecycleTargets = listOf(recovery.target)))
+                    if (state is SkidbladnirUiState.Terminal) forgetShellLaunch(launch)
+                }
+                is SourceShellRecovery.Pending ->
+                    notificationFailure("Shell launch pending (${recovery.phase})" + (recovery.reason?.let { " · $it" } ?: ""))
+                SourceShellRecovery.Unobserved ->
+                    notificationFailure("No record of this shell launch yet. Checking reads the original key without retrying the launch.")
+                is SourceShellRecovery.Refused -> {
+                    forgetShellLaunch(launch)
+                    notificationFailure("Shell launch refused" + (recovery.reason?.let { " · $it" } ?: ""))
+                }
+                is SourceShellRecovery.Ended -> {
+                    forgetShellLaunch(launch)
+                    notificationFailure("The recovered shell has ended" + (recovery.reason?.let { " · $it" } ?: ""))
+                }
+                is SourceShellRecovery.Historical -> {
+                    if (recovery.phase in setOf("opened", "refused", "canceled", "ended")) {
+                        forgetShellLaunch(launch)
+                    }
+                    notificationFailure(if (recovery.phase == null) {
+                        "Historical shell launch. The original host enrollment changed."
+                    } else {
+                        "Historical shell launch (${recovery.phase})" + (recovery.reason?.let { " · $it" } ?: "")
+                    })
                 }
             }
         }
     }
 
-    private fun createLocalTerminal(source: SkidbladnirUiState.Terminal,
-        create: suspend (MachineCredential) -> GatewayResult<TmuxSession>) {
+    private fun rememberedShellLaunch(source: LifecycleLiveTarget): SourceShellLaunch? =
+        shellLaunchKeys.getString(source.encodeLifecycleReference(), null)?.let(LifecycleOperationKey::parse)
+            ?.let { SourceShellLaunch(source, it) }
+
+    private fun forgetShellLaunch(launch: SourceShellLaunch) {
+        if (rememberedShellLaunch(launch.source) == launch) {
+            shellLaunchKeys.edit().remove(launch.source.encodeLifecycleReference()).apply()
+        }
+    }
+
+    fun discardShellPreparation(page: ShellPagePreparation) {
+        val current = state as? SkidbladnirUiState.Terminal ?: return
+        if (current.stagedShellPage === page) state = current.copy(stagedShellPage = null)
+    }
+
+    private fun launchLocalTerminal(source: SkidbladnirUiState.Terminal, launch: SourceShellLaunch, observe: Boolean) {
         val handle = source.target.machineHandle
-        state = source.copy(shellPending = true)
-        machines.mutate(handle, Reservation.Inventory, create) { _, result ->
-            machines.refresh(handle)
-            val current = state as? SkidbladnirUiState.Terminal ?: return@mutate
-            if (current.attempt != source.attempt || !current.shellPending) return@mutate
+        if (machines[handle]?.access != MachineAccess.Ready) return
+        val credential = machines.credential(handle) ?: return
+        if (checkingShellLaunches.putIfAbsent(launch.source, launch) != null) return
+        val localKey = launch.source.encodeLifecycleReference()
+        val authority = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
+        val mayRetry = machines.canMutate(handle) && authority != null && authority.enrollment == launch.source.address.enrollment &&
+            authority.storeIncarnation == launch.key.storeIncarnation
+        val page = ShellPagePreparation()
+        state = source.copy(shellLaunch = launch, shellPending = true, stagedShellPage = page)
+        app.launch {
+            var observed = false
+            val result = try {
+                val pinned = observe || withContext(Dispatchers.IO) {
+                    shellLaunchKeys.edit().putString(localKey, launch.key.toString()).commit()
+                }
+                val outcome = if (pinned) GatewayClient.launchShellFrom(credential, launch, observe, mayRetry)
+                else GatewayResult.Failure(gatewayApiFailure("ShellLaunchKeyUnavailable",
+                    "Could not save the shell launch key", MutationDispatch.NotSent))
+                observed = true
+                outcome
+            } finally {
+                checkingShellLaunches.remove(launch.source)
+                if (!observed) {
+                    val current = state as? SkidbladnirUiState.Terminal
+                    if (current?.shellLaunch == launch) {
+                        state = current.copy(shellPending = false, stagedShellPage = null)
+                    }
+                }
+            }
+            val failure = (result as? GatewayResult.Failure)?.failure
+            val refusedOrEnded = failure != null && gatewayRefusedBeforeDispatch(failure) ||
+                (failure as? GatewayFailure.Api)?.wireCode == "ShellLaunchEnded"
+            if (refusedOrEnded) forgetShellLaunch(launch)
+            val current = state as? SkidbladnirUiState.Terminal
+            val finished = current?.takeIf { it.shellLaunch == launch }?.copy(
+                shellPending = false, shellLaunch = launch.takeUnless { refusedOrEnded }, stagedShellPage = null,
+            )
+            if (current?.attempt !== source.attempt || finished == null) {
+                if (finished != null) state = finished
+                if (result is GatewayResult.Success) notificationFailure("New shell opened on ${credential.machine.label.text}")
+                if (failure != null) notificationFailure(gatewayFailureMessage(failure))
+                return@launch
+            }
             when (result) {
-                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(handle, result.value), source.excerptDestination)
+                is GatewayResult.Success -> {
+                    val latest = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
+                    if (latest != null && (latest.enrollment != launch.source.address.enrollment || latest.storeIncarnation != launch.key.storeIncarnation)) {
+                        state = finished
+                        notificationFailure("Shell launch opened before the host authority changed")
+                        return@launch
+                    }
+                    val display = requireNotNull(currentDisplay(LifecycleCurrentRow(result.value, "terminal")))
+                    enterTerminal(
+                        handle, display.copy(lifecycleTargets = listOf(result.value)),
+                        excerptDestination = current.excerptDestination,
+                        openedShellPage = current.stagedShellPage?.takeIf { it === page },
+                    )
+                    if (state === current) state = finished
+                    else if (state is SkidbladnirUiState.Terminal) forgetShellLaunch(launch)
+                }
                 is GatewayResult.Failure -> {
-                    val definite = gatewayRefusedBeforeDispatch(result.failure)
-                    if (definite) machines.settle(handle) else machines.fail(handle, result.failure)
-                    val active = state as? SkidbladnirUiState.Terminal ?: return@mutate
-                    state = active.copy(shellPending = false)
-                    val message = if (definite) {
-                        gatewayFailureMessage(result.failure)
-                    } else "Terminal creation outcome unknown. Inspect the session collection before creating another."
-                    android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
+                    state = finished
+                    if (!machines.accessFailure(handle, result.failure)) notificationFailure(gatewayFailureMessage(result.failure))
                 }
             }
         }
@@ -1874,8 +2100,19 @@ internal class SkidbladnirController(
         enterTerminal(target.machineHandle, session)
     }
 
+    fun openAsideChild(target: SessionTarget): Boolean {
+        val exact = target.session.managedLiveTarget
+        val machine = machines[target.machineHandle] ?: return false
+        val session = if (exact == null) machine.inventory.observedSession(target.session) ?: return false else target.session
+        if (machine.access != MachineAccess.Ready || exact != null && exact.address.host != target.machineHandle) return false
+        claimNavigation()
+        enterTerminal(target.machineHandle, session)
+        return true
+    }
+
     /** A newer local choice or notification owns navigation, including while the fleet starts. */
     fun claimNavigation() {
+        dashboardShellOpen = null
         composerEntry.cancelLink()
         val previous = sessionOpen
         sessionOpen = null
@@ -1883,23 +2120,47 @@ internal class SkidbladnirController(
     }
 
     fun openNotificationReference(ref: String, decision: NotificationDecision?) {
-        val key = notificationReference(ref) ?: return
         claimNavigation()
         if (activeForge()?.quota?.spending != null) {
             notificationFailure("A usage reset is in progress. Open the terminal after the result arrives.")
             return
         }
-        openSessionReference(key, managed = if (decision == null) null else true, decision = decision)
+        val native = nativeNotificationTarget(ref)
+        if (native != null && decision == null) {
+            openSessionReference(NotificationKey(native), managed = false, native = native)
+            return
+        }
+        val key = notificationReference(ref)
+        if (key == null || key.conversationId.isNullOrBlank()) {
+            notificationFailure("Select this session again from the current list.")
+            return
+        }
+        openSessionReference(key, managed = true, decision = decision)
     }
 
-    private fun openSessionReference(key: NotificationKey, managed: Boolean?, decision: NotificationDecision? = null) {
-        sessionOpen = PendingOpen(key, managed, decision)
+    private fun openSessionReference(
+        key: NotificationKey, managed: Boolean?, decision: NotificationDecision? = null, native: SessionTarget? = null,
+    ) {
+        sessionOpen = PendingOpen(key, managed, decision, native)
         if (foreground != null && state != SkidbladnirUiState.Booting) resolveSessionOpen()
     }
 
     private fun resolveSessionOpen() {
         val open = sessionOpen ?: return
         val handle = MachineHandle(open.key.machine)
+        val exact = open.native
+        if (exact != null) {
+            sessionOpen = null
+            val selected = machines[handle]
+            if (state is SkidbladnirUiState.FleetConnect || selected?.access != MachineAccess.Ready ||
+                machines.credential(handle)?.machine?.origin == null) {
+                notificationFailure("That session's machine is unavailable.")
+                return
+            }
+            inspectingClose = null
+            enterTerminal(handle, exact.session)
+            return
+        }
         val machine = machines[handle]?.machine?.takeUnless { state is SkidbladnirUiState.FleetConnect }
         val read = machine?.let {
             machines.read(handle) { result ->
@@ -1918,7 +2179,7 @@ internal class SkidbladnirController(
                             }
                             open.decision?.let { decision ->
                                 val reader = reader(SessionTarget(handle, session))
-                                val prompt = reader.noticeRequest(session.agent!!.provider, decision)
+                                val prompt = reader.noticeRequest(session.agent?.provider, decision)
                                 if (sessionOpen !== open) return@read
                                 if (prompt == null) {
                                     notificationFailure("This request is no longer pending.")
@@ -1969,6 +2230,7 @@ internal class SkidbladnirController(
         session: TmuxSession,
         rawPane: RawPane? = session.terminalPane,
         excerptDestination: TerminalDraftTarget? = null,
+        openedShellPage: ShellPagePreparation? = null,
     ) {
         val machine = machines[handle] ?: return
         session.openNotice?.let {
@@ -1986,14 +2248,18 @@ internal class SkidbladnirController(
             state = SkidbladnirUiState.Conversation(target)
             return
         }
+        val exact = target.lifecycleTarget(rawPane)
+        val checking = exact?.let(checkingShellLaunches::get)
         state = SkidbladnirUiState.Terminal(
             machine = machine,
             machines = machines.all,
-            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, rawPane, notifications) {
+            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, rawPane, notifications, openedShellPage) {
                 machines.accessFailure(handle, it)
             },
             textSize = textSize.state,
             close = null,
+            shellLaunch = checking ?: exact?.let(::rememberedShellLaunch),
+            shellPending = checking != null,
             excerptDestination = excerptDestination,
         )
         publish()
@@ -2121,13 +2387,15 @@ internal class SkidbladnirController(
         if (!current.attempt.rawPaneAvailable || current.close?.pending == true ||
             !terminalActionAdmissible(current.machine.canMutate, current.attempt.status)
         ) return
+        val target = current.target
+        val selected = target.lifecycleTarget(current.attempt.rawPane)
+        val observed = current.machine.inventory.observedSession(target.session) ?: target.session
+        if (selected != null && selected !in observed.lifecycleTargets) {
+            notificationFailure("Selected pane changed. Choose it again from Sessions.")
+            return
+        }
         claimNavigation()
-        enterTerminal(
-            current.target.machineHandle,
-            current.machine.inventory.observedSession(current.target.session) ?: current.target.session,
-            current.attempt.rawPane,
-            current.excerptDestination,
-        )
+        enterTerminal(target.machineHandle, observed, current.attempt.rawPane, current.excerptDestination)
     }
 
     fun detachToSessions() {
@@ -2178,19 +2446,27 @@ internal class SkidbladnirController(
         }
     }
 
-    fun clearParent(target: SessionTarget) {
-        val handle = target.machineHandle
-        val observed = machines[handle]?.inventory?.observedSession(target.session) ?: return
-        if (observed.openNotice != null || target.session.parent == null || !machines.canMutate(handle)) return
-        machines.mutate(handle, Reservation.Inventory, { branches.clearParent(target) }) { _, result ->
-            val warning = when (result) {
-                is GatewayResult.Success -> result.value
-                is GatewayResult.Failure -> gatewayFailureMessage(result.failure)
+    fun editParent(target: SessionTarget? = null) {
+        if (state is SkidbladnirUiState.Booting || state is SkidbladnirUiState.FleetConnect) return
+        val choices = machines.all.filter(MachineState::canMutate).flatMap { machine ->
+            machine.inventory.lastSnapshot()?.sessions.orEmpty().mapNotNull { session ->
+                val selected = SessionTarget(machine.machine.handle, session)
+                selected.lifecycleTarget()?.let { ParentEditChoice(it, "${session.tmuxName} on ${machine.machine.label.text}") }
             }
-            if (warning != null) pendingDashboardNotice = warning
-            android.widget.Toast.makeText(applicationContext, warning ?: "parent changed", android.widget.Toast.LENGTH_LONG).show()
-            machines.refresh(handle)
+        }.sortedBy { it.label }
+        val child = if (target == null) null else {
+            val current = state as? SkidbladnirUiState.Terminal
+            val exact = if (current?.target?.sameLifetime(target) == true) target.lifecycleTarget(current.attempt.rawPane) else target.lifecycleTarget()
+            if (exact == null || !machines.canMutate(target.machineHandle)) {
+                notificationFailure("Select an available session to change its parent")
+                return
+            }
+            val owner = machines[target.machineHandle]?.machine?.label?.text ?: target.machineHandle.encoded
+            ParentEditChoice(exact, "${target.session.tmuxName} on $owner")
         }
+        claimNavigation()
+        attachment?.resetInputState()
+        parentEdits.open(child, choices)
     }
 
     fun requestClose(target: SessionTarget) = prepareClose(target, terminalOnly = false)
@@ -2203,7 +2479,16 @@ internal class SkidbladnirController(
         if (closeActions.pending || observed.openNotice != null || observed.managed && observed.managedCloseUnqualified) return
         if (!terminalOnly && (target.session.agent != null || observed.agent != null ||
                 observed.activePaneId != target.session.activePaneId)) return
-        val close = CloseState(machine.machine, target, false, terminalOnly)
+        val authority = machine.inventory.lastSnapshot()?.lifecycleAuthority ?: return
+        val raw = attachment?.takeIf { it.target.sameLifetime(target) }?.rawPane ?: target.session.terminalPane
+        val exact = target.lifecycleTarget(raw)?.takeIf {
+            it.address.enrollment == authority.enrollment && it in observed.lifecycleTargets
+        } ?: run {
+            notificationFailure("The exact close target changed. Choose an active session again.")
+            return
+        }
+        val mode = if (exact.binding is LifecycleBinding.Managed) "managed" else if (terminalOnly) "terminal" else "interrupt"
+        val close = CloseState(machine.machine, target, false, terminalOnly, LifecycleCloseSelection(exact, authority.storeIncarnation, mode))
         state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> if (machine.canMutate && current.groupEditor == null && current.close == null && current.stop == null) current.copy(close = close) else return
             is SkidbladnirUiState.Terminal ->
@@ -2218,18 +2503,7 @@ internal class SkidbladnirController(
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Conversation -> return
         }
         claimNavigation()
-        foreground?.launch {
-            val preview = Branches { handle -> machines.credential(handle)?.takeIf { close.allowsPreview(handle) } }
-            val result = preview.preview(target, terminalOnly)
-            val current = state
-            val next = (result as? GatewayResult.Success)?.let { close.reviewed(it.value) }
-            state = when (current) {
-                is SkidbladnirUiState.Dashboard -> if (current.close === close) current.copy(close = next) else return@launch
-                is SkidbladnirUiState.Terminal -> if (current.close === close) current.copy(close = next) else return@launch
-                else -> return@launch
-            }
-            if (result is GatewayResult.Failure) closeActions.previewFailed(close, result.failure)
-        }
+
     }
 
     fun dismissClose() {
@@ -2246,39 +2520,91 @@ internal class SkidbladnirController(
     }
 
     fun confirmClose() {
-        val current = state
-        val close = when (current) {
+        val close = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> current.close
             is SkidbladnirUiState.Terminal -> current.close
-            SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect, is SkidbladnirUiState.Conversation -> null
+            else -> null
         } ?: return
-        val plan = close.plan ?: return
-        if (closeActions.pending || close.pending || !machines.canMutate(close.target.machineHandle)) return
-        if (!plan.terminalOnly) {
-            for (member in plan.members) {
-                val handle = member.lifetime.machine
-                val row = (machines[handle]?.inventory as? InventoryState.Fresh)?.observedSessionAt(member.lifetime)
-                if (row == null || row.activePaneId != member.node.target.paneId) {
-                    notificationFailure("Refresh the sessions and review the close targets again.")
-                    return
-                }
-                if (row.agent != null && member.managed == null) {
-                    notificationFailure("This branch includes an agent. Use close terminal only.")
-                    return
-                }
-            }
-        }
-        val pending = close.copy(pending = true)
-        state = when (current) {
-            is SkidbladnirUiState.Dashboard -> current.copy(close = pending)
-            is SkidbladnirUiState.Terminal -> {
-                if (!terminalActionAdmissible(current.machine.canMutate, current.attempt.status)) return
-                current.copy(close = pending)
-            }
-            else -> return
-        }
+        val handle = close.target.machineHandle
+        val credential = machines.credential(handle) ?: return
+        if (closeActions.pending || close.pending || close.operation == null && !machines.canMutate(handle) ||
+            machines[handle]?.access != MachineAccess.Ready
+        ) return
+        val key = close.operation ?: LifecycleOperationKey(close.exact.incarnation, reviewId())
+        val pending = close.copy(pending = true, operation = key)
+        if (!showClose(close, pending)) return
         claimNavigation()
-        closeActions.submit(plan, machines.credentials())
+        closeActions.beginExact()
+        app.launch {
+            val result = try {
+                val observed = GatewayClient.executeLifecycleClose(credential, close.exact, key, close.plan, close.operation != null)
+                val receipt = (observed as? GatewayResult.Success)?.value
+                if (close.plan != null && receipt?.attempt != null) {
+                    GatewayClient.advanceLifecycleBranch(close.exact, key, close.plan, receipt, machines::credential)
+                } else observed
+            } finally {
+                closeActions.finishExact()
+            }
+            val receipt = (result as? GatewayResult.Success)?.value
+            val refreshed = mutableSetOf(handle)
+            val ended = mutableSetOf<SessionLifetime>()
+            val summaries = mutableListOf<String>()
+            receipt?.effect?.describe()?.takeIf(String::isNotBlank)?.let(summaries::add)
+            receipt?.parentCleanup?.takeUnless { it.isBlank() || it == "done" }?.let { summaries += "parent cleanup · " + it.replace('_', ' ') }
+            if (receipt?.phase == "closed" || receipt?.effect?.let { it.terminal == "observed_ended" && !it.exitProof.isNullOrEmpty() } == true) {
+                if (close.plan == null) ended += close.target.lifetime
+            }
+            for (member in close.plan?.members.orEmpty()) {
+                refreshed += member.target.address.host
+                val observed = receipt?.members?.firstOrNull {
+                    it.participant.instance == member.target.address.instance &&
+                        it.participant.incarnation == member.incarnation && it.participant.attempt == receipt.attempt
+                }
+                val phase = observed?.phase ?: "unconfirmed"
+                summaries += listOfNotNull(member.name + " on " + member.target.address.host.encoded, phase.replace('_', ' '),
+                    observed?.effect?.describe()?.takeIf(String::isNotBlank)).joinToString(" · ")
+                if (phase == "closed" || phase == "observed_ended") ended += member.target.lifecycleLifetime()
+            }
+            if (receipt?.historical == true) ended.clear()
+            ended.forEach(machines::forget)
+            val plan = receipt?.plan
+            val definite = result is GatewayResult.Failure && gatewayRefusedBeforeDispatch(result.failure)
+            when {
+                receipt?.historical == true -> {
+                    showClose(pending, null)
+                    closeActions.recordExact(close, listOf("Historical close · ${receipt.reason ?: receipt.phase}") + summaries)
+                }
+                receipt?.phase == "needs_confirmation" && plan != null && plan.members.size > 1 ->
+                    showClose(pending, close.copy(plan = plan, operation = null))
+                receipt?.phase == "closed" -> showClose(pending, null)
+                receipt?.phase == "refused" || definite && close.operation == null -> {
+                    showClose(pending, null)
+                    val message = receipt?.reason?.takeIf(String::isNotBlank)
+                        ?: (result as? GatewayResult.Failure)?.let { gatewayFailureMessage(it.failure) }
+                    closeActions.recordExact(close, (listOfNotNull(message) + summaries).ifEmpty { listOf("Close refused") })
+                }
+                else -> {
+                    showClose(pending, pending.copy(pending = false))
+                    closeActions.recordExact(close, listOf("Closure " + (receipt?.phase ?: "unknown") + " · check $key") + summaries)
+                }
+            }
+            if (result is GatewayResult.Failure) machines.accessFailure(handle, result.failure)
+            val terminal = state as? SkidbladnirUiState.Terminal
+            if (terminal != null && terminal.target.lifetime in ended) {
+                attachment?.detach()
+                publishDashboard()
+            }
+            machines.refresh(refreshed)
+        }
+    }
+
+    private fun showClose(expected: CloseState, next: CloseState?): Boolean {
+        state = when (val current = state) {
+            is SkidbladnirUiState.Dashboard -> if (current.close === expected) current.copy(close = next) else return false
+            is SkidbladnirUiState.Terminal -> if (current.close === expected) current.copy(close = next) else return false
+            else -> return false
+        }
+        return true
     }
 
     private fun advanceTerminalRename(handle: MachineHandle) {

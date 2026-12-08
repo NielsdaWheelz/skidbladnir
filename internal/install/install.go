@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -269,7 +270,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		return err
 	}
 	// Installed metadata keeps its stable path for diagnosis and recovery.
-	if err = os.Rename(filepath.Join(payload, "release-v2.json"), filepath.Join(payload, "release.json")); err != nil {
+	if err = os.Rename(filepath.Join(payload, "release-v3.json"), filepath.Join(payload, "release.json")); err != nil {
 		return err
 	}
 	// An empty installed version (nothing installed) is never newer.
@@ -328,11 +329,28 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
+	lifecycleMigration := false
+	if _, statErr := os.Stat(filepath.Join(i.dirs.State, "fleet.json")); statErr == nil {
+		state, readErr := fleet.ReadLocal(i.dirs.State)
+		if readErr != nil || state.LifecycleGeneration == "" {
+			if _, err := fleet.ReadPredecessorAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle")); err != nil {
+				return &ActionRequired{errors.Join(readErr, err)}
+			}
+			lifecycleMigration = true
+			if runtimeChange || *restartTerminals {
+				return &ActionRequired{errors.New("this upgrade must preserve the running terminal service; install without replacing the terminal runtime")}
+			}
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	predecessor = predecessor || lifecycleMigration
 	if *restartTerminals || installed.Version != "" || predecessor {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
 		}
+		restartConfig.adoptDetached = lifecycleMigration
 		// A native daemon can hold its conversation after the terminal server exits.
 		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor, false); err != nil {
 			return err
@@ -490,6 +508,19 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		completed = "terminal service replaced and ready; gateway stopped"
 	}
 
+	if lifecycleMigration {
+		// A stopped predecessor has no protocol for invalidating delayed
+		// admissions. Keep it offline on any uncertain conversion result.
+		reopenGateway = false
+		publishing, convertErr := i.convertSessionLifecycle(ctx, restartConfig.config)
+		if publishing {
+			completed = "session lifecycle authority publication started"
+		}
+		if convertErr != nil {
+			return &ActionRequired{fmt.Errorf("session lifecycle conversion needs attention: %w", convertErr)}
+		}
+		completed = "session lifecycle authority published · existing runtimes preserved"
+	}
 	if err = os.MkdirAll(dirs.Config, 0700); err != nil {
 		return err
 	}
@@ -572,12 +603,13 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 // validate admits a verified payload for this host. The signature already
 // proves the contents; this proves the host can run them.
 func validate(ctx context.Context, payload, version, sourceSHA string) (releaseManifest, error) {
-	// Released v0.37 installers require release.json before they stop services.
-	// Shipping both names would allow them to bypass the admission checks.
-	if _, err := os.Lstat(filepath.Join(payload, "release.json")); !errors.Is(err, os.ErrNotExist) {
-		return releaseManifest{}, errors.Join(errors.New("unexpected legacy archive manifest"), err)
+	// Predecessor installers require one of these manifests before they stop services.
+	for _, predecessor := range []string{"release.json", "release-v2.json"} {
+		if _, err := os.Lstat(filepath.Join(payload, predecessor)); !errors.Is(err, os.ErrNotExist) {
+			return releaseManifest{}, errors.Join(errors.New("unexpected predecessor archive manifest"), err)
+		}
 	}
-	manifest, err := readManifest(filepath.Join(payload, "release-v2.json"))
+	manifest, err := readManifest(filepath.Join(payload, "release-v3.json"))
 	if err != nil {
 		return manifest, err
 	}

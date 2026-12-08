@@ -19,9 +19,11 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey, val mode: LaunchMode) : LaunchChoice
+    data class Agent(val profile: ProfileKey, val mode: LaunchMode, val enrollmentScope: String?) : LaunchChoice
     data class Terminal(val profile: ProfileKey? = null, val expectedAccount: String? = null) : LaunchChoice
 }
+
+internal const val FORGE_ENROLLMENT_CHANGED = "profile enrollment changed · choose it again"
 
 @Serializable internal data class ComposerShareForge(
     val launchId: String,
@@ -33,7 +35,9 @@ internal sealed interface LaunchChoice {
     val parent: SessionLifetime?,
     val scratch: Boolean,
     val newWorktree: Boolean,
-)
+) {
+    fun observationKey() = LifecycleOperationKey.parse(launchId) ?: LifecycleOperationKey.predecessor(machine, launchId)
+}
 
 internal data class ForgeDraft(
     val machineHandle: MachineHandle,
@@ -50,7 +54,7 @@ internal data class ForgeDraft(
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
-    val options: ThreadSelection? = null,
+    val options: ReviewedThreadSelection? = null,
     val shareId: String? = null,
 )
 
@@ -68,7 +72,7 @@ internal fun compareCaseInsensitiveUtf8(first: String, second: String): Int {
 
 private fun asciiLowercase(byte: Int): Int = if (byte in 0x41..0x5a) byte + 0x20 else byte
 
-internal data class ParentChoice(val lifetime: SessionLifetime, val label: String)
+internal data class ParentChoice(val lifetime: SessionLifetime, val label: String, val live: LifecycleLiveTarget? = null)
 
 internal data class ForgeForm(
     val machineHandle: MachineHandle?,
@@ -85,7 +89,7 @@ internal data class ForgeForm(
     val additionalDirectoryText: String = "",
     val trustAdditionalDirs: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
-    val options: ThreadSelection? = null,
+    val options: ReviewedThreadSelection? = null,
     val shareId: String? = null,
 ) {
     val defaults: NewThreadDefaults?
@@ -123,7 +127,12 @@ internal data class ForgeForm(
 
     fun submission(): ForgeDraft? {
         val selected = launch ?: return null
-        if (machineHandle == null || parentQuery.isNotEmpty()) return null
+        if (machineHandle == null) return null
+        if (retained?.nativePrior != null) {
+            if (selected !is LaunchChoice.Agent || shareId != null) return null
+            return ForgeDraft(machineHandle, retained.cwd, selected.copy(mode = LaunchMode.Native), "", "", retained = retained)
+        }
+        if (parentQuery.isNotEmpty()) return null
         if (shareId != null && (selected !is LaunchChoice.Agent || retained != null)) return null
         if (newWorktree && retained != null && retained.archived) return null
         if (scratch && (retained != null || newWorktree || selected !is LaunchChoice.Agent)) return null
@@ -139,7 +148,7 @@ internal data class ForgeForm(
             groupLabelOf(chosen.text), parent, retained, newWorktree, scratch = scratch, additionalDirectories = extraDirectories,
             trustAdditionalDirs = trustAdditionalDirs,
             scopedDefaults = scopedDefaults?.takeIf { defaults != null && retained == null },
-            expectedAccount = (selected as? LaunchChoice.Terminal)?.expectedAccount ?: (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
+            expectedAccount = (selected as? LaunchChoice.Terminal)?.expectedAccount ?: (options?.selection?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
             options = options.takeIf { retained == null }, shareId = shareId)
     }
 }
@@ -163,7 +172,8 @@ internal data class ForgeState(
         val conversationContextChanged = machineChanged || profileChanged || proposed.cwd != form.cwd
         val scoped = when {
             machineChanged -> proposed.copy(
-                cwd = "", retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
+                cwd = "", launch = proposed.launch.takeIf { it == LaunchChoice.Terminal() }, retained = null,
+                newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
             )
             profileChanged -> proposed.copy(retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false)
             conversationContextChanged -> proposed.copy(retained = null)

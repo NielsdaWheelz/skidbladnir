@@ -11,21 +11,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 var errRestart = errors.New("fleet identity changed; restarting skid")
 
 type Options struct {
+	SurveyRestore                                   func(context.Context, string, api.RestoreSweep) (api.RestoreSurvey, error)
+	FrozenFamily                                    func(context.Context) (api.PredecessorPublication, error)
+	PrepareLifecycle                                func(Local) error
 	Directory, ConfigPath, HandlePath, ObserverPath string
 	Name                                            string // hostname: bootstrap display name only
 	Origin                                          string // tailscale origin discovered at start; "" when unavailable
@@ -80,16 +85,21 @@ func Open(o Options) (_ *Service, err error) {
 			err = errors.Join(err, lock.Close())
 		}
 	}()
-	handle, err := loadHandle(o.HandlePath)
+	fleetPath := filepath.Join(o.Directory, "fleet.json")
+	_, stateErr := os.Stat(fleetPath)
+	handle, pending, converting, err := loadHandle(o.HandlePath, errors.Is(stateErr, os.ErrNotExist))
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{options: o, machine: handle, origin: o.Origin, path: filepath.Join(o.Directory, "fleet.json"), changed: make(chan struct{}), wake: make(chan struct{}, 1), lock: lock}
+	s := &Service{options: o, machine: handle, origin: o.Origin, path: fleetPath, changed: make(chan struct{}), wake: make(chan struct{}, 1), lock: lock}
 	s.stopped, s.stop = context.WithCancelCause(context.Background())
 	var next document
 	data, err := privatefile.ReadAll(s.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		if pending == "" {
+			return nil, errors.New("installed lifecycle authority is missing; restore a verified pair while the gateway is offline")
+		}
 		data, err := os.ReadFile(o.ConfigPath)
 		if err != nil {
 			return nil, err
@@ -105,8 +115,13 @@ func Open(o Options) (_ *Service, err error) {
 			return nil, err
 		}
 		local, _ := newBearer()
-		if next, err = s.newFleet(document{Machine: handle.String(), Name: o.Name, LocalBearer: local}, c); err != nil {
+		if next, err = s.newFleet(document{Machine: machineAuthority{ID: handle.String(), Generation: pending}, Name: o.Name, LocalBearer: local}, c); err != nil {
 			return nil, err
+		}
+		if o.PrepareLifecycle != nil {
+			if err := o.PrepareLifecycle(next.local()); err != nil {
+				return nil, err
+			}
 		}
 	case err != nil:
 		return nil, err
@@ -115,7 +130,9 @@ func Open(o Options) (_ *Service, err error) {
 			return nil, err
 		}
 		s.data = data
-		if s.doc.Machine != handle.String() {
+		if s.doc.Machine.ID != handle.String() || !api.ValidUUID(s.doc.Machine.Generation) ||
+			pending != "" && pending != s.doc.Machine.Generation ||
+			converting != "" && converting != s.doc.Machine.Generation {
 			return nil, errors.New("stored fleet identity does not match installation")
 		}
 		next = s.draft()
@@ -126,6 +143,11 @@ func Open(o Options) (_ *Service, err error) {
 	}
 	if err := s.commit(next); err != nil {
 		return nil, err
+	}
+	if pending != "" || converting != "" {
+		if err := writeHandle(o.HandlePath, handleEnvelope{ID: handle.String(), Minimum: LifecycleFormat}); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.reconcileObserver(true); err != nil {
 		return nil, err
@@ -142,17 +164,43 @@ func Open(o Options) (_ *Service, err error) {
 	return s, nil
 }
 
-// loadHandle reads the write-once machine handle, creating it on first start.
-func loadHandle(path string) (machine.Handle, error) {
-	data, err := privatefile.Read(path, 64)
-	if errors.Is(err, os.ErrNotExist) {
-		data = []byte(randomID("mh-") + "\n")
-		err = privatefile.WriteFile(path, data)
+type handleEnvelope struct {
+	ID         string `json:"id" required:"true"`
+	Minimum    int    `json:"minimum_store_format" required:"true"`
+	Bootstrap  string `json:"bootstrap_generation,omitempty"`
+	Conversion string `json:"conversion_generation,omitempty"`
+}
+
+func writeHandle(path string, envelope handleEnvelope) error {
+	encoded, err := api.EncodeJSON(envelope)
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteAuthority(path, encoded)
+}
+
+func loadHandle(path string, freshState bool) (machine.Handle, string, string, error) {
+	data, err := privatefile.Read(path, 256)
+	if errors.Is(err, os.ErrNotExist) && freshState {
+		envelope := handleEnvelope{ID: randomID("mh-"), Minimum: LifecycleFormat, Bootstrap: api.NewUUID()}
+		if err := writeHandle(path, envelope); err != nil {
+			return machine.Handle{}, "", "", err
+		}
+		handle, err := machine.Parse(envelope.ID)
+		return handle, envelope.Bootstrap, envelope.Conversion, err
 	}
 	if err != nil {
-		return machine.Handle{}, err
+		return machine.Handle{}, "", "", err
 	}
-	return machine.Parse(strings.TrimSuffix(string(data), "\n"))
+	var envelope handleEnvelope
+	if err := strictjson.Decode(data, &envelope); err != nil || envelope.Minimum != LifecycleFormat ||
+		envelope.Bootstrap != "" && !api.ValidUUID(envelope.Bootstrap) ||
+		envelope.Conversion != "" && !api.ValidUUID(envelope.Conversion) ||
+		envelope.Bootstrap != "" && envelope.Conversion != "" {
+		return machine.Handle{}, "", "", errors.New("installation authority requires offline lifecycle conversion")
+	}
+	handle, err := machine.Parse(envelope.ID)
+	return handle, envelope.Bootstrap, envelope.Conversion, err
 }
 
 // newFleet makes base the hub of a new fleet. The previous fleet's observer state
@@ -164,9 +212,9 @@ func (s *Service) newFleet(base document, c hostconfig.Config) (document, error)
 	bearer, verifier := newBearer()
 	device := randomID("d-")
 	base.Fleet = membership{DeviceID: device, Bearer: bearer, State: state{
-		FleetID: hex.EncodeToString(id), Hub: base.Machine, StateRevision: 1, ConfigRevision: 1,
-		Machines: []Machine{{base.Machine, base.Name, s.origin}},
-		Members:  []Member{{device, "computer", base.Machine, verifier}},
+		FleetID: hex.EncodeToString(id), Hub: base.Machine.ID, StateRevision: 1, ConfigRevision: 1,
+		Machines: []Machine{{base.Machine.ID, base.Name, s.origin}},
+		Members:  []Member{{device, "computer", base.Machine.ID, verifier}},
 		Settings: &c,
 	}}
 	base.Authority = &authority{Invites: []invite{}, Reports: map[string]SelfReport{}}
@@ -275,7 +323,20 @@ func (s *Service) commit(next document) error {
 	if bytes.Equal(data, s.data) {
 		return nil
 	}
-	if err := privatefile.WriteFile(s.path, data); err != nil {
+	// Reporter timestamps can move without changing authority. Any change to
+	// membership, accepted settings, invitations, parent grants or local
+	// credentials consumes the separately retained backup proof before publish.
+	if s.data != nil && (!reflect.DeepEqual(s.doc.Fleet, next.Fleet) || s.doc.LocalBearer != next.LocalBearer || !reflect.DeepEqual(s.doc.Applied.Settings, next.Applied.Settings) || !sameBackupAuthority(s.doc.Authority, next.Authority)) {
+		if err := privatefile.SpendBackupWitness(filepath.Join(filepath.Dir(s.options.HandlePath), "fleet-backup-witness")); err != nil {
+			s.stop(err)
+			return err
+		}
+	}
+	write := privatefile.WriteFile
+	if s.data == nil {
+		write = privatefile.WriteAuthority
+	}
+	if err := write(s.path, data); err != nil {
 		s.stop(err)
 		return err
 	}
@@ -356,7 +417,7 @@ func (s *Service) status() Status {
 			continue
 		}
 		report := SelfReport{ApplyStatus: ApplyStatus{DesiredConfigRevision: current.ConfigRevision, Status: "unknown"}}
-		if m.DeviceID == s.doc.Fleet.DeviceID && m.Machine == s.doc.Machine {
+		if m.DeviceID == s.doc.Fleet.DeviceID && m.Machine == s.doc.Machine.ID {
 			report = s.selfReport()
 		} else if s.doc.Authority != nil {
 			if stored, ok := s.doc.Authority.Reports[m.DeviceID]; ok {
@@ -366,4 +427,11 @@ func (s *Service) status() Status {
 		result.Applications = append(result.Applications, Application{m.DeviceID, names[m.Machine], report})
 	}
 	return result
+}
+
+func sameBackupAuthority(a, b *authority) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.DeepEqual(a.ParentSlot, b.ParentSlot) && reflect.DeepEqual(a.Invites, b.Invites)
 }

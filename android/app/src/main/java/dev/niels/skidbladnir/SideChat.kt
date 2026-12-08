@@ -20,9 +20,10 @@ internal fun sideChatQuestion(text: String?): String? {
 }
 
 @Serializable internal data class SideChatAttempt(val id: String, val source: SideChatSource, val digest: String? = null,
-    val command: SideChatCommand? = null, val delivery: PendingSend? = null)
+    val command: SideChatCommand? = null, val delivery: PendingSend? = null, val operation: LifecycleOperationKey? = null)
 
 @Serializable internal data class SideChatReceipt(
     val asideId: String, val digest: String, val state: String, val sideChatFrom: SideChatSource?,
     val child: JsonObject? = null, val ready: JsonObject? = null, val readyEpoch: String? = null, val reason: String? = null,
+    val operation: LifecycleOperationKey? = null, val live: LifecycleLiveTarget? = null,
 )

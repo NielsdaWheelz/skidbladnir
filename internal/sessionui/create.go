@@ -17,17 +17,16 @@ import (
 
 type createDraft struct {
 	createForm
-	defaults    *draftDefaults
-	options     *api.NewThreadSelection
-	preparing   *createPreparation
-	send        *createPrompt
-	retained    *retainedSelection
-	agentLaunch *fleetclient.Request
-	trust       *createTrust
-	trustOffset int
-	inspection  fleetclient.Ref
-	refusal     string
-	recall      *recallLaunch
+	defaults     *draftDefaults
+	options      *reviewedLaunchOptions
+	send         *createPrompt
+	retained     *retainedSelection
+	agentLaunch  string
+	parentTarget *api.LiveTarget
+	trust        *createTrust
+	trustOffset  int
+	inspection   fleetclient.Ref
+	refusal      string
 }
 
 type directoryDraftList struct {
@@ -104,7 +103,7 @@ func (m *model) seededDraft() tea.Cmd {
 		if session.Open.Kind == "managed" {
 			mode = api.LaunchManaged
 		}
-		form.target = agentTarget{session.LaunchProfile, mode}
+		form.target = agentTarget{profile: session.LaunchProfile, mode: mode}
 	case session.Agent == nil:
 		form.target = terminalTarget{}
 	}
@@ -139,6 +138,13 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 	if problem != "" {
 		return fleetclient.Request{}, problem, field
 	}
+	if request.Parent != nil {
+		row := m.parentRow(*request.Parent)
+		if row == nil || m.form.parentTarget == nil || !slices.Contains(row.Session.LiveTargets, *m.form.parentTarget) {
+			return fleetclient.Request{}, "selected parent changed · choose it again or clear the field", formParent
+		}
+		request.LiveParent, request.Parent = m.form.parentTarget, nil
+	}
 	if request.Interface == api.LaunchNative && m.form.retained != nil && m.form.retained.row.Archived {
 		return fleetclient.Request{}, "choose managed to restore an archived conversation", formInterface
 	}
@@ -153,10 +159,11 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 		return fleetclient.Request{}, refusal, m.form.focus
 	}
 	if options := m.form.options; request.Interface == api.LaunchManaged && m.form.retained == nil && options != nil {
-		if options.Account != request.ExpectedAccount || options.Profile != request.Profile {
-			return fleetclient.Request{}, "the selected profile account changed · review new-thread settings", formProfile
+		if options.host != m.form.machine.Handle || options.cwd != m.newThreadCWD() ||
+			options.Account != request.ExpectedAccount || options.Profile != request.Profile {
+			return fleetclient.Request{}, "launch settings changed · ctrl-e to review", formProfile
 		}
-		request.Model, request.Effort = &options.Model, &options.Effort
+		request.Model, request.Effort, request.DefaultsRevision = &options.Model, &options.Effort, options.revision
 	}
 	if selected := m.form.retained; selected != nil {
 		scope, _ := m.retainedScope()
@@ -164,7 +171,14 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 		if scope != selected.scope || row.CWD != request.CWD {
 			return fleetclient.Request{}, "saved conversation selection changed · choose again", formProfile
 		}
-		if request.NewWorktree {
+		if row.NativePrior != nil {
+			if request.Interface != api.LaunchNative || request.NewWorktree || request.Scratch || request.LiveParent != nil ||
+				request.Name != "" || !request.Group.IsUnassigned() {
+				return fleetclient.Request{}, "this native conversation reopens with its original settings", formInterface
+			}
+			request.ResumeFrom, request.Interactive = row.NativePrior.String(), true
+			request.Conversation = &row.Conversation
+		} else if request.NewWorktree {
 			if row.Archived {
 				return fleetclient.Request{}, "choose an active saved conversation to fork", formProfile
 			}
@@ -206,10 +220,21 @@ func (m *model) settleForm(step int) tea.Cmd {
 
 func (m *model) applyForm(next createForm) {
 	old := m.form.createForm
-	if old.machine.Handle != next.machine.Handle || old.agent().profile != next.agent().profile || old.checkout().path != next.checkout().path {
+	if old.parent != next.parent {
+		m.form.parentTarget = nil
+		if next.parent != (api.SessionRef{}) {
+			endpoint, err := m.exactParentRow(m.parentRow(next.parent))
+			if err == nil {
+				m.form.parentTarget = &endpoint.Target
+			}
+		}
+	}
+	changedScope := old.machine.Handle != next.machine.Handle || old.agent().profile != next.agent().profile ||
+		old.agent().enrollment != next.agent().enrollment
+	if changedScope || old.checkout().path != next.checkout().path {
 		m.form.retained = nil
 	}
-	if old.machine.Handle != next.machine.Handle || old.agent().profile != next.agent().profile {
+	if changedScope || old.agent().mode != next.agent().mode {
 		m.form.options = nil
 	}
 	m.form.createForm, m.form.defaults, m.form.refusal = next, nil, ""
@@ -238,8 +263,18 @@ func (m *model) submitForm() tea.Cmd {
 	if request.Interface == api.LaunchManaged && m.form.send.hasDraft() {
 		return m.startInitialPrompt(request, false)
 	}
-	m.form.recall = m.captureRecall(request)
-	return m.prepareCreate(request)
+	m.form.defaults = nil
+	if request.Kind != fleetclient.LaunchAgent {
+		return m.execute(request, m.form.machine.Label)
+	}
+	if request.Interface == api.LaunchManaged && m.draftProfile().Provider == "Claude" {
+		if !api.ValidSHA256(request.ExpectedAccount) {
+			return m.refuseForm(formProfile, "the selected Claude account could not be verified")
+		}
+		request.ID = newUUID()
+		return m.inspectCreateWorkspace(request, request.ExpectedAccount)
+	}
+	return m.submitDraftLaunches([]fleetclient.Request{request}, "", nil, false, m.captureRecall(request))
 }
 
 func (m *model) refuseForm(field formField, refusal string) tea.Cmd {
@@ -319,16 +354,19 @@ func (m *model) draftKeys() []key {
 	if p := m.form.send; p != nil && p.open {
 		return m.initialPromptKeys()
 	}
-	if retained := m.form.agentLaunch; retained != nil {
-		request := *retained
-		request.Observe = true
+	if retained := m.form.agentLaunch; retained != "" {
 		return []key{
 			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1,
-				act: func(m *model) tea.Cmd { return m.execute(request, m.form.machine.Label) }},
-			{keys: []string{"esc"}, show: "esc", label: "park launch", keep: true,
 				act: func(m *model) tea.Cmd {
-					return m.parkCreateDraft("launch parked · N checks the same launch")
+					for _, run := range m.launches {
+						if run.draft.ID == retained {
+							return m.settleForegroundLaunch(run)
+						}
+					}
+					return nil
 				}},
+			{keys: []string{"esc"}, show: "esc", label: "park launch", keep: true,
+				act: func(m *model) tea.Cmd { return m.parkCreateDraft("launch parked · N checks the same launch") }},
 		}
 	}
 
@@ -412,25 +450,31 @@ func (m *model) draftKeys() []key {
 		keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "inspect terminal", rank: 4,
 			act: func(m *model) tea.Cmd { return m.enter(m.form.inspection.Reference) }})
 	}
-	if scope, _ := m.retainedScope(); m.form.agent().mode == api.LaunchManaged && m.form.focus == formDirectory && scope.provider != "" && scope.provider != "Antigravity" {
-		keys = append(keys, key{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "browse worktrees", rank: 2,
-			can: func(m *model) string { return m.foldRoom(fold{kind: foldConversations}) }, act: (*model).openWorktrees})
-		if m.form.retained == nil {
+	if m.form.focus == formDirectory {
+		world := m.createWorld()
+		worktrees := m.form.supportsPlacement(world, api.PlacementWorktree)
+		if worktrees {
+			keys = append(keys, key{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "browse worktrees", rank: 2,
+				can: func(m *model) string { return m.foldRoom(fold{kind: foldConversations}) }, act: (*model).openWorktrees})
+		}
+		if m.form.retained == nil && m.form.supportsPlacement(world, api.PlacementScratch) {
 			label := "no project"
 			if m.form.isScratch() {
 				label = "choose a folder"
 			}
 			keys = append(keys, key{keys: []string{"alt+s"}, show: "alt-s", label: label, rank: 2, act: func(m *model) tea.Cmd {
-				p := folder{path: m.form.checkout().path}
-				if m.form.isScratch() {
-					m.form.place = p
+				next := m.form.createForm
+				p := folder{path: next.checkout().path}
+				if next.isScratch() {
+					next.place = p
 				} else {
-					m.form.place = scratch{p}
+					next.place = scratch{p}
 				}
+				m.applyForm(next)
 				return nil
 			}})
 		}
-		if m.form.retained == nil || !m.form.retained.row.Archived {
+		if worktrees && (m.form.retained == nil || !m.form.retained.row.Archived) {
 			label := "new worktree"
 			switch {
 			case m.form.checkout().worktree:
@@ -439,7 +483,9 @@ func (m *model) draftKeys() []key {
 				label = "fork in a new worktree"
 			}
 			keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: label, rank: 2, act: func(m *model) tea.Cmd {
-				m.form.place = folder{path: m.form.checkout().path, worktree: !m.form.checkout().worktree}
+				next := m.form.createForm
+				next.place = folder{path: next.checkout().path, worktree: !next.checkout().worktree}
+				m.applyForm(next)
 				return nil
 			}})
 		}

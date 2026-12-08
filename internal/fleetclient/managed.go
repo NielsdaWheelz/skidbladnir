@@ -28,12 +28,15 @@ import (
 func newActionID() string { return api.NewUUID() }
 
 type ManagedLaunch struct {
+	Operation api.OperationKey `json:"operation,omitzero"`
+	Live      *api.LiveTarget  `json:"live,omitempty"`
 	api.AgentLaunchReceipt
-	Machine          string   `json:"machine"`
-	Handle           string   `json:"handle,omitempty"`
-	Ref              Ref      `json:"ref,omitzero"`
-	InspectionRef    Ref      `json:"inspectionRef,omitzero"`
-	AdmissionFailure *Failure `json:"admissionFailure,omitempty"`
+	Machine          string                       `json:"machine"`
+	Handle           string                       `json:"handle,omitempty"`
+	Ref              Ref                          `json:"ref,omitzero"`
+	InspectionRef    Ref                          `json:"inspectionRef,omitzero"`
+	FirstInput       *api.NativeFirstInputReceipt `json:"firstInput,omitempty"`
+	AdmissionFailure *Failure                     `json:"admissionFailure,omitempty"`
 }
 
 func (birth ManagedLaunch) Refusal() *Failure {
@@ -133,7 +136,7 @@ func reviewFailure(err error) Result {
 // AgentLaunch describes the exact wire selection for an identified managed birth.
 func (request Request) AgentLaunch() api.AgentLaunchRequest {
 	if request.Assignment != nil {
-		return api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative, Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, Assignment: request.Assignment}
+		return api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative, Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, EnrollmentScope: request.EnrollmentScope, Assignment: request.Assignment}
 	}
 	cwd := request.CWD
 	if cwd == "" && request.ResumeFrom == "" && !request.Scratch {
@@ -143,15 +146,23 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		LaunchProtocol: api.AgentLaunchProtocol, Interface: request.Interface, Profile: request.Profile, CWD: cwd,
 		Model: request.Model, Effort: request.Effort, Parent: request.Parent, DelegationModes: request.DelegationModes, DelegatedWorktree: request.DelegatedWorktree,
 		Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
-		SelectedRetained: request.SelectedRetained,
+		SelectedRetained: request.SelectedRetained, FirstInputID: request.FirstInputID,
 		ExpectedAccount:  request.ExpectedAccount,
+		EnrollmentScope:  request.EnrollmentScope,
 		DefaultsRevision: request.DefaultsRevision,
 		ResumeFrom:       request.ResumeFrom,
-		Interactive:      request.Interactive && request.Parent == nil && !request.Delegate,
 
 		RequireGitProject: request.RequireGitProject, WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,
 		AdditionalDirectories: request.AdditionalDirectories,
 		TrustAdditionalDirs:   request.TrustAdditionalDirs,
+	}
+	if (request.Profile != "" || request.ResumeFrom != "") && request.Interactive && request.Parent == nil && !request.Delegate && request.ForkFrom == nil {
+		body.RunAs = api.UseSelectedLogin()
+		if request.Conversation == nil && request.ResumeFrom == "" {
+			body.ExpectedAccount = ""
+		}
+	} else if request.ExpectedAccount != "" {
+		body.RunAs = api.PinSubscriber(request.ExpectedAccount)
 	}
 	if request.Interface == api.LaunchManaged || request.ResumeFrom != "" {
 		body.SessionProtocol = api.ManagedSessionProtocol
@@ -171,20 +182,35 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 	return body
 }
 
+func (request Request) validLaunchParent() bool {
+	return request.ParentHandle == "" && (request.Parent == nil || request.LiveParent != nil)
+}
+
 func (client *Client) managedStart(ctx context.Context, request Request) Result {
 	host, found := client.managedPeer(request)
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	if !request.Observe && request.ParentHandle != "" {
-		resolved, failure := client.resolve(ctx, Request{Operation: "parent", Handle: request.ParentHandle})
-		if failure != nil {
-			return Result{Error: failure}
-		}
-		exact := resolved.ref.SessionRef()
-		request.Parent = &exact
+	if !request.validLaunchParent() {
+		return Failed("SessionIdentityMismatch", "not_sent")
 	}
-	return client.launchSelected(ctx, host, request.ID, request.AgentLaunch(), request.Observe)
+	caps, err := client.launchHostCapabilities(ctx, host.Machine)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	return client.launchAt(ctx, caps.HostCapabilities, request.withLaunchEnrollment(caps))
+}
+
+// An explicit client selection wins. An ordinary CLI choice can take the
+// enrollment from the authority read already needed for its operation id.
+func (request Request) withLaunchEnrollment(caps api.LaunchHostCapabilities) Request {
+	if request.Profile == "" || request.Observe || request.ResumeFrom != "" {
+		return request
+	}
+	if request.EnrollmentScope == "" {
+		request.EnrollmentScope = caps.LaunchProfiles[request.Profile]
+	}
+	return request
 }
 
 // CheckAgentLaunch verifies the execution host before a caller claims a parent
@@ -221,175 +247,6 @@ func (client *Client) CheckAgentLaunch(ctx context.Context, machine, profile str
 		}
 	}
 	return api.Profile{}, Failed("unsupported_interface", "not_sent").Error
-}
-
-// LaunchSelected replays a saved draft's original launch id and full selection.
-func (client *Client) LaunchSelected(ctx context.Context, machine, id string, body api.AgentLaunchRequest) Result {
-	host, found := client.peerByMachine(machine)
-	if !found || !api.ValidUUID(id) {
-		return Failed("invalid_request", "not_sent")
-	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
-	defer cancel()
-	return client.launchSelected(ctx, host, id, body, false)
-}
-
-func (client *Client) launchSelected(ctx context.Context, host peer, id string, body api.AgentLaunchRequest, observe bool) Result {
-	path := "/v1/agent-sessions/" + id
-	read := func(ctx context.Context) (api.AgentLaunchReceipt, error) {
-		var receipt api.AgentLaunchReceipt
-		err := client.Review(ctx, host.Machine, http.MethodGet, path, nil, &receipt)
-		return receipt, err
-	}
-	var receipt api.AgentLaunchReceipt
-	var err error
-	observedBirth := observe
-	parent := body.Parent
-	admission := strings.ReplaceAll(id, "-", "")
-	if observe {
-		receipt, err = read(ctx)
-	} else {
-		if !body.ValidInterface() {
-			return Failed("invalid_launch_interface", "not_sent")
-		}
-		if _, failure := client.CheckAgentLaunch(ctx, host.Machine, body.Profile, body.Interface); failure != nil {
-			return Result{Error: failure}
-		}
-		if parent != nil {
-			encoded, err := api.EncodeJSON(body)
-			if err != nil || len(encoded) > MaximumInputBytes {
-				return Failed("input_limit", "not_sent")
-			}
-			if parent.Machine != host.Machine {
-				if err := client.checkManagedSession(ctx, parent.Machine); err != nil {
-					return reviewFailure(err)
-				}
-				if failure := client.checkBranchWriter(ctx, parent.Machine); failure != nil {
-					return Result{Error: failure}
-				}
-			}
-			if failure := client.checkBranchWriter(ctx, host.Machine); failure != nil {
-				return Result{Error: failure}
-			}
-			_, readErr := read(ctx)
-			if asideFailure(readErr, "AgentLaunchNotFound") {
-				reserved := client.branch(ctx, *parent, api.BranchRequest{Action: "reserve", ID: admission, Machine: host.Machine})
-				if !reserved.OK {
-					return reserved
-				}
-				slot := reserved.Value.(api.BranchReservation)
-				if slot.ID != admission || slot.Parent != *parent || slot.Machine != host.Machine ||
-					slot.Disposition != api.BranchReserved || slot.Grant != nil || slot.BirthRevision != "" || slot.Registration != nil {
-					return Failed("BranchUnresolved", "not_sent")
-				}
-			} else if readErr != nil {
-				return reviewFailure(readErr)
-			}
-		}
-		err = client.Review(ctx, host.Machine, http.MethodPut, path, body, &receipt)
-		if err != nil && reviewFailure(err).Error.Dispatch == "unknown" {
-			// A failed transport says nothing about birth. Probe its original id.
-			probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			if observed, readErr := read(probe); readErr == nil {
-				receipt, err = observed, nil
-				observedBirth = true
-			}
-			cancel()
-		}
-		for err == nil && receipt.LaunchID == id &&
-			(receipt.State == "claimed" || receipt.State == "unknown") {
-			timer := time.NewTimer(300 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-			case <-timer.C:
-			}
-			if ctx.Err() != nil {
-				break
-			}
-			if observed, readErr := read(ctx); readErr == nil {
-				receipt = observed
-				observedBirth = true
-			}
-		}
-	}
-	if err != nil {
-		return reviewFailure(err)
-	}
-	if receipt.LaunchID != id || !observe && body.Interface != "" && receipt.Interface != body.Interface {
-		return Failed("protocol_error", "unknown")
-	}
-	out := ManagedLaunch{AgentLaunchReceipt: receipt, Machine: host.Machine}
-	if out.Terminal != nil {
-		if out.State != "refused" {
-			return Failed("protocol_error", "unknown")
-		}
-		ref := Reference{Machine: host.Machine, TmuxID: out.Terminal.TmuxID, IdentityToken: out.Terminal.IdentityToken, PaneID: out.Terminal.PaneID}
-		if !ref.valid() {
-			return Failed("protocol_error", "unknown")
-		}
-		out.InspectionRef = Ref{ref}
-	}
-	switch out.State {
-	case "created", "reattached":
-		if out.Target == nil {
-			return Failed("protocol_error", "unknown")
-		}
-		ref := Reference{Machine: host.Machine, ConversationID: out.Target.ConversationID, TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken, PaneID: out.Target.PaneID}
-		if out.Open != nil && out.Open.Kind == "terminal" {
-			ref.Generation = out.Open.Generation
-		}
-		ref.Root = out.Target.Root
-		if !ref.valid() {
-			return Failed("protocol_error", "unknown")
-		}
-		if out.Interface == api.LaunchNative && out.Open != nil && out.Open.Kind == "unsupported" {
-			// The native birth is real, but this process may display another thread.
-			// No routing reference can be derived from the receipt.
-			if parent != nil {
-				out.AdmissionFailure = Failed("native_target_unverified", "not_sent").Error
-			}
-			return success(out)
-		}
-		out.Ref, out.Handle = Ref{ref}, ref.Handle()
-		if parent != nil && out.State == "reattached" {
-			out.AdmissionFailure = Failed("BranchChanged", "not_sent").Error
-		} else if parent != nil {
-			out.AdmissionFailure = client.completeLaunchChild(ctx, *parent, admission, ref.SessionRef(), observedBirth)
-		}
-	case "refused":
-		if out.Target != nil {
-			return Failed("protocol_error", "unknown")
-		}
-		if parent != nil {
-			if !out.InspectionRef.IsZero() {
-				out.AdmissionFailure = client.completeLaunchChild(ctx, *parent, admission, out.InspectionRef.SessionRef(), observedBirth)
-			} else if !observedBirth {
-				out.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, nil)
-			}
-		}
-	case "claimed", "unknown":
-		out.Target = nil
-	default:
-		return Failed("protocol_error", "unknown")
-	}
-	return success(out)
-}
-
-func (client *Client) completeLaunchChild(ctx context.Context, parent api.SessionRef, admission string, child api.SessionRef, observe bool) *Failure {
-	if observe {
-		// A launch GET does not name its parent. Only the child's recorded birth proves the slot.
-		proof := client.branch(ctx, child, api.BranchRequest{Action: "inspect"})
-		if !proof.OK {
-			return proof.Error
-		}
-		node := proof.Value.(api.BranchNode)
-		if node.Target.ConversationID != child.ConversationID || node.Target.TmuxID != child.TmuxID || node.Target.IdentityToken != child.IdentityToken ||
-			node.BirthAdmission != admission || node.Relationship.Revision != admission || !api.SameParent(node.Relationship.Parent, &parent) {
-			return Failed("BranchChanged", "not_sent").Error
-		}
-	}
-	return client.completeAdmission(ctx, parent, admission, &child)
 }
 
 func sameConversation(target api.ReviewTarget, expected *api.ReviewConversation) bool {

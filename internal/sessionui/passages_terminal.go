@@ -29,7 +29,15 @@ type shellViewport struct {
 	x, top, room, width int
 }
 
+type reviewedShellResult struct {
+	note   string
+	key    api.OperationKey
+	choice *shellChoice
+	forget func()
+}
+
 type passageTerminal struct {
+	shellResult       *reviewedShellResult
 	servers           []api.TerminalListener
 	project           *projectActionMenu
 	wraps, frozenWrap []bool
@@ -55,6 +63,8 @@ type passageTerminal struct {
 // Each result belongs to one drawer visit. A delayed frame cannot be adopted
 // by a reopened drawer or change the snapshot a user is selecting from.
 type passageTerminalEvent struct {
+	shellResult       *reviewedShellResult
+	shellAck          func()
 	listenerOperation statusOperation
 	servers           *api.TerminalListeners
 	project           *api.ProjectActions
@@ -150,6 +160,13 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 	if d == nil || d != event.drawer || event.stage != nil && event.stage != d.stage {
 		return nil
 	}
+	if event.shellResult != nil {
+		d.shellResult, d.mode = event.shellResult, "reviewed-result"
+		return nil
+	}
+	if event.shellAck != nil {
+		event.shellAck()
+	}
 	if event.project != nil || event.projectError != "" {
 		if d.mode != "project-wait" || d.project == nil {
 			return nil
@@ -220,7 +237,7 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 	k := key.String()
 	if k == "ctrl+]" || k == "esc" && d.mode == "running-command" {
 		if d.mode == "running-command" {
-			p.fail("command outcome unknown · inspect the host terminals before running again")
+			p.fail("select the same offer to check its command receipt")
 		}
 		p.closeHostTerminal()
 		return nil
@@ -229,6 +246,19 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 		return p.projectActionKey(key)
 	}
 	switch d.mode {
+	case "reviewed-result":
+		switch k {
+		case "esc":
+			p.closeHostTerminal()
+		case "enter":
+			if d.shellResult.choice != nil {
+				return p.visitShell(*d.shellResult.choice)
+			}
+		case "n":
+			d.shellResult.forget()
+			p.closeHostTerminal()
+			p.fail("receipt dismissed · select the offer again only to start a new run")
+		}
 	case "loading", "starting":
 		if k == "esc" {
 			p.closeHostTerminal()
@@ -247,10 +277,11 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 			if d.row < len(d.choices) {
 				return p.visitShell(d.choices[d.row])
 			}
+			source := p.live
 			d.mode = "loading"
 			return func() tea.Msg {
 				event := passageTerminalEvent{view: p, drawer: d}
-				res := p.client.Execute(d.ctx, fleetclient.Request{Operation: "shell", Ref: p.ref})
+				res := p.client.Execute(d.ctx, fleetclient.Request{Operation: "shell", Ref: p.ref, ShellSource: source})
 				if !res.OK {
 					event.err = res.Error
 					return event
@@ -476,6 +507,15 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		return
 	}
 	switch d.mode {
+	case "reviewed-result":
+		result := d.shellResult
+		line(2, result.note)
+		line(3, result.key.String())
+		hint := "n dismiss receipt for a new run · esc keep receipt"
+		if result.choice != nil {
+			hint = "enter inspect shell · " + hint
+		}
+		line(p.height-1, hint)
 	case "running-command":
 		line(2, "running selected command…")
 	case "loading", "starting":

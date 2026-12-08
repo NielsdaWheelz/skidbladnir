@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -81,7 +80,7 @@ func (m *Manager) observedNativeVisit(ctx context.Context, provider agentruntime
 		return account, agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID), err
 	}
 	sample, found := agynative.Read(terminal, pane, foreground.PID, foreground.StartIdentity)
-	if !found || sample.Login == "" {
+	if !found {
 		return "", "", errWriterUnavailable
 	}
 	key := agentruntime.MatchProfile(m.Profiles(), provider, env)
@@ -92,7 +91,7 @@ func (m *Manager) observedNativeVisit(ctx context.Context, provider agentruntime
 			return active, sample.Status.ConversationID, nil
 		}
 	}
-	if !ok || !strings.EqualFold(profile.AccountEmail, sample.Login) {
+	if !ok || sample.Login == "" || !strings.EqualFold(profile.AccountEmail, sample.Login) {
 		return "", "", errWriterUnavailable
 	}
 	account, err := agentruntime.AccountScope(profile)
@@ -102,29 +101,24 @@ func (m *Manager) observedNativeVisit(ctx context.Context, provider agentruntime
 // launchNative runs under the same host mutation gate as a managed birth.
 // The launch UUID is also the generation of the owned raw terminal, so a lost
 // tmux reply can be observed without issuing the launch a second time.
-func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b agentBirth, label group.Label, confirmed *tmux.ServerIdentity) (api.AgentLaunchReceipt, error) {
+func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b agentBirth, label group.Label, confirmed *tmux.ServerIdentity, permit *LifecycleLaunchPermit, original *agentLaunchSettings) (api.AgentLaunchReceipt, error) {
 	id := b.Receipt.LaunchID
 	refuse := func(reason string) (api.AgentLaunchReceipt, error) {
 		b.Receipt.State, b.Receipt.Reason = "refused", reason
 		return b.Receipt, m.writeBirth(b)
 	}
-	var original *agentLaunchSettings
-	if r.ResumeFrom != "" {
-		prior, err := m.readBirth(r.ResumeFrom)
-		if err != nil || prior.Receipt.Interface != api.LaunchNative || prior.Receipt.State != "created" || !prior.matchesConversation(*r.Conversation) || !prior.Settings.exactReopenAllowed() {
-			return refuse("original_launch_settings_unverified")
-		}
-		original = prior.Settings
+	if original != nil {
 		r.Profile, r.CWD, r.Model, r.Effort = original.Profile, original.CWD, original.Model, original.Effort
 	}
 	ti := TerminalInput{CWD: r.CWD, NativeProfile: r.Profile, ExpectedAccount: r.ExpectedAccount, Model: r.Model, Effort: r.Effort, Parent: r.Parent, Admission: r.Admission, Group: label}
+	ti.nativeFirstInput = r.FirstInputID != ""
 	if r.OptionalTmuxName != nil {
 		ti.OptionalTmuxName = *r.OptionalTmuxName
 	}
 	if r.Objective != nil {
 		ti.Objective = *r.Objective
 	}
-	input := createInput{TerminalInput: ti, nativeGeneration: id}
+	input := createInput{TerminalInput: ti, nativeGeneration: id, launchPermit: permit, holdInput: ti.nativeFirstInput}
 	cwd, profile, err := m.validateCreate(input)
 	if err != nil {
 		return refuse(err.Error())
@@ -134,8 +128,16 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		return refuse("workspace_unavailable")
 	}
 	b.Provider = profile.Provider.String()
+	activeOwner := profile.Provider == agentruntime.ProviderAntigravity && (ti.nativeFirstInput || original != nil && original.ActiveAntigravity)
+	if activeOwner && !r.RunAs.UsesSelectedLogin() {
+		return refuse("account_unverified")
+	}
 	if profile.Provider != "" {
-		b.Account, err = agentruntime.AccountScope(profile)
+		scope := agentruntime.AccountScope
+		if activeOwner {
+			scope = agentruntime.ActiveAntigravityScope
+		}
+		b.Account, err = scope(profile)
 		if err != nil {
 			return refuse("account_unavailable")
 		}
@@ -144,6 +146,11 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if err != nil {
 		return refuse(err.Error())
 	}
+	if activeOwner {
+		// A shell child can be replaced without changing tmux's pane PID.
+		// This birth makes stock the root that the held input queue guards.
+		command = "exec " + command
+	}
 	var claim agentWriter
 	if c := r.Conversation; c != nil {
 		if profile.Provider == agentruntime.ProviderAntigravity {
@@ -151,7 +158,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 			if err != nil {
 				return refuse("account_unavailable")
 			}
-			if conflict, err := m.activeAntigravityWriter(ctx, active, c.Thread); err != nil {
+			if conflict, err := m.activeAntigravityWriter(ctx, active, *c, activeOwner); err != nil {
 				return refuse("native_writer_unverified")
 			} else if conflict {
 				return refuse("conversation is open in managed; reopen its original session")
@@ -172,6 +179,9 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 			return refuse("conversation_unverified")
 		}
 		owner := api.AgentConversation{Provider: c.Provider, Account: c.Account, Thread: app}
+		if permit != nil && (permit.Conversation == nil || *permit.Conversation != owner || permit.NativeThread != native) {
+			return refuse("reserved conversation changed")
+		}
 		b.Conversation = &owner
 		b.ResumeThread = native
 		if profile.Provider == agentruntime.ProviderCodex {
@@ -242,10 +252,21 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		}
 		claim = agentWriter{Conversation: owner, Boot: boot, LaunchID: id, NativeGeneration: id, Journal: held.retainedJournal()}
 	}
+	routeThread := b.ResumeThread
+	if activeOwner {
+		// Exact settings and the proved saved address have separate owners.
+		routeThread = ""
+	}
 	b.Settings = &agentLaunchSettings{
-		Profile: r.Profile, CWD: cwd, Model: r.Model, Effort: r.Effort,
+		Profile: r.Profile, CWD: cwd, Model: r.Model, Effort: r.Effort, ActiveAntigravity: activeOwner,
 		CommandDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(command))),
-		RouteDigest:   launchRouteDigest(api.LaunchNative, profile, b.Account, b.ResumeThread),
+		RouteDigest:   launchRouteDigest(api.LaunchNative, profile, b.Account, routeThread),
+	}
+	if activeOwner && original != nil {
+		b.Settings.NativeAGYSettings = original.NativeAGYSettings
+		if b.Settings.NativeAGYSettings == nil {
+			return refuse("original_launch_settings_unverified")
+		}
 	}
 	if original != nil && !original.matches(*b.Settings) {
 		return refuse("original_launch_settings_changed")
@@ -260,6 +281,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if claim.LaunchID != "" && profile.Provider == agentruntime.ProviderCodex {
 		command = "SKIDBLADNIR_CODEX_ROUTE_FILE=" + quoteLaunchArgument(m.birthPath(id)+".native-route") + " " + command
 	}
+	b.Receipt.FirstInputID = r.FirstInputID
 	if err := m.writeBirth(b); err != nil {
 		return b.Receipt, err
 	}
@@ -271,7 +293,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	input.nativeLaunch = command
 	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	created, err := m.createLocked(dispatch, input, nil, confirmed)
+	created, err := m.createLocked(dispatch, input, confirmed)
 	if err != nil && !errors.Is(err, ErrCreateDispatchUnknown) && created.Target() == nil {
 		if claim.LaunchID != "" {
 			claim.NotStarted = true
@@ -281,12 +303,12 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		}
 		return refuse(err.Error())
 	}
-	return m.observeNativeBirth(dispatch, b), nil
+	return m.observeNativeBirth(dispatch, b, permit, &created), nil
 }
 
 // The active store carries an opaque home binding even when stock ACP provides
 // no account name. A native resume cannot create another writer for that visit.
-func (m *Manager) activeAntigravityWriter(ctx context.Context, account, thread string) (bool, error) {
+func (m *Manager) activeAntigravityWriter(ctx context.Context, account string, selected api.AgentConversation, activeOwner bool) (bool, error) {
 	writers, err := m.savedWriters()
 	if err != nil {
 		return false, err
@@ -297,17 +319,18 @@ func (m *Manager) activeAntigravityWriter(ctx context.Context, account, thread s
 	}
 	for _, held := range writers {
 		if !held.Conversation.MatchesAccount(agentruntime.ProviderAntigravity.String(), account) ||
+			activeOwner && held.NativeGeneration != "" && held.Conversation == selected ||
 			m.previousWriterExited(held, boot) {
 			continue
 		}
-		if held.Conversation.Thread == thread {
+		if held.Conversation.Thread == selected.Thread {
 			return true, nil
 		}
 		_, native, err := m.conversationIDs(ctx, held.Conversation.Provider, account, "", held.Conversation.Thread, false)
 		if err != nil {
 			return false, err
 		}
-		if native == thread {
+		if native == selected.Thread {
 			return true, nil
 		}
 	}
@@ -336,7 +359,7 @@ func (m *Manager) nativeCodexRoute(generation string) (pid processinfo.PID, refu
 	return processinfo.PID(n), ""
 }
 
-func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.AgentLaunchReceipt {
+func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *LifecycleLaunchPermit, created *ObservedSession) api.AgentLaunchReceipt {
 	if b.Receipt.State != "unknown" {
 		return b.Receipt
 	}
@@ -367,7 +390,22 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 			return done.Receipt
 		}
 	}
-	target, err := m.rawGenerationTarget(ctx, id)
+	var target *api.Target
+	var owner *tmux.RawOwner
+	var err error
+	switch {
+	case permit != nil && created != nil && created.Session.activeRawOwner != nil && created.Session.activeRawOwner.Generation == id:
+		target, owner = created.Target(), created.Session.activeRawOwner
+	case permit != nil:
+		session, pane, e := m.tmux.ObserveLaunch(ctx, permit.Server, id)
+		if e != nil {
+			return b.Receipt
+		}
+		owner, err = m.tmux.ReadRawPane(ctx, permit.Server, session, pane, id)
+		target = &api.Target{TmuxID: session, IdentityToken: permit.Server.SessionToken(session), PaneID: pane}
+	default:
+		target, err = m.rawGenerationTarget(ctx, id)
+	}
 	if err != nil || target == nil {
 		return b.Receipt
 	}
@@ -378,32 +416,39 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		if err != nil || held.NativeGeneration != id {
 			return b.Receipt
 		}
-		server, err := parseLifetime(target.TmuxID, target.IdentityToken)
-		if err != nil {
-			return b.Receipt
-		}
-		owners, err := m.tmux.ReadRawPanes(ctx, server)
-		if err != nil {
-			return b.Receipt
-		}
-		rows := owners[target.TmuxID]
-		i := slices.IndexFunc(rows, func(o tmux.RawOwner) bool { return o.PaneID == target.PaneID && o.Generation == id })
-		if i < 0 {
-			return b.Receipt
+		if owner == nil {
+			server, err := parseLifetime(target.TmuxID, target.IdentityToken)
+			if err != nil {
+				return b.Receipt
+			}
+			owner, err = m.tmux.ReadRawPane(ctx, server, target.TmuxID, target.PaneID, id)
+			if err != nil {
+				return b.Receipt
+			}
 		}
 		if b.Provider == agentruntime.ProviderCodex.String() && held.PID == 0 && held.Target == nil {
-			if shell, e := processinfo.Observe(processinfo.PID(rows[i].ShellPID)); e == nil {
+			if shell, e := processinfo.Observe(processinfo.PID(owner.ShellPID)); e == nil {
 				held.PID, held.Start = shell.PID, shell.StartIdentity
 				if m.writeWriter(held) != nil {
 					return b.Receipt
 				}
 			}
 		}
-		f, a, env, err := paneWriter(processinfo.PID(rows[i].ShellPID))
+		f, a, env, err := paneWriter(processinfo.PID(owner.ShellPID))
 		if err != nil || f == nil || a.Provider.String() != c.Provider || a.WorkerSocket != "" {
 			return b.Receipt
 		}
-		account, thread, err := m.observedNativeConversation(ctx, a.Provider, env, *f, target.IdentityToken, target.PaneID)
+		activeScope := ""
+		if b.Settings != nil && b.Settings.ActiveAntigravity {
+			activeScope = c.Account
+			// Stock can publish the requested UUID before loading its account,
+			// model or composer. The UUID alone is not an opened receiver.
+			sample, ok := agynative.Read(target.IdentityToken, target.PaneID, f.PID, f.StartIdentity)
+			if !ok || !sample.Ready() || b.Settings.NativeAGYSettings == nil || sample.EffectiveSettings() != *b.Settings.NativeAGYSettings {
+				return b.Receipt
+			}
+		}
+		account, thread, err := m.observedNativeVisit(ctx, a.Provider, env, *f, target.IdentityToken, target.PaneID, activeScope)
 		if err != nil || account != c.Account {
 			return b.Receipt
 		}
@@ -412,7 +457,7 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		}
 		if a.Provider == agentruntime.ProviderCodex {
 			profile, ok := m.Profile(agentruntime.ProfileKey(b.Settings.Profile))
-			if !ok || f.PID != dispatchPID || f.PID != processinfo.PID(rows[i].ShellPID) || held.PID != f.PID || held.Start != f.StartIdentity {
+			if !ok || f.PID != dispatchPID || f.PID != processinfo.PID(owner.ShellPID) || held.PID != f.PID || held.Start != f.StartIdentity {
 				return b.Receipt
 			}
 			owned, bypass := m.codexResumeOwner(ctx, *f, cmp.Or(profile.AuthHome, profile.Home), b.ResumeThread)
@@ -429,7 +474,7 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		if err != nil || app != c.Thread || current != thread {
 			return b.Receipt
 		}
-		after, err := processinfo.ObserveForeground(processinfo.PID(rows[i].ShellPID))
+		after, err := processinfo.ObserveForeground(processinfo.PID(owner.ShellPID))
 		if err != nil || after != *f {
 			return b.Receipt
 		}
@@ -440,6 +485,19 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 		}
 	}
 	done := b
+	if b.Receipt.FirstInputID != "" {
+		if owner == nil {
+			owner, err = m.rawOwner(ctx, TerminalTargetFrom(*target), id)
+			if err != nil {
+				return b.Receipt
+			}
+		}
+		root, err := processinfo.Observe(processinfo.PID(owner.ShellPID))
+		if err != nil {
+			return b.Receipt
+		}
+		done.FirstInputRoot = &nativeFirstInputRoot{PID: root.PID, Start: root.StartIdentity}
+	}
 	done.Receipt.State, done.Receipt.Target = "created", target
 	done.Receipt.Open = &api.SessionOpen{Kind: "terminal", PaneID: target.PaneID, Generation: id}
 	if b.Conversation != nil && b.Provider == agentruntime.ProviderCodex.String() {

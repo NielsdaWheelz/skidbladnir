@@ -48,7 +48,8 @@ internal class TerminalConnection(
     private val credential: MachineCredential,
     private val target: SessionTarget,
     private val pane: TerminalBinding,
-    initialViewport: TerminalViewport.Fitted,
+    private val live: LifecycleLiveTarget?,
+    private val initialViewport: TerminalViewport.Fitted,
     private val page: TerminalPage,
     private val observer: TerminalConnectionObserver,
 ) : WebSocketListener() {
@@ -59,15 +60,12 @@ internal class TerminalConnection(
     private var socket: WebSocket? = null
     private var phase = Phase.Dialing
 
-    // The gateway creates no PTY until a valid Resize arrives, so the measured
-    // grid waits here for open and is the first client frame; a grid change
-    // before open replaces it.
-    private var openingResize = resizeFrame(initialViewport.columns, initialViewport.rows)
+    private var openingViewport = initialViewport
 
     fun start() {
         // Holding the monitor keeps a fast fail() from running before `socket` is set.
         synchronized(monitor) {
-            socket = client.http.newWebSocket(client.terminalRequest(credential, target, pane), this)
+            socket = client.http.newWebSocket(client.terminalRequest(credential, target, pane, live, initialViewport), this)
         }
     }
 
@@ -77,16 +75,17 @@ internal class TerminalConnection(
                 webSocket.cancel()
                 return
             }
-            if (response.headers.values("Sec-WebSocket-Protocol") != listOf(TERMINAL_TOUCH_PROTOCOL) ||
-                response.headers.values("Skidbladnir-Pane-Id") != listOf(pane.paneId) ||
-                response.headers.values(pane.header) != listOf(pane.value) ||
-                response.headers.values(pane.otherHeader).isNotEmpty()
-            ) {
+            val confirmed = if (live == null) response.headers.values("Skidbladnir-Pane-Id") == listOf(pane.paneId) &&
+                response.headers.values(pane.header) == listOf(pane.value) && response.headers.values(pane.otherHeader).isEmpty()
+            else response.headers.values(LIFECYCLE_TARGET_HEADER) == listOf(live.encodeLifecycleReference())
+            if (response.headers.values("Sec-WebSocket-Protocol") != listOf(TERMINAL_TOUCH_PROTOCOL) || !confirmed) {
                 fail(gatewayApiFailure("TerminalTargetChanged", "The host did not confirm the selected pane."))
                 return
             }
             phase = Phase.Attaching
-            if (!webSocket.send(openingResize)) fail()
+            if (live == null || openingViewport != initialViewport) {
+                if (!webSocket.send(resizeFrame(openingViewport.columns, openingViewport.rows))) fail()
+            }
         }
     }
 
@@ -146,7 +145,7 @@ internal class TerminalConnection(
         synchronized(monitor) {
             if (stopped.get()) return
             if (phase == Phase.Dialing) {
-                openingResize = encoded
+                openingViewport = TerminalViewport.Fitted(columns, rows)
             } else if (!checkNotNull(socket).send(encoded)) {
                 fail()
             }

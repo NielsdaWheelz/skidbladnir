@@ -67,12 +67,12 @@ func (service *Service) Inventory(parent context.Context) (sessions.Inventory, [
 	return inventory, failures, nil
 }
 
-// EnrichCreated sets the created session's terminal facts from one per-pane
-// observation under a two-second deadline. Status never fails creation.
-func (service *Service) EnrichCreated(parent context.Context, created sessions.Session) sessions.Session {
-	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
-	defer cancel()
-	return service.enrichInventoryRow(ctx, created)
+// ObserveNativeStatus observes only the captured terminal and its foreground.
+func (service *Service) ObserveNativeStatus(ctx context.Context, row sessions.Session) sessions.Session {
+	if row.Agent != nil && row.Agent.WorkerSocket != "" {
+		return row
+	}
+	return service.enrichInventoryRow(ctx, row)
 }
 
 func (service *Service) enrichInventoryRow(ctx context.Context, row sessions.Session) sessions.Session {

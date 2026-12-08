@@ -11,6 +11,30 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 )
 
+// CheckLifecycleAsideBirths runs with the predecessor gateway stopped. The
+// launch claim precedes the child ledger, so the latter alone cannot qualify it.
+func (s *Store) CheckLifecycleAsideBirths() error {
+	return s.read(func(d *document) error {
+		for id, launch := range d.AsideLaunches {
+			if launch.AsideID != id || launch.State != "refused" && (launch.State != "created" || launch.Child == nil) {
+				return fmt.Errorf("settle predecessor aside birth %s on its original host", id)
+			}
+		}
+		for _, collection := range d.Reviews {
+			if collection == nil {
+				return errors.New("invalid predecessor passage collection")
+			}
+			for id, a := range collection.Asides {
+				if a == nil || a.Receipt == nil || a.Receipt.AsideID != id || a.AdmissionPending ||
+					a.Receipt.State != "refused" && (a.Receipt.State != "created" || a.Target == nil) {
+					return fmt.Errorf("settle predecessor aside admission %s on its original host", id)
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // CheckPredecessorAdmissions observes the v0.37 passage ledger before replacement.
 // Its receipts had no epoch or mandatory accepted item. Only the original host
 // can finish those actions or acknowledge its differently bound result seals.

@@ -10,8 +10,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -84,6 +86,10 @@ func (g *Gateway) scheduledTarget(ctx context.Context, t api.Target, scope autom
 	if err != nil || controls.SessionProtocol != api.ManagedSessionProtocol || controls.Workspace != scope.CWD || controls.Thread != scope.Thread || !api.ValidUUID(controls.Epoch) {
 		return api.ReviewTarget{}, empty, review.ErrStale
 	}
+	live, err := g.lifecycle.ManageTarget(ctx, controls.Thread)
+	if err != nil || live.Binding != (api.ManagedBinding{Conversation: controls.Thread, Account: api.BoundSubscriber(target.Account), Epoch: controls.Epoch}) {
+		return api.ReviewTarget{}, empty, review.ErrStale
+	}
 	target.Thread = controls.Thread
 	return target, controls, nil
 }
@@ -98,21 +104,37 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 			return api.ReviewTarget{}, managedworker.Response{}, err
 		}
 		scope.Provider, scope.Profile, scope.Account, scope.CWD = current.Provider, current.Profile, current.Account, current.CWD
-		return g.resumeConversation(ctx, task.LaunchID, scope)
+		return g.resumeConversation(ctx, task.Launch, scope)
 	}
-	request := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account}
+	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(scope.Profile))
+	if !ok {
+		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
+	}
+	enrollment := api.EnrollmentScope(agentruntime.ConfiguredAccountScope(profile))
+	request := api.AgentLaunchRequest{EnrollmentScope: enrollment, LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account}
 	if scope.Model != "" {
 		request.Model = &scope.Model
 	}
 	if scope.Effort != "" {
 		request.Effort = &scope.Effort
 	}
-	scope.Thread = task.LaunchID
-	return g.launchAutomationDestination(ctx, task.LaunchID, request, scope)
+	scope.Thread = task.Launch.ID
+	return g.launchScheduledDestination(ctx, task.Launch, api.AgentCreate{Options: request}, scope)
+}
+
+func (g *Gateway) resumeWorkflow(ctx context.Context, id string, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+	key, err := g.launches.BackgroundKey(ctx, id)
+	if err != nil {
+		return api.ReviewTarget{}, managedworker.Response{}, err
+	}
+	return g.scheduleDestination(ctx, automation.Task{Scope: scope, ThreadMode: "continue", Launch: key})
 }
 
 // Resume the specified conversation in its verified account and workspace.
-func (g *Gateway) resumeConversation(ctx context.Context, id string, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+func (g *Gateway) resumeConversation(ctx context.Context, key api.OperationKey, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+	if g.lifecycle == nil {
+		return api.ReviewTarget{}, managedworker.Response{}, lifecycle.ErrIncarnation
+	}
 	if target, controls, err := g.scheduledTarget(ctx, scope.Terminal, scope); err == nil {
 		return target, controls, nil
 	}
@@ -122,35 +144,54 @@ func (g *Gateway) resumeConversation(ctx context.Context, id string, scope autom
 			return target, controls, nil
 		}
 	}
-	request := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account, Conversation: &conversation, SelectedRetained: true}
-	return g.launchAutomationDestination(ctx, id, request, scope)
+	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(scope.Profile))
+	if !ok {
+		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
+	}
+	enrollment := api.EnrollmentScope(agentruntime.ConfiguredAccountScope(profile))
+	request := api.AgentLaunchRequest{EnrollmentScope: enrollment, LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account, SelectedRetained: true}
+	host := g.lifecycle.Capabilities()
+	return g.launchScheduledDestination(ctx, key, api.ResumeCreate{
+		Saved: api.SavedAddress{Host: host.Host, Enrollment: host.Enrollment, Conversation: conversation}, Options: request,
+	}, scope)
 }
 
-func (g *Gateway) launchAutomationDestination(ctx context.Context, id string, request api.AgentLaunchRequest, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
-	birth, err := g.sessions.LaunchScheduledAgent(ctx, id, request)
-	for err == nil && birth.State == "unknown" && birth.Target != nil {
-		select {
-		case <-ctx.Done():
-			return api.ReviewTarget{}, managedworker.Response{}, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
-		}
-		birth, err = g.sessions.AgentLaunch(ctx, id)
+func (g *Gateway) launchScheduledDestination(ctx context.Context, key api.OperationKey, command api.CreateCommand, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+	if g.lifecycle == nil || key.Incarnation != g.lifecycle.Incarnation() {
+		return api.ReviewTarget{}, managedworker.Response{}, lifecycle.ErrIncarnation
 	}
+	birth, err := g.launches.RunBackground(ctx, key, command)
 	if err != nil {
 		return api.ReviewTarget{}, managedworker.Response{}, err
 	}
-	if birth.State == "refused" && birth.Target == nil {
+	if birth.Phase == api.LaunchRefused {
 		return api.ReviewTarget{}, managedworker.Response{}, fmt.Errorf("%w: %s", errScheduleLaunchRefused, birth.Reason)
 	}
-	if birth.Target == nil || (birth.State != "created" && birth.State != "reattached") {
-		return api.ReviewTarget{}, managedworker.Response{}, fmt.Errorf("%w: schedule destination could not be confirmed", review.ErrDeliveryUnknown)
+	if birth.Phase != api.LaunchOpened || birth.Target == nil || birth.Effects == nil || birth.Effects.Target == nil {
+		return api.ReviewTarget{}, managedworker.Response{}, review.ErrDeliveryUnknown
 	}
-	return g.scheduledTarget(ctx, *birth.Target, scope)
+	binding, ok := birth.Target.Binding.(api.ManagedBinding)
+	if !ok || (scope.Thread != "" && scope.Thread != binding.Conversation) || (scope.Account != "" && scope.Account != binding.Account.Scope()) {
+		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
+	}
+	scope.Thread, scope.Account = binding.Conversation, binding.Account.Scope()
+	current, err := g.lifecycle.Target(ctx, birth.Target.Address.Instance)
+	if err != nil || current != *birth.Target {
+		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
+	}
+	target, controls, err := g.scheduledTarget(ctx, *birth.Effects.Target, scope)
+	if err == nil && controls.Epoch != binding.Epoch {
+		err = review.ErrStale
+	}
+	return target, controls, err
 }
 
 func (g *Gateway) dispatchScheduled(ctx context.Context, task automation.Task) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if g.lifecycle == nil || !task.Launch.Valid() || task.Launch.Incarnation != g.lifecycle.Incarnation() {
+		return g.schedules.Finish(task, "failed", "this occurrence has no launch authority in the current host state", "", false, time.Now())
+	}
 	if task.ThreadMode == "new_thread" {
 		// A claimed task can outlive a host that committed deletion before cleaning the schedule store.
 		if _, err := g.sessions.CurrentConversation(ctx, task.Scope.Thread); errors.Is(err, sessions.ErrConversationDeleted) {

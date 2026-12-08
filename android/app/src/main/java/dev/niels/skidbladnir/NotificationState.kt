@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
     val slot: String, val ref: String, val title: String = "", val body: String = "", val episode: Long = 0,
     val delivery: NotificationDelivery, val readyGeneration: Long = 0, val foreground: PeerForeground? = null,
     val decision: NotificationDecision? = null,
+    val openRef: String? = null,
 )
 @Serializable internal data class NotificationDecision(
     val account: String, val thread: String, val epoch: String, val id: String, val requestId: String? = null,
@@ -40,6 +41,16 @@ internal fun notificationReference(encoded: String): NotificationKey? = try {
 } catch (_: IllegalArgumentException) { null } // includes SerializationException
 
 /** One native notice as the os shows it; slot is its tag. */
+
+private fun nativeNotificationReference(encoded: String): LifecycleLiveTarget? =
+    (decodeLifecycleReference(encoded) as? LifecycleLiveTarget)?.takeUnless { it.binding is LifecycleBinding.Managed }
+
+internal fun nativeNotificationTarget(encoded: String): SessionTarget? {
+    val live = nativeNotificationReference(encoded) ?: return null
+    val pane = currentDisplay(LifecycleCurrentRow(live, "terminal")) ?: return null
+    return SessionTarget(live.address.host, pane.copy(lifecycleTargets = listOf(live)))
+}
+
 internal data class NotificationNotice(
     val slot: String, val machine: String, val ref: String, val title: String, val body: String, val episode: Long,
     val decision: NotificationDecision? = null,
@@ -61,7 +72,8 @@ internal fun reconcileNotifications(
         if (machine.availability != NotificationAvailability.Fresh) continue
         for (row in machine.sessions) {
             rows += row.slot
-            val want = NotificationNotice(row.slot, machine.machine, row.ref, row.title, row.body, row.episode, row.decision)
+            val open = row.openRef?.takeIf { nativeNotificationReference(it)?.address?.host?.encoded == machine.machine }
+            val want = NotificationNotice(row.slot, machine.machine, open ?: row.ref, row.title, row.body, row.episode, row.decision)
             val copy = copies[row.slot]
             when (row.delivery) {
                 // alerted covers a post the os has not surfaced yet.

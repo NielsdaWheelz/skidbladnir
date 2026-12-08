@@ -15,8 +15,25 @@ type inventoryLane struct {
 	lane
 	contextRead      lane
 	settled, writing bool
+	watch            *currentWatch
 	// Exact lifetimes that read ready before the host or hub was fenced.
 	ready map[api.SessionRef]bool
+}
+
+type currentWatch struct {
+	route  string
+	ctx    context.Context
+	cancel context.CancelFunc
+	stream *fleetclient.CurrentWatch
+	seen   api.CurrentRevision
+}
+
+type currentWatchMsg struct {
+	owner    *inventoryLane
+	watch    *currentWatch
+	stream   *fleetclient.CurrentWatch
+	revision api.CurrentRevision
+	err      error
 }
 
 // observing gates reads when the browser is closing.
@@ -47,14 +64,75 @@ func (m *model) refreshInventory(index int, manual bool) tea.Cmd {
 		return nil
 	}
 	owner := m.inventoryLanes[index]
+	client, machine := m.client, m.peers[index].Machine
+	route := client.CurrentRoute(machine)
+	if owner.watch == nil || owner.watch.route != route {
+		if owner.watch != nil {
+			owner.watch.cancel()
+			m.fenceInventory(index)
+		}
+		ctx, cancel := context.WithCancel(m.ctx)
+		owner.watch = &currentWatch{route: route, ctx: ctx, cancel: cancel}
+		return readCurrentWatch(client, machine, owner)
+	}
+	if owner.watch.seen.Epoch == "" || owner.settled && !manual {
+		return nil
+	}
 	if owner.writing { // a mutation owns this peer until refreshMutation
 		owner.trailing = owner.trailing || manual
 		return nil
 	}
-	client, machine := m.client, m.peers[index].Machine
 	return owner.read(m.ctx, manual, func(ctx context.Context, generation uint64) tea.Msg {
-		return inventoryMsg{owner: owner, generation: generation, result: client.InventoryMachine(ctx, machine)}
+		return inventoryMsg{owner: owner, generation: generation, result: client.CurrentPeer(ctx, machine)}
 	})
+}
+
+func readCurrentWatch(client *fleetclient.Client, machine string, owner *inventoryLane) tea.Cmd {
+	watch := owner.watch
+	stream := watch.stream
+	return func() tea.Msg {
+		var err error
+		if stream == nil {
+			stream, err = client.OpenCurrentWatch(watch.ctx, machine)
+		}
+		message := currentWatchMsg{owner: owner, watch: watch, stream: stream, err: err}
+		if err == nil {
+			message.revision, message.err = stream.Next()
+			if message.err != nil {
+				_ = stream.Close()
+			}
+		}
+		return message
+	}
+}
+
+func (m *model) acceptCurrentWatch(message currentWatchMsg) tea.Cmd {
+	owner := message.owner
+	index := slices.Index(m.inventoryLanes, owner)
+	if index < 0 || owner.watch != message.watch || !m.observing() {
+		message.watch.cancel()
+		return nil
+	}
+	watch, peer := owner.watch, &m.peers[index]
+	if message.err != nil {
+		watch.cancel()
+		owner.watch = nil
+		m.fenceInventory(index)
+		peer.OK = false
+		failure, _ := message.err.(*fleetclient.Failure)
+		if failure == nil {
+			failure = fleetclient.Failed("unavailable", "not_sent").Error
+		}
+		peer.Error = failure
+		m.afterInventory(peer.Machine)
+		return nil
+	}
+	watch.stream, watch.seen = message.stream, message.revision
+	var refresh tea.Cmd
+	if !peer.OK || peer.Current == nil || peer.Current.Epoch != message.revision.Epoch || peer.Current.Revision < message.revision.Revision {
+		refresh = m.refreshInventory(index, true)
+	}
+	return tea.Batch(refresh, readCurrentWatch(m.client, peer.Machine, owner))
 }
 
 func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
@@ -69,6 +147,16 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	}
 	var checkout tea.Cmd
 	if current && m.observing() {
+		if message.result.OK && owner.watch != nil {
+			received := message.result.Value.(fleetclient.Peer)
+			seen := owner.watch.seen
+			if received.Current.Epoch != seen.Epoch {
+				return nil // a reconnect starts a fresh subscription and snapshot
+			}
+			if received.Current.Revision < seen.Revision {
+				return m.refreshInventory(index, true)
+			}
+		}
 		machine := m.peers[index].Machine
 		owner.settled = true
 		m.cancelContext(index)
@@ -248,6 +336,9 @@ func (m *model) reconcileFleet() bool {
 	}
 	for index, owner := range remaining {
 		if owner != nil {
+			if owner.watch != nil {
+				owner.watch.cancel()
+			}
 			m.fenceInventory(index)
 		}
 	}

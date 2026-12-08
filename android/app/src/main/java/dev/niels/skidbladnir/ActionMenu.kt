@@ -79,8 +79,8 @@ internal fun SessionControlRows(
     dismiss: () -> Unit,
 ) {
     val session = target.session
-    if (session.parent != null) key(session.parent, session.parentRevision) {
-        ActionRow("make top-level", dismiss, canChangeParent) { controller.clearParent(target) }
+    if (session.lifecycleTargets.isNotEmpty()) key(session.parent, session.parentRevision) {
+        ActionRow("change parent", dismiss, canChangeParent) { controller.editParent(target) }
     }
     key(session.activePaneId) {
         if (session.agent == null) ActionRow(TERMINAL_STOP_ACTION, dismiss, canInterrupt) { controller.stopTerminal(target) }

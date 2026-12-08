@@ -23,7 +23,7 @@ var ErrConversationCursor = errors.New("this saved-list cursor belongs to a diff
 
 // The keyset uses the public thread after native/app identity resolution. A caller
 // continuing a read never reuses its position under a different account or ordering.
-func (manager *Manager) historyPage(ctx context.Context, profile agentruntime.Profile, in api.AgentConversationsRequest) (api.AgentConversationPage, error) {
+func (manager *Manager) historyPage(ctx context.Context, profile agentruntime.Profile, in api.AgentConversationsRequest, native NativeSavedReader) (api.AgentConversationPage, error) {
 	var empty api.AgentConversationPage
 	account := profile
 	if profile.AuthHome != "" {
@@ -75,6 +75,10 @@ func (manager *Manager) historyPage(ctx context.Context, profile agentruntime.Pr
 	if err != nil {
 		return empty, err
 	}
+	page, err = includeNativeSaved(ctx, profile, in, after, afterThread, page, native)
+	if err != nil {
+		return empty, err
+	}
 	for i := range page.Conversations {
 		row := &page.Conversations[i]
 		at, err := time.Parse(time.RFC3339Nano, row.CatalogTimestamp(in.Shelf))
@@ -82,7 +86,9 @@ func (manager *Manager) historyPage(ctx context.Context, profile agentruntime.Pr
 		if err != nil || !after.IsZero() && (at.After(after) || at.Equal(after) && thread <= afterThread) || slices.Contains(live, thread) {
 			return empty, ErrRetainedUnavailable
 		}
-		row.Group = manager.savedConversationGroup(row.Conversation)
+		if row.Group == nil {
+			row.Group = manager.savedConversationGroup(row.Conversation)
+		}
 		after, afterThread = at, thread
 	}
 	if page.Truncated {

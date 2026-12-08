@@ -25,11 +25,21 @@ import (
 )
 
 type Sample struct {
-	PID    process.PID
-	Start  process.StartIdentity
-	Login  string
-	Plan   string
-	Status api.NativeStatus
+	PID     process.PID
+	Start   process.StartIdentity
+	Login   string
+	Plan    string
+	ModelID string
+	Status  api.NativeStatus
+}
+
+type EffectiveSettings struct {
+	ModelID string
+	Effort  string
+}
+
+func (s Sample) EffectiveSettings() EffectiveSettings {
+	return EffectiveSettings{ModelID: s.ModelID, Effort: s.Status.Effort}
 }
 
 type HomeUsage struct {
@@ -211,7 +221,11 @@ func Observe(ctx context.Context, input io.Reader, assignment string) error {
 	if !ok {
 		return errors.New("invalid native activity")
 	}
-	if err := writeSample(ctx, "pane/"+f.pane, Sample{PID: f.actor.PID, Start: f.actor.StartIdentity, Login: native.Email, Plan: native.Plan, Status: n}); err != nil {
+	sample := Sample{PID: f.actor.PID, Start: f.actor.StartIdentity, Login: native.Email, Plan: native.Plan, Status: n}
+	if native.Model != nil {
+		sample.ModelID = native.Model.ID
+	}
+	if err := writeSample(ctx, "pane/"+f.pane, sample); err != nil {
 		return err
 	}
 	if assignment != "" && api.ValidUUID(n.ConversationID) && native.Email != "" {

@@ -198,11 +198,25 @@ class ManagedProcess:
             on_written()
         await stream.drain()
 
+    async def finish_input(self) -> None:
+        """Close stdin and require successful exit of the owned process."""
+        try:
+            async with asyncio.timeout(self._limits.termination_grace_seconds), self._lifecycle_lock:
+                stream = self._process.stdin
+                if self._exit is not None or stream is None or stream.is_closing():
+                    raise ProtocolDefect("The provider already exited or closed input")
+                stream.close()
+                result = await self._wait_locked(require_empty_group=True)
+        except TimeoutError:
+            raise ProtocolDefect("The provider exit deadline elapsed") from None
+        if result.termination != "exited" or result.returncode != 0:
+            raise ProtocolDefect("The provider exit was not confirmed")
+
     async def wait(self) -> ProcessExit:
         async with self._lifecycle_lock:
             return await self._wait_locked()
 
-    async def _wait_locked(self) -> ProcessExit:
+    async def _wait_locked(self, *, require_empty_group: bool = False) -> ProcessExit:
         if self._exit is not None:
             return self._exit
 
@@ -220,10 +234,13 @@ class ManagedProcess:
                 await self._terminate_group()
             else:
                 termination = "exited"
-                await self._terminate_remaining_group()
+                if not require_empty_group:
+                    await self._terminate_remaining_group()
             await self._settle(tasks)
             stderr = await self._collect_stderr()
             returncode = await self._await_reap()
+            if require_empty_group and self._group.exists():
+                raise ProtocolDefect("The provider process group still owns descendants")
             self._exit = ProcessExit(
                 returncode=returncode,
                 termination=termination,
@@ -277,6 +294,8 @@ class ManagedProcess:
         return bytes(self._stderr_output)
 
     async def _collect_stderr(self) -> bytes:
+        if self._stderr_task.cancelled():
+            return bytes(self._stderr_output)
         try:
             async with asyncio.timeout(self._limits.termination_grace_seconds):
                 return await self._stderr_task

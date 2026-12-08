@@ -111,29 +111,35 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
     private fun selected(target: SessionTarget) =
         controller.conversationTarget?.pane == target.pane
 
-    fun applyShare(share: ComposerShare, target: SessionTarget) {
+    fun applyShare(share: ComposerShare, operation: LifecycleOperationKey, receiver: LifecycleLiveTarget) {
         val pin = share.forge ?: return
-        if (importing != null || share !in inbox || target.machineHandle != pin.machine) return
+        if (importing != null || share !in inbox) return
+        val target = controller.conversationTarget
+        val binding = receiver.binding as? LifecycleBinding.Managed
+        if (pin.observationKey() != operation || receiver.address.host != pin.machine ||
+            binding?.account != pin.account || target?.lifecycleTarget() != receiver) {
+            notice = "The destination changed · the share is still in your inbox"
+            return
+        }
+        fun stillSelected() = controller.conversationTarget?.lifecycleTarget() == receiver
         importing = share.id
         scope.launch {
             try {
                 val reader = controller.reader(target)
                 reader.poll(expected = null, fullPage = true)
                 val page = reader.latest ?: throw ReviewCallFailure(null, "The destination draft is unavailable")
-                val thread = page.conversation?.thread ?: throw ReviewCallFailure(null, "The destination conversation is unavailable")
-                val location = locate(pin.machine, thread)
-                val pane = location.pane
-                if (!reader.workCurrent || location.conversation != page.conversation || location.launchId != pin.launchId ||
-                    pane.lifetime(target.machineHandle) != target.lifetime ||
-                    pane.paneId != target.pane.paneId || page.environmentId != pin.machine.encoded ||
-                    page.conversation.account != pin.account || page.conversation.provider != pin.provider.name ||
-                    page.target?.word("profile") != pin.profile.encoded || !selected(target)) {
+                if (!reader.workCurrent || page.conversation != ReviewConversation(pin.provider.name, pin.account, binding.conversation) ||
+                    page.epoch != binding.epoch || page.environmentId != pin.machine.encoded ||
+                    page.target?.word("profile") != pin.profile.encoded || !stillSelected()) {
                     throw ReviewCallFailure(null, "The destination changed · the share is still in your inbox")
+                }
+                val selectedShare = if (pin.launchId == operation.toString()) share else {
+                    files.scopeForge(share, operation).also { inbox = files.pending() }
                 }
                 val draft = controller.drafts(target)
                 draft.observe(page)
-                draft.importShare(share, files) { selected(target) && share in inbox }
-                files.remove(share)
+                draft.importShare(selectedShare, files) { stillSelected() && selectedShare in inbox }
+                files.remove(selectedShare)
                 inbox = files.pending()
                 showMain = target.pane
             } catch (failure: ReviewCallFailure) { notice = failure.message }

@@ -213,3 +213,33 @@ func delegateParent(ctx context.Context, client *fleetclient.Client) (fleetclien
 	}
 	return fleetclient.PeerSource{}, lookupErr
 }
+
+func liveDelegateParent(ctx context.Context, client *fleetclient.Client, source fleetclient.PeerSource) (api.LiveTarget, error) {
+	current := client.CurrentPeer(ctx, source.Machine)
+	if !current.OK {
+		return api.LiveTarget{}, current.Error
+	}
+	var selected api.LiveTarget
+	for _, session := range current.Value.(fleetclient.Peer).Sessions {
+		for _, target := range session.LiveTargets {
+			var match bool
+			if raw, native := fleetclient.RawTerminalForLive(target); native {
+				match = raw.Reference.SessionEqual(source.Reference) && raw.PaneID == source.PaneID
+			} else if binding, managed := target.Binding.(api.ManagedBinding); managed && source.Foreground != nil && session.Agent != nil {
+				a := session.Agent
+				match = binding.Conversation == source.ConversationID && a.Provider == source.Foreground.Provider &&
+					a.PID == source.Foreground.PID && a.StartIdentity == source.Foreground.StartIdentity
+			}
+			if match {
+				if selected.Valid() {
+					return api.LiveTarget{}, errors.New("ambiguous parent")
+				}
+				selected = target
+			}
+		}
+	}
+	if !selected.Valid() {
+		return api.LiveTarget{}, errors.New("parent changed")
+	}
+	return selected, nil
+}

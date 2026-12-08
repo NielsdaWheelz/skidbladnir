@@ -106,7 +106,11 @@ func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in a
 			}
 		}
 		if in.Decision == "answer" {
-			target, controls, err = g.resumeConversation(ctx, in.ActionID, scope)
+			key, keyErr := g.launches.BackgroundKey(ctx, api.WorkflowID("message question answer", group+"/"+in.ActionID))
+			if keyErr != nil {
+				return review.QuestionDecision{}, keyErr
+			}
+			target, controls, err = g.resumeConversation(ctx, key, scope)
 			if err == nil {
 				socket, err = g.managedActor(ctx, target)
 			}

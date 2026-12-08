@@ -1,0 +1,495 @@
+package sessions
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+)
+
+// Persist the selected effects in the same transaction that arms dispatch.
+type newThreadLaunch struct {
+	Profile    string                  `json:"profile"`
+	Account    string                  `json:"enrollmentScope"`
+	Model      *string                 `json:"model,omitempty"`
+	Effort     *string                 `json:"effort,omitempty"`
+	Permission string                  `json:"permission"`
+	Remember   *api.NewThreadSelection `json:"remember,omitempty"`
+}
+
+type LifecycleLaunchPermit struct {
+	NewThread        *newThreadLaunch       `json:"newThread,omitempty"`
+	Background       bool                   `json:"background,omitempty"`
+	TrustOperation   string                 `json:"trustOperation,omitempty"`
+	AssignmentCaller string                 `json:"assignmentCaller,omitempty"`
+	Generation       string                 `json:"generation"`
+	Conversation     *api.AgentConversation `json:"conversation,omitempty"`
+	NativeThread     string                 `json:"nativeThread,omitempty"`
+	Admission        *api.ChildAdmission    `json:"admission,omitempty"`
+	Source           *api.LiveTarget        `json:"source,omitempty"`
+	SourceProvider   string                 `json:"sourceProvider,omitempty"`
+	Incarnation      api.StoreIncarnation   `json:"incarnation,omitempty"`
+	Server           tmux.ServerIdentity    `json:"server"`
+}
+
+func (m *Manager) PrepareLifecycleTerminal(ctx context.Context, incarnation api.StoreIncarnation, generation string) (LifecycleLaunchPermit, error) {
+	if !api.ValidUUID(generation) || !api.ValidUUID(string(incarnation)) {
+		return LifecycleLaunchPermit{}, errors.New("invalid launch generation")
+	}
+	observed, present, err := m.tmux.InspectServer(ctx)
+	if err != nil {
+		return LifecycleLaunchPermit{}, err
+	}
+	server, err := m.admitServer(ctx, observed, present)
+	return LifecycleLaunchPermit{Generation: generation, Incarnation: incarnation, Server: server}, err
+}
+
+func (m *Manager) FenceLifecycleTerminalDispatch(ctx context.Context, incarnation string) error {
+	observed, present, err := m.tmux.InspectServer(ctx)
+	if err != nil || !present {
+		return err
+	}
+	server, err := m.admitServer(ctx, observed, present)
+	if err != nil {
+		return err
+	}
+	return m.tmux.FenceLaunches(ctx, server, incarnation)
+}
+
+// Restore runs with the old gateway excluded. Both socket owners must
+// acknowledge the new incarnation, even when the outer owner has exited.
+func (m *Manager) FenceLifecycleTerminalEffects(ctx context.Context, incarnation string) error {
+	if !api.ValidUUID(incarnation) {
+		return errors.New("invalid terminal effect incarnation")
+	}
+	if err := m.FenceLifecycleTerminalDispatch(ctx, incarnation); err != nil {
+		return err
+	}
+	return m.tmux.FenceRawEffects(ctx, incarnation)
+}
+
+// Only the lifecycle service supplies an admission, after checking its
+// destination and recording the matching parent grant under its writer gate.
+func (p LifecycleLaunchPermit) parent() (*api.SessionRef, string, error) {
+	if p.Admission == nil {
+		return nil, "", nil
+	}
+	a := p.Admission
+	if !a.Parent.Valid() || !api.ValidUUID(a.ID) || !a.Launch.Valid() {
+		return nil, "", errors.New("invalid child launch admission")
+	}
+	target, ok := a.Parent.BindingTarget()
+	if !ok {
+		managed, ok := a.Parent.Binding.(api.ManagedBinding)
+		if !ok {
+			return nil, "", errors.New("invalid parent binding")
+		}
+		target = api.Target{ConversationID: managed.Conversation}
+	}
+	ref := target.SessionRef(a.Parent.Address.Host)
+	return &ref, strings.ReplaceAll(a.ID, "-", ""), nil
+}
+
+func (m *Manager) CreateLifecycleTerminal(ctx context.Context, permit LifecycleLaunchPermit, input TerminalInput) (ObservedSession, error) {
+	if !api.ValidUUID(permit.Generation) || permit.Server.Epoch == "" {
+		return ObservedSession{}, errors.New("invalid terminal launch permit")
+	}
+	if input.Parent != nil || input.Admission != "" {
+		return ObservedSession{}, errors.New("parent requires lifecycle admission")
+	}
+	var err error
+	input.Parent, input.Admission, err = permit.parent()
+	if err != nil {
+		return ObservedSession{}, err
+	}
+	return m.create(ctx, createInput{TerminalInput: input, launchPermit: &permit, nativeGeneration: permit.Generation, holdInput: input.BeforeBirth != nil})
+}
+
+func (m *Manager) ObserveLifecycleTerminal(ctx context.Context, permit LifecycleLaunchPermit) (api.OwnedBinding, error) {
+	binding, _, err := m.observeLifecycleTerminal(ctx, permit)
+	return binding, err
+}
+
+func (m *Manager) ObserveLifecycleTerminalDisplay(ctx context.Context, permit LifecycleLaunchPermit) (api.OwnedBinding, Session, error) {
+	binding, raw, err := m.observeLifecycleTerminal(ctx, permit)
+	if err != nil {
+		return binding, Session{}, err
+	}
+	target := api.LiveTarget{Binding: binding}
+	native, _ := target.BindingTarget()
+	_, row, err := m.resolve(ctx, native.TmuxID, native.IdentityToken)
+	if err != nil {
+		return binding, Session{CWD: raw.CWD}, nil
+	}
+	return binding, Session{TmuxName: row.Name, CWD: raw.CWD, Group: group.DecodeMetadata(row.LocalSession.Group)}, nil
+}
+
+func (m *Manager) observeLifecycleTerminal(ctx context.Context, permit LifecycleLaunchPermit) (api.OwnedBinding, *tmux.RawOwner, error) {
+	session, pane, err := m.tmux.ObserveLaunch(ctx, permit.Server, permit.Generation)
+	if err != nil {
+		return api.OwnedBinding{}, nil, err
+	}
+	raw, err := m.tmux.ReadRawPane(ctx, permit.Server, session, pane, permit.Generation)
+	if err != nil {
+		return api.OwnedBinding{}, raw, err
+	}
+	target := api.Target{IdentityToken: permit.Server.SessionToken(session), TmuxID: session, PaneID: pane}
+	return api.NewOwnedBinding(target, permit.Generation), raw, nil
+}
+
+// True proves this executor can never create its terminal/provider writer.
+// Archive, scratch and worktree outcomes remain independent receipts.
+func (m *Manager) RevokeLifecycleLaunch(ctx context.Context, permit LifecycleLaunchPermit) (bool, error) {
+	if !api.ValidUUID(permit.Generation) {
+		return false, errors.New("invalid launch generation")
+	}
+	if permit.Server != (tmux.ServerIdentity{}) {
+		return m.tmux.RevokeLaunch(ctx, permit.Server, permit.Generation)
+	}
+	dir := managedworker.ResultDirectory(filepath.Dir(m.recovery.path))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return false, err
+	}
+	path := filepath.Join(dir, "birth-"+permit.Generation+".permit")
+	disposition, err := sealLaunchValue(path, "revoked\n")
+	if err != nil {
+		return false, err
+	}
+	switch disposition {
+	case "revoked\n":
+		return true, nil
+	case "consumed\n":
+		return false, nil
+	default:
+		return false, errors.New("managed launch permit disposition is unknown")
+	}
+}
+
+// One permanent name has one value. A lost write or device barrier cannot
+// authorize a different value. A reader of its own value seals it before use.
+func sealLaunchValue(path, value string) (string, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		_, err = file.WriteString(value)
+		if err = errors.Join(err, file.Close()); err != nil {
+			return "", err
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	data, err := privatefile.Read(path, 64)
+	if err == nil && string(data) == value {
+		err = privatefile.SealAuthority(path)
+	}
+	return string(data), err
+}
+
+// The draft names the folder and trust decision before an instance exists.
+// Bind that selection to only one executor even across store replacement.
+func (m *Manager) bindLaunchSelection(p LifecycleLaunchPermit) error {
+	if !api.ValidUUID(p.TrustOperation) || !api.ValidUUID(p.Generation) {
+		return ErrWorkspaceTrustInvalid
+	}
+	if _, err := m.readBirth(p.TrustOperation); err == nil {
+		return ErrWorkspaceTrustConflict
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	path := filepath.Join(filepath.Dir(m.recovery.path), "launch-selection-"+p.TrustOperation+".generation")
+	selected, err := sealLaunchValue(path, p.Generation+"\n")
+	if err != nil {
+		return err
+	}
+	if selected != p.Generation+"\n" {
+		return ErrWorkspaceTrustConflict
+	}
+	return nil
+}
+
+// Resolve both identities in the same account, workspace and catalog read.
+func (m *Manager) resolveLaunchConversation(ctx context.Context, mode api.LaunchMode, c api.AgentConversation, cwd string, requireOpen bool) (*api.AgentConversation, string, error) {
+	var app, native string
+	var err error
+	if mode == api.LaunchNative {
+		app, native, err = m.nativeConversationIDs(ctx, c, cwd, requireOpen)
+	} else {
+		app, native, err = m.conversationIDs(ctx, c.Provider, c.Account, cwd, c.Thread, requireOpen)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	c.Thread = app
+	return &c, native, nil
+}
+
+// Exact reopen inherits its original interface. Resolve it before arming to
+// choose the right effect owner, then recheck the immutable receipt at dispatch.
+func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.StoreIncarnation, generation string, request api.AgentLaunchRequest, background, aside bool) (LifecycleLaunchPermit, error) {
+	if !api.ValidUUID(generation) || !request.ValidInterface() || background && request.RunAs.UsesSelectedLogin() ||
+		request.Assignment != nil && !request.ValidAssignment(generation) {
+		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
+	}
+	if request.EnrollmentScope != "" {
+		profile, ok := m.Profile(agentruntime.ProfileKey(request.Profile))
+		if !ok || api.EnrollmentScope(agentruntime.ConfiguredAccountScope(profile)) != request.EnrollmentScope {
+			return LifecycleLaunchPermit{}, errors.New("the selected profile account changed")
+		}
+		if request.FirstInputID != "" && profile.Provider != agentruntime.ProviderAntigravity {
+			return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
+		}
+	}
+	var prior agentBirth
+	var err error
+	mode := request.Interface
+	if request.ResumeFrom != "" {
+		if !request.ValidExactResume(generation) {
+			return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
+		}
+		prior, err = m.readBirth(request.ResumeFrom)
+		if err != nil || prior.Assignment != nil || prior.Settings == nil {
+			return LifecycleLaunchPermit{}, ErrRetainedUnavailable
+		}
+		mode, request.CWD = prior.Receipt.Interface, prior.Settings.CWD
+	}
+	p := LifecycleLaunchPermit{Generation: generation, Background: background}
+	if c := request.Conversation; c != nil {
+		p.Conversation, p.NativeThread, err = m.resolveLaunchConversation(ctx, mode, *c, request.CWD, !request.RestoreArchive)
+		if err != nil {
+			return LifecycleLaunchPermit{}, err
+		}
+		if request.ResumeFrom != "" {
+			settings, err := prior.exactSettings(*p.Conversation, p.NativeThread)
+			if err != nil {
+				return LifecycleLaunchPermit{}, err
+			}
+			if mode == api.LaunchNative && settings.ActiveAntigravity && !request.RunAs.UsesSelectedLogin() {
+				return LifecycleLaunchPermit{}, errors.New("account_unverified")
+			}
+		}
+	}
+	if mode == api.LaunchNative {
+		terminal, err := m.PrepareLifecycleTerminal(ctx, incarnation, generation)
+		terminal.Conversation, terminal.NativeThread, terminal.Background = p.Conversation, p.NativeThread, background
+		return terminal, err
+	}
+	if mode != api.LaunchManaged {
+		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
+	}
+	if p.Conversation == nil {
+		if !background && !aside && request.ForkFrom == nil && request.DelegationModes == nil {
+			permission, remember, err := m.resolveNewThread(&request)
+			if err != nil {
+				return p, err
+			}
+			p.NewThread = &newThreadLaunch{
+				Profile: request.Profile, Account: request.ExpectedAccount, Model: request.Model, Effort: request.Effort,
+				Permission: permission, Remember: remember,
+			}
+		}
+		profile, ok := m.Profile(agentruntime.ProfileKey(request.Profile))
+		if !ok {
+			return p, errors.New("selected profile unavailable")
+		}
+		placements := profile.Placements(mode)
+		if request.Scratch && !slices.Contains(placements, api.PlacementScratch) ||
+			request.NewWorktree && !slices.Contains(placements, api.PlacementWorktree) {
+			return p, errors.New(api.WorkspacePlacementUnavailable)
+		}
+		scope := agentruntime.AccountScope
+		if request.RunAs.UsesSelectedLogin() && profile.Provider == agentruntime.ProviderAntigravity {
+			scope = agentruntime.ActiveAntigravityScope
+		}
+		account, err := scope(profile)
+		if err != nil {
+			return p, err
+		}
+		p.Conversation = &api.AgentConversation{Provider: profile.Provider.String(), Account: account, Thread: generation}
+	}
+	return p, nil
+}
+
+type LifecycleAgentResult struct {
+	Receipt            api.AgentLaunchReceipt
+	Binding            api.SessionBinding
+	Conversation       *api.AgentConversation
+	NativeThread       string
+	AwaitProviderUntil time.Time
+}
+
+func (m *Manager) CreateLifecycleAside(ctx context.Context, permit LifecycleLaunchPermit, request api.AgentLaunchRequest, aside api.ReviewAsideLaunch, fork string) (LifecycleAgentResult, error) {
+	parent, admission, err := permit.parent()
+	if err != nil || parent == nil || *parent != aside.Setup.Supervisor || permit.Conversation == nil ||
+		permit.Conversation.Thread != permit.Generation || !permit.Conversation.MatchesAccount(aside.Setup.Provider, aside.Setup.Account) ||
+		(aside.SideChatFrom != nil && !aside.Setup.EmptyFork) != api.ValidUUID(fork) {
+		return LifecycleAgentResult{}, ErrAgentLaunchProtocol
+	}
+	request.Parent, request.Admission = parent, admission
+	receipt, err := m.launchAgent(ctx, permit.Generation, request, group.Label{}, aside.Setup.Provider, aside.Setup.Account,
+		aside.SideChatFrom, fork, aside.Setup.ForkTurn, false, permit)
+	if err != nil {
+		return LifecycleAgentResult{Receipt: receipt}, err
+	}
+	return m.lifecycleAgentResult(ctx, permit, receipt)
+}
+
+func (m *Manager) CreateLifecycleAgent(ctx context.Context, permit LifecycleLaunchPermit, request api.AgentLaunchRequest, label group.Label) (LifecycleAgentResult, error) {
+	if !api.ValidUUID(permit.Generation) || !request.ValidInterface() ||
+		(request.ResumeFrom != "" && !request.ValidExactResume(permit.Generation)) {
+		return LifecycleAgentResult{}, errors.New("launch permit does not match the requested interface")
+	}
+	if request.Parent != nil || request.Admission != "" {
+		return LifecycleAgentResult{}, errors.New("parent requires lifecycle admission")
+	}
+	var err error
+	if a := request.Assignment; a != nil {
+		parent, _, e := permit.parent()
+		if e != nil || !request.ValidAssignment(permit.Generation) || permit.Server.Epoch == "" || permit.AssignmentCaller == "" ||
+			(a.Parent == nil) != (parent == nil) || (a.Parent != nil && *parent != a.Parent.Session) {
+			return LifecycleAgentResult{}, ErrAgentLaunchProtocol
+		}
+		receipt, e := m.launchAssignment(ctx, permit.Generation, request, permit.AssignmentCaller, &permit)
+		if e != nil {
+			return LifecycleAgentResult{Receipt: receipt}, e
+		}
+		return m.lifecycleAgentResult(ctx, permit, receipt)
+	}
+	if permit.AssignmentCaller != "" {
+		return LifecycleAgentResult{}, ErrAgentLaunchProtocol
+	}
+	request.Parent, request.Admission, err = permit.parent()
+	if err != nil {
+		return LifecycleAgentResult{}, err
+	}
+	if permit.Background && request.RunAs.UsesSelectedLogin() {
+		return LifecycleAgentResult{}, ErrAgentLaunchProtocol
+	}
+	receipt, err := m.launchAgent(ctx, permit.Generation, request, label, "", "", nil, "", "", !permit.Background, permit)
+	if err != nil {
+		return LifecycleAgentResult{Receipt: receipt}, err
+	}
+	return m.lifecycleAgentResult(ctx, permit, receipt)
+}
+
+func (m *Manager) ObserveLifecycleAgent(ctx context.Context, permit LifecycleLaunchPermit) (LifecycleAgentResult, error) {
+	if !api.ValidUUID(permit.Generation) {
+		return LifecycleAgentResult{}, errors.New("invalid launch generation")
+	}
+	receipt, err := m.observeLaunch(ctx, permit.Generation, &permit)
+	if err != nil {
+		return LifecycleAgentResult{Receipt: receipt}, err
+	}
+	return m.lifecycleAgentResult(ctx, permit, receipt)
+}
+
+func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaunchPermit, receipt api.AgentLaunchReceipt) (LifecycleAgentResult, error) {
+	result := LifecycleAgentResult{Receipt: receipt, Conversation: permit.Conversation, NativeThread: permit.NativeThread}
+	if receipt.State != "created" && receipt.State != "reattached" {
+		if receipt.State == "unknown" && receipt.Interface == api.LaunchManaged {
+			if birth, err := m.readBirth(permit.Generation); err == nil && birth.Receipt.State == "unknown" {
+				result.AwaitProviderUntil = birth.AwaitProviderUntil
+			}
+		}
+		return result, nil
+	}
+	if permit.AssignmentCaller != "" {
+		if receipt.NativeInput == nil || api.AssignmentLaunchID(receipt.NativeInput.InputID) != permit.Generation ||
+			receipt.LaunchID != permit.Generation || receipt.Interface != api.LaunchNative || receipt.State != "created" || receipt.Target == nil {
+			return result, errWriterUnavailable
+		}
+		owned, e := m.ObserveLifecycleTerminal(ctx, permit)
+		if e != nil {
+			return result, e
+		}
+		if owned != api.NewOwnedBinding(*receipt.Target, permit.Generation) {
+			return result, errWriterUnavailable
+		}
+		result.Binding = owned
+		return result, nil
+	}
+	if receipt.LaunchID != permit.Generation || receipt.Target == nil || receipt.Open == nil {
+		return result, errWriterUnavailable
+	}
+	if receipt.Interface == api.LaunchNative {
+		if receipt.Open.Kind != "terminal" {
+			return result, errWriterUnavailable
+		}
+		if receipt.State == "created" {
+			owned, err := m.ObserveLifecycleTerminal(ctx, permit)
+			if err != nil {
+				return result, err
+			}
+			if owned != api.NewOwnedBinding(*receipt.Target, receipt.Open.Generation) {
+				return result, errWriterUnavailable
+			}
+			result.Binding = owned
+			return result, nil
+		}
+		target := *receipt.Target
+		original, err := parseLifetime(target.TmuxID, target.IdentityToken)
+		if err != nil || original != permit.Server || receipt.Open.PaneID != target.PaneID {
+			return result, errWriterUnavailable
+		}
+		if _, err := m.tmux.ReadRawPane(ctx, original, target.TmuxID, target.PaneID, receipt.Open.Generation); err != nil {
+			return result, err
+		}
+		result.Binding = api.NewOwnedBinding(target, receipt.Open.Generation)
+		return result, nil
+	}
+	if permit.Server != (tmux.ServerIdentity{}) || receipt.Open.Kind != "managed" {
+		return result, errWriterUnavailable
+	}
+	birth, err := m.readBirth(permit.Generation)
+	if err != nil || birth.Settings == nil || birth.Conversation == nil || birth.Conversation.Thread != receipt.Target.ConversationID {
+		return result, errWriterUnavailable
+	}
+	expected := permit.Generation
+	if receipt.State == "reattached" {
+		expected = birth.ReattachedGeneration
+	}
+	held, err := m.readWriter(*birth.Conversation)
+	if err != nil || !api.ValidUUID(expected) || held.LaunchID != expected || held.NotStarted {
+		return result, errWriterUnavailable
+	}
+	boot, err := process.BootIdentity()
+	if err != nil || held.Boot != boot {
+		return result, errWriterUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if receipt.State == "reattached" {
+		proof := m.qualifyLegacyWriter(ctx, boot, held)
+		b, ok := proof.Binding.(api.ManagedBinding)
+		if proof.Phase != "active" || !ok || permit.Conversation == nil || *permit.Conversation != held.Conversation || (permit.NativeThread != "" && proof.NativeThread != permit.NativeThread) {
+			return result, errWriterUnavailable
+		}
+		result.Binding, result.NativeThread = b, proof.NativeThread
+		return result, nil
+	}
+	witness, err := managedworker.ObserveBirth(ctx, held.Socket, held.PID, held.Start)
+	if err != nil {
+		return result, err
+	}
+	if !witness.Ready || witness.Protocol != api.ManagedSessionProtocol || witness.Generation != expected ||
+		!strings.EqualFold(witness.Provider, held.Conversation.Provider) || witness.Thread != held.Conversation.Thread || witness.Account != held.Conversation.Account || !api.ValidUUID(witness.NativeThread) || !api.ValidUUID(witness.Epoch) ||
+		permit.Conversation == nil || *permit.Conversation != held.Conversation || (permit.NativeThread != "" && permit.NativeThread != witness.NativeThread) {
+		return result, errWriterUnavailable
+	}
+	account := api.BoundSubscriber(witness.Account)
+	if birth.Settings.ActiveAntigravity {
+		account = api.BoundOwnerHome(witness.Account)
+	}
+	result.Binding = api.ManagedBinding{Conversation: witness.Thread, Account: account, Epoch: witness.Epoch}
+	result.NativeThread = witness.NativeThread
+	return result, nil
+}

@@ -833,11 +833,7 @@ class CodexWorker:
 
     @property
     def connected(self) -> bool:
-        return (
-            self.client.usable
-            and not self._reader.done()
-            and not (self._native_controls and self._native_controls.removal_dispatched)
-        )
+        return self.client.usable and not self._reader.done()
 
     def busy(self) -> bool:
         return self.root_id is not None or self.input_blocked()

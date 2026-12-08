@@ -68,7 +68,6 @@ func (m *model) openInitialPrompt() tea.Cmd {
 	p := m.form.send
 	p.windowPicker = localWindowPicker()
 	p.open, p.field, p.notice = true, "", ""
-	m.form.defaults = nil
 	return nil
 }
 
@@ -349,6 +348,7 @@ func (m *model) startInitialPrompt(request fleetclient.Request, background bool)
 	}
 	p.waiting, p.background, p.notice = true, background || isolated, "starting…"
 	base := strings.TrimSpace(p.base)
+	profiles := slices.Clone(m.draftPeer().Profiles)
 	parent, client := m.ctx, m.client
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
@@ -356,8 +356,15 @@ func (m *model) startInitialPrompt(request fleetclient.Request, background bool)
 		res := draftPromptRead{owner: p}
 		for _, t := range targets {
 			member := request
+			member.ID = newUUID()
 			if isolated {
 				member.ExpectedAccount = t.account
+				for _, profile := range profiles {
+					if profile.Key == t.profile {
+						member.EnrollmentScope = api.EnrollmentScope(profile.AccountScope)
+						break
+					}
+				}
 				member.Profile, member.DefaultsRevision, member.Effort = t.profile, "", nil
 				opts, err := client.AsideModels(ctx, scope.machine, t.profile, t.account)
 				if err != nil || !slices.Contains(opts, t.model) {
@@ -380,15 +387,6 @@ func (m *model) startInitialPrompt(request fleetclient.Request, background bool)
 				member.WorktreeBaseRef = page.Project.BaseRef
 				member.CWD = page.CWD
 			}
-			if !isolated {
-				var problem string
-				member, _, problem = prepareNewThread(ctx, client, member)
-				if problem != "" {
-					res.problem = problem
-					return res
-				}
-			}
-			member.ID = newUUID()
 			res.requests = append(res.requests, member)
 		}
 		return res

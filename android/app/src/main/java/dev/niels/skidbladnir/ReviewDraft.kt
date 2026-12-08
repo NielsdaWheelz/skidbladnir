@@ -843,6 +843,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     }
 
     suspend fun sideChat(source: SideChatSource?, command: SideChatCommand? = null): SideChatReceipt {
+        val host = pane.lifetime.machine
         val existing = journal.sideChat
         if (existing != null && command != null) throw ReviewCallFailure(null, "Check the previous side chat")
         val attempt = existing ?: run {
@@ -850,44 +851,61 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             if (command != null && sideChatCommand(command.note) != command) {
                 throw ReviewCallFailure(null, "Side chat command changed")
             }
-            SideChatAttempt(reviewId(), source, command = command).also { persist { copy(sideChat = it) } }
+            val authority = api.lifecycleAuthority(host)
+            if (source.copy(throughTurn = null) != sideChatSource()) throw ReviewCallFailure(null, "Conversation changed · reopen side chat")
+            val operation = LifecycleOperationKey(authority.storeIncarnation, reviewId())
+            SideChatAttempt(operation.id, source, command = command, operation = operation).also { persist { copy(sideChat = it) } }
         }
         val path = listOf("review-asides", attempt.id)
+        val submit = attempt.operation?.let { listOf("review-asides", it.toString()) }
         val body = buildJsonObject {
             put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
             put("sideChatFrom", productJson.encodeToJsonElement(attempt.source))
         }
-        val receipt = try {
-            api.read<SideChatReceipt>(pane.lifetime.machine, if (existing == null) "PUT" else "GET", path,
-                if (existing == null) body else null)
+        var receipt = try {
+            if (existing == null && submit != null) api.read<SideChatReceipt>(host, "PUT", submit, body, lifecycle = true)
+            else api.read<SideChatReceipt>(host, "GET", path, lifecycle = true)
         } catch (failure: ReviewCallFailure) {
             if (existing == null && failure.notSent) {
                 persist { copy(sideChat = null) }
                 throw failure
             }
+            if (existing != null && submit == null && failure.missing) {
+                persist { copy(sideChat = null) }
+                throw ReviewCallFailure(null, "Older side chat receipt unavailable · the question remains in your draft")
+            }
             // A lost creation reply is observed under its original id. An authenticated miss
             // can retry that same id and source if the parent still offers it.
-            if (existing != null && failure.missing && attempt.digest == null && attempt.source.copy(throughTurn = null) == sideChatSource()) {
-                api.read<SideChatReceipt>(pane.lifetime.machine, "PUT", path, body)
+            if (existing != null && submit != null && failure.missing && attempt.digest == null &&
+                attempt.source.copy(throughTurn = null) == sideChatSource()) {
+                api.read<SideChatReceipt>(host, "PUT", submit, body, lifecycle = true)
             } else throw ReviewCallFailure(null, "Side chat outcome unknown · check again")
         }
-        if (receipt.asideId != attempt.id || receipt.sideChatFrom != attempt.source || !recalledDigest.matches(receipt.digest) ||
-            attempt.digest != null && attempt.digest != receipt.digest) {
-            throw ReviewCallFailure(null, "Side chat receipt changed · check again")
+        fun checkReceipt(observed: SideChatReceipt) {
+            if (observed.asideId != attempt.id || observed.operation != attempt.operation ||
+                observed.sideChatFrom != attempt.source || !recalledDigest.matches(observed.digest) ||
+                attempt.digest != null && attempt.digest != observed.digest) {
+                throw ReviewCallFailure(null, "Side chat receipt changed · check again")
+            }
         }
-        if (receipt.state == "refused" || receipt.state == "created" && receipt.ready == null && receipt.reason != null) {
+        checkReceipt(receipt)
+        if (existing != null && submit != null && receipt.state == "launching") {
+            receipt = api.read<SideChatReceipt>(host, "PUT", submit, body, lifecycle = true)
+            checkReceipt(receipt)
+        }
+        if (receipt.state in setOf("refused", "ended") || receipt.state == "created" && receipt.ready == null && receipt.reason != null) {
             persist { copy(sideChat = null) }
-            throw ReviewCallFailure(null, receipt.reason ?: "Side chat refused")
+            throw ReviewCallFailure(null, receipt.reason ?: "Side chat ${receipt.state}")
         }
         if (attempt.digest == null) persist { copy(sideChat = attempt.copy(digest = receipt.digest)) }
         if (receipt.state != "created" || receipt.child == null || receipt.ready == null || receipt.readyEpoch.isNullOrBlank()) {
-            throw ReviewCallFailure(null, "Side chat is still opening · check again")
+            throw ReviewCallFailure(null, receipt.reason ?: "Side chat is still opening · check again")
         }
         return receipt
     }
 
     suspend fun sendSideChatQuestion(receipt: SideChatReceipt, child: SessionDrafts) {
-        val attempt = journal.sideChat?.takeIf { it.id == receipt.asideId } ?: return
+        val attempt = journal.sideChat?.takeIf { it.id == receipt.asideId && it.operation != null && it.operation == receipt.operation } ?: return
         val command = attempt.command?.takeIf { it.text.isNotEmpty() } ?: return
         val ready = requireNotNull(receipt.ready)
         val epoch = requireNotNull(receipt.readyEpoch)
@@ -920,7 +938,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     suspend fun finishSideChat(receipt: SideChatReceipt) {
         val attempt = journal.sideChat?.takeIf { it.id == receipt.asideId } ?: return
         val command = attempt.command
-        if (command == null || attempt.source.copy(throughTurn = null) != sideChatSource()) {
+        if (command == null || attempt.operation == null || attempt.source.copy(throughTurn = null) != sideChatSource()) {
             persist { copy(sideChat = null) }
             return
         }
@@ -1921,10 +1939,11 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
     }
 
-    suspend fun claimFork(shown: PassageFork): PaneRef {
+    suspend fun claimFork(shown: PassageFork): LifecycleLiveTarget {
         if (shown != fork) throw ReviewCallFailure(null, "Conversation result changed.")
-        return shown.claim(api, pane.lifetime.machine) {
-            persist { copy(fork = shown.copy(opening = true)) }
+        return shown.claim(api, pane.lifetime.machine) { pinned ->
+            if (shown != fork) throw ReviewCallFailure(null, "Conversation result changed.")
+            persist { copy(fork = pinned) }
         }
     }
 

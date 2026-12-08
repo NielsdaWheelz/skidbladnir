@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
+	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
@@ -28,6 +30,7 @@ const (
 	LocalOrigin  = "http://" + LocalAddress
 
 	maximumStateBytes = 4 << 20
+	LifecycleFormat   = 2
 )
 
 type Machine struct {
@@ -96,13 +99,18 @@ func conflict(message string) error {
 
 // document is fleet.json, the one machine file. Authority is present only on the
 // hub; its presence is the hub role.
+type machineAuthority struct {
+	ID         string `json:"id" required:"true"`
+	Generation string `json:"lifecycle_generation" required:"true"`
+}
+
 type document struct {
-	Machine     string     `json:"machine"`
-	Name        string     `json:"name"`
-	LocalBearer string     `json:"localBearer"`
-	Fleet       membership `json:"fleet"`
-	Applied     applied    `json:"applied"`
-	Authority   *authority `json:"authority,omitempty"`
+	Machine     machineAuthority `json:"machine"`
+	Name        string           `json:"name"`
+	LocalBearer string           `json:"localBearer"`
+	Fleet       membership       `json:"fleet"`
+	Applied     applied          `json:"applied"`
+	Authority   *authority       `json:"authority,omitempty"`
 }
 type membership struct {
 	DeviceID string `json:"deviceId"`
@@ -157,6 +165,7 @@ func (s state) view(kind string) (state, int) {
 // process; Service.Watch returns it in process. Same bytes, same projection.
 type Local struct {
 	Machine, Name, LocalBearer      string
+	LifecycleGeneration             string
 	FleetID, Hub, Bearer, DeviceID  string
 	Machines                        []Machine // hub first, then join order
 	Members                         []Member
@@ -213,8 +222,13 @@ func readDocument(directory string) (document, error) {
 		return document{}, err
 	}
 	var d document
-	err = json.Unmarshal(data, &d)
-	return d, err
+	if err := json.Unmarshal(data, &d); err != nil {
+		return document{}, err
+	}
+	if _, err := machine.Parse(d.Machine.ID); err != nil || !api.ValidUUID(d.Machine.Generation) || !api.ValidEnrollment(d.Fleet.DeviceID) {
+		return document{}, errors.New("invalid installed lifecycle authority")
+	}
+	return d, nil
 }
 
 // Resolve names against this roster, including settings written with a different case.
@@ -228,7 +242,7 @@ func (d document) defaultMachineName(name string) string {
 }
 
 func (d document) local() Local {
-	l := Local{Machine: d.Machine, Name: d.Name, LocalBearer: d.LocalBearer, FleetID: d.Fleet.State.FleetID, Hub: d.Fleet.State.Hub, Bearer: d.Fleet.Bearer, DeviceID: d.Fleet.DeviceID, Machines: d.Fleet.State.Machines, Members: d.Fleet.State.Members, Settings: d.Applied.Settings}
+	l := Local{Machine: d.Machine.ID, LifecycleGeneration: d.Machine.Generation, Name: d.Name, LocalBearer: d.LocalBearer, FleetID: d.Fleet.State.FleetID, Hub: d.Fleet.State.Hub, Bearer: d.Fleet.Bearer, DeviceID: d.Fleet.DeviceID, Machines: d.Fleet.State.Machines, Members: d.Fleet.State.Members, Settings: d.Applied.Settings}
 	l.Settings.DefaultMachine = d.defaultMachineName(l.Settings.DefaultMachine)
 	l.ConfigRevision = d.Fleet.State.ConfigRevision
 	l.AppliedRevision = d.Applied.ApplyStatus.AppliedConfigRevision
@@ -250,9 +264,7 @@ func ValidID(value string) bool {
 }
 
 func ValidDeviceID(value string) bool {
-	rest, ok := strings.CutPrefix(value, "d-")
-	decoded, err := hex.DecodeString(rest)
-	return ok && err == nil && len(decoded) == 16 && hex.EncodeToString(decoded) == rest
+	return api.ValidEnrollment(value)
 }
 
 // randomID is prefix + 32 lowercase hex.

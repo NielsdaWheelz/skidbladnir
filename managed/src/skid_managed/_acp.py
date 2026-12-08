@@ -188,6 +188,8 @@ class AcpConnection:
                 line = await self._process.stdout.readline()
                 if not line:
                     raise ProtocolDefect("The agent closed its ACP output")
+                if self.closed.is_set():
+                    continue  # Drain stdout through the child's exact exit after retirement.
                 if line.startswith(_SIGN_IN_PREFIXES):
                     raise AcpSignInRequired("The ACP agent requires sign-in")
                 if line.strip():
@@ -267,7 +269,7 @@ class AcpConnection:
         except Exception:
             self._stop(ProtocolDefect("The ACP request handler failed"))
 
-    def _stop(self, error: ProtocolDefect) -> None:
+    def _stop(self, error: ProtocolDefect, *, finish_input: bool = False) -> None:
         if self._shutdown is not None:
             return
         self.failure = error
@@ -276,19 +278,35 @@ class AcpConnection:
             if not future.done():
                 future.set_exception(error)
         self._outbound.clear()
-        self._shutdown = asyncio.create_task(self._release())
+        self._shutdown = asyncio.create_task(self._release(finish_input))
 
-    async def _release(self) -> None:
+    async def _release(self, finish_input: bool) -> None:
         tasks = list(self._handlers)
-        if self._reader is not None:
-            tasks.append(self._reader)
         for task in tasks:
             task.cancel()
         try:
-            await self._process.close()
+            if finish_input:
+                try:
+                    await self._process.finish_input()
+                except (OSError, ProtocolDefect):
+                    await self._process.close()
+                    raise
+            else:
+                if self._reader is not None:
+                    self._reader.cancel()
+                await self._process.close()
         finally:
+            if self._reader is not None:
+                self._reader.cancel()
+                tasks.append(self._reader)
             await asyncio.gather(*tasks, return_exceptions=True)
             self._inbound.clear()
+
+    async def finish(self) -> None:
+        if self.closed.is_set() or self._inbound or self._outbound:
+            raise ProtocolDefect("The ACP connection cannot be retired")
+        self._stop(ProtocolDefect("The ACP session retired"), finish_input=True)
+        await self.close()
 
     async def close(self) -> None:
         self._stop(ProtocolDefect("The ACP connection was closed"))

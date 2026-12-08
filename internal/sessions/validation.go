@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
@@ -154,9 +155,26 @@ func (manager *Manager) nativeCommand(ctx context.Context, profile agentruntime.
 			options = append(options, opt.name, *opt.value)
 		}
 	}
+	var firstInputPin chan string
+	if input.nativeFirstInput {
+		check, cancel := context.WithCancel(ctx)
+		defer cancel()
+		firstInputPin = make(chan string, 1)
+		go func() { firstInputPin <- agynative.FirstInputPin(check) }()
+	}
 	native, digest, err := manager.checkNative(ctx, profile, options)
 	if err != nil {
 		return "", err
+	}
+	if firstInputPin != nil {
+		var pin string
+		select {
+		case pin = <-firstInputPin:
+		case <-ctx.Done():
+		}
+		if pin != digest {
+			return "", newSessionError(ErrorProfileUnknown, "native_first_input_unavailable")
+		}
 	}
 	launch := append([]string{manager.launchRouter, "launch-native", string(profile.Key), "antigravity", profile.Home, native, digest}, options...)
 	for i, arg := range launch {
@@ -211,13 +229,16 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 		}
 		options = append(options, "--"+option.name, value)
 	}
+	if len(request.AdditionalDirectories) != 0 && !profile.ExtraDirectories(api.LaunchManaged).Allowed() {
+		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "additional directories are unavailable for this profile")
+	}
 	switch profile.Provider {
 	case agentruntime.ProviderAntigravity:
 		if profile.AccountEmail == "" || request.Parent != nil || request.DelegationModes != nil ||
-			request.DelegatedWorktree != nil || request.NewWorktree || request.ForkFrom != nil || len(request.AdditionalDirectories) != 0 {
+			request.DelegatedWorktree != nil || request.NewWorktree || request.ForkFrom != nil {
 			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "managed antigravity requires a qualified direct subscriber session")
 		}
-		if request.Interactive {
+		if request.RunAs.UsesSelectedLogin() {
 			options = append(options, "--agy-active")
 		} else {
 			account, err := agentruntime.AccountScope(profile)
@@ -292,7 +313,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	}
 	provider := strings.ToLower(profile.Provider.String())
 	checkOptions := options
-	if profile.Provider == agentruntime.ProviderClaude || profile.Provider == agentruntime.ProviderAntigravity && request.Interactive {
+	if profile.Provider == agentruntime.ProviderClaude || profile.Provider == agentruntime.ProviderAntigravity && request.RunAs.UsesSelectedLogin() {
 		checkOptions = append([]string{"--workspace", cwd}, options...)
 	}
 	if request.TrustAdditionalDirs {

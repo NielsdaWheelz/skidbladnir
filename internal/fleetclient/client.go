@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,17 +31,15 @@ const (
 )
 
 type Failure struct {
-	HTTPStatus        int                     `json:"-"`
-	fromGateway       bool                    // decoded from an error response to this request
-	ParentEditAborted bool                    `json:"-"` // the child returned a durable abort for this exact edit
-	ReviewEditor      *api.ReviewEditorResult `json:"-"`
-	PendingGrant      *api.ParentGrant        `json:"-"`
-	Message           string                  `json:"-"`
-	Code              string                  `json:"code"`
-	Reason            string                  `json:"reason,omitempty"`
-	Dispatch          string                  `json:"dispatch"`
-	ActionID          string                  `json:"actionId,omitempty"`
-	Target            Ref                     `json:"target,omitzero"`
+	HTTPStatus   int                     `json:"-"`
+	fromGateway  bool                    // decoded from an error response to this request
+	ReviewEditor *api.ReviewEditorResult `json:"-"`
+	Message      string                  `json:"-"`
+	Code         string                  `json:"code"`
+	Reason       string                  `json:"reason,omitempty"`
+	Dispatch     string                  `json:"dispatch"`
+	ActionID     string                  `json:"actionId,omitempty"`
+	Target       Ref                     `json:"target,omitzero"`
 }
 
 func (failure *Failure) Error() string { return failure.Code }
@@ -178,19 +177,26 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			return client.startManaged(ctx, request)
 		}
 		return client.startTerminal(ctx, request)
-	case "close":
-		plan, failure := client.previewClose(ctx, request)
-		if failure != nil {
-			return Result{Error: failure}
+	case "shell":
+		if request.ShellSource == nil {
+			return Failed("SessionIdentityMismatch", "not_sent")
 		}
-		if len(plan.Targets) > 1 {
-			return success(CloseReport{Proposed: plan.Targets, TerminalOnly: plan.TerminalOnly, Failure: Failed("BranchConfirmationRequired", "not_sent").Error})
+		key, receipt, err := client.ShellFrom(ctx, *request.ShellSource, api.OperationKey{})
+		if receipt.Phase == api.LaunchOpened && err == nil {
+			return success(ObservedLifecycleLaunch(*receipt.Target, "", "", ""))
 		}
-		return success(client.ConfirmClose(ctx, plan))
-	case "set-parent":
-		return client.setParent(ctx, *request.ParentEdit)
-	case "settle-parent":
-		return client.settlePredecessor(ctx, *request.ParentGrant)
+		result := reviewFailure(err)
+		if err == nil {
+			result = Failed("launch_unresolved", "unknown")
+			if receipt.Phase == api.LaunchRefused || receipt.Phase == api.LaunchCanceled {
+				result = Failed("launch_refused", "not_sent")
+			}
+			result.Error.Message = receipt.Reason
+		}
+		if key.Valid() {
+			result.Error.ActionID = key.String()
+		}
+		return result
 	case "reply":
 		return client.reply(ctx, request)
 	}
@@ -276,7 +282,6 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		body["group"] = request.Group.String()
 	case operation == "rename":
 		body["expectedNaming"], body["naming"] = request.ExpectedNaming, request.Naming
-	case operation == "shell":
 	default: // operations on the exact selected pane
 		body["paneId"] = ref.PaneID
 		if ref.Root != "" {
@@ -295,6 +300,13 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		case "stop":
 			if ref.Generation != "" {
 				body["generation"] = ref.Generation
+			}
+			if agent := resolved.observed.Session.Agent; agent != nil {
+				birth := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
+				if !api.ValidPeerForeground(birth) || (ref.Generation == "" && ref.Root == "") {
+					return Failed("TerminalTargetChanged", "not_sent")
+				}
+				body["foreground"] = birth
 			}
 		}
 	}
@@ -349,9 +361,7 @@ func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree
 
 // InventoryMachine reads one gateway directly, without fleet context enrichment.
 func (client *Client) InventoryMachine(ctx context.Context, handle string) Result {
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
-	defer cancel()
-	return client.callMachine(ctx, handle, "list", "", nil)
+	return client.CurrentPeer(ctx, handle)
 }
 
 // callMachine selects the current route for one request to a captured machine.
@@ -398,8 +408,7 @@ func (client *Client) inventoryPeer(ctx context.Context, selected peer) Peer {
 	return Peer{Label: selected.Label, Machine: selected.Machine, Error: result.Error}
 }
 
-// list is the inventory filtered by group, with each remote row's display
-// context: a complete listing waits for every source's enrichment.
+// list filters the current host projections. Remote context is a separate action.
 func (client *Client) list(ctx context.Context, label string, filter *group.Label) Result {
 	result := client.inventory(ctx, Machine{Label: label})
 	if !result.OK {
@@ -412,14 +421,6 @@ func (client *Client) list(ctx context.Context, label string, filter *group.Labe
 			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(row Session) bool { return row.Group != *filter })
 		}
 	}
-	// Each decoded peer owns a distinct session slice; all passes read only the peer headers.
-	var pending sync.WaitGroup
-	for _, peer := range value.Peers {
-		if peer.OK {
-			pending.Go(func() { client.EnrichContexts(ctx, peer.Sessions, value.Peers) })
-		}
-	}
-	pending.Wait()
 	return success(value)
 }
 
@@ -432,7 +433,7 @@ type resolved struct {
 }
 
 // resolve finds a request's target in one inventory of its scope. An exact
-// reference needs no inventory except for info, which reports the row.
+// reference needs no inventory except for info and a stop that captures the current foreground.
 func (client *Client) resolve(ctx context.Context, request Request) (resolved, *Failure) {
 	ref := request.Ref
 	if target := request.ReviewTarget; request.Operation == "answer" && target != nil && ref.IsZero() {
@@ -441,7 +442,7 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 			return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
 		}
 	}
-	if !ref.IsZero() && (request.Operation != "info" || request.WorkID != "") {
+	if !ref.IsZero() && request.Operation != "stop" && (request.Operation != "info" || request.WorkID != "") {
 		selected, ok := client.peerByMachine(ref.Machine)
 		if !ok {
 			return resolved{}, Failed("machine_unknown", "not_sent").Error
@@ -571,7 +572,7 @@ func (client *Client) ResolveTerminal(ctx context.Context, request Request) (Ref
 
 // OpenTerminal dials a captured shell generation. The upgrade must affirm the
 // same binding before the caller can resize the terminal or send input.
-func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget) (*websocket.Conn, *Failure) {
+func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget, size terminal.Resize) (*websocket.Conn, *Failure) {
 	ref := target.Reference
 	if !target.valid() {
 		return nil, Failed("TerminalTargetChanged", "not_sent").Error
@@ -585,14 +586,28 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+selected.Bearer)
 	headers.Set("Skidbladnir-Machine", selected.Machine)
-	headers.Set("Skidbladnir-Session-Identity", ref.IdentityToken)
-	headers.Set(terminal.PaneHeader, ref.PaneID)
 	var binding terminal.Binding = terminal.OwnedBinding(target.Generation)
 	if target.Root != "" {
 		binding = terminal.ImportedBinding(target.Root)
 	}
-	terminal.SetBinding(headers, binding)
-	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+"/v1/sessions/"+ref.TmuxID+"/terminal", &websocket.DialOptions{
+	path := "/v1/sessions/" + ref.TmuxID + "/terminal"
+	var encodedTarget string
+	if target.Live == nil {
+		headers.Set("Skidbladnir-Session-Identity", ref.IdentityToken)
+		headers.Set(terminal.PaneHeader, ref.PaneID)
+		terminal.SetBinding(headers, binding)
+	} else {
+		if !terminal.ValidSize(size.Columns, size.Rows) {
+			return nil, Failed("InvalidRequest", "not_sent").Error
+		}
+		encodedTarget, _ = api.EncodeLifecycleReference(*target.Live)
+		path = "/v2/instances/" + string(target.Live.Address.Instance) + "/terminal"
+		headers.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
+		headers.Set(terminal.TargetHeader, encodedTarget)
+		headers.Set(terminal.ColumnsHeader, strconv.Itoa(size.Columns))
+		headers.Set(terminal.RowsHeader, strconv.Itoa(size.Rows))
+	}
+	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+path, &websocket.DialOptions{
 		HTTPClient: client.http, HTTPHeader: headers, Subprotocols: []string{terminal.PaneProtocol}, CompressionMode: websocket.CompressionDisabled,
 	})
 	if err != nil {
@@ -608,8 +623,11 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 		}
 		return nil, &Failure{Code: "terminal_unavailable", Dispatch: "not_sent"}
 	}
-	if !slices.Equal(response.Header.Values("Sec-WebSocket-Protocol"), []string{terminal.PaneProtocol}) ||
-		!terminal.ConfirmsBinding(response.Header, ref.PaneID, binding) {
+	confirmed := terminal.ConfirmsBinding(response.Header, ref.PaneID, binding)
+	if target.Live != nil {
+		confirmed = slices.Equal(response.Header.Values(terminal.TargetHeader), []string{encodedTarget})
+	}
+	if !slices.Equal(response.Header.Values("Sec-WebSocket-Protocol"), []string{terminal.PaneProtocol}) || !confirmed {
 		connection.CloseNow()
 		return nil, Failed("TerminalTargetChanged", "not_sent").Error
 	}
@@ -736,7 +754,6 @@ var routes = map[string]wireRoute{
 	"terminal_close":       {http.MethodDelete, "/v1/sessions/{id}", true, http.StatusNoContent},
 	"rename":               {http.MethodPatch, "/v1/sessions/{id}", true, http.StatusNoContent},
 	"group":                {http.MethodPut, "/v1/sessions/{id}/group", true, http.StatusNoContent},
-	"shell":                {http.MethodPost, "/v1/sessions/{id}/shell", true, http.StatusCreated},
 	"start":                {http.MethodPost, "/v1/sessions", true, http.StatusCreated},
 }
 
@@ -780,7 +797,11 @@ func (route wireRoute) dispatch() string {
 // exchange performs one authenticated request to the selected machine. Its caller
 // owns the successful document. Dispatch uncertainty belongs here at the transport.
 func (client *Client) exchange(ctx context.Context, target peer, operation string, route wireRoute, body []byte, limit int) ([]byte, *Failure) {
-	response, failure := client.openResponse(ctx, target, operation, route, body, "application/json")
+	return client.exchangeBound(ctx, target, operation, route, body, limit, "")
+}
+
+func (client *Client) exchangeBound(ctx context.Context, target peer, operation string, route wireRoute, body []byte, limit int, binding string) ([]byte, *Failure) {
+	response, failure := client.openBoundResponse(ctx, target, operation, route, body, "application/json", binding)
 	if failure != nil {
 		return nil, failure
 	}
@@ -803,7 +824,7 @@ func (client *Client) exchange(ctx context.Context, target peer, operation strin
 	if err != nil || mediaType != "application/json" {
 		return nil, &Failure{Code: "protocol_error", Dispatch: dispatch, HTTPStatus: response.StatusCode}
 	}
-	if response.StatusCode != route.status {
+	if response.StatusCode != route.status && !(strings.HasPrefix(route.path, "/v2/") && route.status == http.StatusOK && response.StatusCode == http.StatusAccepted) {
 		if failure := decodeFailure(operation, encoded, dispatch, target.Machine); failure != nil {
 			failure.HTTPStatus = response.StatusCode
 			return nil, failure
@@ -814,6 +835,10 @@ func (client *Client) exchange(ctx context.Context, target peer, operation strin
 }
 
 func (client *Client) openResponse(ctx context.Context, target peer, operation string, route wireRoute, body []byte, accept string) (*http.Response, *Failure) {
+	return client.openBoundResponse(ctx, target, operation, route, body, accept, "")
+}
+
+func (client *Client) openBoundResponse(ctx context.Context, target peer, operation string, route wireRoute, body []byte, accept, binding string) (*http.Response, *Failure) {
 	dispatch := "not_sent"
 	if target.Origin == "" || ctx.Err() != nil {
 		return nil, Failed("unavailable", dispatch).Error
@@ -830,7 +855,13 @@ func (client *Client) openResponse(ctx context.Context, target peer, operation s
 	request.Header.Set("Authorization", "Bearer "+target.Bearer)
 	request.Header.Set("Skidbladnir-Machine", target.Machine)
 	request.Header.Set("Accept", accept)
+	if binding != "" {
+		request.Header.Set(terminal.TargetHeader, binding)
+	}
 	request.Header.Set(api.PassageProtocolHeader, api.PassageProtocol)
+	if strings.HasPrefix(route.path, "/v2/") {
+		request.Header.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
+	}
 	if !client.LegacyStatus {
 		request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)
 	}
@@ -839,7 +870,7 @@ func (client *Client) openResponse(ctx context.Context, target peer, operation s
 	}
 	dispatch = route.dispatch()
 	httpClient := *client.http
-	if operation == "review_held" || operation == "workspace-trust" {
+	if operation == "review_held" || operation == "workspace-trust" || operation == "current-watch" {
 		httpClient.Timeout = 0 // the caller supplies the request deadline
 	}
 	response, err := httpClient.Do(request)
@@ -879,7 +910,7 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 		}
 		failure.ReviewEditor = &editor
 	}
-	if target := envelope.Target; target != nil && (operation == "start" || operation == "shell") {
+	if target := envelope.Target; target != nil && operation == "start" {
 		ref := Reference{Machine: machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 		if !ref.valid() {
 			return nil
@@ -967,6 +998,9 @@ func (result Result) ExitCode(operation string) int {
 		}
 		return 0
 	case ManagedLaunch:
+		if value.FirstInputID != "" && (value.FirstInput == nil || value.FirstInput.State != api.NativeInputAccepted) {
+			return 1
+		}
 		if (value.State != "created" && value.State != "reattached") || value.AdmissionFailure != nil {
 			return 1
 		}
@@ -1019,10 +1053,6 @@ func (result Result) ExitCode(operation string) int {
 		}
 	case "send", "reply", "text", "keys", "stop":
 		if result.Value.(api.WriteResult).Outcome == "unknown" {
-			return 1
-		}
-	case "close":
-		if !result.Value.(CloseReport).Complete() {
 			return 1
 		}
 	case "wait":

@@ -22,11 +22,13 @@ internal data class RetainedConversation(
     val readRevision: String? = null,
     val deleteArchived: Boolean = false,
     val lifecycle: ConversationVisibility? = null,
+    val nativePrior: LifecycleOperationKey? = null,
 ) {
     val title get() = label(name) ?: "Unnamed conversation"
 
     val detail get() = listOfNotNull(
         if (archived) "Archived" else lifecycle?.label ?: "Retained",
+        if (nativePrior != null) "native terminal" else null,
         threadDiscriminator,
         if (pinned == true) "Pinned" else null,
         if (read == false) "Unread" else null,
@@ -100,21 +102,30 @@ internal data class ForgeConversationScope(
     val profile: ProfileKey,
     val provider: AgentProvider,
     val account: String,
+    val mode: LaunchMode,
+    val nativeAvailable: Boolean,
 ) {
     fun accepts(row: RetainedConversation): Boolean =
         row.conversation.provider == provider.name && row.conversation.account == account &&
             row.conversation.thread.isNotBlank() && row.cwd.startsWith('/') &&
             WorkingDirectoryPath.parse(row.cwd) != null &&
+            (row.nativePrior == null || provider == AgentProvider.Antigravity) &&
             (!row.archived || provider == AgentProvider.Codex || row.lifecycle?.state == "archived")
+
+    fun canReopen(row: RetainedConversation): Boolean = accepts(row) &&
+        if (row.nativePrior == null) mode == LaunchMode.Managed else nativeAvailable && !row.archived
 }
 
 internal fun ForgeForm.conversationScope(machine: MachineState?, allowCached: Boolean = false): ForgeConversationScope? {
     val launch = launch as? LaunchChoice.Agent ?: return null
+    if (launch.enrollmentScope == null) return null
     val handle = machineHandle ?: return null
     if (machine?.machine?.handle != handle || !machine.canMutate && !(allowCached && machine.access == MachineAccess.Ready && machine.inventory is InventoryState.Stale && machine.inventory.cause == GatewayFailure.Transport)) return null
     val profile = machine.inventory.lastSnapshot()?.profiles?.singleOrNull { it.key == launch.profile } ?: return null
-    if (!managed || !profile.managed) return null
-    return ForgeConversationScope(handle, profile.key, profile.provider ?: return null, profile.retainedAccountScope ?: return null)
+    val provider = profile.provider ?: return null
+    if (launch !in profile.launches || launch.mode == LaunchMode.Native && provider != AgentProvider.Antigravity) return null
+    return ForgeConversationScope(handle, profile.key, provider, profile.retainedAccountScope ?: return null,
+        launch.mode, profile.launch(LaunchMode.Native) in profile.launches)
 }
 
 internal fun ForgeForm.conversationDirectoryFilter(): String? = WorkingDirectoryPath.parse(cwd)?.encoded
@@ -154,10 +165,11 @@ internal fun ForgeState.selectConversation(request: ForgeConversationRequest, ro
     val page = (picker.result as? GatewayResult.Success)?.value ?: return this
     val offered = if (request.worktrees) page.worktrees.orEmpty().any { it.state == "resumable" && it.owner == row }
         else row in page.conversations
-    if (picker.request !== request || !offered) return this
+    if (picker.request !== request || !offered || !request.scope.canReopen(row)) return this
     return copy(
-        form = form.copy(launch = form.launch, retained = row, newWorktree = false, scratch = false, scopedDefaults = null, options = null),
-        workspaceTrust = workspaceTrust.takeIf { row == form.retained },
+        form = if (row.nativePrior != null) form.copy(retained = row)
+            else form.copy(retained = row, newWorktree = false, scratch = false, scopedDefaults = null, options = null),
+        workspaceTrust = workspaceTrust.takeIf { row.nativePrior == null && row == form.retained },
         failure = ForgeFailure.None,
         surface = ForgeSurface.Form,
     )

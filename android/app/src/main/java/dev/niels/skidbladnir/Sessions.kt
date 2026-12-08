@@ -3,6 +3,7 @@ package dev.niels.skidbladnir
 import java.time.DateTimeException
 import java.time.Instant
 import java.util.UUID
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -12,6 +13,7 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonClassDiscriminator
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
 @Serializable(with = AgentProviderSerializer::class)
@@ -28,6 +30,35 @@ internal object AgentProviderSerializer : KSerializer<AgentProvider> {
 
 internal enum class LaunchMode(val wire: String) { Native("native"), Managed("managed") }
 
+internal enum class WorkspacePlacement(val wire: String) {
+    Folder("folder"), Scratch("scratch"), Worktree("worktree"),
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+internal sealed interface ExtraDirectoryCapability {
+    @Serializable data object Empty
+    @Serializable data class Reason(val reason: String)
+    @Serializable @SerialName("allowed") data class Allowed(val value: Empty) : ExtraDirectoryCapability
+    @Serializable @SerialName("unavailable") data class Unavailable(val value: Reason) : ExtraDirectoryCapability
+}
+
+@Serializable internal enum class LaunchAccessPolicy {
+    @SerialName("provider_settings") ProviderSettings,
+    @SerialName("sandboxed_review") SandboxedReview,
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+internal sealed interface LaunchAccess {
+    @Serializable data class Levels(val levels: List<String>)
+    @Serializable data class Policy(val policy: LaunchAccessPolicy)
+    @Serializable @SerialName("selectable") data class Selectable(val value: Levels) : LaunchAccess
+    @Serializable @SerialName("fixed") data class Fixed(val value: Policy) : LaunchAccess
+}
+
 @Serializable internal data class ProfileChoice(
     val key: ProfileKey,
     val label: String,
@@ -36,10 +67,14 @@ internal enum class LaunchMode(val wire: String) { Native("native"), Managed("ma
     val accountScope: String? = null,
     val managedAccountScope: String? = null,
     val unavailable: Map<String, String> = emptyMap(),
+    val placements: Map<String, List<String>> = emptyMap(),
+    val extraDirectories: Map<String, ExtraDirectoryCapability> = emptyMap(),
+    val access: Map<String, LaunchAccess> = emptyMap(),
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
+    fun launch(mode: LaunchMode) = LaunchChoice.Agent(key, mode, accountScope)
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
-        LaunchMode.entries.filter { it.wire in interfaces && (it == LaunchMode.Native || provider != null) }.map { LaunchChoice.Agent(key, it) }
+        LaunchMode.entries.filter { it.wire in interfaces && (it == LaunchMode.Native || provider != null) }.map(::launch)
     val managed get() = LaunchMode.Managed.wire in interfaces && provider != null && provider != AgentProvider.Unsupported
 }
 
@@ -52,6 +87,7 @@ internal fun profileReadiness(reason: String): String = when (reason) {
     "worker_unavailable" -> "managed worker unavailable"
     "settings_missing" -> "managed settings missing"
     "settings_invalid" -> "managed settings invalid"
+    "workspace_placement_unavailable" -> "Choose an existing folder."
     "workspace_untrusted" -> "workspace trust required"
     "account_unverified" -> "subscriber identity unverified"
     else -> "unavailable"
@@ -186,17 +222,22 @@ internal sealed interface TerminalBinding {
     val connection: RemoteConnection? = null,
     val open: SessionOpen,
     val rawPanes: List<RawPane> = emptyList(),
+    @kotlinx.serialization.Transient val lifecycleTargets: List<LifecycleLiveTarget> = emptyList(),
     val managedCloseUnqualified: Boolean = false,
 ) {
     val nativeStatus: NativeStatus? get() = terminalStatus?.native?.takeIf {
         terminalStatus.source == "native" && terminalStatus.reason == "recognized" && agent?.provider == AgentProvider.Antigravity
     }
     val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
+    val managedLiveTarget: LifecycleLiveTarget? get() = lifecycleTargets.singleOrNull {
+        it.binding is LifecycleBinding.Managed && it.binding.conversation == conversationId
+    }
+
     /** A managed agent renders its conversation; other panes stay terminals. */
     val managed: Boolean get() =
         open.kind == "managed" && open.target?.managed == true && tmuxId.isEmpty() && identityToken.isEmpty() && activePaneId.isEmpty() &&
-            agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL &&
-            agent.provider != AgentProvider.Unsupported
+            (managedLiveTarget != null || agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL &&
+                agent.provider != AgentProvider.Unsupported)
     val direct: Boolean get() = open.kind == "direct" && agent == null && connection == null && rawPanes.isEmpty() &&
         open.target?.let { !it.root.isNullOrBlank() && it == BranchTarget(tmuxId, identityToken, activePaneId, it.root) } == true && open.paneId == null && open.generation == null
     fun terminalBinding(pane: RawPane?): TerminalBinding? = when {
@@ -245,6 +286,12 @@ internal sealed interface TerminalBinding {
 internal data class SessionTarget(val machineHandle: MachineHandle, val session: TmuxSession) {
     val lifetime: SessionLifetime get() = session.lifetime(machineHandle)
 
+    fun lifecycleTarget(rawPane: RawPane? = session.terminalPane): LifecycleLiveTarget? {
+        if (rawPane == null) session.managedLiveTarget?.let { return it.takeIf { it.address.host == machineHandle } }
+        val pane = session.terminalBinding(rawPane) ?: return null
+        return session.lifecycleTargets.singleOrNull { it.address.host == machineHandle && it.matches(session, pane) }
+    }
+
     fun sameLifetime(other: SessionTarget): Boolean =
         machineHandle == other.machineHandle && session.sameLifetime(other.session)
 }
@@ -252,9 +299,11 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
 @Serializable internal data class SessionsResponse(
     val machine: MachineSummary,
     @Serializable(with = InstantSerializer::class) val observedAt: Instant,
-    val recovery: WorkspaceRecovery,
+    val recovery: WorkspaceRecovery?,
     val profiles: List<ProfileChoice>,
     val sessions: List<TmuxSession>,
+    @kotlinx.serialization.Transient val lifecycleRevision: LifecycleCurrentRevision? = null,
+    @kotlinx.serialization.Transient val lifecycleAuthority: LifecycleAuthority? = null,
 ) {
     val sessionsByTmuxId by lazy { sessions.sortedWith(compareBy<TmuxSession> { it.conversationId != null }
         .thenBy { it.tmuxId.removePrefix("$").toBigIntegerOrNull() }.thenBy { it.conversationId }) }
@@ -276,8 +325,6 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
     @Serializable(with = InstantSerializer::class) val savedAt: Instant? = null,
     val notice: RecoveryNotice? = null,
 )
-
-@Serializable private data class WireCreatedSession(val session: TmuxSession)
 
 private val profileKey = Regex("[a-z][a-z0-9_-]{0,31}")
 private val tmuxSessionId = Regex("\\$[0-9]+")
@@ -311,9 +358,6 @@ internal fun decodeSessionsResponse(encoded: String): SessionsResponse {
     require(inventory.sessions.all { it.validInventoryAddress() && ids.add(it.conversationId ?: it.tmuxId) }) { "invalid session address" }
     return inventory
 }
-
-internal fun decodeCreatedSession(encoded: String): TmuxSession =
-    productJson.decodeFromString<WireCreatedSession>(encoded).session
 
 internal object InstantSerializer : KSerializer<Instant> {
     override val descriptor = PrimitiveSerialDescriptor("dev.niels.skidbladnir.Instant", PrimitiveKind.STRING)

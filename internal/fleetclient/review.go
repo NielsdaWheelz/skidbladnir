@@ -5,12 +5,57 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
+
+func (client *Client) ReviewLivePage(ctx context.Context, target api.LiveTarget, request api.ReviewPageRequest, page *api.ReviewPage) error {
+	binding, managed := target.Binding.(api.ManagedBinding)
+	if !managed {
+		return Failed("invalid_input", "not_sent").Error
+	}
+	peer, ok := client.peerByMachine(target.Address.Host)
+	if !ok {
+		return Failed("machine_unknown", "not_sent").Error
+	}
+	exact, err := api.EncodeLifecycleReference(target)
+	if err != nil {
+		return Failed("invalid_input", "not_sent").Error
+	}
+	body, err := api.EncodeJSON(request)
+	if err != nil || len(body) > MaximumInputBytes {
+		return Failed("invalid_input", "not_sent").Error
+	}
+	route := wireRoute{method: http.MethodPost, path: "/v2/instances/" + string(target.Address.Instance) + "/review-pages", status: http.StatusOK}
+	response, failure := client.openBoundResponse(ctx, peer, "managed-visit", route, body, "application/json", exact)
+	if failure != nil {
+		return failure
+	}
+	defer response.Body.Close()
+	limit := api.PromptResponseLimit + 1
+	data, err := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
+	if err != nil || len(data) > limit {
+		return Failed("unavailable", "not_sent").Error
+	}
+	if response.StatusCode != http.StatusOK {
+		if failure := decodeFailure("managed-visit", data, "not_sent", peer.Machine); failure != nil {
+			return failure
+		}
+		return Failed("protocol_error", "not_sent").Error
+	}
+	if json.Unmarshal(data, page) != nil {
+		return Failed("protocol_error", "not_sent").Error
+	}
+	if page.Epoch != binding.Epoch || page.Conversation == nil || page.Conversation.Thread != binding.Conversation ||
+		page.Conversation.Account != binding.Account.Scope() || page.Session != (api.SessionRef{Machine: target.Address.Host, ConversationID: binding.Conversation}) {
+		return Failed("SessionIdentityMismatch", "not_sent").Error
+	}
+	return nil
+}
 
 // Review exchanges one document with its named owner. Callers keep the exact
 // action id across a lost response and reconcile at the destination before resuming.
@@ -58,9 +103,6 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		read = pull.Operation == ""
 	}
 	route := wireRoute{method: method, path: path, write: !read, status: http.StatusOK}
-	if _, run := in.(api.ReviewShellRun); run {
-		route.status = http.StatusCreated
-	}
 	if out == nil {
 		route.status = http.StatusNoContent
 	}

@@ -123,39 +123,48 @@ func (client Client) AttachPane(lifetime, startup context.Context, workspace Pan
 	return nil, err
 }
 
-func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget, touch bool) ([]string, error) {
+// Pair the server's spawn serial with its pane pid before consulting the
+// kernel birth. Once sampled, only this serial may authorize the queued act.
+func (client Client) paneSpawn(ctx context.Context, target PaneTarget) (window, serial string, err error) {
 	fields := inventoryFields("window_id", "pane_id", "pane_pid", "pane_spawn_serial", "session_name")
 	server, data, err := client.batch(ctx, commandText("display-message", "-p", "-t", target.PaneID, fields))
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 	if server != target.Server || len(data) == 0 {
-		return nil, ErrTargetChanged
+		return "", "", ErrTargetChanged
 	}
 	f, rest, err := parseInventoryFields(data, 5, "pane_attachment")
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 	pid, pidErr := strconv.Atoi(f[2])
 	if len(rest) != 0 || !ValidID(f[0], '@') || f[1] != target.PaneID || pidErr != nil || pid < 1 {
-		return nil, ErrTargetChanged
+		return "", "", ErrTargetChanged
 	}
 	if target.Generation != "" && f[4] != target.Generation || target.ProcessID != 0 && pid != target.ProcessID {
-		return nil, ErrTargetChanged
+		return "", "", ErrTargetChanged
 	}
 	if !target.originalProcess() {
-		return nil, ErrTargetChanged
+		return "", "", ErrTargetChanged
 	}
-	serial := f[3]
+	if f[3] != "" && !positivePattern.MatchString(f[3]) {
+		return "", "", WorkspaceProtocolInvalid
+	}
+	return f[0], f[3], nil
+}
+
+func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget, touch bool) ([]string, error) {
+	window, serial, err := client.paneSpawn(ctx, target)
+	if err != nil {
+		return nil, err
+	}
 	if serial == "" {
-		// Probe with the exact guarded open on a running server even when its
-		// observation lacks the pane-client format. Zero cannot bind.
+		// Probe the guarded command even when its format is absent. Zero cannot bind.
 		serial = "0"
-	} else if !positivePattern.MatchString(serial) {
-		return nil, WorkspaceProtocolInvalid
 	}
-	binding := target.SessionID + ":" + f[0] + "." + target.PaneID
-	epoch := strings.Join([]string{server.PID, server.StartTime, server.Epoch}, "|")
+	binding := target.SessionID + ":" + window + "." + target.PaneID
+	epoch := strings.Join([]string{target.Server.PID, target.Server.StartTime, target.Server.Epoch}, "|")
 	args := []string{"RGB", "attach-pane", "-t", binding, "-s", serial, "-e", epoch}
 	if touch {
 		args = append(args, "-T")

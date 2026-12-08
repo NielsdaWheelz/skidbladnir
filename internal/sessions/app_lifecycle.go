@@ -14,6 +14,20 @@ import (
 
 var ErrAppLifecycleUnknown = errors.New("conversation change unconfirmed")
 
+var ErrAppLifecycleWriterLive = errors.New("close this session and wait for confirmed retirement first")
+
+// SetAppHistoryWriterGuard binds indexed custody before the gateway serves requests.
+func (m *Manager) SetAppHistoryWriterGuard(check func(context.Context, string) error) {
+	m.appHistoryCustody = check
+}
+
+func (m *Manager) requireRetiredAppWriter(ctx context.Context, thread string) error {
+	if m.appHistoryCustody == nil {
+		return ErrRetainedUnavailable
+	}
+	return m.appHistoryCustody(ctx, thread)
+}
+
 func (m *Manager) lifecycleCatalog(ctx context.Context, target map[string]any, out any) error {
 	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "lifecycle": target})
 	if err != nil {
@@ -97,6 +111,12 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 	if request == nil {
 		return api.AppLifecycleReceipt{}, os.ErrNotExist
 	}
+	retires := request.Operation == "archive" || request.Operation == "delete" || request.Operation == "settle"
+	if retires {
+		if err := m.requireRetiredAppWriter(ctx, thread); err != nil {
+			return out, err
+		}
+	}
 	owner, err := m.CurrentConversation(ctx, thread)
 	if err != nil && request.Selection != nil && (request.Operation == "pin" || request.Operation == "archive") {
 		// A native-only picker selection first acquires an app record. Nothing opens the journal for writing.
@@ -143,6 +163,9 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 			return out, err
 		}
 	}
+	if retires && writer != nil {
+		return out, ErrAppLifecycleWriterLive
+	}
 	var sides []managedworker.ArchiveSide
 	if request.Operation == "archive" || request.Operation == "delete" {
 		if request.Operation == "archive" && delegating[thread] {
@@ -159,16 +182,21 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 			}
 			target := api.AgentConversation{Provider: bound.Provider, Account: bound.Account, Thread: child}
 			side := managedworker.ArchiveSide{Delegating: delegating[child], Thread: child, Native: bound.Native, Account: bound.Account}
-			if present {
+			if err := m.requireRetiredAppWriter(ctx, child); errors.Is(err, ErrAppLifecycleWriterLive) {
+				side.Blocked = err.Error()
+			} else if err != nil {
+				return out, err
+			}
+			if present && side.Blocked == "" {
 				live, err := m.liveConversation(ctx, target, nil, "")
 				if err != nil {
 					return out, err
 				}
 				if live != nil {
-					side.Socket = live.Socket
+					side.Blocked = ErrAppLifecycleWriterLive.Error()
 				}
 			}
-			if side.Socket == "" && !m.dormantConversation(ctx, target) {
+			if side.Blocked == "" && !m.dormantConversation(ctx, target) {
 				return out, errors.New("an attached side chat has an unresolved writer")
 			}
 			sides = append(sides, side)
@@ -186,25 +214,10 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 			ctx = m.recovery.owner
 		}
 	}
-	// Existing native pins also protect a saved conversation from automatic settlement.
-	if auto != nil && writer != nil && owner.Provider == agentruntime.ProviderCodex.String() {
-		profile, ok := m.Profile(agentruntime.ProfileKey(owner.Profile))
-		if !ok {
-			return out, ErrRetainedUnavailable
-		}
-		page, err := m.readAgentConversations(ctx, profile, owner.CWD, "", thread)
-		if err != nil || page.Truncated || len(page.Conversations) != 1 {
-			return out, ErrRetainedUnavailable
-		}
-		row := page.Conversations[0]
-		if row.Conversation != selected || row.NativeArchived || row.Pinned != nil && *row.Pinned {
-			return out, errRetainedChanged
-		}
-	}
 	if writer != nil {
-		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request, SettlementSnapshot: auto, ArchiveSides: sides, ArchiveDelegating: delegating[thread]})
+		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request})
 		if err != nil {
-			// A writer may have stopped after durably recording settlement and before its reply.
+			// A writer can lose its reply after durably recording the change.
 			var prior api.AppLifecycleReceipt
 			if m.lifecycleCatalog(ctx, map[string]any{"thread": thread, "id": id}, &prior) == nil && prior.ID == id && prior.Thread == thread {
 				return prior, nil

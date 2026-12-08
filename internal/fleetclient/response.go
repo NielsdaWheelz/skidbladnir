@@ -30,6 +30,7 @@ type ExecutionContext struct {
 }
 type Session struct {
 	unqualifiedAgent bool
+	LiveTargets      []api.LiveTarget   `json:"liveTargets,omitempty"`
 	Open             api.SessionOpen    `json:"open"`
 	TerminalStatus   api.TerminalStatus `json:"terminalStatus"`
 	ActivePaneID     string             `json:"activePaneId"`
@@ -55,16 +56,18 @@ type Session struct {
 }
 
 type Peer struct {
-	TerminalUnavailable bool          `json:"terminalUnavailable,omitempty"`
-	Label               string        `json:"label"`
-	Machine             string        `json:"machine"`
-	OK                  bool          `json:"ok"`
-	ObservedAt          time.Time     `json:"observedAt"`
-	ReceivedAt          time.Time     `json:"-"`
-	Profiles            []api.Profile `json:"profiles"`
-	Sessions            []Session     `json:"sessions"` // stable numeric tmux id order
-	Recovery            *api.Recovery `json:"recovery"`
-	Error               *Failure      `json:"error,omitempty"`
+	Current             *api.CurrentRevision  `json:"current,omitempty"`
+	LifecycleAuthority  *api.HostCapabilities `json:"lifecycleAuthority,omitempty"`
+	TerminalUnavailable bool                  `json:"terminalUnavailable,omitempty"`
+	Label               string                `json:"label"`
+	Machine             string                `json:"machine"`
+	OK                  bool                  `json:"ok"`
+	ObservedAt          time.Time             `json:"observedAt"`
+	ReceivedAt          time.Time             `json:"-"`
+	Profiles            []api.Profile         `json:"profiles"`
+	Sessions            []Session             `json:"sessions"` // stable numeric tmux id order
+	Recovery            *api.Recovery         `json:"recovery,omitempty"`
+	Error               *Failure              `json:"error,omitempty"`
 }
 
 // A failed peer can retain a stale desktop snapshot. Only an accepted
@@ -100,24 +103,25 @@ type ObservedSession struct {
 
 // StartResult keeps creation and optional terminal input as independent facts.
 type StartResult struct {
-	NativeArchiveRestored bool               `json:"nativeArchiveRestored,omitempty"`
-	LaunchID              string             `json:"launchId,omitempty"`
-	LaunchReason          string             `json:"launchReason,omitempty"`
-	InspectionRef         Ref                `json:"inspectionRef,omitzero"`
-	InputID               string             `json:"inputId,omitempty"`
-	Input                 *api.ReviewReceipt `json:"input,omitempty"`
-	Label                 string             `json:"label"`
-	Machine               string             `json:"machine"`
-	Creation              string             `json:"creation"`
-	Prompt                string             `json:"prompt"`
-	Task                  string             `json:"task,omitempty"`               // a delegated task's state at the parent gateway
-	NativeTaskAdmitted    bool               `json:"nativeTaskAdmitted,omitempty"` // durable native task and confirmed child birth
-	ReplyAddressIncluded  *bool              `json:"replyAddressIncluded,omitempty"`
-	Target                Ref                `json:"target,omitzero"`
-	Handle                string             `json:"handle,omitempty"`
-	Terminal              *ObservedSession   `json:"terminal,omitempty"`
-	Failure               *Failure           `json:"failure,omitempty"`
-	AdmissionFailure      *Failure           `json:"admissionFailure,omitempty"`
+	NativeArchiveRestored bool                         `json:"nativeArchiveRestored,omitempty"`
+	LaunchID              string                       `json:"launchId,omitempty"`
+	LaunchReason          string                       `json:"launchReason,omitempty"`
+	InspectionRef         Ref                          `json:"inspectionRef,omitzero"`
+	InputID               string                       `json:"inputId,omitempty"`
+	Input                 *api.ReviewReceipt           `json:"input,omitempty"`
+	FirstInput            *api.NativeFirstInputReceipt `json:"firstInput,omitempty"`
+	Label                 string                       `json:"label"`
+	Machine               string                       `json:"machine"`
+	Creation              string                       `json:"creation"`
+	Prompt                string                       `json:"prompt"`
+	Task                  string                       `json:"task,omitempty"`               // a delegated task's state at the parent gateway
+	NativeTaskAdmitted    bool                         `json:"nativeTaskAdmitted,omitempty"` // durable native task and confirmed child birth
+	ReplyAddressIncluded  *bool                        `json:"replyAddressIncluded,omitempty"`
+	Target                Ref                          `json:"target,omitzero"`
+	Handle                string                       `json:"handle,omitempty"`
+	Terminal              *ObservedSession             `json:"terminal,omitempty"`
+	Failure               *Failure                     `json:"failure,omitempty"`
+	AdmissionFailure      *Failure                     `json:"admissionFailure,omitempty"`
 }
 
 type GroupResult struct {

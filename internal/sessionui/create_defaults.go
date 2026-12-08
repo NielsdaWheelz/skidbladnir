@@ -17,6 +17,11 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
+type reviewedLaunchOptions struct {
+	api.NewThreadSelection
+	revision, host, cwd string
+}
+
 type draftDefaults struct {
 	host, cwd, profile string
 	page               api.NewThreadDefaults
@@ -94,7 +99,7 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 			return nil
 		}
 		if r.saved {
-			m.form.defaults = nil
+			m.form.options, m.form.defaults = nil, nil
 			m.receipt("new-thread defaults saved")
 			return nil
 		}
@@ -108,6 +113,17 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 		m.fail(reviewError(r.err))
 		return nil
 	}
+	if r.page.Unavailable != "" {
+		m.form.defaults = nil
+		m.fail(displaytext.SingleLine(r.page.Unavailable))
+		return nil
+	}
+	s := r.page.Effective.Selection
+	if !api.ValidSHA256(r.page.DefaultsRevision) || s == nil || s.Profile != v.profile || s.Account != m.draftProfile().AccountScope {
+		m.form.defaults = nil
+		m.fail("selected profile account changed · choose it again")
+		return nil
+	}
 	v.page, v.editor = r.page, &newThreadEditor{}
 	m.seedDefaultEditor()
 	return m.previewCompaction()
@@ -117,8 +133,18 @@ var defaultEditorOrder = []int{0, 1, 6, 2, 3, 4, 5, 7}
 
 var defaultScopes = []string{"this launch", "project default", "machine default"}
 
+func readNewThreadDefaults(ctx context.Context, client *fleetclient.Client, host, cwd, profile string) (api.NewThreadDefaults, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	q := url.Values{"cwd": {cwd}, "profile": {profile}}
+	var page api.NewThreadDefaults
+	err := client.Review(ctx, host, http.MethodGet, "/v1/new-thread-defaults?"+q.Encode(), nil, &page)
+	return page, err
+}
+
 func (m *model) openNewThreadEditor() tea.Cmd {
-	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.agent().profile}
+	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.agent().profile,
+		editor: &newThreadEditor{waiting: true}}
 	m.form.defaults = v
 	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
@@ -218,7 +244,7 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 			v.chooseModel(cycleChoice(append([]string{""}, e.models...), e.model, dir))
 		}
 	case 4:
-		e.permission = cycleChoice(append([]string{""}, api.PermissionLabels[:]...), e.permission, dir)
+		e.permission = cycleChoice(append([]string{""}, m.editorProfile().Access[api.LaunchManaged].Levels()...), e.permission, dir)
 	case 5:
 		e.suggestedPrompts = !e.suggestedPrompts
 	}
@@ -249,7 +275,12 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 		return nil
 	}
 	if e.scope == 0 {
-		m.form.options, m.form.defaults = s, nil
+		if s == nil || s.Profile != v.profile || s.Account != m.draftProfile().AccountScope {
+			v.problem = "choose the enrolled profile for this launch"
+			return nil
+		}
+		m.form.options = &reviewedLaunchOptions{NewThreadSelection: *s, revision: v.page.DefaultsRevision, host: v.host, cwd: v.cwd}
+		m.form.defaults = nil
 		return nil
 	}
 	cwd := v.cwd
@@ -364,20 +395,20 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 }
 
 func (m *model) editorClaudeProfile() bool {
-	return m.editorProvider() == "Claude"
+	return m.editorProfile().Provider == "Claude"
 }
 
-func (m *model) editorProvider() string {
+func (m *model) editorProfile() api.Profile {
 	e := m.form.defaults.editor
 	peer := m.draftPeer()
 	if peer != nil && peer.OK && api.ValidSHA256(e.account) {
 		for _, p := range peer.Profiles {
 			if p.Supports(api.LaunchManaged) && p.Key == e.profile && p.AccountScope == e.account {
-				return p.Provider
+				return p
 			}
 		}
 	}
-	return ""
+	return api.Profile{}
 }
 
 func (m *model) previewCompaction() tea.Cmd {
@@ -450,7 +481,14 @@ func (m *model) compactionWindow(save bool) tea.Cmd {
 func (m *model) newThreadEditorKeys() []key {
 	v := m.form.defaults
 	e := v.editor
+	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
+		m.form.defaults = nil
+		return nil
+	}}
 	if e.waiting {
+		if v.page.DefaultsRevision == "" {
+			return []key{back}
+		}
 		return nil
 	}
 	if w := e.window; w != nil && w.open {
@@ -483,7 +521,7 @@ func (m *model) newThreadEditorKeys() []key {
 		for {
 			order := defaultEditorOrder
 			e.field = order[(slices.Index(order, e.field)+len(order)+delta)%len(order)]
-			if (e.field != 1 || e.scope != 0) && (e.field != 4 || e.scope != 0 && m.editorProvider() != "Antigravity") && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
+			if (e.field != 1 || e.scope != 0) && (e.field != 4 || e.scope != 0 && len(m.editorProfile().Access[api.LaunchManaged].Levels()) > 0) && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
 				break
 			}
 		}
@@ -501,7 +539,7 @@ func (m *model) newThreadEditorKeys() []key {
 		}
 	}
 	keys := []key{
-		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.editor = nil; return nil }},
+		back,
 		{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
 		{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return step(-1) }},
 		apply,
@@ -543,6 +581,9 @@ func (m *model) newThreadEditorKeys() []key {
 func (m *model) newThreadEditorLines(width int) []line {
 	v := m.form.defaults
 	e := v.editor
+	if e.waiting && v.page.DefaultsRevision == "" {
+		return []line{{{text: "reading new-thread settings…", role: quietRole}}}
+	}
 	if w := e.window; w != nil && w.open {
 		value := cmp.Or(w.text, "use profile default")
 		if w.saved == nil && !w.check {
@@ -566,8 +607,13 @@ func (m *model) newThreadEditorLines(width int) []line {
 	}
 	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, "new conversations", ""}
 	rows := []line{{{text: "new-thread settings", bold: true}}}
+	access := m.editorProfile().Access[api.LaunchManaged]
 	for _, i := range defaultEditorOrder {
 		label := labels[i]
+		if i == 4 && access.FixedPolicy() == api.AccessSandboxedReview {
+			rows = append(rows, sessionFormField(label, "sandboxed · tool review required", width, false, false, false))
+			continue
+		}
 		if i == 6 {
 			if !m.editorClaudeProfile() {
 				continue
@@ -589,7 +635,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 				}
 			}
 		}
-		if i == 1 && e.scope == 0 || i == 4 && (e.scope == 0 || m.editorProvider() == "Antigravity") || i == 5 && e.scope != 2 {
+		if i == 1 && e.scope == 0 || i == 4 && (e.scope == 0 || len(access.Levels()) == 0) || i == 5 && e.scope != 2 {
 			continue
 		}
 		if i == 7 {

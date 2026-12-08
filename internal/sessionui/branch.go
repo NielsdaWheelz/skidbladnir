@@ -1,12 +1,14 @@
 package sessionui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 )
@@ -15,7 +17,6 @@ type closePhase uint8
 
 const (
 	closeAskOne closePhase = iota
-	closeChecking
 	closeAskAll
 	closeSending
 	closeSettled
@@ -23,6 +24,7 @@ const (
 
 // The first yes covers the selected session. A larger plan needs its own yes.
 type branchDialog struct {
+	lifecycle   *lifecycleCloseDialog
 	phase       closePhase
 	operation   statusOperation
 	source      browserRowKey
@@ -34,12 +36,6 @@ type branchDialog struct {
 	offset      int
 	onCancel    func() tea.Cmd
 	reader      *passageView
-}
-
-type branchPreviewMsg struct {
-	dialog  *branchDialog
-	plan    fleetclient.ClosePlan
-	failure *fleetclient.Failure
 }
 
 type branchClosedMsg struct {
@@ -72,53 +68,15 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 		return nil
 	}
 	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, actor: actor, terminal: terminal, reader: m.managed}
+	if err := m.bindCloseSelection(d); err != nil {
+		m.fail(err.Error())
+		return nil
+	}
 	m.fold = fold{kind: foldBranch, branch: d}
 	return d
 }
 
 const managedCloseUnqualified = "safe close is unavailable for this managed session"
-
-func (m *model) onPreview(msg branchPreviewMsg) tea.Cmd {
-	d := msg.dialog
-	if d.phase != closeChecking {
-		return nil
-	}
-	if msg.failure == nil && len(msg.plan.Targets) == 0 {
-		msg.failure = fleetclient.Failed("BranchChanged", "not_sent").Error
-	}
-	if msg.failure == nil {
-		root := msg.plan.Targets[len(msg.plan.Targets)-1]
-		if root.Managed != d.actor || !root.Ref.SessionEqual(d.request.Ref) || d.terminal == nil && root.Ref != d.request.Ref {
-			msg.failure = fleetclient.Failed("TerminalTargetChanged", "not_sent").Error
-		}
-	}
-	if msg.failure != nil {
-		failure := *msg.failure
-		failure.Dispatch = "not_sent" // preview only reads
-		return m.onBranchClosed(branchClosedMsg{d, fleetclient.CloseReport{Failure: &failure}})
-	}
-	d.plan = &msg.plan
-	if len(msg.plan.Targets) == 1 {
-		return m.dispatchClose(d)
-	}
-	if m.closing == d {
-		m.closing = nil
-		if m.fold.branch == d {
-			m.busy = false
-		}
-	}
-	delete(m.status.outstanding, d.operation)
-	if d.here(m) {
-		d.phase = closeAskAll
-	} else {
-		m.status.finish(d.operation, nil)
-		d.phase = closeSettled
-		if m.fold.branch == d {
-			m.fold = fold{}
-		}
-	}
-	return nil
-}
 
 func (d *branchDialog) here(m *model) bool {
 	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != m.managed {
@@ -137,7 +95,22 @@ func (d *branchDialog) body(capacity, width int) (lines []line, namedTarget bool
 	if d.phase != closeAskAll || capacity < 1 || width < 1 {
 		return
 	}
-	_, _, names := fleetview.ClosePreview(d.plan.Targets, d.plan.TerminalOnly)
+	var names []string
+	if d.lifecycle != nil && d.lifecycle.plan != nil {
+		for i, target := range d.plan.Targets {
+			member := d.lifecycle.plan.Members[len(d.lifecycle.plan.Members)-1-i]
+			effect := "close terminal"
+			switch member.Mode {
+			case "interrupt":
+				effect = "interrupt and close terminal"
+			case "managed":
+				effect = "retire writer"
+			}
+			names = append(names, displaytext.SingleLine(target.Name)+" on "+displaytext.SingleLine(target.Label)+" · "+effect)
+		}
+	} else {
+		_, _, names = fleetview.ClosePreview(d.plan.Targets, d.plan.TerminalOnly)
+	}
 	var rows []string
 	var ends []int
 	for _, name := range names {
@@ -209,33 +182,9 @@ func (m *model) branchKeys() []key {
 		act: func(m *model) tea.Cmd {
 			m.busy, m.closing = true, d
 			d.operation = m.status.beginEffect()
-			if d.phase == closeAskAll {
-				return m.dispatchClose(d)
-			}
-			d.phase = closeChecking
-			client, ctx := m.client, m.ctx
-			return func() tea.Msg {
-				if d.terminal != nil {
-					plan, failure := client.PreviewTerminalClose(ctx, *d.terminal)
-					return branchPreviewMsg{d, plan, failure}
-				}
-				plan, failure := client.PreviewClose(ctx, d.request)
-				return branchPreviewMsg{d, plan, failure}
-			}
+			return m.sendExactClose(d)
 		},
 	})
-}
-
-func (m *model) dispatchClose(d *branchDialog) tea.Cmd {
-	d.phase = closeSending
-	if m.fold.branch == d {
-		m.fold, m.busy = fold{}, false
-	}
-	if current := m.rail.visit; current != nil && slices.ContainsFunc(d.plan.Targets, func(t fleetclient.CloseTarget) bool { return t.Ref.SessionEqual(current.ref) }) {
-		m.rail.closing = &closingVisit{visit: current, proposal: d}
-	}
-	client, ctx, plan := m.client, m.ctx, *d.plan
-	return func() tea.Msg { return branchClosedMsg{d, client.ConfirmClose(ctx, plan)} }
 }
 
 func (m *model) cancelBranch() tea.Cmd {
@@ -249,7 +198,7 @@ func (m *model) cancelBranch() tea.Cmd {
 
 func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	d := msg.dialog
-	if d.phase != closeSending && d.phase != closeChecking {
+	if d.phase != closeSending {
 		return nil
 	}
 	d.phase = closeSettled
@@ -282,17 +231,34 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 			// A correlated success for the same exact actor also resolves a
 			// previous ambiguous attempt, including a native writer exit.
 			m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(issue unresolvedClose) bool {
-				return issue.attempt < d.operation && issue.target.Ref == t.Ref && issue.target.Managed == t.Managed && (issue.raw == nil || d.terminal != nil && *issue.raw == *d.terminal)
+				return !issue.operation.Valid() && issue.attempt < d.operation && issue.target.Ref == t.Ref && issue.target.Managed == t.Managed && (issue.raw == nil || d.terminal != nil && *issue.raw == *d.terminal)
 			})
 		}
-		if t.Terminal == "unknown" || t == writerIssue {
-			summary := ""
+		summary := ""
+		switch {
+		case t.Terminal == "outer_closed":
+			summary = "outer terminal closed"
+		case t.Terminal == "observed_ended":
+			summary = "session ended"
+		case t.Terminal == "not_sent" && t.Interrupt == "written":
+			summary = "interrupt sent"
+		case t.Terminal == "not_sent" && t.Interrupt == "unknown":
+			summary = "interrupt unconfirmed"
+		}
+		if t.Terminal == "unknown" || t == writerIssue || summary != "" {
 			if len(msg.report.Targets) > 1 {
-				summary = closeFailure(msg.report, d.request, d.name)
+				batch := closeFailure(msg.report, d.request, d.name)
+				if summary != "" {
+					batch += " · " + summary
+				}
+				summary = batch
 			}
 			result = nil // reconciliation owns uncertainty
 			exit := t == writerIssue && msg.report.Failure.Code == "ManagedWriterExitUnconfirmed"
 			issue := unresolvedClose{attempt: d.operation, target: t.CloseTarget, writerExit: exit, summary: summary}
+			if d.lifecycle != nil {
+				issue.operation = d.lifecycle.key
+			}
 			if t.Ref.SessionEqual(d.request.Ref) {
 				issue.raw = d.terminal
 			}
@@ -317,6 +283,9 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 		if result.Terminal == "closed" {
 			peer := &m.peers[index]
 			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(s fleetclient.Session) bool {
+				if d.lifecycle != nil {
+					return len(s.LiveTargets) > 0 && !slices.ContainsFunc(s.LiveTargets, func(t api.LiveTarget) bool { return !slices.Contains(d.lifecycle.confirmed, t) })
+				}
 				row := peer.Row(s)
 				return s.Ref.Reference == result.Ref && sessionBrowserRow(&row).key.actor == result.Managed && (d.terminal == nil || !result.Ref.SessionEqual(d.request.Ref) || s.HasTerminal(*d.terminal))
 			})
@@ -326,10 +295,16 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	var reads []tea.Cmd
 	if p := d.reader; p != nil && p == m.managed {
 		if slices.ContainsFunc(msg.report.Targets, func(t fleetclient.CloseOutcome) bool {
+			if d.lifecycle != nil {
+				return p.live != nil && slices.Contains(d.lifecycle.confirmed, *p.live)
+			}
 			return t.Terminal == "closed" && t.Ref.SessionEqual(p.ref) && t.Managed == p.tabWriter
 		}) {
 			reads = append(reads, p.detach())
 		}
+	}
+	if d.lifecycle != nil {
+		return tea.Batch(reads...)
 	}
 	for index := range affected {
 		reads = append(reads, m.refreshMutation(index))
@@ -369,7 +344,7 @@ func closeFailure(report fleetclient.CloseReport, request fleetclient.Request, n
 		case "BranchChanged", "SessionIdentityMismatch", "TerminalTargetChanged":
 			parts = append(parts, "session changed")
 		case "ManagedCloseBlocked":
-			parts = append(parts, "agent isn’t ready to stop")
+			parts = append(parts, cmp.Or(f.Message, "agent isn’t ready to stop"))
 		case "BranchPending", "BranchUnresolved":
 			parts = append(parts, "couldn’t verify which sessions would close")
 		default:

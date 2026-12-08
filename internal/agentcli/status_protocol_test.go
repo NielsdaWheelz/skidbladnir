@@ -11,23 +11,28 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 func TestSessionListNegotiatesScreenStatus(t *testing.T) {
 	const machine = "mh-0123456789abcdef0123456789abcdef"
+	const enrolled = "d-0123456789abcdef0123456789abcdef"
+	const generation api.StoreIncarnation = "01234567-89ab-4def-89ab-0123456789ab"
 	var header atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
+		if r.URL.Path != "/v2/current" || r.Header.Get(api.LifecycleProtocolHeader) != api.LifecycleProtocol {
 			http.NotFound(w, r)
 			return
 		}
 		header.Store(r.Header.Get(api.StatusProtocolHeader))
 		w.Header().Set("Content-Type", "application/json")
-		err := json.NewEncoder(w).Encode(api.Inventory{
-			Machine: api.Machine{Handle: machine}, Sessions: []api.Session{},
-			Recovery: api.InventoryRecovery{Recovery: api.Recovery{State: api.RecoveryTracking}},
+		err := json.NewEncoder(w).Encode(api.CurrentPage{
+			Authority:       &api.HostCapabilities{Protocol: api.LifecycleProtocol, Host: machine, Enrollment: enrolled, StoreIncarnation: generation},
+			CurrentRevision: api.CurrentRevision{Epoch: string(generation)},
+			ObservedAt:      time.Now(),
+			Rows:            []api.CurrentRow{},
 		})
 		if err != nil {
 			t.Error(err)
@@ -35,7 +40,7 @@ func TestSessionListNegotiatesScreenStatus(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	config := fmt.Sprintf(`{"fleet":{"state":{"machines":[{"machine":"%s","name":"test","origin":"%s"}]}}}`, machine, server.URL)
+	config := fmt.Sprintf(`{"machine":{"id":"mh-11111111111111111111111111111111","lifecycle_generation":"%s"},"fleet":{"deviceId":"d-11111111111111111111111111111111","state":{"machines":[{"machine":"%s","name":"test","origin":"%s"}],"members":[{"kind":"computer","machine":"%s","deviceId":"%s"}]}}}`, generation, machine, server.URL, machine, enrolled)
 	if err := os.WriteFile(filepath.Join(dir, "fleet.json"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}

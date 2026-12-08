@@ -23,14 +23,15 @@ import (
 )
 
 type Manager struct {
-	codexImages      codexImageCache
-	titleHost        string
-	workerExecutable string
-	launchRouter     string
-	tmux             tmuxclient.Client
-	workdir          *workdir.Service
-	settings         atomic.Pointer[runtimeSettings]
-	mutations        chan struct{}
+	codexImages       codexImageCache
+	titleHost         string
+	workerExecutable  string
+	launchRouter      string
+	tmux              tmuxclient.Client
+	workdir           *workdir.Service
+	settings          atomic.Pointer[runtimeSettings]
+	mutations         chan struct{}
+	appHistoryCustody func(context.Context, string) error
 	// admitted is the last managed lifetime; effects can read it outside
 	// mutations. Fresh observations and guarded commands confirm its lifetime
 	// at every use; only that exact lifetime can skip native admission.
@@ -192,6 +193,36 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 		inventory.Sessions = append(inventory.Sessions, session)
 	}
 	return inventory, ctx.Err()
+}
+
+// ObserveCurrentNative samples the local terminal service for the background
+// projection. It never reads saved conversations or mutates terminal metadata.
+func (manager *Manager) ObserveCurrentNative(ctx context.Context) (Inventory, error) {
+	capture, err := manager.tmux.ReadCurrentInventory(ctx, manager.admittedServer())
+	if err != nil {
+		return Inventory{}, err
+	}
+	if capture.Server == (tmuxclient.ServerIdentity{}) || capture.Server.Epoch == "" {
+		return Inventory{}, terminalServiceUnavailable(false)
+	}
+	if err := manager.requireManaged(ctx, tmuxclient.ServerObservation{Identity: capture.Server, SessionCount: len(capture.Rows)}, true); err != nil {
+		return Inventory{}, err
+	}
+	owners, err := manager.tmux.ReadRawPanes(ctx, capture.Server)
+	if err != nil {
+		return Inventory{}, err
+	}
+	settings := manager.settings.Load()
+	rows := make([]Session, 0, len(capture.Rows))
+	for _, row := range capture.Rows {
+		if ctx.Err() != nil {
+			return Inventory{}, ctx.Err()
+		}
+		session := enrichOwnedSession(capture.Server, row, settings, owners[row.ID])
+		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
+		rows = append(rows, session)
+	}
+	return Inventory{ObservedAt: time.Now().UTC(), Sessions: rows, Server: capture.Server}, nil
 }
 
 func (manager *Manager) managedBranchSnapshot(ctx context.Context) (branchStore, error) {

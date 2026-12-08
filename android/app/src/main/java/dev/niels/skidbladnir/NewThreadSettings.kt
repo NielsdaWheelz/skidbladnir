@@ -36,6 +36,8 @@ import kotlinx.serialization.json.put
     fun matches(choice: ProfileChoice) = choice.key.encoded == profile && choice.provider?.name == provider && choice.accountScope == account
 }
 
+internal data class ReviewedThreadSelection(val selection: ThreadSelection, val revision: String)
+
 @Serializable internal data class ThreadPreference(val selection: ThreadSelection? = null, val permission: String = "")
 @Serializable internal data class NewThreadDefaults(
     val effective: ThreadPreference, val environment: ThreadPreference, val project: ThreadPreference,
@@ -58,7 +60,8 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     var revision by remember { mutableIntStateOf(0) }
     var problem by remember(handle, cwd, explicitProfile) { mutableStateOf<String?>(null) }
     var expanded by remember(handle, cwd, explicitProfile) { mutableStateOf(false) }
-    LaunchedEffect(handle, cwd, explicitProfile, profiles, revision) {
+    LaunchedEffect(expanded, handle, cwd, explicitProfile, profiles, revision) {
+        if (!expanded) return@LaunchedEffect
         problem = null
         try {
             val parameters = buildMap { put("cwd", cwd); explicitProfile?.let { put("profile", it.encoded) } }
@@ -76,6 +79,7 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
             problem = failure.message ?: "Could not read new-thread defaults."
         }
     }
+    TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(if (expanded) "Close new-thread options" else "New-thread options") }
     val report = form.defaults
     if (problem != null) {
         Text(problem.orEmpty(), color = Muted)
@@ -86,8 +90,8 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     val active = effective.selection
     if (active != null) {
         val label = profiles.firstOrNull(active::matches)?.label ?: active.profile
-        val model = (form.options?.model ?: active.model).ifEmpty { "Provider model" }
-        val effort = (form.options?.effort ?: active.effort).ifEmpty { "provider effort" }
+        val model = (form.options?.selection?.model ?: active.model).ifEmpty { "Provider model" }
+        val effort = (form.options?.selection?.effort ?: active.effort).ifEmpty { "provider effort" }
         val source = when {
             form.options != null -> "This launch"
             report.source == "project" -> "Project default"
@@ -98,10 +102,14 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
         Text("$source · $label · $model · $effort")
     } else if (report.unavailable.isNotBlank()) Text(report.unavailable, color = Muted)
     else if (explicitProfile == null) Text("Choose a launch profile or set a default.", color = Muted)
-    if (active?.provider == AgentProvider.Antigravity.name) Text("Antigravity applies its managed sandbox and review policy.", color = Muted)
-    else if (form.parent != null) Text("Supervised · parent branch", color = Muted)
-    else if (effective.permission.isNotBlank()) Text("${effective.permission} preference · subject to native policy", color = Muted)
-    TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(if (expanded) "Close new-thread options" else "New-thread options") }
+    val access = active?.let { selection -> profiles.singleOrNull(selection::matches) }?.access?.get(LaunchMode.Managed.wire)
+    when {
+        access is LaunchAccess.Fixed && access.value.policy == LaunchAccessPolicy.SandboxedReview ->
+            Text("Sandboxed · tools follow the provider review policy", color = Muted)
+        form.parent != null -> Text("Supervised · parent branch", color = Muted)
+        access is LaunchAccess.Selectable && effective.permission.isNotBlank() ->
+            Text("${effective.permission} preference · subject to native policy", color = Muted)
+    }
     if (!expanded) return
     val scopes = (if (explicitProfile != null) listOf("This launch") else emptyList()) +
         (if (cwd.isNotEmpty()) listOf("This project") else emptyList()) + "This machine"
@@ -110,12 +118,12 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     val preference = when (scope) {
         "This project" -> report.project
         "This machine" -> report.environment
-        else -> effective.copy(selection = active?.copy(model = form.options?.model ?: active.model, effort = form.options?.effort ?: active.effort))
+        else -> effective.copy(selection = active?.copy(model = form.options?.selection?.model ?: active.model, effort = form.options?.selection?.effort ?: active.effort))
     }
     key(scope, preference, handle, cwd) {
         PreferenceEditor(scope, preference, profiles.filter { scope != "This launch" || it.key == explicitProfile }, handle, controller, enabled, active, report.modelEfforts, report.supportsClaudeCompactionWindow) { selection, permission ->
             if (scope == "This launch") {
-                controller.setNewThreadSelection(selection)
+                controller.setNewThreadSelection(selection, report.defaultsRevision)
             } else {
                 val body = buildJsonObject {
                     put("cwd", if (scope == "This project") cwd else "")
@@ -198,8 +206,11 @@ private fun PreferenceEditor(
             modifier = Modifier.fillMaxWidth(), label = { Text("Reasoning effort") }, placeholder = { Text("Provider default") },
             singleLine = true, enabled = editable)
     }
-    if (scope != "This launch" && profile?.provider != AgentProvider.Antigravity) {
-        val permissions = listOf("", "Supervised", "Auto-accept edits", "Auto", "Full access")
+    val selectable = (if (choice == null) profiles else listOfNotNull(profile))
+        .flatMap { (it.access[LaunchMode.Managed.wire] as? LaunchAccess.Selectable)?.value?.levels.orEmpty() }
+        .distinct()
+    if (scope != "This launch" && selectable.isNotEmpty()) {
+        val permissions = listOf("") + selectable
         SessionChoiceField("Permission preference", permissions.map { SessionFormChoice(it, it.ifEmpty { "Inherit" }, editable) }, permission) { permission = it }
     }
     problem?.let { Text(it, color = Muted) }

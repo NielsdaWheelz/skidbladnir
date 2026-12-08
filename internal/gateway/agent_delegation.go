@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -263,22 +263,26 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	if cwd == "" && !in.Scratch {
 		cwd = "~"
 	}
-	task = api.AgentDelegation{AgentDelegationRequest: in, LaunchCWD: cwd, Worktree: c.DelegatedWorktree, ID: id, InputID: api.WorkflowID("delegated input", id), WakeID: api.WorkflowID("delegated return", id), Modes: selected, State: "starting"}
+	task = api.AgentDelegation{AgentDelegationRequest: in, EnrollmentScope: api.EnrollmentScope(profile.AccountScope), LaunchCWD: cwd, Worktree: c.DelegatedWorktree, ID: id, InputID: api.WorkflowID("delegated input", id), WakeID: api.WorkflowID("delegated return", id), Modes: selected, State: "starting"}
 	return task, g.saveDelegation(task)
 }
 
 // Only an actual application-task birth can consume the parent's recorded modes.
-func (g *Gateway) delegatedBirth(ctx context.Context, id string, in api.AgentLaunchRequest) bool {
+func (g *Gateway) checkDelegatedBirth(ctx context.Context, id string, in api.AgentLaunchRequest) error {
 	if in.Parent == nil || in.NewWorktree && (in.DelegatedWorktree == nil || in.Parent.Machine != g.machine.String()) || in.Conversation != nil || in.ForkFrom != nil || in.ResumeFrom != "" || in.DelegationModes == nil || !in.DelegationModes.Valid() {
-		return false
+		return lifecycle.ErrLaunchCommand
 	}
 	var task api.AgentDelegation
 	if err := g.peers.Review(ctx, in.Parent.Machine, http.MethodGet, api.AgentDelegationsPath+id, nil, &task); err != nil {
-		return false
+		return errors.Join(lifecycle.ErrFamilyPending, err)
 	}
-	return task.ID == id && task.Machine == g.machine.String() && task.Parent.Session == *in.Parent && task.Profile == in.Profile && task.LaunchCWD == in.CWD && task.Modes == *in.DelegationModes && task.ExpectedAccount == in.ExpectedAccount && task.NewWorktree == in.NewWorktree &&
+	matches := task.State == "starting" && task.ID == id && task.Machine == g.machine.String() && task.Parent.Session == *in.Parent && task.Profile == in.Profile && task.LaunchCWD == in.CWD && task.Modes == *in.DelegationModes && task.ExpectedAccount == in.ExpectedAccount && task.EnrollmentScope == in.EnrollmentScope && task.NewWorktree == in.NewWorktree &&
 		reflect.DeepEqual(task.Worktree, in.DelegatedWorktree) && in.WorktreeBaseRef == "" && in.WorktreeRepositories == nil && in.WorktreeBranch == "" && !in.RequireGitProject &&
 		task.Scratch == in.Scratch && slices.Equal(task.AdditionalDirectories, in.AdditionalDirectories) && task.TrustAdditionalDirs == in.TrustAdditionalDirs && reflect.DeepEqual(task.Model, in.Model) && reflect.DeepEqual(task.Effort, in.Effort) && valueOf(in.OptionalTmuxName) == task.Name && valueOf(in.Group) == task.Group && in.Objective == nil && !in.SelectedRetained && !in.RestoreArchive
+	if !matches {
+		return lifecycle.ErrLaunchCommand
+	}
+	return nil
 }
 
 func (g *Gateway) runDelegations(ctx context.Context) {
@@ -402,25 +406,8 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	if err != nil {
 		return err
 	}
-	if t.State == "starting" && t.Assignment != nil {
-		return g.startDelegatedAssignment(ctx, t, m)
-	}
 	if t.State == "starting" {
-		label, _ := group.ParseDraft(t.Group)
-		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: t.ID, Interface: api.LaunchManaged, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegatedWorktree: t.Worktree, DelegationModes: &t.Modes})
-		if !result.OK {
-			return result.Error
-		}
-		birth := result.Value.(fleetclient.ManagedLaunch)
-		if birth.State == "refused" {
-			t.State, t.Reason, t.Notice = "returning", birth.Reason, fmt.Sprintf("Delegated task %s failed to start: %s", t.ID, birth.Reason)
-			return nil
-		}
-		if birth.Target == nil || birth.AdmissionFailure != nil || birth.State != "created" && birth.State != "reattached" {
-			return errors.New("child launch unconfirmed")
-		}
-		t.Child, t.State, t.Reason = birth.Target, "sending", ""
-		if err := g.saveDelegation(*t); err != nil {
+		if err := g.startLifecycleDelegation(ctx, t); err != nil {
 			return err
 		}
 	}
@@ -509,7 +496,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		}
 	}
 	if t.State == "returning" {
-		target, c, err := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(t.Parent), ThreadMode: "continue", LaunchID: api.WorkflowID("delegated parent visit", t.ID)})
+		target, c, err := g.resumeWorkflow(ctx, api.WorkflowID("delegated parent visit", t.ID), scheduleScope(t.Parent))
 		if err != nil {
 			return err
 		}
@@ -778,38 +765,4 @@ func (g *Gateway) stopOwnedChild(ctx context.Context, t api.AgentDelegation, r a
 		return "", errors.New("the owned follow-up stop was not confirmed")
 	}
 	return "stopped", nil
-}
-
-// An agy task is one native assignment: its brief is the task prompt, its grant
-// the parent's recorded modes, and its input id the task's own input id.
-func (g *Gateway) startDelegatedAssignment(ctx context.Context, t *api.AgentDelegation, m machine.Handle) error {
-	observe := t.InputAttempted
-	if !observe {
-		t.InputAttempted = true
-		if err := g.saveDelegation(*t); err != nil {
-			return err
-		}
-	}
-	a := &api.NativeAssignment{InputID: t.InputID, Brief: t.Prompt, Grant: t.Modes, OwnConversationTaskControl: t.Assignment.OwnConversationTaskControl,
-		Files: t.Assignment.Files, Billing: t.Assignment.Billing, Parent: &api.AssignmentTask{Session: t.Parent.Session, Task: t.ID}}
-	result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: api.AssignmentLaunchID(t.InputID), Interface: api.LaunchNative, Kind: fleetclient.LaunchAgent, MachineID: m, Profile: t.Profile, CWD: t.LaunchCWD, Model: t.Model, Effort: t.Effort, ExpectedAccount: t.ExpectedAccount, Assignment: a, Observe: observe})
-	if !result.OK {
-		if observe && result.Error.Code == "AgentLaunchNotFound" {
-			t.State, t.Reason, t.Notice = "returning", "native_claim_unobserved", fmt.Sprintf("Delegated task %s launch was not observed. It was not resent.", t.ID)
-			return nil
-		}
-		return result.Error
-	}
-	birth := result.Value.(fleetclient.ManagedLaunch)
-	switch {
-	case birth.State == "refused":
-		t.State, t.Reason, t.Notice = "returning", birth.Reason, fmt.Sprintf("Delegated task %s failed to start: %s", t.ID, birth.Reason)
-	case birth.State == "unknown":
-		t.State, t.Notice = "returning", fmt.Sprintf("Delegated task %s launch is unconfirmed. It was not resent.", t.ID)
-	case birth.State == "created" && birth.Target != nil:
-		t.Child, t.State, t.Reason = birth.Target, "running", ""
-	default:
-		return errors.New("child launch unconfirmed")
-	}
-	return nil
 }

@@ -29,13 +29,20 @@ func (client *Client) SideChat(ctx context.Context, id string, source api.Review
 }
 
 func (client *Client) sideChat(ctx context.Context, ref Reference, request Request) Result {
-	if !api.ValidUUID(request.ID) {
+	key, scoped := api.ParseOperationKey(request.ID)
+	if scoped {
+		request.ID = key.ID
+	}
+	if !api.ValidUUID(request.ID) || (!request.Observe && !scoped) {
 		return Failed("invalid_input", "not_sent")
 	}
-	path := "/v1/review-asides/" + request.ID
+	path := "/v2/review-asides/" + request.ID
 	var child api.ReviewAsideChild
 	err := client.Review(ctx, ref.Machine, http.MethodGet, path, nil, &child)
 	if err == nil {
+		if scoped && child.Operation != key {
+			return Failed("ReviewStale", "not_sent")
+		}
 		return sideChatResult(ref, request, child, "not_sent")
 	}
 	if request.Observe || !asideFailure(err, "ReviewNotFound") {
@@ -62,8 +69,11 @@ func (client *Client) sideChat(ctx context.Context, ref Reference, request Reque
 	}{SessionProtocol: api.ManagedSessionProtocol, SideChatFrom: source}
 	// Pin even an implicit selection when validating the write or its recovery.
 	request.ReviewTarget, request.Epoch, request.EnvironmentID = &source.Target, source.Epoch, source.EnvironmentID
-	err = client.Review(ctx, ref.Machine, http.MethodPut, path, body, &child)
+	err = client.Review(ctx, ref.Machine, http.MethodPut, "/v2/review-asides/"+key.String(), body, &child)
 	if err == nil {
+		if child.Operation != key {
+			return Failed("protocol_error", "unknown")
+		}
 		return sideChatResult(ref, request, child, "unknown")
 	}
 	failed := reviewFailure(err)
@@ -71,12 +81,12 @@ func (client *Client) sideChat(ctx context.Context, ref Reference, request Reque
 		read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		child = api.ReviewAsideChild{}
-		if err := client.Review(read, ref.Machine, http.MethodGet, path, nil, &child); err == nil {
+		if err := client.Review(read, ref.Machine, http.MethodGet, path, nil, &child); err == nil && child.Operation == key {
 			if observed := sideChatResult(ref, request, child, "unknown"); observed.OK {
 				return observed
 			}
 		}
-		failed.Error.ActionID, failed.Error.Target = request.ID, Ref{ref}
+		failed.Error.ActionID, failed.Error.Target = key.String(), Ref{ref}
 	}
 	return failed
 }
@@ -121,7 +131,7 @@ func sideChatResult(ref Reference, request Request, child api.ReviewAsideChild, 
 		if child.Child != nil || child.Terminal != nil {
 			return failure
 		}
-	case "refused":
+	case "refused", "ended":
 	default:
 		return failure
 	}
@@ -137,7 +147,20 @@ func sideChatResult(ref Reference, request Request, child api.ReviewAsideChild, 
 			ready.Foreground.Provider != source.Target.Foreground.Provider || ready.Thread != request.ID {
 			return failure
 		}
-		result.Handle = pane.Handle()
+		if live := child.Live; live != nil {
+			if live.Address.Host != ref.Machine || live.Binding != (api.ManagedBinding{Conversation: ready.Thread, Account: api.BoundSubscriber(ready.Account), Epoch: child.ReadyEpoch}) {
+				return failure
+			}
+			var err error
+			result.Handle, err = api.EncodeLifecycleReference(*live)
+			if err != nil {
+				return failure
+			}
+		} else if child.Operation.Valid() {
+			return failure
+		} else {
+			result.Reason = "saved side chat · select its current conversation"
+		}
 	}
 	return success(result)
 }

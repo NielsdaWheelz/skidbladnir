@@ -87,7 +87,7 @@ func (i *installer) checkGatewayBinding(ctx context.Context) error {
 	selected, _ := os.Stat(service.path)
 	same := selected != nil && os.SameFile(definition, selected)
 	var exports []string
-	for _, entry := range i.environment() {
+	for _, entry := range i.environment(false) {
 		switch entry[0] {
 		case "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME":
 			value := roots[entry[0]]

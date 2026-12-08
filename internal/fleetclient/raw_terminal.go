@@ -15,7 +15,25 @@ import (
 // process. Session control references continue to identify a pane separately.
 type RawTerminalTarget struct {
 	Reference
-	Generation string `json:"generation,omitempty"`
+	Generation string          `json:"generation,omitempty"`
+	Live       *api.LiveTarget `json:"live,omitempty"`
+}
+
+func RawTerminalForLive(target api.LiveTarget) (RawTerminalTarget, bool) {
+	bound, ok := target.BindingTarget()
+	if !ok || !target.Valid() {
+		return RawTerminalTarget{}, false
+	}
+	raw := RawTerminalTarget{Reference: ReferenceFromTarget(target.Address.Host, bound), Live: &target}
+	if owned, ok := target.Binding.(api.OwnedBinding); ok {
+		raw.Generation = owned.Generation
+	}
+	return raw, true
+}
+
+func (target RawTerminalTarget) RefersTo(other RawTerminalTarget) bool {
+	return target.Reference.SessionEqual(other.Reference) && target.PaneID == other.PaneID &&
+		target.Root == other.Root && target.Generation == other.Generation
 }
 
 func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
@@ -38,20 +56,11 @@ func (row Session) HasTerminal(target RawTerminalTarget) bool {
 
 // The viewer can be on a different pane from the workspace's active pane.
 // Verify its original binding, then preview closure of the owning session.
-func (client *Client) PreviewTerminalClose(ctx context.Context, target RawTerminalTarget) (ClosePlan, *Failure) {
-	inventory := client.InventoryMachine(ctx, target.Machine)
-	if !inventory.OK {
-		return ClosePlan{}, inventory.Error
-	}
-	for _, row := range inventory.Value.(Peer).Sessions {
-		if row.HasTerminal(target) {
-			return client.PreviewClose(ctx, Request{Operation: "close", Ref: row.Ref.Reference})
-		}
-	}
-	return ClosePlan{}, Failed("TerminalTargetChanged", "not_sent").Error
-}
-
 func (target RawTerminalTarget) valid() bool {
+	if target.Live != nil {
+		exact, ok := RawTerminalForLive(*target.Live)
+		return ok && target.Reference == exact.Reference && target.Generation == exact.Generation
+	}
 	return target.Reference.valid() && (target.Root != "" && target.Generation == "" || target.Root == "" && api.ValidUUID(target.Generation))
 }
 
@@ -79,20 +88,36 @@ func (client *Client) ShellGrid(ctx context.Context, target RawTerminalTarget) (
 	return grid, err
 }
 
-// RunShellBlock opens only the raw pane returned for this explicit run. A lost reply is ambiguous.
-func (client *Client) RunShellBlock(ctx context.Context, in api.ReviewShellRun) (RawTerminalTarget, error) {
-	var result api.ObservedSession
-	ref := in.Target.Session
-	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/reviews/"+ref.Handle()+"/shell-blocks", in, &result); err != nil {
-		return RawTerminalTarget{}, err
+func (client *Client) ReviewedShell(ctx context.Context, source api.LiveAddress, key api.OperationKey, command *api.ReviewedShell) (api.ReviewedShellReceipt, error) {
+	method := http.MethodGet
+	var body []byte
+	if command != nil {
+		if command.Source.Address != source {
+			return api.ReviewedShellReceipt{}, errors.New("reviewed shell source changed")
+		}
+		var err error
+		body, err = api.EncodeJSON(command)
+		if err != nil {
+			return api.ReviewedShellReceipt{}, err
+		}
+		method = http.MethodPut
 	}
-	row, ok := clientSession(result.Session, ref.Machine)
-	if !ok || result.Session.Agent != nil || row.Connection != nil || len(row.RawPanes) != 1 || row.RawPanes[0].PaneID != row.ActivePaneID {
-		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
+	r, err := lifecycleCall[api.ReviewedShellReceipt](ctx, client, source.Host, source.Enrollment, method, "/v2/review-shells/"+key.String(), body)
+	if err != nil {
+		return r, err
 	}
-	target := row.RawTerminal(row.RawPanes[0])
-	if !target.valid() {
-		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
+	valid := r.Operation == key && slices.Contains([]string{"pending", "sending", "sent", "refused", "unresolved"}, r.Input)
+	if b := r.Birth; b != nil {
+		valid = valid && b.Operation.Valid() && b.Operation.Incarnation == key.Incarnation
+		if target := b.Target; target != nil {
+			_, owned := target.Binding.(api.OwnedBinding)
+			valid = valid && owned && target.Valid() && target.Address.Host == source.Host && target.Address.Enrollment == source.Enrollment
+		} else if b.Phase == api.LaunchOpened {
+			valid = false
+		}
 	}
-	return target, nil
+	if !valid || !r.Historical && r.Input == "sent" && (r.Birth == nil || r.Birth.Target == nil) {
+		return r, Failed("protocol_error", wireRoute{write: command != nil}.dispatch()).Error
+	}
+	return r, nil
 }

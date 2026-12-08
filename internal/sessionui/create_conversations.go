@@ -218,6 +218,9 @@ func retainedLabel(row api.AgentConversationRow) string {
 		name = "untitled"
 	}
 	parts = append(parts, name)
+	if row.NativePrior != nil {
+		parts = append(parts, "native")
+	}
 	if row.Lifecycle != nil && row.Lifecycle.State != "active" {
 		parts = append(parts, lifecycleLabel(row.Lifecycle))
 	}

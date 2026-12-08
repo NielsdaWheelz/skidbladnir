@@ -137,6 +137,16 @@ internal fun DashboardScreen(
             )
 
             state.notice?.let { NoticePanel(tone = NoticeTone.Failure, body = it) }
+            for (launch in controller.dashboardShellLaunches()) {
+                val host = launch.source.address.host
+                val checking = controller.checkingDashboardShell(launch)
+                NoticePanel(tone = NoticeTone.Armed, body = "Saved shell launch · ${controller.machineLabel(host)}", actions = {
+                    TextButton(
+                        enabled = !checking && machines.any { it.machine.handle == host && it.canMutate },
+                        onClick = { controller.checkDashboardShell(launch) },
+                    ) { Text(if (checking) "Checking shell launch…" else "Check shell launch") }
+                })
+            }
             for (draft in controller.savedComposers) {
                 val target = draft.composerPage?.target ?: continue
                 val host = controller.machineLabel(draft.pane.lifetime.machine)
@@ -204,10 +214,10 @@ internal fun DashboardScreen(
             },
             confirmButton = { TextButton(onClick = { inspecting = null }) { Text("dismiss") } },
             dismissButton = {
-                if (row?.target?.session?.parent != null && row.target.session.openNotice == null) TextButton(
+                if (row != null && row.target.lifecycleTarget() != null) TextButton(
                     enabled = row.owner.canMutate,
-                    onClick = { inspecting = null; controller.clearParent(row.target) },
-                ) { Text("make top-level") }
+                    onClick = { inspecting = null; controller.editParent(row.target) },
+                ) { Text("change parent") }
             },
             shape = NidavellirShapes.Card,
         )
@@ -219,7 +229,9 @@ internal fun DashboardScreen(
     state.close?.let { close ->
         CloseConfirmation(
             state = close,
-            actionAdmissible = machines.singleOrNull { it.machine.handle == close.target.machineHandle }?.canMutate == true,
+            actionAdmissible = machines.singleOrNull { it.machine.handle == close.target.machineHandle }?.let {
+                it.canMutate || close.operation != null && it.access == MachineAccess.Ready
+            } == true,
             onDismiss = controller::dismissClose,
             onConfirm = controller::confirmClose,
         )
@@ -366,7 +378,8 @@ private fun DwarfCollection(
                                         }
                                         if (target.session.openNotice == null) {
                                             ActionRow("change group", dismiss, machine.canMutate) { controller.openGroupEditor(target) }
-                                            SessionControlRows(target, machine.canMutate, machine.canMutate && state.stop == null, controller, dismiss)
+                                            SessionControlRows(target, machine.canMutate && target.lifecycleTarget() != null,
+                                                machine.canMutate && state.stop == null, controller, dismiss)
                                         }
                                     },
                                     onOpen = { if (target.session.openNotice == null) controller.openTerminal(target) else onInspect(target) },
@@ -430,6 +443,7 @@ private fun DashboardTopBar(
             markCenterY = 24.dp,
         ) { dismiss ->
             ActionRow("machines", dismiss, perform = onMachines)
+            ActionRow("check parent change", dismiss) { controller.editParent() }
             ActionRow("notification settings", dismiss, perform = onNotificationSettings)
         }
     }
@@ -595,36 +609,40 @@ internal fun CloseConfirmation(
             val count = state.plan?.members?.size ?: 0
             val members = state.plan?.members.orEmpty()
             Text(if (count > 1) {
-                val hosts = members.distinctBy { it.lifetime.machine }.size
-                "$verb: ${members.last().node.name} and all ${count - 1} ${if (count == 2) "descendant" else "descendants"} on $hosts ${if (hosts == 1) "machine" else "machines"}?"
+                val hosts = members.distinctBy { it.target.address.host }.size
+                "$verb: ${members.first().name} and all ${count - 1} ${if (count == 2) "descendant" else "descendants"} on $hosts ${if (hosts == 1) "machine" else "machines"}?"
             } else closeConfirmationTitle(state.machine.label, state.target, state.terminalOnly))
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(when {
                     state.pending -> "$verb in progress…"
-                    state.plan == null -> "reading the branch…"
+                    state.operation != null -> "closure unconfirmed · check the original close"
                     !actionAdmissible -> "${state.machine.label.text} inventory is not fresh. cancel and check again."
-                    state.plan.members.size == 1 -> closeConfirmationBody(state.machine.label, state.target, state.terminalOnly)
+                    state.plan == null || state.plan.members.size == 1 -> closeConfirmationBody(state.machine.label, state.target, state.terminalOnly)
                     state.terminalOnly -> "close these sessions, descendants first, without sending interrupts."
                     else -> "send an interrupt to each captured pane, descendants first. close its session only after the write is confirmed and that pane is still selected."
                 })
                 if (state.plan != null && state.plan.members.size > 1) {
-                    state.plan.members.forEach { Text(it.label, fontFamily = NidavellirType.Data) }
+                    state.plan.members.forEach { member -> Text(member.name + " on " + member.target.address.host.encoded, fontFamily = NidavellirType.Data) }
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                enabled = actionAdmissible && !state.pending && state.plan != null,
+                enabled = actionAdmissible && !state.pending,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = noticeToneColor(NoticeTone.Failure),
                     contentColor = Ink,
                 ),
                 shape = NidavellirShapes.Cleft,
             ) {
-                Text(if (state.pending) "$verb in progress…" else verb)
+                Text(when {
+                    state.pending -> "$verb in progress…"
+                    state.operation != null -> "check close"
+                    else -> verb
+                })
             }
         },
         dismissButton = { OutlinedButton(onClick = onDismiss, enabled = !state.pending) { Text("Cancel") } },
@@ -699,29 +717,7 @@ internal fun CloseReport(detail: CloseDetail, controller: SkidbladnirController)
             key(detail.id) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (detail.root.conversationId != null) MANAGED_CLOSE_ACTION else if (detail.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION)
-                    if (detail.previewFailure != null) {
-                        Text("couldn’t check ${detail.label} · nothing sent")
-                        Text(gatewayFailureMessage(detail.previewFailure))
-                    }
-                    detail.outcome?.let { result ->
-                        for ((member, terminal, interrupt, failure) in result.members) {
-                            val closure = when (terminal) {
-                                TerminalClosure.Closed -> "closed"
-                                TerminalClosure.NotClosed -> if (failure != null && gatewayRefusedBeforeDispatch(failure)) "close refused" else "left open"
-                                TerminalClosure.Unknown -> "closure unknown"
-                                null -> "skipped"
-                            }
-                            val delivery = if (member.closeMode(detail.terminalOnly) != "interrupt") "" else when (interrupt) {
-                                TerminalInterrupt.Written -> " · interrupt sent"
-                                TerminalInterrupt.Unknown -> " · interrupt unknown"
-                                TerminalInterrupt.NotSent, null -> " · interrupt not sent"
-                            }
-                            Text("${member.label} · $closure$delivery")
-                        }
-                        result.operationFailure?.let { Text(gatewayFailureMessage(it)) }
-                        result.parentCleanupFailure?.let { Text("former parent cleanup unconfirmed · ${gatewayFailureMessage(it)}") }
-                        for ((member, failure) in result.fenceFailures) Text("${member.label} · close fence release unconfirmed · ${gatewayFailureMessage(failure)}")
-                    }
+                    detail.summary.forEach { Text(it) }
                 }
             }
         },

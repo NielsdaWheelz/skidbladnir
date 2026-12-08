@@ -128,7 +128,7 @@ func (client Client) CreateAgentWindow(ctx context.Context, directory string, so
 	return client.create(ctx, directory, source.SessionID, source.condition(), "new-window", args)
 }
 
-func (client Client) create(ctx context.Context, directory, target, condition, action string, args []string) (string, bool, error) {
+func commandList(action string, args []string) string {
 	var branch strings.Builder
 	branch.WriteString(action)
 	for _, argument := range args {
@@ -139,11 +139,15 @@ func (client Client) create(ctx context.Context, directory, target, condition, a
 			branch.WriteString(commandToken(argument))
 		}
 	}
+	return branch.String()
+}
+
+func (client Client) create(ctx context.Context, directory, target, condition, action string, args []string) (string, bool, error) {
 	guard := []string{"-F"}
 	if target != "" {
 		guard = append(guard, "-t", target)
 	}
-	guard = append(guard, condition, branch.String(), "display-message -p -l '"+identityMismatchMarker+"'")
+	guard = append(guard, condition, commandList(action, args), "display-message -p -l '"+identityMismatchMarker+"'")
 	var stdout bytes.Buffer
 	command := client.command(ctx, &stdout, "if-shell", guard...)
 	command.Dir = directory

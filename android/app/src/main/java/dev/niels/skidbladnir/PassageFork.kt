@@ -2,8 +2,6 @@ package dev.niels.skidbladnir
 
 import java.util.UUID
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 @Serializable internal data class PassageFork(
     val id: String,
@@ -13,46 +11,56 @@ import kotlinx.serialization.json.put
     val restoreArchive: Boolean = false,
     val workspaceTrust: WorkspaceTrustDecision? = null,
     val opening: Boolean = false,
+    val operation: LifecycleOperationKey? = null,
+    val enrollment: String? = null,
+    val launchDirectory: String? = null,
+    val predecessor: Boolean = true,
 ) {
     fun expectedConversation() = conversation.takeIf { it.thread.isNotEmpty() }
     fun workspaceSelection(machine: MachineHandle) = WorkspaceTrustSelection(machine, profile, conversation.account, cwd, id)
 
-    suspend fun claim(api: ReviewGateway, machine: MachineHandle, beforePut: () -> Unit): PaneRef {
-        val path = listOf("agent-sessions", id)
-        val launch = if (opening) {
-            api.read<ForkLaunch>(machine, "GET", path)
-        } else {
-            val claude = conversation.provider == "Claude"
-            val directory = if (claude) {
+    suspend fun claim(api: ReviewGateway, machine: MachineHandle, pin: (PassageFork) -> Unit): LifecycleLiveTarget {
+        val authority = api.lifecycleAuthority(machine)
+        val credential = api.paired(machine)
+        if (operation != null && enrollment != authority.enrollment) throw ReviewCallFailure(null, "Fork host enrollment changed · select the conversation again")
+        if (operation == null && predecessor) {
+            val historical = LifecycleOperationKey.predecessor(machine, id)
+                ?: throw ReviewCallFailure(null, "Older fork has no verified launch receipt · select it from saved conversations")
+            when (val result = GatewayClient.passageForkLaunch(credential, authority, this, historical, null, observe = true, retryUnobserved = false)) {
+                is GatewayResult.Success -> return result.value
+                is GatewayResult.Failure -> {
+                    val failure = result.failure as? GatewayFailure.Api
+                    if (failure?.wireCode == "OperationUnobserved" && failure.httpStatus == 404) {
+                        throw ReviewCallFailure(null, "Older fork has no verified launch receipt · select it from saved conversations")
+                    }
+                    throw result.failure.reviewCallFailure()
+                }
+            }
+        }
+        val key = operation ?: LifecycleOperationKey(authority.storeIncarnation, id)
+        if (key.id != id) throw ReviewCallFailure(null, "Fork launch key changed")
+        val recoveringOldScope = key.storeIncarnation != authority.storeIncarnation
+        val directory = when {
+            recoveringOldScope -> null
+            operation != null -> launchDirectory
+            conversation.provider != "Claude" -> cwd
+            else -> {
                 val proof = workspaceTrust
                 if (proof?.phase != WorkspaceTrustPhase.Ready || proof.selection != workspaceSelection(machine)) {
                     throw ReviewCallFailure(null, "Check workspace trust before opening this conversation.")
                 }
                 proof.target.cwd
-            } else cwd
+            }
+        }
+        if (operation == null) {
             api.requireManagedSession(machine)
-            if (claude) beforePut()
-            val submitted = api.read<ForkLaunch>(machine, "PUT", path, buildJsonObject {
-                put("launchProtocol", AGENT_LAUNCH_PROTOCOL)
-                put("interface", LaunchMode.Managed.wire)
-                put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
-                put("profile", profile)
-                put("cwd", directory)
-                put("expectedAccount", conversation.account)
-                expectedConversation()?.let { put("conversation", productJson.encodeToJsonElement(ReviewConversation.serializer(), it)) }
-                if (restoreArchive) put("restoreArchive", true)
-            })
-            if (submitted.launchId == id && submitted.state in setOf("unknown", "claimed")) {
-                api.read<ForkLaunch>(machine, "GET", path)
-            } else submitted
+            pin(copy(opening = true, operation = key, enrollment = authority.enrollment, launchDirectory = directory, predecessor = false))
         }
-        val target = launch.target
-        if (launch.launchId != id) throw ReviewCallFailure(null, "Fork launch identity changed")
-        if (launch.state in setOf("unknown", "claimed")) throw ReviewCallFailure(null, "Fork launch pending · open again to check")
-        if (launch.state !in setOf("created", "reattached") || target?.managed != true) {
-            throw ReviewCallFailure(null, launch.reason ?: "Fork launch pending · open again to check")
+        return when (val result = GatewayClient.passageForkLaunch(credential, authority, this, key, directory,
+            observe = operation != null, retryUnobserved = !recoveringOldScope)) {
+            is GatewayResult.Success -> result.value
+            is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
         }
-        return PaneRef(target.lifetime(machine), target.paneId)
     }
 
     companion object {
@@ -72,7 +80,7 @@ import kotlinx.serialization.json.put
                 account.length != 64 || account.any { it !in "0123456789abcdef" }) return null
             if (control.offer.operation == "thread.archive") {
                 if (!native.startsWith("codex-rpc/") || !isUuid(thread)) return null
-                return PassageFork(UUID.randomUUID().toString(), profile, cwd, ReviewConversation(provider, account, thread), true)
+                return PassageFork(UUID.randomUUID().toString(), profile, cwd, ReviewConversation(provider, account, thread), restoreArchive = true, predecessor = false)
             }
             val destination = if (control.offer.operation == "thread.change_cwd") {
                 control.arguments?.word("cwd")?.takeIf { it.startsWith("/") } ?: return null
@@ -80,14 +88,10 @@ import kotlinx.serialization.json.put
             val child = if (control.offer.operation == "thread.change_cwd" && native == "codex-cwd/new") {
                 ""
             } else native.takeIf { it != thread && isUuid(it) } ?: return null
-            return PassageFork(control.id, profile, destination, ReviewConversation(provider, account, child))
+            return PassageFork(control.id, profile, destination, ReviewConversation(provider, account, child), predecessor = false)
         }
 
         private fun isUuid(value: String): Boolean =
             runCatching { UUID.fromString(value).toString() }.getOrNull() == value
     }
 }
-
-@Serializable private data class ForkLaunch(
-    val launchId: String, val state: String, val target: BranchTarget? = null, val reason: String? = null,
-)

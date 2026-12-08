@@ -47,7 +47,7 @@ func (m *model) statusForeground() statusForeground {
 		}
 	}
 	if m.busy {
-		if m.form.preparing != nil || m.pending.Operation == "start" && m.fold.kind == foldDraft {
+		if m.pending.Operation == "start" && m.fold.kind == foldDraft {
 			return statusWorking{"starting…"}
 		}
 		switch m.pending.Operation {

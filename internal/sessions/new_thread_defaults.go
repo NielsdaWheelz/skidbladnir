@@ -43,13 +43,7 @@ func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults,
 		return page, err
 	}
 	page.SupportsClaudeCompactionWindow = true
-	ceiling := api.PermissionLabel(runtime.newThreadMaxPermission)
-	if runtime.newThreadMaxPermission == "supervised" {
-		ceiling = "Supervised"
-	}
-	if ceiling != "" && slices.Index(api.PermissionLabels[:], page.Effective.Permission) > slices.Index(api.PermissionLabels[:], ceiling) {
-		page.Effective.Permission = ceiling
-	}
+	page.Effective.Permission = capNewThreadPermission(page.Effective.Permission, runtime.newThreadMaxPermission)
 	data, err := json.Marshal(struct {
 		Project      string
 		Effective    api.NewThreadPreferences
@@ -60,6 +54,24 @@ func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults,
 	}
 	page.DefaultsRevision = fmt.Sprintf("%x", sha256.Sum256(data))
 	return page, nil
+}
+
+// LaunchProfiles reports the configured profiles and the host's access ceiling from one snapshot.
+func (m *Manager) LaunchProfiles() ([]agentruntime.Profile, []string) {
+	runtime := m.settings.Load()
+	ceiling := capNewThreadPermission(api.PermissionLabels[len(api.PermissionLabels)-1], runtime.newThreadMaxPermission)
+	return runtime.profiles, slices.Clone(api.PermissionLabels[:slices.Index(api.PermissionLabels[:], ceiling)+1])
+}
+
+func capNewThreadPermission(permission, maximum string) string {
+	ceiling := api.PermissionLabel(maximum)
+	if maximum == "supervised" {
+		ceiling = "Supervised"
+	}
+	if ceiling != "" && slices.Index(api.PermissionLabels[:], permission) > slices.Index(api.PermissionLabels[:], ceiling) {
+		return ceiling
+	}
+	return permission
 }
 
 func (m *Manager) SetNewThreadDefaults(ctx context.Context, cwd string, prefs api.NewThreadPreferences) error {
@@ -87,9 +99,8 @@ func (m *Manager) SetNewThreadDefaults(ctx context.Context, cwd string, prefs ap
 	return m.newThreadStore().Set(project, prefs)
 }
 
-// Resolve only after the original request digest and its birth have been checked.
-// Replays, exact reopen, handoffs, provider forks and delegated permission grants
-// each already have a selection with a different lifetime.
+// Resolve a new selection before arming the recorded launch. Resumes and
+// delegation have their own selection lifetimes.
 func (m *Manager) resolveNewThread(request *api.AgentLaunchRequest) (permission string, remember *api.NewThreadSelection, err error) {
 	project := request.CWD
 	if request.Scratch {
@@ -106,7 +117,8 @@ func (m *Manager) resolveNewThread(request *api.AgentLaunchRequest) (permission 
 	if s == nil {
 		return "", nil, errors.New("no enrolled profile is available for this new conversation")
 	}
-	if request.ExpectedAccount != "" && request.ExpectedAccount != s.Account {
+	if request.ExpectedAccount != "" && request.ExpectedAccount != s.Account ||
+		request.EnrollmentScope != "" && request.EnrollmentScope != api.EnrollmentScope(s.Account) {
 		return "", nil, errors.New("the selected profile account changed")
 	}
 	if request.Profile != "" || request.Model != nil || request.Effort != nil {

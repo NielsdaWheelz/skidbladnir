@@ -35,6 +35,7 @@ type rail struct {
 type visit struct {
 	ref              fleetclient.Reference
 	generation       string
+	live             *api.LiveTarget
 	id, name, host   string
 	returnTo         *passageView
 	tab              int
@@ -217,7 +218,7 @@ func (m *model) tabRow(key browserRowKey) *fleetclient.Row {
 	row := &node.row
 	switch key.kind {
 	case browserSession:
-		if key.ref.ConversationID != "" && key.ref == row.Session.Ref.Reference && managedSession(row.Session) ||
+		if key.ref.ConversationID != "" && key.ref == row.Session.Ref.Reference && canVisitManagedSession(row.Session) ||
 			key.actor.PID != 0 && sessionBrowserRow(row).key == key {
 			return row
 		}
@@ -283,7 +284,7 @@ func (m *model) openTab(ref fleetclient.Reference, number int) tea.Cmd {
 	}
 	switch open := row.Session.Open; open.Kind {
 	case "managed":
-		if managedSession(row.Session) {
+		if canVisitManagedSession(row.Session) {
 			return m.openManagedTab(row, number, nil)
 		}
 		m.fail("the host did not offer a supported conversation")
@@ -315,6 +316,19 @@ func (m *model) openShellTab(row *fleetclient.Row, pane api.RawPane, number int)
 }
 
 func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerminalTarget, number int) tea.Cmd {
+	if target.Live == nil && len(row.Session.LiveTargets) != 0 {
+		for _, bound := range row.Session.LiveTargets {
+			raw, ok := fleetclient.RawTerminalForLive(bound)
+			if ok && raw.RefersTo(target) {
+				target = raw
+				break
+			}
+		}
+		if target.Live == nil {
+			m.fail("terminal changed · reopen from sessions")
+			return nil
+		}
+	}
 	m.cancelReaderOpen()
 	if m.rail.client == nil {
 		return m.directTerminal(target)
@@ -324,7 +338,8 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 		tab = m.currentTab()
 	}
 	m.prepareOpen(row, number)
-	if v := m.rail.visit; m.managed == nil && v != nil && v.ref == target.Reference && v.generation == target.Generation {
+	if v := m.rail.visit; m.managed == nil && v != nil && v.ref == target.Reference && v.generation == target.Generation &&
+		(v.live == nil && target.Live == nil || v.live != nil && target.Live != nil && *v.live == *target.Live) {
 		if number != 0 && v.tab != tab {
 			v.returnTo = nil
 		}
@@ -340,7 +355,7 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 		}
 		return m.returnStageKeys(v.id)
 	}
-	candidate := &visit{ref: target.Reference, generation: target.Generation, name: displaytext.SingleLine(row.Session.Name),
+	candidate := &visit{ref: target.Reference, generation: target.Generation, live: target.Live, name: displaytext.SingleLine(row.Session.Name),
 		host: displaytext.SingleLine(row.Label), tab: tab, previousReader: m.managed}
 
 	if number == 0 {
@@ -374,7 +389,7 @@ func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 		candidate.previous, candidate.previousReader = nil, nil
 	}
 	client := m.rail.client
-	target := fleetclient.RawTerminalTarget{Reference: candidate.ref, Generation: candidate.generation}
+	target := fleetclient.RawTerminalTarget{Reference: candidate.ref, Generation: candidate.generation, Live: candidate.live}
 	return m.schedulePaneOpening(func() tea.Cmd {
 		candidate.id = client.ReserveVisit()
 		return m.moveKeys(func() movementResult {
@@ -557,7 +572,7 @@ func (m *model) restoreVisit(old *visit, stageKeys bool) tea.Cmd {
 		return nil
 	}
 	prior, _ := m.status.result().(statusFailure)
-	return m.startVisit(&visit{ref: old.ref, generation: old.generation, name: old.name, host: old.host,
+	return m.startVisit(&visit{ref: old.ref, generation: old.generation, live: old.live, name: old.name, host: old.host,
 		returnTo: old.returnTo, tab: old.tab, restoreNotice: prior.text}, stageKeys)
 }
 

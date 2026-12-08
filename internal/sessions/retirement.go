@@ -26,7 +26,7 @@ type RetirementEntry struct {
 	Server                                                           tmux.ServerIdentity
 	NativeProcess                                                    process.Observation
 	PaneID, Profile, Provider, Account, Thread, Epoch, State, Reason string
-	Executable                                                       string
+	Executable, DetachedSocket                                       string
 	Detached, Managed, Compatible, Native, ForegroundUnknown         bool
 	writer                                                           agentWriter
 	autoWindow                                                       string
@@ -170,6 +170,7 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 				p, err := process.Observe(live.PID)
 				if err == nil && p.StartIdentity == saved.Start && p.Executable != "" {
 					row.Detached, row.Compatible, row.Executable = true, true, p.Executable
+					row.DetachedSocket = live.Socket
 					row.State, row.Reason = "preserved", "the managed conversation runs independently of the terminal service"
 				}
 			}
@@ -332,6 +333,10 @@ func (manager *Manager) saveRetirement(attempt retirementAttempt) error {
 var errRetireRefused = errors.New("the native provider refused retirement")
 
 func (manager *Manager) driveRetirement(ctx context.Context, attempt retirementAttempt) error {
+	return manager.applyRetirement(ctx, attempt, false, manager.saveRetirement)
+}
+
+func (manager *Manager) applyRetirement(ctx context.Context, attempt retirementAttempt, interactive bool, persist func(retirementAttempt) error) error {
 	w := attempt.Writer
 	if attempt.Receipt.State == "blocked" {
 		return errRetireRefused
@@ -351,15 +356,13 @@ func (manager *Manager) driveRetirement(ctx context.Context, attempt retirementA
 		if err != nil || string(data) != w.LaunchID+"\n" {
 			return errors.New("original retirement generation changed")
 		}
-		status, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status"})
-		if err != nil || status.State != "ready" && status.State != "blocked" || status.Thread != attempt.Receipt.Thread || status.Epoch != attempt.Receipt.Epoch {
-			return errors.New("original retirement target is unavailable or changed")
-		}
-		event, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire", SessionProtocol: api.ManagedSessionProtocol, ID: attempt.Receipt.ID, Thread: attempt.Receipt.Thread, Epoch: attempt.Receipt.Epoch})
+		// The exact worker checks thread, epoch, authority and pending work
+		// in the same operation that journals before contacting the provider.
+		event, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire", SessionProtocol: api.ManagedSessionProtocol, ID: attempt.Receipt.ID, Thread: attempt.Receipt.Thread, Epoch: attempt.Receipt.Epoch, Interactive: interactive})
 		if err == nil && event.State == "blocked" && (event.ID == "" && event.Reason != "" && event.Reason != "target_changed" && event.Reason != "draining" ||
 			event.ID == attempt.Receipt.ID && event.Thread == attempt.Receipt.Thread && event.Epoch == attempt.Receipt.Epoch) {
 			attempt.Receipt.State = "blocked"
-			if err := manager.saveRetirement(attempt); err != nil {
+			if err := persist(attempt); err != nil {
 				return err
 			}
 			return fmt.Errorf("%w: %s", errRetireRefused, event.Reason)
@@ -376,11 +379,11 @@ func (manager *Manager) driveRetirement(ctx context.Context, attempt retirementA
 			case "retired":
 				if manager.previousWriterExited(w, w.Boot) {
 					attempt.Receipt.State = "retired"
-					return manager.saveRetirement(attempt)
+					return persist(attempt)
 				}
 			case "blocked":
 				attempt.Receipt.State = "blocked"
-				if err := manager.saveRetirement(attempt); err != nil {
+				if err := persist(attempt); err != nil {
 					return err
 				}
 				return errRetireRefused

@@ -27,6 +27,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"golang.org/x/term"
 )
@@ -42,6 +43,7 @@ with no command, skid opens the session browser.
 
 sessions
   list             sessions on every machine
+  capabilities     current authority for scoped operations
   enter            open managed chat or a shell in this terminal
   start            start an agent or terminal, optionally under a parent
   workspace-trust  inspect, grant or observe Claude workspace trust
@@ -177,6 +179,9 @@ var commandHelp = [...]struct{ name, text string }{
   --unassigned filter what was found. an unavailable machine is listed as
   unavailable and the partial list exits 1.
 `},
+	{"capabilities", `skid capabilities --machine-id HANDLE --json
+  reads one enrolled host's current operation scope.
+`},
 	{"info", `skid info HANDLE [--explain] [--usage-limits]
   --usage-limits reads the allowance for this conversation’s selected account.
 skid info HANDLE --work-id ID --conversation JSON [--epoch UUID]
@@ -256,33 +261,38 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
-	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
-skid start (--machine LABEL | --machine-id HANDLE) --id UUID --resume-from LAUNCH_UUID --conversation JSON
-skid start (--machine LABEL | --machine-id HANDLE) --id UUID --observe [--parent-ref REF]
-skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE]
+	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id OPERATION_KEY | --stdin]
+skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --resume-from OPERATION_KEY --conversation JSON
+skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --observe [--parent-ref REF]
+skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent-ref REF]
   creates one session on the selected computer. --machine takes a literal
   fleet name. --machine-id takes an enrolled machine handle (mh- followed by
   32 lowercase hex digits). it keeps the destination across a rename.
   --delegate --stdin starts a task in the calling managed turn, inheriting
   its permission and interaction modes. completion returns to that conversation.
-  --delegate without a task groups sessions. --parent HANDLE selects one
-  exact fleet session. a child retains its own status without human alerts.
-  agent launches require agent-launch/1. managed launches also require the matching worker. start observes the original launch
+  --delegate without a task groups sessions. --parent-ref selects one exact
+  live session. a child retains its own status without human alerts.
+  agent launches require agent-launch/2. managed launches also require the matching worker. start observes the original launch
   id until the provider confirms birth or the launch budget expires.
   --observe with --id and the machine reads that launch's receipt.
   --parent-ref uses a parent captured earlier with skid info --json. with
   --observe, it settles the parent slot after proving the exact child birth.
   send its first input with a separate skid send --id. --conversation takes
   the JSON provider, account and thread of an existing conversation.
-  --resume-from reuses the original profile, account and launch settings.
-  older launch receipts bind the original executable. after an update, open
-  their saved conversation with its profile and working directory.
+  --resume-from takes the original receipt's operation key
+  (store-incarnation.uuid) and reuses its profile, account and launch settings.
+  read the store incarnation with skid capabilities and choose a fresh uuid
+  for a new operation. --observe uses the same full key across client restarts.
+  for older receipts without a scoped key, select the saved conversation.
   reopening Claude requires current trust for every saved additional directory.
   --scratch opens a private, empty working folder on the selected machine.
   --worktree creates an isolated checkout. repeat --worktree-repo PATH to select repositories, or use --no-worktree-repos to omit all additional repositories. add --fork-from JSON to fork a saved conversation in the selected folder.
   repeat --add-dir for absolute directories on the selected machine.
   --trust-additional-dirs consents to these Claude directories for this launch only.
   --expected-account pins a managed start to the inspected account id.
+  --use-selected-login explicitly uses the current login for an owner start.
+  for a native agy first message, use --interface native --profile PROFILE --use-selected-login --stdin.
+  for an owner send or answer, pass --use-selected-login to use that login.
   --restore-archive selects an archived conversation by --conversation.
   supply its saved directory with --cwd.
   the directory defaults to home; quote ~ so this shell leaves it.
@@ -293,8 +303,8 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   omitted options preserve its configured command; provider acceptance is separate.
   start --stdin waits for the captured worker, then reserves one prompt under
   a separate input id. the receipt reports creation and prompt disposition.
-skid start --machine-id HANDLE --profile PROFILE --expected-account ID [--cwd '~'] --assignment-id UUID --stdin
-skid start --machine-id HANDLE --assignment-id UUID --observe
+skid start --machine-id HANDLE --profile PROFILE --expected-account ID [--cwd '~'] --assignment-id UUID --id OPERATION_KEY --stdin
+skid start --machine-id HANDLE --assignment-id UUID --id OPERATION_KEY --observe
   send one whole research assignment. stdin includes a brief, a grant such
   as {"permission":"Supervised","interaction":"default"}, billing "included",
   ownConversationTaskControl true, and files. each file supplies one name,
@@ -331,20 +341,24 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   launch id, grant with that same id, then separately start with that id.
   observe reads the original grant by id without granting consent.
 `},
-	{"shell", `skid shell HANDLE
-  new terminal here: creates a terminal on the session's machine, in its
+	{"shell", `skid shell REF [--json]
+skid shell REF --observe --id OPERATION_KEY [--json]
+  creates a terminal on the session's machine, in its
   current directory and group; refused for an ssh or mosh foreground.
 `},
 	{"group", `skid group HANDLE (--set LABEL | --clear)
   sets or clears the session's group.
 `},
-	{"close", `skid close HANDLE [--terminal-only]
+	{"close", `skid close REF [--terminal-only] [--use-selected-login]
+skid close REF --id OPERATION_KEY [--observe]
   closes managed agent sessions and keeps their saved history. already-started
   external work may continue. ordinary terminals receive an interrupt first;
   a parent with descendants requires interactive confirmation. for that branch,
   --json or redirected input/output previews the targets. a single leaf closes.
   --terminal-only closes without interrupting. closure may leave shared or
-  remote work running.
+  remote work running. use --use-selected-login for a paired owner agy close.
+  --id continues a previously confirmed branch. --observe only reads a receipt.
+  a preview key has no confirmation and can only be observed.
 `},
 	{"read", `skid read HANDLE [--max-bytes N]
   bounded rendered terminal text, at most N bytes (1-32768, default 16384).
@@ -390,7 +404,7 @@ skid switch --ref REF --id UUID --observe --json
   keeps the saved conversation and draft, stops the old provider, and opens the chosen provider in a new pane.
   changing providers keeps the session name and group. the previous shell is available in its tmux window.
 `},
-	{"side-chat", `skid side-chat HANDLE [--machine HOST] --id UUID [--epoch UUID --review-target JSON] [--environment-id ID] [--turn TURN] [--observe] [--json]
+	{"side-chat", `skid side-chat HANDLE [--machine HOST] --id OPERATION_KEY [--epoch UUID --review-target JSON] [--environment-id ID] [--turn TURN] [--observe] [--json]
   use --ref in place of the handle and machine to pin the exact pane.
   forks a saved conversation and returns its handle when the child is ready.
   source pins come from skid info --json. --observe reads the original action.
@@ -553,6 +567,7 @@ func Help(command string) HelpText {
 }
 
 type command struct {
+	live                  *api.LiveTarget
 	request               fleetclient.Request
 	config                string
 	json, stdin, delegate bool
@@ -605,7 +620,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached && argument != api.ScreenStatusProtocol {
 				return nil, errors.New("unsupported json status protocol")
 			}
-		case "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment":
+		case "--confirm", "--comment-history", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos", "--native-assignment", "--use-selected-login":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
@@ -764,9 +779,9 @@ func parse(args []string) (command, error) {
 		allowed := []string{"--config", "--json", "--machine-id", "--assignment-id"}
 		switch {
 		case request.Operation == "start" && request.Observe:
-			allowed = append(allowed, "--observe")
+			allowed = append(allowed, "--observe", "--id")
 		case request.Operation == "start":
-			allowed = append(allowed, "--profile", "--expected-account", "--cwd", "--model", "--effort", "--stdin")
+			allowed = append(allowed, "--profile", "--expected-account", "--cwd", "--model", "--effort", "--stdin", "--id")
 		case request.Operation == "stop":
 			allowed = append(allowed, "--id")
 		default:
@@ -787,7 +802,15 @@ func parse(args []string) (command, error) {
 		if request.Operation == "stop" {
 			request.StopID = request.ID
 		}
-		request.ID, request.Kind = api.AssignmentLaunchID(input), fleetclient.LaunchAgent
+		if request.Operation == "start" {
+			key, scoped := api.ParseOperationKey(request.ID)
+			if !scoped || key.ID != api.AssignmentLaunchID(input) {
+				return result, errors.New("assignment start or observation needs its original scoped operation key")
+			}
+		} else {
+			request.ID = api.AssignmentLaunchID(input)
+		}
+		request.Kind = fleetclient.LaunchAgent
 		request.Assignment = &api.NativeAssignment{InputID: input}
 		return result, nil
 	}
@@ -993,6 +1016,18 @@ func parse(args []string) (command, error) {
 	if result.request.Operation == "worktree-remove" {
 		return result, result.worktreeRemovalOptions(operands, values)
 	}
+	if result.request.Operation == "capabilities" {
+		if len(operands) != 0 || result.request.MachineID.String() == "" {
+			return result, errors.New("choose one enrolled machine")
+		}
+		for key := range values {
+			if key != "--config" && key != "--machine-id" && key != "--json" {
+				return result, errors.New("option not supported by capabilities")
+			}
+		}
+		result.json = true
+		return result, nil
+	}
 	if values.has("--launch-id") {
 		return result, errors.New("--launch-id is a workspace trust option")
 	}
@@ -1127,16 +1162,27 @@ func parse(args []string) (command, error) {
 		request.Epoch = epoch
 	}
 	if parent := values["--parent-ref"]; parent != "" {
-		ref, err := fleetclient.DecodeReference(parent)
-		if err != nil || operation != "start" || values.has("--terminal") || result.delegate || request.ParentHandle != "" {
+		ref, err := api.DecodeLifecycleReference(parent)
+		exact, live := ref.(api.LiveTarget)
+		if err != nil || !live || operation != "start" || result.delegate || request.ParentHandle != "" {
 			return result, invalid
 		}
-		exact := ref.SessionRef()
-		request.Parent = &exact
+		request.LiveParent = &exact
 	}
-	if values.has("--id") && (!api.ValidUUID(request.ID) ||
+	_, scopedID := api.ParseOperationKey(request.ID)
+	liveOperation := (operation == "close" || operation == "shell" && request.Observe) && scopedID && !request.TerminalOnly
+	if values.has("--id") && !liveOperation && (!api.ValidUUID(request.ID) && !((operation == "start" || operation == "side-chat") && scopedID) ||
 		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read" && operation != "pull-requests") {
 		return result, invalid
+	}
+	if operation == "side-chat" && !request.Observe && !scopedID {
+		return result, errors.New("side chat requires the original scoped operation key")
+	}
+	if operation == "start" && request.ID != "" && !result.delegate && !scopedID {
+		return result, errors.New("start requires a scoped operation key")
+	}
+	if operation == "start" && request.ParentHandle != "" {
+		return result, errors.New("select an exact live parent with --parent-ref")
 	}
 	if request.ID != "" && (operation == "send" || operation == "action") {
 		if len(result.attachments) == 0 && result.stdin == request.Observe || values.has("--reply-to") {
@@ -1148,6 +1194,16 @@ func parse(args []string) (command, error) {
 	}
 	request.ExpectedAccount = values["--expected-account"]
 	request.ResumeFrom = values["--resume-from"]
+	if values.has("--use-selected-login") {
+		ownerStart := operation == "start" && request.ExpectedAccount == "" && !result.delegate &&
+			!values.has("--parent-ref") && !values.has("--fork-from") && (values["--interface"] == string(api.LaunchManaged) ||
+			request.ResumeFrom != "" || values["--interface"] == string(api.LaunchNative) && result.stdin &&
+			request.Profile != "" && !values.has("--conversation") && request.ID == "")
+		if !ownerStart && operation != "send" && operation != "answer" && operation != "close" || request.Observe {
+			return result, invalid
+		}
+		request.Interactive = true
+	}
 	if request.ExpectedAccount != "" && (operation != "start" && operation != "switch" || request.ID == "" && request.DelegatedAssignment == nil ||
 		request.Observe || values.has("--terminal") || !api.ValidSHA256(request.ExpectedAccount)) {
 		return result, invalid
@@ -1315,17 +1371,32 @@ func parse(args []string) (command, error) {
 		}
 		request.ReplyTo = ref
 	}
-	if argument := values["--ref"]; argument != "" {
+	argument := values["--ref"]
+	requiresLiveTarget := operation == "enter" || operation == "close" || operation == "shell"
+	acceptsLiveTarget := requiresLiveTarget || slices.Contains([]string{"info", "read", "wait", "send", "text", "keys", "stop", "side-chat"}, operation)
+	if argument == "" && acceptsLiveTarget && strings.HasPrefix(request.Handle, "s2.") {
+		argument, request.Handle = request.Handle, ""
+	}
+	if strings.HasPrefix(argument, "s2.") && acceptsLiveTarget {
+		ref, err := api.DecodeLifecycleReference(argument)
+		target, ok := ref.(api.LiveTarget)
+		if err != nil || !ok || request.Machine != "" || request.Handle != "" {
+			return result, invalid
+		}
+		result.live = &target
+	} else if argument != "" {
 		ref, err := fleetclient.DecodeReference(argument)
 		if err != nil || operation == "list" || operation == "start" || operation == "result" || operation == "ack" || request.Machine != "" {
 			return result, invalid
 		}
 		request.Ref = ref
 	} else if operation != "list" && operation != "start" && operation != "reply" && operation != "result" && operation != "ack" && operation != "reference-read" && operation != "history" {
-		// t- plus 16 lowercase hex; an empty operand is no handle.
 		if !api.ValidSessionHandle(request.Handle) {
 			return result, invalid
 		}
+	}
+	if requiresLiveTarget && result.live == nil {
+		return result, errors.New("select the session again using its current reference")
 	}
 	if request.ResumeFrom != "" && operation != "start" {
 		return result, invalid
@@ -1372,15 +1443,12 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 		if request.ResumeFrom != "" {
-			body := api.AgentLaunchRequest{
-				ResumeFrom: request.ResumeFrom, Conversation: request.Conversation, Profile: request.Profile, CWD: request.CWD,
-				Model: request.Model, Effort: request.Effort, Parent: request.Parent, ExpectedAccount: request.ExpectedAccount,
-				NewWorktree: request.NewWorktree, Scratch: request.Scratch, RestoreArchive: request.RestoreArchive, ForkFrom: request.ForkFrom,
-				SelectedRetained: request.SelectedRetained,
-			}
+			prior, scopedPrior := api.ParseOperationKey(request.ResumeFrom)
+			body := request.AgentLaunch()
+			body.ResumeFrom = prior.ID
 			if request.ID == "" || request.Observe || result.stdin || request.Kind != fleetclient.LaunchAgent ||
 				request.Name != "" || request.Objective != "" || !request.Group.IsUnassigned() || request.ParentHandle != "" ||
-				result.delegate || !body.ValidExactResume(request.ID) {
+				result.delegate || !scopedPrior || request.ResumeFrom == request.ID || !body.ValidExactResume("") {
 				return result, invalid
 			}
 		} else if request.Observe {
@@ -1476,15 +1544,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if parsed.help != "" {
 		return parsed.help.Print(stdout)
-	}
-	if !parsed.json && terminalFile(stdout) != nil {
-		switch parsed.request.Operation {
-		case "start":
-			parsed.request.Interactive = !parsed.delegate && parsed.request.ParentHandle == "" &&
-				(parsed.request.Interface == api.LaunchManaged || parsed.request.ResumeFrom != "")
-		case "send", "answer":
-			parsed.request.Interactive = true
-		}
 	}
 	if (parsed.request.Assignment != nil || parsed.request.DelegatedAssignment != nil) && (parsed.request.Model != nil || parsed.request.Effort != nil) {
 		return render(parsed, fleetclient.Failed("selection_unqualified", "not_sent"), stdout, stderr)
@@ -1620,6 +1679,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		stopStatus = delayedStatus(stderr, "reading saved chats…")
 	case op == "start" && (parsed.request.Conversation != nil || parsed.request.ResumeFrom != ""):
 		stopStatus = delayedStatus(stderr, "opening saved chat…")
+	case op == "start":
+		stopStatus = delayedStatus(stderr, "starting on selected host…")
 	}
 	report := func(result fleetclient.Result) int {
 		stopStatus()
@@ -1634,6 +1695,63 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return launchBrowser(ctx, config, stdin.(*os.File), stdout.(*os.File), stderr)
 	}
 	parsed.machines = client.Machines()
+	if parsed.request.Operation == "capabilities" {
+		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+		defer cancel()
+		caps, err := client.LifecycleCapabilities(bounded, parsed.request.MachineID.String())
+		if err != nil {
+			return report(fleetclient.Failed("host_scope_unavailable", "not_sent"))
+		}
+		return report(fleetclient.Result{OK: true, Value: caps})
+	}
+	if parsed.live != nil {
+		stopStatus()
+		if parsed.request.Operation == "shell" {
+			return lifecycleCLIshell(ctx, client, parsed, stdout, stderr)
+		}
+		if parsed.request.Operation == "enter" {
+			if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok && parsed.shellPane == "" {
+				fmt.Fprintln(stderr, "connecting to terminal · ctrl+] then d leaves")
+				result := terminalclient.Run(ctx, client, raw, stdin.(*os.File), stdout.(*os.File))
+				if result.NotificationErr != nil {
+					fmt.Fprintln(stderr, "notifications unavailable")
+				}
+				if err := errors.Join(result.Err, result.RestoreErr); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				return 0
+			}
+			if _, managed := parsed.live.Binding.(api.ManagedBinding); managed && parsed.shellPane == "" {
+				view := fleetclient.ObservedLifecycleLaunch(*parsed.live, "", "", "")
+				if err := sessionui.RunManaged(ctx, client, view.Session.Ref.Reference, &view.Session, stdin.(*os.File), stdout.(*os.File)); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				return 0
+			}
+			fmt.Fprintln(stderr, "select the exact pane from the browser")
+			return 1
+		}
+		if parsed.request.Operation == "close" {
+			return lifecycleCLIclose(ctx, client, parsed, stdin, stdout, stderr)
+		}
+		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+		err := client.RequireLiveTarget(bounded, *parsed.live)
+		cancel()
+		if err != nil {
+			return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
+		}
+		if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok {
+			parsed.request.Ref = raw.Reference
+		} else if binding, ok := parsed.live.Binding.(api.ManagedBinding); ok {
+			if parsed.request.Epoch != "" && parsed.request.Epoch != binding.Epoch {
+				return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
+			}
+			parsed.request.Ref = fleetclient.Reference{Machine: parsed.live.Address.Host, ConversationID: binding.Conversation}
+			parsed.request.Epoch = binding.Epoch
+		}
+	}
 	if parsed.request.Operation == "worktree-remove" {
 		return report(parsed.worktreeRemoval(ctx, client))
 	}
@@ -1657,80 +1775,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.request.Operation == "diff" {
 		return runDiff(ctx, client, parsed, stdout, stderr, report)
 	}
-	if parsed.request.Operation == "enter" {
-		ref, failure := client.ResolveTerminal(ctx, parsed.request)
-		if failure != nil {
-			return report(fleetclient.Result{Error: failure})
-		}
-		inventory := client.InventoryMachine(ctx, ref.Machine)
-		input, output := stdin.(*os.File), stdout.(*os.File)
-		if !inventory.OK {
-			if !parsed.request.Ref.IsZero() && parsed.shellPane == "" && inventory.Error != nil && inventory.Error.Code == "unavailable" {
-				if err := sessionui.RunManaged(ctx, client, ref, nil, input, output); err != nil {
-					fmt.Fprintln(stderr, err)
-					return 1
-				}
-				return 0
-			}
-			return report(inventory)
-		}
-		sessions := inventory.Value.(fleetclient.Peer).Sessions
-		index := slices.IndexFunc(sessions, func(row fleetclient.Session) bool { return row.Ref.SessionEqual(ref) })
-		if index < 0 {
-			return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
-		}
-		row := sessions[index]
-		if parsed.shellPane == "" && row.Ref.Reference == ref && row.Open.Kind == "managed" {
-			if err := sessionui.RunManaged(ctx, client, ref, &row, input, output); err != nil {
-				fmt.Fprintln(stderr, err)
-				return 1
-			}
-			return 0
-		}
-		if row.Open.Kind == "direct" {
-			if parsed.shellPane != "" || row.Ref.Reference != ref {
-				return report(fleetclient.Failed("TerminalTargetChanged", "not_sent"))
-			}
-			return enterRawTerminal(ctx, client, fleetclient.RawTerminalTarget{Reference: ref}, input, output, stderr)
-		}
-		if row.Open.Kind == "unsupported" {
-			fmt.Fprintln(stderr, "unsupported session")
-			return 1
-		}
-		if row.Open.Kind == "external" {
-			fmt.Fprintln(stderr, "external terminal · open on its host")
-			return 1
-		}
-		panes := row.RawPanes
-		paneID := parsed.shellPane
-		if paneID == "" && row.Open.Kind == "terminal" {
-			paneID = row.Open.PaneID
-			panes = slices.DeleteFunc(slices.Clone(panes), func(p api.RawPane) bool { return p.Generation != row.Open.Generation })
-		}
-		if !parsed.request.Ref.IsZero() {
-			paneID = ref.PaneID
-		}
-		if paneID != "" {
-			panes = slices.DeleteFunc(slices.Clone(panes), func(pane api.RawPane) bool { return pane.PaneID != paneID })
-		}
-		if len(panes) == 0 {
-			fmt.Fprintln(stderr, "no skid-owned shell pane is available for this selection. use ssh or mosh for unmanaged shells.")
-			return 1
-		}
-		selected := 1
-		if len(panes) > 1 {
-			fmt.Fprintln(stderr, "choose a shell pane")
-			for i, pane := range panes {
-				fmt.Fprintf(stderr, "%d  %d:%d  %s  %s\n", i+1, pane.WindowIndex, pane.PaneIndex,
-					displaytext.SingleLine(pane.Command), displaytext.SingleLine(pane.CWD))
-			}
-			if _, err := fmt.Fscanln(input, &selected); err != nil || selected < 1 || selected > len(panes) {
-				fmt.Fprintln(stderr, "no shell pane selected.")
-				return 1
-			}
-		}
-		return enterRawTerminal(ctx, client, row.RawTerminal(panes[selected-1]), input, output, stderr)
-	}
 	if parsed.delegate {
 		source, err := delegateParent(ctx, client)
 		if err != nil {
@@ -1740,11 +1784,12 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		parsed.request.Parent = &ref
 		parsed.request.PeerSource = source
 		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && (parsed.request.Text != "" || parsed.request.Observe)
-	}
-	if parsed.request.Operation == "close" && !parsed.json {
-		input, output := terminalFile(stdin), terminalFile(stdout)
-		if input != nil && output != nil {
-			return interactiveClose(ctx, client, parsed, input, output, stderr)
+		if !parsed.request.Delegate {
+			target, err := liveDelegateParent(ctx, client, source)
+			if err != nil {
+				return report(fleetclient.Failed("ParentUnavailable", "not_sent"))
+			}
+			parsed.request.Parent, parsed.request.LiveParent = nil, &target
 		}
 	}
 	if parsed.request.ID == "" {
@@ -1860,6 +1905,17 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				fmt.Fprintln(output, value.Message)
 			} else if value.Reason != "" {
 				fmt.Fprintln(output, value.Reason)
+			}
+			if value.FirstInput != nil {
+				fmt.Fprintf(output, "input %s: %s\n", value.FirstInput.InputID, value.FirstInput.State)
+				if value.FirstInput.Saved != nil {
+					fmt.Fprintln(output, "saved conversation:", value.FirstInput.Saved.Conversation.Thread)
+				}
+				if value.FirstInput.Reason != "" {
+					fmt.Fprintln(output, displaytext.SingleLine(value.FirstInput.Reason))
+				}
+			} else if value.FirstInputID != "" {
+				fmt.Fprintf(output, "input %s: receipt unavailable\n", value.FirstInputID)
 			}
 			if value.AdmissionFailure != nil {
 				fmt.Fprintln(stderr, value.AdmissionFailure.Code)
@@ -2001,8 +2057,16 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 						}
 					}
 				}
+				target, _ := row.ManagedLiveTarget()
+				if binding, managed := target.Binding.(api.ManagedBinding); managed && binding.Account.SubscriberUnverified() {
+					provider += " · subscriber unverified"
+				}
 				// The cli keeps no notification store, so no row is ready.
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, row.TerminalHandle, provider, fleetview.ProjectStatus(row, true, false, time.Now()).State, fleetview.GroupHeading(label), current.CWD)
+				handle := row.TerminalHandle
+				if len(row.LiveTargets) == 1 {
+					handle, _ = api.EncodeLifecycleReference(row.LiveTargets[0])
+				}
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, handle, provider, fleetview.ProjectStatus(row, true, false, time.Now()).State, fleetview.GroupHeading(label), current.CWD)
 			}
 		}
 		if list.Partial {
@@ -2040,6 +2104,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		if value.InputID != "" {
 			fmt.Fprintln(stdout, "input id:", value.InputID)
 		}
+		if value.FirstInput != nil && value.FirstInput.Saved != nil {
+			fmt.Fprintln(stdout, "saved conversation:", value.FirstInput.Saved.Conversation.Thread)
+		}
 		if value.Handle != "" {
 			fmt.Fprintf(stdout, "target: %s on %s\n", value.Handle, value.Label)
 		} else {
@@ -2056,8 +2123,8 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			fmt.Fprint(stdout, "; provider acceptance unconfirmed")
 		}
 		fmt.Fprintln(stdout)
-		if value.Handle != "" {
-			fmt.Fprintf(stdout, "enter with: skid enter %s --machine %s\n", value.Handle, machineArgument(value.Label))
+		if strings.HasPrefix(value.Handle, "s2.") {
+			fmt.Fprintf(stdout, "enter with: skid enter --ref %s\n", value.Handle)
 		}
 		if !value.InspectionRef.IsZero() {
 			fmt.Fprintf(stdout, "inspect terminal with: skid enter --ref %s\n", value.InspectionRef.Encode())
@@ -2067,8 +2134,12 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			switch failure.Code {
 			case "readiness_timeout":
 				fmt.Fprintln(stderr, "initial input readiness was not observed within the remaining launch budget")
-			case "launch_refused":
-				fmt.Fprintln(stderr, cmp.Or(failure.Message, value.LaunchReason))
+			case "launch_refused", "native_first_input_refused":
+				fmt.Fprintln(stderr, displaytext.SingleLine(cmp.Or(failure.Message, value.LaunchReason, "the host refused the request")))
+			case "native_first_input_unresolved":
+				if failure.Message != "" {
+					fmt.Fprintln(stderr, displaytext.SingleLine(failure.Message))
+				}
 			case "launch_unresolved":
 				if value.NativeArchiveRestored {
 					fmt.Fprintln(stderr, failure.Message)
@@ -2095,6 +2166,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 		if value.Prompt == "unknown" {
 			fmt.Fprintln(stderr, "never replay the uncertain prompt")
+			if value.InputID != "" && value.LaunchID != "" {
+				fmt.Fprintf(stderr, "observe with: skid start --machine-id %s --id %s --observe\n", value.Machine, value.LaunchID)
+			}
 		}
 	case "info", "shell":
 		if page, scoped := result.Value.(api.ReviewPage); scoped {
@@ -2165,28 +2239,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				}
 				fmt.Fprintf(stdout, "status evidence\n  activity: %s\n  interaction: %s\n  reason: %s\n  rules: %s\n", status.Activity, status.Interaction, view.Reason, rules)
 			}
-		}
-	case "close":
-		value := result.Value.(fleetclient.CloseReport)
-		if len(value.Proposed) != 0 {
-			writeClosePreview(stdout, value.Proposed, value.TerminalOnly)
-		}
-		for _, target := range value.Targets {
-			fmt.Fprintf(stdout, "%s on %s: terminal %s", displaytext.SingleLine(target.Name), displaytext.SingleLine(target.Label), target.Terminal)
-			if target.WillInterrupt(value.TerminalOnly) {
-				fmt.Fprint(stdout, ", interruption "+target.Interrupt)
-			}
-			fmt.Fprintln(stdout)
-		}
-		if value.Failure != nil {
-			reportFailure(stderr, *value.Failure, command.request, command.machines)
-		}
-		if value.CleanupFailure != nil {
-			fmt.Fprintf(stderr, "former parent registration could not be cleared (%s)\n", value.CleanupFailure.Code)
-		}
-		for _, fence := range value.FenceFailures {
-			fmt.Fprintf(stderr, "%s on %s: could not confirm close fence release (%s)\n",
-				displaytext.SingleLine(fence.Name), displaytext.SingleLine(fence.Label), fence.Failure.Code)
 		}
 	case "group":
 		fmt.Fprintln(stdout, "target: "+targetText(command.request, command.machines))

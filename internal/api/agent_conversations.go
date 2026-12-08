@@ -35,6 +35,7 @@ type AgentConversationsRequest struct {
 type AgentConversationRow struct {
 	// A known empty group means unassigned. Older catalogs may have no group.
 	Group          *string           `json:"group,omitempty"`
+	NativePrior    *OperationKey     `json:"nativePrior,omitempty"`
 	CreatedAt      string            `json:"createdAt,omitempty"`
 	NativeArchived bool              `json:"nativeArchived,omitempty"`
 	AppOnly        bool              `json:"appOnly,omitempty"`

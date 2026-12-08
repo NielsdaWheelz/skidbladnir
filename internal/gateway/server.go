@@ -60,6 +60,31 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	gateway.quota = quota.NewObserver(ctx, gateway.sessions, gateway.logger)
 	var maintenance sync.WaitGroup
 	maintenance.Go(func() { gateway.RunQuota(ctx) })
+	if gateway.current != nil {
+		maintenance.Go(func() { gateway.runLifecycleCurrent(ctx) })
+		maintenance.Go(func() {
+			tick := time.NewTicker(5 * time.Second)
+			defer tick.Stop()
+			for {
+				if err := gateway.lifecycle.ReconcileMoved(ctx, gateway.peers); err != nil && ctx.Err() == nil {
+					gateway.logger.Warn("Parent.CleanupPending", "error", err)
+				}
+				if gateway.enrolledHub(gateway.lifecycle.Capabilities()) {
+					if r, err := gateway.lifecycle.ActiveReparent(ctx); err == nil && !r.Historical && gateway.ownsParent(r.Request) {
+						_, _ = gateway.lifecycle.RunReparent(ctx, r.Operation, r.Request, gateway)
+					}
+				}
+				if err := gateway.closes.Reconcile(ctx); err != nil && ctx.Err() == nil {
+					gateway.logger.Warn("Lifecycle.CloseReconciliationPending")
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		})
+	}
 	maintenance.Go(func() { gateway.runSettlements(ctx) })
 	maintenance.Go(func() { gateway.recoverMessageQuestions(ctx) })
 	maintenance.Go(func() { gateway.runPullWatches(ctx) })

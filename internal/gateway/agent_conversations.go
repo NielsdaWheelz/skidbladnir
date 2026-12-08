@@ -42,7 +42,11 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	page, err := g.sessions.AgentConversations(r.Context(), input)
+	var native sessions.NativeSavedReader
+	if g.lifecycle != nil {
+		native = g.lifecycle.NativeSavedConversations
+	}
+	page, err := g.sessions.AgentConversations(r.Context(), input, native)
 	switch {
 	case errors.Is(err, sessions.ErrConversationCursor):
 		writeError(w, apiError{api.Error{Code: "ConversationCursorChanged", Message: err.Error()}, http.StatusConflict})

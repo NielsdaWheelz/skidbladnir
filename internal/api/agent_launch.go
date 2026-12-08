@@ -1,11 +1,70 @@
 package api
 
 import (
+	"errors"
 	"strings"
 	"unicode"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 type AgentConversation = ReviewConversation
+
+type LaunchAuthority struct {
+	selectedLogin bool
+	account       SubscriberScope
+}
+
+type SubscriberScope string
+type EnrollmentScope string
+
+func UseSelectedLogin() *LaunchAuthority { return &LaunchAuthority{selectedLogin: true} }
+
+func PinSubscriber(account string) *LaunchAuthority {
+	return &LaunchAuthority{account: SubscriberScope(account)}
+}
+
+func (a *LaunchAuthority) UsesSelectedLogin() bool { return a != nil && a.selectedLogin }
+
+type launchSubscriber struct {
+	Account SubscriberScope `json:"account" required:"true"`
+}
+
+func (a LaunchAuthority) MarshalJSON() ([]byte, error) {
+	if a.selectedLogin {
+		return encodeLifecycleVariant("selectedLogin", struct{}{})
+	}
+	if !ValidSHA256(string(a.account)) {
+		return nil, errors.New("invalid launch subscriber")
+	}
+	return encodeLifecycleVariant("exact", launchSubscriber{Account: a.account})
+}
+
+func (a *LaunchAuthority) UnmarshalJSON(data []byte) error {
+	var tagged lifecycleVariant
+	if err := strictjson.Decode(data, &tagged); err != nil {
+		return err
+	}
+	switch tagged.Kind {
+	case "selectedLogin":
+		if err := strictjson.Decode(tagged.Value, &struct{}{}); err != nil {
+			return err
+		}
+		*a = LaunchAuthority{selectedLogin: true}
+	case "exact":
+		var exact launchSubscriber
+		if err := strictjson.Decode(tagged.Value, &exact); err != nil {
+			return err
+		}
+		if !ValidSHA256(string(exact.Account)) {
+			return errors.New("invalid launch subscriber")
+		}
+		*a = LaunchAuthority{account: exact.Account}
+	default:
+		return errors.New("invalid launch authority")
+	}
+	return nil
+}
 
 const AdditionalDirectoryTrustRequired = "additional_directory_trust_required"
 
@@ -49,9 +108,10 @@ type AgentLaunchRequest struct {
 	SelectedRetained bool               `json:"selectedRetained,omitempty"`
 	DefaultsRevision string             `json:"defaultsRevision,omitempty"`
 	ExpectedAccount  string             `json:"expectedAccount,omitempty"`
+	EnrollmentScope  EnrollmentScope    `json:"enrollmentScope,omitempty"`
 	DelegationModes  *DelegationModes   `json:"delegationModes,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
-	Interactive      bool               `json:"interactive,omitempty"`
+	RunAs            *LaunchAuthority   `json:"runAs,omitempty"`
 
 	DelegatedWorktree    *DelegatedWorktree `json:"delegatedWorktree,omitempty"`
 	RequireGitProject    bool               `json:"requireGitProject,omitempty"`
@@ -62,7 +122,8 @@ type AgentLaunchRequest struct {
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	TrustAdditionalDirs   bool     `json:"trustAdditionalDirs,omitempty"`
 
-	Assignment *NativeAssignment `json:"assignment,omitempty"`
+	Assignment   *NativeAssignment `json:"assignment,omitempty"`
+	FirstInputID string            `json:"firstInputId,omitempty"`
 }
 
 // ValidInterface rejects a mismatched launch contract before any reservation.
@@ -70,8 +131,22 @@ func (r AgentLaunchRequest) ValidInterface() bool {
 	if r.LaunchProtocol != AgentLaunchProtocol {
 		return false
 	}
-	if r.Interactive && (r.Parent != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
-		r.Interface != LaunchManaged && r.ResumeFrom == "") {
+	if r.RunAs != nil && !r.RunAs.UsesSelectedLogin() && (!ValidSHA256(string(r.RunAs.account)) || string(r.RunAs.account) != r.ExpectedAccount) {
+		return false
+	}
+	if r.EnrollmentScope != "" && (r.Profile == "" || !ValidSHA256(string(r.EnrollmentScope)) || r.ResumeFrom != "") {
+		return false
+	}
+	if r.RunAs.UsesSelectedLogin() && r.Conversation == nil && r.ExpectedAccount != "" {
+		return false
+	}
+	ownerNativeFirst := r.Interface == LaunchNative && ValidUUID(r.FirstInputID) && r.RunAs.UsesSelectedLogin() &&
+		r.EnrollmentScope != "" && r.Conversation == nil
+	if r.FirstInputID != "" && !ownerNativeFirst {
+		return false
+	}
+	if r.RunAs.UsesSelectedLogin() && (r.Parent != nil || r.ForkFrom != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
+		r.Interface != LaunchManaged && r.ResumeFrom == "" && !ownerNativeFirst) {
 		return false
 	}
 	if r.ResumeFrom != "" {
@@ -96,7 +171,7 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 	return ValidUUID(request.ResumeFrom) && request.ResumeFrom != id && request.Conversation != nil &&
 		request.Profile == "" && request.CWD == "" && request.Model == nil && request.Effort == nil &&
 		request.OptionalTmuxName == nil && request.Objective == nil && request.Group == nil &&
-		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" && request.DefaultsRevision == "" &&
+		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" && request.EnrollmentScope == "" && request.DefaultsRevision == "" &&
 		request.ForkFrom == nil && len(request.AdditionalDirectories) == 0 && !request.TrustAdditionalDirs &&
 		!request.RequireGitProject && request.WorktreeRepositories == nil && request.WorktreeBranch == "" && request.WorktreeBaseRef == "" && !request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
 }
@@ -106,6 +181,7 @@ type AgentLaunchReceipt struct {
 	Interface             LaunchMode              `json:"interface,omitempty"`
 	Open                  *SessionOpen            `json:"open,omitempty"`
 	NativeInput           *NativeInputDisposition `json:"nativeInput,omitempty"`
+	FirstInputID          string                  `json:"firstInputId,omitempty"`
 	Assignment            *AssignmentBinding      `json:"assignment,omitempty"`
 	LaunchID              string                  `json:"launchId"`
 	State                 string                  `json:"state"`

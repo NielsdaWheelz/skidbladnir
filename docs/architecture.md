@@ -15,10 +15,11 @@ at-most-once effects are not negotiable; availability and polish are.
 This document is the contract: concepts, invariants, interfaces, owners, error
 semantics, topology and trust. Most mechanisms below follow from five constraints:
 
-1. tmux is the store and the process supervisor. skid keeps no session database,
-   its private files (fleet, handle, observer, workspace recipe, branch admissions, terminal
-   contexts, the phone's text size and saved-state capsule) never stand in for
-   inventory, and a restart re-lists tmux ([§6](#6-host-sessions-and-tmux)).
+1. tmux owns panes, terminal bytes and process supervision. each host's
+   lifecycle store owns instance identities, operation receipts, writer claims
+   and family decisions. tmux and workers supply exact runtime evidence.
+   the workspace recipe guides reconstruction. the lifecycle contract governs
+   the successor paths and cutover. [session lifecycle](session-lifecycle.md)
 2. tmux guards terminal effects on an exact lifetime. the gateway binds a
    banked reset to one native account and grant. each write is attempted once.
    lost completion is `unknown`, never replayed, rolled back or
@@ -1125,8 +1126,8 @@ returns to the passage and leaves the child available in the terminal list.
 The [recovery implementation](../internal/sessions/recovery.go) owns the recipe,
 the restore algorithm and the failure vocabulary. The contract:
 
-1. The recipe is never inventory, status or authority; tmux stays the store. A
-   gateway or client restart while the server survives only re-lists it.
+1. the recipe guides reconstruction after proven server loss. on a gateway
+   restart, reconcile surviving panes with the durable lifecycle store.
 2. Loss is proven only by a changed boot identity, or the saved server PID absent
    or reused (kernel start identity). A missing socket or a failed observation
    proves nothing.

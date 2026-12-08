@@ -17,6 +17,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
 //go:embed raw_pane.conf
@@ -137,10 +138,18 @@ type RawOwner struct {
 }
 
 // readRawAnchors observes the permanent clients on the private server.
-func (client Client) readRawAnchors(ctx context.Context) (map[int]RawOwner, error) {
+func (client Client) readRawAnchors(ctx context.Context, generation string) (map[int]RawOwner, error) {
 	filter := "#{==:#{client_tty},#{SKID_RAW_ANCHOR}}"
 	fields := inventoryFields("client_pid", "SKID_RAW_PANE", "session_id", "session_name", "pane_id", "pane_pid", "pane_current_path", "pane_current_command", "session_windows", "window_panes", "session_attached", "client_tty", "SKID_RAW_ANCHOR", "pane_title")
-	server, data, err := client.rawServer().batch(ctx, commandText("list-clients", "-f", filter, "-F", fields))
+	args := []string{"-f", filter, "-F", fields}
+	list := commandText("list-clients", args...)
+	if generation != "" {
+		target := "=" + generation
+		list = commandText("if-shell", "-F", "-t", target+":",
+			"#{==:#{session_name},"+formatLiteral(generation)+"}",
+			commandText("list-clients", append(args, "-t", target)...), "")
+	}
+	server, data, err := client.rawServer().batch(ctx, list)
 	if err != nil {
 		return nil, err
 	}
@@ -172,11 +181,44 @@ func (client Client) readRawAnchors(ctx context.Context) (map[int]RawOwner, erro
 // ReadRawPanes locates the anchor in both running servers. Session links can put
 // one physical pane in more than one outer session, so results are keyed by session.
 func (client Client) ReadRawPanes(ctx context.Context, outer ServerIdentity) (map[string][]RawOwner, error) {
-	anchors, err := client.readRawAnchors(ctx)
+	return client.readRawPanes(ctx, outer, "", "", "")
+}
+
+// ReadRawPane joins only the selected private generation and its outer pane.
+// The session-scoped pane query also proves that a linked window belongs there.
+func (client Client) ReadRawPane(ctx context.Context, outer ServerIdentity, session, pane, generation string) (*RawOwner, error) {
+	if !ValidID(session, '$') || !ValidID(pane, '%') || !api.ValidUUID(generation) {
+		return nil, ErrTargetChanged
+	}
+	owners, err := client.readRawPanes(ctx, outer, session, pane, generation)
+	if err != nil {
+		return nil, err
+	}
+	for _, owner := range owners[session] {
+		if owner.PaneID == pane && owner.Generation == generation {
+			return &owner, nil
+		}
+	}
+	return nil, ErrTargetChanged
+}
+
+// HasRawAnchor limits an imported visit to an ordinary tmux session. A private
+// anchor that is still starting cannot confer authority to attach to its tty.
+func (client Client) HasRawAnchor(ctx context.Context, outer ServerIdentity, session string) (bool, error) {
+	filter := "#{m:* terminal-own *,#{pane_start_command}}"
+	server, data, err := client.batch(ctx, commandText("list-panes", "-s", "-t", session, "-f", filter, "-F", "#{pane_id}"))
+	if err == nil && server != outer {
+		err = WorkspaceSourceChanged
+	}
+	return len(data) != 0, err
+}
+
+func (client Client) readRawPanes(ctx context.Context, outer ServerIdentity, session, pane, generation string) (map[string][]RawOwner, error) {
+	anchors, err := client.readRawAnchors(ctx, generation)
 	if err != nil || len(anchors) == 0 {
 		return nil, err
 	}
-	panes, attached, err := client.readOuterPaneProcesses(ctx, outer)
+	panes, attached, err := client.readOuterPaneProcesses(ctx, outer, session, pane)
 	if err != nil {
 		return nil, err
 	}
@@ -198,10 +240,6 @@ func (owner RawOwner) shellTarget() PaneTarget {
 }
 
 // RunShellCommand uses the new shell's inner PTY and tmux generation guard.
-func (client Client) RunShellCommand(ctx context.Context, owner RawOwner, command string, revalidate func() error) error {
-	return client.PasteRawTerminal(ctx, owner, command, "", revalidate)
-}
-
 func (client Client) PasteRawTerminal(ctx context.Context, owner RawOwner, command, stamp string, revalidate func() error) error {
 	target := owner.shellTarget()
 	target.ScreenStamp = stamp
@@ -209,22 +247,67 @@ func (client Client) PasteRawTerminal(ctx context.Context, owner RawOwner, comma
 	return client.rawServer().Paste(ctx, target, command, revalidate)
 }
 
-// PasteAssignment sends only to the admitted stock process. Its pane runs
-// through exec, so a terminated agent leaves no login shell to receive input.
-func (client Client) PasteAssignment(ctx context.Context, owner RawOwner, pid int, brief string, verify func() error) error {
+// PasteFirstInput consumes a birth-time input hold in the same tmux queue as
+// paste and submit. A reviewed shell also pins its checkout.
+func (client Client) PasteFirstInput(ctx context.Context, owner RawOwner, pid int, directory, text string, incarnation api.StoreIncarnation, verify func() error) error {
+	return client.pasteFirstInput(ctx, owner, pid, directory, text, incarnation, "", verify)
+}
+
+func (client Client) SubmitFirstPrompt(ctx context.Context, owner RawOwner, start string, text string, incarnation api.StoreIncarnation, verify func() error) error {
+	return client.pasteFirstInput(ctx, owner, owner.ShellPID, owner.CWD, text, incarnation, start, verify)
+}
+
+func (client Client) pasteFirstInput(ctx context.Context, owner RawOwner, pid int, directory, text string, incarnation api.StoreIncarnation, holdUntilProof string, verify func() error) error {
 	if owner.ShellPID != pid {
 		return ErrTargetChanged
 	}
 	target := owner.shellTarget()
 	target.ProcessID = pid
 	target.InputHeld = true
+	target.Directory = directory
 	raw := client.rawServer()
-	return raw.withPasteBuffer(ctx, target, brief, func(paste string) error {
+	if directory != "" {
+		if err := raw.admitEffectEpoch(ctx, target.Server, string(incarnation)); err != nil {
+			return err
+		}
+		target.StoreIncarnation = string(incarnation)
+	}
+	return raw.withPasteBuffer(ctx, target, text, func(paste string) error {
+		if holdUntilProof != "" {
+			observed, err := processinfo.Observe(processinfo.PID(pid))
+			if err != nil || string(observed.StartIdentity) != holdUntilProof {
+				return ErrTargetChanged
+			}
+		}
 		if err := verify(); err != nil {
 			return err
 		}
-		return raw.write(ctx, target, commandText("select-pane", "-e", "-t", target.PaneID)+" ; "+paste+" ; "+commandText("send-keys", "-t", target.PaneID, "Enter"))
+		enter := commandText("send-keys", "-t", target.PaneID, "Enter")
+		if target.StoreIncarnation != "" {
+			// A hook can suspend the command queue after enabling or pasting.
+			// On resumption verify the same epoch, process and pane before each
+			// remaining input. A partial queue produces no positive receipt.
+			released := target
+			released.InputHeld = false
+			guard := andFormatConditions([]string{released.condition(), "#{==:#{pane_dead},0}", "#{==:#{pane_input_off},0}", "#{==:#{pane_in_mode},0}", "#{==:#{synchronize-panes},0}"})
+			step := func(action string) string {
+				return commandText("if-shell", "-F", "-t", target.PaneID, guard, action, commandText("display-message", "-p", "-l", inputUnavailableMarker))
+			}
+			if holdUntilProof != "" {
+				enter += " ; " + step(commandText("select-pane", "-d", "-t", target.PaneID))
+			}
+			paste = step(paste + " ; " + step(enter))
+		} else {
+			paste += " ; " + enter
+		}
+		return raw.write(ctx, target, commandText("select-pane", "-e", "-t", target.PaneID)+" ; "+paste)
 	})
+}
+
+func (client Client) ReleaseFirstPrompt(ctx context.Context, owner RawOwner, incarnation api.StoreIncarnation) error {
+	target := owner.shellTarget()
+	target.ProcessID, target.releaseInput, target.StoreIncarnation = owner.ShellPID, true, string(incarnation)
+	return client.rawServer().write(ctx, target, commandText("select-pane", "-e", "-t", target.PaneID))
 }
 
 // RawGenerationPresent also finds a session whose outer anchor has detached.
@@ -247,6 +330,16 @@ func (client Client) RetireAssignment(ctx context.Context, owner RawOwner, pid i
 		signal = "KILL"
 	}
 	return client.rawServer().write(ctx, target, commandText("run-shell", "kill -"+signal+" "+strconv.Itoa(pid)))
+}
+
+func (client Client) InterruptLifecycleShell(ctx context.Context, owner RawOwner, incarnation api.StoreIncarnation) error {
+	raw := client.rawServer()
+	target := owner.shellTarget()
+	if err := raw.admitEffectEpoch(ctx, target.Server, string(incarnation)); err != nil {
+		return err
+	}
+	target.StoreIncarnation = string(incarnation)
+	return raw.Keys(ctx, target, []string{"ctrl-c"})
 }
 
 func (client Client) RawKeys(ctx context.Context, owner RawOwner, keys []string) error {
