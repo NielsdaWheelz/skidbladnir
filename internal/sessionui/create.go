@@ -631,7 +631,7 @@ func (m *model) parkCreateDraft(notice string) tea.Cmd {
 	m.parkedLaunch = &draft
 	m.fold = fold{}
 	m.clearDirectorySearch()
-	m.inform(notice)
+	m.receipt(notice)
 	return nil
 }
 
@@ -906,12 +906,12 @@ func (m *model) clearDirectorySearch() {
 func (m *model) searchDirectory() tea.Cmd {
 	m.clearDirectorySearch()
 	_, terms, problem := parseDirectoryDraft(m.form.directory)
-	m.inform(problem)
+	m.fail(problem)
 	if problem != "" || len(terms) == 0 || m.blurred {
 		return nil
 	}
 	if refusal := m.hostRefusal(); refusal != "" {
-		m.inform(refusal)
+		m.fail(refusal)
 		return nil
 	}
 	m.searchState = directorySearchLoading

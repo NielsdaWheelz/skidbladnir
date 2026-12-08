@@ -242,9 +242,6 @@ func (p *passageView) stepPromptHistory(step int) {
 		h.draft = []api.ReviewSegment{{Text: &entry.Text}}
 		h.caret = passageDraftSize(h.draft)
 		p.selection = nil
-		if len(h.parked)+len(h.files)+len(h.refs) != 0 {
-			p.inform("from history · editing or sending stashes the parked draft")
-		}
 		return
 	}
 	if step < 0 {
@@ -253,12 +250,12 @@ func (p *passageView) stepPromptHistory(step int) {
 	}
 	if h.row < 0 {
 		p.endPromptHistory()
-		p.inform("no earlier inputs")
+		p.receipt("no earlier inputs")
 		if len(h.list.Entries) != 0 {
 			p.fail(h.list.Entries[0].Unavailable)
 		}
 	}
 	if h.list.More {
-		p.inform("earlier inputs limited · ctrl+r to search")
+		p.receipt("earlier inputs limited · ctrl+r to search")
 	}
 }

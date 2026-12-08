@@ -51,7 +51,6 @@ func (p *diffBasePicker) key(m *checkoutDiff, key tea.KeyPressMsg) tea.Cmd {
 		p.at = max(0, min(len(matches)-1, p.at+1))
 	case "enter":
 		if len(matches) > 0 {
-			m.windowStatus().begin()
 			return m.fetchBase(matches[p.at], "")
 		}
 	case "backspace":

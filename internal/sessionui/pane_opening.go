@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
@@ -32,6 +33,7 @@ type paneOpening struct {
 	tab         navPointer
 	source      compositor.NavEvent
 	sequence    uint64
+	operation   statusOperation
 	ignored     bool
 	revoked     bool
 	refusal     string
@@ -48,7 +50,9 @@ func (m *model) beginPaneOpening(destination paneDestination) bool {
 	m.navSequence++
 	open := &paneOpening{destination: destination, sequence: m.navSequence}
 	if reader, managed := destination.(paneManagedOpening); managed {
-		open.readerActor = reader.request.reader.tabWriter
+		open.readerActor, open.operation = reader.request.reader.tabWriter, reader.request.operation
+	} else {
+		open.operation = m.status.begin()
 	}
 	if tab, yes := m.navActivation.(navPointer); yes && tab.target.kind == pointerTab {
 		open.tab = tab
@@ -82,12 +86,12 @@ func (m *model) retirePaneSource(event compositor.NavEvent) tea.Cmd {
 	if !o.revoked {
 		return start()
 	}
-	m.finishPaneOpening(o)
+	defer m.finishPaneOpening(o)
 	if v := m.rail.visit; v != nil && v.id == event.Anchor.Visit {
 		err := m.rail.client.Table(v.id)
 		command := m.readRail(nil)
 		if err != nil && m.rail.visit == v {
-			m.fail("could not retire " + v.subject())
+			o.refusal = "could not retire " + v.subject()
 		}
 		return command
 	}
@@ -114,7 +118,7 @@ func (m *model) failPaneReader(open *readerOpen, message string) {
 			}
 		}
 	} else if message != "" {
-		m.fail(message)
+		m.status.finish(open.operation, statusFailure{message})
 	}
 }
 
@@ -132,14 +136,14 @@ func (m *model) finishPaneOpening(o *paneOpening) {
 	if o.ready != nil {
 		m.replyPane(*o.ready, compositor.NavYield)
 	}
-	if o.refusal != "" {
-		if o.ignored {
-			o.refusal += " · early input ignored"
-		}
-		m.fail(o.refusal)
-	} else if o.ignored {
-		m.inform("early input ignored")
+	var result statusResult
+	if o.ignored {
+		o.refusal = strings.TrimPrefix(o.refusal+" · early input ignored", " · ")
 	}
+	if o.refusal != "" {
+		result = statusFailure{o.refusal}
+	}
+	m.status.finish(o.operation, result)
 }
 
 func (m *model) revokePaneOpening() {
@@ -248,6 +252,7 @@ type paneOutput struct {
 	*os.File
 	written      atomic.Uint64
 	failed       atomic.Uint64
+	statusFrame  atomic.Uint64
 	lendingFocus atomic.Bool
 }
 
@@ -279,11 +284,19 @@ func (output *paneOutput) Write(data []byte) (int, error) {
 	}
 	ioData := append(bytes.Clone(head), tail...)
 	n, err := output.File.Write(ioData)
+	notice := len(sequence) > 0 && sequence[0] == 'n'
+	if notice {
+		sequence = sequence[1:]
+	}
 	id, parseErr := strconv.ParseUint(string(sequence), 10, 64)
 	if err == nil && n != len(ioData) {
 		err = io.ErrShortWrite
 	}
-	if parseErr == nil {
+	if parseErr == nil && notice {
+		if err == nil {
+			output.statusFrame.Store(id)
+		}
+	} else if parseErr == nil {
 		if err == nil {
 			output.written.Store(id)
 		} else {
@@ -303,6 +316,8 @@ func (m *model) panePaint(view tea.View) tea.View {
 			o.readerGrant = &binding
 		}
 		view.WindowTitle = paneFrameTitle + strconv.FormatUint(o.sequence, 10)
+	} else if m.status.painted.use || m.status.painted.id.operation != 0 || m.status.question.yes != "" {
+		view.WindowTitle = paneFrameTitle + "n" + strconv.FormatUint(m.status.version, 10)
 	}
 	return view
 }

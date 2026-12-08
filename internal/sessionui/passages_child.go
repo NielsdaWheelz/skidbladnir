@@ -214,7 +214,6 @@ func (p *passageView) submitChild() tea.Cmd {
 			return nil
 		}
 		child.resumeReady = false
-		p.inform("opening child…")
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Minute)
 		manifest, id := *child.Manifest, child.AsideID
 		return func() tea.Msg {
@@ -235,7 +234,6 @@ func (p *passageView) submitChild() tea.Cmd {
 		return nil
 	}
 	child.pending = true
-	p.inform("preparing preview…")
 	action := child.ActionID
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 40*time.Second)
@@ -263,7 +261,6 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 	client, ctx, cwd, launchID := p.client, p.ctx, child.CWD, child.AsideID
 	if child.Trust == nil {
 		child.pending = true
-		p.inform("checking the selected workspace…")
 		return func() tea.Msg {
 			trust, problem := inspectWorkspace(ctx, client, host, cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID, false, false)
 			return passageChildResponse{view: p, child: child, trust: trust, trustProblem: problem}
@@ -281,7 +278,6 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 		return nil
 	}
 	child.pending = true
-	p.inform("checking the workspace decision…")
 	return func() tea.Msg {
 		outcome := approval.observe(ctx, client, host, grant)
 		return passageChildResponse{view: p, child: child, trust: &outcome}
@@ -374,7 +370,6 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	if response.manifest != nil {
 		child.Manifest, child.preview = response.manifest, true
-		p.inform("enter opens child · escape edits the question")
 		p.persist()
 	}
 	if response.page != nil {
@@ -416,7 +411,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		return nil
 	}
 	if turn.Child == nil || turn.LaunchReceipt == nil || child.Manifest == nil {
-		p.inform("child opening pending · enter to inspect")
+		p.fail("child opening pending · enter to inspect")
 		return nil
 	}
 	destination := child.Manifest.Destination

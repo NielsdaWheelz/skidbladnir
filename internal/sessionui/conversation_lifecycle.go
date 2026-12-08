@@ -73,6 +73,9 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 		q = nil
 	}
 	op, seen := l.operation, l.current
+	if q != nil && l.window != nil {
+		l.window.track(op)
+	}
 	request := func() tea.Msg {
 		var result api.AppLifecycleReceipt
 		var err error
@@ -100,10 +103,8 @@ func (l *lifecycleMenu) accept(r lifecycleReply) {
 		defer func() {
 			if l.problem != "" {
 				l.window.finish(operation, statusFailure{l.problem})
-			} else if l.notice != "" {
-				l.window.finish(operation, statusSuccess{l.notice})
-			} else if r.result.State == "applied" {
-				l.window.finish(operation, statusSuccess{"visibility updated"})
+			} else {
+				l.window.finish(operation, nil)
 			}
 		}()
 	}
@@ -233,7 +234,7 @@ func (l *lifecycleMenu) lines() []string {
 func (l *lifecycleMenu) deleteQuestion() statusQuestion {
 	return statusQuestion{text: "delete " + cmp.Or(l.current.Title, l.thread) + " and its side chats?", yes: "enter", bodyFits: true}
 }
-func (l *lifecycleMenu) key(k tea.KeyPressMsg, width int) (tea.Cmd, bool) {
+func (l *lifecycleMenu) key(k tea.KeyPressMsg, canConfirm bool) (tea.Cmd, bool) {
 	key := k.String()
 	if key == "esc" || l.confirmDelete && key == "n" {
 		if l.confirmDelete {
@@ -251,7 +252,7 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg, width int) (tea.Cmd, bool) {
 		return nil, false
 	}
 	if l.confirmDelete {
-		if key != "enter" || !presentStatus(l.deleteQuestion(), nil, nil, width).questionFits {
+		if key != "enter" || !canConfirm {
 			return nil, false
 		}
 		l.confirmDelete = false

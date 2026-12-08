@@ -22,7 +22,6 @@ type quotaDetails struct {
 	confirmation *quotaConfirmation
 	pending      *quotaConfirmation
 	offset       int
-	handoff      string
 }
 
 type quotaConfirmation struct {
@@ -46,8 +45,8 @@ type quotaRedeemMsg struct {
 }
 
 type quotaHandoffMsg struct {
-	generation uint64
-	err        error
+	operation statusOperation
+	err       error
 }
 
 func (m *model) quotaProfile(key string) *api.QuotaProfileView {
@@ -203,10 +202,9 @@ func (m *model) selectableQuotaGrants() []api.QuotaGrant {
 func (m *model) activateQuotaDetail() tea.Cmd {
 	d := &m.quotaDetails
 	if profile := m.quotaProfile(d.key); profile != nil && profile.Provider == "Claude" {
-		generation, ctx := d.generation, m.ctx
-		d.handoff = "opening claude usage settings…"
+		operation, ctx := m.status.begin(), m.ctx
 		return func() tea.Msg {
-			return quotaHandoffMsg{generation, openDesktopURL(ctx, claudeUsageSettings)}
+			return quotaHandoffMsg{operation, openDesktopURL(ctx, claudeUsageSettings)}
 		}
 	}
 	if d.grant == nil || !slices.ContainsFunc(m.selectableQuotaGrants(), d.grant.Equal) {
@@ -225,7 +223,7 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 
 func (m *model) submitQuotaConfirmation() tea.Cmd {
 	d := &m.quotaDetails
-	if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+	if !m.statusCanConfirm() {
 		return nil
 	}
 	confirmation := *d.confirmation
@@ -272,7 +270,7 @@ func (m *model) acceptQuotaRedemption(message quotaRedeemMsg) {
 	if message.failure != nil {
 		m.status.finish(confirmation.operation, statusFailure{text + " · " + confirmation.account})
 	} else {
-		m.status.finish(confirmation.operation, statusSuccess{text + " · " + confirmation.account})
+		m.status.finish(confirmation.operation, statusReceipt{text + " · " + confirmation.account})
 	}
 	m.quotaDetails.pending = nil
 	m.quotaDetails.next = time.Time{}

@@ -175,7 +175,7 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 		p.releaseAttachment(file)
 	}
 	if recovery != "" {
-		p.inform(recovery)
+		p.fail(recovery)
 	}
 }
 
@@ -269,15 +269,9 @@ func (p *passageView) removeQueuedAttachments(entry passageQueuedAttachments, re
 		p.local = before
 		return
 	}
-	if restore {
-		p.inform("queued input restored")
-		if entry.Note != nil {
-			p.inform("note restored")
-		}
-	} else {
+	if !restore {
 		for _, file := range entry.Files {
 			p.releaseAttachment(file)
 		}
-		p.inform("recovery discarded")
 	}
 }

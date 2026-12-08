@@ -14,7 +14,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
 
 type rail struct {
@@ -73,7 +72,7 @@ func (m *model) settleClosingVisit(proposal *branchDialog, report fleetclient.Cl
 }
 
 func (m *model) showVisitFailure(text string) {
-	if current, ok := m.status.result.(statusFailure); (m.busy || m.rail.closing != nil) && ok {
+	if current, ok := m.status.result().(statusFailure); (m.busy || m.rail.closing != nil) && ok {
 		text = current.text + " · " + text
 	}
 	m.fail(text)
@@ -102,16 +101,11 @@ func (m *model) finishVisit(current *visit, outcome compositor.StageOutcome) {
 	if current.ignoredPaneInput {
 		parts = append(parts, "early input ignored")
 	}
-	if summary != "" {
+	if summary != "" && outcome.Kind != compositor.StageDetached {
 		parts = append([]string{summary}, parts...)
 	}
 	if len(parts) != 0 {
-		message := subject + strings.Join(parts, " · ")
-		if outcome.Kind == compositor.StageDetached && len(outcome.Diagnostics) == 0 {
-			m.inform(message)
-		} else {
-			m.showVisitFailure(message)
-		}
+		m.showVisitFailure(subject + strings.Join(parts, " · "))
 	}
 }
 
@@ -304,7 +298,6 @@ func (m *model) openTab(ref fleetclient.Reference, number int) tea.Cmd {
 		m.fail("the selected terminal changed. refresh sessions.")
 	case "choosePane":
 		m.setExpanded(ref.SessionRef(), true)
-		m.inform("choose the terminal to open")
 	case "external", "unsupported":
 		m.fail(sessionSurfaceRefusal(row))
 	default:
@@ -386,7 +379,7 @@ func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 		candidate.id = client.ReserveVisit()
 		return m.moveKeys(func() movementResult {
 			// Record the tab only after the native stage has presented output.
-			_ = client.Visit(candidate.id, target.Encode(), 1, stageKeys, opening)
+			_ = client.Visit(candidate.id, target.Encode(), stageKeys, opening)
 			return movementResult{attempt: candidate}
 		})
 	})
@@ -395,42 +388,17 @@ func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 // tabbed is whether a tab exists, which the tab bar shows.
 func (m *model) tabbed() bool { return m.rail.tabs != ([9]browserRowKey{}) }
 
-// stageTop is the first row the tab bar asks of a visit's session: 1 while a
-// tab exists. StageSize grants it where the session keeps its least height.
-func (m *model) stageTop() int {
-	if m.tabbed() || m.rail.visit != nil {
-		return 1
-	}
-	return 0
-}
-
 func (m *model) stage() (left, top, width, height int) {
-	return compositor.StageSize(m.rail.state.Columns, m.rail.state.Rows, m.stageTop())
+	r := m.rail.state.Stage
+	return r.Left, r.Top, r.Width, r.Height
 }
 
-func (m *model) stageFits() bool {
-	_, _, width, height := compositor.StageSize(m.rail.state.Columns, m.rail.state.Rows, 1)
-	return terminal.ValidSize(width, height)
-}
+func (m *model) stageFits() bool { return m.rail.state.Stage.Fits() }
 
 // onBar is whether cell x, y is on the tab bar over a visit's session.
 func (m *model) onBar(x, y int) bool {
 	left, top, width, _ := m.stage()
 	return m.rail.visit != nil && y < top && x >= left && x < left+width
-}
-
-// placeStage moves a live visit's session to the row the tab bar asks once the
-// first tab is made or the last one gone. Tmux applies the same minimum size.
-func (m *model) placeStage() tea.Cmd {
-	current, top := m.rail.visit, m.stageTop()
-	if current == nil || m.rail.moving || m.rail.err != nil || m.rail.state.Top == top {
-		return nil
-	}
-	if err := m.rail.client.Top(current.id, top); err != nil {
-		m.rail.err = err
-		return tea.Quit
-	}
-	return m.readRail(nil)
 }
 
 // The command result is not a layout or input verdict. An acknowledged or
@@ -454,13 +422,16 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		}
 	}
 	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
-		m.status.issuesOpen = false
+		m.status.inspection = nil
 		m.leaveStatusQuestion()
 		if m.managed != nil {
 			m.managed.leaveStatusQuestion()
 		}
 	}
 	previous := m.rail.state
+	if state.End == "size" && !state.Stage.Fits() {
+		state.Notice = attachSize
+	}
 	m.rail.state = state
 	if previous.Focused && (!state.Focused || previous.FocusEvents != state.FocusEvents) {
 		m.revokePaneOpening()
@@ -531,7 +502,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		if v := m.rail.closing; v != nil && v.visit == current {
 			m.rail.closing = nil
 		}
-		m.fail("enlarge to attach")
 		return tea.Batch(resized, m.refresh(true))
 	case "exit":
 		outcome, err := m.rail.client.Outcome(current.id)
@@ -541,7 +511,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			outcome.Diagnostics = append(outcome.Diagnostics, "visit outcome could not be retired")
 		}
 		m.finishVisit(current, outcome)
-		if failure, ok := m.status.result.(statusFailure); ok && !current.presented && current.restoreNotice != "" {
+		if failure, ok := m.status.result().(statusFailure); ok && !current.presented && current.restoreNotice != "" {
 			m.fail(current.restoreNotice + " · " + failure.text)
 		}
 	}
@@ -586,7 +556,7 @@ func (m *model) restoreVisit(old *visit, stageKeys bool) tea.Cmd {
 	if row == nil || !row.Available || old.tab == 0 || m.rail.activeTab != old.tab || m.rail.tabs[old.tab-1] != key {
 		return nil
 	}
-	prior, _ := m.status.result.(statusFailure)
+	prior, _ := m.status.result().(statusFailure)
 	return m.startVisit(&visit{ref: old.ref, generation: old.generation, name: old.name, host: old.host,
 		returnTo: old.returnTo, tab: old.tab, restoreNotice: prior.text}, stageKeys)
 }

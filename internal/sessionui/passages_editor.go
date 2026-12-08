@@ -757,7 +757,6 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		}
 	case "pending":
 		if !fileEdit {
-			p.inform("sending · new words saved here")
 			return nil
 		}
 		p.fail("send in progress · draft file change stopped")
@@ -951,7 +950,6 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		return nil
 	}
 	if !p.note && (p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
-		p.inform("waiting for the session draft · new words saved here")
 		return nil
 	}
 	if p.latest.Target == nil || !p.workCurrent || !p.candidatePage() {
@@ -1170,20 +1168,12 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			p.local.WaitRevision = p.local.Delivery.EditorRevision
 		}
 		if receipt.State == "applied" {
-			p.inform(cmp.Or(receipt.Reason, "goal command applied"))
-		} else if receipt.State == "queued" {
-			p.inform("queued for next turn")
-		} else if receipt.Reason == "next_turn" {
-			p.inform("sent as the next turn")
-		} else if receipt.AcceptedItem == "" {
-			p.inform("sent · citation link pending")
-		} else {
-			p.inform("sent")
+			p.receipt(cmp.Or(receipt.Reason, "goal command applied"))
+		} else if receipt.State != "queued" && receipt.Reason != "next_turn" && receipt.AcceptedItem == "" {
+			p.fail("sent · citation link pending")
 		}
 	case "refused", "failed", "interrupted", "invalid", "conflict":
-		if receipt.State == "interrupted" && receipt.Reason == "queue_removed" {
-			p.inform("removed from queue")
-		} else {
+		if receipt.State != "interrupted" || receipt.Reason != "queue_removed" {
 			p.fail("delivery " + receipt.State)
 			if receipt.State == "invalid" {
 				p.fail("invalid request")
@@ -1212,7 +1202,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			p.appendResult(" · option+u starts a fresh draft")
 		}
 	case "claimed":
-		p.inform("delivery pending")
+		p.fail("delivery pending")
 		return
 	default:
 		return
@@ -1237,7 +1227,7 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "ctrl+v":
 		p.plainPaste = true
-		p.inform("next paste stays inline")
+		p.receipt("next paste stays inline")
 		return nil
 	case "shift+left", "shift+right", "shift+home", "shift+end":
 		if p.selection == nil {
@@ -1336,7 +1326,6 @@ func (p *passageView) freshDraft() tea.Cmd {
 	if !p.persist() {
 		return nil
 	}
-	p.inform("fresh draft · send when ready")
 	return p.flushEditor()
 }
 

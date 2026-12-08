@@ -1947,19 +1947,17 @@ predicate.
 
 ### Browser
 
-the table and any fold share the body. the view strip, and under it the tab
-bar while a tab exists, sit above it. notices, the caption and quota rule,
-the usage band and key hints sit below it. the
-table scrolls only as needed to keep the selected row visible when selection,
-inventory, view, window size or footer height changes.
+the table and any fold share the body. the view strip and optional tab bar
+sit above it. live work starts at the top and a fitting settled shelf ends
+at the bottom of the list. optional usage, full-width window status, the
+selection caption and key hints follow, in that order. the table scrolls
+as needed to keep the selected row visible. [window notices](desktop-window-notices.md)
 
-**size.** the browser draws at every window size. lines fit without wrapping,
-and from four columns the last column stays blank. a one-line window holds the
-cursor's row. the caption arrives at 2 lines, the strip at 3, the tab bar
-below the strip at 5 while a tab exists, hints at 8, the blank below the
-strip and bar at 12, and the blank before each later heading at 24.
-the strip needs 6 columns and headings need 14. below 6 columns the strip's
-lines go to the body.
+**size.** the browser clips text to physical cells. an occupied status takes
+a one-line window. from two rows, status and key hints each keep their row.
+the caption arrives at six rows in the full browser. the strip requires
+four rows and six columns. the browser tab bar requires five rows, and the
+blank after the strip and bar requires twelve.
 
 a key that opens an effect fold or sends its action checks the current
 window. `x`, `s` and their send keys require the whole question and effect.
@@ -1972,10 +1970,13 @@ names the action and reason. navigation, inspection, draft input, closing a
 fold, refresh and quit keep their ordinary key rules at every size.
 
 **rail.** from 110 columns a visit sits beside a 28-column rail and a one-cell
-divider. the rail or the stage holds the keys. under 110 the visit fills the
-window, but for the tab bar's line while a tab exists, and `ctrl-]` ends it,
-as does narrowing under 110 while the rail has the keys.
-that end's notice keeps beside it a failure the list already holds.
+divider. below 110 the stage fills the body. tmux resolves the stage rectangle,
+and the browser uses the same geometry for paint and hit-testing. the stage
+ends above status. the split keeps a list caption at nine rows, drops it at
+eight, and drops the tab at seven. below seven rows or twenty usable shell
+columns tmux returns the keys to the browser and status asks for a larger
+window. the host keeps the session running. attach again explicitly after
+enlarging.
 the rail is the table at 28 columns: the same keys, pastes, hints, folds, key
 map and size refusals. while a visit exists every key set, a disabled fold's
 included, ends with `ctrl-]`, which returns the keys to the stage, and
@@ -1997,10 +1998,9 @@ linked worktree and sharers. nonempty `uncommitted`, `committed` and `pushed` se
 bottom, with their files, subjects and counts together. the uncommitted heading
 shows the whole checkout’s line counts or names the coverage gap. file rows use
 the same aligned count columns. the wide managed shelf shares that display.
-the remote fact belongs
-under the committed section. the main line sits on the penultimate row. the
-bottom row holds the checkout action on the left and push at the right edge.
-both can be offered at once. one pending write disables the write controls.
+the remote fact belongs under the committed section. the sidebar ends above
+window status. its last body row holds the checkout action on the left and
+push at the right edge. both can be offered at once. one pending write disables the write controls.
 a completed commit appears as a clickable subject in `committed` when
 that comparison is available. the conditional review row directly above
 the rule offers `create pull request`, shows progress or an unknown outcome,
@@ -2008,8 +2008,8 @@ or links the confirmed number and shows available checks or closed status.
 the whole numbered row opens its exact URL in the viewer's browser, even
 when the checkout is remote or a write is running. creation keeps focus in
 skid. if the opener fails, the row offers to copy the URL. a short window folds
-subjects and spacing first. receipts and push blockers can take the rule
-or review row if both need space.
+subjects and spacing first. push blockers can occupy the review row.
+command receipts appear in window status.
 
 the browser reads the shown visit when the sidebar appears, the active pane
 changes, work ends, the user presses `ctrl-r` or the report turns a minute
@@ -2117,19 +2117,20 @@ first row when both fit. an inline fold can cover the heading while it
 keeps the cursor in place.
 
 the caption names the session and listing host, then the status label and
-its stale, checking or guest markers as applicable, then the host's detail.
+its stale or guest markers as applicable, then the host's detail.
 a nested row names its own group when it differs from the visible root heading.
 `children in all` means a known direct child is visible there and hidden here.
 these hints precede optional profile, model and place. position comes last.
 as room falls, the caption drops optional facts whole. status and loss have priority. dashes frame the caption from 12 cells of room.
-weekly quota takes remaining room while the band is hidden. a foot draft or
-terminal chooser names its selected host.
+a foot draft or terminal chooser names its selected host. a compact weekly
+quota summary may occupy one row above status when the band is hidden.
 
-notices put the outcome first, then hub and host failures and retained recovery
-notices. a checking host shows `checking inventory` only when it has no listed
-row. a host label is capped at 16 cells and its notice is cut at the tail.
-notices take lines while the body keeps two. with no line to spare, an outcome
-takes the caption until the next key typed in the table or the rail.
+one presenter ranks questions, waits, receipts and current issues for the
+window. embedded views borrow it. standalone checkout has its own instance.
+a failed or partial catalog read contributes one issue per affected source
+while that list is visible. `f2 issues` shows reasons and offers any current
+recovery action. routine refresh and readily visible success leave the row
+quiet. [notice priority and inspection](desktop-window-notices.md)
 
 **folds.** one editor or sheet at a time. inline folds stay beside the selected row, moving later lines down or
 earlier lines up without moving the selected row or table scroll. their cap is
@@ -2303,7 +2304,7 @@ band. it starts at the focused session's physical machine and profile when
 available. use the arrow keys to change profile or scroll, and escape to return.
 claude settings open on the viewing computer and the terminal shows the url.
 
-- the collapsed weekly rule, expanded `u` band and `shift-u` details use
+- the compact weekly summary, expanded `u` band and `shift-u` details use
   the same ordered profile projection. selecting a session selects its
   configured profile. details arrows visit every name once, starting at the
   first if no profile matches. the band clips rows after selection and
@@ -2340,7 +2341,7 @@ claude settings open on the viewing computer and the terminal shows the url.
   column. the gauge yields space for the count. extra width adds the expiry
   column. with a six-cell count, dates appear at 91 terminal columns, or 100
   with fable. a missing window is blank and an unknown amount prints `—`.
-- The band fits in half the body left by notices and the fold. Profiles past
+- the band fits in half the body left by the fold after the footer is reserved. Profiles past
   its cap become one overflow line. When fewer than three lines fit or the
   grid and margin are too wide, the band keeps its state and stays hidden.
 - the weekly gauge has up to 24 cells. for width `w`, general 7d left fills
@@ -2375,7 +2376,7 @@ claude settings open on the viewing computer and the terminal shows the url.
   rest of the row blank. A profile with neither a state nor a window prints a
   quiet `—` there. The selected row's profile is bold. With no profile the band
   is `usage` and the declaration state at column 13.
-- the collapsed rule carries `7d quota left` and every row's general weekly
+- the compact summary carries `7d quota left` and every row's general weekly
   percentage when it fits, or the selected row as `name 7d 72% left`. A
   row without a 7d amount reads `name —`, or `name 7d —` alone, and a state
   keeps its word. Its roles are the band's: an unknown `—` is quiet, a state's

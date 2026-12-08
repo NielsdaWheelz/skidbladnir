@@ -396,7 +396,7 @@ func (p *passageView) pullHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 		case "pgdown":
 			h.scroll += max(1, p.height-7)
 		case "y":
-			return tea.SetClipboard(pr.Remark.Body)
+			return terminalClipboard(pr.Remark.Body, p.browser.status.beginEffect(), "comment")
 		case "enter":
 			if i := h.chosenIndex(h.rows[h.index].key); i >= 0 {
 				h.chosen = slices.Delete(h.chosen, i, i+1)
@@ -452,7 +452,6 @@ func (p *passageView) pullHistoryKey(key tea.KeyPressMsg) tea.Cmd {
 			return cmd
 		}
 		p.threadPicker = nil
-		p.inform(fmt.Sprintf("%d added to draft", len(h.chosen)))
 		return cmd
 	}
 	return nil

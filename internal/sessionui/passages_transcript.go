@@ -193,7 +193,6 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 	if key.String() == "esc" {
 		if state.cancel != nil {
 			state.cancel()
-			p.inform("transcript transfer canceled")
 		}
 		state.mode = ""
 		return nil
@@ -239,12 +238,7 @@ func (p *passageView) transcriptKey(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (p *passageView) copyTranscript(text string) tea.Cmd {
-	if command := viewerCopy(p.ctx, text, p.browser.status.begin()); command != nil {
-		p.inform("copied transcript text")
-		return command
-	}
-	p.fail("clipboard unavailable in this terminal")
-	return nil
+	return p.browser.status.copy(p.ctx, text, "transcript")
 }
 
 func (p *passageView) transcriptRequest(scope transcriptScope) api.ReviewPageRequest {
@@ -616,7 +610,6 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 	if result.err != nil {
 		state.mode = ""
 		if errors.Is(result.err, context.Canceled) {
-			p.inform("transcript transfer canceled")
 			return nil
 		}
 		p.fail(reviewError(result.err))
@@ -630,7 +623,7 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 	case "find":
 		state.matches, state.omission = result.matches, result.omission
 		if len(state.matches) == 0 {
-			p.inform("no matches in retained text")
+			p.fail("no matches in retained text")
 			if state.omission != "" {
 				p.appendResult(" · " + state.omission)
 			}
@@ -650,14 +643,14 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 			p.reveal = &before
 		}
 		p.follow = false
-		p.inform(fmt.Sprintf("match %d of %d", state.index+1, len(state.matches)))
+		p.receipt(fmt.Sprintf("match %d of %d", state.index+1, len(state.matches)))
 		if state.omission != "" {
 			p.appendResult(" · " + state.omission)
 		}
 		p.appendResult(" · option+, earlier · option+. later")
 	case api.ReviewTranscriptLastResponse:
 		if result.text == "" {
-			p.inform("no retained response")
+			p.fail("no retained response")
 			return nil
 		}
 		command := p.copyTranscript(result.text)
@@ -666,13 +659,13 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 		}
 		return command
 	case "export":
-		p.inform("transcript saved")
+		p.receipt("transcript saved")
 		if result.partial {
 			p.appendResult(" · some text unavailable")
 		}
 		p.appendResult(" · " + result.path)
 	case "feedback":
-		p.inform("feedback saved · " + result.path)
+		p.receipt("feedback saved · " + result.path)
 		if result.partial {
 			p.appendResult(" · some text unavailable")
 		}
@@ -721,7 +714,6 @@ func (p *passageView) fetchTranscript(mode string) tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
 	state.busy, state.mode, state.cancel = true, "transferring", cancel
-	p.inform("reading retained transcript…")
 	client, ref, scope, path := p.client, p.ref, state.scope, state.path
 	generation := p.windowGeneration
 	operation := p.browser.status.operation

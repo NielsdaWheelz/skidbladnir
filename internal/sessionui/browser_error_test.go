@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
@@ -17,7 +18,7 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 	before := m.paint().lines
 	m.fail("could not close session")
 	painted := m.paint().lines
-	row := m.height - 2
+	row := m.footer().status
 	if got := m.render(painted[row : row+1]); !strings.Contains(got, "error · could not close session") {
 		t.Fatalf("result at row %d: %q", row, got)
 	}
@@ -42,10 +43,15 @@ func TestBrowserErrorsAboveFooter(t *testing.T) {
 }
 
 func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
+	scope := retainedScope{"desktop", "work", "Codex", strings.Repeat("a", 64)}
 	m := model{width: 80, height: 24, cursor: -1, ctx: t.Context(),
 		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: "desktop"}),
-		peers:  []fleetclient.Peer{{Label: "desktop", Machine: "desktop", OK: true}}}
-	m.savedBrowser.catalog = &savedCatalog{sources: []*savedSource{{scope: retainedScope{machine: "desktop", profile: "work"}, problem: "could not load saved chats"}}}
+		peers: []fleetclient.Peer{{Label: "desktop", Machine: "desktop", OK: true, Profiles: []api.Profile{{
+			Key: scope.profile, Provider: scope.provider, AccountScope: scope.account, Interfaces: []api.LaunchMode{api.LaunchManaged},
+		}}}}}
+	m.savedBrowser.catalog = &savedCatalog{sources: []*savedSource{{
+		savedEnrollment: savedEnrollment{scope: scope}, coverage: savedFailed("could not load saved chats"),
+	}}}
 	m.rebuild()
 	for _, row := range m.rows {
 		if strings.Contains(row.title, "could not load saved chats") {
@@ -58,14 +64,14 @@ func TestBrowserCatalogAndFormErrorsStayOutOfRows(t *testing.T) {
 		t.Fatalf("missing summary or issues key: %s", got)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
-	got = m.render(m.paint().lines[:m.height-2])
+	got = m.render(m.paint().lines[:m.footer().body()])
 	for _, want := range []string{"error · desktop / work · could not load saved chats", "error · the selected chat changed"} {
 		if strings.Count(got, want) != 1 {
 			t.Fatalf("missing or duplicated issue %q: %s", want, got)
 		}
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.status.issuesOpen || m.fold.kind != foldConversations {
+	if m.status.inspection != nil || m.fold.kind != foldConversations {
 		t.Fatal("issues view did not restore browser fold")
 	}
 }

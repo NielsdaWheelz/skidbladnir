@@ -64,7 +64,7 @@ func (p *passageView) listenerKey(k string) tea.Cmd {
 
 		}
 	case "y":
-		if d.mode == "listener-confirm" && p.browser.statusPresentation().questionFits {
+		if d.mode == "listener-confirm" && p.browser.statusCanConfirm() {
 			return p.requestListeners(d.servers[d.row].Identity)
 		}
 	}
@@ -93,7 +93,7 @@ func (p *passageView) paintListeners(line func(int, string)) {
 		}
 		line(3+i-top, fmt.Sprintf("%s%s · %s · pid %d", marker, net.JoinHostPort(row.Address, strconv.Itoa(row.Port)), row.Command, row.PID))
 	}
-	if len(d.servers) == 0 && p.browser.status.result == nil {
+	if len(d.servers) == 0 && p.browser.status.result() == nil {
 		line(3, "no local TCP listeners in this shell")
 	}
 	line(p.height-1, "↑↓ choose · enter review stop · r refresh · esc back")

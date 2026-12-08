@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -127,6 +128,7 @@ type checkoutDiff struct {
 	rows            bookRows
 	width, height   int
 	loading, drag   bool
+	copyButton      bool
 	copied          string
 	owner           *passageView
 	status          windowStatus
@@ -163,7 +165,10 @@ func RunCheckoutDiff(ctx context.Context, input, output *os.File) error {
 	return err
 }
 
-func (m *checkoutDiff) Init() tea.Cmd { return m.ground.probe() }
+func (m *checkoutDiff) Init() tea.Cmd {
+	m.status.updateClock(nil, time.Now())
+	return m.ground.probe()
+}
 
 func (m *checkoutDiff) fetch(cursor string) tea.Cmd {
 	return m.fetchBase(m.request.DiffBase, cursor)
@@ -172,7 +177,10 @@ func (m *checkoutDiff) fetch(cursor string) tea.Cmd {
 func (m *checkoutDiff) fetchBase(base, cursor string) tea.Cmd {
 	m.loading = true
 	m.loadError = ""
-	operation := m.windowStatus().operation
+	var operation statusOperation
+	if cursor == "" {
+		operation = m.windowStatus().begin()
+	}
 	m.readOperation = operation
 	request := m.request
 	request.Cursor, request.DiffBase = cursor, base
@@ -195,20 +203,26 @@ func (m *checkoutDiff) read(request api.ReviewPageRequest) (api.ReviewPage, erro
 	return page, err
 }
 
-func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
-	if handled, cmd := m.ground.observe(m.ctx, message); handled || cmd != nil {
-		return m, cmd
-	}
+func (m *checkoutDiff) Update(message tea.Msg) (view tea.Model, next tea.Cmd) {
 	if m.owner == nil {
-		if k, ok := message.(tea.KeyPressMsg); ok && m.status.issuesKey(k, len(issueRows(m.statusConditions(), m.width)), m.height-2) {
-			return m, nil
+		if m.status.updateClock(message, time.Now()) {
+			return m, m.status.wake(m.statusForeground())
 		}
-		if m.status.issuesOpen {
+		defer func() { next = tea.Batch(next, m.status.wake(m.statusForeground())) }()
+		if k, ok := message.(tea.KeyPressMsg); ok && (k.String() == "f2" || m.status.inspection != nil) {
+			if consumed, _ := m.status.inspectKey(k, m.noticeFrame()); consumed {
+				return m, nil
+			}
+		}
+		if m.status.inspection != nil {
 			switch message.(type) {
 			case tea.MouseMsg, tea.PasteMsg:
 				return m, nil
 			}
 		}
+	}
+	if handled, cmd := m.ground.observe(m.ctx, message); handled || cmd != nil {
+		return m, cmd
 	}
 	if k, ok := message.(tea.KeyPressMsg); ok && m.basePicker != nil {
 		return m, m.basePicker.key(m, k)
@@ -231,13 +245,15 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	step := 0
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height, m.drag = msg.Width, msg.Height, false
+		m.width, m.height, m.drag, m.copyButton = msg.Width, msg.Height, false, false
 	case filePreviewClosed:
 		if msg.view == m && msg.operation == m.visualOperation {
 			m.visualCancel = nil
 
 			if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 				m.windowStatus().finish(msg.operation, statusFailure{reviewError(msg.err)})
+			} else {
+				m.windowStatus().finish(msg.operation, nil)
 			}
 		}
 		return m, nil
@@ -246,9 +262,9 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.loading = false
+		m.windowStatus().finish(msg.operation, nil)
 		if msg.err != nil {
 			m.loadError = reviewError(msg.err)
-			m.windowStatus().finish(msg.operation, statusFailure{m.loadError})
 			return m, nil
 		}
 		if msg.base == "list" {
@@ -280,16 +296,15 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.book = capturedPage(m.book.page)
 		m.book.top, m.book.anchor, m.book.caret = top, anchor, caret
 
-	case passageClipboardError:
-		if msg.err != nil {
-			m.windowStatus().finish(msg.statusOperation, statusFailure{"could not copy diff"})
+	case passageClipboardResult:
+		if m.owner == nil {
+			m.status.completeClipboard(msg)
 		}
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "b":
 			if m.request.Kind == "workspace-diff" && !m.loading &&
 				(slices.Contains(m.book.page.Capabilities, api.ReviewDiffBaseCapability) || m.request.DiffBase != "" && m.loadError != "") {
-				m.windowStatus().begin()
 				return m, m.fetchBase("list", "")
 			}
 		case "q", "esc", "ctrl+c":
@@ -340,11 +355,8 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Button != tea.MouseLeft {
 			return m, nil
 		}
-		if m.copied != "" && msg.Y == m.height-1 && msg.X >= 1 && msg.X < 5 {
-			if command := viewerCopy(m.ctx, m.copied, m.windowStatus().begin()); command != nil {
-				return m, command
-			}
-			m.windowStatus().fail("clipboard unavailable")
+		if m.copyButton && m.copied != "" && msg.Y == m.height-1 && msg.X >= 1 && msg.X < 5 {
+			return m, m.windowStatus().copy(m.ctx, m.copied, "diff")
 		}
 		if row, exact := m.rowAt(msg.Y); exact {
 			m.drag = true
@@ -378,18 +390,23 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *checkoutDiff) fileHeading(status string) string {
+func (m *checkoutDiff) fileHeading() string {
 	heading := " " + m.ground.renderLine(line{{text: "current working copy", bold: true}})
-	if status != "" {
-		return heading + " · " + displaytext.SingleLine(status)
-	}
 	if m.book.page.FilePreview != nil && visualDesktopAvailable() {
 		heading += "  ·  " + m.ground.renderLine(line{{text: "v", bold: true}}) + " preview on this device"
 	}
 	return heading
 }
 
-func (m *checkoutDiff) View() tea.View { return m.render(false) }
+func (m *checkoutDiff) View() tea.View {
+	shown := m.noticeFrame()
+	m.status.record(shown)
+	return m.render(false, shown)
+}
+
+func (m *checkoutDiff) noticeFrame() statusPresentation {
+	return m.status.frame(m.statusForeground(), m.statusConditions(), m.width, m.width, measureFooter(m.height, false).body())
+}
 
 func (m *checkoutDiff) windowStatus() *windowStatus {
 	if m.owner != nil {
@@ -429,12 +446,13 @@ func (m *checkoutDiff) statusConditions() []statusCondition {
 	return []statusCondition{statusIssue{"checkout", m.ref.Machine, m.request.Kind, m.ref.Encode(), issue}}
 }
 
-func (m *checkoutDiff) render(editor bool) tea.View {
+func (m *checkoutDiff) render(editor bool, shown statusPresentation) tea.View {
+	m.copyButton = false
 	if m.height <= 0 || m.width <= 0 {
 		return tea.NewView("")
 	}
 	if m.width < 5 || m.height < 5 {
-		return m.frame(make([]string, m.height))
+		return m.frame(make([]string, m.height), shown)
 	}
 	lines := make([]string, m.height)
 	lines[0] = " " + displaytext.SingleLine(m.book.page.TabLabel) + " · git diff"
@@ -442,7 +460,7 @@ func (m *checkoutDiff) render(editor bool) tea.View {
 		lines[0] = " checkout changes · esc back"
 		if m.basePicker != nil {
 			m.basePicker.paint(lines)
-			return m.frame(lines)
+			return m.frame(lines, shown)
 		}
 		if slices.Contains(m.book.page.Capabilities, api.ReviewDiffBaseCapability) || m.request.DiffBase != "" {
 			base := diffBaseLabel(m.request.DiffBase)
@@ -468,7 +486,7 @@ func (m *checkoutDiff) render(editor bool) tea.View {
 		}
 	} else if m.request.Kind == "workspace-file" {
 		lines[0] = " file · " + displaytext.SingleLine(m.request.File.Path) + " · esc back"
-		lines[1] = m.fileHeading("")
+		lines[1] = m.fileHeading()
 	} else if m.request.Kind == "edits" {
 		lines[0] = " native edits · [ older · ] newer · esc back"
 		scope := "all turns"
@@ -542,7 +560,8 @@ func (m *checkoutDiff) render(editor bool) tea.View {
 	switch {
 	case m.quote != nil:
 		lines[m.height-1] = " " + m.quoteFooter()
-	case m.copied != "":
+	case m.copied != "" && statusHintRoom(m.width, shown.issueCount) >= len(" copy"):
+		m.copyButton = true
 		lines[m.height-1] = " " + m.ground.renderLine(line{{text: "copy", under: ansi.UnderlineSingle}})
 		if m.quoteOffer != "" && m.canQuote() {
 			lines[m.height-1] += "  ·  a add these lines to " + m.quoteOffer
@@ -582,32 +601,24 @@ func (m *checkoutDiff) render(editor bool) tea.View {
 	if strings.TrimSpace(lines[m.height-1]) == "" {
 		lines[m.height-1] = " ↑↓ scroll · esc back"
 	}
-	return m.frame(lines)
+	return m.frame(lines, shown)
 }
 
-func (m *checkoutDiff) frame(lines []string) tea.View {
-	s := m.windowStatus()
-	var shown statusPresentation
-	if m.owner != nil {
-		shown = m.owner.browser.statusPresentation()
-	} else {
-		conditions := m.statusConditions()
-		shown = presentStatus(m.statusForeground(), s.result, conditions, m.width)
-		if s.issuesOpen {
-			clear(lines)
-			for i, l := range s.issueBody(conditions, m.width, len(lines)-2) {
-				lines[i] = m.ground.renderLine(l)
-			}
-			lines[len(lines)-1] = "esc back"
+func (m *checkoutDiff) frame(lines []string, shown statusPresentation) tea.View {
+	f := measureFooter(len(lines), false)
+	last := lines[f.hints]
+	count := shown.issueCount
+	hints := statusHints(line{{text: ansi.Truncate(last, statusHintRoom(m.width, count), "…")}}, count, m.width)
+	if m.windowStatus().inspection != nil {
+		m.copyButton = false
+		clear(lines)
+		for i, row := range shown.inspector {
+			lines[i] = m.ground.renderLine(row)
 		}
+		hints = shown.inspectionHints
 	}
-	if len(lines) >= 2 {
-		lines[len(lines)-2] = m.ground.renderLine(shown.row)
-	}
-	last := len(lines) - 1
-	if shown.issueCount > 0 {
-		lines[last] = m.ground.renderLine(statusHints(line{{text: ansi.Truncate(lines[last], max(0, m.width-11), "…")}}, shown.issueCount, m.width))
-	}
+	lines[f.hints] = m.ground.renderLine(hints)
+	f.paintStatus(shown.row, func(y int, row line) { lines[y] = m.ground.renderLine(row) })
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, m.width, "")
 	}
@@ -624,15 +635,15 @@ func viewerClipboard() string {
 	return compositor.ViewerClipboard()
 }
 
-func viewerCopy(ctx context.Context, text string, operation statusOperation) tea.Cmd {
+func viewerCopy(ctx context.Context, text string, operation statusOperation, subject string) tea.Cmd {
 	switch viewerClipboard() {
 	case "osc52":
-		return tea.SetClipboard(text)
+		return terminalClipboard(text, operation, subject)
 	case "pasteboard":
 		return func() tea.Msg {
 			command := exec.CommandContext(ctx, "/usr/bin/pbcopy")
 			command.Stdin = strings.NewReader(text)
-			return passageClipboardError{operation, command.Run()}
+			return passageClipboardResult{statusOperation: operation, subject: subject, err: command.Run()}
 		}
 	default:
 		return nil

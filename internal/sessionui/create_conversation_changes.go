@@ -76,7 +76,7 @@ func (m *model) changeSavedConversation(row api.AgentConversationRow, operation 
 		m.fail("could not save local reminder · change not sent")
 		return nil
 	}
-	op := m.status.begin()
+	op := m.status.beginEffect()
 	p.changeOperation = op
 	p.sendingChange, p.changeResult = true, nil
 	client, ctx := m.client, m.ctx
@@ -148,10 +148,10 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 		p.sendingChange = false
 	}
 	status, terminal, failed := savedChangeOutcome(msg)
-	if failed {
-		m.status.finish(msg.operation, statusFailure{status})
+	if failed && terminal {
+		m.status.finish(msg.operation, statusFailure{savedChangeLabel(msg.change) + " · " + status})
 	} else {
-		m.status.finish(msg.operation, statusSuccess{status + " · " + savedChangeLabel(msg.change)})
+		m.status.finish(msg.operation, nil)
 	}
 	q := msg.change.Request
 	if terminal && (msg.receipt.State == "applied" || msg.receipt.State == "observed") {

@@ -14,6 +14,7 @@ type unresolvedClose struct {
 	raw        *fleetclient.RawTerminalTarget
 	target     fleetclient.CloseTarget
 	writerExit bool
+	summary    string
 }
 
 func (m *model) closeIssues() []statusCondition {
@@ -23,6 +24,9 @@ func (m *model) closeIssues() []statusCondition {
 		kind, message := "close", "close unconfirmed for "+t.Name
 		if issue.writerExit {
 			kind, message = "writer-exit", "writer exit unconfirmed for "+t.Name
+		}
+		if issue.summary != "" {
+			message = issue.summary + " · " + message
 		}
 		source := fmt.Sprintf("session/%s/%d/%s", t.Managed.Provider, t.Managed.PID, t.Managed.StartIdentity)
 		if issue.raw != nil {
@@ -39,6 +43,11 @@ func (m *model) reconcileCloses(peer fleetclient.Peer) {
 	if !peer.OK || peer.TerminalUnavailable {
 		return
 	}
+	m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(issue statusIssue) bool {
+		return issue.machine == peer.Machine && !slices.ContainsFunc(peer.Sessions, func(session fleetclient.Session) bool {
+			return session.Ref.Reference.Encode() == issue.subject
+		})
+	})
 	m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(issue unresolvedClose) bool {
 		t := issue.target
 		if t.Ref.Machine != peer.Machine || issue.writerExit {
@@ -61,6 +70,7 @@ func (m *model) leaveClose() {
 	m.fold = fold{}
 	if d.phase == closeAskOne || d.phase == closeAskAll {
 		d.phase = closeSettled
+		m.status.finish(d.operation, nil)
 	}
 	if m.closing == d {
 		m.busy = false
@@ -103,6 +113,9 @@ func (m *model) actionStatus() statusForeground {
 		case closeChecking, closeSending:
 			return statusWorking{"closing " + d.name + "…"}
 		}
+	}
+	if d := m.closing; d != nil && d.operation == m.status.operation {
+		return statusWorking{"closing " + d.name + "…"}
 	}
 	if open := m.rail.waitingReader; open != nil && m.navOpening == nil {
 		return statusWorking{"opening " + open.reader.name + "… · esc cancel"}

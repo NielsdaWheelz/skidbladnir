@@ -156,7 +156,7 @@ func (m *model) savedVisibility(row *browserRow) tea.Cmd {
 		return m.openSavedVisibility(m.openSavedDetail(row, "visibility"))
 	}
 	if row.owner == nil || !row.owner.Available || !managedSession(row.owner.Session) {
-		m.inform("visibility needs a verified conversation")
+		m.fail("visibility needs a verified conversation")
 		return nil
 	}
 	ref := row.owner.Session.Ref.Reference
@@ -217,29 +217,27 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 	switch r := msg.(type) {
 	case savedPageRead:
 		b := &m.savedBrowser
-		if r.catalog != b.catalog && r.catalog != b.previous || !slices.Contains(r.catalog.sources, r.source) || !r.source.loading || r.source.next != r.cursor {
+		if r.catalog != b.catalog || !slices.Contains(r.catalog.sources, r.source) || r.source.cancel == nil || r.source.read != r.read {
 			return nil, true
 		}
 		s := r.source
-		s.loading = false
-		s.cancel = nil
+		s.stopRead()
 		switch {
 		case !r.result.OK:
-			s.next = ""
-			if r.cursor == "" || r.result.Error == nil || r.result.Error.Code != "unavailable" {
-				s.rows, s.partial = nil, nil
+			if accessRejected(r.result.Error) {
+				m.invalidateAccess(s.scope.machine, r.result.Error)
+				return m.refreshSavedBrowser(), true
 			}
-			s.problem = "saved chats unavailable"
-			if r.result.Error != nil {
-				if r.result.Error.Code == "InvalidRequest" {
-					s.problem = "host cannot serve this history view"
+			reason, retain := "saved chats unavailable", false
+			if failure := r.result.Error; failure != nil {
+				if failure.Code == "InvalidRequest" {
+					reason = "host cannot serve this history view"
 				}
-				if accessRejected(r.result.Error) {
-					m.invalidateAccess(s.scope.machine, r.result.Error)
-					return m.refreshSavedBrowser(), true
-				}
+				retain = r.cursor != "" && failure.Code == "unavailable"
 			}
+			s.fail(reason, retain)
 		case m.savedScopeProblem(s.scope) != "":
+			m.retireSavedMachine(s.scope.machine)
 			return m.refreshSavedBrowser(), true
 		default:
 			page := r.result.Value.(api.AgentConversationPage)

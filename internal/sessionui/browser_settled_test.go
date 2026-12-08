@@ -22,7 +22,7 @@ func TestSettledSectionOpensScopedHistory(t *testing.T) {
 	m := model{width: 65, height: 24, now: now, view: selectedView{kind: viewGroup, label: label},
 		client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop", Machine: scope.machine}), ctx: t.Context(),
 		peers: []fleetclient.Peer{{OK: true, Machine: scope.machine, Profiles: []api.Profile{profile}}}}
-	src := &savedSource{scope: scope}
+	src := &savedSource{savedEnrollment: savedEnrollment{scope: scope}}
 	var page []api.AgentConversationRow
 	for i := range 17 {
 		// The oldest conversation settled most recently.
@@ -45,10 +45,10 @@ func TestSettledSectionOpensScopedHistory(t *testing.T) {
 		page = append(page, r)
 	}
 	src.accept(api.AgentConversationPage{Conversations: page}, "settled")
-	if src.problem != "" {
-		t.Fatal(src.problem)
+	if failed, ok := src.coverage.(savedFailed); ok {
+		t.Fatal(failed)
 	}
-	m.savedBrowser.catalog = &savedCatalog{closedOnly: true, shelf: "settled", started: time.Now(), roster: savedEnrollments(m.peers, true), sources: []*savedSource{src}}
+	m.savedBrowser.catalog = &savedCatalog{closedOnly: true, shelf: "settled", started: time.Now(), sources: []*savedSource{src}}
 	press := func(key string) {
 		t.Helper()
 		for _, k := range m.keys() {

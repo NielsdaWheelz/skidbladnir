@@ -101,9 +101,11 @@ func (m *model) onPreview(msg branchPreviewMsg) tea.Cmd {
 			m.busy = false
 		}
 	}
+	delete(m.status.outstanding, d.operation)
 	if d.here(m) {
 		d.phase = closeAskAll
 	} else {
+		m.status.finish(d.operation, nil)
 		d.phase = closeSettled
 		if m.fold.branch == d {
 			m.fold = fold{}
@@ -193,14 +195,14 @@ func (m *model) branchKeys() []key {
 	}
 	return append(keys, key{keys: []string{confirm}, show: confirm, label: "close", rank: 1,
 		can: func(m *model) string {
-			if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+			if !m.statusCanConfirm() {
 				return "enlarge to confirm"
 			}
 			return ""
 		},
 		act: func(m *model) tea.Cmd {
-			m.busy = true
-			m.closing = d
+			m.busy, m.closing = true, d
+			d.operation = m.status.beginEffect()
 			if d.phase == closeAskAll {
 				return m.dispatchClose(d)
 			}
@@ -220,6 +222,9 @@ func (m *model) branchKeys() []key {
 
 func (m *model) dispatchClose(d *branchDialog) tea.Cmd {
 	d.phase = closeSending
+	if m.fold.branch == d {
+		m.fold, m.busy = fold{}, false
+	}
 	if current := m.rail.visit; current != nil && slices.ContainsFunc(d.plan.Targets, func(t fleetclient.CloseTarget) bool { return t.Ref.SessionEqual(current.ref) }) {
 		m.rail.closing = &closingVisit{visit: current, proposal: d}
 	}
@@ -252,12 +257,7 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 		m.fold = fold{}
 	}
 	var result statusResult
-	if msg.report.Complete() {
-		result = statusSuccess{d.name + " closed"}
-		if len(msg.report.Targets) > 1 {
-			result = statusSuccess{fmt.Sprintf("%d sessions closed", len(msg.report.Targets))}
-		}
-	} else {
+	if !msg.report.Complete() {
 		result = statusFailure{closeFailure(msg.report, d.request, d.name)}
 	}
 	var writerIssue *fleetclient.CloseOutcome
@@ -280,8 +280,13 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 			})
 		}
 		if t.Terminal == "unknown" || t == writerIssue {
+			summary := ""
+			if len(msg.report.Targets) > 1 {
+				summary = closeFailure(msg.report, d.request, d.name)
+			}
+			result = nil // reconciliation owns uncertainty
 			exit := t == writerIssue && msg.report.Failure.Code == "ManagedWriterExitUnconfirmed"
-			issue := unresolvedClose{attempt: d.operation, target: t.CloseTarget, writerExit: exit}
+			issue := unresolvedClose{attempt: d.operation, target: t.CloseTarget, writerExit: exit, summary: summary}
 			if t.Ref.SessionEqual(d.request.Ref) {
 				issue.raw = d.terminal
 			}
@@ -375,6 +380,9 @@ func closeFailure(report fleetclient.CloseReport, request fleetclient.Request, n
 	}
 	if len(parts) == 0 {
 		return "close unconfirmed for " + name
+	}
+	if closed == 0 {
+		parts = append([]string{"could not close " + name}, parts...)
 	}
 	return strings.Join(parts, " · ")
 }

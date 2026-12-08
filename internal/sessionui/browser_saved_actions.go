@@ -40,6 +40,9 @@ func (m *model) savedBrowserInput(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		b.limit = savedPageSize
 		return m.refreshSavedBrowser(), true
 	}
+	if m.activationDisarmed && (k == "enter" || k == "shift+enter") {
+		return nil, true
+	}
 	row := m.selectedEntry()
 	if k == "up" || k == "down" || k == "j" || k == "k" {
 		b.focusing = false
@@ -74,11 +77,15 @@ func (m *model) moreSaved() tea.Cmd {
 func (m *model) savedBrowserKeys() []key {
 	b := &m.savedBrowser
 	var keys []key
-	keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh catalog", group: "browser", rank: 3, act: func(m *model) tea.Cmd { return tea.Batch(m.invalidateSavedCatalog(), m.readSavedReminders()) }})
+	keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh catalog", group: "browser", rank: 3, act: func(m *model) tea.Cmd { return tea.Batch(m.refreshSavedCatalog(true), m.readSavedReminders()) }})
 	full := m.view.kind == viewResume
 	if full {
 		keys = append(keys, key{keys: []string{"esc"}, show: "esc", label: "back", group: "browser", keep: true, act: (*model).leaveSavedBrowser},
-			key{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 1, act: func(m *model) tea.Cmd { b.typing, b.focusing = true, false; m.rebuild(); return nil }},
+			key{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 1, act: func(m *model) tea.Cmd {
+				b.typing, b.focusing, m.activationDisarmed = true, false, false
+				m.rebuild()
+				return nil
+			}},
 			key{keys: []string{"f"}, show: "f", label: "filters", group: "browser", rank: 2, act: func(m *model) tea.Cmd { m.openSavedDetail(m.selectedEntry(), "filters"); return nil }})
 	}
 	r := m.selectedEntry()
@@ -107,10 +114,6 @@ func (m *model) savedBrowserKeys() []key {
 			label = "check again"
 		} else {
 			switch row.key.id {
-			case "waiting", string(api.CatalogReadIncomplete), string(api.CatalogThreadMetadataUnresolved):
-				return keys
-			case string(api.CatalogWriterStateUnknown):
-				label = "show saved chats"
 			case "settled":
 				label = "expand"
 				if b.settledExpanded {
@@ -133,7 +136,6 @@ func (m *model) openSavedDetail(row *browserRow, screen string) *conversationPic
 	}
 	m.savedBrowser.focusing = false
 	m.fold = fold{kind: foldConversations, conversations: p}
-	m.inform("")
 	return p
 }
 
@@ -171,11 +173,6 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 			return m.toggleDisclosure()
 		case "history":
 			return m.openAgentHistory("settled", true)
-		case string(api.CatalogWriterStateUnknown):
-			if m.view.kind != viewResume {
-				return m.openAgentHistory("settled", false)
-			}
-			return m.setHistoryFilter(m.savedBrowser.shelf, false)
 		case "more":
 			return m.moreSaved()
 		case "filters":
@@ -183,7 +180,7 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 		case "search":
 			m.savedBrowser.typing = true
 		case "empty":
-			return m.invalidateSavedCatalog()
+			return m.refreshSavedCatalog(true)
 		}
 		return nil
 	}
@@ -320,7 +317,7 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 		back.keys = []string{"n", "esc"}
 		back.show, back.label = "n", "cancel"
 		return []key{back, {keys: []string{"enter"}, show: "enter", label: "delete", act: func(m *model) tea.Cmd {
-			if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+			if !m.statusCanConfirm() {
 				return nil
 			}
 			if p.bulkConfirm {
@@ -349,7 +346,7 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 }
 
 func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
-	title := map[string]string{"filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "checking for an existing writer…", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
+	title := map[string]string{"filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "open chat", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
 	var out []line
 	if p.bulk {
 		if text := m.triage.status(); text != "" {
@@ -373,7 +370,7 @@ func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
 	}
 	out = append(out, line{{text: title, bold: true}})
 	if p.sendingChange || p.planning || p.search != nil {
-		return append(out, line{{text: "checking…"}})
+		return out
 	}
 	options := m.savedOptions(p)
 	room := max(0, capacity-len(out))

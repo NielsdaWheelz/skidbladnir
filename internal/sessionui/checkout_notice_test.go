@@ -15,7 +15,7 @@ func TestCheckoutErrorStaysAboveFooter(t *testing.T) {
 	if rows := strings.Split(m.View().Content, "\n"); strings.TrimSpace(rows[m.height-2]) != "" {
 		t.Fatal("checkout overwrote its reserved row")
 	}
-	m.Update(passageClipboardError{err: errors.New("clipboard unavailable")})
+	m.Update(passageClipboardResult{statusOperation: m.status.beginEffect(), subject: "diff", err: errors.New("clipboard unavailable")})
 	for _, picker := range []*diffBasePicker{nil, {refs: []string{"automatic"}}} {
 		m.basePicker = picker
 		rows := strings.Split(m.View().Content, "\n")

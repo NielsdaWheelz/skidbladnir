@@ -168,7 +168,6 @@ func (m *model) closeConversations(field int) tea.Cmd {
 	p := m.fold.conversations
 	p.stop()
 	m.fold = p.draft
-	m.inform("")
 	return m.focusForm(field)
 }
 
