@@ -205,6 +205,9 @@ class AppHistory:
     def ledger_birth(provider: str, native: str) -> list[str | int]:
         return [provider, native, projection_version(provider)]
 
+    def observation_position(self) -> int:
+        return self.db.execute("SELECT sequence FROM next_message").fetchone()[0]
+
     @staticmethod
     def checkout_checkpoints(results: Path, thread: str, launch: str, account: str):
         path = _path(results, thread)

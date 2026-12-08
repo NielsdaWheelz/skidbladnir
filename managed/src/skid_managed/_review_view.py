@@ -856,6 +856,12 @@ class ReviewView:
             self.window.gaps.add(reason)
             self.window.save()
 
+    def observation_id(self, kind: str) -> str:
+        # Called immediately before observing an addressed app-only row, without yielding.
+        if self.history is not None:
+            return f"observed/{kind}/{self.history.observation_position()}"
+        return f"observed/{kind}/live-{self.generation}"
+
     def pin(self, account: str, thread: str) -> None:
         context = (account, thread)
         if self.context is not None and context != self.context:

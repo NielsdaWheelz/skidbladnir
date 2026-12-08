@@ -1886,12 +1886,13 @@ class CodexWorker:
             method, params, live_turn=active is not None and active.thread == thread,
             root=thread == self.thread_id, terminal_note=terminal_note,
         )
-        if not ident:
+        family = ident.partition("/")[0] if "/" in ident else method
+        if method == "item/mcpToolCall/progress":
+            ident = self.view.observation_id("mcp-progress")
+        elif not ident:
             # Identical provider snapshots of this event join one row. A changed
             # wire payload, including its emission timestamp, is a new occurrence.
             ident = sha256(message.raw or display_json(params).encode()).hexdigest()
-        family, _, _ = ident.partition("/")
-        family = family if family != ident else method
         if "at" not in step:
             step["at"] = _codex_at(message.emitted_at_ms)
         row = self._ledger_row(thread, turn, family, ident, text, step, message.raw, export_only=export_only)
@@ -2273,7 +2274,7 @@ class CodexWorker:
         elif method.startswith("item/"):
             current = turn.items.get(params.get("itemId") or "")
             if current is not None and (stream := _delta(method, params, current)):
-                if record is not None and (observation := turn.item_observations.get(current["id"])) is not None:
+                if stream != "_progress" and record is not None and (observation := turn.item_observations.get(current["id"])) is not None:
                     observation.stream[stream] = record.raw
                 self._publish(turn, current, live=True)
             elif current is not None and record and method in _ITEM_UPDATES:
@@ -2392,7 +2393,6 @@ class CodexWorker:
                 "text": ("streamed text", "sys"),
                 "aggregatedOutput": ("streamed command output", "run"),
                 "_output": ("streamed patch output", "edit"),
-                "_progress": ("tool progress", "call"),
                 "changes": ("streamed proposed patch", "edit"),
                 "summary": ("streamed reasoning summary", "think"),
                 "content": ("streamed reasoning detail", "think"),
@@ -3229,7 +3229,7 @@ def _outcome(
 _ITEM_UPDATES = {
     "item/fileChange/patchUpdated", "item/fileChange/outputDelta", "item/agentMessage/delta",
     "item/plan/delta", "item/commandExecution/outputDelta", "item/reasoning/summaryTextDelta",
-    "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/mcpToolCall/progress",
+    "item/reasoning/summaryPartAdded", "item/reasoning/textDelta",
 }
 
 

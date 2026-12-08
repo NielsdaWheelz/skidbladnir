@@ -62,7 +62,7 @@ from ._input_attachments import (
 from ._input_history import InputBindings, TimedInput
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._review_items import block as review_block
-from ._review_items import command_approval_heading, file_approval_heading
+from ._review_items import command_approval_heading, file_approval_heading, tool_content
 from ._review_steps import State, activity, typed_row
 from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
@@ -2544,10 +2544,19 @@ class ClaudeWorker:
             self.streams.pop(scope, None)
             if _private_assistant(message):
                 return  # The diagnostic action projects this private output separately.
-        if not item and kind not in ("assistant", "user"):
-            item = "event:" + hashlib.sha256(raw or json.dumps(message, sort_keys=True).encode()).hexdigest()
         if not item:
-            return
+            if kind in ("assistant", "user"):
+                if view is not None:
+                    name = "unaddressed_" + kind
+                    ident = view.observation_id(name)
+                    row = activity("claude", self.thread_id, turn or ident, ident, name,
+                                   "other", f"{kind} without a native id",
+                                   text=tool_content((message.get("message") or {}).get("content")),
+                                   timestamp=stamp, observed=True, app_only=True)
+                    self._ledger_child(row, owner)
+                    view.observe(row, retain=True, rendered=True, raw=raw)
+                return
+            item = "event:" + hashlib.sha256(raw or json.dumps(message, sort_keys=True).encode()).hexdigest()
         if kind in ("assistant", "user"):
             content = message.get("message", {}).get("content", [])
             # A replayed user row is canonical only after history establishes its receiving turn.
