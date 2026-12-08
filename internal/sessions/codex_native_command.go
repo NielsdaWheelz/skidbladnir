@@ -19,14 +19,14 @@ import (
 // Preserve shell alias options only when the initialized shell can identify
 // the same wrapper. Arbitrary functions and forwarding programs cannot prove
 // which executable will arbitrate a selected thread.
-func (m *Manager) qualifiedCodexResume(ctx context.Context, profile agentruntime.Profile, ti TerminalInput, native string) (string, error) {
+func (m *Manager) qualifiedCodexResume(ctx context.Context, profile agentruntime.Profile, ti TerminalInput, native string) (command, image string, err error) {
 	setup := newSessionError(ErrorProfileUnknown, "the selected codex command has no verified native writer protocol")
 	if ctx.Err() != nil || !api.ValidUUID(native) || !filepath.IsAbs(m.launchRouter) {
-		return "", setup
+		return "", "", setup
 	}
 	owner, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(owner) {
-		return "", setup
+		return "", "", setup
 	}
 	enrolled := profile.AuthHome
 	if enrolled == "" {
@@ -34,19 +34,22 @@ func (m *Manager) qualifiedCodexResume(ctx context.Context, profile agentruntime
 	}
 	account, err := filepath.EvalSymlinks(enrolled)
 	if err != nil {
-		return "", setup
+		return "", "", setup
 	}
 	route, ok := installedCodexRoute(owner, profile.Command, account)
 	if !ok {
-		return "", setup
+		return "", "", setup
+	}
+	if m.codexReceiverImage == "" {
+		return "", "", setup
 	}
 	digest := m.codexWriterDigest(ctx, filepath.Join(owner, ".local/bin/codex"), 0)
-	if digest == "" {
-		return "", setup
+	if digest != m.codexReceiverImage {
+		return "", "", setup
 	}
 	configured, err := nativeProfileCommand(profile, ti.Model, ti.Effort)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	args := []string{m.launchRouter, route.operation, profile.Command, account, digest, route.wrapper, route.forwarder}
 	if route.record != "" {
@@ -61,7 +64,7 @@ func (m *Manager) qualifiedCodexResume(ctx context.Context, profile agentruntime
 	physical := `"$(if ! builtin typeset -f ` + name + ` >/dev/null 2>&1; then if [[ -n ${ZSH_VERSION:-} ]]; then builtin whence -p ` + name + `; else builtin type -P ` + name + `; fi; fi)"`
 	alias := `"$(builtin alias ` + name + ` 2>/dev/null)"`
 	return "builtin exec " + strings.Join(args, " ") + " " + physical + " " + alias +
-		strings.TrimPrefix(configured, profile.Command) + " resume " + quoteLaunchArgument(native), nil
+		strings.TrimPrefix(configured, profile.Command) + " resume " + quoteLaunchArgument(native), digest, nil
 }
 
 type codexRouteProof struct {

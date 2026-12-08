@@ -32,6 +32,7 @@ var (
 )
 
 type agentBirth struct {
+	CodexOpenRevision    uint64                 `json:"codexOpenRevision,omitempty"` // writable receiver observed at creation
 	AwaitProviderUntil   time.Time              `json:"awaitProviderUntil,omitzero"`
 	ReattachedGeneration string                 `json:"reattachedGeneration,omitempty"`
 	RestoreNative        bool                   `json:"restoreNative,omitempty"`
@@ -70,7 +71,8 @@ type assignmentClaim struct {
 
 // Settings belong to the birth, independent of the mutable writer lease.
 type agentLaunchSettings struct {
-	NativeCodexExplicitBypass bool `json:"nativeCodexExplicitBypass,omitempty"` // observed on this selected native birth
+	NativeCodexExplicitBypass bool   `json:"nativeCodexExplicitBypass,omitempty"` // observed on this selected native birth
+	NativeCodexImage          string `json:"nativeCodexImage,omitempty"`          // executable admitted for this birth
 	// A birth can pin its window even when replaying its workspace trust is forbidden.
 	OneLaunchWorkspaceTrust bool    `json:"oneLaunchWorkspaceTrust,omitempty"`
 	AutoCompactWindow       int     `json:"autoCompactWindow,omitempty"` // zero leaves Claude in charge of its window
@@ -344,6 +346,10 @@ func (manager *Manager) observeLaunch(ctx context.Context, id string, permit *Li
 		return manager.observeAssignmentBirth(ctx, birth, permit)
 	}
 	if birth.Receipt.State != "unknown" {
+		// The lifecycle owner settles the original effect. External reads get today's action.
+		if permit != nil && birth.selectedNativeCodex() {
+			return birth.Receipt, nil
+		}
 		return manager.currentLaunchOpen(ctx, birth), nil
 	}
 	if err := manager.acquire(ctx); err != nil {
@@ -353,6 +359,9 @@ func (manager *Manager) observeLaunch(ctx context.Context, id string, permit *Li
 	birth, err = manager.readBirth(id)
 	if err != nil {
 		return api.AgentLaunchReceipt{}, err
+	}
+	if permit == nil && birth.Receipt.State != "unknown" {
+		return manager.currentLaunchOpen(ctx, birth), nil
 	}
 	receipt := manager.observeAgentBirth(ctx, birth, permit)
 	if receipt.Open == nil && receipt.Interface == api.LaunchManaged && receipt.Target != nil && (receipt.State == "created" || receipt.State == "reattached") {

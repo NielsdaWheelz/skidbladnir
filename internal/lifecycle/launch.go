@@ -30,6 +30,7 @@ type LaunchRuntime interface {
 	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
 	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch, string) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
+	PresentCodexOpen(context.Context, api.AgentConversation, api.LifecycleLaunchReceipt) api.LifecycleLaunchReceipt
 	MatchLifecycleWriter(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.SessionBinding) (api.AgentLaunchReceipt, error)
 	RevokeLifecycleLaunch(context.Context, sessions.LifecycleLaunchPermit) (bool, error)
 }
@@ -234,7 +235,32 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	if _, aside := command.(api.AsideCreate); aside {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
-	return s.put(ctx, owner, assignmentCaller, key, command, admit, nil, nil)
+	receipt, err := s.put(ctx, owner, assignmentCaller, key, command, admit, nil, nil)
+	if err != nil {
+		return receipt, err
+	}
+	return s.presentLaunch(ctx, command, receipt), nil
+}
+
+// A completed operation owns one historical effect. Only saved native Codex
+// visits need a new provider observation before exposing an open action.
+func (s LaunchService) presentLaunch(ctx context.Context, command api.CreateCommand, receipt api.LifecycleLaunchReceipt) api.LifecycleLaunchReceipt {
+	if receipt.Effects == nil || receipt.Effects.Interface != api.LaunchNative {
+		return receipt
+	}
+	var selected api.AgentConversation
+	switch cmd := command.(type) {
+	case api.ResumeCreate:
+		selected = cmd.Saved.Conversation
+	case api.ExactResumeCreate:
+		selected = cmd.Expected.Conversation
+	default:
+		return receipt
+	}
+	if !strings.EqualFold(selected.Provider, "Codex") {
+		return receipt
+	}
+	return s.Runtime.PresentCodexOpen(ctx, selected, receipt)
 }
 
 // Only reviewed commands reserve a shell's first input. The same offer is
@@ -674,7 +700,15 @@ func (s LaunchService) Get(ctx context.Context, owner string, key api.OperationK
 	if owner != record.owner {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchOwner
 	}
-	return s.observe(ctx, key, record)
+	receipt, err := s.observe(ctx, key, record)
+	if err != nil || receipt.Effects == nil || receipt.Effects.Interface != api.LaunchNative {
+		return receipt, err
+	}
+	command, err := api.DecodeCreateCommand(record.request)
+	if err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	return s.presentLaunch(ctx, command, receipt), nil
 }
 
 func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record launchRecord) (api.LifecycleLaunchReceipt, error) {

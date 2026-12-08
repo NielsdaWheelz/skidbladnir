@@ -23,15 +23,16 @@ import (
 )
 
 type Manager struct {
-	codexImages       codexImageCache
-	titleHost         string
-	workerExecutable  string
-	launchRouter      string
-	tmux              tmuxclient.Client
-	workdir           *workdir.Service
-	settings          atomic.Pointer[runtimeSettings]
-	mutations         chan struct{}
-	appHistoryCustody func(context.Context, string) error
+	codexImages        codexImageCache
+	codexReceiverImage string
+	titleHost          string
+	workerExecutable   string
+	launchRouter       string
+	tmux               tmuxclient.Client
+	workdir            *workdir.Service
+	settings           atomic.Pointer[runtimeSettings]
+	mutations          chan struct{}
+	appHistoryCustody  func(context.Context, string) error
 	// admitted is the last managed lifetime; effects can read it outside
 	// mutations. Fresh observations and guarded commands confirm its lifetime
 	// at every use; only that exact lifetime can skip native admission.
@@ -53,13 +54,14 @@ func New(config Config) (*Manager, error) {
 		return nil, errors.New("workspace checkpoint configuration is invalid")
 	}
 	manager := &Manager{
-		titleHost:        api.NewUUID(),
-		workerExecutable: config.WorkerExecutable,
-		launchRouter:     config.LaunchRouter,
-		tmux:             tmux,
-		workdir:          config.Workdir,
-		mutations:        make(chan struct{}, 1),
-		recovery:         workspaceRecovery{path: config.CheckpointPath, machine: config.Machine, fact: api.Recovery{State: api.RecoveryTracking}},
+		titleHost:          api.NewUUID(),
+		workerExecutable:   config.WorkerExecutable,
+		launchRouter:       config.LaunchRouter,
+		codexReceiverImage: codexReceiverPin(config.LaunchRouter),
+		tmux:               tmux,
+		workdir:            config.Workdir,
+		mutations:          make(chan struct{}, 1),
+		recovery:           workspaceRecovery{path: config.CheckpointPath, machine: config.Machine, fact: api.Recovery{State: api.RecoveryTracking}},
 	}
 	profiles, byKey := manager.qualifyProfiles(context.Background(), config.Profiles)
 	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: config.ShellPath, newThreadMaxPermission: config.NewThreadMaxPermission, revision: 1})

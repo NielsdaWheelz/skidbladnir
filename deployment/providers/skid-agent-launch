@@ -102,7 +102,9 @@ codex_resume() {
   digest="$(sha256_file "$HOME/.local/bin/codex")"; [[ "${digest%% *}" == "$native_digest" ]] || return 78
   export CODEX_HOME="$account"
   [[ -z "$flag" ]] || set -- "$flag" "$@"
-  codex_route_progress "$$" || return 78
+  local access=inherited
+  [[ -z "$flag" ]] || access=explicit-bypass
+  codex_route_progress "$$:$access" || return 78
   exec "$wrapper" "$@"
 }
 

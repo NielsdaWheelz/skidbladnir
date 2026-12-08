@@ -193,12 +193,12 @@ func (manager *Manager) previousWriterExited(held agentWriter, boot string) bool
 	}
 	if held.NativeGeneration != "" {
 		if held.Conversation.Provider == agentruntime.ProviderCodex.String() && held.PID == 0 && !held.NotStarted {
-			pid, reason := manager.nativeCodexRoute(held.NativeGeneration)
+			dispatch, reason := manager.nativeCodexRoute(held.NativeGeneration)
 			if reason != "" {
 				return true
 			}
-			if pid > 0 {
-				_, err := processinfo.Observe(pid)
+			if dispatch.PID > 0 {
+				_, err := processinfo.Observe(dispatch.PID)
 				return errors.Is(err, processinfo.ErrProcessAbsent)
 			}
 		}

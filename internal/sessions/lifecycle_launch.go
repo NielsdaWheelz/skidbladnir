@@ -421,6 +421,18 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 		return result, errWriterUnavailable
 	}
 	if receipt.Interface == api.LaunchNative {
+		if receipt.State == "created" && permit.Conversation != nil && strings.EqualFold(permit.Conversation.Provider, agentruntime.ProviderCodex.String()) {
+			// The gateway can die after writing the proved birth and before committing
+			// the operation. Settle that one effect even if the TUI has since switched.
+			birth, err := m.readBirth(permit.Generation)
+			binding, proved := birth.codexBirthBinding()
+			if err != nil || !proved || !birth.matchesConversation(*permit.Conversation) || birth.ResumeThread != permit.NativeThread ||
+				binding != api.NewOwnedBinding(*receipt.Target, permit.Generation) || binding.Session != permit.Server.SessionToken(receipt.Target.TmuxID) {
+				return result, errWriterUnavailable
+			}
+			result.Binding = binding
+			return result, nil
+		}
 		if receipt.Open.Kind != "terminal" {
 			return result, errWriterUnavailable
 		}
@@ -492,4 +504,30 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 	result.Binding = api.ManagedBinding{Conversation: witness.Thread, Account: account, Epoch: witness.Epoch}
 	result.NativeThread = witness.NativeThread
 	return result, nil
+}
+
+// PresentCodexOpen returns the current action for a saved native Codex operation.
+func (m *Manager) PresentCodexOpen(ctx context.Context, requested api.AgentConversation, receipt api.LifecycleLaunchReceipt) api.LifecycleLaunchReceipt {
+	effect := receipt.Effects
+	if effect == nil || effect.Interface != api.LaunchNative ||
+		effect.State != "created" && effect.State != "reattached" && effect.State != api.LaunchWriterInUse {
+		return receipt
+	}
+	if receipt.Target != nil && effect.Target != nil {
+		owned, ok := receipt.Target.Binding.(api.OwnedBinding)
+		if ok && owned == api.NewOwnedBinding(*effect.Target, owned.Generation) &&
+			m.codexVisitOpen(ctx, requested, "", effect.Target, owned.Generation) {
+			current := *effect
+			current.Open = &api.SessionOpen{Kind: "terminal", PaneID: owned.Pane, Generation: owned.Generation}
+			receipt.Effects = &current
+			return receipt
+		}
+	}
+	current := *effect
+	current.Target, current.Open, current.Terminal = nil, nil, nil
+	receipt.Target, receipt.Effects = nil, &current
+	if receipt.Phase == api.LaunchOpened {
+		receipt.Phase, receipt.Reason = api.LaunchUnresolved, "the original conversation is not verified in this terminal"
+	}
+	return receipt
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -340,7 +341,8 @@ func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, reques
 
 // LaunchSelected can retry the same sealed selection. Placement always names
 // the original parent and destination incarnations.
-func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, placement *api.ChildAdmission) Result {
+func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, request api.AgentLaunchRequest, placement *api.ChildAdmission) Result {
+	in := request
 	if !key.Valid() || in.Parent != nil || in.Admission != "" {
 		return Failed("invalid_launch_id", "not_sent")
 	}
@@ -387,10 +389,10 @@ func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, 
 		}
 	}
 	reply, err := c.PutLifecycleLaunch(ctx, caps, key, cmd)
-	return c.presentLifecycleLaunch(ctx, caps, key, in, reply, err)
+	return c.presentLifecycleLaunch(ctx, caps, key, request, reply, err)
 }
 
-func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
+func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, request api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
 	if err != nil {
 		failure := reviewFailure(err)
 		failure.Error.ActionID = key.String()
@@ -406,7 +408,15 @@ func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabi
 		out.Message = api.ProfileUnavailableText(reply.Reason)
 	}
 	if out.Interface == "" {
-		out.Interface = in.Interface
+		out.Interface = request.Interface
+	}
+	if request.Conversation != nil && strings.EqualFold(request.Conversation.Provider, "Codex") && reply.Target != nil && out.Interface == api.LaunchNative {
+		owned, ok := reply.Target.Binding.(api.OwnedBinding)
+		if !ok || out.Target == nil || out.Open == nil || out.Open.Kind != "terminal" ||
+			out.Open.PaneID != owned.Pane || out.Open.Generation != owned.Generation ||
+			api.NewOwnedBinding(*out.Target, owned.Generation) != owned {
+			return Failed("protocol_error", "unknown")
+		}
 	}
 	switch reply.Phase {
 	case api.LaunchOpened:

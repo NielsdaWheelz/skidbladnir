@@ -224,24 +224,25 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 			return unresolved("native writer foreground changed")
 		}
 		activeScope := ""
-		if birth, err := m.readBirth(w.NativeGeneration); err == nil && birth.Settings != nil && birth.Settings.ActiveAntigravity && birth.matchesConversation(w.Conversation) {
+		birth, birthErr := m.readBirth(w.NativeGeneration)
+		if birthErr == nil && birth.Settings != nil && birth.Settings.ActiveAntigravity && birth.matchesConversation(w.Conversation) {
 			activeScope = w.Conversation.Account
 		}
 		account, native, e := m.observedNativeVisit(ctx, agent.Provider, env, *fg, t.IdentityToken, t.PaneID, activeScope)
 		if e != nil || account != w.Conversation.Account || !api.ValidUUID(w.NativeThread) {
 			return unresolved("native writer account or thread unproved")
 		}
+		app, canonical, e := m.nativeConversationIDs(ctx, w.Conversation, "", true)
 		if agent.Provider == agentruntime.ProviderCodex {
-			home := env["CODEX_HOME"]
-			if home == "" {
-				home = filepath.Join(env["HOME"], ".codex")
+			if birthErr != nil || birth.Settings == nil || !birth.matchesConversation(w.Conversation) {
+				return unresolved("native codex birth unproved")
 			}
-			if owned, _ := m.codexResumeOwner(ctx, *fg, home, w.NativeThread); !owned {
+			receiver, err := m.readCodexReceiver(ctx, w.NativeGeneration, *fg, birth.Settings.NativeCodexImage)
+			if err != nil || receiver.Kind != "writable" {
 				return unresolved("native codex writer custody unproved")
 			}
-			native = w.NativeThread
+			native = receiver.Thread
 		}
-		app, canonical, e := m.nativeConversationIDs(ctx, w.Conversation, "", true)
 		after, afterErr := process.ObserveForeground(process.PID(owner.ShellPID))
 		if e != nil || native != w.NativeThread || app != w.Conversation.Thread || canonical != native || afterErr != nil || after != *fg {
 			return unresolved("native alias or foreground changed")
