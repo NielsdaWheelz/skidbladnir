@@ -1,7 +1,7 @@
-# managed codex refuses the saved permission on macbook
+# verify managed codex launch after rollout
 
-on 2026-12-07, the macbook `N` form loaded the saved `Full access` setting for `codex-work2` in `~/Documents/code/skidbladnir`. the gateway returned `refused / saved_permission_unavailable` for launch `a107d4c9-ba16-41c8-802b-638979d47d7e`. no session was created. native codex and managed claude opened from the same client.
+on 2026-12-07, skid v0.39.0 refused a new managed `work2` launch on desktop (`39130dc0-f288-4d3b-a998-a8353dc8b6a2`) and macbook (`a107d4c9-ba16-41c8-802b-638979d47d7e`). both requested full access. the worker required codex 0.171.0 to apply a permission preset. desktop's 0.174.0 app-server offered all three built-in permission profiles. the refusal happened before skid requested the list.
 
-the worker checks the codex app-server version and the permission presets the provider offers. the receipt does not distinguish those checks. the macbook cli reported 0.174.0 during verification, while the worker checks for 0.171.0. [permission selection](../../managed/src/skid_managed/_codex_worker_controls.py)
+the candidate reads the provider's permission choices and checks the resulting thread. in a private macbook rehearsal, the released worker reproduced the refusal. the candidate opened a thread on the same account and provider with the requested full-access sandbox, approval policy and user reviewer. neither run sent a turn. the check and cleanup receipts are under `~/.local/state/dev-server/evidence/skid-launch-0174-{red,green}/` on macbook.
 
-resolved when the same enrolled profile can open a managed conversation with its saved permission and the running thread reports the expected permission, or the form identifies the specific incompatible setting before launch.
+close after installing the change and opening a managed `work2` session through the desktop new-session form in the original checkout. confirm the thread's effective permission and close the disposable session.

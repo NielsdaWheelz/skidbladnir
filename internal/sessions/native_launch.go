@@ -111,7 +111,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	var original *agentLaunchSettings
 	if r.ResumeFrom != "" {
 		prior, err := m.readBirth(r.ResumeFrom)
-		if err != nil || prior.Receipt.Interface != api.LaunchNative || !prior.matchesConversation(*r.Conversation) || prior.Settings == nil {
+		if err != nil || prior.Receipt.Interface != api.LaunchNative || prior.Receipt.State != "created" || !prior.matchesConversation(*r.Conversation) || !prior.Settings.exactReopenAllowed() {
 			return refuse("original_launch_settings_unverified")
 		}
 		original = prior.Settings
@@ -201,7 +201,12 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 			if live.Socket != "" {
 				return refuse("conversation is open in managed; reopen its original session")
 			}
-			if r.Model != nil || r.Effort != nil || r.Parent != nil || r.OptionalTmuxName != nil || r.Objective != nil || r.Group != nil {
+			if original != nil {
+				settings, err := m.exactLaunchSettings(held.NativeGeneration, owner)
+				if err != nil || !original.matches(*settings) || original.NativeCodexExplicitBypass != settings.NativeCodexExplicitBypass {
+					return refuse("live_writer_launch_settings_unverified")
+				}
+			} else if r.Model != nil || r.Effort != nil || r.Parent != nil || r.OptionalTmuxName != nil || r.Objective != nil || r.Group != nil {
 				return refuse("the live writer has its own launch settings")
 			}
 			// Only offer a raw pane previously bound to the exact native generation.
@@ -237,7 +242,11 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		}
 		claim = agentWriter{Conversation: owner, Boot: boot, LaunchID: id, NativeGeneration: id, Journal: held.retainedJournal()}
 	}
-	b.Settings = &agentLaunchSettings{Profile: r.Profile, CWD: cwd, Model: r.Model, Effort: r.Effort, CommandDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(command)))}
+	b.Settings = &agentLaunchSettings{
+		Profile: r.Profile, CWD: cwd, Model: r.Model, Effort: r.Effort,
+		CommandDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(command))),
+		RouteDigest:   launchRouteDigest(api.LaunchNative, profile, b.Account, b.ResumeThread),
+	}
 	if original != nil && !original.matches(*b.Settings) {
 		return refuse("original_launch_settings_changed")
 	}
@@ -245,8 +254,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		if !original.NativeCodexExplicitBypass {
 			return refuse("the original native codex permissions were inherited or unverified")
 		}
-		// The baseline digest names the same qualified wrapper and arguments.
-		// Exact replay additionally checks the original effective permission mode.
+		// Recheck the original effective permission on the qualified wrapper.
 		command = "SKIDBLADNIR_REQUIRE_CODEX_BYPASS=1 " + command
 	}
 	if claim.LaunchID != "" && profile.Provider == agentruntime.ProviderCodex {
@@ -407,7 +415,7 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth) api.Agen
 			if !ok || f.PID != dispatchPID || f.PID != processinfo.PID(rows[i].ShellPID) || held.PID != f.PID || held.Start != f.StartIdentity {
 				return b.Receipt
 			}
-			owned, bypass := m.codexResumeOwner(*f, cmp.Or(profile.AuthHome, profile.Home), b.ResumeThread)
+			owned, bypass := m.codexResumeOwner(ctx, *f, cmp.Or(profile.AuthHome, profile.Home), b.ResumeThread)
 			if !owned {
 				return b.Receipt
 			}

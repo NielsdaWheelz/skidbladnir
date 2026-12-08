@@ -624,7 +624,10 @@ func (manager *Manager) submitAssignmentInput(ctx context.Context, dir string, a
 	}
 	verify := func() error {
 		f, err := processinfo.Observe(a.PID)
-		if err != nil || f.StartIdentity != start || f.ExecutableBase() != "agy" || owner.ShellPID != int(a.PID) {
+		if err != nil || f.StartIdentity != start || owner.ShellPID != int(a.PID) {
+			return tmuxclient.ErrTargetChanged
+		}
+		if actor, ok := agentruntime.Classify(f); !ok || actor.Provider != agentruntime.ProviderAntigravity {
 			return tmuxclient.ErrTargetChanged
 		}
 		sample, ok := agynative.Read(a.Terminal.IdentityToken, a.Terminal.PaneID, a.PID, start)

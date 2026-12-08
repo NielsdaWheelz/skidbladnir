@@ -5,17 +5,15 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
-import os
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 from ._claude_guidance import ClaudeApprovalGuidance
 from ._claude_history import ClaudeHistory
 from ._claude_resume_dialog import ClaudeResumeDialogs
-from .errors import NativeWriterExitUnconfirmed, SdkUnavailable, UnsupportedCapability
+from .errors import NativeWriterExitUnconfirmed
 
 
 @dataclass(frozen=True)
@@ -241,12 +239,3 @@ class ClaudeSdkAdapter:
             sessions._build_conversation_chain,
             sessions._build_subagent_chain,
         )
-
-    @staticmethod
-    def _load_sdk() -> ModuleType:
-        if os.environ.get("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK"):
-            raise UnsupportedCapability("the packaged Claude SDK requires its native version check")
-        sdk = importlib.import_module("claude_agent_sdk")
-        if getattr(sdk, "__version__", "") != "0.2.130":
-            raise SdkUnavailable("the installed SDK differs from the Skid release")
-        return sdk

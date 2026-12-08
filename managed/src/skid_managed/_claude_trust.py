@@ -118,9 +118,11 @@ def _covers_root(view: dict[str, str]) -> bool:
 
 
 async def _native_grant(executable: Path, cwd: Path, root: Path) -> bool | None:
-    from .claude_sdk import ClaudeSdkAdapter, session_client
+    from claude_agent_sdk import ClaudeAgentOptions
 
-    options = ClaudeSdkAdapter._load_sdk().ClaudeAgentOptions(
+    from .claude_sdk import session_client
+
+    options = ClaudeAgentOptions(
         cli_path=executable,
         cwd=cwd,
         tools=[],

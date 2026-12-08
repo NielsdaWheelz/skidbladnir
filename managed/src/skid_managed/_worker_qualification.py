@@ -9,6 +9,7 @@ import re
 from argparse import Namespace
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from functools import cache
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
@@ -95,7 +96,7 @@ Profile = Mapping[str, object]
 
 @dataclass(frozen=True)
 class AntigravityQualification:
-    """A reviewed stock build and its allowed account policy."""
+    """The selected executable and the account policy for this launch."""
 
     account: str | None
     executable_sha256: str
@@ -103,19 +104,16 @@ class AntigravityQualification:
 
     @classmethod
     def for_launch(cls, executable: Path, account: str | None, active: bool) -> AntigravityQualification | None:
-        registry = json.loads(files(__package__).joinpath(_REGISTRY).read_bytes())
         digest = _native_digest(executable)
         if digest is None:
             return None
         if active:
-            if account is None and digest in registry["antigravity_active_executables"]:
-                return cls(None, digest, None)
-            return None
+            return cls(None, digest, None) if account is None else None
         if not account or not _SHA256.fullmatch(account):
             return None
+        registry = json.loads(files(__package__).joinpath(_REGISTRY).read_bytes())
         for row in registry["antigravity_subscribers"]:
-            if (row["account"] == account and _SHA256.fullmatch(row["receipt"])
-                    and row["executable_sha256"] == digest and row["tier"]):
+            if row["account"] == account and _SHA256.fullmatch(row["receipt"]) and row["tier"]:
                 return cls(account, digest, row["tier"])
         return None
 
@@ -321,9 +319,9 @@ def claude_requires_inference_route(operation: str) -> bool:
 
 
 def qualification_checker(
-    executable: Path, provider: str, options: Namespace
+    executable: Path, provider: str, options: Namespace, *, account_operations: bool = False
 ) -> QualificationCheck:
-    """Read exact identity once and select grants over public effective settings."""
+    """Launch from the enrolled program. Read optional operation evidence on demand."""
     # Starting or reopening the chosen native program is a basic session action.
     # Native open still checks its selected account, workspace and actual thread.
     if provider == "antigravity":
@@ -341,20 +339,27 @@ def qualification_checker(
         and selected.is_absolute()
         and selected.is_dir()
     ):
-        basic = frozenset({"session.start", "resume"})
+        basic = frozenset({"session.start", "resume", "session.add_dirs"})
+        if provider == "codex":
+            basic |= {"thread.restore"}
         if provider == "claude":
             basic |= {"workspace.trust"}
     launch = vars(options)
-    candidates = [
-        (operation, effective_values)
-        for operation, launch_values, effective_values in _verified_grants(executable, provider)
-        if all(
-            launch.get(key) == value or launch.get(key) is None and key in effective_values
-            for key, value in launch_values.items()
-        )
-    ]
+
+    @cache
+    def candidates() -> list[tuple[str, dict[str, str]]]:
+        return [
+            (operation, effective_values)
+            for operation, launch_values, effective_values in _verified_grants(executable, provider)
+            if all(
+                launch.get(key) == value or launch.get(key) is None and key in effective_values
+                for key, value in launch_values.items()
+            )
+        ]
 
     def check(effective: Profile | None = None) -> frozenset[str]:
+        if effective is None and not account_operations:
+            return basic
         settings = effective if effective is not None else {}
         # Once the native handshake has established its current settings, the
         # transport proves each actual input and its receiving turn separately.
@@ -377,8 +382,12 @@ def qualification_checker(
             for mode in ("send", "steer", "queue"):
                 media = CLAUDE_TYPES if provider == "claude" and mode != "steer" else IMAGE_TYPES
                 operations |= {attachment_grant(mode, kind) for kind in media}
-            if settings.get("session_policy_protocol") is True:
-                operations |= {"settings.mode", "settings.permissions" if provider == "codex" else "mode.set"}
+            if provider == "claude" and settings.get("session_policy_protocol") is True:
+                operations |= {"settings.mode", "mode.set"}
+            if provider == "codex" and settings.get("permission_profiles_readable") is True:
+                operations |= {"settings.permissions"}
+            if provider == "codex" and settings.get("collaboration_modes_readable") is True:
+                operations |= {"settings.mode"}
             if settings.get("prompt_rewind") is True and (
                 provider == "claude" or settings.get("history_mode") == "paginated"
             ):
@@ -434,7 +443,7 @@ def qualification_checker(
                 }
         return operations | frozenset(
             operation
-            for operation, expected in candidates
+            for operation, expected in candidates()
             if (effective is not None or operation not in _LIVE_LOCAL_OPERATIONS.get(provider, ()))
             and (
                 provider != "claude"
@@ -455,4 +464,4 @@ def load_qualification(
     effective: Profile | None = None,
 ) -> frozenset[str]:
     """Return operation names supported by the exact launch and effective profile."""
-    return qualification_checker(executable, provider, options)(effective)
+    return qualification_checker(executable, provider, options, account_operations=True)(effective)

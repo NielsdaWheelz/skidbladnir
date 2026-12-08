@@ -322,18 +322,18 @@ class CodexWorker:
                 settings.update(approvalPolicy=approval, sandbox=sandbox)
             saved_modes = saved_modes or {}
             select_auto = False
+            preset = {}
             if permission := saved_modes.get("permission"):
-                # The API accepts either sandbox or a named permissions profile.
-                settings.pop("sandbox", None)
-                settings.update(await controls.launch_permission(client, str(cwd), permission))
+                preset = await controls.launch_permission(client, str(cwd), permission)
             elif new_thread_permission:
                 preset = await controls.new_thread_permission(
                     client, str(cwd), new_thread_permission, approval, sandbox
                 )
-                if preset:
-                    settings.pop("sandbox", None)
-                    settings.update(preset)
-                    select_auto = new_thread_permission == "Auto"
+                select_auto = bool(preset) and new_thread_permission == "Auto"
+            if preset:
+                # The API accepts either sandbox or a named permissions profile.
+                settings.pop("sandbox", None)
+                settings.update(preset)
             workspace_roots = list(dict.fromkeys(map(str, (cwd, *additional_dirs))))
             if additional_dirs or moving:
                 settings["runtimeWorkspaceRoots"] = workspace_roots
@@ -422,6 +422,13 @@ class CodexWorker:
             if (home := environment.get("CODEX_HOME")) and Path(home).is_absolute():
                 worker.daemon_cli = executable, Path(home).resolve()
             try:
+                if preset and controls.effective_permission(worker) != (
+                    preset["permissions"], preset["approvalPolicy"], preset["approvalsReviewer"]
+                ):
+                    raise LaunchRefused(
+                        "launch_permission_unconfirmed",
+                        message="Codex did not confirm the requested permission profile, sandbox, approval policy and reviewer",
+                    )
                 await controls.initialize(worker)
                 if saved_modes or select_auto:
                     worker.permits = lambda operation: bool(
@@ -434,7 +441,10 @@ class CodexWorker:
                 if new_thread_permission and not controls.within_new_thread_limit(
                     worker, new_thread_permission
                 ):
-                    raise LaunchRefused("new_thread_permission_unavailable")
+                    raise LaunchRefused(
+                        "new_thread_permission_unavailable",
+                        message=f"Codex did not confirm a policy within the {new_thread_permission} permission limit",
+                    )
                 try:
                     await worker.goal("get", {})
                 except CodexAppServerResponseError:
@@ -705,7 +715,10 @@ class CodexWorker:
             pinned and self.feedback_account and state
             and state.registry.can_read_config and state.registry.feedback_enabled
         )
-        settings["session_policy_protocol"] = bool(pinned and state and state.requirements is not None)
+        settings["permission_profiles_readable"] = bool(
+            state and state.requirements is not None and state.profiles
+        )
+        settings["collaboration_modes_readable"] = bool(state and state.modes)
         profile = native.get("activePermissionProfile")
         if "activePermissionProfile" in native and (
             profile is None or isinstance(profile, dict) and isinstance(profile.get("id"), str)

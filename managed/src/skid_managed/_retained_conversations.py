@@ -492,10 +492,9 @@ def claude_rows(
     app_titles: dict[str, str] | None = None,
     collect: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    from ._claude_history import saved_workspace
-    from .claude_sdk import ClaudeSdkAdapter
+    import claude_agent_sdk as sdk
 
-    sdk = ClaudeSdkAdapter._load_sdk()
+    from ._claude_history import saved_workspace
 
     # This code runs in a process whose native config is already account-bound.
     # Exact lookup checks for a duplicate id before SDK worktree fallback can

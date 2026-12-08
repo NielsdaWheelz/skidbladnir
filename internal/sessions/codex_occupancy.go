@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -85,9 +86,7 @@ func probeCodexLocks(ctx context.Context, home string) codexLocks {
 	return result
 }
 
-// Cache only admitted images by file identity. An upgrade, another inode,
-// or a changed executable must qualify again. Concurrent cold reads can hash
-// independently, without delaying unrelated accounts behind a disk read.
+// Cache the writer-exclusion check by executable identity. An upgrade gets a fresh check.
 type codexImageCache struct {
 	sync.Mutex
 	files [4]struct {
@@ -98,14 +97,14 @@ type codexImageCache struct {
 }
 
 // When pid is present, compare the running vnode with the same open file that is hashed.
-func (m *Manager) qualifiedCodexDigest(path string, pid processinfo.PID) string {
+func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid processinfo.PID) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || pid != 0 && !processinfo.SameMappedImage(pid, info) {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || pid != 0 && !processinfo.SameMappedImage(pid, info) {
 		return ""
 	}
 	cache := &m.codexImages
@@ -117,22 +116,75 @@ func (m *Manager) qualifiedCodexDigest(path string, pid processinfo.PID) string 
 		}
 	}
 	cache.Unlock()
+	// Process enumeration also sees unrelated programs named codex. Only run
+	// the configured executable or a sibling from its standalone installer.
+	if pid != 0 && !installedCodexImage(path, info) {
+		return ""
+	}
+	if !m.checkCodexWriter(ctx, path) {
+		return ""
+	}
+	current, err := os.Stat(path)
+	if err != nil || !os.SameFile(info, current) || info.ModTime() != current.ModTime() || info.Size() != current.Size() {
+		return ""
+	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
 		return ""
 	}
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
-	// Installed Codex 0.174.0, Linux x86_64 and Darwin arm64 respectively.
-	switch digest {
-	case "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f", "5a636cfee64f3f39399a37ba9808fdeb737c6d90c5534dfa90deab7b8b9126c7":
-	default:
-		return ""
-	}
 	cache.Lock()
 	cache.files[cache.next].info, cache.files[cache.next].digest = info, digest
 	cache.next = (cache.next + 1) % len(cache.files)
 	cache.Unlock()
 	return digest
+}
+
+func installedCodexImage(path string, info os.FileInfo) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	installed := filepath.Join(home, ".local/bin/codex")
+	active, err := os.Stat(installed)
+	if err != nil || active.Mode().Perm()&0111 == 0 {
+		// The managed router also accepts the program on PATH.
+		if resolved, e := exec.LookPath("codex"); e == nil {
+			active, err = os.Stat(resolved)
+		}
+	}
+	if err == nil && os.SameFile(info, active) {
+		return true
+	}
+	// A running process can outlive the standalone installer's current symlink.
+	releases, err := filepath.EvalSymlinks(filepath.Join(home, ".codex/packages/standalone/releases"))
+	if err != nil {
+		return false
+	}
+	image, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(releases, image)
+	match, _ := filepath.Match("*/bin/codex", rel)
+	return err == nil && filepath.IsLocal(rel) && match
+}
+
+func (m *Manager) checkCodexWriter(ctx context.Context, path string) bool {
+	// Probe in a private, credential-free home. No user thread participates.
+	dir, err := os.MkdirTemp("", "skid-codex-writer-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(dir)
+	probe, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probe, m.workerExecutable, "--check-codex-writer", path)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir, "CODEX_HOME=" + dir, "PATH=" + os.Getenv("PATH")}
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	return err == nil && string(out) == "codex-writer-locks/1\n"
 }
 
 // A legacy Codex client need not leave a writer file. Include independently
@@ -191,7 +243,7 @@ func (m *Manager) codexWriterCoverage(ctx context.Context, home string) bool {
 		if err != nil {
 			return false
 		}
-		if m.qualifiedCodexDigest(ob.Executable, pid) == "" {
+		if m.codexWriterDigest(ctx, ob.Executable, pid) == "" {
 			return false
 		}
 	}

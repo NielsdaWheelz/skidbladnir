@@ -49,12 +49,24 @@ codex_route_progress() {
 # dispatch. Execute the original wrapper so memory and peer setup stay its job.
 codex_resume() {
   (($# >= 10)) || return 64
-  local profile="$2" account="$3" native_digest="$4" wrapper_digest="$5" helper_digest="$6"
-  local resolved="$7" alias_text="$8" wrapper="$HOME/bin/$2" digest
-  shift 8
-  case "$profile" in codex|codex-work|codex-work2) ;; *) return 78 ;; esac
+  local operation="$1" profile="$2" account="$3" native_digest="$4" wrapper_digest="$5" helper_digest="$6"
+  local wrapper="$HOME/bin/$profile" helper="$HOME/.local/share/dev-server/skid-agent-launch"
+  local account_source="$HOME/.$profile" digest
+  shift 6
+  if [[ "$operation" == launch-codex-resume-installed ]]; then
+    (($# >= 6)) && [[ "$profile" =~ ^[[:alnum:]][[:alnum:]_-]*$ && "$2" == /* ]] || return 78
+    digest="$(shasum -a 256 < "$HOME/.local/share/dev-server/codex-resume-route.json")" || return 78
+    [[ "${digest%% *}" == "$1" ]] || return 78
+    helper="$HOME/.local/share/dev-server/ai-native-launch"
+    account_source="$2"
+    shift 2
+  else
+    case "$profile" in codex|codex-work|codex-work2) ;; *) return 78 ;; esac
+  fi
+  local resolved="$1" alias_text="$2"
+  shift 2
   [[ "$resolved" == "$wrapper" && -x "$wrapper" && -d "$account" &&
-     "$(realpath "$HOME/.$profile")" == "$account" && -z "${SKID_MANAGED_SOCKET:-}" ]] || {
+     "$(realpath "$account_source")" == "$account" && -z "${SKID_MANAGED_SOCKET:-}" ]] || {
     echo 'skid: selected codex profile no longer resolves to its enrolled native wrapper' >&2; return 78;
   }
   local flag
@@ -71,7 +83,7 @@ codex_resume() {
   fi
   unset SKIDBLADNIR_REQUIRE_CODEX_BYPASS
   digest="$(shasum -a 256 < "$wrapper")"; [[ "${digest%% *}" == "$wrapper_digest" ]] || return 78
-  digest="$(shasum -a 256 < "$HOME/.local/share/dev-server/skid-agent-launch")"; [[ "${digest%% *}" == "$helper_digest" ]] || return 78
+  digest="$(shasum -a 256 < "$helper")"; [[ "${digest%% *}" == "$helper_digest" ]] || return 78
   digest="$(shasum -a 256 < "$HOME/.local/bin/codex")"; [[ "${digest%% *}" == "$native_digest" ]] || return 78
   export CODEX_HOME="$account"
   [[ -z "$flag" ]] || set -- "$flag" "$@"
@@ -81,7 +93,7 @@ codex_resume() {
 
 main() {
   (($# >= 4)) || return 64
-  if [[ "$1" == launch-codex-resume ]]; then
+  if [[ "$1" == launch-codex-resume || "$1" == launch-codex-resume-installed ]]; then
     local route_file="${SKIDBLADNIR_CODEX_ROUTE_FILE:-}" native_refusal=native_profile_unverified
     unset SKIDBLADNIR_CODEX_ROUTE_FILE
     # A successful exec replaces this router. Only a rejection before provider
