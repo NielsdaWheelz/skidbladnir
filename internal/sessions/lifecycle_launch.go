@@ -239,10 +239,11 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, generation string, 
 }
 
 type LifecycleAgentResult struct {
-	Receipt      api.AgentLaunchReceipt
-	Binding      api.SessionBinding
-	Conversation *api.AgentConversation
-	NativeThread string
+	Receipt            api.AgentLaunchReceipt
+	Binding            api.SessionBinding
+	Conversation       *api.AgentConversation
+	NativeThread       string
+	AwaitProviderUntil time.Time
 }
 
 func (m *Manager) CreateLifecycleAgent(ctx context.Context, permit LifecycleLaunchPermit, request api.AgentLaunchRequest, label group.Label) (LifecycleAgentResult, error) {
@@ -294,6 +295,11 @@ func (m *Manager) ObserveLifecycleAgent(ctx context.Context, permit LifecycleLau
 func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaunchPermit, receipt api.AgentLaunchReceipt) (LifecycleAgentResult, error) {
 	result := LifecycleAgentResult{Receipt: receipt, Conversation: permit.Conversation, NativeThread: permit.NativeThread}
 	if receipt.State != "created" && receipt.State != "reattached" {
+		if receipt.State == "unknown" && receipt.Interface == api.LaunchManaged {
+			if birth, err := m.readBirth(permit.Generation); err == nil && birth.Receipt.State == "unknown" {
+				result.AwaitProviderUntil = birth.AwaitProviderUntil
+			}
+		}
 		return result, nil
 	}
 	if permit.AssignmentCaller != "" {

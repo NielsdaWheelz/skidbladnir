@@ -525,15 +525,25 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 	if effect.Receipt.State == "refused" {
 		revoked, _ = s.Runtime.RevokeLifecycleLaunch(ctx, permit)
 	} else if effect.Binding == nil && effect.Receipt.Terminal == nil && !effect.Receipt.NativeArchiveRestored {
-		if record.phase == api.LaunchPartial || !record.executor.Valid || record.executor.String == s.Store.executor {
+		switch {
+		case record.phase == api.LaunchPartial || !record.executor.Valid:
 			return launchReceipt(key, record)
-		}
-		revoked, _ = s.Runtime.RevokeLifecycleLaunch(ctx, permit)
-		if shell && revoked {
-			effect.Receipt.State = "refused"
-			effect.Receipt.Reason = "the previous executor stopped before launch"
-		} else if record.phase == api.LaunchUnresolved && !revoked {
-			return launchReceipt(key, record)
+		case effect.AwaitProviderUntil.After(time.Now()):
+			if record.phase != api.LaunchDispatching {
+				return launchReceipt(key, record)
+			}
+		case record.executor.String == s.Store.executor:
+			if record.phase != api.LaunchDispatching || (record.receipt == nil && effect.AwaitProviderUntil.IsZero()) {
+				return launchReceipt(key, record)
+			}
+		default:
+			revoked, _ = s.Runtime.RevokeLifecycleLaunch(ctx, permit)
+			if shell && revoked {
+				effect.Receipt.State = "refused"
+				effect.Receipt.Reason = "the previous executor stopped before launch"
+			} else if record.phase == api.LaunchUnresolved && !revoked {
+				return launchReceipt(key, record)
+			}
 		}
 	}
 	selected, selectErr := selectCreate(command)
@@ -575,6 +585,9 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 		phase = "refused"
 	} else if revoked {
 		receipt.Reason = "writer creation fenced · other launch effects unknown"
+	} else if effect.AwaitProviderUntil.After(time.Now()) {
+		receipt.Phase, receipt.Reason = api.LaunchDispatching, "waiting for the provider to confirm the conversation"
+		phase = "dispatching"
 	}
 	result = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 		prior, err := readLaunch(tx.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
@@ -587,6 +600,10 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 		}
 		if key.Incarnation != s.Store.incarnation || prior.generation.String != permit.Generation || prior.instance != instance {
 			return ErrIncarnation
+		}
+		if prior.phase != api.LaunchDispatching && receipt.Phase == api.LaunchDispatching {
+			receipt, err = launchReceipt(key, prior)
+			return err
 		}
 		if prior.phase == api.LaunchPartial {
 			earlier, err := launchReceipt(key, prior)

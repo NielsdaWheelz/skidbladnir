@@ -31,6 +31,7 @@ var (
 )
 
 type agentBirth struct {
+	AwaitProviderUntil   time.Time              `json:"awaitProviderUntil,omitzero"`
 	ReattachedGeneration string                 `json:"reattachedGeneration,omitempty"`
 	RestoreNative        bool                   `json:"restoreNative,omitempty"`
 	ResumeThread         string                 `json:"resumeThread,omitempty"` // native address submitted by this specific raw launch
@@ -1131,6 +1132,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		switch {
 		case err == nil:
 			birth.Receipt.Reason = "waiting for the provider to confirm the conversation"
+			if permit != nil {
+				birth.AwaitProviderUntil, _ = ctx.Deadline()
+			}
 		case birth.Receipt.Target != nil || errors.Is(err, ErrCreateDispatchUnknown):
 			birth.Receipt.Reason = "the agent may have started; observe this launch id"
 		default:
