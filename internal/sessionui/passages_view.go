@@ -338,8 +338,9 @@ func (p *passageView) Init() tea.Cmd {
 
 func (p *passageView) tick() tea.Cmd {
 	delay := time.Second
-	if p.visible() && p.workCurrent && !p.blurred && p.follow && p.rootPainted &&
-		(p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction()) {
+	if p.visible() && p.workCurrent && !p.blurred && p.follow &&
+		(p.focus == passageEditor && !p.readerModal() ||
+			p.rootPainted && (p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction())) {
 		delay = 100 * time.Millisecond
 	}
 	p.pollGeneration++
