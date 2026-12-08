@@ -88,9 +88,9 @@ func (p *passageView) paint(width, height int) stagePaint {
 	return stagePaint{rows: rows, pointer: pointer}
 }
 
-const readerRows = 6
+const readerRows, readerColumns = 6, 12
 
-func (p *passageView) fitsStage() bool { return p.width >= 12 && p.height >= readerRows }
+func (p *passageView) fitsStage() bool { return p.width >= readerColumns && p.height >= readerRows }
 
 func (p *passageView) paintRows(width, height int) []string {
 	p.panelHits = nil

@@ -206,7 +206,7 @@ func (m *model) paneReaderReady(o *paneOpening) bool {
 	d, managed := o.destination.(paneManagedOpening)
 	p := m.chat()
 	if !managed || p == nil || d.request.reader != p || o.revoked ||
-		p.width < 12 || p.height < readerRows || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
+		!p.fitsStage() || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
 		return false
 	}
 	return (o.readerActor == (api.PeerForeground{}) || p.latest.Target != nil && !o.readerChanged(p)) &&

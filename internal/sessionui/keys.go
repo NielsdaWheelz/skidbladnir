@@ -555,6 +555,13 @@ func (m *model) attachGuard(row fleetclient.Row) string {
 		return ""
 	}
 	if m.rowAttachable(row) {
+		if canVisitManagedSession(row.Session) {
+			_, _, width, height := m.stage()
+			if width < readerColumns || height < readerRows {
+				return attachSize
+			}
+			return ""
+		}
 		return m.attachRefusal()
 	}
 	return m.rowRefusal(row, "attach")

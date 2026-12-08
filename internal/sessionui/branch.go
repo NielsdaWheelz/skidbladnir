@@ -153,7 +153,7 @@ func (m *model) scrollBranch(delta int) {
 
 func (m *model) branchSpace(d *branchDialog) (capacity, width int) {
 	if p := d.reader; p != nil {
-		return max(0, p.height-2), max(1, p.width-1)
+		return max(0, p.height), max(1, p.width-1)
 	}
 	f := m.chrome()
 	return m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart)

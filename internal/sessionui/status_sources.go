@@ -16,7 +16,11 @@ func (m *model) statusForeground() statusForeground {
 	if q, asking := action.(statusQuestion); asking {
 		return q
 	}
-	if notice := m.rail.state.Notice; notice != "" {
+	p := m.chat()
+	if p != nil && !p.fitsStage() {
+		return statusResize{attachSize}
+	}
+	if notice := m.rail.state.Notice; p == nil && notice != "" {
 		return statusResize{notice}
 	}
 	if action != nil {
@@ -25,10 +29,7 @@ func (m *model) statusForeground() statusForeground {
 	if phase := m.paneForeground(); phase != nil {
 		return phase
 	}
-	if p := m.chat(); p != nil {
-		if !p.fitsStage() {
-			return statusResize{attachSize}
-		}
+	if p != nil {
 		if phase := p.statusForeground(); phase != nil {
 			return phase
 		}
