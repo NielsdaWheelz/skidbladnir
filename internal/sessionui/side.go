@@ -150,10 +150,9 @@ func (m *model) sideDrawn() bool {
 	return m.rail.client != nil && !m.shown().ref.IsZero() && left+width < m.rail.state.Columns
 }
 
-// onSide is whether column x is the drawn sidebar's, right of its divider.
-func (m *model) onSide(x int) bool {
+func (m *model) onSide(x, y int) bool {
 	left, _, width, _ := m.stage()
-	return m.sideDrawn() && x > left+width
+	return m.sideDrawn() && x > left+width && y >= 0 && y < m.footer().body()
 }
 
 // Passive reads run while the panel is drawn. A shortcut can request a read

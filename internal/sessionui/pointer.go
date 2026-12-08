@@ -81,7 +81,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 				m.touch = touch{hovered: hovered, x: mouse.X, y: mouse.Y}
 			}
 		case mouse.Button == tea.MouseLeft && press.pressed.kind != 0 &&
-			mouse.Y == press.y && m.onSide(press.x) && m.onSide(mouse.X):
+			mouse.Y == press.y && m.onSide(press.x, press.y) && m.onSide(mouse.X, mouse.Y):
 			m.touch = touch{pressed: press.pressed, x: press.x, y: press.y}
 		}
 		return nil
@@ -89,7 +89,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	if mouse.Button != tea.MouseLeft {
 		return nil
 	}
-	side := m.onSide(mouse.X)
+	side := m.onSide(mouse.X, mouse.Y)
 	_, release := message.(tea.MouseReleaseMsg)
 	if side && !release {
 		last := m.side.pressedAt
@@ -115,7 +115,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	// another control where it was pressed, or took it from under a pointer
 	// that still sees it, asks for the click again. A control gone to blank,
 	// or a release off it, does nothing.
-	if release && press.pressed.kind != 0 && m.onSide(press.x) {
+	if release && press.pressed.kind != 0 && m.onSide(press.x, press.y) {
 		current := m.currentPointer(press.x, press.y).target
 		switch {
 		case current != press.pressed && (current.kind != 0 || painted.target == press.pressed):

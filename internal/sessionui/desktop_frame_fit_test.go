@@ -95,6 +95,9 @@ func TestDesktopFrameSelectionFit(t *testing.T) {
 			m.rail.state.Columns, m.rail.state.Rows = tc.columns, 10
 			m.rail.state.Stage = compositor.Stage{Left: tc.left, Top: 1, Width: tc.stage, Height: tc.height}
 			footer := m.footer()
+			if m.onSide(tc.columns-1, 1) != (tc.columns >= 162) || m.onSide(tc.columns-1, footer.hints) {
+				t.Fatal("sidebar hit region must stop above the full-width footer")
+			}
 			lines := make([]line, 10)
 			lines[1] = line{{text: "list"}}
 			chrome := m.window(paintedBrowser{lines: lines, footer: footer})

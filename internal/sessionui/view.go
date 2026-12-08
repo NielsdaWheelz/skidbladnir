@@ -391,7 +391,7 @@ func (m *model) View() tea.View {
 	// role's, which has no pigment, so no underline colour is written: Mosh
 	// misreads one. A press on the sidebar fills its control until release.
 	hit := painted.at(m.touch.x, m.touch.y)
-	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x)
+	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x, m.touch.y)
 	if hit.target.kind != 0 && !painted.selectionAt(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
 		l := painted.lines[m.touch.y]
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
