@@ -14,7 +14,8 @@ import (
 func validClose(c api.CloseCommand) bool {
 	switch c.Kind {
 	case "leaf", "preview":
-		return c.Target != nil && c.Target.Valid() && validCloseMode(*c.Target, c.Mode) && c.Plan == "" && c.Digest == ""
+		return (c.Kind == "leaf" || c.RunAs == api.CloseSelectedLogin) &&
+			c.Target != nil && c.Target.Valid() && validCloseMode(*c.Target, c.Mode) && c.Plan == "" && c.Digest == ""
 	case "confirm":
 		return c.Target == nil && c.Mode == "" && api.ValidUUID(c.Plan) && api.ValidSHA256(c.Digest)
 	}

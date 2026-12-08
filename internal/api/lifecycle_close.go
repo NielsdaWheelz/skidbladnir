@@ -63,6 +63,9 @@ func (c *CloseCommand) UnmarshalJSON(data []byte) error {
 		if err := strictjson.Decode(data, &v); err != nil {
 			return err
 		}
+		if v.Kind == "preview" && v.RunAs != CloseSelectedLogin {
+			return errors.New("preview requires explicit selected login")
+		}
 		*c = CloseCommand{Kind: v.Kind, Target: &v.Target, Mode: v.Mode, RunAs: v.RunAs}
 	case "confirm":
 		var v struct {
