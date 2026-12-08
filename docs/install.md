@@ -14,14 +14,14 @@ fleet. For the Android app, see the [archived phone setup guide][phone setup].
 | macOS | macOS 26 or later on Apple silicon, with [Homebrew](https://brew.sh) |
 | Linux | amd64 with systemd user services, running Ubuntu 24.04 or later or an Arch-family distribution (`ID=arch`, or `arch` in `ID_LIKE` in `/etc/os-release`). Ubuntu derivatives and Debian are refused |
 | Every computer | curl; bash or zsh as your login shell, or a `shell:` set in [configuration](#configuration) |
-| Session browser (`skid`) | tmux 3.8 or later ([after installing](#after-installing)) |
+| Terminal service and session browser (`skid`) | the fleet's pinned tmux `3.8-skid2` on `PATH` |
 | Phone | Android 13 or later with Google Play services ([archived setup guide][phone setup]) |
 
-The installer installs tmux and Tailscale when they are missing: through Homebrew
-(`tmux` and the `tailscale-app` cask), through apt and Tailscale's own install
-script on Ubuntu, or through pacman on Arch. It never installs Codex, Claude Code
-or any other provider, nor zoxide, SSH or mosh. Providers are optional; ordinary
-shells work without them.
+stage the pinned tmux with dev-server's `scripts/stage-tmux` before installing or
+updating skid. activate the matching binaries together in a
+[quiet window](native-terminal-controls.md#release-gates). stock tmux is not a
+substitute. the skid installer can install missing tailscale. it does not install
+tmux, providers, zoxide, ssh or mosh.
 
 the signed host archive includes the session worker, its private python runtime
 and a private javascript engine for optional workflows. a managed session uses
@@ -493,9 +493,8 @@ Linux, `launchctl kickstart -k gui/$(id -u)/dev.niels.skidbladnir` on macOS.
 | `release version must be vMAJOR.MINOR.PATCH` | Name the release by its tag, such as `bash install v0.23.0` |
 | `curl: (22) ...` or another curl error | GitHub did not serve the release, or the named release does not exist. Check the tag and try again later. Naming the release skips the lookup of the latest one, which GitHub rate-limits |
 | `release lookup failed: http N`; `release download failed: http N` (from `skid update`) | GitHub did not serve the release. Try again later, or name the version |
-| `homebrew is required to install tmux; ...` | Install Homebrew from <https://brew.sh> and run the installer again |
+| `stage and activate the fleet's pinned tmux before installing skid` | stage the matching tmux and activate it through the [quiet-window procedure](native-terminal-controls.md#release-gates) |
 | `pacman needs a terminal to confirm; run: sudo pacman -S --needed ...` | Run the printed command, then the installer again |
-| `tmux installed but absent from PATH; ...` | Open a new login shell and run the installer again |
 | `release signature invalid; ...` | The download does not match the release key. Nothing changed. Download again; do not work around it |
 | `release downgrade refused; ...` | The release is older than the installed one. Downgrading is a deliberate rollback: see [fleet operations](architecture.md#fleet-operations) |
 | `another skid installation operation is running` | Wait for the other install, update or uninstall to finish |
@@ -520,7 +519,7 @@ restore verifies the pair, stages a fresh store generation and checks surviving 
 | Symptom or message | Fix |
 | --- | --- |
 | `command not found: skid` | Open a new terminal, or run the `export PATH=...` line the installer printed. Shells other than bash and zsh need `~/.local/bin` on their `PATH` |
-| `skid browser: needs tmux 3.8 or later ...` | Put tmux 3.8 or later on `PATH`. Stock Ubuntu 24.04 ships 3.4. If this changes the path used by the terminal service, the next update needs a drain or [checkpoint-preserving restart](#checkpoint-preserving-runtime-restart). `skid list` and `skid enter` still work |
+| `skid browser: needs tmux 3.8-skid2 ...` | put the fleet's activated `3.8-skid2` first on the viewer's `PATH`. if the fleet still runs the outgoing tmux, use the [quiet-window procedure](native-terminal-controls.md#release-gates). `skid list` and standalone `skid enter` do not use the local compositor |
 | `skid browser: tmux: open terminal failed: missing or unsuitable terminal: ...` | Install your terminal's terminfo on the remote computer. From Ghostty, run `infocmp -x \| ssh HOST -- tic -x -` |
 | `skid is not installed; run skid install` | The gateway has never started successfully. Read the logs |
 | `skid service unavailable; check skid status and network access` | The local gateway, or the hub it needed, did not answer. Read the logs; on a member, check that the hub is online |
