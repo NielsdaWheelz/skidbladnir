@@ -43,6 +43,19 @@ func (r CloseReceipt) Complete() bool {
 	return r.Closed() && r.result.ParentCleanup == ""
 }
 
+// Closing is an active attempt on the current store. An unresolved receipt
+// retains its evidence for an explicit check without promising further progress.
+func (r CloseReceipt) Closing() bool {
+	return !r.result.Historical && r.result.Phase == api.CloseClosing
+}
+
+// RetryCloseObservation applies only after a validated closing receipt.
+func RetryCloseObservation(err error) bool {
+	f, ok := errors.AsType[*Failure](err)
+	return ok && (f.Code == "unavailable" || f.HTTPStatus == http.StatusBadGateway ||
+		f.HTTPStatus == http.StatusServiceUnavailable || f.HTTPStatus == http.StatusGatewayTimeout)
+}
+
 func (s CloseSelection) matches(a api.CloseAttempt) bool {
 	return a.Root == s.Target.Address && a.ID == s.Key.ID && a.Plan.Incarnation == s.Key.Incarnation &&
 		a.Plan.Valid() && api.ValidSHA256(a.Digest)

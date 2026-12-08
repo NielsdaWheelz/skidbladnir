@@ -85,27 +85,32 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 				continue
 			}
 			submissionFailure, refused := errors.AsType[*fleetclient.Failure](review.Err)
-			if review.Err == nil && (review.Receipt.Result().Phase == api.CloseClosing || review.Receipt.Result().ParentCleanup == "pending") {
-				watch, done := context.WithTimeout(ctx, fleetclient.Timeout)
+			if review.Err == nil && review.RestoreErr == nil && review.Receipt.Closing() {
+				fmt.Fprintln(output, "waiting for close proof · ctrl-c stops watching")
+				selection := fleetclient.CloseSelection{Target: *command.live, Key: review.Effect, Plan: review.Plan}
 				poll := time.NewTicker(500 * time.Millisecond)
-				for review.Err == nil && (review.Receipt.Result().Phase == api.CloseClosing || review.Receipt.Result().ParentCleanup == "pending") {
+				for review.Err == nil && review.Receipt.Closing() {
 					select {
-					case <-watch.Done():
-						review.Err = watch.Err()
+					case <-ctx.Done():
+						review.Err = ctx.Err()
 					case <-poll.C:
-						r, err := client.ObserveLifecycleClose(watch, fleetclient.CloseSelection{Target: *command.live, Key: review.Effect, Plan: review.Plan})
+						r, err := client.ObserveLifecycleClose(ctx, selection)
 						if err == nil {
 							review.Receipt = r
+						} else if ctx.Err() != nil || !fleetclient.RetryCloseObservation(err) {
+							review.Err = err
 						}
-						review.Err = err
 					}
 				}
 				poll.Stop()
-				done()
+			}
+			if review.Receipt.Result().Historical {
+				fmt.Fprintln(output, "historical close · current session unchanged")
+				return 1
 			}
 			proved := review.Receipt.Closed()
 			if proved {
-				fmt.Fprintln(stderr, "closed "+displaytext.SingleLine(name))
+				fmt.Fprintln(output, "closed "+displaytext.SingleLine(name))
 				if review.Receipt.Result().ParentCleanup == "" {
 					if review.RestoreErr != nil {
 						return 1
@@ -117,7 +122,7 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 				fmt.Fprintln(stderr, review.Err)
 			}
 			for _, item := range sessionui.CloseReviewProgress(review, hosts) {
-				fmt.Fprintln(stderr, item)
+				fmt.Fprintln(output, item)
 			}
 			if refused && submissionFailure.Dispatch == "not_sent" && review.RestoreErr == nil {
 				continue
@@ -133,7 +138,7 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 			if proved {
 				message = "parent link cleanup pending"
 			}
-			fmt.Fprintf(stderr, "%s · skid close %s --id %s --observe\n", message, reference, review.Effect)
+			fmt.Fprintf(output, "%s · skid close %s --id %s --observe\n", message, reference, review.Effect)
 			return 1
 		}
 		if err := errors.Join(result.Err, result.RestoreErr); err != nil {

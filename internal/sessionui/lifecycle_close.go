@@ -20,6 +20,7 @@ type lifecycleCloseDialog struct {
 	plan        *api.ClosePlan
 	confirmed   []api.LiveTarget
 	checkFailed bool
+	closing     bool // last checked receipt says this attempt is still running
 }
 
 type exactCloseMsg struct {
@@ -89,10 +90,12 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		if w.checkFailed {
 			// F3 is a read of an outstanding issue. A failed read supplies
 			// no new disposition for its members or their terminal visits.
+			w.closing = w.closing && fleetclient.RetryCloseObservation(msg.err)
 			d.phase = closeSettled
 			return nil
 		}
 	}
+	w.closing = msg.receipt.Closing()
 	if r.Historical {
 		m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(prior unresolvedClose) bool { return prior.dialog == d })
 		m.finishClose(d, statusFailure{"historical close · current session unchanged"}, nil)

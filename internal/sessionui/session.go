@@ -195,7 +195,7 @@ func (m *model) Init() tea.Cmd {
 	if m.readerTTY != nil {
 		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput(), m.checkBrowserRelease(), m.checkOutstandingCloses())
+	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput(), m.checkBrowserRelease(), m.checkOutstandingCloses(false))
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -311,7 +311,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		switch press.String() {
 		case "f3":
 			if len(m.unresolvedCloses) != 0 {
-				return m, m.checkOutstandingCloses()
+				return m, m.checkOutstandingCloses(false)
 			}
 		case "f4":
 			if m.relaunch.available() {
@@ -415,8 +415,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			command = m.searchConversations(p.query)
 		}
 	case tickMsg:
+		proof := m.checkOutstandingCloses(true)
 		if m.rail.client == nil {
-			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
+			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), proof)
 		}
 		// The terminal never reports the pointer leaving: a hover ends once it
 		// has rested a whole tick.
@@ -424,7 +425,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease())
+		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease(), proof)
 	case browserBuild:
 		m.relaunch.installed = message
 	case revealMsg:
