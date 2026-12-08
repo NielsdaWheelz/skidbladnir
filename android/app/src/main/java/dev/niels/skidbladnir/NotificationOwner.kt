@@ -158,9 +158,9 @@ internal class NotificationOwner(private val context: Context) {
     }
 
     /** The capture at entry: this pane's row from a fresh read, concurrent with dialing. */
-    fun beginVisit(key: NotificationKey): Deferred<NotificationRow?> = scope.async {
+    fun beginVisit(key: NotificationKey, target: LifecycleLiveTarget?): Deferred<NotificationRow?> = scope.async {
         refreshAndPresent()
-        current.value.rows?.get(key)
+        current.value.rows?.get(key)?.takeIf { target == null || it.openRef == target.encodeLifecycleReference() }
     }
 
     /** The visit's first output acknowledges what the capture saw: its action episode and pending ready. */

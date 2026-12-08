@@ -38,6 +38,7 @@ internal class TerminalAttachment(
     private val accessFailure: (GatewayFailure) -> Boolean,
 ) : TerminalConnectionObserver {
     private val binding = target.session.terminalBinding(rawPane)
+    private val live = target.lifecycleTarget(rawPane)
     var target by mutableStateOf(target)
         private set
     var status by mutableStateOf<TerminalUiStatus>(TerminalUiStatus.Preparing)
@@ -57,6 +58,10 @@ internal class TerminalAttachment(
     val rawInputAllowed: Boolean get() = !detached && rawPaneAvailable
 
     fun observe(session: TmuxSession) {
+        if (live != null && live !in session.lifecycleTargets) {
+            reconnectRequired("Selected pane changed. Choose it again from Sessions.")
+            return
+        }
         target = target.copy(session = session)
         if (binding != null && !rawPaneAvailable) reconnectRequired("Selected pane is no longer available.")
     }
@@ -83,12 +88,11 @@ internal class TerminalAttachment(
         val ready = page ?: return
         val fit = viewport as? TerminalViewport.Fitted ?: return
         val life = target.lifetime
-        val live = target.session.lifecycleTargets.singleOrNull { it.address.host == life.machine && it.matches(target.session, pane) }
         if (target.session.lifecycleTargets.isNotEmpty() && live == null) {
             reconnectRequired("Selected pane is no longer available.")
             return
         }
-        unpresentedVisit = notifications.beginVisit(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId))
+        unpresentedVisit = notifications.beginVisit(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), live)
         connection = TerminalConnection(GatewayClient, credential, target, pane, live, fit, ready, this).also { it.start() }
     }
 

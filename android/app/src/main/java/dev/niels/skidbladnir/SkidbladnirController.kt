@@ -402,7 +402,9 @@ internal class SkidbladnirController(
     private var conversationRead: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
-    private class PendingOpen(val key: NotificationKey, val managed: Boolean?, val decision: NotificationDecision?) {
+    private class PendingOpen(
+        val key: NotificationKey, val managed: Boolean?, val decision: NotificationDecision?, val native: SessionTarget?,
+    ) {
         var read: Job? = null
     }
     private var sessionOpen: PendingOpen? = null
@@ -1871,23 +1873,47 @@ internal class SkidbladnirController(
     }
 
     fun openNotificationReference(ref: String, decision: NotificationDecision?) {
-        val key = notificationReference(ref) ?: return
         claimNavigation()
         if (activeForge()?.quota?.spending != null) {
             notificationFailure("A usage reset is in progress. Open the terminal after the result arrives.")
             return
         }
-        openSessionReference(key, managed = if (decision == null) null else true, decision = decision)
+        val native = nativeNotificationTarget(ref)
+        if (native != null && decision == null) {
+            openSessionReference(NotificationKey(native), managed = false, native = native)
+            return
+        }
+        val key = notificationReference(ref)
+        if (key == null || key.conversationId.isNullOrBlank()) {
+            notificationFailure("Select this session again from the current list.")
+            return
+        }
+        openSessionReference(key, managed = true, decision = decision)
     }
 
-    private fun openSessionReference(key: NotificationKey, managed: Boolean?, decision: NotificationDecision? = null) {
-        sessionOpen = PendingOpen(key, managed, decision)
+    private fun openSessionReference(
+        key: NotificationKey, managed: Boolean?, decision: NotificationDecision? = null, native: SessionTarget? = null,
+    ) {
+        sessionOpen = PendingOpen(key, managed, decision, native)
         if (foreground != null && state != SkidbladnirUiState.Booting) resolveSessionOpen()
     }
 
     private fun resolveSessionOpen() {
         val open = sessionOpen ?: return
         val handle = MachineHandle(open.key.machine)
+        val exact = open.native
+        if (exact != null) {
+            sessionOpen = null
+            val selected = machines[handle]
+            if (state is SkidbladnirUiState.FleetConnect || selected?.access != MachineAccess.Ready ||
+                machines.credential(handle)?.machine?.origin == null) {
+                notificationFailure("That session's machine is unavailable.")
+                return
+            }
+            inspectingClose = null
+            enterTerminal(handle, exact.session)
+            return
+        }
         val machine = machines[handle]?.machine?.takeUnless { state is SkidbladnirUiState.FleetConnect }
         val read = machine?.let {
             machines.read(handle) { result ->
@@ -2109,13 +2135,15 @@ internal class SkidbladnirController(
         if (!current.attempt.rawPaneAvailable || current.close?.pending == true ||
             !terminalActionAdmissible(current.machine.canMutate, current.attempt.status)
         ) return
+        val target = current.target
+        val selected = target.lifecycleTarget(current.attempt.rawPane)
+        val observed = current.machine.inventory.observedSession(target.session) ?: target.session
+        if (selected != null && selected !in observed.lifecycleTargets) {
+            notificationFailure("Selected pane changed. Choose it again from Sessions.")
+            return
+        }
         claimNavigation()
-        enterTerminal(
-            current.target.machineHandle,
-            current.machine.inventory.observedSession(current.target.session) ?: current.target.session,
-            current.attempt.rawPane,
-            current.excerptDestination,
-        )
+        enterTerminal(target.machineHandle, observed, current.attempt.rawPane, current.excerptDestination)
     }
 
     fun detachToSessions() {

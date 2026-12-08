@@ -24,6 +24,7 @@ const (
 // Episodes and ready generations are observer revisions, so they only grow.
 type record struct {
 	Key                  fleetclient.Reference `json:"key"`
+	NativeOpenRef        string                `json:"-"` // only while this observer knows how the episode was captured
 	Foreground           *attention.Foreground `json:"foreground,omitempty"`
 	ParentRevision       string                `json:"parentRevision,omitempty"`
 	Phase                phase                 `json:"phase"`
@@ -70,6 +71,27 @@ func slotID(ref fleetclient.Reference) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
+// nativeOpenRef uses the typed binding attached to the screen observation's
+// session and selected pane. An unproven or ambiguous target gets no link.
+func nativeOpenRef(session fleetclient.Session) string {
+	if session.Ref.ConversationID != "" {
+		return ""
+	}
+	var found api.LiveTarget
+	for _, target := range session.LiveTargets {
+		pane, ok := fleetclient.RawTerminalForLive(target)
+		if !ok || pane.PaneID != session.Ref.PaneID || !session.HasTerminal(pane) {
+			continue
+		}
+		if found.Binding != nil {
+			return ""
+		}
+		found = target
+	}
+	encoded, _ := api.EncodeLifecycleReference(found)
+	return encoded
+}
+
 func idle(status api.TerminalStatus) bool {
 	return status.Activity == api.ActivityIdle && status.Interaction == api.InteractionNone && status.Notice == ""
 }
@@ -102,6 +124,7 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 	if session.Parent != nil {
 		return record{Key: ref, Phase: quiet, ParentRevision: session.Revision}, true
 	}
+	clickTarget := nativeOpenRef(session)
 	foreground := fleetclient.NotificationForeground(session)
 	status := session.TerminalStatus
 	terminal := status.Source == api.SourceTerminal || status.Source == api.SourceScreen
@@ -112,7 +135,7 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 		replaced := sameRevision && previous.Foreground != nil && foreground != nil &&
 			!attention.SameForeground(previous.Foreground, foreground)
 		if !replaced {
-			next := record{Key: ref, Foreground: foreground, Phase: baseline, ParentRevision: session.Revision}
+			next := record{Key: ref, NativeOpenRef: clickTarget, Foreground: foreground, Phase: baseline, ParentRevision: session.Revision}
 			// A clean sample or a proven replacement ends the baseline. A
 			// sampling gap alone cannot forget the old foreground.
 			if terminal && (foreground == nil || idle(status)) {
@@ -124,11 +147,16 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 		}
 	}
 	identityKnown := foreground != nil || session.Connection != nil || terminal
-	same := present && previous.Key == ref && (!identityKnown || attention.SameForeground(previous.Foreground, foreground))
-	next := record{Key: ref, Foreground: foreground, Phase: quiet, ParentRevision: session.Revision}
+	// A new binding or enrollment cannot inherit an earlier attention episode.
+	sameTarget := clickTarget == "" || previous.NativeOpenRef == "" || clickTarget == previous.NativeOpenRef
+	same := present && previous.Key == ref && sameTarget && (!identityKnown || attention.SameForeground(previous.Foreground, foreground))
+	next := record{Key: ref, NativeOpenRef: clickTarget, Foreground: foreground, Phase: quiet, ParentRevision: session.Revision}
 	if same {
 		next = previous
 		next.ParentRevision = session.Revision
+		if clickTarget == "" {
+			next.NativeOpenRef = ""
+		}
 	}
 	if foreground != nil {
 		next.Foreground = foreground
@@ -171,6 +199,7 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 		if successor != nil {
 			if next.Cause == nil || *next.Cause != *successor {
 				next.AttentionEpisode = revision
+				next.NativeOpenRef = clickTarget
 			}
 			next.Cause = successor
 		}
@@ -184,13 +213,13 @@ func project(rec record, s seen) attention.Session {
 	terminal := s.qualified && rec.Foreground != nil && (s.status.Source == api.SourceTerminal || s.status.Source == api.SourceScreen)
 	pending := terminal && rec.Phase == ready && idle(s.status) && rec.ReadyGeneration > rec.AckedReadyGeneration
 	if pending {
-		row.ReadyGeneration, row.Foreground = rec.ReadyGeneration, rec.Foreground
+		row.ReadyGeneration, row.Foreground, row.OpenRef = rec.ReadyGeneration, rec.Foreground, rec.NativeOpenRef
 	}
 	c := rec.Cause
 	if c == nil || rec.AttentionEpisode == rec.HandledEpisode || c.Kind == "ready" && rec.ReadyGeneration <= rec.AckedReadyGeneration {
 		return row
 	}
-	row.Decision = c.Decision
+	row.Decision, row.OpenRef = c.Decision, rec.NativeOpenRef
 	row.Title, row.Body, row.Episode, row.Delivery = displaytext.SingleLine(s.name), c.text(), rec.AttentionEpisode, attention.Keep
 	currentAction := c.Kind == "action" && c.Notice == s.status.Notice && (c.Request == s.status.Interaction || c.Request == "" && !s.status.Interaction.Request())
 	if terminal && (c.Kind == "ready" && pending || currentAction) {

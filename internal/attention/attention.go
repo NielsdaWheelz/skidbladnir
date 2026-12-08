@@ -39,8 +39,9 @@ type Machine struct {
 // Session is one session lifetime. Title, Body and Episode are set unless
 // Delivery is Clear; ReadyGeneration and Foreground only while ready is pending.
 type Session struct {
-	Slot            string              `json:"slot"` // native notice identifier
-	Ref             string              `json:"ref"`  // exact click and entry target
+	Slot            string              `json:"slot"`              // native notice identifier
+	Ref             string              `json:"ref"`               // attention and presence key
+	OpenRef         string              `json:"openRef,omitempty"` // exact native click target
 	Title           string              `json:"title,omitempty"`
 	Body            string              `json:"body,omitempty"`
 	Episode         int64               `json:"episode,omitempty"`
