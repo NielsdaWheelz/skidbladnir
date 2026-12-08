@@ -119,7 +119,7 @@ first match wins. the order is `submit`'s today. typed commands are classified b
 | value | default words |
 |---|---|
 | send, sendFresh, steer, queueFresh, compactSend | `enter send`, `enter send fresh`, `enter steer`, `enter queue fresh turn`, `enter compact and send` |
-| runGoal, runCompact, openAside, clearNext, openUsage, openFeedback | `enter set goal`, `enter compact`, `enter ask aside`, `enter clear for next message`, `enter show usage limits`, `enter send feedback` |
+| runGoal, runCompact, openAside, clearNext, openUsage, openFeedback | `enter run goal command`, `enter compact`, `enter ask aside`, `enter clear for next message`, `enter show usage limits`, `enter send feedback` |
 | checkDelivery | `enter check delivery` |
 | queue | `tab queue` |
 | toggles | `option+c keep full history`, `option+c compact first`, `option+c cancel fresh` |
@@ -142,7 +142,7 @@ the appearance test reads the page's `ResumeCompaction`, never `returnCompaction
 ## selection on the page
 
 - **already sent.** the worker's page carries `effort` beside `model` (`_review_controls`, from `qualification_settings`). schedules read the same value. no python changes.
-- **wire.** add `Effort string \`json:"effort"\`` to `managedworker.View` beside `Model`, map it beside `Model` in `gateway/review_pages.go`, and add `Effort string \`json:"effort,omitempty"\`` to `api.ReviewPage`. a host that predates this omits it. android and jarvis ignore it.
+- **wire.** add `Effort string \`json:"effort"\`` to `managedworker.View` beside `Model`, map it beside `Model` in `gateway/review_pages.go`, and add `Effort string \`json:"effort,omitempty"\`` to `api.ReviewPage`. a host that predates this omits it. android and jarvis ignore it. the current-effort list and its picker are a joined cut. an older worker's missing list is unavailable, not an instruction to reconstruct its order.
 - **paint.** `fitSelection(sessionselection.New(page.Model, page.Effort), room)` from `layout.go`, unchanged: effort stays whole, the model shortens, then `effort high`, then nothing. spelling is the provider's. four states by member presence, as in the [session list](browser-session-model-effort.md). child scope paints no selection: the recipient is the child.
 - **freshness.** as the model's today.
 
@@ -170,7 +170,7 @@ paint, direction and seed change. the picker's state, `refreshModel`, `observeMo
 - stage minimum stays 6 rows by 12 columns. lip from 24 rows. draft rows are at most `max(1, rows/3 − lip − 1 − attachment rows)`. `movePrompt` uses the same constant measure.
 - address fit, in order: drop phrases after enter's from the end; shorten the selection through `fitSelection` within `min(32, width/2)` cells; drop the selection; cut enter's phrase with `…`.
 - plain path: no fill; rail and lip take role pigments. `NO_COLOR`: glyphs and words.
-- floor: `shift+enter newline · ctrl+g commands · ctrl+f find · ctrl+↑ messages`, then today's leave hint, rank-dropped from the end. note scope leads with `esc main draft`. other focuses keep today's `footerHint` words. the triage `ctrl+z` prefix and the figure title target stay. the right slot keeps one reading: `draft kept · n lines` while an answer panel covers the composer.
+- floor: `shift+enter newline · ctrl+g commands · ctrl+f find · ctrl+↑ messages`, then today's leave hint, rank-dropped from the end. note scope leads with `esc main draft`. other focuses keep today's `footerHint` words. the triage `ctrl+z` prefix and the figure title target stay. if the narrow floor cannot keep both its first complete key and `f2 issues`, keep the key. the issue binding still works. the right slot keeps one reading: `draft kept · n lines` while an answer panel covers the composer.
 - the model label and its pointer target, and the use-suggestion target, move to the address row.
 
 ## work

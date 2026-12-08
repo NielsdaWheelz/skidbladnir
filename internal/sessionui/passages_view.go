@@ -947,7 +947,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, p.pasteComposer(event.Content, plain)
 		}
 	case tea.KeyPressMsg:
-		if p.waiting != nil {
+		if p.waiting != nil && p.commandsMenu == nil && !p.modelOpen() {
 			if handled, cmd := p.waitingKey(event); handled {
 				return p, cmd
 			}

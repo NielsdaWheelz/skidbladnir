@@ -358,6 +358,14 @@ func (p *passageView) keysLine(width, count int) line {
 	}
 	hintRoom := statusHintRoom(room, count)
 	if p.keysPaint.rank {
+		key, _, _ := strings.Cut(footer, " ")
+		cells := ansi.StringWidth(key)
+		if hintRoom < cells {
+			count, hintRoom = 0, room
+		}
+		if hintRoom == cells {
+			footer = key
+		}
 		for ansi.StringWidth(footer) > hintRoom {
 			cut := strings.LastIndex(footer, " · ")
 			if cut < 0 {
@@ -529,7 +537,10 @@ func keyWords(hint string) line {
 			result = append(result, span{text: " · ", role: quietRole})
 		}
 		key, rest, _ := strings.Cut(strings.TrimSpace(phrase), " ")
-		result = append(result, span{text: key, bold: true}, span{text: " " + rest, role: quietRole})
+		result = append(result, span{text: key, bold: true})
+		if rest != "" {
+			result = append(result, span{text: " " + rest, role: quietRole})
+		}
 	}
 	return result
 }

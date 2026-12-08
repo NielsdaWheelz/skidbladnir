@@ -254,6 +254,12 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 	return passageEditRange{start, end, passageJoin(right[start:afterEnd])}
 }
 
+func (p *passageView) conflictEditor(reason string) {
+	p.local.Conflict = true
+	p.sendAfterEdit = nil
+	p.fail(reason)
+}
+
 func (p *passageView) canReapplyEditor() bool {
 	return p.workCurrent && p.parkedEpoch == "" && p.local.Conflict && p.latest.Editor != nil
 }
@@ -449,8 +455,7 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 			editor.Pending == "" && !editor.PendingClaimed && editor.UnknownAction == "" && editor.RecalledInput == nil {
 			p.local.ID, p.local.Revision = editor.ID, editor.Revision
 		} else if editor.ID != p.local.ID || editor.Revision != p.local.Revision {
-			p.local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 		}
 		return
 	}
@@ -586,8 +591,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 			return nil
 		}
 		if page.Editor.ID != local.ID || page.Editor.Revision != local.Revision {
-			local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 			return nil
 		}
 		local.Edit = p.newLocalEdit(false)
@@ -609,8 +613,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 			p.stopStashEdit(edit, *page.Editor)
 			return nil
 		}
-		local.Conflict = true
-		p.fail("conversation changed · draft saved here")
+		p.conflictEditor("conversation changed · draft saved here")
 		p.persist()
 		return nil
 	}
@@ -764,9 +767,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		}
 		if (result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
 			!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) {
-			p.local.Conflict = true
-			p.sendAfterEdit = nil
-			p.fail("thread references did not match the saved draft · review the local draft")
+			p.conflictEditor("thread references did not match the saved draft · review the local draft")
 			break
 		}
 		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, passageSameSegment)
@@ -778,8 +779,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.local.MainThreads = slices.Clone(result.Editor.ThreadReferences)
 		} else if result.AppliedRevision != 0 && result.Editor.Revision != result.AppliedRevision {
 			p.local.Base = msg.edit.Draft
-			p.local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 		}
 	case "pending":
 		if !fileEdit {
@@ -787,13 +787,9 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		}
 		p.fail("send in progress · draft file change stopped")
 	case "conflict", "absent":
-		p.local.Conflict = true
-		p.sendAfterEdit = nil
-		p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+		p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 	default:
-		p.fail("draft edit refused · words saved here")
-		p.sendAfterEdit = nil
-		p.local.Conflict = true
+		p.conflictEditor("draft edit refused · words saved here")
 	}
 	if fileEdit && result.State != "applied" && result.State != "same" {
 		p.local.MainAttachments = append(p.local.MainAttachments, msg.edit.Files...)
