@@ -13,3 +13,11 @@ the real darwin v0.39.0 worker required its compatible codex 0.171.0. the stock 
 a signed stock terminal launch with an explicit parent on the other host produced a real cross-host family. after both updates the hub and member recorded the same durable edge key and parent incarnation. all three terminal process identities survived. see `signed-family-handle/pair.json`, sha256 `44441acaa1e47460b5e8d00ad9fc864612674b3ff8f2656fcb1b3ae66f8daf43`.
 
 the two-store reciprocal family journey and bounded paired model require compatible frozen snapshots from every enrolled computer. a partition or changed roster blocks activation. loss of power on real darwin storage remains unqualified. reproduce at staged file sync, authority rename and post-rename device sync. close when every cut reopens exactly one complete authority and retains the previous installation whenever publication did not finish. outstanding recovery cases are tracked in [restore qualification](session-lifecycle-restore.md) and [workspace qualification](session-lifecycle-workspace.md).
+
+## live fleet preflight, december 7, 2026
+
+- huawei remained enrolled and unreachable by authenticated https and ssh. the hub last saw v0.32.1. activation requires its current predecessor evidence and a matching publication from each enrolled computer.
+- dev-server and desktop each had a native codex foreground process in a skid-owned terminal with no predecessor writer record. conversion requires exact writer custody or proof that the writer has ended.
+- macbook had twelve private panes and nine matching outer anchors. the candidate’s census refused the three unmatched panes. reconcile each to an exact anchor or establish its disposition before conversion.
+
+the corrected handoff reader accepted ordinary job receipts and still rejected real unsettled handoffs. reopen `~/.local/state/dev-server/evidence/skid-lifecycle-merge-preflight/authority-live/live-cutover.md`, sha256 `ec336ff73096161450a2ecacecfab87254bf7bf44182eb8cea80f44991b6a59b`. the live check was read-only. the installer repeats locked checks and revalidates custody immediately before publishing the new authority.
