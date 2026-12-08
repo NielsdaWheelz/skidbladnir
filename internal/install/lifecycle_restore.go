@@ -271,10 +271,7 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			}
 			s = nil
 		}
-		g, e := lifecycle.StageRestoredCopy(ctx, d.State, filepath.Join(dir, "lifecycle.sqlite"), m.Host, m.Enrollment, m.Generation, m.Incarnation, digest, localFamilyChecked)
-		if e != nil {
-			return e
-		}
+		var preflight func(*lifecycle.Store) error
 		if hadCurrent {
 			config, e := (&installer{dirs: d}).restartConfiguration()
 			if e != nil {
@@ -288,13 +285,16 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			if e != nil {
 				return e
 			}
-			clone, e := lifecycle.Open(ctx, d.State, local.Machine, local.DeviceID, g)
-			if e != nil {
-				return e
+			preflight = func(clone *lifecycle.Store) error {
+				if err := clone.CheckRestoredRuntime(ctx, sample, manager.ObserveNativeExit); err != nil {
+					return fmt.Errorf("staged restore held; existing authority retained: %w", err)
+				}
+				return nil
 			}
-			if e = errors.Join(clone.CheckRestoredRuntime(ctx, sample, manager.ObserveNativeExit), clone.Close()); e != nil {
-				return fmt.Errorf("staged restore held; existing authority retained: %w", e)
-			}
+		}
+		g, e := lifecycle.StageRestoredCopy(ctx, d.State, filepath.Join(dir, "lifecycle.sqlite"), m.Host, m.Enrollment, m.Generation, m.Incarnation, digest, localFamilyChecked, preflight)
+		if e != nil {
+			return e
 		}
 		if e = fleet.PublishRestore(d.State, filepath.Join(d.Config, "machine-handle"), local, g, dir, digest); e != nil {
 			return e

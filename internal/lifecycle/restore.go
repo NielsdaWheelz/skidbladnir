@@ -75,7 +75,7 @@ func (s *Store) Seal(ctx context.Context, directory string) error {
 
 // StageRestoredCopy forks a sealed backup into an unpublished physical
 // generation. Publishing its fleet pointer is the install owner's last step.
-func StageRestoredCopy(ctx context.Context, directory, backup, host, enrollment, source string, sourceInc api.StoreIncarnation, digest string, localFamilyChecked bool) (string, error) {
+func StageRestoredCopy(ctx context.Context, directory, backup, host, enrollment, source string, sourceInc api.StoreIncarnation, digest string, localFamilyChecked bool, check func(*Store) error) (string, error) {
 	staging, err := os.MkdirTemp(directory, ".restore-")
 	if err != nil {
 		return "", err
@@ -117,6 +117,28 @@ func StageRestoredCopy(ctx context.Context, directory, backup, host, enrollment,
 	}
 	if err = s.Seal(ctx, staging); err != nil {
 		return "", err
+	}
+	if check != nil {
+		// Reopen the sealed main under its successor identity. A refused
+		// runtime preflight leaves its entire generation in private scratch.
+		staged, err := storePath(staging, host, enrollment, next)
+		if err != nil {
+			return "", err
+		}
+		if err = s.Close(); err != nil {
+			return "", err
+		}
+		if err = os.Rename(path, staged); err != nil {
+			return "", err
+		}
+		verified, err := Open(ctx, staging, host, enrollment, next)
+		if err != nil {
+			return "", err
+		}
+		if err = errors.Join(check(verified), verified.Seal(ctx, staging), verified.Close()); err != nil {
+			return "", err
+		}
+		path = staged
 	}
 	dest, err := storePath(directory, host, enrollment, next)
 	if err != nil {
