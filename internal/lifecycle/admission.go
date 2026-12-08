@@ -336,10 +336,10 @@ func (s *CloseService) parentCleanup(ctx context.Context, id api.InstanceID) (st
 	return "", nil
 }
 
-// Reconcile drives root confirmations and settles participant/parent receipts.
+// Reconcile drives root confirmations and settles exact outstanding receipts.
 // A participant releases prepare only on its exact root's durable abort.
 func (s *CloseService) Reconcile(ctx context.Context) error {
-	result := s.reconcileFamilies(ctx)
+	result := errors.Join(s.reconcilePendingLeaves(ctx), s.reconcileFamilies(ctx))
 	var held []api.MemberReceipt
 	rows, err := s.store.db.QueryContext(ctx, "SELECT receipt FROM participant WHERE phase='prepared'")
 	if err != nil {

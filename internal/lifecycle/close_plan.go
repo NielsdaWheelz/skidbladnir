@@ -203,7 +203,8 @@ func (s *CloseService) finishMember(ctx context.Context, q api.CloseParticipant,
 		if err != nil {
 			return err
 		}
-		if current.Phase == "closed" || current.Phase == "refused" || !newCloseEvidence(current.Effect, effect) {
+		if current.Phase == "closed" || current.Phase == "refused" || !newCloseEvidence(current.Effect, effect) ||
+			current.Phase == api.MemberDispatching && effect.Phase == api.EffectPending {
 			r = current
 			return nil
 		}
@@ -212,6 +213,9 @@ func (s *CloseService) finishMember(ctx context.Context, q api.CloseParticipant,
 			return err
 		}
 		r.Phase, r.Effect, r.ParentCleanup = api.CloseMemberPhase(result.Phase), result.Effect, result.ParentCleanup
+		if result.Phase == api.CloseClosing {
+			r.Phase = api.MemberDispatching
+		}
 		r.Participant = q
 		return saveMember(ctx, tx, r)
 	})

@@ -297,6 +297,9 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provid
 		e.Phase, e.Reason = "unresolved", "target_changed"
 		return api.LifecycleCloseResult{Phase: api.CloseUnresolved, Effect: &e}, nil
 	}
+	if e.Phase == api.EffectPending {
+		return api.LifecycleCloseResult{Phase: api.CloseClosing}, nil
+	}
 	needWriterExit := provider != "" || pendingInput
 	switch e.Phase {
 	case "closed":

@@ -228,18 +228,37 @@ func (m *Manager) selectedWorkerClose(ctx context.Context, w agentWriter, b api.
 		return receipt, err
 	}
 	receipt, err := read()
+	pending := false
 	if errors.Is(err, os.ErrNotExist) {
-		op := "session-close-selected"
+		request := func(ctx context.Context, op string) (managedworker.Response, error) {
+			return managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{
+				Op: op, SessionProtocol: api.ManagedSessionProtocol, ID: id, Thread: b.Conversation, Epoch: b.Epoch,
+			})
+		}
+		var event managedworker.Response
+		var callErr error
 		if observe {
-			op = "session-close-observe"
+			event, callErr = request(ctx, "session-close-observe")
+		} else {
+			// Reserve part of the dispatch wait for a same-key observation.
+			// Neither socket timeout ends the work already accepted by the worker.
+			wait, cancel := context.WithTimeout(ctx, 4*time.Second)
+			event, callErr = request(wait, "session-close-selected")
+			timedOut := errors.Is(wait.Err(), context.DeadlineExceeded)
+			cancel()
+			if callErr == nil && event.State == "refused" && event.Reason == "target_changed" {
+				return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
+			}
+			if timedOut && ctx.Err() == nil {
+				event, callErr = request(ctx, "session-close-observe")
+			}
 		}
-		event, callErr := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{
-			Op: op, SessionProtocol: api.ManagedSessionProtocol, ID: id, Thread: b.Conversation, Epoch: b.Epoch,
-		})
-		if !observe && callErr == nil && event.State == "refused" && event.Reason == "target_changed" {
-			return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
-		}
+		pending = callErr == nil && event.State == string(managedworker.ClosePending) &&
+			event.ID == id && event.Thread == b.Conversation && event.Epoch == b.Epoch
 		receipt, err = read()
+	}
+	if pending && errors.Is(err, os.ErrNotExist) {
+		return api.CloseEffect{Phase: api.EffectPending}
 	}
 	if err != nil || receipt.ID != id || receipt.Thread != b.Conversation || receipt.Epoch != b.Epoch {
 		return unresolved
