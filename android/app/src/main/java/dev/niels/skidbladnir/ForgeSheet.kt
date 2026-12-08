@@ -186,8 +186,8 @@ private fun ForgeFormContent(
     val conversationScope = forge.form.conversationScope(selected)
     val managedCheckoutOptions = forge.form.managed && profile?.managed == true && profile.provider != AgentProvider.Antigravity
     val placements = (forge.form.launch as? LaunchChoice.Agent)?.let { profile?.placements?.get(it.mode.wire) }.orEmpty()
-    val canSetWorktree = WorkspacePlacement.Worktree in placements
-    val canSetScratch = retained == null && WorkspacePlacement.Scratch in placements
+    val canSetWorktree = WorkspacePlacement.Worktree.wire in placements
+    val canSetScratch = retained == null && WorkspacePlacement.Scratch.wire in placements
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
         profile != null && forge.form.launch in profile.launches

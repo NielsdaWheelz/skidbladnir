@@ -52,6 +52,8 @@ const (
 	LaunchManaged LaunchMode = "managed"
 )
 
+const WorkspacePlacementUnavailable = "workspace_placement_unavailable"
+
 type WorkspacePlacement string
 
 const (
@@ -104,6 +106,8 @@ func ProfileUnavailableText(reason string) string {
 		return "managed agy settings are missing on this machine"
 	case "settings_invalid", "subscriber_funding_unverified", "unsupported_grant":
 		return "managed agy requires personal oauth, credits off, sandboxing and review-required tools"
+	case WorkspacePlacementUnavailable:
+		return "choose an existing folder"
 	case "workspace_untrusted":
 		return "approve the exact workspace on the execution host before starting managed agy"
 	case "sign_in_required":

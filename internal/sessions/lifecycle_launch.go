@@ -291,7 +291,7 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 		placements := profile.Placements(mode)
 		if request.Scratch && !slices.Contains(placements, api.PlacementScratch) ||
 			request.NewWorktree && !slices.Contains(placements, api.PlacementWorktree) {
-			return p, errors.New("workspace_placement_unavailable")
+			return p, errors.New(api.WorkspacePlacementUnavailable)
 		}
 		scope := agentruntime.AccountScope
 		if request.RunAs.UsesSelectedLogin() && profile.Provider == agentruntime.ProviderAntigravity {

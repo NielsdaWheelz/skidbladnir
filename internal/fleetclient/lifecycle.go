@@ -381,6 +381,9 @@ func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabi
 	}
 	out.LaunchID = key.String()
 	out.Reason = reply.Reason
+	if reply.Reason == api.WorkspacePlacementUnavailable {
+		out.Message = api.ProfileUnavailableText(reply.Reason)
+	}
 	if out.Interface == "" {
 		out.Interface = in.Interface
 	}

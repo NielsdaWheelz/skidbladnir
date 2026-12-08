@@ -28,11 +28,8 @@ internal object AgentProviderSerializer : KSerializer<AgentProvider> {
 
 internal enum class LaunchMode(val wire: String) { Native("native"), Managed("managed") }
 
-@Serializable
-internal enum class WorkspacePlacement {
-    @SerialName("folder") Folder,
-    @SerialName("scratch") Scratch,
-    @SerialName("worktree") Worktree,
+internal enum class WorkspacePlacement(val wire: String) {
+    Folder("folder"), Scratch("scratch"), Worktree("worktree"),
 }
 
 @Serializable internal data class ProfileChoice(
@@ -43,7 +40,7 @@ internal enum class WorkspacePlacement {
     val accountScope: String? = null,
     val managedAccountScope: String? = null,
     val unavailable: Map<String, String> = emptyMap(),
-    val placements: Map<String, List<WorkspacePlacement>> = emptyMap(),
+    val placements: Map<String, List<String>> = emptyMap(),
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
@@ -60,6 +57,7 @@ internal fun profileReadiness(reason: String): String = when (reason) {
     "worker_unavailable" -> "managed worker unavailable"
     "settings_missing" -> "managed settings missing"
     "settings_invalid" -> "managed settings invalid"
+    "workspace_placement_unavailable" -> "Choose an existing folder."
     "workspace_untrusted" -> "workspace trust required"
     "account_unverified" -> "subscriber identity unverified"
     else -> "unavailable"

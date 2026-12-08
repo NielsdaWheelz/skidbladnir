@@ -334,7 +334,7 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
         }
         "canceled", "refused", "ended" -> {
             val reason = receipt.effects?.refusal()?.takeUnless { it.launchAttention == null && receipt.reason != null }
-                ?: gatewayApiFailure("InvalidRequest", receipt.reason ?: "Launch " + receipt.phase, MutationDispatch.NotSent)
+                ?: gatewayApiFailure("InvalidRequest", receipt.reason?.let(::profileReadiness) ?: "Launch " + receipt.phase, MutationDispatch.NotSent)
             GatewayResult.Failure(reason.copy(message = listOfNotNull(reason.message, warning).joinToString(" · ")))
         }
         "partial" -> GatewayResult.Failure(gatewayApiFailure("AgentLaunchUnresolved",
