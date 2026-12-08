@@ -1,5 +1,7 @@
 # session browser model and effort verification
 
+[native agy working verification on github](https://github.com/NielsdaWheelz/skidbladnir/issues/518)
+
 the desktop session list lost its model/effort column in `34a76dd1`, first released in `v0.38.0`. the [candidate](../browser-session-model-effort.md) restores it for the available verified settings in the agreed desktop scope. native codex is intentionally blank under the stock-only decision.
 
 the pinned candidate showed native agy settings through the signed renderer, authenticated current feed and desktop grid. it cleared a withdrawn model while retaining effort. a second signed process showed a different verified selection. an independently captured signed working frame passed the reader.
