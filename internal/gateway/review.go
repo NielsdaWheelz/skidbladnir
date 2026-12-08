@@ -146,14 +146,12 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("PUT /v1/review-input/{a}", g.reviewInput)
 	query("PUT /v1/review-input/{a}/attachments/{index}", g.reviewAttachment)
 	handle("PUT /v1/review-input/{a}/discard", g.discardReviewInput)
-	handle("GET /v1/review-asides/{s}", g.reviewAsideLaunch)
-	handle("PUT /v1/review-asides/{s}", g.reviewAsideLaunch)
+	handle("GET /v2/review-asides/{s}", g.observeReviewAside)
+	handle("PUT /v2/review-asides/{op}", g.putReviewAside)
 	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}", g.reviewAsideTurn)
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(
 		func(in api.ReviewAsideTurnRequest) string { return in.SessionProtocol },
-		func(h, s, a string, in api.ReviewAsideTurnRequest) (api.ReviewAsideTurn, error) {
-			return g.reviews.ReserveAside(h, s, a, in, g.lifecycle == nil)
-		},
+		g.reviews.ReserveAside,
 	))
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", putAsideTurn(
 		func(in api.ReviewAsideBinding) string { return in.SessionProtocol },

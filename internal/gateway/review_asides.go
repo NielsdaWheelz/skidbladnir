@@ -2,14 +2,14 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -32,161 +32,156 @@ func (g *Gateway) reviewAsideTurn(w http.ResponseWriter, r *http.Request) {
 	reviewResult(w, turn, err)
 }
 
-func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("s")
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	if g.lifecycle != nil {
-		if r.Method != http.MethodGet {
-			w.(*trackedResponseWriter).dispatch = "not_sent"
-			writeError(w, errorLifecycleVersion)
-			return
-		}
-		// Existing receipts and worker readiness remain observable. Neither
-		// reconciliation of a predecessor birth nor its parent may run here.
-		child, _, err := g.reviews.AsideChild(id)
-		if err == nil && child.Child != nil {
-			child, err = g.observeAsideChild(ctx, child)
-		}
-		reviewResult(w, child, err)
+func (g *Gateway) putReviewAside(w http.ResponseWriter, r *http.Request) {
+	key, valid := api.ParseOperationKey(r.PathValue("op"))
+	if !valid || g.lifecycle == nil {
+		writeError(w, errorInvalidRequest)
 		return
 	}
-	var child api.ReviewAsideChild
-	var err error
-	if r.Method == http.MethodPut {
-		req, ok := decodeJSON[api.ReviewAsideLaunchRequest](w, r)
-		if !ok || !requireManagedReviewProtocol(w, req.SessionProtocol) {
+	if key.Incarnation != g.lifecycle.Incarnation() {
+		writeLifecycleError(w, lifecycle.ErrIncarnation)
+		return
+	}
+	in, ok := decodeJSON[api.ReviewAsideLaunchRequest](w, r)
+	if !ok || !requireManagedReviewProtocol(w, in.SessionProtocol) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	intent := api.ReviewAsideLaunch{Setup: in.Setup, Context: in.Context, SideChatFrom: in.SideChatFrom}
+	if from := in.SideChatFrom; from != nil {
+		if in.Setup != (api.ReviewAsideSetup{}) || in.Context != nil {
+			reviewError(w, review.ErrInvalid)
 			return
 		}
-		l := api.ReviewAsideLaunch{Setup: req.Setup, Context: req.Context, SideChatFrom: req.SideChatFrom}
-		if req.SideChatFrom != nil {
-			if req.Context != nil || req.Setup != (api.ReviewAsideSetup{}) {
-				reviewError(w, review.ErrInvalid)
+		child, err := g.reviews.AsideChild(key.ID)
+		if err == nil {
+			if child.Operation != key || child.SideChatFrom == nil || *child.SideChatFrom != *from || child.Destination == nil {
+				reviewError(w, review.ErrStale)
 				return
 			}
-			existing, _, existingErr := g.reviews.AsideChild(id)
-			switch {
-			case existingErr == nil:
-				if existing.SideChatFrom == nil || *existing.SideChatFrom != *req.SideChatFrom || existing.Destination == nil {
-					reviewError(w, review.ErrStale)
-					return
-				}
-				l.Setup = *existing.Destination
-			case errors.Is(existingErr, review.ErrMissing):
-				l.Setup, err = g.sideChatSetup(ctx, *req.SideChatFrom)
-			default:
-				err = existingErr
-			}
+			intent.Setup = *child.Destination
+		} else if errors.Is(err, review.ErrMissing) {
+			setup, err := g.sideChatSetup(ctx, *from)
 			if err != nil {
 				reviewError(w, err)
 				return
 			}
-		}
-		if g.sessions.InstalledPassageProtocol(ctx) != api.PassageProtocol {
-			reviewError(w, managedworker.ErrPassageProtocol)
+			source, err := g.lifecycle.ManageTarget(ctx, from.Target.Thread)
+			expected := api.ManagedBinding{Conversation: from.Target.Thread, Account: from.Target.Account, Epoch: from.Epoch}
+			if err != nil || source.Binding != expected || lifecycleSessionRef(source) != setup.Supervisor {
+				reviewError(w, review.ErrStale)
+				return
+			}
+			caps := g.lifecycle.Capabilities()
+			setup.Placement = api.ChildAdmission{ID: api.WorkflowID("review aside admission", key.String()), Parent: source,
+				ParentIncarnation: caps.StoreIncarnation, DestinationHost: caps.Host, DestinationEnrollment: caps.Enrollment, Launch: key}
+			intent.Setup = setup
+		} else {
+			reviewError(w, err)
 			return
 		}
-		if g.sessions.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol {
-			reviewError(w, managedworker.ErrSessionProtocol)
+	}
+	placement := intent.Setup.Placement
+	caps := g.lifecycle.Capabilities()
+	if placement.Launch != key || !placement.Parent.Valid() || lifecycleSessionRef(placement.Parent) != intent.Setup.Supervisor ||
+		placement.DestinationHost != caps.Host || placement.DestinationEnrollment != caps.Enrollment {
+		reviewError(w, review.ErrStale)
+		return
+	}
+	child, err := g.reviews.ReserveAsideLaunch(key, intent)
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	receipt, err := g.launches.GetAside(ctx, key)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && receipt.Phase == api.LaunchReserved {
+		var admission api.ChildDisposition
+		if placement.Parent.Address.Host == caps.Host {
+			admission, err = g.closes.ReserveChild(ctx, placement)
+		} else {
+			admission, err = g.peers.ReserveChild(ctx, placement)
+		}
+		if err != nil {
+			writeLifecycleError(w, err)
 			return
 		}
-		var owns bool
-		child, owns, err = g.reviews.ClaimAsideLaunch(id, l)
-		if err == nil && owns {
-			// Finish this one claimed creation even if the caller disconnects.
-			createCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-			child, err = g.createReviewAside(createCtx, child, l)
-			stop()
-			if err != nil {
-				w.(*trackedResponseWriter).dispatch = "unknown"
+		if admission.Historical || admission.Admission != placement || admission.Phase != "reserved" {
+			writeLifecycleError(w, lifecycle.ErrFamilyChanged)
+			return
+		}
+		var fork func(context.Context) lifecycle.AsideFork
+		if from := intent.SideChatFrom; from != nil && !intent.Setup.EmptyFork {
+			fork = func(ctx context.Context) lifecycle.AsideFork {
+				state, native, reason := g.forkAside(ctx, child, *from, intent.Setup.ForkTurn)
+				return lifecycle.AsideFork{NativeID: native, State: state, Reason: reason}
 			}
 		}
+		receipt, err = g.launches.PutAside(ctx, key, api.AsideCreate{Launch: intent}, fork)
 	}
-	if err == nil && (r.Method == http.MethodGet || child.State == "launching" || child.State == "unknown") {
-		var abandoned bool
-		child, abandoned, err = g.reviews.AsideChild(id)
-		if err == nil && (abandoned || child.State == "unknown") {
-			child, err = g.recoverAsideChild(ctx, child)
+	if err != nil {
+		writeLifecycleError(w, err)
+		return
+	}
+	child, err = g.projectAsideLaunch(ctx, child, receipt)
+	reviewResult(w, child, err)
+}
+
+func (g *Gateway) observeReviewAside(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	child, err := g.reviews.AsideChild(r.PathValue("s"))
+	if err == nil && child.Operation.Valid() && g.lifecycle != nil && child.Operation.Incarnation == g.lifecycle.Incarnation() {
+		receipt, e := g.launches.GetAside(ctx, child.Operation)
+		if e == nil {
+			child, err = g.projectAsideLaunch(ctx, child, receipt)
+		} else if !errors.Is(e, sql.ErrNoRows) {
+			writeLifecycleError(w, e)
+			return
 		}
-	}
-	if err == nil && child.SideChatFrom != nil && (child.State == "created" || child.State == "refused") {
-		err = g.completeSideChatAdmission(ctx, child)
-		if err != nil {
-			w.(*trackedResponseWriter).dispatch = "unknown"
-		}
-	}
-	if err == nil && child.Child != nil {
-		child, err = g.observeAsideChild(ctx, child)
 	}
 	reviewResult(w, child, err)
 }
 
-// A new aside and a resumed observer use the same durable birth. Recheck the
-// recorded parent admission before handing the newly confirmed agent to a sender.
-func (g *Gateway) recoverAsideChild(ctx context.Context, child api.ReviewAsideChild) (api.ReviewAsideChild, error) {
-	birth, err := g.sessions.AgentLaunch(ctx, child.AsideID)
-	if errors.Is(err, os.ErrNotExist) {
-		if child.SideChatFrom != nil && child.State == "unknown" && child.Reason != "" {
-			return child, nil
+func (g *Gateway) projectAsideLaunch(ctx context.Context, child api.ReviewAsideChild, launch api.LifecycleLaunchReceipt) (api.ReviewAsideChild, error) {
+	if child.State != "launching" && child.State != "unknown" {
+		if child.Child != nil {
+			return g.observeAsideChild(ctx, child)
 		}
-		birth = api.AgentLaunchReceipt{LaunchID: child.AsideID, State: "unknown", Reason: "launch unknown. inspect the supervisor."}
-	} else if err != nil {
-		return child, err
+		return child, nil
 	}
-	if birth.State == "created" {
-		if birth.Target == nil || child.Supervisor == nil {
+	birth := api.AgentLaunchReceipt{LaunchID: child.AsideID, State: "unknown", Reason: launch.Reason}
+	switch launch.Phase {
+	case api.LaunchOpened:
+		if launch.Target == nil || launch.Effects == nil || launch.Effects.Target == nil {
 			return child, review.ErrStale
 		}
-		ref := birth.Target.SessionRef(g.machine.String())
-		node, err := g.sessions.InspectBranch(ctx, ref.Address(), ref.IdentityToken)
-		if err != nil {
-			return child, err
+		birth = *launch.Effects
+	case api.LaunchCanceled, api.LaunchRefused, api.LaunchEnded:
+		birth.State = "refused"
+	case api.LaunchUnresolved, api.LaunchPartial:
+		if launch.Effects != nil && launch.Effects.Reason != "" {
+			birth.Reason = launch.Effects.Reason
 		}
-		admission := strings.ReplaceAll(child.AsideID, "-", "")
-		if node.BirthAdmission != admission || node.Relationship.Revision != admission || !api.SameParent(node.Relationship.Parent, child.Supervisor) || node.Target != *birth.Target {
-			return child, nil
-		}
+		return g.reviews.SettleAsideBirth(child.Operation, birth, nil)
+	default:
+		return child, nil
 	}
-	return g.reviews.SettleAsideBirth(birth, false)
-}
-
-func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideChild, l api.ReviewAsideLaunch) (api.ReviewAsideChild, error) {
-	if l.SideChatFrom != nil {
-		parent := l.Setup.Supervisor
-		admission := strings.ReplaceAll(child.AsideID, "-", "")
-		reservation, err := g.sessions.Branch(ctx, parent.Address(), api.BranchRequest{
-			Action: "reserve", ID: admission, IdentityToken: parent.IdentityToken, Machine: parent.Machine,
-		}, nil)
-		branch, ok := reservation.(api.BranchReservation)
-		if err != nil || !ok || branch.Disposition != api.BranchReserved {
-			// The launch claim cannot be spent a second time. An uncertain
-			// reservation must never allow a pane birth on a later observation.
-			reason := "side chat parent admission unconfirmed"
-			var failure *sessions.Error
-			if errors.As(err, &failure) {
-				reason = string(failure.Code)
-			}
-			return g.reviews.SettleAsideBirth(api.AgentLaunchReceipt{
-				LaunchID: child.AsideID, State: "unknown", Reason: reason,
-			}, true)
-		}
+	placement := child.Destination.Placement
+	var err error
+	if placement.Parent.Address.Host == g.machine.String() {
+		_, err = g.closes.FinishChild(ctx, placement)
+	} else {
+		_, err = g.peers.FinishChild(ctx, placement)
 	}
-	native := ""
-	if from := l.SideChatFrom; from != nil && !l.Setup.EmptyFork {
-		state, branch, reason := g.forkAside(ctx, child, *from, l.Setup.ForkTurn)
-		if state != "applied" {
-			return g.reviews.SettleAsideBirth(api.AgentLaunchReceipt{LaunchID: child.AsideID, State: state, Reason: reason}, true)
-		}
-		native = branch
-	}
-	receipt, err := g.sessions.LaunchAside(ctx, child.AsideID, l.Setup, l.SideChatFrom, native)
-	switch {
-	case errors.Is(err, sessions.ErrAgentLaunchConflict), errors.Is(err, sessions.ErrAgentLaunchProtocol):
-		receipt = api.AgentLaunchReceipt{LaunchID: child.AsideID, State: "refused", Reason: err.Error()}
-	case err != nil:
+	if err != nil {
 		return child, err
 	}
-	return g.reviews.SettleAsideBirth(receipt, true)
+	child, err = g.reviews.SettleAsideBirth(child.Operation, birth, launch.Target)
+	if err != nil || child.Child == nil {
+		return child, err
+	}
+	return g.observeAsideChild(ctx, child)
 }
 
 // Fork the pinned prefix once on the only live source writer. A lost reply
@@ -234,28 +229,6 @@ func (g *Gateway) forkAside(ctx context.Context, child api.ReviewAsideChild, fro
 		}
 	}
 	return "unknown", "", "the provider may have created a fork. this request will not create another."
-}
-
-func (g *Gateway) completeSideChatAdmission(ctx context.Context, child api.ReviewAsideChild) error {
-	parent := child.SideChatFrom.Target.Session
-	admission := strings.ReplaceAll(child.AsideID, "-", "")
-	request := api.BranchRequest{Action: "complete", ID: admission, IdentityToken: parent.IdentityToken}
-	target := child.Child
-	if target == nil {
-		target = child.Terminal
-	}
-	if target != nil {
-		request.Registration = &api.BranchRegistration{
-			Child:    target.SessionRef(parent.Machine),
-			Revision: admission,
-		}
-	}
-	// This only settles an already confirmed birth or refusal, even on GET.
-	// No observation reserves a parent or starts a pane.
-	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	_, err := g.sessions.Branch(settle, parent.Address(), request, nil)
-	return err
 }
 
 func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideChild) (api.ReviewAsideChild, error) {

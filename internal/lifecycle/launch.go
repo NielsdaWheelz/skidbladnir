@@ -25,9 +25,10 @@ var (
 type LaunchRuntime interface {
 	PrepareLifecycleTerminal(context.Context, api.StoreIncarnation, string) (sessions.LifecycleLaunchPermit, error)
 	CreateLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit, sessions.TerminalInput) (sessions.ObservedSession, error)
-	ObserveLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit) (api.OwnedBinding, error)
+	ObserveLifecycleTerminalDisplay(context.Context, sessions.LifecycleLaunchPermit) (api.OwnedBinding, sessions.Session, error)
 	PrepareLifecycleAgent(context.Context, api.StoreIncarnation, string, api.AgentLaunchRequest) (sessions.LifecycleLaunchPermit, error)
 	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
+	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch, string) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
 	MatchLifecycleWriter(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.SessionBinding) (api.AgentLaunchReceipt, error)
 	RevokeLifecycleLaunch(context.Context, sessions.LifecycleLaunchPermit) (bool, error)
@@ -42,6 +43,7 @@ type LaunchService struct {
 type launchSelection struct {
 	shell     *api.ShellCreate
 	source    *api.LiveTarget
+	aside     *api.ReviewAsideLaunch
 	options   api.AgentLaunchRequest
 	saved     *api.SavedAddress
 	admission *api.ChildAdmission
@@ -61,6 +63,26 @@ func selectCreate(command api.CreateCommand) (launchSelection, error) {
 		s.shell, s.source = &api.ShellCreate{}, &c.Source
 	case api.AgentCreate:
 		s.options, s.admission = c.Options, c.Placement
+	case api.AsideCreate:
+		setup := c.Launch.Setup
+		name := "ask-" + setup.Placement.Launch.ID
+		if c.Launch.SideChatFrom != nil {
+			name = "fork-" + setup.Placement.Launch.ID
+		}
+		s.options = api.AgentLaunchRequest{
+			LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol,
+			Profile: setup.Profile, CWD: setup.CWD, ExpectedAccount: setup.Account, OptionalTmuxName: &name,
+		}
+		if setup.Model != "" {
+			s.options.Model = &setup.Model
+		}
+		if setup.Effort != "" {
+			s.options.Effort = &setup.Effort
+		}
+		s.admission, s.aside = &c.Launch.Setup.Placement, &c.Launch
+		if c.Launch.SideChatFrom != nil {
+			s.source = &setup.Placement.Parent
+		}
 	case api.ResumeCreate:
 		if c.Options.Assignment != nil || c.Options.DelegationModes != nil || c.Options.DelegatedWorktree != nil {
 			return s, ErrLaunchCommand
@@ -159,7 +181,7 @@ func (s LaunchService) reserve(ctx context.Context, owner string, key api.Operat
 		}
 		r = launchRecord{owner: owner, instance: api.InstanceID(api.NewUUID()), phase: api.LaunchReserved, request: request}
 		r.generation = sql.NullString{String: string(r.instance), Valid: true}
-		if selectLaunchOptions.options.DelegationModes != nil || owner == backgroundLaunchOwner {
+		if selectLaunchOptions.aside != nil || selectLaunchOptions.options.DelegationModes != nil || owner == backgroundLaunchOwner {
 			r.generation.String = key.ID
 		}
 		if assignment := selectLaunchOptions.options.Assignment; assignment != nil {
@@ -196,6 +218,32 @@ func (s LaunchService) reserve(ctx context.Context, owner string, key api.Operat
 }
 
 func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand, admit func(context.Context) error) (api.LifecycleLaunchReceipt, error) {
+	if _, aside := command.(api.AsideCreate); aside {
+		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+	}
+	return s.put(ctx, owner, assignmentCaller, key, command, admit, nil)
+}
+
+type AsideFork struct {
+	NativeID string
+	State    string
+	Reason   string
+}
+
+const asideLaunchOwner = "review aside"
+
+func (s LaunchService) PutAside(ctx context.Context, key api.OperationKey, command api.AsideCreate, fork func(context.Context) AsideFork) (api.LifecycleLaunchReceipt, error) {
+	if command.Launch.SideChatFrom != nil && !command.Launch.Setup.EmptyFork && fork == nil {
+		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+	}
+	return s.put(ctx, asideLaunchOwner, "", key, command, nil, fork)
+}
+
+func (s LaunchService) GetAside(ctx context.Context, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
+	return s.Get(ctx, asideLaunchOwner, key)
+}
+
+func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand, admit func(context.Context) error, fork func(context.Context) AsideFork) (api.LifecycleLaunchReceipt, error) {
 	if !key.Valid() || owner == "" {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
@@ -318,6 +366,10 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	if !record.generation.Valid || permit.Generation != record.generation.String {
 		return s.refuseReservation(ctx, key, record, selected.admission, "the launch permit changed")
 	}
+	if aside := selected.aside; aside != nil && (permit.Conversation == nil ||
+		!permit.Conversation.MatchesAccount(aside.Setup.Provider, aside.Setup.Account)) {
+		return s.refuseReservation(ctx, key, record, selected.admission, "the selected aside account changed")
+	}
 	if selected.saved != nil && (permit.Conversation == nil || !permit.Conversation.MatchesAccount(selected.saved.Conversation.Provider, selected.saved.Conversation.Account)) {
 		return s.refuseReservation(ctx, key, record, selected.admission, "the selected provider account changed")
 	}
@@ -330,7 +382,7 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	}
 	won, err := s.arm(ctx, key, record.instance, permit, selected.admission)
 	if selected.source != nil && (errors.Is(err, ErrBinding) || errors.Is(err, ErrFamilyPending)) {
-		return s.refuseReservation(ctx, key, record, nil, "the source terminal changed or is closing")
+		return s.refuseReservation(ctx, key, record, selected.admission, "the source session changed or is closing")
 	}
 	if errors.Is(err, ErrWriterClaim) {
 		if selected.saved != nil && selected.admission == nil && (selected.original == (api.OperationKey{}) || predecessor != "") {
@@ -349,7 +401,7 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	}
 	effect, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
-	return s.dispatch(effect, key, record.instance, selected, permit)
+	return s.dispatch(effect, key, record.instance, selected, permit, fork)
 }
 
 const selectReusableWriter = `SELECT i.id,i.binding FROM writer_claim w JOIN instance i ON i.id=w.instance
@@ -496,7 +548,7 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 	return
 }
 
-func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, instance api.InstanceID, selected launchSelection, permit sessions.LifecycleLaunchPermit) (api.LifecycleLaunchReceipt, error) {
+func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, instance api.InstanceID, selected launchSelection, permit sessions.LifecycleLaunchPermit, fork func(context.Context) AsideFork) (api.LifecycleLaunchReceipt, error) {
 	var effect sessions.LifecycleAgentResult
 	var display launchDisplay
 	var effectErr error
@@ -516,7 +568,17 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 			display = launchDisplay{name: created.Session.TmuxName, workspace: created.Session.CWD, group: created.Session.Group.String()}
 		}
 	} else {
-		effect, effectErr = s.Runtime.CreateLifecycleAgent(ctx, permit, selected.options, selected.label)
+		if aside := selected.aside; aside != nil {
+			if fork == nil {
+				effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside, "")
+			} else if result := fork(ctx); result.State == "applied" {
+				effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside, result.NativeID)
+			} else {
+				effect.Receipt = api.AgentLaunchReceipt{LaunchID: permit.Generation, State: result.State, Reason: result.Reason}
+			}
+		} else {
+			effect, effectErr = s.Runtime.CreateLifecycleAgent(ctx, permit, selected.options, selected.label)
+		}
 		display.group = selected.label.String()
 		display.workspace = selected.options.CWD
 		display.name = selected.options.Profile
@@ -561,12 +623,15 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 		return api.LifecycleLaunchReceipt{}, err
 	}
 	var effect sessions.LifecycleAgentResult
+	display := launchDisplay{name: selected.options.Profile, group: selected.label.String(), workspace: selected.options.CWD}
 	shell := selected.shell != nil
 	if shell {
 		var binding api.OwnedBinding
-		binding, err = s.Runtime.ObserveLifecycleTerminal(ctx, permit)
+		var session sessions.Session
+		binding, session, err = s.Runtime.ObserveLifecycleTerminalDisplay(ctx, permit)
 		if err == nil {
 			effect.Binding = binding
+			display = launchDisplay{name: session.TmuxName, workspace: session.CWD, group: session.Group.String()}
 		}
 	} else {
 		effect, err = s.Runtime.ObserveLifecycleAgent(ctx, permit)
@@ -595,10 +660,6 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 				return launchReceipt(key, record)
 			}
 		}
-	}
-	display := launchDisplay{name: selected.options.Profile, group: selected.label.String(), workspace: selected.options.CWD}
-	if c := selected.shell; c != nil {
-		display.name, display.workspace = c.Name, c.CWD
 	}
 	return s.finishLaunch(ctx, key, record.instance, permit, effect, err, display, revoked)
 }

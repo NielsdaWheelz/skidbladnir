@@ -1,16 +1,17 @@
 package api
 
 type ReviewAsideSetup struct {
-	ForkTurn   string     `json:"forkTurn,omitempty"`
-	EmptyFork  bool       `json:"emptyFork,omitempty"`
-	Machine    string     `json:"machine"`
-	Provider   string     `json:"provider,omitempty"`
-	Account    string     `json:"account,omitempty"`
-	Model      string     `json:"model,omitempty"`
-	Effort     string     `json:"effort,omitempty"`
-	Profile    string     `json:"profile"`
-	CWD        string     `json:"cwd"`
-	Supervisor SessionRef `json:"supervisor"`
+	ForkTurn   string         `json:"forkTurn,omitempty"`
+	EmptyFork  bool           `json:"emptyFork,omitempty"`
+	Machine    string         `json:"machine"`
+	Provider   string         `json:"provider,omitempty"`
+	Account    string         `json:"account,omitempty"`
+	Model      string         `json:"model,omitempty"`
+	Effort     string         `json:"effort,omitempty"`
+	Profile    string         `json:"profile"`
+	CWD        string         `json:"cwd"`
+	Supervisor SessionRef     `json:"supervisor"`
+	Placement  ChildAdmission `json:"placement,omitzero"`
 }
 
 type ReviewAsideTurnRequest struct {
@@ -49,6 +50,8 @@ type ReviewAsideChild struct {
 	State          string              `json:"state"`
 	Child          *Target             `json:"child,omitempty"`
 	Reason         string              `json:"reason,omitempty"`
+	Operation      OperationKey        `json:"operation,omitzero"`
+	Live           *LiveTarget         `json:"live,omitempty"`
 }
 
 type ReviewAsideBinding struct {

@@ -95,15 +95,35 @@ func (m *Manager) CreateLifecycleTerminal(ctx context.Context, permit LifecycleL
 }
 
 func (m *Manager) ObserveLifecycleTerminal(ctx context.Context, permit LifecycleLaunchPermit) (api.OwnedBinding, error) {
+	binding, _, err := m.observeLifecycleTerminal(ctx, permit)
+	return binding, err
+}
+
+func (m *Manager) ObserveLifecycleTerminalDisplay(ctx context.Context, permit LifecycleLaunchPermit) (api.OwnedBinding, Session, error) {
+	binding, raw, err := m.observeLifecycleTerminal(ctx, permit)
+	if err != nil {
+		return binding, Session{}, err
+	}
+	target := api.LiveTarget{Binding: binding}
+	native, _ := target.BindingTarget()
+	_, row, err := m.resolve(ctx, native.TmuxID, native.IdentityToken)
+	if err != nil {
+		return binding, Session{}, err
+	}
+	return binding, Session{TmuxName: row.Name, CWD: raw.CWD, Group: group.DecodeMetadata(row.LocalSession.Group)}, nil
+}
+
+func (m *Manager) observeLifecycleTerminal(ctx context.Context, permit LifecycleLaunchPermit) (api.OwnedBinding, *tmux.RawOwner, error) {
 	session, pane, err := m.tmux.ObserveLaunch(ctx, permit.Server, permit.Generation)
 	if err != nil {
-		return api.OwnedBinding{}, err
+		return api.OwnedBinding{}, nil, err
 	}
-	if _, err = m.tmux.ReadRawPane(ctx, permit.Server, session, pane, permit.Generation); err != nil {
-		return api.OwnedBinding{}, err
+	raw, err := m.tmux.ReadRawPane(ctx, permit.Server, session, pane, permit.Generation)
+	if err != nil {
+		return api.OwnedBinding{}, raw, err
 	}
 	target := api.Target{IdentityToken: permit.Server.SessionToken(session), TmuxID: session, PaneID: pane}
-	return api.NewOwnedBinding(target, permit.Generation), nil
+	return api.NewOwnedBinding(target, permit.Generation), raw, nil
 }
 
 // True proves this executor can never create its terminal/provider writer.
@@ -260,6 +280,22 @@ type LifecycleAgentResult struct {
 	Conversation       *api.AgentConversation
 	NativeThread       string
 	AwaitProviderUntil time.Time
+}
+
+func (m *Manager) CreateLifecycleAside(ctx context.Context, permit LifecycleLaunchPermit, request api.AgentLaunchRequest, aside api.ReviewAsideLaunch, fork string) (LifecycleAgentResult, error) {
+	parent, admission, err := permit.parent()
+	if err != nil || parent == nil || *parent != aside.Setup.Supervisor || permit.Conversation == nil ||
+		permit.Conversation.Thread != permit.Generation || !permit.Conversation.MatchesAccount(aside.Setup.Provider, aside.Setup.Account) ||
+		(aside.SideChatFrom != nil && !aside.Setup.EmptyFork) != api.ValidUUID(fork) {
+		return LifecycleAgentResult{}, ErrAgentLaunchProtocol
+	}
+	request.Parent, request.Admission = parent, admission
+	receipt, err := m.launchAgent(ctx, permit.Generation, request, group.Label{}, aside.Setup.Provider, aside.Setup.Account,
+		aside.SideChatFrom, fork, aside.Setup.ForkTurn, nil, false, &permit)
+	if err != nil {
+		return LifecycleAgentResult{Receipt: receipt}, err
+	}
+	return m.lifecycleAgentResult(ctx, permit, receipt)
 }
 
 func (m *Manager) CreateLifecycleAgent(ctx context.Context, permit LifecycleLaunchPermit, request api.AgentLaunchRequest, label group.Label) (LifecycleAgentResult, error) {

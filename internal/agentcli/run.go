@@ -393,7 +393,7 @@ skid switch --ref REF --id UUID --observe --json
   keeps the saved conversation and draft, stops the old provider, and opens the chosen provider in a new pane.
   changing providers keeps the session name and group. the previous shell is available in its tmux window.
 `},
-	{"side-chat", `skid side-chat HANDLE [--machine HOST] --id UUID [--epoch UUID --review-target JSON] [--environment-id ID] [--turn TURN] [--observe] [--json]
+	{"side-chat", `skid side-chat HANDLE [--machine HOST] --id OPERATION_KEY [--epoch UUID --review-target JSON] [--environment-id ID] [--turn TURN] [--observe] [--json]
   use --ref in place of the handle and machine to pin the exact pane.
   forks a saved conversation and returns its handle when the child is ready.
   source pins come from skid info --json. --observe reads the original action.
@@ -1137,9 +1137,12 @@ func parse(args []string) (command, error) {
 	}
 	_, scopedID := api.ParseOperationKey(request.ID)
 	liveObservation := (operation == "close" || operation == "shell") && request.Observe && scopedID && !request.TerminalOnly
-	if values.has("--id") && !liveObservation && (!api.ValidUUID(request.ID) && !(operation == "start" && scopedID) ||
+	if values.has("--id") && !liveObservation && (!api.ValidUUID(request.ID) && !((operation == "start" || operation == "side-chat") && scopedID) ||
 		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read" && operation != "pull-requests") {
 		return result, invalid
+	}
+	if operation == "side-chat" && !request.Observe && !scopedID {
+		return result, errors.New("side chat requires the original scoped operation key")
 	}
 	if request.ID != "" && (operation == "send" || operation == "action") {
 		if len(result.attachments) == 0 && result.stdin == request.Observe || values.has("--reply-to") {

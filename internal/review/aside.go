@@ -112,51 +112,51 @@ func validateLaunch(l api.ReviewAsideLaunch) error {
 	return nil
 }
 
-// ClaimAsideLaunch commits ownership before a provider can start. A fresh
-// gateway can observe an abandoned claim but can never spend it again.
-func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.ReviewAsideChild, owned bool, err error) {
-	if !api.ValidUUID(id) || l.Setup.Machine != s.machine || l.Context != nil && l.Context.ActionID == id {
-		return out, false, ErrInvalid
+// ReserveAsideLaunch seals the review input under its original launch key.
+// Only the lifecycle store may arm the provider effect.
+func (s *Store) ReserveAsideLaunch(operation api.OperationKey, l api.ReviewAsideLaunch) (out api.ReviewAsideChild, err error) {
+	id := operation.ID
+	if !operation.Valid() || l.Setup.Placement.Launch != operation || l.Setup.Machine != s.machine || l.Context != nil && l.Context.ActionID == id {
+		return out, ErrInvalid
 	}
 	if err = validateLaunch(l); err != nil {
 		return
 	}
 	key := digest(l)
-	owned, err = s.claim(id, s.launching, func(d *document) (bool, error) {
+	err = s.update(func(d *document) error {
 		if d.Questions[id].ActionID != "" || l.Context != nil && d.Questions[l.Context.ActionID].ActionID != "" {
-			return false, ErrStale
+			return ErrStale
 		}
 		if prior, ok := d.AsideLaunches[id]; ok {
-			if prior.Digest != key {
-				return false, ErrStale
+			if prior.Digest != key || prior.Operation != operation {
+				return ErrStale
 			}
 			out = prior
-			return false, nil
+			return nil
 		}
 		var contextAction string
 		if l.Context != nil {
 			if err := s.verifyStagedContext(id, *l.Context); err != nil {
-				return false, err
+				return err
 			}
 			contextAction = l.Context.ActionID
 		}
 		if d.AsideLaunches == nil {
 			d.AsideLaunches = make(map[string]api.ReviewAsideChild)
 		}
-		out = api.ReviewAsideChild{AsideID: id, Digest: key, State: "launching", Supervisor: &l.Setup.Supervisor, ContextAction: contextAction, SideChatFrom: l.SideChatFrom, Destination: &l.Setup}
+		out = api.ReviewAsideChild{AsideID: id, Operation: operation, Digest: key, State: "launching", Supervisor: &l.Setup.Supervisor, ContextAction: contextAction, SideChatFrom: l.SideChatFrom, Destination: &l.Setup}
 		d.AsideLaunches[id] = out
-		return true, nil
+		return nil
 	})
 	return
 }
-func (s *Store) AsideChild(id string) (out api.ReviewAsideChild, abandoned bool, err error) {
+func (s *Store) AsideChild(id string) (out api.ReviewAsideChild, err error) {
 	err = s.read(func(d *document) error {
 		var ok bool
 		out, ok = d.AsideLaunches[id]
 		if !ok {
 			return ErrMissing
 		}
-		abandoned = out.State == "launching" && !s.launching[id]
 		return nil
 	})
 	return
@@ -164,17 +164,17 @@ func (s *Store) AsideChild(id string) (out api.ReviewAsideChild, abandoned bool,
 
 // SettleAsideBirth records the owner's result or observes its original launch
 // after a gateway restart. The child cannot receive the question before readiness.
-func (s *Store) SettleAsideBirth(birth api.AgentLaunchReceipt, owner bool) (out api.ReviewAsideChild, err error) {
-	id := birth.LaunchID
+func (s *Store) SettleAsideBirth(operation api.OperationKey, birth api.AgentLaunchReceipt, live *api.LiveTarget) (out api.ReviewAsideChild, err error) {
+	id := operation.ID
 	err = s.update(func(d *document) error {
 		var found bool
 		if out, found = d.AsideLaunches[id]; !found {
 			return ErrMissing
 		}
-		if owner && !s.launching[id] {
+		if operation != out.Operation || (birth.State == "created" && (birth.Target == nil || live == nil)) {
 			return ErrStale
 		}
-		if !owner && (s.launching[id] || out.State != "launching" && out.State != "unknown") {
+		if out.State != "launching" && out.State != "unknown" {
 			return nil
 		}
 		switch birth.State {
@@ -185,8 +185,7 @@ func (s *Store) SettleAsideBirth(birth api.AgentLaunchReceipt, owner bool) (out 
 		default:
 			return ErrInvalid
 		}
-		delete(s.launching, id)
-		out.State, out.Reason, out.Terminal = birth.State, birth.Reason, birth.Terminal
+		out.State, out.Reason, out.Terminal, out.Live = birth.State, birth.Reason, birth.Terminal, live
 		d.AsideLaunches[id] = out
 		return nil
 	})
@@ -219,7 +218,7 @@ func validAsideCitations(context api.ReviewContextManifest, manifest *api.Review
 
 var ErrAsideBirthRetired = errors.New("predecessor aside birth is read-only")
 
-func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnRequest, allowBirth bool) (out api.ReviewAsideTurn, err error) {
+func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnRequest) (out api.ReviewAsideTurn, err error) {
 	if !api.ValidUUID(id) || id == action || r.Context == nil || r.Context.ActionID != action ||
 		r.Mode != "direct" {
 		return out, ErrInvalid
@@ -235,7 +234,7 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 	err = s.editCollection(handle, &manifest.Destination.Supervisor, func(d *document, c *collection) error {
 		key := digest(r)
 		a := c.Asides[id]
-		if a == nil && !allowBirth {
+		if a == nil && manifest.Destination.Placement.Launch.ID != id {
 			return ErrAsideBirthRetired
 		}
 		if a != nil {
@@ -324,6 +323,7 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 			if prior.State == "unknown" {
 				// Only the disposition of this same immutable birth may resolve.
 				prior.State, prior.Reason, prior.Child, prior.Terminal = l.State, l.Reason, l.Child, l.Terminal
+				prior.Live = l.Live
 			}
 			// Readiness is observed after durable creation; the terminal cannot change.
 			if prior.State == "created" && prior.Ready == nil {

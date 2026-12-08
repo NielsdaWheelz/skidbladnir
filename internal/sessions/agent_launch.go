@@ -680,25 +680,6 @@ func (manager *Manager) LaunchAgent(ctx context.Context, id string, request api.
 	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "", nil, true, nil)
 }
 
-// Both kinds of aside have an independent birth and independent first input.
-func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.ReviewAsideSetup, from *api.ReviewSideChatFrom, native string) (api.AgentLaunchReceipt, error) {
-	name := "ask-" + id
-	if from != nil && from.ThroughTurn != "" {
-		name = "fork-" + id
-	}
-	request := api.AgentLaunchRequest{
-		LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchManaged, SessionProtocol: api.ManagedSessionProtocol, Profile: setup.Profile, CWD: setup.CWD,
-		OptionalTmuxName: &name, Parent: &setup.Supervisor, Admission: strings.ReplaceAll(id, "-", ""),
-	}
-	if setup.Model != "" {
-		request.Model = &setup.Model
-	}
-	if setup.Effort != "" {
-		request.Effort = &setup.Effort
-	}
-	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from, native, setup.ForkTurn, nil, false, nil)
-}
-
 func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, transfer *conversationHandoff, ordinary bool, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
 	if !api.ValidUUID(id) {
 		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")

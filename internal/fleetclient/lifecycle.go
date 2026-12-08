@@ -231,7 +231,27 @@ func (c *Client) FinishChild(ctx context.Context, a api.ChildAdmission) (api.Chi
 		}{a, "settle"})
 }
 
+func (c *Client) ReserveChild(ctx context.Context, a api.ChildAdmission) (api.ChildDisposition, error) {
+	return lifecycleJSON[api.ChildDisposition](ctx, c, a.Parent.Address.Host, a.Parent.Address.Enrollment, http.MethodPut, parentAdmissionPath(a),
+		struct {
+			Admission api.ChildAdmission `json:"admission"`
+			Action    string             `json:"action"`
+		}{a, "reserve"})
+}
+
 func (c *Client) lifecycleReserveChild(ctx context.Context, parent api.LiveTarget, destination api.HostCapabilities, key api.OperationKey) (api.ChildAdmission, error) {
+	admission, err := c.ChildAdmission(ctx, parent, destination, key, api.NewUUID())
+	if err != nil {
+		return admission, err
+	}
+	r, err := c.ReserveChild(ctx, admission)
+	if err == nil && (r.Historical || r.Admission != admission || r.Phase != "reserved") {
+		err = errors.New("the parent did not confirm the child reservation")
+	}
+	return admission, err
+}
+
+func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, destination api.HostCapabilities, key api.OperationKey, id string) (api.ChildAdmission, error) {
 	caps, err := c.LifecycleCapabilities(ctx, parent.Address.Host)
 	if err != nil {
 		return api.ChildAdmission{}, err
@@ -240,18 +260,10 @@ func (c *Client) lifecycleReserveChild(ctx context.Context, parent api.LiveTarge
 		return api.ChildAdmission{}, errors.New("parent enrollment changed · select again")
 	}
 	admission := api.ChildAdmission{
-		ID: api.NewUUID(), Parent: parent, ParentIncarnation: caps.StoreIncarnation,
+		ID: id, Parent: parent, ParentIncarnation: caps.StoreIncarnation,
 		DestinationHost: destination.Host, DestinationEnrollment: destination.Enrollment, Launch: key,
 	}
-	r, err := lifecycleJSON[api.ChildDisposition](ctx, c, parent.Address.Host, parent.Address.Enrollment, http.MethodPut, parentAdmissionPath(admission),
-		struct {
-			Admission api.ChildAdmission `json:"admission"`
-			Action    string             `json:"action"`
-		}{admission, "reserve"})
-	if err == nil && (r.Historical || r.Admission != admission || r.Phase != "reserved") {
-		err = errors.New("the parent did not confirm the child reservation")
-	}
-	return admission, err
+	return admission, nil
 }
 
 func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in api.AgentLaunchRequest, observe bool) Result {

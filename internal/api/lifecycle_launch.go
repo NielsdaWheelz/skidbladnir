@@ -19,6 +19,12 @@ type ShellFromCreate struct {
 	Source LiveTarget `json:"source" required:"true"`
 }
 
+// AsideCreate is recorded by the aside service after its input is sealed.
+// The regular launch endpoint does not admit it.
+type AsideCreate struct {
+	Launch ReviewAsideLaunch `json:"launch" required:"true"`
+}
+
 type AgentCreate struct {
 	Options   AgentLaunchRequest `json:"options" required:"true"`
 	Placement *ChildAdmission    `json:"child,omitempty"`
@@ -38,6 +44,7 @@ type ExactResumeCreate struct {
 
 func (ShellCreate) createCommand()       {}
 func (ShellFromCreate) createCommand()   {}
+func (AsideCreate) createCommand()       {}
 func (AgentCreate) createCommand()       {}
 func (ResumeCreate) createCommand()      {}
 func (ExactResumeCreate) createCommand() {}
@@ -54,6 +61,10 @@ func DecodeCreateCommand(data []byte) (CreateCommand, error) {
 		return command, err
 	case "shell_from":
 		var command ShellFromCreate
+		err := strictjson.Decode(tagged.Value, &command)
+		return command, err
+	case "aside":
+		var command AsideCreate
 		err := strictjson.Decode(tagged.Value, &command)
 		return command, err
 	case "agent":
@@ -79,6 +90,8 @@ func EncodeCreateCommand(command CreateCommand) ([]byte, error) {
 		return encodeLifecycleVariant("shell", c)
 	case ShellFromCreate:
 		return encodeLifecycleVariant("shell_from", c)
+	case AsideCreate:
+		return encodeLifecycleVariant("aside", c)
 	case AgentCreate:
 		return encodeLifecycleVariant("agent", c)
 	case ResumeCreate:
