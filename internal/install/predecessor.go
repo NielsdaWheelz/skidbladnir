@@ -50,7 +50,7 @@ func checkPredecessorStarts(ctx context.Context, rows []sessions.RetirementEntry
 	return nil
 }
 
-func checkPredecessorWorkers(ctx context.Context, state string) error {
+func checkPredecessorWorkers(ctx context.Context, state string, preservedSockets map[string]bool) error {
 	dir := managedworker.ResultDirectory(state)
 	files, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -108,6 +108,9 @@ func checkPredecessorWorkers(ctx context.Context, state string) error {
 		}
 		if file.Type()&os.ModeSocket == 0 {
 			return fmt.Errorf("predecessor worker endpoint %s is unreadable", file.Name())
+		}
+		if preservedSockets[path] {
+			continue
 		}
 		dialer := net.Dialer{Timeout: time.Second}
 		conn, err := dialer.DialContext(ctx, "unix", path)

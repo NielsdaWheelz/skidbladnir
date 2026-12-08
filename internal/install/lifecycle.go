@@ -65,6 +65,9 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if len(writers.Blockers) > 0 {
 		return false, errors.New(strings.Join(writers.Blockers, "; "))
 	}
+	if err := manager.CheckRestoreRetirements(writers); err != nil {
+		return false, err
+	}
 	panes, err := manager.QualifyLegacyPanes(ctx, writers)
 	if err != nil {
 		return false, err
@@ -140,6 +143,9 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	qualified, err := manager.QualifyLegacyWriters(ctx, manifest)
 	if err != nil || !reflect.DeepEqual(qualified, writers) {
 		return false, errors.Join(err, errors.New("writer evidence changed before publication"))
+	}
+	if err := manager.CheckRestoreRetirements(qualified); err != nil {
+		return false, err
 	}
 	resampled, err := manager.QualifyLegacyPanes(ctx, qualified)
 	if err != nil || !reflect.DeepEqual(resampled, panes) {

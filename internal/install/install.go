@@ -329,16 +329,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
-	if *restartTerminals || installed.Version != "" || predecessor {
-		restartConfig, err = i.restartConfiguration()
-		if err != nil {
-			return err
-		}
-		// A native daemon can hold its conversation after the terminal server exits.
-		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor, false); err != nil {
-			return err
-		}
-	}
 	lifecycleMigration := false
 	if _, statErr := os.Stat(filepath.Join(i.dirs.State, "fleet.json")); statErr == nil {
 		state, readErr := fleet.ReadLocal(i.dirs.State)
@@ -350,15 +340,20 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			if runtimeChange || *restartTerminals {
 				return &ActionRequired{errors.New("this upgrade must preserve the running terminal service; install without replacing the terminal runtime")}
 			}
-			if restartConfig.config.Machine.String() == "" {
-				restartConfig, err = i.restartConfiguration()
-				if err != nil {
-					return err
-				}
-			}
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return statErr
+	}
+	if *restartTerminals || installed.Version != "" || predecessor || lifecycleMigration {
+		restartConfig, err = i.restartConfiguration()
+		if err != nil {
+			return err
+		}
+		restartConfig.adoptDetached = lifecycleMigration
+		// A native daemon can hold its conversation after the terminal server exits.
+		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor, false); err != nil {
+			return err
+		}
 	}
 	if !runtimeChange && !*restartTerminals {
 		if err = i.waitTerminal(ctx); err != nil {
