@@ -383,7 +383,7 @@ async def initialize(worker: CodexWorker) -> None:
         pass
     try:
         await _permissions(worker, state)
-    except CodexAppServerResponseError:
+    except (CodexAppServerResponseError, ProtocolDefect):
         pass
     try:
         configured_modes = _object(await worker.client.request("collaborationMode/list", {}))
@@ -1112,10 +1112,14 @@ async def _read_permissions(
 ) -> tuple[tuple[str, ...], _Args]:
     profiles = await _pages(client, "permissionProfile/list", {"cwd": cwd})
     requirements = _object(await client.request("configRequirements/read", {}))
-    return (
-        tuple(_id(row["id"]) for row in profiles if row.get("allowed") is True),
-        _object(requirements.get("requirements") or {}),
-    )
+    if "requirements" not in requirements:
+        raise ProtocolDefect("Codex omitted its permission requirements")
+    limits = requirements["requirements"]
+    limits = {} if limits is None else _object(limits)
+    for key in ("allowedApprovalPolicies", "allowedApprovalsReviewers"):
+        if limits.get(key) is not None and not isinstance(limits[key], list):
+            raise ProtocolDefect("Codex returned invalid permission requirements")
+    return tuple(_id(row.get("id")) for row in profiles if row.get("allowed") is True), limits
 
 
 async def _permissions(worker: CodexWorker, state: _Controls) -> None:
@@ -1168,23 +1172,32 @@ def stock_session_protocol(client: CodexAppServerClient) -> bool:
 
 async def launch_permission(client: CodexAppServerClient, cwd: str, saved: str) -> _Args:
     """Apply a saved preset only within current native constraints, before any resumed work."""
-    if not stock_session_protocol(client) or saved not in _PERMISSION_PRESETS:
-        raise LaunchRefused("saved_permission_unavailable")
-    profiles, limits = await _read_permissions(client, cwd)
+    if saved not in _PERMISSION_PRESETS:
+        raise LaunchRefused("saved_permission_unavailable", message="unknown saved Codex permission preset")
+    try:
+        profiles, limits = await _read_permissions(client, cwd)
+    except (CodexAppServerResponseError, ProtocolDefect) as error:
+        raise LaunchRefused("saved_permission_unavailable", message=str(error)) from None
     # The project's auto reviewer can be checked only on the actual loaded thread.
     allowed = _permission_presets(_permission_choices(profiles, limits, False))
     for label in (saved, "Supervised", "Auto-accept edits"):
         if label in allowed and (saved != "Supervised" or label == saved):
             return allowed[label]
-    raise LaunchRefused("saved_permission_unavailable")
+    raise LaunchRefused(
+        "saved_permission_unavailable",
+        message=f"Codex offers no allowed permission preset compatible with {saved} in this workspace",
+    )
 
 
 async def new_thread_permission(
     client: CodexAppServerClient, cwd: str, choice: str, approval: str | None, sandbox: str | None
 ) -> _Args:
-    scoped = _object(await client.request("config/read", {"cwd": cwd, "includeLayers": True}))
-    config = _object(scoped["config"])
-    keys = {key.partition(".")[0] for key in _object(scoped["origins"])}
+    try:
+        scoped = _object(await client.request("config/read", {"cwd": cwd, "includeLayers": True}))
+        config = _object(scoped.get("config"))
+        keys = {key.partition(".")[0] for key in _object(scoped.get("origins"))}
+    except (CodexAppServerResponseError, ProtocolDefect) as error:
+        raise LaunchRefused("new_thread_permission_unavailable", message=str(error)) from None
     # A project can select read-only while native still offers all three presets.
     # A named or custom policy may impose restrictions the presets cannot express.
     if (keys & {"profile", "permissions"}
@@ -1238,8 +1251,6 @@ async def restore_modes(worker: CodexWorker, modes: Mapping[str, str]) -> None:
     if not state:
         raise LaunchRefused("saved_permission_unavailable")
     if saved := modes.get("permission"):
-        if not worker.permits("settings.permissions"):
-            raise LaunchRefused("saved_permission_unavailable")
         offered = _offered_permissions(state)
         preferred = (
             (saved, "Auto-accept edits", "Supervised")
@@ -1255,8 +1266,16 @@ async def restore_modes(worker: CodexWorker, modes: Mapping[str, str]) -> None:
             None,
         )
         if selected is None:
-            raise LaunchRefused("saved_permission_unavailable")
+            raise LaunchRefused(
+                "saved_permission_unavailable",
+                message=f"Codex offers no allowed permission preset compatible with {saved} on this thread",
+            )
         if _current_permission(worker) != selected:
+            if not worker.permits("settings.permissions"):
+                raise LaunchRefused(
+                    "saved_permission_unavailable",
+                    message=f"Codex did not confirm {selected} and cannot change this thread's permission",
+                )
             arguments: _Args = {"preset": selected}
             if selected == _FULL_ACCESS:
                 # AppHistory scopes the original affirmative choice to this authority.
@@ -1272,7 +1291,7 @@ async def restore_modes(worker: CodexWorker, modes: Mapping[str, str]) -> None:
     state.interaction_unconfirmed = bool(modes.get("unconfirmed_interaction"))
 
 
-def _current_permission(worker: CodexWorker) -> str | None:
+def effective_permission(worker: CodexWorker) -> tuple | None:
     current = worker.effective
     if "activePermissionProfile" not in current:
         return None
@@ -1291,7 +1310,11 @@ def _current_permission(worker: CodexWorker) -> str | None:
         or display_json(current.get("sandbox")) != display_json(_builtin_sandbox(worker, profile_id))
     ):
         return None
-    native = profile_id, current.get("approvalPolicy"), current.get("approvalsReviewer")
+    return profile_id, current.get("approvalPolicy"), current.get("approvalsReviewer")
+
+
+def _current_permission(worker: CodexWorker) -> str | None:
+    native = effective_permission(worker)
     return next((label for label, values in _PERMISSION_PRESETS.items() if values == native), None)
 
 

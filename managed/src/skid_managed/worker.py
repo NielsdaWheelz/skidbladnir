@@ -4061,7 +4061,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             binding.parent = options.fork_from
     except (OSError, ValueError, KeyError):
         raise LaunchRefused("conversation_changed") from None
-    require_directory_grant = bool(options.add_dir)
     if binding.worktree_source is not None:
         mapped = _worktrees.external_roots(
             options.results, options.socket.name, generation, check_trust=options.provider == "claude"
@@ -4075,8 +4074,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     explicit_add_dirs = tuple(options.add_dir)
     if mapped:
         # The host owns these checkouts. Both adapters verify the native workspace
-        # roots before binding the conversation. User-supplied extra directories
-        # still require the selected profile's add-dir qualification.
+        # roots before binding the conversation, including user-supplied directories.
         options.add_dir = list(dict.fromkeys([*options.add_dir, *mapped]))
         # Checkpoints keep explicit launch options. Mapped roots are reconstructed
         # from the verified checkout manifest at the receiving writer.
@@ -4133,10 +4131,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             pass
 
     async def bind_initial(provider: Provider) -> None:
-        if require_directory_grant and "session.add_dirs.effect" not in check_operations(
-            provider.qualification_settings()
-        ):
-            raise LaunchRefused("additional_directories_effect_unverified")
         if provider.review_workspace != str(cwd):
             raise SessionMismatch("provider opened a different workspace")
         try:

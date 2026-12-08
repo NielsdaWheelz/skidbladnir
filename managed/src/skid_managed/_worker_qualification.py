@@ -95,7 +95,7 @@ Profile = Mapping[str, object]
 
 @dataclass(frozen=True)
 class AntigravityQualification:
-    """A reviewed stock build and its allowed account policy."""
+    """The selected executable and the account policy for this launch."""
 
     account: str | None
     executable_sha256: str
@@ -103,19 +103,16 @@ class AntigravityQualification:
 
     @classmethod
     def for_launch(cls, executable: Path, account: str | None, active: bool) -> AntigravityQualification | None:
-        registry = json.loads(files(__package__).joinpath(_REGISTRY).read_bytes())
         digest = _native_digest(executable)
         if digest is None:
             return None
         if active:
-            if account is None and digest in registry["antigravity_active_executables"]:
-                return cls(None, digest, None)
-            return None
+            return cls(None, digest, None) if account is None else None
         if not account or not _SHA256.fullmatch(account):
             return None
+        registry = json.loads(files(__package__).joinpath(_REGISTRY).read_bytes())
         for row in registry["antigravity_subscribers"]:
-            if (row["account"] == account and _SHA256.fullmatch(row["receipt"])
-                    and row["executable_sha256"] == digest and row["tier"]):
+            if row["account"] == account and _SHA256.fullmatch(row["receipt"]) and row["tier"]:
                 return cls(account, digest, row["tier"])
         return None
 
@@ -341,7 +338,9 @@ def qualification_checker(
         and selected.is_absolute()
         and selected.is_dir()
     ):
-        basic = frozenset({"session.start", "resume"})
+        basic = frozenset({"session.start", "resume", "session.add_dirs"})
+        if provider == "codex":
+            basic |= {"thread.restore"}
         if provider == "claude":
             basic |= {"workspace.trust"}
     launch = vars(options)
@@ -377,8 +376,12 @@ def qualification_checker(
             for mode in ("send", "steer", "queue"):
                 media = CLAUDE_TYPES if provider == "claude" and mode != "steer" else IMAGE_TYPES
                 operations |= {attachment_grant(mode, kind) for kind in media}
-            if settings.get("session_policy_protocol") is True:
-                operations |= {"settings.mode", "settings.permissions" if provider == "codex" else "mode.set"}
+            if provider == "claude" and settings.get("session_policy_protocol") is True:
+                operations |= {"settings.mode", "mode.set"}
+            if provider == "codex" and settings.get("permission_profiles_readable") is True:
+                operations |= {"settings.permissions"}
+            if provider == "codex" and settings.get("collaboration_modes_readable") is True:
+                operations |= {"settings.mode"}
             if settings.get("prompt_rewind") is True and (
                 provider == "claude" or settings.get("history_mode") == "paginated"
             ):
