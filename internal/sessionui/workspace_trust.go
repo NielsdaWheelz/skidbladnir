@@ -150,8 +150,12 @@ func (m *model) inspectCreateWorkspace(request fleetclient.Request, account stri
 	if profile == "" {
 		profile = m.resolvedDraftProfile()
 	}
+	trustID := request.ID
+	if key, ok := api.ParseOperationKey(trustID); ok {
+		trustID = key.ID
+	}
 	return func() tea.Msg {
-		result, problem := inspectWorkspace(ctx, client, request.MachineID, profile, account, request.CWD, request.ID, request.Conversation != nil, request.Scratch)
+		result, problem := inspectWorkspace(ctx, client, request.MachineID, profile, account, request.CWD, trustID, request.Conversation != nil, request.Scratch)
 		return createTrustResponse{attempt, result, problem}
 	}
 }

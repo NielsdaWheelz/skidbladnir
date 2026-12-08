@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,10 +10,30 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
+func closeFixture(t *testing.T, label string) (model, fleetclient.Row, api.LiveTarget) {
+	t.Helper()
+	host, enrollment := "mh-"+strings.Repeat("1", 32), "d-"+strings.Repeat("2", 32)
+	conversation := api.NewUUID()
+	target := api.LiveTarget{
+		Address: api.LiveAddress{Host: host, Enrollment: enrollment, Instance: api.InstanceID(api.NewUUID())},
+		Binding: api.ManagedBinding{Conversation: conversation, Account: strings.Repeat("3", 64), Epoch: api.NewUUID()},
+	}
+	row := fleetclient.Row{Label: label, Available: true, Session: fleetclient.Session{
+		Ref:  fleetclient.Ref{Reference: fleetclient.Reference{Machine: host, ConversationID: conversation}},
+		Name: "visible", TerminalStatus: api.UnknownStatus(api.ReasonNativeUnobserved), Open: api.SessionOpen{Kind: "managed"}, LiveTargets: []api.LiveTarget{target},
+		Agent: &fleetclient.Agent{Provider: "Codex", PID: 1234, StartIdentity: "first"},
+	}}
+	peer := fleetclient.Peer{Machine: host, Label: label, OK: true, Sessions: []fleetclient.Session{row.Session},
+		LifecycleAuthority: &api.HostCapabilities{Host: host, Enrollment: enrollment, StoreIncarnation: api.StoreIncarnation(api.NewUUID())}}
+	return model{ctx: t.Context(), client: &fleetclient.Client{}, width: 80, height: 24,
+		peers: []fleetclient.Peer{peer}, rows: []browserRow{sessionBrowserRow(&row)}}, row, target
+}
+
 func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
-	ref := fleetclient.Reference{Machine: "host", ConversationID: api.NewUUID()}
-	m := &model{ctx: t.Context(), cursor: -1, width: 80, height: 24}
-	p := &passageView{browser: m, ref: ref, name: "visible", width: 80, height: 24, ground: &m.ground, triage: &m.triage}
+	fixture, row, target := closeFixture(t, "host")
+	m := &fixture
+	ref := row.Session.Ref.Reference
+	p := &passageView{browser: m, ref: ref, name: "visible", live: &target, width: 80, height: 24, ground: &m.ground, triage: &m.triage}
 	m.managed = p
 	prefix := tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl}
 	x := tea.KeyPressMsg{Code: 'x', Text: "x"}
@@ -23,6 +44,7 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	if m.fold.branch != nil {
 		t.Fatal("a stale prefix opened a close dialog")
 	}
+	p.latest.Epoch = target.Binding.(api.ManagedBinding).Epoch
 	m.updateReader(prefix)
 	if cmd, handled := m.updateReader(x); !handled || cmd != nil {
 		t.Fatal("opening the confirmation must not contact a host")
@@ -40,8 +62,17 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	}
 
 	// A shell drawer can be visiting a different session on the same host.
-	shell := fleetclient.Reference{Machine: ref.Machine, TmuxID: "$2", PaneID: "%3"}
-	p.terminalDrawer = &passageTerminal{mode: "live", choice: shellChoice{target: fleetclient.RawTerminalTarget{Reference: shell, Generation: api.NewUUID()}}}
+	shell := fleetclient.Reference{Machine: ref.Machine, TmuxID: "$2", PaneID: "%3", IdentityToken: "v1-" + strings.Repeat("1", 32) + ".10.20.2"}
+	generation := api.NewUUID()
+	shellTarget := api.LiveTarget{Address: api.LiveAddress{Host: ref.Machine, Enrollment: target.Address.Enrollment, Instance: api.InstanceID(api.NewUUID())},
+		Binding: api.NewOwnedBinding(shell.Target(), generation)}
+	raw, ok := fleetclient.RawTerminalForLive(shellTarget)
+	if !ok {
+		t.Fatal("invalid shell fixture")
+	}
+	shell = raw.Reference
+	m.peers[0].Sessions = append(m.peers[0].Sessions, fleetclient.ObservedLifecycleLaunch(shellTarget, "shell", "", "").Session)
+	p.terminalDrawer = &passageTerminal{mode: "live", choice: shellChoice{target: raw}}
 	m.updateReader(prefix)
 	m.updateReader(x)
 	if d := m.fold.branch; d == nil || d.request.Ref != shell || d.terminal == nil || *d.terminal != p.terminalDrawer.choice.target {
@@ -50,15 +81,10 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 }
 
 func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
-	ref := fleetclient.Reference{Machine: "host", ConversationID: api.NewUUID()}
-	row := fleetclient.Row{Label: "laptop", Available: true, Session: fleetclient.Session{
-		Ref: fleetclient.Ref{Reference: ref}, Name: "selected", Open: api.SessionOpen{Kind: "managed"},
-		Agent: &fleetclient.Agent{Provider: "Codex", PID: 1234, StartIdentity: "first"},
-	}}
-	root := fleetclient.CloseTarget{Ref: ref, Name: row.Session.Name, Label: row.Label, Managed: sessionBrowserRow(&row).key.actor}
 	for _, scenario := range []string{"leaf", "descendants", "replacement"} {
 		t.Run(scenario, func(t *testing.T) {
-			m := &model{ctx: t.Context(), client: &fleetclient.Client{}, width: 80, height: 24, rows: []browserRow{sessionBrowserRow(&row)}}
+			fixture, row, root := closeFixture(t, "laptop")
+			m := &fixture
 			press := func(k rune) tea.Cmd { return m.onKey(tea.KeyPressMsg{Code: k, Text: string(k)}) }
 			if cmd := press('x'); cmd != nil || m.fold.branch == nil {
 				t.Fatal("x must open the confirmation locally")
@@ -71,20 +97,24 @@ func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 			if press('y') == nil || !m.busy || m.closing != d || press('y') != nil {
 				t.Fatal("one yes must submit the selected session once")
 			}
-			plan := fleetclient.ClosePlan{Targets: []fleetclient.CloseTarget{root}}
 			switch scenario {
 			case "leaf":
-				if cmd := m.onPreview(branchPreviewMsg{dialog: d, plan: plan}); cmd == nil || m.closing != d {
-					t.Fatal("one yes must close a leaf without another question")
+				effect := &api.CloseEffect{Phase: "closed", Terminal: "closed"}
+				m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "closed", Effect: effect}})
+				if m.closing != nil || len(d.lifecycle.confirmed) != 1 || d.lifecycle.confirmed[0] != root {
+					t.Fatal("one yes must close only its exact leaf")
 				}
 			case "descendants":
-				child := fleetclient.CloseTarget{Ref: fleetclient.Reference{Machine: "server", ConversationID: api.NewUUID()}, Name: "child", Label: "server"}
-				plan.Targets = []fleetclient.CloseTarget{child, root}
-				if cmd := m.onPreview(branchPreviewMsg{dialog: d, plan: plan}); cmd != nil || m.busy || m.fold.branch != d {
+				child := root
+				child.Address.Instance = api.InstanceID(api.NewUUID())
+				child.Binding = api.ManagedBinding{Conversation: api.NewUUID(), Account: strings.Repeat("3", 64), Epoch: api.NewUUID()}
+				m.peers[0].Sessions[0].Name = row.Session.Name
+				plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: root, Name: row.Session.Name}, {Target: child, Name: "child"}}}
+				if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.busy || m.fold.branch != d {
 					t.Fatal("the first yes must not close a descendant")
 				}
 				q := m.actionStatus().(statusQuestion)
-				if q.text != "close all 2 sessions?" || q.yes != "enter" || !strings.Contains(m.render(d.lines(6, 80)), "child on server") {
+				if q.text != "close all 2 sessions?" || q.yes != "enter" || !strings.Contains(m.render(d.lines(6, 80)), "child on laptop") {
 					t.Fatal("the second confirmation must name the additional target")
 				}
 				if press('y') != nil || m.busy || m.fold.branch != d {
@@ -94,8 +124,12 @@ func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 					t.Fatal("enter must submit the named branch")
 				}
 			case "replacement":
-				plan.Targets[0].Managed.StartIdentity = "replacement"
-				if cmd := m.onPreview(branchPreviewMsg{dialog: d, plan: plan}); cmd != nil || m.busy || m.fold.branch != nil {
+				replacement := root
+				binding := replacement.Binding.(api.ManagedBinding)
+				binding.Epoch = api.NewUUID()
+				replacement.Binding = binding
+				plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: replacement}, {Target: root}}}
+				if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.busy || m.fold.branch != nil {
 					t.Fatal("a replacement writer must leave only an inline failure")
 				}
 			}
@@ -155,11 +189,12 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 }
 
 func TestCloseStatusScopeAndFit(t *testing.T) {
-	target := fleetclient.CloseTarget{Ref: fleetclient.Reference{Machine: "host", ConversationID: api.NewUUID()}, Name: "atlas", Label: "macbook"}
+	m, row, live := closeFixture(t, "macbook")
+	m.width, m.height, m.cursor = 24, 9, -1
+	target := fleetclient.CloseTarget{Ref: row.Session.Ref.Reference, Name: "atlas", Label: "macbook"}
 	other := target
 	other.Name = "other"
 	other.Ref.ConversationID = api.NewUUID()
-	m := model{ctx: t.Context(), client: &fleetclient.Client{}, width: 24, height: 9, cursor: -1}
 	d := m.openCloseTarget(target.Ref, target.Name, target.Label, target.Managed, nil)
 	if presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
 		t.Fatal("clipped subject was confirmable")
@@ -172,13 +207,18 @@ func TestCloseStatusScopeAndFit(t *testing.T) {
 	m.cancelBranch()
 	m.width = 80
 	d = m.openCloseTarget(target.Ref, target.Name, target.Label, target.Managed, nil)
-	d.phase, m.closing, m.busy = closeChecking, d, true
+	d.phase, m.closing, m.busy = closeSending, d, true
 	m.leaveClose()
-	if cmd := m.onPreview(branchPreviewMsg{dialog: d, plan: fleetclient.ClosePlan{Targets: []fleetclient.CloseTarget{other, target}}}); cmd != nil || m.fold.branch != nil || d.phase != closeSettled {
+	plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: live}, {Target: live}}}
+	if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.fold.branch != nil || d.phase != closeSettled {
 		t.Fatal("a widened proposal survived leaving its view")
 	}
-	d.phase = closeChecking
-	if cmd := m.onPreview(branchPreviewMsg{dialog: d, plan: fleetclient.ClosePlan{Targets: []fleetclient.CloseTarget{target}}}); cmd == nil {
+	d = m.openCloseTarget(target.Ref, target.Name, target.Label, target.Managed, nil)
+	d.phase, m.closing, m.busy = closeSending, d, true
+	m.leaveClose()
+	effect := &api.CloseEffect{Phase: "closed", Terminal: "closed"}
+	m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "closed", Effect: effect}})
+	if !slices.Contains(d.lifecycle.confirmed, live) {
 		t.Fatal("leaving the view suppressed an already authorized leaf")
 	}
 	d.phase, d.plan = closeAskAll, &fleetclient.ClosePlan{Targets: []fleetclient.CloseTarget{other, target}}

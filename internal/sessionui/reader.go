@@ -429,10 +429,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		if event.dialog.reader != nil {
 			return m.onExactClose(event), true
 		}
-	case branchPreviewMsg:
-		if event.dialog.reader != nil {
-			return m.onPreview(event), true
-		}
 	case branchClosedMsg:
 		if event.dialog.reader != nil {
 			return m.onBranchClosed(event), true

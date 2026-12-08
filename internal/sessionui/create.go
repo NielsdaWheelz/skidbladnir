@@ -797,7 +797,13 @@ func (m *model) draftKeys() []key {
 					return m.submitInitialPrompt(false)
 				}
 				if request.Kind == fleetclient.LaunchAgent {
-					request.ID = newUUID()
+					peer := m.draftPeer()
+					if peer == nil || peer.LifecycleAuthority == nil {
+						m.fail("host state unavailable · select the machine again")
+						return nil
+					}
+					request.LaunchEnrollment = peer.LifecycleAuthority.Enrollment
+					request.ID = (api.OperationKey{Incarnation: peer.LifecycleAuthority.StoreIncarnation, ID: newUUID()}).String()
 					profile := m.draftProfile()
 					if request.Interface == api.LaunchManaged && profile.Provider == "Claude" {
 						account := profile.AccountScope

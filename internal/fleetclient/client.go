@@ -31,17 +31,15 @@ const (
 )
 
 type Failure struct {
-	HTTPStatus        int                     `json:"-"`
-	fromGateway       bool                    // decoded from an error response to this request
-	ParentEditAborted bool                    `json:"-"` // the child returned a durable abort for this exact edit
-	ReviewEditor      *api.ReviewEditorResult `json:"-"`
-	PendingGrant      *api.ParentGrant        `json:"-"`
-	Message           string                  `json:"-"`
-	Code              string                  `json:"code"`
-	Reason            string                  `json:"reason,omitempty"`
-	Dispatch          string                  `json:"dispatch"`
-	ActionID          string                  `json:"actionId,omitempty"`
-	Target            Ref                     `json:"target,omitzero"`
+	HTTPStatus   int                     `json:"-"`
+	fromGateway  bool                    // decoded from an error response to this request
+	ReviewEditor *api.ReviewEditorResult `json:"-"`
+	Message      string                  `json:"-"`
+	Code         string                  `json:"code"`
+	Reason       string                  `json:"reason,omitempty"`
+	Dispatch     string                  `json:"dispatch"`
+	ActionID     string                  `json:"actionId,omitempty"`
+	Target       Ref                     `json:"target,omitzero"`
 }
 
 func (failure *Failure) Error() string { return failure.Code }
@@ -199,19 +197,6 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			result.Error.ActionID = key.String()
 		}
 		return result
-	case "close":
-		plan, failure := client.previewClose(ctx, request)
-		if failure != nil {
-			return Result{Error: failure}
-		}
-		if len(plan.Targets) > 1 {
-			return success(CloseReport{Proposed: plan.Targets, TerminalOnly: plan.TerminalOnly, Failure: Failed("BranchConfirmationRequired", "not_sent").Error})
-		}
-		return success(client.ConfirmClose(ctx, plan))
-	case "set-parent":
-		return client.setParent(ctx, *request.ParentEdit)
-	case "settle-parent":
-		return client.settlePredecessor(ctx, *request.ParentGrant)
 	case "reply":
 		return client.reply(ctx, request)
 	}
@@ -1054,10 +1039,6 @@ func (result Result) ExitCode(operation string) int {
 		}
 	case "send", "reply", "text", "keys", "stop":
 		if result.Value.(api.WriteResult).Outcome == "unknown" {
-			return 1
-		}
-	case "close":
-		if !result.Value.(CloseReport).Complete() {
 			return 1
 		}
 	case "wait":

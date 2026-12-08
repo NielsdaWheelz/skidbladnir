@@ -27,6 +27,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"golang.org/x/term"
 )
@@ -1701,7 +1702,16 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		if parsed.request.Operation == "enter" {
 			if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok && parsed.shellPane == "" {
-				return enterRawTerminal(ctx, client, raw, stdin.(*os.File), stdout.(*os.File), stderr)
+				fmt.Fprintln(stderr, "ctrl+] then d · leave terminal")
+				result := terminalclient.Run(ctx, client, raw, stdin.(*os.File), stdout.(*os.File))
+				if result.NotificationErr != nil {
+					fmt.Fprintln(stderr, "notifications unavailable")
+				}
+				if err := errors.Join(result.Err, result.RestoreErr); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				return 0
 			}
 			if _, managed := parsed.live.Binding.(api.ManagedBinding); managed && parsed.shellPane == "" {
 				view := fleetclient.ObservedLifecycleLaunch(*parsed.live, "", "", "")
@@ -2185,28 +2195,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				}
 				fmt.Fprintf(stdout, "status evidence\n  activity: %s\n  interaction: %s\n  reason: %s\n  rules: %s\n", status.Activity, status.Interaction, view.Reason, rules)
 			}
-		}
-	case "close":
-		value := result.Value.(fleetclient.CloseReport)
-		if len(value.Proposed) != 0 {
-			writeClosePreview(stdout, value.Proposed, value.TerminalOnly)
-		}
-		for _, target := range value.Targets {
-			fmt.Fprintf(stdout, "%s on %s: terminal %s", displaytext.SingleLine(target.Name), displaytext.SingleLine(target.Label), target.Terminal)
-			if target.WillInterrupt(value.TerminalOnly) {
-				fmt.Fprint(stdout, ", interruption "+target.Interrupt)
-			}
-			fmt.Fprintln(stdout)
-		}
-		if value.Failure != nil {
-			reportFailure(stderr, *value.Failure, command.request, command.machines)
-		}
-		if value.CleanupFailure != nil {
-			fmt.Fprintf(stderr, "former parent registration could not be cleared (%s)\n", value.CleanupFailure.Code)
-		}
-		for _, fence := range value.FenceFailures {
-			fmt.Fprintf(stderr, "%s on %s: could not confirm close fence release (%s)\n",
-				displaytext.SingleLine(fence.Name), displaytext.SingleLine(fence.Label), fence.Failure.Code)
 		}
 	case "group":
 		fmt.Fprintln(stdout, "target: "+targetText(command.request, command.machines))

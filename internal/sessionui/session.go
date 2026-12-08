@@ -442,8 +442,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.onExactClose(message)
 	case branchClosedMsg:
 		command = tea.Batch(m.readRail(nil), m.onBranchClosed(message))
-	case branchPreviewMsg:
-		command = m.onPreview(message)
 	case searchMsg:
 		command = m.onSearch(message)
 	case createTrustResponse:
@@ -556,13 +554,6 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	}
 	if !result.OK && index >= 0 {
 		m.invalidateAccess(message.machine, result.Error)
-	}
-	if operation == "set-parent" || operation == "settle-parent" {
-		m.completeParent(message.operation, message.subject, result)
-		if operation == "settle-parent" && result.OK {
-			return m.refresh(true)
-		}
-		return m.refreshMutation(index)
 	}
 	if !result.OK {
 		m.onActionFailure(message.operation, operation, message.subject, result.Error)

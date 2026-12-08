@@ -39,12 +39,6 @@ type branchDialog struct {
 	reader      *passageView
 }
 
-type branchPreviewMsg struct {
-	dialog  *branchDialog
-	plan    fleetclient.ClosePlan
-	failure *fleetclient.Failure
-}
-
 type branchClosedMsg struct {
 	dialog *branchDialog
 	report fleetclient.CloseReport
@@ -77,46 +71,6 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 	}
 	m.fold = fold{kind: foldBranch, branch: d}
 	return d
-}
-
-func (m *model) onPreview(msg branchPreviewMsg) tea.Cmd {
-	d := msg.dialog
-	if d.phase != closeChecking {
-		return nil
-	}
-	if msg.failure == nil && len(msg.plan.Targets) == 0 {
-		msg.failure = fleetclient.Failed("BranchChanged", "not_sent").Error
-	}
-	if msg.failure == nil {
-		root := msg.plan.Targets[len(msg.plan.Targets)-1]
-		if root.Managed != d.actor || !root.Ref.SessionEqual(d.request.Ref) || d.terminal == nil && root.Ref != d.request.Ref {
-			msg.failure = fleetclient.Failed("TerminalTargetChanged", "not_sent").Error
-		}
-	}
-	if msg.failure != nil {
-		failure := *msg.failure
-		failure.Dispatch = "not_sent" // preview only reads
-		return m.onBranchClosed(branchClosedMsg{d, fleetclient.CloseReport{Failure: &failure}})
-	}
-	d.plan = &msg.plan
-	if len(msg.plan.Targets) == 1 {
-		return m.dispatchClose(d)
-	}
-	if m.closing == d {
-		m.closing = nil
-		if m.fold.branch == d {
-			m.busy = false
-		}
-	}
-	if d.here(m) {
-		d.phase = closeAskAll
-	} else {
-		d.phase = closeSettled
-		if m.fold.branch == d {
-			m.fold = fold{}
-		}
-	}
-	return nil
 }
 
 func (d *branchDialog) here(m *model) bool {
@@ -223,33 +177,9 @@ func (m *model) branchKeys() []key {
 		act: func(m *model) tea.Cmd {
 			m.busy = true
 			m.closing = d
-			if d.lifecycle != nil {
-				return m.sendExactClose(d)
-			}
-			if d.phase == closeAskAll {
-				return m.dispatchClose(d)
-			}
-			d.phase = closeChecking
-			client, ctx := m.client, m.ctx
-			return func() tea.Msg {
-				if d.terminal != nil {
-					plan, failure := client.PreviewTerminalClose(ctx, *d.terminal)
-					return branchPreviewMsg{d, plan, failure}
-				}
-				plan, failure := client.PreviewClose(ctx, d.request)
-				return branchPreviewMsg{d, plan, failure}
-			}
+			return m.sendExactClose(d)
 		},
 	})
-}
-
-func (m *model) dispatchClose(d *branchDialog) tea.Cmd {
-	d.phase = closeSending
-	if current := m.rail.visit; current != nil && slices.ContainsFunc(d.plan.Targets, func(t fleetclient.CloseTarget) bool { return t.Ref.SessionEqual(current.ref) }) {
-		m.rail.closing = &closingVisit{visit: current, proposal: d}
-	}
-	client, ctx, plan := m.client, m.ctx, *d.plan
-	return func() tea.Msg { return branchClosedMsg{d, client.ConfirmClose(ctx, plan)} }
 }
 
 func (m *model) cancelBranch() tea.Cmd {

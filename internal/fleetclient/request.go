@@ -47,6 +47,7 @@ type Request struct {
 	TrustVerb        string
 	TrustLaunchID    string
 	ID               string
+	LaunchEnrollment string
 	AnswerActionID   string
 	Epoch            string
 	Mode             string
@@ -83,12 +84,10 @@ type Request struct {
 	LiveParent       *api.LiveTarget
 	ShellSource      *api.LiveTarget
 	Parent           *api.SessionRef // exact selection, independent of pane
-	ParentEdit       *api.ParentEdit
-	ParentGrant      *api.ParentGrant
-	ParentHandle     string     // explicit CLI selection to resolve
-	Ref              Reference  // the exact captured target; zero means resolve Handle
-	ReplyTo          Reference  // an explicit return destination
-	PeerSource       PeerSource // automatic return destination
+	ParentHandle     string          // explicit CLI selection to resolve
+	Ref              Reference       // the exact captured target; zero means resolve Handle
+	ReplyTo          Reference       // an explicit return destination
+	PeerSource       PeerSource      // automatic return destination
 	ReplyAddress     ReplyAddress
 	Kind             LaunchKind
 	Profile          string

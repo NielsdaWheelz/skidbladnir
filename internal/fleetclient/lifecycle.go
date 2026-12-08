@@ -278,10 +278,13 @@ func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, dest
 	return admission, nil
 }
 
-func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in api.AgentLaunchRequest, parent *api.LiveTarget, observe bool) Result {
+func (c *Client) launchIndependent(ctx context.Context, host peer, id, enrollment string, in api.AgentLaunchRequest, parent *api.LiveTarget, observe bool) Result {
 	caps, err := c.LifecycleCapabilities(ctx, host.Machine)
 	if err != nil {
 		return reviewFailure(err)
+	}
+	if enrollment != "" && caps.Enrollment != enrollment {
+		return Failed("machine_enrollment_changed", "not_sent")
 	}
 	key, scoped := api.ParseOperationKey(id)
 	if !scoped {

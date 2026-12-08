@@ -26,22 +26,12 @@ type exactCloseMsg struct {
 }
 
 func (m *model) bindCloseSelection(d *branchDialog) error {
-	pinned := d.terminal != nil && d.terminal.Live != nil || d.reader != nil && d.reader.live != nil
-	if visit := m.rail.visit; visit != nil && visit.live != nil && visit.ref.SessionEqual(d.request.Ref) && m.rail.state.StageKeys {
-		pinned = true
-	}
 	i := m.peerIndex(d.request.Ref.Machine)
 	if i < 0 {
-		if pinned {
-			return errors.New("session changed · reopen")
-		}
-		return nil
+		return errors.New("session changed · reopen")
 	}
 	peer := m.peers[i]
 	row := m.rowForReference(d.request.Ref)
-	if peer.Current == nil && peer.LifecycleAuthority == nil && (row == nil || len(row.Session.LiveTargets) == 0) && !pinned {
-		return nil
-	}
 	if row == nil || peer.LifecycleAuthority == nil {
 		return errors.New("session changed · reopen")
 	}
