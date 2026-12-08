@@ -20,9 +20,11 @@ type NativeFirstInputOrigin struct {
 	Scope      string
 	Boot       string
 	Subscriber string
+	Settings   agynative.EffectiveSettings
 }
 
 var ErrNativeFirstInputNotSent = errors.New("the terminal received no first input")
+var ErrNativeSettingsChanged = errors.New("the native agent selected different launch settings")
 
 func (m *Manager) nativeFirstInputBirth(target api.LiveTarget, key api.OperationKey) (agentBirth, api.Target, error) {
 	binding, owned := target.Binding.(api.OwnedBinding)
@@ -70,6 +72,14 @@ func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarge
 		if !ok || !sample.Ready() || sample.StarterSubscriber() == "" {
 			return NativeFirstInputOrigin{}, false, nil
 		}
+		settings := sample.EffectiveSettings()
+		if settings.ModelID == "" {
+			return NativeFirstInputOrigin{}, false, nil
+		}
+		if birth.Settings.Model != nil && *birth.Settings.Model != settings.ModelID ||
+			birth.Settings.Effort != nil && *birth.Settings.Effort != settings.Effort {
+			return NativeFirstInputOrigin{}, false, ErrNativeSettingsChanged
+		}
 		if sample.Status.ConversationID != "" {
 			return NativeFirstInputOrigin{}, false, ErrTerminalTargetChanged
 		}
@@ -89,14 +99,15 @@ func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarge
 			return NativeFirstInputOrigin{}, false, ErrTerminalTargetChanged
 		}
 		scope, err := agentruntime.ActiveAntigravityScope(profile)
-		if err != nil || scope != birth.Account {
+		if err != nil || scope != birth.Account || birth.Settings.RouteDigest != launchRouteDigest(api.LaunchNative, profile, scope, "") {
 			return NativeFirstInputOrigin{}, false, ErrTerminalTargetChanged
 		}
 		boot, err := process.BootIdentity()
 		if err != nil {
 			return NativeFirstInputOrigin{}, false, err
 		}
-		return NativeFirstInputOrigin{PID: pid, Start: front.StartIdentity, Home: home, Scope: scope, Boot: boot, Subscriber: api.BriefSHA256(sample.StarterSubscriber())}, true, nil
+		return NativeFirstInputOrigin{PID: pid, Start: front.StartIdentity, Home: home, Scope: scope, Boot: boot,
+			Subscriber: api.BriefSHA256(sample.StarterSubscriber()), Settings: settings}, true, nil
 	}
 	want, ready, err := origin()
 	if err != nil || !ready {
@@ -104,7 +115,10 @@ func (m *Manager) SendNativeFirstInput(ctx context.Context, target api.LiveTarge
 	}
 	err = m.tmux.SubmitFirstPrompt(ctx, *owner, string(want.Start), text, key.Incarnation, func() error {
 		current, ready, err := origin()
-		if err != nil || !ready || current != want {
+		if err != nil {
+			return err
+		}
+		if !ready || current != want {
 			return ErrTerminalTargetChanged
 		}
 		return claim(want)
@@ -143,11 +157,13 @@ func (m *Manager) BindNativeFirstInput(ctx context.Context, target api.LiveTarge
 	defer m.release()
 	birth, address, err := m.nativeFirstInputBirth(target, key)
 	if err != nil || !api.ValidUUID(conversation.Thread) || !conversation.MatchesAccount(birth.Provider, birth.Account) ||
-		origin.Scope != birth.Account || origin.Boot == "" || origin.PID != birth.FirstInputRoot.PID || origin.Start != birth.FirstInputRoot.Start {
+		origin.Scope != birth.Account || origin.Settings.ModelID == "" || origin.Boot == "" ||
+		origin.PID != birth.FirstInputRoot.PID || origin.Start != birth.FirstInputRoot.Start {
 		return errWriterUnavailable
 	}
 	if birth.Conversation != nil {
-		if !birth.matchesConversation(conversation) || birth.ResumeThread != conversation.Thread {
+		if !birth.matchesConversation(conversation) || birth.ResumeThread != conversation.Thread ||
+			birth.Settings.NativeAGYSettings == nil || *birth.Settings.NativeAGYSettings != origin.Settings {
 			return errWriterUnavailable
 		}
 		return nil
@@ -165,6 +181,7 @@ func (m *Manager) BindNativeFirstInput(ctx context.Context, target api.LiveTarge
 		return err
 	}
 	birth.Conversation, birth.ResumeThread = &conversation, conversation.Thread
+	birth.Settings.NativeAGYSettings = &origin.Settings
 	return m.writeBirth(birth)
 }
 

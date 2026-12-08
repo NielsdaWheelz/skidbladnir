@@ -262,6 +262,12 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		CommandDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(command))),
 		RouteDigest:   launchRouteDigest(api.LaunchNative, profile, b.Account, routeThread),
 	}
+	if activeOwner && original != nil {
+		b.Settings.NativeAGYSettings = original.NativeAGYSettings
+		if b.Settings.NativeAGYSettings == nil {
+			return refuse("original_launch_settings_unverified")
+		}
+	}
 	if original != nil && !original.matches(*b.Settings) {
 		return refuse("original_launch_settings_changed")
 	}
@@ -438,7 +444,7 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *
 			// Stock can publish the requested UUID before loading its account,
 			// model or composer. The UUID alone is not an opened receiver.
 			sample, ok := agynative.Read(target.IdentityToken, target.PaneID, f.PID, f.StartIdentity)
-			if !ok || !sample.Ready() {
+			if !ok || !sample.Ready() || b.Settings.NativeAGYSettings == nil || sample.EffectiveSettings() != *b.Settings.NativeAGYSettings {
 				return b.Receipt
 			}
 		}
