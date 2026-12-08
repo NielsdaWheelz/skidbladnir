@@ -12,8 +12,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import Any
 
 from ._acp import AcpConnection, AcpRequest, AcpResponseError
 from ._antigravity_history import begin_prompt, prompt_outcome
@@ -27,16 +26,15 @@ from .worker import Outcome
 
 MANAGED_SETTINGS_DIRECTORY = "skid-managed"
 _IMAGE_FRAME_LIMIT = 16 << 20
-type ToolPermission = Literal["strict", "request-review"]
 
 
 def _object(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _check_policy(settings_path: Path, cwd: Path | None, grant: str) -> ToolPermission:
+def _funding_settings(path: Path) -> dict[str, Any]:
     try:
-        settings = json.loads(settings_path.read_bytes())
+        settings = json.loads(path.read_bytes())
     except FileNotFoundError:
         raise LaunchRefused("settings_missing") from None
     except (OSError, ValueError):
@@ -52,12 +50,16 @@ def _check_policy(settings_path: Path, cwd: Path | None, grant: str) -> ToolPerm
         or settings.get("allowNonWorkspaceAccess") is True
     ):
         raise LaunchRefused("subscriber_funding_unverified")
+    return settings
+
+
+def _check_policy(settings_path: Path, cwd: Path | None, grant: str) -> None:
+    settings = _funding_settings(settings_path)
     trusted = settings.get("trustedWorkspaces")
-    permission = settings.get("toolPermission")
     if (
         grant != "interactive-profile"
         or settings.get("enableTerminalSandbox") is not True
-        or permission not in ("strict", "request-review")
+        or settings.get("toolPermission") not in ("strict", "request-review")
         or not isinstance(trusted, list)
         or any(not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path
                for path in trusted)
@@ -65,7 +67,6 @@ def _check_policy(settings_path: Path, cwd: Path | None, grant: str) -> ToolPerm
         raise LaunchRefused("unsupported_grant")
     if cwd is not None and str(cwd.resolve(strict=True)) not in trusted:
         raise LaunchRefused("workspace_untrusted")
-    return permission
 
 
 def check_interactive_settings(home: Path, cwd: Path | None) -> None:
@@ -100,7 +101,7 @@ class AntigravityWorker:
 
     def __init__(
         self, acp: AcpConnection, session: SessionInteraction, cwd: Path, home: Path, settings: Path,
-        grant: str, permission: ToolPermission,
+        grant: str,
     ) -> None:
         self._acp = acp
         self.session = session
@@ -108,7 +109,6 @@ class AntigravityWorker:
         self._home = home
         self._settings = settings
         self._grant = grant
-        self._permission = permission
         self.review_workspace = str(cwd)
         self.thread_id = ""
         self.model = ""
@@ -144,8 +144,6 @@ class AntigravityWorker:
             "model": self.model,
             "effort": self.effort,
             "model_provider": "oauth-personal",
-            "sandbox": "terminal",
-            "approval_policy": self._permission,
             "image_input": self._image_input,
             "session_close": self._session_close,
         }
@@ -486,23 +484,19 @@ class AntigravityWorker:
             operation="request.answer", request_id=request.key, choices=choices,
         )
         try:
-            self._check_workspace()
+            _check_policy(self._settings, self._cwd, self._grant)
         except (LaunchRefused, OSError):
             await request.respond(cancelled)
             raise ProtocolDefect("Antigravity launch authority changed") from None
         await request.respond({"outcome": {"outcome": "selected", "optionId": choice}})
         self.session.answer_submitted(request.key)
 
-    def _check_workspace(self) -> None:
-        if _check_policy(self._settings, self._cwd, self._grant) != self._permission:
-            raise LaunchRefused("workspace_policy_changed")
-
     async def run(self, text: Input, admitted: Callable[[str, str], None], action: str) -> Outcome:
         if self.busy() or not self.connected:
             return Outcome("failed", "busy" if self.busy() else "unavailable")
         self.validate_input(text, "send")
         try:
-            self._check_workspace()
+            _check_policy(self._settings, self._cwd, self._grant)
         except (LaunchRefused, OSError):
             return Outcome("failed", "provider_refused")
         prompt = [{"type": "text", "text": text.text if isinstance(text, ComposedInput) else text}]
@@ -595,44 +589,33 @@ async def open_antigravity(
     ):
         raise LaunchRefused("subscriber_funding_unverified")
     cli_data = home / ".gemini/antigravity-cli"
-    settings = (
-        cli_data / MANAGED_SETTINGS_DIRECTORY / "settings.json"
-        if expected_account is None else cli_data / "settings.json"
-    )
-    workspace = cwd.resolve(strict=True)
-    permission = _check_policy(settings, workspace, grant)
+    cli_options = ()
+    if expected_account is None:
+        cli_data /= MANAGED_SETTINGS_DIRECTORY
+        cli_options = ("--cli_dir_name", MANAGED_SETTINGS_DIRECTORY)
+    settings = cli_data / "settings.json"
+    _check_policy(settings, cwd, grant)
     with executable.open("rb") as native:
         if hashlib.file_digest(native, "sha256").hexdigest() != executable_sha256:
             raise LaunchRefused("unqualified_executable")
-    # Stock keeps login and history in app data. Only the settings are per visit.
-    with TemporaryDirectory(dir=cli_data, prefix="skid-visit-") as directory:
-        visit = Path(directory)
-        (visit / "settings.json").write_text(json.dumps({
-            "auth": {"type": "oauth-personal"},
-            "useG1Credits": False,
-            "enableTerminalSandbox": True,
-            "toolPermission": permission,
-            "trustedWorkspaces": [str(workspace)],
-        }), encoding="utf-8")
-        process = await ManagedProcess.spawn(
-            (str(executable), "acp", "--stdio", "--sandbox", "--gemini-dir", str(home / ".gemini"),
-             "--app-data-dir", "antigravity-cli", "--include-default-customizations=false",
-             "--cli_dir_name", visit.name),
-            cwd=cwd, environment={
-                "HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-                "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "BROWSER": "/usr/bin/false",
-            },
-            limits=ProcessLimits(max_stderr_bytes=64 << 10, termination_grace_seconds=2.0),
-            stdout_line_limit=_MAX_FINAL_TEXT_BYTES,
-        )
-        acp = AcpConnection(process)
-        worker = AntigravityWorker(acp, session, cwd, home, settings, grant, permission)
-        async with acp.listen(on_notification=worker.on_notification, on_request=worker.on_request):
-            try:
-                async with asyncio.timeout(90):
-                    await worker.open(expected_account, tier, model, effort, resume)
-            except (AcpResponseError, ProtocolDefect, OSError, TimeoutError, ValueError):
-                raise LaunchRefused("provider_unavailable") from None
-            if session.bind_native_view:
-                session.bind_native_view(worker.thread_id)
-            yield worker
+    process = await ManagedProcess.spawn(
+        (str(executable), "acp", "--stdio", "--sandbox", "--gemini-dir", str(home / ".gemini"),
+         "--app-data-dir", "antigravity-cli", "--include-default-customizations=false", *cli_options),
+        cwd=cwd, environment={
+            "HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "BROWSER": "/usr/bin/false",
+        },
+        limits=ProcessLimits(max_stderr_bytes=64 << 10, termination_grace_seconds=2.0),
+        stdout_line_limit=_MAX_FINAL_TEXT_BYTES,
+    )
+    acp = AcpConnection(process)
+    worker = AntigravityWorker(acp, session, cwd, home, settings, grant)
+    async with acp.listen(on_notification=worker.on_notification, on_request=worker.on_request):
+        try:
+            async with asyncio.timeout(90):
+                await worker.open(expected_account, tier, model, effort, resume)
+        except (AcpResponseError, ProtocolDefect, OSError, TimeoutError, ValueError):
+            raise LaunchRefused("provider_unavailable") from None
+        if session.bind_native_view:
+            session.bind_native_view(worker.thread_id)
+        yield worker
