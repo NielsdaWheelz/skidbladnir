@@ -88,12 +88,12 @@ type toggle int     // none, keepFullHistory, compactFirst, cancelFresh
 type draftScope int // main, note
 ```
 
-first match wins. the order is `submit`'s today. typed commands are classified before any mode gate, as they are now.
+first match wins. typed commands are classified before any mode gate. the fitted address is the final admission gate for a fresh enter or tab. a send already admitted before an editor settlement rechecks the semantic contract and its exact context, not the dimensions of a later frame.
 
 | # | condition | variant |
 |---|---|---|
 | 1 | child scope | child. enter calls `submitChild`, which the child form names. tab does nothing |
-| 2 | `sending`, or a provider switch | inFlight |
+| 2 | `sending`, a provider switch, or a frozen editor transfer | inFlight |
 | 3 | a delivery is recorded locally | ready, enter checkDelivery |
 | 4 | in main scope an editor conflict, unknown revision, wait revision or claimed pending edit | conflicts and unknown outcomes are blocked, with the verified recovery when available. a known settlement or a send waiting for the editor is inFlight |
 | 5 | the page is not current | detached |
@@ -133,9 +133,9 @@ claude can hold a steer for its next turn. the designer states that in the steer
 
 **compaction answer.** offers come from claude, only while idle. `keepFullHistory` becomes `map[api.ReviewThreadRef]compactionAnswer{item string; keep, chosen bool}`.
 
-- **kept.** a keyed answer applies only to its exact item. without one, either the shared answer or the view's own appearance can keep history. when the shared item has advanced beyond the view's offer, keep history.
-- **appearance.** after the accepted page and the editor's draft have both been adopted, note if the new offer differs from this view's previous offer. a reconnect and a return both count. the view latches whether a main or note draft holds text or files. leave a keyed answer for this item alone. an automatic answer for the same item can only move from compact to keep.
-- **option+c** records `{item, keep: !kept, chosen: true}`.
+- **kept.** a shared keyed answer applies only to its exact item. without one, either the shared answer or the view's own exact-item latch can keep history. when the shared item has advanced beyond the view's offer, keep history.
+- **appearance.** after the accepted page and the editor's draft have both been adopted, note if the new offer differs from this view's previous offer. a reconnect and a return both count. the view latches whether a main or note draft holds text or files, including files in a pending transfer. leave a keyed answer for this item alone. an automatic answer for the same item can only move from compact to keep.
+- **option+c** records `{item, keep: !kept, chosen: true}`. an explicit keep also sets the local latch. an exact keyed compact overrides that latch without clearing it. if the shared authorization is replaced, the view can still keep a draft that needed protection.
 
 the appearance test reads the page's `ResumeCompaction`, never `returnCompaction`, whose result varies with the draft.
 
@@ -168,7 +168,7 @@ paint, direction and seed change. the picker's state, `refreshModel`, `observeMo
 ## layout and floor
 
 - stage minimum stays 6 rows by 12 columns. lip from 24 rows. draft rows are at most `max(1, rows/3 − lip − 1 − attachment rows)`. `movePrompt` uses the same constant measure.
-- address fit, in order: drop phrases after enter's from the end; shorten the selection through `fitSelection` within `min(32, width/2)` cells; drop the selection; cut enter's phrase with `…`.
+- address fit, in order: drop phrases after enter's from the end; shorten the selection through `fitSelection` within `min(32, width/2)` cells; drop the selection; cut enter's phrase with `…`. a dropped tab binding does nothing. at six rows the temporary pasted-file invitation yields to the heading and draft when the picker is open. no contents are discarded.
 - plain path: no fill; rail and lip take role pigments. `NO_COLOR`: glyphs and words.
 - floor: `shift+enter newline · ctrl+g commands · ctrl+f find · ctrl+↑ messages`, then today's leave hint, rank-dropped from the end. note scope leads with `esc main draft`. other focuses keep today's `footerHint` words. the triage `ctrl+z` prefix and the figure title target stay. if the narrow floor cannot keep both its first complete key and `f2 issues`, keep the key. the issue binding still works. the right slot keeps one reading: `draft kept · n lines` while an answer panel covers the composer.
 - the model label and its pointer target, and the use-suggestion target, move to the address row.
@@ -188,7 +188,7 @@ one small pr per lane, in this order: 2 and 5 at any time; 1, then 3, then 4, th
 
 **deleted in the same cut.** `deliveryHints`; `composerFrame` and its tag; the editor branch of `footerHint`; the model fitting in `keysLine` and `passageKeys.clickable`; the placeholder; painted carets; forge and both half-block lips in the composer; `modelPanel`; the boolean keep map; `submitSideChat`'s `mode`; the three separate `/goal` and `/compact` classifications.
 
-**size.** report added and deleted lines and branches per lane. the fivefold aim applies to decision logic that exists twice today: `deliveryHints`, `submit`'s gates, the frame tag, the footer branch. the whole cut should be net negative in `internal/sessionui`.
+**size.** report added and deleted lines and branches per lane. the fivefold aim applies to decision logic that exists twice today: `deliveryHints`, `submit`'s gates, the frame tag, the footer branch. the whole cut should be net negative in `internal/sessionui`. [the size gate remains open](issues/managed-composer-size.md).
 
 ## acceptance
 
@@ -222,7 +222,9 @@ from `docs/models` run `java -cp tla2tools.jar tlc2.TLC -config ComposerContract
 
 the model abstracts typing during a delivery, note and child scopes, attachments, typed commands and the picker. real bytes, cursor placement, provider truth and timing are live obligations.
 
-[two-view model](models/ComposerCompactionViews.tla) · [config](models/ComposerCompactionViews.cfg). tlc exhausted **2,460 states** at depth 12 on macbook. [shared answer alone](models/ComposerCompactionViewsSharedOnly.cfg) violates consent. a second view can advance and then restore an item while the first still holds text begun before it appeared. the local appearance latch covers that gap without keeping a history of offers.
+[two-view model](models/ComposerCompactionViews.tla) · [config](models/ComposerCompactionViews.cfg). tlc exhausted **5,568 states** at depth 15 on macbook. [shared answer alone](models/ComposerCompactionViewsSharedOnly.cfg) violates `Consent`. [no local latch for a keyed keep](models/ComposerCompactionViewsLostKey.cfg) violates `KeyedKeep`. a second view can advance and then restore an item while the first still holds the original draft. the view retains one exact item, with no history of offers.
+
+[settlement model](models/ComposerSettlement.tla) · [config](models/ComposerSettlement.cfg). tlc exhausted **46 states** at depth 9 on macbook. [retaining intent on conflict](models/ComposerSettlementRetainIntent.cfg) violates `FreshConsent` in five states. enter authorizes a send, the editor conflicts, and reapplying the draft releases an old send without enter. the conflict drops the intent, not the draft.
 
 ## changes accepted
 
@@ -244,8 +246,11 @@ the owner accepted each on 2026-12-08.
 - the answer is decided when the page is accepted. a key typed in the same frame as an appearing offer can begin a draft under a verb not yet painted. the verb is on screen from that frame on.
 - a begun draft sends the full history under an offer the person never answered: a larger turn, nothing lost. this includes a draft begun under `enter compact and send` when a reconnect drops and restores the offer: the verb becomes `enter send`.
 - two views of one conversation share a keyed answer. a view can keep automatically if another view has moved the shared answer on. this may retain extra history, but cannot compact a begun draft.
+- a detached or unsettled editor does not let option+c change an armed fresh context. the key returns when the composer can name the change again.
 - skid overrides the terminal's cursor shape and colour while the composer has the keys. other text fields keep a painted caret. see [painted carets](issues/painted-carets.md).
 - the open picker takes two more rows from the transcript.
+- a narrow address can drop tab. widen the pane to use it when enter takes the available room. the same fit decides what tab can do.
+- a foreground composer reads pages on the existing 100 ms active cadence, including when the transcript is scrolled. this trades extra reads for faster verb feedback. background readers retain the existing cadence.
 - after the cut nothing guards the contract's seventeen rows against regression but review and the model. the model covers the answer and the single projection, not the rows.
 - a provider that lists efforts out of order inverts the bars. J8 is the gate; the fix would belong to that provider's adapter.
 
