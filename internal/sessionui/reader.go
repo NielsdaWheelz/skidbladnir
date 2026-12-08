@@ -1,7 +1,6 @@
 package sessionui
 
 import (
-	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -441,17 +440,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	}
 	if d := m.fold.branch; d != nil && d.reader != nil && d.reader == p {
-		switch input := message.(type) {
+		switch message.(type) {
 		case tea.KeyPressMsg:
 			if !m.busy {
-				for _, entry := range m.branchKeys() {
-					if slices.Contains(entry.keys, input.String()) {
-						if entry.refusal(m) != "" {
-							return nil, true
-						}
-						return entry.act(m), true
-					}
-				}
 				return m.cancelBranch(), true
 			}
 			return nil, true

@@ -21,6 +21,7 @@ var ErrEarlyConfirm = errors.New("early y received · release y and reopen close
 type ReviewStroke struct {
 	Question uint64
 	Key      string
+	LegacyY  bool // its wire encoding cannot distinguish a press from a repeat
 }
 
 // ReviewInput follows a single tty across its handoff. Its methods require
@@ -106,6 +107,7 @@ func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(Re
 		}
 		first = false
 		key := ""
+		legacyY := false
 		switch t.kind {
 		case focusOut:
 			r.blurred, r.question, grant = true, 0, 0
@@ -118,22 +120,22 @@ func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(Re
 			if pressed == "y" {
 				// A raw byte, modifyOtherKeys, or CSI-u without an event
 				// type can repeat with exactly the same wire representation.
-				legacy := !explicitPress(t.wire)
+				legacyY = !explicitPress(t.wire)
 				if work {
 					ordinal := r.workY.Add(1)
-					if legacy {
+					if legacyY {
 						r.lastPlainY = ordinal
 					}
-				} else if legacy && q == 0 {
+				} else if legacyY && q == 0 {
 					r.earlyY = true
 				}
 			}
-			if !r.earlyY && q != 0 && q == r.question && !r.blurred {
+			if !r.earlyY && !r.blurred && (pressed == "n" || pressed == "esc" || q != 0 && q == r.question) {
 				key = pressed
 			}
 		}
 		if key != "" && emit != nil {
-			emit(ReviewStroke{Question: q, Key: key})
+			emit(ReviewStroke{Question: q, Key: key, LegacyY: legacyY})
 		}
 		return false
 	})
@@ -231,6 +233,7 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 	// loop. No grant, including a fragmented key's grant, crosses that join.
 	r.fragment, r.question = 0, 0
 	var lastQuestion uint64
+	readHere := false
 	fd := int(tty.Fd())
 	defer func() {
 		err = errors.Join(err, drainTTY(context.WithoutCancel(ctx), fd, r.discard))
@@ -257,6 +260,7 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 			lastQuestion, r.question = q, 0
 			blur := false
 			err := drainTTY(ctx, fd, func(data []byte) {
+				readHere = true
 				r.scan(data, 0, func(s ReviewStroke) {
 					blur = blur || s.Key == "blur"
 					emit(s)
@@ -281,7 +285,8 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 			return err
 		}
 		if n == 0 {
-			if r.fragment != 0 && r.fragment == r.question && bytes.Equal(r.keys.framing, []byte{0x1b}) && !time.Now().Before(r.keys.deadline) {
+			// A lone escape inherited from work may still begin a paste.
+			if readHere && !r.blurred && r.fragment == r.question && bytes.Equal(r.keys.framing, []byte{0x1b}) && !time.Now().Before(r.keys.deadline) {
 				r.keys.flushFraming()
 				emit(ReviewStroke{Question: r.fragment, Key: "esc"})
 			}
@@ -289,6 +294,7 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 		}
 		n, err = unix.Read(fd, buf[:])
 		if n > 0 {
+			readHere = true
 			r.scan(buf[:n], r.question, emit)
 		}
 		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {

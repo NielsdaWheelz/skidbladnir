@@ -165,7 +165,7 @@ func (m *model) press(entry key) tea.Cmd {
 func (m *model) closeFold() {
 	for m.fold.kind != foldNone {
 		if m.fold.branch != nil {
-			m.fold = fold{}
+			m.leaveClose()
 			return
 		}
 		entries := m.keys()
@@ -225,7 +225,7 @@ func (m *model) keys() []key {
 	case m.fold.kind == foldQuota:
 		entries = m.quotaDetailKeys()
 	case m.fold.kind == foldBranch:
-		entries = m.branchKeys()
+		return nil
 	case m.fold.kind == foldConfirm:
 		entries = []key{
 			{keys: []string{"y"}, show: "y", label: "send", rank: 1,

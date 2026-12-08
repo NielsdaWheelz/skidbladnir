@@ -88,14 +88,31 @@ func (d *branchDialog) here(m *model) bool {
 }
 
 type closeReviewAccepted struct {
-	dialog *branchDialog
-	plan   *api.ClosePlan
-	key    api.OperationKey
+	dialog   *branchDialog
+	plan     *api.ClosePlan
+	key      api.OperationKey
+	origin   navBinding
+	reply    chan<- bool
+	canceled <-chan struct{}
 }
 
 func (m *model) acceptCloseReview(review closeReviewAccepted) {
 	d := review.dialog
-	if m.closeInput != d || d.phase == closeSending {
+	current := m.closeInput == d && d.phase == closeLoading && d.here(m)
+	switch origin := review.origin.(type) {
+	case navNative:
+		current = current && m.currentPaneBinding() == origin
+	case navManaged:
+		current = current && m.samePaneReader(origin)
+	}
+	// The sender and the tty owner must both accept this handoff. Once they
+	// rendezvous, later view loss cannot revoke the admitted effect.
+	select {
+	case review.reply <- current:
+		if !current {
+			return
+		}
+	case <-review.canceled:
 		return
 	}
 	d.lifecycle.plan, d.lifecycle.key, d.phase = review.plan, review.key, closeSending
@@ -134,6 +151,10 @@ func (m *model) previewClose(d *branchDialog) tea.Cmd {
 		hosts[peer.Machine] = peer.Label
 	}
 	client, target, key, name, input, released := m.client, d.lifecycle.target, d.lifecycle.key, d.name, d.input, d.released
+	var origin navBinding
+	if d.reader != nil || d.native != nil {
+		origin = m.currentPaneBinding()
+	}
 	done := make(chan closeReviewFinished, 1)
 	m.navOutput.lendingFocus.Store(true)
 	tty.done.Go(func() {
@@ -145,8 +166,15 @@ func (m *model) previewClose(d *branchDialog) tea.Cmd {
 		m.navOutput.lendingFocus.Store(false)
 		result := CloseReviewResult{Err: err}
 		if err == nil {
-			result = reviewTerminalClose(ctx, client, target, key, name, hosts, tty.input, tty.output, input, func(plan *api.ClosePlan, effect api.OperationKey) {
-				tty.program.Send(closeReviewAccepted{dialog: d, plan: plan, key: effect})
+			result = reviewTerminalClose(ctx, client, target, key, name, hosts, tty.input, tty.output, input, func(plan *api.ClosePlan, effect api.OperationKey) bool {
+				decision := make(chan bool)
+				tty.program.Send(closeReviewAccepted{dialog: d, plan: plan, key: effect, origin: origin, reply: decision, canceled: ctx.Done()})
+				select {
+				case admitted := <-decision:
+					return admitted
+				case <-ctx.Done():
+					return false
+				}
 			})
 		}
 		done <- closeReviewFinished{dialog: d, result: result}
@@ -171,7 +199,6 @@ func (m *model) finishCloseReview(msg closeReviewFinished) tea.Cmd {
 	}
 
 	m.inputTTY.reviewInput = d.input
-	m.inputTTY.reviewTail = d.input.ReturnToWork()
 	if err := errors.Join(m.inputTTY.restore(), result.RestoreErr); err != nil {
 		if result.Effect.Valid() {
 			state := "close receipt available"
@@ -194,10 +221,6 @@ func (m *model) finishCloseReview(msg closeReviewFinished) tea.Cmd {
 		return cmd
 	}
 	return m.onExactClose(exactCloseMsg{dialog: d, result: result.Receipt, err: result.Err})
-}
-
-func (m *model) branchKeys() []key {
-	return []key{{keys: []string{"n", "esc"}, show: "esc", label: "cancel", keep: true, act: (*model).cancelBranch}}
 }
 
 func (m *model) cancelBranch() tea.Cmd {
