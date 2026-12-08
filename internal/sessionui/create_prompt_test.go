@@ -31,9 +31,7 @@ func TestManagedAntigravityInitialDraftKeepsItsEnrolledDefaults(t *testing.T) {
 	prompt := &createPrompt{text: "hello"}
 	m := model{width: 100, height: 28, cursor: -1, client: client, ctx: t.Context(), fold: fold{kind: foldDraft},
 		peers: []fleetclient.Peer{{Label: host.Label, Machine: host.Handle, OK: true, Profiles: []api.Profile{profile}}},
-		form: createDraft{machine: host, directory: "/project", send: prompt,
-			launch: launchChoice{kind: fleetclient.LaunchAgent, mode: api.LaunchManaged, profile: profile.Key},
-		}}
+		form:  createDraft{send: prompt, createForm: createForm{machine: host, place: folder{path: "/project"}, target: agentTarget{profile.Key, api.LaunchManaged}}}}
 	m.rail.state.Stage.Width, m.rail.state.Stage.Height = 80, 24
 	if scope, _ := m.retainedScope(); scope.account != profile.ManagedAccountScope {
 		t.Fatalf("managed destination selected account %s", scope.account)

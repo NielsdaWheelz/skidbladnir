@@ -20,20 +20,20 @@ import (
 // The unsent message belongs to this form. Each selected model is a distinct
 // profile/account/model in the current machine's live catalogue.
 type createPrompt struct {
-	preview                              *attachmentPreview
-	fileRow                              int
-	captureCancel                        context.CancelFunc
-	windowPicker                         string
-	plainPaste                           bool
-	pasteSequence                        int
-	open, waiting, background, nextDraft bool
-	field, text, path, base              string
-	choices, selected                    []draftModel
-	row                                  int
-	files                                []*fleetclient.ReviewAttachmentFile
-	requests                             []fleetclient.Request
-	next                                 int
-	notice                               string
+	preview                   *attachmentPreview
+	fileRow                   int
+	captureCancel             context.CancelFunc
+	windowPicker              string
+	plainPaste                bool
+	pasteSequence             int
+	open, waiting, background bool
+	field, text, path, base   string
+	choices, selected         []draftModel
+	row                       int
+	files                     []*fleetclient.ReviewAttachmentFile
+	requests                  []fleetclient.Request
+	next                      int
+	notice                    string
 }
 
 type draftModel struct{ machine, profile, account, provider, model string }
@@ -241,7 +241,7 @@ func (m *model) acceptDraftPrompt(r draftPromptRead) tea.Cmd {
 			p.notice = "no ready profile reported models"
 		}
 	case len(r.requests) > 0:
-		p.requests, p.next = r.requests, 0
+		p.requests, p.next, p.notice = r.requests, 0, ""
 		return m.checkNextDraftWorkspace()
 	}
 	return nil
@@ -250,11 +250,21 @@ func (m *model) acceptDraftPrompt(r draftPromptRead) tea.Cmd {
 func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 	p := m.form.send
 	p.open = true
-	request, refusal, _ := m.draftRequest()
-	if refusal != "" {
+	if refusal := m.settleForCreate(); refusal != "" {
 		p.notice = refusal
 		return nil
 	}
+	request, refusal, field := m.draftRequest()
+	if refusal != "" {
+		p.open = false
+		return m.refuseForm(field, refusal)
+	}
+	return m.startInitialPrompt(request, background)
+}
+
+func (m *model) startInitialPrompt(request fleetclient.Request, background bool) tea.Cmd {
+	p := m.form.send
+	p.open = true
 	scope, _ := m.retainedScope()
 	if scope.provider == "" || m.form.retained != nil {
 		p.notice = "choose a new managed session"
@@ -291,7 +301,7 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 			}
 		}
 	}
-	if isolated && (m.form.scratch || strings.TrimSpace(p.base) == "") {
+	if isolated && (m.form.isScratch() || strings.TrimSpace(p.base) == "") {
 		p.notice = "choose a git project and a base branch for isolated models"
 		return nil
 	}
@@ -332,7 +342,7 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 			}
 		}
 	}
-	p.waiting, p.background, p.notice = true, background || isolated, ""
+	p.waiting, p.background, p.notice = true, background || isolated, "starting…"
 	base := strings.TrimSpace(p.base)
 	parent, client := m.ctx, m.client
 	return func() tea.Msg {
@@ -413,9 +423,7 @@ func (m *model) advanceSubmittedDraft(background bool) {
 	p.releaseFiles()
 	p.text, p.path, p.field, p.notice = "", "", "", ""
 	p.requests, p.selected = nil, nil
-	p.waiting, p.open = false, true
-	p.nextDraft = background
-	m.field = formCreate
+	p.waiting, p.open = false, !background
 	if !background {
 		p.field = "status"
 		p.row = 0
@@ -604,11 +612,7 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 		if status := m.draftLaunchStatus(); len(status) > 0 {
 			add("previous submission · "+status[len(status)-1], false)
 		}
-		if p.nextDraft {
-			add("next draft", true)
-		} else {
-			add("initial message", true)
-		}
+		add("initial message", true)
 		for _, text := range wrapped("ctrl-a attach · ctrl-t models · ctrl-g base", width) {
 			add(text, false)
 		}
@@ -634,7 +638,7 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 			}
 			add("isolated · "+strings.Join(labels, ", "), false)
 			add("base · "+cmp.Or(p.base, "choose with ctrl-g"), false)
-			if m.form.newWorktree {
+			if m.form.checkout().worktree {
 				if repos := m.form.worktreeRepos.selected(); len(repos) > 0 {
 					add("repos · "+strings.Join(repos, ", "), false)
 				}

@@ -24,6 +24,19 @@ func groupChoices(draft string, observed []group.Label) []groupChoice {
 	if err == nil {
 		query = canonical.String()
 	}
+	choices := make([]groupChoice, 0, len(observed)+2)
+	for _, label := range rankChoices(query, observed, group.Label.String) {
+		if !label.IsUnassigned() {
+			choices = append(choices, groupChoice{label: label})
+		}
+	}
+	if err == nil && !canonical.IsUnassigned() && !slices.Contains(observed, canonical) {
+		choices = append(choices, groupChoice{label: canonical, literal: true})
+	}
+	return append(choices, groupChoice{})
+}
+
+func rankChoices[T any](query string, choices []T, label func(T) string) []T {
 	fold := func(text string) string {
 		bytes := []byte(text)
 		for index, value := range bytes {
@@ -35,21 +48,17 @@ func groupChoices(draft string, observed []group.Label) []groupChoice {
 	}
 	folded := fold(query)
 	type match struct {
-		label group.Label
+		value T
 		rank  int
 	}
-	matches := []match{}
-	exact := false
-	for _, label := range observed {
-		if label.IsUnassigned() {
-			continue // offered once after all named choices
-		}
-		text := label.String()
+	matches := make([]match, 0, len(choices))
+	for _, choice := range choices {
+		text := label(choice)
 		value := fold(text)
 		rank := -1
 		switch {
 		case text == query:
-			rank, exact = 0, true
+			rank = 0
 		case value == folded:
 			rank = 1
 		case strings.HasPrefix(value, folded):
@@ -68,19 +77,15 @@ func groupChoices(draft string, observed []group.Label) []groupChoice {
 			}
 		}
 		if rank >= 0 {
-			matches = append(matches, match{label, rank})
+			matches = append(matches, match{choice, rank})
 		}
 	}
-	// ObservedGroups already owns label order; rank ties preserve it.
 	slices.SortStableFunc(matches, func(a, b match) int { return cmp.Compare(a.rank, b.rank) })
-	choices := make([]groupChoice, 0, len(matches)+2)
-	for _, match := range matches {
-		choices = append(choices, groupChoice{label: match.label})
+	ranked := make([]T, len(matches))
+	for i, match := range matches {
+		ranked[i] = match.value
 	}
-	if err == nil && !canonical.IsUnassigned() && !exact {
-		choices = append(choices, groupChoice{label: canonical, literal: true})
-	}
-	return append(choices, groupChoice{})
+	return ranked
 }
 
 func (m *model) groupChoices(draft string) []groupChoice {

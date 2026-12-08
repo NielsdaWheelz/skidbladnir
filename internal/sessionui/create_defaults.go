@@ -54,11 +54,10 @@ type defaultsRead struct {
 }
 
 func (m *model) newThreadCWD() string {
-	if m.form.scratch {
+	if m.form.isScratch() {
 		return ""
 	}
-	cwd, _, _ := parseDirectoryDraft(m.form.directory)
-	return cwd
+	return m.form.checkout().path
 }
 
 func (m *model) newThreadProfileLabel(key string) string {
@@ -75,7 +74,7 @@ func (m *model) newThreadProfileLabel(key string) string {
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 	v := m.form.defaults
 	if m.fold.kind != foldDraft || m.form.trust != nil || m.form.send != nil && m.form.send.open || v == nil || r.owner != v ||
-		v.host != m.form.machine.Handle || v.profile != m.form.launch.profile || v.cwd != m.newThreadCWD() {
+		v.host != m.form.machine.Handle || v.profile != m.form.agent().profile || v.cwd != m.newThreadCWD() {
 		return nil
 	}
 	if r.editor != nil {
@@ -119,7 +118,7 @@ var defaultEditorOrder = []int{0, 1, 6, 2, 3, 4, 5, 7}
 var defaultScopes = []string{"this launch", "project default", "machine default"}
 
 func (m *model) openNewThreadEditor() tea.Cmd {
-	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.launch.profile}
+	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.agent().profile}
 	m.form.defaults = v
 	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
@@ -187,7 +186,7 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 	switch e.field {
 	case 0:
 		scopes := []int{0, 1, 2}
-		if m.form.scratch {
+		if m.form.isScratch() {
 			scopes = []int{0, 2}
 		}
 		e.scope = cycleChoice(scopes, e.scope, dir)

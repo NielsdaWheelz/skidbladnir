@@ -115,9 +115,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 }
 
 func (m *model) rebuildFromPeers() {
-	if m.fold.kind == foldDraft && m.searchState != directorySearchIdle && !m.directoryAvailable() {
-		m.clearDirectorySearch()
-	}
+
 	m.rebuild()
 }
 
@@ -125,11 +123,8 @@ func (m *model) afterInventory(machine string) {
 	m.retireSavedMachine(machine)
 	m.rebuildFromPeers()
 	observed := fleetclient.ObservedGroups(m.peers)
-	m.groupSelection.retain(groupChoices(m.form.group, observed))
-	// A parent candidate is kept when inventory drops it, and reads unavailable.
-	// Parent text that matched nothing starts at the first session that now does.
-	if m.field == formParent && m.parentSelection.choice == nil {
-		m.startCandidate()
+	if m.fold.kind == foldDraft {
+		m.form.createForm = m.form.refreshPick(m.createWorld())
 	}
 	m.reconcileMetadata(machine, observed)
 }

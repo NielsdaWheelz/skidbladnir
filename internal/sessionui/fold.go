@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
@@ -23,7 +22,6 @@ const (
 	foldGroup
 	foldDraft
 	foldConversations
-	foldTerminal
 	foldLiveActions
 	foldKeys
 	foldDetails
@@ -115,14 +113,9 @@ func (m *model) foldRoom(f fold) string {
 	case foldGroup:
 		count, cells, action = 2, len("group  ")+16, "to change the group of "+subject
 	case foldDraft:
-		count, cells, action = formCreate, len("directory  ")+8, "for the new session draft"
-		if !f.seeded {
-			count++
-		}
+		count, cells, action = 6, 19, "for the new session draft"
 	case foldConversations:
 		count, cells, action = 3, len("saved conversations"), "for saved conversations"
-	case foldTerminal:
-		count, cells, action = 5, len("directory  ")+8, "for the terminal chooser"
 	case foldLiveActions:
 		count, cells, action = 2, len("row actions"), "to choose a row action"
 	default:
@@ -189,7 +182,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldUsageHistory || f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
+	return f.kind == foldUsageHistory || f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldLiveActions || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -260,12 +253,8 @@ func (m *model) formCondition() statusCondition {
 		}
 		return problem(p.problem)
 	case foldDraft:
-		v := m.form.defaults
-		if v != nil && v.editor != nil {
-			if v.problem != "" {
-				return problem(v.problem)
-			}
-			return nil
+		if v := m.form.defaults; v != nil {
+			return problem(v.problem)
 		}
 		if p := m.form.send; p != nil && p.open {
 			if p.preview != nil {
@@ -276,12 +265,14 @@ func (m *model) formCondition() statusCondition {
 			}
 			return problem(p.notice)
 		}
-		if m.field == formDirectory && m.searchState == directorySearchFailed {
-			return problem(m.searchProblem)
+		if f := m.form.createForm; m.form.refusal != "" && f.text != "" {
+			w := m.createWorld()
+			if _, ok := f.chosen(w, f.candidates(w)); ok {
+				return nil
+			}
+			return problem(f.choiceProblem())
 		}
-		if v != nil {
-			return problem(v.problem)
-		}
+		return problem(m.form.refusal)
 	case foldUsageHistory:
 		if v := m.fold.usageHistory; v.priceScreen == "edit" && v.draft != nil {
 			return problem(v.draft.error)
@@ -350,23 +341,12 @@ func (m *model) foldLines(capacity, columns int) []line {
 		}
 	case m.fold.kind == foldDraft:
 		background = m.ground.forge
-		lines = m.draftLines(capacity, width)
+		lines = m.createLines(capacity, width)
 	case m.fold.kind == foldConversations:
 		background = m.ground.forge
 		lines = m.conversationLines(capacity, width)
 	case m.fold.kind == foldLiveActions:
 		lines = m.liveActionLines(capacity)
-	case m.fold.kind == foldTerminal:
-		lines = []line{
-			{{text: "new terminal", bold: true}},
-			{{text: "machine  ", role: quietRole}, {text: "‹ " + m.form.machine.Label + " ›", role: goldRole, bold: true}},
-			{{text: "directory  ", role: quietRole}, {text: "~"}},
-			{{text: "group      ", role: quietRole}, {text: cmp.Or(m.form.group, "—")}},
-			{{text: "parent     ", role: quietRole}, {text: "—"}},
-		}
-		if _, refusal, _ := m.draftRequest(); refusal != "" {
-			lines = append(lines, line{{text: refusal, role: quietRole}})
-		}
 	case m.fold.kind == foldKeys:
 		lines = m.keyMap(width, capacity)
 	}
@@ -451,7 +431,7 @@ func sessionFormField(name, value string, width int, focused, choice, keepTail b
 	return line{{text: label, role: quietRole}, {text: value, role: role, bold: focused}}
 }
 
-func (m *model) draftLines(capacity, width int) []line {
+func (m *model) createLines(capacity, width int) []line {
 	if trust := m.form.trust; trust != nil {
 		if trust.view == nil {
 			return []line{{{text: "checking the selected workspace…"}}}
@@ -469,162 +449,5 @@ func (m *model) draftLines(capacity, width int) []line {
 	if p := m.form.send; p != nil && p.open {
 		return m.initialPromptLines(capacity, width)
 	}
-	var title []line
-	if !m.fold.seeded {
-		title = []line{{{text: "new session", bold: true}}}
-		capacity--
-	}
-	nameDraft := m.form.name
-	if nameDraft != "" {
-		nameDraft = sessionNameDraftDisplay(nameDraft)
-	}
-	names := [...]string{"profile", "interface", "machine", "name", "directory", "group", "parent", "extra dirs"}
-	if m.form.newWorktree {
-		names[formPaths] = "repos"
-	}
-	values := [...]string{m.draftProfileLabel(), string(m.form.launch.mode), m.form.machine.Label, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, strings.Join(m.form.activePaths().selected(), " · ")}
-	room := width - 11
-	lines := make([]line, 0, formCreate+2)
-	note := ""
-	noteRole := quietRole
-	focus := 0
-	for field, name := range names {
-		if !m.showsDraftField(field) {
-			continue
-		}
-		value := cmp.Or(displaytext.SingleLine(values[field]), "—")
-		focused := m.field == field
-		if focused {
-			focus = len(lines)
-		}
-		switch field {
-		case formProfile:
-			if selected := m.form.retained; selected != nil {
-				note = retainedLabel(selected.row)
-			}
-			// The 28-column drawer leaves 23 cells inside the fold. Compact
-			// the padding before clipping away an account's distinguishing suffix.
-			if ansi.StringWidth(value) > width-13 {
-				label, shown, r := "profile ", trimField(value, width-8, true), inkRole
-				if focused {
-					label, shown, r = "profile", "‹"+trimField(value, width-9, true)+"›", goldRole
-				}
-				lines = append(lines, line{{text: label, role: quietRole}, {text: shown, role: r, bold: focused}})
-				continue
-			}
-		case formInterface:
-			profile := m.draftProfile()
-			if m.form.launch.mode == "" {
-				var choices []string
-				for _, mode := range interfaceChoices(profile) {
-					choices = append(choices, string(mode))
-				}
-				if len(choices) > 0 {
-					value = "choose " + strings.Join(choices, " or ")
-				} else if profile.Key != "" {
-					value = "unavailable"
-				}
-			}
-			if profile.Provider == "Antigravity" && m.form.launch.mode == api.LaunchManaged {
-				value += " · active login"
-			}
-			if peer := m.draftPeer(); peer != nil && !peer.OK && profile.Key != "" {
-				value += " · stale"
-			}
-			if reason := profileUnavailable(profile); focused && reason != "" {
-				note = reason
-			}
-		case formMachine:
-			if peer := m.draftPeer(); peer != nil && !peer.OK {
-				if peer.ObservedAt.IsZero() {
-					value += " · unavailable"
-				} else {
-					value += " · stale"
-				}
-			}
-		case formPaths:
-			if !m.form.newWorktree && m.form.trustedExtraDirs.account != "" && m.form.trustedExtraDirs == m.draftPathsScope() {
-				value += " · trust for this launch"
-			}
-		case formName:
-			if focused && m.form.name == "" {
-				note = "—: follows the title"
-			}
-		case formDirectory:
-			if m.form.scratch {
-				value = "No project · new scratch folder"
-			}
-			if m.form.newWorktree {
-				value += " · new worktree"
-			}
-			if focused {
-				note = m.directoryStatus()
-				if choice, _, selected := m.directorySelection.current(m.searchDirectories); selected {
-					preview := candidate(choice, width)
-					if note != "" {
-						preview += "  " + note
-					}
-					note, noteRole = preview, goldRole
-				}
-			}
-		case formGroup:
-			if focused {
-				note, noteRole = m.groupCandidate(m.form.group, &m.groupSelection, width)
-			}
-		case formParent:
-			// An accepted parent reads name on host, or the name alone where that
-			// does not fit; the note keeps both.
-			if id := m.form.parent; id != nil && m.form.parentQuery == "" {
-				if row := m.parentRow(*id); row == nil {
-					value = "selected parent unavailable"
-				} else {
-					value = displaytext.SingleLine(row.Session.Name + " on " + row.Label)
-					if ansi.StringWidth(value) > room {
-						value = ansi.Truncate(displaytext.SingleLine(row.Session.Name), room, "…")
-					}
-				}
-			}
-			if focused {
-				switch choice := m.parentSelection.choice; {
-				case choice == nil:
-					note = "no matching sessions"
-				case *choice == (api.SessionRef{}):
-					note, noteRole = candidate("", width), goldRole
-				default:
-					if row := m.parentRow(*choice); row == nil {
-						note = "selected parent unavailable"
-					} else {
-						note, noteRole = candidate(target(row.Session.Name, row.Label, width-4), width), goldRole
-					}
-				}
-			}
-		}
-		lines = append(lines, sessionFormField(name, value, width, focused, field == formMachine || field == formProfile || field == formInterface, field >= formName))
-	}
-	button := m.draftCreateLabel()
-	if m.form.launch.mode == api.LaunchManaged && m.form.send.hasDraft() {
-		button = "create and send"
-	}
-	if m.form.agentLaunch != nil {
-		button = "check launch"
-	}
-	if m.field == formCreate {
-		focus = len(lines)
-	}
-	lines = append(lines, line{{text: button, bold: m.field == formCreate}})
-	if !m.busy && m.field == formCreate && m.status.result() == nil {
-		_, note, _ = m.draftRequest()
-	}
-	// A note may use spare space but cannot displace a field when all fit.
-	if note != "" && note != m.searchProblem && len(lines) != capacity {
-		lines = append(lines, line{{text: note, role: noteRole}})
-		if m.field == formCreate && capacity > 1 {
-			focus++
-		}
-	}
-	if capacity <= 0 {
-		return title
-	}
-	start := max(0, focus-capacity+1)
-	return append(title, lines[start:min(len(lines), start+capacity)]...)
+	return paintCreate(m.form.createForm, m.createWorld(), width, m.form.refusal, m.form.retained)
 }

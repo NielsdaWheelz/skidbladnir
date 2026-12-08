@@ -63,7 +63,7 @@ func (m *model) retainedScope() (retainedScope, string) {
 		return retainedScope{}, refusal
 	}
 	profile := m.draftProfile()
-	if m.form.launch.kind == fleetclient.LaunchAgent && profile.Supports(api.LaunchManaged) && profile.Provider != "" && profile.RetainedAccountScope() != "" {
+	if profile.Supports(api.LaunchManaged) && profile.Provider != "" && profile.RetainedAccountScope() != "" {
 		return retainedScope{m.form.machine.Handle, profile.Key, profile.Provider, profile.RetainedAccountScope()}, ""
 	}
 	return retainedScope{}, "saved conversations unavailable for this profile"
@@ -71,8 +71,7 @@ func (m *model) retainedScope() (retainedScope, string) {
 
 func (m *model) openWorktrees() tea.Cmd {
 	scope, _ := m.retainedScope()
-	cwd, _, _ := parseDirectoryDraft(m.form.directory)
-	p := &conversationPicker{draft: m.fold, scope: scope, cwd: cwd, worktrees: &api.AgentWorktreePage{}}
+	p := &conversationPicker{draft: m.fold, scope: scope, cwd: m.form.checkout().path, worktrees: &api.AgentWorktreePage{}}
 	m.fold = fold{kind: foldConversations, conversations: p}
 	m.clearDirectorySearch()
 	return m.searchConversations("")
@@ -164,7 +163,7 @@ func (m *model) onConversationSearch(msg conversationSearchMsg) {
 	p.worktrees = &page
 }
 
-func (m *model) closeConversations(field int) tea.Cmd {
+func (m *model) closeConversations(field formField) tea.Cmd {
 	p := m.fold.conversations
 	p.stop()
 	m.fold = p.draft
