@@ -250,10 +250,36 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
     if (!observe && (draft.launch as? LaunchChoice.Terminal)?.profile != null) {
         return failure("This host cannot apply a profile to a plain shell. Choose a shell or a provider launch.")
     }
+    val selected = draft.retained
+    val prior = selected?.nativePrior
+    if (!observe && selected != null) {
+        val native = (draft.launch as? LaunchChoice.Agent)?.mode == LaunchMode.Native
+        val agy = selected.conversation.provider == AgentProvider.Antigravity.name
+        if ((prior != null && !native) || (native && agy && prior == null)) {
+            return failure("Choose a saved conversation for this interface.")
+        }
+        if (prior != null && (prior == key || !agy ||
+                selected.archived || draft.parent != null || placement != null ||
+                draft.scratch || draft.newWorktree || draft.additionalDirectories.isNotEmpty() || draft.trustAdditionalDirs ||
+                draft.optionalTmuxName.isNotBlank() || draft.objective.isNotBlank() || draft.group != null || draft.options != null)) {
+            return failure("Reopen the native conversation with its original settings.")
+        }
+    }
     if (placement != null && parent == null || draft.parent != null && placement == null && !observe) return failure("Select an available exact parent before starting.")
     val route = listOf("v2", "launches", key.toString())
     val command = if (observe) null else buildJsonObject {
-        val selected = draft.retained
+        if (prior != null) {
+            val saved = runCatching {
+                LifecycleSavedAddress(authority.enrollment, authority.host, checkNotNull(selected).conversation)
+            }.getOrNull() ?: return failure("Choose a verified saved conversation.")
+            put("kind", "resume_exact")
+            put("value", buildJsonObject {
+                put("prior", productJson.encodeToJsonElement(LifecycleOperationKey.serializer(), prior))
+                put("expected", productJson.encodeToJsonElement(LifecycleSavedAddress.serializer(), saved))
+                put("runAs", productJson.encodeToJsonElement(LaunchAuthority.serializer(), LaunchAuthority.SelectedLogin()))
+            })
+            return@buildJsonObject
+        }
         val shell = draft.launch is LaunchChoice.Terminal
         val resume = !shell && selected != null && !draft.newWorktree
         put("kind", when { shell -> "shell"; resume -> "resume"; else -> "agent" })
@@ -279,6 +305,7 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
             productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
                 require(it.operation == key)
                 require(it.target == null || it.target.address.host == authority.host && it.target.address.enrollment == authority.enrollment)
+                require(prior == null || it.target == null || it.target.binding is LifecycleBinding.Owned)
             }
         }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
 
@@ -289,7 +316,7 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
         }.toString(), 200, { raw ->
             productJson.decodeFromString<LifecycleChildDisposition>(raw).also { require(it.admission == placement && !it.historical) }
         })
-    val parentPath = placement?.let { listOf("v2", "instances", it.parent.address.instance, "admissions", it.id) }
+    val parentPath = placement?.takeIf { prior == null }?.let { listOf("v2", "instances", it.parent.address.instance, "admissions", it.id) }
     if (!observe && parent != null && parentPath != null) {
         val reserved = disposition(parent, "reserve", parentPath)
         if ((reserved as? GatewayResult.Success)?.value?.phase != "reserved") {

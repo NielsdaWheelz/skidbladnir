@@ -1510,7 +1510,7 @@ internal class SkidbladnirController(
             return
         }
         if (!machines.canMutate(handle)) return
-        if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
+        if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.canReopen(it) != true } == true) return
         val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == forge.form.profileKey }
         val selected = draft.launch as? LaunchChoice.Agent
         if (forge.launchId == null && selected != null && selected.enrollmentScope != profile?.accountScope) {

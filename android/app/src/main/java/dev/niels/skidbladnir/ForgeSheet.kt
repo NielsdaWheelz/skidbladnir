@@ -186,11 +186,12 @@ private fun ForgeFormContent(
     val conversationScope = forge.form.conversationScope(selected)
     val mode = (forge.form.launch as? LaunchChoice.Agent)?.mode?.wire
     val placements = profile?.placements?.get(mode).orEmpty()
-    val canSetWorktree = WorkspacePlacement.Worktree.wire in placements
+    val exactNative = retained?.nativePrior != null
+    val canSetWorktree = !exactNative && WorkspacePlacement.Worktree.wire in placements
     val canSetScratch = retained == null && WorkspacePlacement.Scratch.wire in placements
-    val canAddPaths = if (forge.form.newWorktree) canSetWorktree
-        else profile?.extraDirectories?.get(mode) is ExtraDirectoryCapability.Allowed
-    val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
+    val canAddPaths = !exactNative && (if (forge.form.newWorktree) canSetWorktree
+        else profile?.extraDirectories?.get(mode) is ExtraDirectoryCapability.Allowed)
+    val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.canReopen(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
         profile != null && forge.form.launch in profile.launches
     val staleEnrollment = forge.launchId == null && profile != null && (forge.form.launch as? LaunchChoice.Agent)?.let {
@@ -224,6 +225,7 @@ private fun ForgeFormContent(
                     selected == null -> "Choose a machine"
                     trustAction != null -> trustAction
                     retained?.archived == true -> "Restore on ${selected.machine.label.text}"
+                    exactNative -> "Resume native on ${selected.machine.label.text}"
                     retained != null -> "Resume on ${selected.machine.label.text}"
                     else -> "Create on ${selected.machine.label.text}"
                 })
@@ -381,7 +383,7 @@ private fun ForgeFormContent(
             if (retained != null) {
                 Text(if (canSubmitConversation) retained.selectionLabel else "Profile changed or unavailable.",
                     style = MaterialTheme.typography.bodyLarge)
-                Text("Uses the saved working directory.", color = Muted)
+                Text(if (exactNative) "Uses the saved native terminal settings." else "Uses the saved working directory.", color = Muted)
                 TextButton(
                     onClick = { controller.updateForgeDraft { it.copy(retained = null) } },
                     enabled = editable,
@@ -391,6 +393,7 @@ private fun ForgeFormContent(
                 Text(notice.message, color = noticeToneColor(notice.tone))
             }
         }
+        if (exactNative) return@SheetForm
         OutlinedTextField(
             value = forge.form.optionalTmuxName,
             onValueChange = { value ->
