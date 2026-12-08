@@ -76,7 +76,7 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 	keys := []key{
 		{keys: []string{"up"}, keepsResult: true, show: "↑↓", label: "move", act: func(*model) tea.Cmd { return move(-1) }},
 		{keys: []string{"down"}, keepsResult: true, act: func(*model) tea.Cmd { return move(1) }},
-		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { return m.closeConversations(m.field) }},
+		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { return m.closeConversations(m.form.focus) }},
 		{keys: []string{"backspace"}, keepsResult: true, act: (*model).backspace},
 		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear search", act: func(m *model) tea.Cmd { return m.searchConversations("") }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", act: func(m *model) tea.Cmd {
@@ -114,14 +114,18 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 			act: func(*model) tea.Cmd { p.confirmRemoval = &choice; return nil }})
 	}
 	use := func(owner bool) tea.Cmd {
-		m.form.retained, m.form.newWorktree, m.form.scratch, m.form.directory = nil, false, false, row.Root
+		path := row.Root
 		if owner {
-			m.form.launch.profile = p.scope.profile
-			m.form.retained = &retainedSelection{scope: p.scope, row: *row.Owner}
-			m.form.directory = row.Owner.CWD
+			path = row.Owner.CWD
 		}
-		m.defaultDirectories()
-		return m.closeConversations(formCreate)
+		next := m.form.createForm
+		next.place = folder{path: next.checkout().path}
+		m.applyForm(next.setFolder(m.createWorld(), path))
+		m.form.retained = nil
+		if owner {
+			m.form.retained = &retainedSelection{scope: p.scope, row: *row.Owner}
+		}
+		return m.closeConversations(formDirectory)
 	}
 	resumable := row.State == "resumable" && row.Owner != nil
 	label := "use this folder"

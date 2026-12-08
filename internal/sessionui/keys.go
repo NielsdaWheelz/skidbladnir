@@ -73,18 +73,17 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if value := change(query); value != query {
 			return m.searchConversations(value)
 		}
-	case m.fold.kind == foldDraft && m.form.defaults != nil && m.form.defaults.editor != nil:
-		m.editDefaultsText(change)
+	case m.fold.kind == foldDraft && m.form.defaults != nil:
+		if m.form.defaults.editor != nil {
+			m.editDefaultsText(change)
+		}
 	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
 		if edit == insertPaste && !m.form.send.waiting && m.form.send.field == "" {
 			return m.pasteInitialPrompt(text)
 		}
 		return m.editInitialPrompt(change)
-	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
-		draft := m.draftText()
-		if value := change(draft); value != draft {
-			return m.setDraftText(value)
-		}
+	case m.fold.kind == foldDraft && m.form.agentLaunch == nil && m.form.trust == nil:
+		return m.editForm(change, erase)
 	}
 	return nil
 }
@@ -261,8 +260,6 @@ func (m *model) keys() []key {
 		entries = m.draftKeys()
 	case m.fold.kind == foldConversations:
 		entries = m.conversationKeys()
-	case m.fold.kind == foldTerminal:
-		entries = m.terminalKeys()
 	case m.fold.kind == foldLiveActions:
 		entries = m.liveActionKeys()
 	case m.fold.kind == foldKeys:
@@ -303,7 +300,6 @@ func (m *model) keys() []key {
 // order is the key map's.
 func (m *model) tableKeys() []key {
 	defaultMachine := m.client.DefaultMachine()
-	draft := createDraft{machine: defaultMachine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: m.view.label.String()}
 	closeLabel := "close tab"
 	if m.rail.activeTab != 0 {
 		closeLabel += " " + strconv.Itoa(m.rail.activeTab)
@@ -361,36 +357,20 @@ func (m *model) tableKeys() []key {
 				return nil
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
-			can: func(m *model) string {
-				if m.parkedLaunch != nil {
-					return m.foldRoom(fold{kind: foldDraft})
-				}
-				if m.peerIndex(defaultMachine.Handle) < 0 {
-					return defaultMachine.Label + " is no longer listed; nothing was sent."
-				}
-				return m.foldRoom(fold{kind: foldDraft})
-			},
+			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
 			act: func(m *model) tea.Cmd {
 				if saved := m.parkedLaunch; saved != nil {
 					m.parkedLaunch = nil
-					return m.openDraft(*saved, formCreate, false)
+					return m.openDraft(*saved, false)
 				}
-				draft.launch = launchChoice{kind: fleetclient.LaunchAgent}
-				if i := m.peerIndex(defaultMachine.Handle); i >= 0 && len(m.peers[i].Profiles) > 0 {
-					p := m.peers[i].Profiles[0]
-					draft.launch.profile = p.Key
-					if modes := interfaceChoices(p); len(modes) > 0 {
-						draft.launch.mode = modes[0]
-					}
-				}
-				return m.openDraft(draft, formProfile, false)
+				form := openCreateForm(m.createWorld(), createForm{machine: defaultMachine})
+				return m.openDraft(createDraft{createForm: form}, false)
 			}},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
-			can: func(m *model) string { return m.foldRoom(fold{kind: foldTerminal}) },
+			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
 			act: func(m *model) tea.Cmd {
-				m.form = draft
-				m.fold = fold{kind: foldTerminal}
-				return nil
+				form := openCreateForm(m.createWorld(), createForm{machine: defaultMachine, target: terminalTarget{}, place: folder{path: "~"}, group: m.view.label, groupAccepted: true})
+				return m.openDraft(createDraft{createForm: form}, false)
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {

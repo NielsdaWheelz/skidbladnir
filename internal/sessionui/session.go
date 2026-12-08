@@ -45,9 +45,9 @@ type actionMsg struct {
 	result           fleetclient.Result
 }
 type searchMsg struct {
-	machine  string
-	revision int
-	result   fleetclient.Result
+	machine, text string
+	revision      int
+	result        fleetclient.Result
 }
 type revealMsg struct{ generation int }
 
@@ -91,9 +91,6 @@ type model struct {
 	form                  createDraft
 	parkedLaunch          *createDraft
 	worktreeRemoval       *worktreeRemoval
-	field                 int
-	groupSelection        groupSelection
-	parentSelection       fieldSelection[api.SessionRef]
 	view                  selectedView
 	parentEditor          *parentEditor
 	parkedParents         map[api.SessionRef]*parentEditor
@@ -101,11 +98,6 @@ type model struct {
 	top                   int
 	searchRevision        int
 	searchCancel          context.CancelFunc
-	searchState           directorySearchState
-	searchProblem         string
-	searchOmitted         bool
-	searchDirectories     []string
-	directorySelection    fieldSelection[string]
 	blurred               bool
 	paintedPointer        pointerHit
 	touch                 touch
@@ -369,9 +361,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		if p := m.fold.conversations; p != nil {
 			p.stop()
 		}
-		if m.searchState != directorySearchIdle {
-			m.clearDirectorySearch()
-		}
+		m.clearDirectorySearch()
 	case tea.FocusMsg:
 		wasBlurred := m.blurred
 		m.blurred = false
@@ -554,8 +544,10 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	if index >= 0 {
 		message.owner.writing = false
 	}
+	var launchReason string
 	if operation == "start" && result.OK {
 		created := result.Value.(fleetclient.StartResult)
+		launchReason = created.LaunchReason
 		if m.form.agentLaunch != nil && m.form.agentLaunch.ID == created.LaunchID &&
 			(created.Failure == nil || created.Creation == "not_sent") {
 			m.form.agentLaunch = nil
@@ -580,7 +572,7 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 		return m.refreshMutation(index)
 	}
 	if !result.OK {
-		m.onActionFailure(message.operation, operation, message.subject, result.Error)
+		m.onActionFailure(message.operation, operation, message.subject, result.Error, launchReason)
 		return m.refreshMutation(index)
 	}
 	switch operation {
@@ -617,7 +609,7 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	return m.refreshMutation(index)
 }
 
-func (m *model) onActionFailure(owner statusOperation, operation, subject string, failure *fleetclient.Failure) {
+func (m *model) onActionFailure(owner statusOperation, operation, subject string, failure *fleetclient.Failure, launchReason string) {
 	if operation == "group" || operation == "rename" {
 		m.completeMetadata(owner, subject, failure)
 		return
@@ -655,8 +647,11 @@ func (m *model) onActionFailure(owner statusOperation, operation, subject string
 			text += " · ctrl-o inspects terminal " + m.form.inspection.Handle()
 		}
 	}
-	if operation == "start" && m.fold.kind == foldDraft && (failure.Code == "WorkingDirectoryInvalid" || failure.Code == "WorkingDirectoryUnavailable") {
-		m.focusForm(formDirectory)
+	if operation == "start" && m.fold.kind == foldDraft && failure.Dispatch != "unknown" {
+		if field := launchRefusalField(failure.Code, launchReason); field < formFieldCount {
+			m.focusForm(field)
+			m.form.refusal = failure.Message
+		}
 	}
 	if operation == "stop" && failure.Dispatch == "unknown" {
 		m.interruptUnconfirmed(owner, "interrupt unconfirmed for "+subject)
@@ -710,32 +705,32 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 }
 
 func (m *model) onSearch(message searchMsg) tea.Cmd {
-	if m.fold.kind != foldDraft || m.form.machine.Handle != message.machine || m.searchRevision != message.revision || m.blurred || !m.directoryAvailable() || m.ctx.Err() != nil {
+	f := m.form.createForm
+	if m.fold.kind != foldDraft || m.blurred || m.ctx.Err() != nil {
 		return nil
 	}
-	if m.searchCancel != nil {
-		m.searchCancel()
-		m.searchCancel = nil
-	}
-	if !message.result.OK {
+	var reply directorySearch
+	if message.result.OK {
+		value := message.result.Value.(workdir.SearchResult)
+		reply = searchReady{value.Directories, value.Omitted}
+	} else {
 		failure := message.result.Error
-		m.searchState, m.searchDirectories, m.directorySelection.choice = directorySearchFailed, nil, nil
-		problem := "directory search unavailable on " + m.form.machine.Label
+		problem := "directory search unavailable on " + f.machine.Label
 		switch {
 		case failure != nil && failure.Code == "DirectorySearchTooLarge":
 			problem = "too many results; narrow your search"
 		case accessRejected(failure):
 			problem = fleetview.ErrorMessage(*failure, fleetclient.Request{})
 		}
-		m.searchProblem = problem
-		m.invalidateAccess(message.machine, failure)
+		reply = searchFailed{problem}
+	}
+	f, admitted := f.admitted(message.machine, message.text, message.revision, reply)
+	if !admitted {
 		return nil
 	}
-	value := message.result.Value.(workdir.SearchResult)
-	m.searchState, m.searchDirectories, m.searchOmitted = directorySearchReady, value.Directories, value.Omitted
-	if len(value.Directories) > 0 {
-		m.directorySelection.choice = &value.Directories[0]
-	}
+	m.clearDirectorySearchCommand()
+	m.form.createForm = f.refreshPick(m.createWorld())
+	m.invalidateAccess(message.machine, message.result.Error)
 	return nil
 }
 

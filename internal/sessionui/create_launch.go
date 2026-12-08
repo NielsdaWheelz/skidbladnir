@@ -17,7 +17,7 @@ type createPreparation struct{ cancel context.CancelFunc }
 type createPrepared struct {
 	owner   *createPreparation
 	request fleetclient.Request
-	field   int
+	field   formField
 	problem string
 }
 
@@ -30,7 +30,7 @@ func readNewThreadDefaults(ctx context.Context, client *fleetclient.Client, host
 	return page, err
 }
 
-func prepareNewThread(ctx context.Context, client *fleetclient.Client, request fleetclient.Request) (fleetclient.Request, int, string) {
+func prepareNewThread(ctx context.Context, client *fleetclient.Client, request fleetclient.Request) (fleetclient.Request, formField, string) {
 	page, err := readNewThreadDefaults(ctx, client, request.MachineID.String(), request.CWD, request.Profile)
 	if err != nil {
 		problem := reviewError(err)
@@ -70,13 +70,19 @@ func (m *model) settleCreatePreparation(msg createPrepared) tea.Cmd {
 	}
 	m.form.preparing, m.busy = nil, false
 	if msg.problem != "" {
-		m.fail(msg.problem)
-		return m.focusForm(msg.field)
+		return m.refuseForm(msg.field, msg.problem)
+	}
+	if refusal := m.hostRefusal(); refusal != "" {
+		return m.refuseForm(formMachine, refusal)
+	}
+	if p := m.draftProfile(); p.Key != msg.request.Profile || p.AccountScope != msg.request.ExpectedAccount || !p.Supports(msg.request.Interface) {
+		return m.refuseForm(formProfile, "the selected profile account changed · choose it again")
 	}
 	return m.dispatchCreate(msg.request)
 }
 
 func (m *model) dispatchCreate(request fleetclient.Request) tea.Cmd {
+	m.form.defaults = nil
 	if request.Kind == fleetclient.LaunchAgent {
 		request.ID = newUUID()
 		if request.Interface == api.LaunchManaged && m.draftProfile().Provider == "Claude" {
@@ -89,6 +95,35 @@ func (m *model) dispatchCreate(request fleetclient.Request) tea.Cmd {
 		m.form.agentLaunch = &request
 	}
 	return m.execute(request, m.form.machine.Label)
+}
+
+func launchRefusalField(code, reason string) formField {
+	switch code {
+	case "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable":
+		return formDirectory
+	case "SessionNameInvalid", "SessionNameConflict":
+		return formName
+	case "ProfileUnknown":
+		return formProfile
+	case "GroupInvalid":
+		return formGroup
+	case "Unauthenticated", "MachineIdentityMismatch":
+		return formMachine
+	case "launch_refused":
+		// The current launch receipt carries typed codes for provider-specific
+		// outcomes and the session validator's exact error text for birth fields.
+		switch reason {
+		case api.AdditionalDirectoryTrustRequired:
+			return formPaths
+		case "That directory is unavailable.", "Use an absolute directory path or ~/… without terminal controls.":
+			return formDirectory
+		case "A tmux session already uses that name.", "Use 1–64 letters, numbers, underscores, or hyphens, beginning with a letter or number.":
+			return formName
+		case "Choose an available profile.", "the selected profile account changed", "new_thread_defaults_changed":
+			return formProfile
+		}
+	}
+	return formFieldCount
 }
 
 // Submit once. The receipt and the inventory that reveals its target can
