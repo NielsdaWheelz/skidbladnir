@@ -575,8 +575,8 @@ func (m *model) tableLines(f frame) []line {
 					host, directory := m.place(row)
 					text = fitPlace(host, directory, width)
 				case selectionColumn:
-					if row.Available && row.Session.Agent != nil {
-						text = fitSelection(row.Session.Agent.Selection, width)
+					if row.Available && row.Session.Connection == nil {
+						text = fitSelection(row.Session.Selection, width)
 					}
 				default:
 					text = ansi.Truncate(cells[column], width, "…")
