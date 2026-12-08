@@ -60,6 +60,7 @@ internal data class ParentRegistration(val parent: SessionLifetime, val registra
 internal data class BranchMember(
     val lifetime: SessionLifetime, val node: BranchNode, val machineName: String,
     val inbound: ParentRegistration?, val obsolete: List<Registration>, val managed: PeerForeground?,
+    val generation: String?,
 ) {
     fun closeMode(terminalOnly: Boolean) = if (managed != null) "managed" else if (terminalOnly) "terminal" else "interrupt"
     val label: String get() = "${node.name} on $machineName"
@@ -168,13 +169,37 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         return inventory
     }
 
-    private fun SessionsResponse.managedWriter(ref: SessionLifetime): PeerForeground? {
-        if (ref.conversationId == null) return null
-        val row = sessions.singleOrNull { it.lifetime(ref.machine) == ref && it.managed }
-            ?: refuse("managed session changed. review the branch again.")
-        val agent = row.agent?.takeIf { it.pid > 0 && it.startIdentity.isNotEmpty() }
+    private fun TmuxSession.closeWriter(ref: SessionLifetime, terminalOnly: Boolean): PeerForeground? {
+        if (parentUnresolved || openNotice != null) refuse("the session changed. review the branch again.")
+        if (ref.conversationId == null) {
+            if (!terminalOnly && agent != null) refuse("this branch includes an agent. use close terminal only.")
+            return null
+        }
+        val foreground = agent?.takeIf { managed && !managedCloseUnqualified && it.pid > 0 && it.startIdentity.isNotEmpty() }
             ?: refuse("the managed writer could not be verified.")
-        return PeerForeground(agent)
+        return PeerForeground(foreground)
+    }
+
+    private fun TmuxSession.closeGeneration(pane: String): String? =
+        rawPanes.singleOrNull { it.paneId == pane }?.generation
+
+    private suspend fun closeRow(
+        ref: SessionLifetime, target: BranchTarget, generation: String?, legacy: MutableMap<MachineHandle, SessionsResponse>,
+    ): TmuxSession {
+        val row = legacy[ref.machine]?.sessions?.singleOrNull { it.lifetime(ref.machine) == ref }
+            ?: when (val scoped = GatewayClient.observeSession(credential(ref.machine), target, generation)) {
+                is GatewayResult.Success -> scoped.value
+                is GatewayResult.Failure -> {
+                    val failure = scoped.failure as? GatewayFailure.Api
+                    if (failure?.code != ApiErrorCode.InvalidRequest || failure.httpStatus != 400 && failure.httpStatus != 404)
+                        throw BranchFailure(scoped.failure)
+                    legacy.getOrPut(ref.machine) { checkWriter(ref.machine) }.sessions.singleOrNull { it.lifetime(ref.machine) == ref }
+                }
+            }
+        if (row == null || row.lifetime(ref.machine) != ref || row.activePaneId != target.paneId ||
+            row.open.target?.root != target.root || generation != null && row.closeGeneration(target.paneId) != generation)
+            refuse("the selected pane changed. review the session again.")
+        return row
     }
 
     // A restore can move bookkeeping to a replacement. A refused write plus a proven mapping
@@ -394,7 +419,6 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
     }
 
     private suspend fun unlinkFromParent(parent: SessionLifetime, child: SessionLifetime, previous: List<SessionLifetime>, revision: String) {
-        checkWriter(parent.machine)
         val node = try { inspect(parent) } catch (lost: BranchFailure) {
             if ((lost.failure as? GatewayFailure.Api)?.code == ApiErrorCode.SessionNotFound) return
             throw lost
@@ -429,7 +453,6 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         val checked = mutableMapOf<MachineHandle, SessionsResponse>()
         suspend fun visit(inbound: ParentRegistration?, previousParents: List<SessionLifetime>): Boolean {
             val ref = inbound?.registration?.child ?: target.lifetime
-            val inventory = checked.getOrPut(ref.machine) { checkWriter(ref.machine, ref) }
             val node = if (inbound == null) inspect(ref) else inspectChild(inbound, previousParents) ?: return false
             val current = node.target.lifetime(ref.machine)
             if (inbound == null && current != ref) refuse("session replaced. review the branch again.")
@@ -438,10 +461,13 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             if (inbound == null && (node.target.root != target.session.open.target?.root || (!terminalOnly || target.session.direct) && node.target.paneId != target.session.activePaneId)) refuse("the selected pane changed. review the session again.")
             val machineName = credential(ref.machine).machine.label.text
             val obsolete = node.children.filterNot { visit(ParentRegistration(current, it), node.previous) }
-            val managed = inventory.managedWriter(current)
+            val expectedGeneration = if (inbound == null)
+                target.session.closeGeneration(node.target.paneId) else null
+            val row = closeRow(current, node.target, expectedGeneration, checked)
+            val managed = row.closeWriter(current, terminalOnly)
             if (inbound == null && managed != null && managed != target.session.agent?.let(::PeerForeground))
                 refuse("the managed writer changed. review it again.")
-            members += BranchMember(current, node, machineName, inbound, obsolete, managed)
+            members += BranchMember(current, node, machineName, inbound, obsolete, managed, row.closeGeneration(node.target.paneId))
             return true
         }
         visit(null, emptyList())
@@ -461,9 +487,11 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         var parentCleanupFailure: GatewayFailure? = null
         val fenceFailures: List<CloseFenceFailure>
         try {
-            for ((machine, members) in plan.members.groupBy { it.lifetime.machine }) {
-                val inventory = checkWriter(machine)
-                if (members.any { inventory.managedWriter(it.lifetime) != it.managed }) refuse("the managed writer changed. review it again.")
+            val legacy = mutableMapOf<MachineHandle, SessionsResponse>()
+            for (member in plan.members) {
+                val row = closeRow(member.lifetime, member.node.target, member.generation, legacy)
+                if (row.closeWriter(member.lifetime, plan.terminalOnly) != member.managed)
+                    refuse("the managed writer changed. review it again.")
             }
             for (member in plan.members.asReversed()) {
                 val ref = member.lifetime

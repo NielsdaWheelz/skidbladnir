@@ -107,6 +107,8 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
     }
 }
 
+@Serializable private data class SessionObservationRequest(val target: BranchTarget, val generation: String? = null)
+
 @Serializable private data class CreateTerminalRequest(
     @kotlinx.serialization.Required val kind: String = "terminal",
     val profile: String? = null,
@@ -254,6 +256,11 @@ internal object GatewayClient {
 
     suspend fun listSessions(credential: MachineCredential): GatewayResult<SessionsResponse> =
         call(credential, "GET", listOf("v1", "sessions"), null, 200, ::decodeSessionsResponse)
+
+    suspend fun observeSession(credential: MachineCredential, target: BranchTarget, generation: String?): GatewayResult<TmuxSession> =
+        call(credential, "POST", listOf("v1", "session-observations"),
+            productJson.encodeToString(SessionObservationRequest(target, generation)), 200,
+            ::decodeCreatedSession, legacyObservation = true)
 
     suspend fun readPressure(credential: MachineCredential): GatewayResult<PressureResponse> =
         call(credential, "GET", listOf("v1", "pressure"), null, 200, ::decodePressureResponse)
@@ -528,6 +535,7 @@ internal object GatewayClient {
         maximumResponseBytes: Int = MAXIMUM_HTTP_BODY_BYTES,
         conflictBody: Boolean = false, // a 409 carrying the operation's own result, as the managed editor answers a stale revision
         linkedFileRead: Boolean = false,
+        legacyObservation: Boolean = false,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.oneShotJsonBody()).build())
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
@@ -543,7 +551,9 @@ internal object GatewayClient {
                         val ownBody = it.isSuccessful || conflictBody && it.code == 409
                         val text = it.readGatewayBody(if (ownBody) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES)
                         if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) GatewayResult.Success(decode(text))
-                        else decodeGatewayHttpFailure(it.code, text, linkedFileRead).let { failure ->
+                        else if (legacyObservation && it.code == 404 && text.trim() == "404 page not found") {
+                            GatewayResult.Failure(gatewayApiFailure("InvalidRequest", "session observation route unavailable", status = 404))
+                        } else decodeGatewayHttpFailure(it.code, text, linkedFileRead).let { failure ->
                             // The managed editor returns its authoritative state alongside the 409 envelope.
                             if (conflictBody && it.code == 409 &&
                                 (failure !is GatewayFailure.Api || failure.wireCode == "ReviewEditorConflict")) GatewayResult.Success(decode(text))
