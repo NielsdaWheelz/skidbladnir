@@ -31,6 +31,7 @@ type LaunchRuntime interface {
 	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch, string) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
 	PresentCodexOpen(context.Context, api.AgentConversation, api.LifecycleLaunchReceipt) api.LifecycleLaunchReceipt
+	ReleasedCodexWriter(context.Context, api.OwnedBinding, api.AgentConversation, string) bool
 	MatchLifecycleWriter(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.SessionBinding) (api.AgentLaunchReceipt, error)
 	RevokeLifecycleLaunch(context.Context, sessions.LifecycleLaunchPermit) (bool, error)
 }
@@ -440,7 +441,14 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	if selected.options.Assignment != nil {
 		permit.AssignmentCaller = assignmentCaller
 	}
-	won, err := s.arm(ctx, key, record.instance, permit, selected.admission)
+	var released *releasedCodexWriter
+	if predecessor != "" && permit.Conversation != nil && strings.EqualFold(permit.Conversation.Provider, "Codex") {
+		released, err = s.releasedCodexWriter(ctx, predecessor, *permit.Conversation, permit.NativeThread)
+		if err != nil {
+			return api.LifecycleLaunchReceipt{}, err
+		}
+	}
+	won, err := s.arm(ctx, key, record.instance, permit, selected.admission, released)
 	if selected.source != nil && (errors.Is(err, ErrBinding) || errors.Is(err, ErrFamilyPending)) {
 		return s.refuseReservation(ctx, key, record, selected.admission, "the source session changed or is closing")
 	}
@@ -539,7 +547,7 @@ func (s LaunchService) reuseWriter(ctx context.Context, key api.OperationKey, re
 	return receipt, nil
 }
 
-func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission) (won bool, result error) {
+func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission, released *releasedCodexWriter) (won bool, result error) {
 	encoded, err := api.EncodeJSON(permit)
 	if err != nil {
 		return false, err
@@ -576,6 +584,11 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 		count, err := updated.RowsAffected()
 		if err != nil || count != 1 {
 			return err
+		}
+		if released != nil {
+			if err := released.retire(ctx, tx, *permit.Conversation, permit.NativeThread); err != nil {
+				return err
+			}
 		}
 		if c := permit.Conversation; c != nil {
 			claim, err := tx.ExecContext(ctx, `INSERT INTO writer_claim(provider,account,conversation,native_thread,instance)
