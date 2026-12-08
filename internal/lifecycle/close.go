@@ -170,7 +170,9 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		default:
 			provider, err = closeProvider(ctx, tx, *cmd.Target)
 			if errors.Is(err, errNativeCloseCustody) {
-				r = api.LifecycleCloseResult{Phase: "refused", Reason: "native_writer_custody_unverified"}
+				r = api.LifecycleCloseResult{Phase: "refused", Effect: &api.CloseEffect{
+					Phase: "refused", Reason: "native_drain_unverified", Terminal: "not_sent",
+				}}
 				break
 			}
 			if err != nil {
