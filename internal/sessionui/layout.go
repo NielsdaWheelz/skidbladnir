@@ -610,6 +610,10 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 	}
 
 	statusEnd := len(caption)
+	target, _ := row.Session.ManagedLiveTarget()
+	if binding, managed := target.Binding.(api.ManagedBinding); managed && binding.Account.SubscriberUnverified() {
+		caption = append(caption, span{text: "   subscriber unverified", role: mutedRole})
+	}
 	node := m.tree[row.Session.Ref.SessionRef()]
 	if node.context != "" {
 		caption = append(caption, span{text: "   " + node.context, role: quietRole})

@@ -2043,6 +2043,10 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 						}
 					}
 				}
+				target, _ := row.ManagedLiveTarget()
+				if binding, managed := target.Binding.(api.ManagedBinding); managed && binding.Account.SubscriberUnverified() {
+					provider += " · subscriber unverified"
+				}
 				// The cli keeps no notification store, so no row is ready.
 				handle := row.TerminalHandle
 				if len(row.LiveTargets) == 1 {
