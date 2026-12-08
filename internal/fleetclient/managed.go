@@ -205,13 +205,17 @@ func (client *Client) CheckAgentLaunch(ctx context.Context, machine, profile str
 	if profile == "" {
 		return api.Profile{}, nil
 	}
-	inventory := client.InventoryMachine(ctx, machine)
-	if !inventory.OK {
-		return api.Profile{}, inventory.Error
+	profiles := support.Profiles
+	if profiles == nil {
+		inventory := client.InventoryMachine(ctx, machine)
+		if !inventory.OK {
+			return api.Profile{}, inventory.Error
+		}
+		profiles = inventory.Value.(Peer).Profiles
 	}
-	for _, p := range inventory.Value.(Peer).Profiles {
+	for _, p := range profiles {
 		if p.Key == profile {
-			if p.Supports(mode) {
+			if knownProfileProvider(p.Provider) && (mode == api.LaunchNative || p.Provider != "") && p.Supports(mode) {
 				return p, nil
 			}
 			if reason := p.Unavailable[mode]; mode.Valid() && knownProfileProvider(p.Provider) && profileKeyPattern.MatchString(reason) {

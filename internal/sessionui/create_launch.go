@@ -126,7 +126,7 @@ func launchRefusalField(code, reason string) formField {
 	return formFieldCount
 }
 
-// Submit once. The receipt and the inventory that reveals its target can
+// Submit once. The receipt and the observation of its target can
 // arrive independently, and both can outlive the submitting request.
 func createAgent(ctx context.Context, client *fleetclient.Client, request fleetclient.Request, label string) fleetclient.Result {
 	out := fleetclient.StartResult{Label: label, Machine: request.MachineID.String(), LaunchID: request.ID,
@@ -215,22 +215,13 @@ func observeCreatedSession(ctx context.Context, client *fleetclient.Client, ref 
 	ctx, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
 	defer cancel()
 	for ctx.Err() == nil {
-		result := client.InventoryMachine(ctx, ref.Machine)
-		if result.OK {
-			peer := result.Value.(fleetclient.Peer)
-			for _, row := range peer.Sessions {
-				if row.Ref.Reference != ref {
-					continue
-				}
-				// A native terminal can open as soon as its exact pane
-				// generation exists, even while its agent is starting.
-				if mode == api.LaunchNative && ref.Generation != "" && row.Open.Kind == "terminal" ||
-					mode == api.LaunchManaged && managedSession(row) {
-					return &fleetclient.ObservedSession{Label: peer.Label, Machine: peer.Machine,
-						ObservedAt: peer.ObservedAt.Format(time.RFC3339Nano), Session: row}
-				}
-			}
-		} else if accessRejected(result.Error) {
+		observed, failure := client.ObserveSession(ctx, ref)
+		if failure == nil && observed.Session.Ref.Reference == ref &&
+			(mode == api.LaunchNative && ref.Generation != "" && observed.Session.Open.Kind == "terminal" ||
+				mode == api.LaunchManaged && managedSession(observed.Session)) {
+			return &observed
+		}
+		if failure != nil && accessRejected(failure) {
 			return nil
 		}
 		if !waitLaunchCheck(ctx) {

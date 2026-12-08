@@ -170,12 +170,12 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		return success(value)
 	}
 	ref := birth.Ref.Reference
-	selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
+	opened, failure := client.ObserveSession(ctx, ref)
 	if failure != nil {
 		value.Failure = failure
 		return success(value)
 	}
-	value.Terminal = &selected.observed
+	value.Terminal = &opened
 	if request.Text == "" {
 		return success(value)
 	}
@@ -184,7 +184,6 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		// only readiness refusals may be retried. Once text might have been pasted,
 		// return the terminal disposition without a second submission.
 		for {
-			opened := selected.observed
 			if opened.Session.Ref.Reference != ref || opened.Session.Open.Kind != "terminal" {
 				value.Failure = Failed("TerminalTargetChanged", "not_sent").Error
 				return success(value)
@@ -212,7 +211,7 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 				return success(value)
 			case <-timer.C:
 			}
-			selected, failure = client.resolve(ctx, Request{Operation: "info", Ref: ref})
+			opened, failure = client.ObserveSession(ctx, ref)
 			if failure != nil {
 				value.Failure = failure
 				return success(value)

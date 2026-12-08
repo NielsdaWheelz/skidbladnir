@@ -123,6 +123,7 @@ func New(config Config) *Gateway {
 	}
 	gateway.routes.HandleFunc("GET /v1/conversations/{conversationId}/predecessor", gateway.managedPredecessor)
 	gateway.routes.HandleFunc("GET /v1/sessions", gateway.listSessions)
+	gateway.routes.HandleFunc("POST "+api.SessionObservationPath, gateway.observeSession)
 	mutation("PUT "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
 	gateway.routes.HandleFunc("GET "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
 	mutation("PUT "+api.AgentDelegationsPath+"{id}/interrupt", gateway.interruptDelegatedInput)
