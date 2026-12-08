@@ -62,8 +62,8 @@ func (s *Service) acceptConfig(next *document) error {
 	return nil
 }
 
-// apply always signals a change, even with equal settings, so serve re-reads a
-// replaced push credential. Revision hints go out only for a new state revision.
+// Explicit reconciliation also refreshes local worker and push configuration
+// when the fleet settings are unchanged.
 func (s *Service) apply() (Status, error) {
 	if err := s.applyConfig(); err != nil {
 		return Status{}, err
@@ -86,11 +86,7 @@ func (s *Service) applyConfig() error {
 	if err := s.acceptConfig(&next); err != nil {
 		return err
 	}
-	if err := s.commit(next); err != nil {
-		return err
-	}
-	s.notify()
-	return nil
+	return s.commit(next)
 }
 
 // invite mints a one-use token valid for five minutes; only its verifier is kept.

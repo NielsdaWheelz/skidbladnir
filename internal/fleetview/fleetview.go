@@ -136,6 +136,9 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 	if message := NamingErrorMessage(failure); message != "" {
 		return message
 	}
+	if message := api.ProfileUnavailableText(failure.Code); message != "" {
+		return message
+	}
 	switch failure.Code {
 	case "TerminalTargetChanged", "SessionIdentityMismatch", "SessionNotFound":
 		return "the terminal changed. refresh before trying again."

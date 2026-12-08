@@ -53,12 +53,14 @@ const (
 )
 
 type Profile struct {
-	Interfaces          []LaunchMode `json:"interfaces"`
-	AccountScope        string       `json:"accountScope,omitempty"`
-	ManagedAccountScope string       `json:"managedAccountScope,omitempty"`
-	Key                 string       `json:"key"`
-	Label               string       `json:"label"`
-	Provider            string       `json:"provider,omitempty"`
+	Unavailable         map[LaunchMode]string `json:"unavailable,omitempty"`
+	Interfaces          []LaunchMode          `json:"interfaces"`
+	NativeAssignment    bool                  `json:"nativeAssignment,omitempty"`
+	AccountScope        string                `json:"accountScope,omitempty"`
+	ManagedAccountScope string                `json:"managedAccountScope,omitempty"`
+	Key                 string                `json:"key"`
+	Label               string                `json:"label"`
+	Provider            string                `json:"provider,omitempty"`
 }
 
 // RetainedAccountScope selects the provider scope used by the managed picker.
@@ -73,6 +75,35 @@ func (mode LaunchMode) Valid() bool { return mode == LaunchNative || mode == Lau
 
 func (profile Profile) Supports(mode LaunchMode) bool {
 	return slices.Contains(profile.Interfaces, mode)
+}
+
+func ProfileUnavailableText(reason string) string {
+	switch reason {
+	case "enrollment_missing":
+		return "agy enrollment is missing on this machine"
+	case "enrollment_mismatch":
+		return "the local agy enrollment differs from the fleet account"
+	case "executable_unavailable":
+		return "stock agy or its launch path is unavailable on this machine"
+	case "observer_conflict":
+		return "the native agy observer conflicts with local status line settings"
+	case "observer_unavailable":
+		return "the native agy observer is unavailable; repair it and run skid apply"
+	case "worker_unavailable":
+		return "the packaged managed agy worker could not be verified"
+	case "settings_missing":
+		return "managed agy settings are missing on this machine"
+	case "settings_invalid", "subscriber_funding_unverified", "unsupported_grant":
+		return "managed agy requires personal oauth, credits off, sandboxing and review-required tools"
+	case "workspace_untrusted":
+		return "approve the exact workspace on the execution host before starting managed agy"
+	case "sign_in_required":
+		return "sign in to stock agy as the owner on the execution host"
+	case "account_unverified":
+		return "unattended agy requires a verified subscriber on the live connection"
+	default:
+		return ""
+	}
 }
 
 // RawPane binds an outer workspace pane to a shell that Skid has owned since birth.

@@ -106,6 +106,7 @@ type Settings struct {
 	DefaultMachine            string              `json:"defaultMachine"`
 	Editor                    string              `json:"editor"`
 	NativeAntigravity         bool                `json:"nativeAntigravity,omitempty"`
+	AntigravityObserverReason string              `json:"antigravityObserverReason,omitempty"`
 	Profiles                  []Profile           `json:"profiles"`
 }
 
@@ -332,13 +333,19 @@ func Resolve(c Config, name, home, loginShell string) (Settings, error) {
 			return Settings{}, fmt.Errorf("profiles[%d].home: destination home unavailable", i)
 		}
 	}
-	// The fleet shares the declaration. Only the opted-in host login can launch it.
-	s.Profiles = slices.DeleteFunc(s.Profiles, func(p Profile) bool {
-		if p.Provider != "antigravity" {
-			return false
-		}
-		email, err := os.ReadFile(filepath.Join(home, ".config", "dev-server", "skidbladnir-agy-account"))
-		return err != nil || !strings.EqualFold(strings.TrimSpace(string(email)), p.AccountEmail)
-	})
 	return s, nil
+}
+
+// AntigravityEnrollment reports whether the owner login has opted into the
+// fleet's configured subscriber. This file does not attest a provider login.
+func AntigravityEnrollment(home, account string) string {
+	email, err := os.ReadFile(filepath.Join(home, ".config", "dev-server", "skidbladnir-agy-account"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "enrollment_missing"
+	case err != nil || !strings.EqualFold(strings.TrimSpace(string(email)), account):
+		return "enrollment_mismatch"
+	default:
+		return ""
+	}
 }

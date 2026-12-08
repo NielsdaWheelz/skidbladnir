@@ -155,10 +155,14 @@ func (m *model) newThreadLabel() string {
 		model, effort = options.Model, options.Effort
 	}
 	permission := v.page.Effective.Permission
+	policy := permission + " preference"
 	if m.form.parent != nil {
-		permission = "Supervised"
+		policy = "supervised preference"
 	}
-	return strings.Join([]string{cmp.Or(model, "provider model"), cmp.Or(effort, "provider effort"), permission + " preference"}, " · ")
+	if s.Provider == "Antigravity" {
+		policy = "agy sandbox and review policy"
+	}
+	return strings.Join([]string{cmp.Or(model, "provider model"), cmp.Or(effort, "provider effort"), policy}, " · ")
 }
 
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
@@ -448,11 +452,20 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 }
 
 func (m *model) editorClaudeProfile() bool {
+	return m.editorProvider() == "Claude"
+}
+
+func (m *model) editorProvider() string {
 	e := m.form.defaults.editor
 	peer := m.draftPeer()
-	return peer != nil && peer.OK && slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool {
-		return p.Supports(api.LaunchManaged) && p.Provider == "Claude" && p.Key == e.profile && p.AccountScope == e.account && api.ValidSHA256(e.account)
-	})
+	if peer != nil && peer.OK && api.ValidSHA256(e.account) {
+		for _, p := range peer.Profiles {
+			if p.Supports(api.LaunchManaged) && p.Key == e.profile && p.AccountScope == e.account {
+				return p.Provider
+			}
+		}
+	}
+	return ""
 }
 
 func (m *model) previewCompaction() tea.Cmd {
@@ -558,7 +571,7 @@ func (m *model) newThreadEditorKeys() []key {
 		for {
 			order := defaultEditorOrder
 			e.field = order[(slices.Index(order, e.field)+len(order)+delta)%len(order)]
-			if (e.field != 4 || e.scope != 0) && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
+			if (e.field != 4 || e.scope != 0 && m.editorProvider() != "Antigravity") && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
 				break
 			}
 		}
@@ -664,7 +677,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 				}
 			}
 		}
-		if i == 4 && e.scope == 0 || i == 5 && e.scope != 2 {
+		if i == 4 && (e.scope == 0 || m.editorProvider() == "Antigravity") || i == 5 && e.scope != 2 {
 			continue
 		}
 		if i == 7 {

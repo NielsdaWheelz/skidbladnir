@@ -36,6 +36,8 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 		arguments = []string{arguments[1], "-h"}
 	}
 	switch arguments[0] {
+	case "config":
+		return renderConfig(arguments[1:], stdout, stderr)
 	case "agy-observe":
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

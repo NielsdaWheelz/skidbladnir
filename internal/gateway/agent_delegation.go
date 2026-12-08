@@ -189,7 +189,7 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	if failure != nil {
 		return task, delegationWorkspaceError{failure.Code, "the execution host could not confirm the requested launch interface", http.StatusConflict}
 	}
-	if in.Assignment != nil && (profile.Provider != "Antigravity" || !api.ValidSHA256(profile.AccountScope) || in.ExpectedAccount != profile.AccountScope) {
+	if in.Assignment != nil && (profile.Provider != "Antigravity" || !profile.NativeAssignment || !api.ValidSHA256(profile.AccountScope) || in.ExpectedAccount != profile.AccountScope) {
 		return task, delegationWorkspaceError{"native_profile_unavailable", "the execution host could not verify this native assignment account", http.StatusConflict}
 	}
 	socket, err := g.managedActor(ctx, in.Parent)

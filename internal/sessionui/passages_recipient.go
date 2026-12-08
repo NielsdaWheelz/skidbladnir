@@ -63,7 +63,8 @@ func (p *passageView) recipientFor(page api.ReviewPage) (passageRecipient, bool)
 	}
 	profiles := p.peerProfiles()
 	for _, profile := range profiles {
-		if !profile.Supports(api.LaunchManaged) || profile.Key != t.Profile || !c.MatchesAccount(profile.Provider, profile.AccountScope) {
+		if profile.Key != t.Profile || !c.MatchesAccount(profile.Provider, profile.RetainedAccountScope()) &&
+			(!profile.Supports(api.LaunchManaged) || !c.MatchesAccount(profile.Provider, profile.AccountScope)) {
 			continue
 		}
 		label := cmp.Or(displaytext.SingleLine(profile.Label), profile.Key)

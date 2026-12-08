@@ -35,6 +35,8 @@ def _object(value: object) -> dict[str, Any]:
 def _funding_settings(path: Path) -> dict[str, Any]:
     try:
         settings = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        raise LaunchRefused("settings_missing") from None
     except (OSError, ValueError):
         raise LaunchRefused("subscriber_funding_unverified") from None
     if (
@@ -51,25 +53,25 @@ def _funding_settings(path: Path) -> dict[str, Any]:
     return settings
 
 
-def check_interactive_settings(home: Path) -> None:
-    _funding_settings(home / ".gemini/antigravity-cli" / MANAGED_SETTINGS_DIRECTORY / "settings.json")
-
-
-def _check_policy(settings_path: Path, cwd: Path, grant: str) -> None:
+def _check_policy(settings_path: Path, cwd: Path | None, grant: str) -> None:
     settings = _funding_settings(settings_path)
     trusted = settings.get("trustedWorkspaces")
-    directory = str(cwd.resolve(strict=True))
-    if not isinstance(trusted, list) or not any(
-        isinstance(workspace, str) and os.path.isabs(workspace)
-        and os.path.normpath(workspace) == directory for workspace in trusted
-    ):
-        raise LaunchRefused("workspace_untrusted")
     if (
         grant != "interactive-profile"
         or settings.get("enableTerminalSandbox") is not True
         or settings.get("toolPermission") not in ("strict", "request-review")
+        or not isinstance(trusted, list)
+        or any(not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path
+               for path in trusted)
     ):
         raise LaunchRefused("unsupported_grant")
+    if cwd is not None and str(cwd.resolve(strict=True)) not in trusted:
+        raise LaunchRefused("workspace_untrusted")
+
+
+def check_interactive_settings(home: Path, cwd: Path | None) -> None:
+    settings = home / ".gemini/antigravity-cli" / MANAGED_SETTINGS_DIRECTORY / "settings.json"
+    _check_policy(settings, cwd, "interactive-profile")
 
 
 @dataclass
@@ -248,7 +250,15 @@ class AntigravityWorker:
 
         auth = "auth/login" if self._version_two else "authenticate"
         credentials = {"methodId": "oauth-personal"}
-        await self._acp.request(auth, credentials)
+        async def authenticate() -> None:
+            try:
+                await self._acp.request(auth, credentials)
+            except AcpResponseError as error:
+                if error.code == -32000:
+                    raise LaunchRefused("sign_in_required") from None
+                raise
+
+        await authenticate()
         parameters: dict[str, Any] = {"cwd": str(self._cwd), "mcpServers": []}
         method = "session/new"
         if resume:
@@ -267,8 +277,13 @@ class AntigravityWorker:
                 for row in map(_object, advertised if isinstance(advertised, list) else [])
             ):
                 raise LaunchRefused("provider_unavailable") from None
-            await self._acp.request(auth, credentials)
-            _, opened = await self._acp.request(method, parameters)
+            await authenticate()
+            try:
+                _, opened = await self._acp.request(method, parameters)
+            except AcpResponseError as retry_error:
+                if retry_error.code == -32000:
+                    raise LaunchRefused("sign_in_required") from None
+                raise
 
         native = opened.get("sessionId", resume)
         if not isinstance(native, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", native):
