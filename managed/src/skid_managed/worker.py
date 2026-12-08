@@ -1538,6 +1538,7 @@ class Worker:
         )
         return {
             "close_after_stop": True,
+            "retirement_qualified": "session.retire" in verified,
             **({"prepared_close": self.retiring} if self.parked and self.retiring and (
                 self.inputs.entries.get(self.retiring, {}).get("state") == "applied"
                 and self.inputs.entries[self.retiring].get("operation") == "session.restart"

@@ -557,6 +557,9 @@ func rowGuard(action string) func(*model) string {
 			}
 		}
 		if row.Available {
+			if action == "close" && row.Session.ManagedCloseUnqualified {
+				return managedCloseUnqualified
+			}
 			return ""
 		}
 		return m.rowRefusal(*row, action)

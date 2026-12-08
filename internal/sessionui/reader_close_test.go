@@ -61,6 +61,13 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 		t.Fatal("cancel must leave the original reader open")
 	}
 
+	m.peers[0].Sessions[0].ManagedCloseUnqualified = true
+	m.updateReader(prefix)
+	m.updateReader(x)
+	if m.fold.branch != nil || m.closing != nil {
+		t.Fatal("unqualified writer offered a close confirmation")
+	}
+
 	// A shell drawer can be visiting a different session on the same host.
 	shell := fleetclient.Reference{Machine: ref.Machine, TmuxID: "$2", PaneID: "%3", IdentityToken: "v1-" + strings.Repeat("1", 32) + ".10.20.2"}
 	generation := api.NewUUID()
