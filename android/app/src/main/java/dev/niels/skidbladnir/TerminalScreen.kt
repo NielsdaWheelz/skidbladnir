@@ -172,13 +172,13 @@ internal fun TerminalScreen(
                 ) {
                     val textSize = state.textSize
                     if (rendererReady && paneAvailable && textSize is TerminalTextSizeState.Ready) {
-                        val selectedKey = state.openedShellPage ?: state.attempt
+                        val selectedKey = state.attempt.preparedPage ?: state.attempt
                         for (pageKey in listOfNotNull(state.stagedShellPage, selectedKey)) key(pageKey) {
                             val selected = pageKey == selectedKey
                             AndroidView(
                                 modifier = Modifier.fillMaxSize().alpha(if (selected) 1f else 0f),
                                 factory = { context ->
-                                    LockedTerminalWebView(context, textSize.nominalSp) {
+                                    LockedTerminalWebView(context, textSize.nominalSp, prepared = !selected) {
                                         (pageKey as? ShellPagePreparation)?.let(controller::discardShellPreparation)
                                     }
                                 },

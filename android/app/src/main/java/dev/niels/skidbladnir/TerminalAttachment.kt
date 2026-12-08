@@ -27,6 +27,8 @@ internal class TerminalPageBinding<Owner : Any> {
         private set
     var viewport: TerminalViewport = TerminalViewport.Pending
         private set
+    var viewportRevision = 0
+        private set
 
     fun bind(owner: Owner): Boolean {
         if (this.owner != null) return false
@@ -36,15 +38,25 @@ internal class TerminalPageBinding<Owner : Any> {
 
     fun inputOwner(enabled: Boolean): Owner? = owner?.takeIf { enabled }
 
-    fun acceptsEvent(kind: String): Boolean =
-        owner != null || kind == "Ready" || kind == "Resize" || kind == "ViewportTooSmall" || kind == "PageFailure"
+    fun acceptsEvent(kind: String): Boolean = when (kind) {
+        "OutputApplied", "ModifierState", "ImeRequested", "SelectionStarted",
+        "SelectionAvailable", "SelectionCleared", "SelectionTooLarge" -> owner != null
+        else -> true // The normal port validator still rejects unknown messages.
+    }
 
     fun markReady() {
         ready = true
     }
 
-    fun resize(next: TerminalViewport) {
+    fun invalidateViewport() {
+        viewport = TerminalViewport.Pending
+        viewportRevision++
+    }
+
+    fun resize(next: TerminalViewport, revision: Int): Boolean {
+        if (revision != viewportRevision) return false
         viewport = next
+        return true
     }
 }
 
@@ -64,6 +76,7 @@ internal class TerminalAttachment(
     target: SessionTarget,
     val rawPane: RawPane?,
     private val notifications: NotificationOwner,
+    val preparedPage: ShellPagePreparation? = null,
     private val accessFailure: (GatewayFailure) -> Boolean,
 ) : TerminalConnectionObserver {
     private val binding = target.session.terminalBinding(rawPane)

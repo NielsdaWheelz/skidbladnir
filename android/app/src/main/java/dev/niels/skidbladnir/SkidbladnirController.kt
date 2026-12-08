@@ -63,7 +63,6 @@ internal sealed interface SkidbladnirUiState {
         val shellPending: Boolean = false,
         val shellLaunch: SourceShellLaunch? = null,
         val stagedShellPage: ShellPagePreparation? = null,
-        val openedShellPage: ShellPagePreparation? = null,
         val excerptDestination: TerminalDraftTarget? = null,
     ) : SkidbladnirUiState {
         val target: SessionTarget get() = attempt.target
@@ -1866,15 +1865,24 @@ internal class SkidbladnirController(
         val page = ShellPagePreparation()
         state = source.copy(shellLaunch = launch, shellPending = true, stagedShellPage = page)
         app.launch {
+            var observed = false
             val result = try {
                 val pinned = observe || withContext(Dispatchers.IO) {
                     shellLaunchKeys.edit().putString(localKey, launch.key.toString()).commit()
                 }
-                if (pinned) GatewayClient.launchShellFrom(credential, launch, observe, mayRetry)
+                val outcome = if (pinned) GatewayClient.launchShellFrom(credential, launch, observe, mayRetry)
                 else GatewayResult.Failure(gatewayApiFailure("ShellLaunchKeyUnavailable",
                     "Could not save the shell launch key", MutationDispatch.NotSent))
+                observed = true
+                outcome
             } finally {
                 checkingShellLaunches.remove(launch.source)
+                if (!observed) {
+                    val current = state as? SkidbladnirUiState.Terminal
+                    if (current?.shellLaunch == launch) {
+                        state = current.copy(shellPending = false, stagedShellPage = null)
+                    }
+                }
             }
             val failure = (result as? GatewayResult.Failure)?.failure
             val done = result is GatewayResult.Success || failure != null && gatewayRefusedBeforeDispatch(failure) ||
@@ -2144,14 +2152,13 @@ internal class SkidbladnirController(
         state = SkidbladnirUiState.Terminal(
             machine = machine,
             machines = machines.all,
-            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, rawPane, notifications) {
+            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, rawPane, notifications, openedShellPage) {
                 machines.accessFailure(handle, it)
             },
             textSize = textSize.state,
             close = null,
             shellLaunch = checking ?: exact?.let(::rememberedShellLaunch),
             shellPending = checking != null,
-            openedShellPage = openedShellPage,
             excerptDestination = excerptDestination,
         )
         publish()
