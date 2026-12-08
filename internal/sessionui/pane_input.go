@@ -215,6 +215,9 @@ func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
 	p, drawer := origin.reader, origin.drawer
 	switch key {
 	case "n", "c":
+		if p.paneModal() {
+			return nil
+		}
 		var target api.LiveTarget
 		if drawer != nil && drawer.choice.target.Live != nil {
 			target = *drawer.choice.target.Live
@@ -382,25 +385,36 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 	return m.movePaneSelection(m.nav.gesture(paneStageKey(event.Key)))
 }
 
-func (m *model) parkNative(event compositor.NavEvent) tea.Cmd {
+func (m *model) takeNativePrefix(event compositor.NavEvent) *visit {
 	v := m.nativeVisit()
 	origin, begin := m.shortcutOrigin, m.nativePrefix
 	m.shortcutOrigin = nil
 	if v != nil && origin == (navNative{v}) && m.currentPaneBinding() == origin && event.SameWire(begin) && event.Anchor == begin.Anchor &&
-		m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
+		event.Stroke == begin.Stroke+1 && m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
+		return v
+	}
+	return nil
+}
+
+func (m *model) parkStage(event compositor.NavEvent, verdict compositor.NavVerdict) tea.Cmd {
+	m.nav, m.navRoute = nil, nil
+	client := m.rail.client
+	return m.moveKeys(func() movementResult {
+		if err := client.ParkStage(event.Anchor.Visit); err != nil {
+			_ = event.Reply(compositor.NavResume)
+			return movementResult{err: err}
+		}
+		return movementResult{err: event.Reply(verdict)}
+	})
+}
+
+func (m *model) parkNative(event compositor.NavEvent) tea.Cmd {
+	if v := m.takeNativePrefix(event); v != nil {
 		raw := &fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation, Live: v.live}
 		if d := m.openCloseTarget(v.ref, v.name, v.host, raw, nil); d != nil {
-			m.nav, m.navRoute = nil, nil
 			m.parkClose = &paneClosePark{event: event, dialog: d}
 			d.native, d.onCancel = v, func() tea.Cmd { return m.resumeCloseVisit(d) }
-			client := m.rail.client
-			return m.moveKeys(func() movementResult {
-				if err := client.ParkStage(v.id); err != nil {
-					_ = event.Reply(compositor.NavResume)
-					return movementResult{err: err}
-				}
-				return movementResult{err: event.Reply(compositor.NavParkClose)}
-			})
+			return m.parkStage(event, compositor.NavParkClose)
 		}
 	}
 	if m.navRoute != nil && event.Key == compositor.NavCloseKey {

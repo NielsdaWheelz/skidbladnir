@@ -6,11 +6,15 @@ one prefix in every desktop skid visit, including skid running inside ordinary t
 
 | keys | result |
 |---|---|
+| `ctrl+] n` | open the usual new-session draft without leaving work. |
+| `ctrl+] c` | open another session with the focused work's verified setup. the old session and its draft stay intact. |
 | `ctrl+] d` | detach. the browser returns to its list, standalone entry to its caller, and a shell drawer to its reader. from a linked chat, leave the whole visit. work and drafts survive. |
 | `ctrl+] x` | review the viewed session and every registered skid descendant. a drawer targets its shell. a saved reader without a verified live writer says “no live session to close”. |
 | `ctrl+] b` | go back one managed reader link. at the root say “no previous reader” and stay. |
 | `ctrl+] ctrl+]` | send one literal prefix to terminal work. in chat, cancel the prefix. |
 | bare `x` | type in an editor. on a selected session-list row, review that row. existing local controls retain their meanings. |
+
+see [launch shortcuts](session-launch-shortcuts.md) for setup, confirmation and receipt recovery.
 
 delete skid’s `ctrl+b d/x` handlers and 300 ms timer. guest `ctrl+b` is immediate. default outer tmux retains its own prefix. scope excludes bare `tmux attach`, android keyboard/touch changes, remapping provider commands, arbitrary process trees and configurable bindings. [current issue](issues/session-shortcuts.md) · [pane navigation](desktop-pane-navigation.md)
 

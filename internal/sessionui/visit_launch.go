@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"strconv"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -58,18 +57,13 @@ func (m *model) requestRowLaunch(row fleetclient.Row) tea.Cmd {
 }
 
 func (m *model) nativeLaunchSuffix(event compositor.NavEvent) tea.Cmd {
-	origin, ok := m.shortcutOrigin.(navNative)
-	begin := m.nativePrefix
-	m.shortcutOrigin = nil
-	if ok && m.currentPaneBinding() == origin && event.SameWire(begin) && event.Anchor == begin.Anchor &&
-		event.Stroke == begin.Stroke+1 && m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
+	if v := m.takeNativePrefix(event); v != nil {
 		var target api.LiveTarget
-		if origin.visit.live != nil {
-			target = *origin.visit.live
+		if v.live != nil {
+			target = *v.live
 		}
-		cmd := m.requestLaunch(origin, target, event.Key == compositor.NavCloneKey, false, &event)
+		cmd := m.requestLaunch(navNative{v}, target, event.Key == compositor.NavCloneKey, false, &event)
 		if m.launchVisit != nil {
-			m.nav, m.navRoute = nil, nil
 			return cmd
 		}
 	}
@@ -83,7 +77,7 @@ func (m *model) settleNativeLaunch(v *visitLaunch) tea.Cmd {
 		return nil
 	}
 	v.park = nil
-	if v.parkAck != compositor.NavParked || !m.launchOriginCurrent(v) || m.rail.state.StageKeys || !m.rail.state.Zoomed {
+	if v.parkAck != compositor.NavParked || !m.launchOriginCurrent(v) || m.rail.state.StageKeys || !m.rail.state.Zoomed || !m.rail.state.Focused {
 		return m.leaveVisitLaunch("could not park terminal input")
 	}
 	return m.openVisitDraft(v)
@@ -104,13 +98,7 @@ func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, d
 	}
 	m.launchVisit = v
 	if park != nil {
-		return m.moveKeys(func() movementResult {
-			if err := m.rail.client.ParkStage(park.Anchor.Visit); err != nil {
-				_ = park.Reply(compositor.NavResume)
-				return movementResult{err: err}
-			}
-			return movementResult{err: park.Reply(compositor.NavParkDraft)}
-		})
+		return m.parkStage(*park, compositor.NavParkDraft)
 	}
 	return m.openVisitDraft(v)
 }
@@ -133,7 +121,7 @@ func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 }
 
 func (m *model) showVisitDraft(v *visitLaunch, cmd tea.Cmd) tea.Cmd {
-	if m.fold.kind == foldNone {
+	if m.fold.kind != foldDraft {
 		return m.leaveVisitLaunch("")
 	}
 	return tea.Batch(cmd, m.paintLaunchKeys(v))
@@ -153,15 +141,14 @@ func (m *model) paintLaunchKeys(v *visitLaunch) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	v.cancelPaint = cancel
 	id, output := v.paint, m.navOutput
+	wait := &launchPaint{id: id, done: make(chan struct{})}
+	output.launchPaint.Store(wait)
 	return func() tea.Msg {
-		tick := time.NewTicker(4 * time.Millisecond)
-		defer tick.Stop()
-		for output.written.Load() != id && output.failed.Load() != id {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-tick.C:
-			}
+		select {
+		case <-ctx.Done():
+			output.launchPaint.CompareAndSwap(wait, nil)
+			return nil
+		case <-wait.done:
 		}
 		if output.failed.Load() == id {
 			return launchKeys{visit: v, paint: id, err: io.ErrShortWrite}
@@ -237,6 +224,10 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		}
 		v.status = ""
 		if msg.err != nil || msg.result.Target != v.target {
+			if m.standalone && m.chat() == nil {
+				v.status = "setup unavailable · esc returns"
+				return nil, true
+			}
 			return m.leaveVisitLaunch("setup unavailable"), true
 		}
 		if !m.launchOriginCurrent(v) {
@@ -251,6 +242,10 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		if msg.err != nil {
 			t.err = msg.err
 			return tea.Quit, true
+		}
+		if !m.launchOriginCurrent(v) && !v.key.Valid() {
+			m.closeFold()
+			return m.leaveVisitLaunch("session changed"), true
 		}
 		if msg.input.Blurred && !v.key.Valid() {
 			m.closeFold()
@@ -304,14 +299,19 @@ func (m *model) visitLaunchView() tea.View {
 	rows := make([]line, max(0, height))
 	if v.status != "" && len(rows) != 0 {
 		rows[0] = statusLine(v.status, quietRole, width)
-	} else {
-		copy(rows, m.foldLines(m.fold, max(0, height-2), width))
+	} else if len(rows) > 2 {
+		title := "new session"
+		if v.seed != nil {
+			title = "another like this"
+		}
+		rows[0] = statusLine(title, quietRole, width)
+		copy(rows[1:], m.foldLines(m.fold, height-3, width))
 	}
 	if len(rows) > 1 {
 		rows[len(rows)-1] = m.keyHints(width)
 		rows[len(rows)-2] = m.statusFrame(width, width, max(0, height-2)).row
 	}
-	if v.ignored && len(rows) > 2 {
+	if v.ignored && len(rows) > 2 && len(rows[len(rows)-2]) == 0 {
 		rows[len(rows)-2] = statusLine("early input ignored", quietRole, width)
 	}
 	view := tea.NewView(m.render(rows))
@@ -336,24 +336,21 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		return nil
 	}
 	if v.revoked {
-		m.receipt("session created · open it from sessions")
-		return m.leaveVisitLaunch("")
+		return m.leaveCreatedLaunch("session created · open it from sessions")
+	}
+	if !m.standalone && peer < 0 {
+		return m.leaveCreatedLaunch("session created · host unavailable")
+	}
+	if m.standalone && (len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid()) {
+		return m.leaveCreatedLaunch("session created · exact target unavailable")
 	}
 	m.launchVisit = nil
 	if v.cancelPaint != nil {
 		v.cancelPaint()
 	}
 	if m.standalone {
-		if len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid() {
-			m.fail("session created · exact target unavailable")
-			return nil
-		}
 		m.directNext = value.Session.LiveTargets[0]
 		return tea.Quit
-	}
-	if peer < 0 {
-		m.receipt("session created · host unavailable")
-		return nil
 	}
 	if t := m.inputTTY; t.source == nil {
 		t.inputMu.Lock()
@@ -369,4 +366,11 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 	}
 	m.nav = &paneSelection{origin: v.origin}
 	return m.adoptCreated(peer, value)
+}
+
+func (m *model) leaveCreatedLaunch(notice string) tea.Cmd {
+	if m.standalone && m.chat() == nil {
+		m.directNotice = notice
+	}
+	return m.leaveVisitLaunch(notice)
 }

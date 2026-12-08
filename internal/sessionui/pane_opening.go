@@ -254,6 +254,12 @@ type paneOutput struct {
 	failed             atomic.Uint64
 	statusFrame        atomic.Uint64
 	preserveCloseFocus atomic.Bool
+	launchPaint        atomic.Pointer[launchPaint]
+}
+
+type launchPaint struct {
+	id   uint64
+	done chan struct{}
 }
 
 func (output *paneOutput) Write(data []byte) (int, error) {
@@ -301,6 +307,9 @@ func (output *paneOutput) Write(data []byte) (int, error) {
 			output.written.Store(id)
 		} else {
 			output.failed.Store(id)
+		}
+		if wait := output.launchPaint.Load(); wait != nil && wait.id == id && output.launchPaint.CompareAndSwap(wait, nil) {
+			close(wait.done)
 		}
 	}
 	if err != nil {

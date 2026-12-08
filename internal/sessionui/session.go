@@ -65,6 +65,7 @@ type model struct {
 	shellReceipts         []*shellFlight
 	launchVisit           *visitLaunch
 	directNext            api.LiveTarget
+	directNotice          string
 	recapFocus            *desktopReviewFocus
 	ground                ground
 	ctx                   context.Context

@@ -3,6 +3,7 @@ package sessionui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -212,5 +213,9 @@ func runDirect(ctx context.Context, client *fleetclient.Client, input, output *o
 	cancel()
 	tty.done.Wait()
 	m.closeReaders()
-	return m.directNext, errors.Join(err, m.rail.err, tty.err, tty.Close())
+	var noticeErr error
+	if m.directNotice != "" {
+		_, noticeErr = fmt.Fprintln(output, m.directNotice)
+	}
+	return m.directNext, errors.Join(err, m.rail.err, tty.err, tty.Close(), noticeErr)
 }
