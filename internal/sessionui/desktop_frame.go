@@ -72,16 +72,22 @@ func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.
 
 func (m *model) diffPointer(pointer func(tea.MouseMsg) tea.Cmd, input tea.MouseMsg) tea.Cmd {
 	m.discardMouse = false
-	if press := m.chatPress; press != nil {
+	if press := m.chatPress; press != nil || m.chromePress {
 		switch input.(type) {
 		case tea.MouseMotionMsg:
 			m.discardMouse = true
 		case tea.MouseReleaseMsg:
-			press.cancel()
-			m.chatPress, m.discardMouse = nil, true
+			if press != nil {
+				press.cancel()
+			}
+			m.chatPress, m.chromePress, m.discardMouse = nil, false, true
+			m.touch = touch{}
 		case tea.MouseClickMsg:
-			press.cancel()
-			m.chatPress = nil
+			if press != nil {
+				press.cancel()
+			}
+			m.chatPress, m.chromePress = nil, false
+			m.touch = touch{}
 		}
 	}
 	if !m.discardMouse && pointer != nil {

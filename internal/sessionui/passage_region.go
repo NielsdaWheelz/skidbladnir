@@ -140,6 +140,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			switch {
 			case next.Unchanged && valid && next.Revision == previous.Revision && next.RetainBlocks == nil && next.BaseRevision == "":
 				p.receiveWorktreeDraft(next)
+				if p.visible() && p.latest.WorkspaceCWD != next.WorkspaceCWD {
+					p.browser.side.invalidate()
+				}
 				p.latest.Turns, p.latest.Clock = next.Turns, next.Clock
 				p.latest.RecalledNotes = next.RecalledNotes
 				p.latest.PromptSuggestion = next.PromptSuggestion
