@@ -2251,20 +2251,6 @@ internal class SkidbladnirController(
         } ?: return
         val plan = close.plan ?: return
         if (closeActions.pending || close.pending || !machines.canMutate(close.target.machineHandle)) return
-        if (!plan.terminalOnly) {
-            for (member in plan.members) {
-                val handle = member.lifetime.machine
-                val row = (machines[handle]?.inventory as? InventoryState.Fresh)?.observedSessionAt(member.lifetime)
-                if (row == null || row.activePaneId != member.node.target.paneId) {
-                    notificationFailure("Refresh the sessions and review the close targets again.")
-                    return
-                }
-                if (row.agent != null && member.managed == null) {
-                    notificationFailure("This branch includes an agent. Use close terminal only.")
-                    return
-                }
-            }
-        }
         val pending = close.copy(pending = true)
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> current.copy(close = pending)
