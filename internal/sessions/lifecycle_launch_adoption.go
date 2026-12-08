@@ -28,6 +28,13 @@ type LegacyLaunchProof struct {
 	Binding                  api.SessionBinding
 	Conversation             api.AgentConversation
 	NativeThread, Evidence   string
+	nativeHistory            *legacyNativeTerminalHistory
+}
+
+type legacyNativeTerminalHistory struct {
+	target   api.Target
+	provider agentruntime.Provider
+	account  string
 }
 
 type LegacyLaunchQualification struct {
@@ -141,6 +148,20 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 					q.Births[b.ID] = LegacyLaunchProof{Phase: "active", Binding: api.NewOwnedBinding(*r.Target, b.ID), Evidence: "original server, pane and raw generation"}
 					continue
 				}
+				// An ordinary completed launch proves its birth. The original
+				// server can prove that its globally unique pane ID is gone,
+				// even after the pane was linked to a different session.
+				provider := agentruntime.Provider(b.Provider)
+				if r.State == "created" && !b.NativeAssignment && r.Assignment == nil &&
+					r.NativeInput == nil && !r.NativeArchiveRestored && b.NativeThread == "" &&
+					api.ValidSHA256(b.Account) && (provider == agentruntime.ProviderCodex || provider == agentruntime.ProviderClaude) {
+					if present, err := m.tmux.PaneExists(ctx, server, r.Target.PaneID); err == nil && !present {
+						q.Births[b.ID] = LegacyLaunchProof{Phase: "historical",
+							Evidence:      "previous launch created a terminal whose original pane is gone; provider exit unproved",
+							nativeHistory: &legacyNativeTerminalHistory{target: *r.Target, provider: provider, account: b.Account}}
+						continue
+					}
+				}
 			}
 		}
 		q.Births[b.ID] = LegacyLaunchProof{Phase: "unresolved", Evidence: "no matching birth, exit or supersession proof"}
@@ -174,6 +195,12 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 				gen, freed := m.releasedWorkerGeneration(w.Socket)
 				if e == nil && state == "retired" && freed == nil && gen == w.LaunchID {
 					return LegacyLaunchProof{Phase: "ended", Evidence: "confirmed provider retirement " + a.Receipt.ID + " and released writer " + w.LaunchID}
+				}
+			}
+			if errors.Is(e, os.ErrNotExist) && w.Conversation.Provider == agentruntime.ProviderClaude.String() {
+				if native := m.releasedLegacyClaude(ctx, w); native != "" {
+					return LegacyLaunchProof{Phase: "ended", Conversation: w.Conversation, NativeThread: native,
+						Evidence: "released worker generation and verified Claude conversation outside the live roster"}
 				}
 			}
 		}
@@ -243,16 +270,7 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 			return unresolved("worker process account differs from its writer claim")
 		}
 	}
-	identityPath := filepath.Join(managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), "managed-"+filepath.Base(w.Socket)+".identity.json")
-	readIdentity := func() (string, error) {
-		data, e := privatefile.Read(identityPath, 1<<20)
-		var identity struct{ Environment, Provider, Account, Thread, Native string }
-		if e != nil || json.Unmarshal(data, &identity) != nil || identity.Environment != m.recovery.machine.String() || !strings.EqualFold(identity.Provider, w.Conversation.Provider) || identity.Account != w.Conversation.Account || identity.Thread != w.Conversation.Thread || !api.ValidUUID(identity.Native) {
-			return "", errWriterUnavailable
-		}
-		return identity.Native, nil
-	}
-	native, e := readIdentity()
+	native, e := m.legacyWorkerNativeThread(w)
 	if e != nil {
 		return unresolved("worker journal does not bind the selected provider, account and thread")
 	}
@@ -261,11 +279,21 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 		return unresolved("exact unix peer has no compatible live conversation and epoch")
 	}
 	after, e := privatefile.Read(path, 37)
-	last, aliasErr := readIdentity()
+	last, aliasErr := m.legacyWorkerNativeThread(w)
 	if e != nil || string(after) != string(marker) || aliasErr != nil || last != native {
 		return unresolved("writer journal changed during adoption")
 	}
 	return LegacyLaunchProof{Phase: "active", Conversation: w.Conversation, Socket: w.Socket, Generation: w.LaunchID, Boot: w.Boot, PID: w.PID, Start: w.Start, Binding: api.ManagedBinding{Conversation: w.Conversation.Thread, Account: w.Conversation.Account, Epoch: live.Epoch}, NativeThread: native, Evidence: "matching boot, pid/start, peer, journal generation, account, thread and epoch"}
+}
+
+func (m *Manager) legacyWorkerNativeThread(w agentWriter) (string, error) {
+	path := filepath.Join(managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), "managed-"+filepath.Base(w.Socket)+".identity.json")
+	data, err := privatefile.Read(path, 1<<20)
+	var identity struct{ Environment, Provider, Account, Thread, Native string }
+	if err != nil || json.Unmarshal(data, &identity) != nil || identity.Environment != m.recovery.machine.String() || !strings.EqualFold(identity.Provider, w.Conversation.Provider) || identity.Account != w.Conversation.Account || identity.Thread != w.Conversation.Thread || !api.ValidUUID(identity.Native) {
+		return "", errWriterUnavailable
+	}
+	return identity.Native, nil
 }
 
 // Detached workers can outlive a replaced writer record. Compare the private

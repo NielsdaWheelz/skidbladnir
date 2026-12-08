@@ -26,7 +26,7 @@ type RetirementEntry struct {
 	Server                                                           tmux.ServerIdentity
 	NativeProcess                                                    process.Observation
 	PaneID, Profile, Provider, Account, Thread, Epoch, State, Reason string
-	Executable                                                       string
+	Executable, DetachedSocket                                       string
 	Detached, Managed, Compatible, Native, ForegroundUnknown         bool
 	writer                                                           agentWriter
 	autoWindow                                                       string
@@ -170,6 +170,7 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 				p, err := process.Observe(live.PID)
 				if err == nil && p.StartIdentity == saved.Start && p.Executable != "" {
 					row.Detached, row.Compatible, row.Executable = true, true, p.Executable
+					row.DetachedSocket = live.Socket
 					row.State, row.Reason = "preserved", "the managed conversation runs independently of the terminal service"
 				}
 			}

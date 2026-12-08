@@ -29,9 +29,10 @@ type restartSelection struct {
 }
 
 type restartSettings struct {
-	config  sessions.Config
-	path    string
-	encoded []byte
+	config        sessions.Config
+	path          string
+	encoded       []byte
+	adoptDetached bool
 }
 
 func inspectRestartSelection(ctx context.Context) (restartSelection, error) {
@@ -104,7 +105,6 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	}
 	if predecessor {
 		err := errors.Join(fleet.CheckPredecessorAdmissions(i.dirs.State),
-			checkPredecessorWorkers(ctx, i.dirs.State),
 			review.New(i.dirs.State, settings.config.Machine.String(), "").CheckPredecessorAdmissions())
 		if err != nil {
 			return nil, &ActionRequired{err}
@@ -114,7 +114,18 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	if err != nil {
 		return nil, err
 	}
+	preservedSockets := map[string]bool{}
+	if settings.adoptDetached && !retire {
+		for _, row := range rows {
+			if row.Managed && row.Detached && row.Compatible && row.DetachedSocket != "" {
+				preservedSockets[row.DetachedSocket] = true
+			}
+		}
+	}
 	if predecessor {
+		if err := checkPredecessorWorkers(ctx, i.dirs.State, preservedSockets); err != nil {
+			return nil, &ActionRequired{err}
+		}
 		retainedNative := rows
 		if retire {
 			retainedNative = nil
@@ -129,7 +140,7 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	var blockers []error
 	retained := make(map[string]bool)
 	for _, row := range rows {
-		if predecessor && (row.Managed || row.Native && (retire || row.NativeProcess.PID == 0) || row.ForegroundUnknown) {
+		if predecessor && (row.Managed && !preservedSockets[row.DetachedSocket] || row.Native && (retire || row.NativeProcess.PID == 0) || row.ForegroundUnknown) {
 			where := "detached writer"
 			if row.PaneID != "" {
 				where = "pane " + row.PaneID

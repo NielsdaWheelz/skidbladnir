@@ -20,6 +20,25 @@ func (m *Manager) CheckRestoreRetirements(q LegacyLaunchQualification) error {
 		if w.Phase != "active" || !managed {
 			continue
 		}
+		attempt, err := m.readRetirement(w.Generation)
+		if !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				return err
+			}
+			if !attempt.targets(agentWriter{Conversation: w.Conversation, LaunchID: w.Generation, Boot: w.Boot,
+				PID: w.PID, Start: w.Start, Socket: w.Socket}) || attempt.Receipt.Epoch != b.Epoch {
+				return fmt.Errorf("retirement %s names a different worker", attempt.Receipt.ID)
+			}
+			if attempt.Receipt.State == "retired" {
+				return fmt.Errorf("retirement %s remains live after the host recorded completion", attempt.Receipt.ID)
+			}
+			if attempt.Receipt.State == "pending" {
+				disposition, err := m.retirementObservation(attempt)
+				if err != nil || disposition != "blocked" {
+					return fmt.Errorf("retirement %s has an unsettled host request", attempt.Receipt.ID)
+				}
+			}
+		}
 		path := filepath.Join(managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), "managed-"+filepath.Base(w.Socket)+".retired.json")
 		raw, err := privatefile.Read(path, 4096)
 		if errors.Is(err, os.ErrNotExist) {
