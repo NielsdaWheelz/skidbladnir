@@ -193,7 +193,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		return r, err
 	}
 	if preview != nil {
-		plan, previewErr := s.preview(ctx, key, *preview)
+		plan, previewErr := s.preview(ctx, key, *preview, cmd.RunAs)
 		ctx = context.WithoutCancel(ctx)
 		err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 			prior, err := readClose(tx.QueryRowContext(ctx, closeQuery, key.Incarnation, key.ID), owner, request)
@@ -226,7 +226,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		}
 		return r, nil
 	}
-	effect := s.Runtime.CloseTarget(ctx, key, *cmd.Target, cmd.Mode, provider)
+	effect := s.Runtime.CloseTarget(ctx, key, *cmd.Target, cmd.Mode, provider, cmd.RunAs)
 	ctx = context.WithoutCancel(ctx)
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {

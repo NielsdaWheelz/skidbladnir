@@ -6,7 +6,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Required
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -382,7 +386,20 @@ internal suspend fun GatewayClient.runReviewedShell(
 }
 
 internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val incarnation: String, val mode: String)
-@Serializable internal data class LifecycleClosePlan(val id: String, val digest: String, val members: List<LifecycleCloseMember>) {
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+internal sealed interface LifecycleCloseAuthority {
+    @Serializable data object Empty
+    @Serializable
+    @SerialName("selectedLogin")
+    data class SelectedLogin(@Required val value: Empty = Empty) : LifecycleCloseAuthority
+}
+
+@Serializable internal data class LifecycleClosePlan(
+    val id: String, val digest: String, val members: List<LifecycleCloseMember>,
+    val runAs: LifecycleCloseAuthority? = null,
+) {
     init {
         require(LifecycleOperationKey.parse("$id.$id") != null && digest.matches(Regex("[0-9a-f]{64}")) && members.isNotEmpty())
         require(members.map { it.target.address }.toSet().size == members.size)
@@ -431,7 +448,12 @@ internal suspend fun GatewayClient.executeLifecycleClose(
     plan: LifecycleClosePlan?, observe: Boolean,
 ): GatewayResult<LifecycleCloseReceipt> {
     val route = listOf("v2", "closes", key.toString())
+    val authority = LifecycleCloseAuthority.SelectedLogin()
+    if (!observe && plan != null && plan.runAs != authority) {
+        return GatewayResult.Failure(gatewayApiFailure("CloseChanged", "Close plan changed · review again", MutationDispatch.NotSent))
+    }
     val command = if (observe) null else buildJsonObject {
+        put("runAs", productJson.encodeToJsonElement(LifecycleCloseAuthority.serializer(), authority))
         if (plan == null) {
             put("kind", "leaf")
             put("target", productJson.encodeToJsonElement(LifecycleLiveTarget.serializer(), selection.target))

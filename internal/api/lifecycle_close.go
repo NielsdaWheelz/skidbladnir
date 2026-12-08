@@ -3,17 +3,44 @@ package api
 import (
 	"encoding/json"
 	"errors"
+
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
+
+// CloseAuthority records an explicit selected-login action. Its zero value
+// leaves provider retirement subject to the existing subscriber requirement.
+type CloseAuthority bool
+
+const CloseSelectedLogin CloseAuthority = true
+
+func (a CloseAuthority) MarshalJSON() ([]byte, error) {
+	if a != CloseSelectedLogin {
+		return nil, errors.New("invalid close authority")
+	}
+	return encodeLifecycleVariant("selectedLogin", struct{}{})
+}
+
+func (a *CloseAuthority) UnmarshalJSON(data []byte) error {
+	var tagged lifecycleVariant
+	if err := strictjson.Decode(data, &tagged); err != nil {
+		return err
+	}
+	if tagged.Kind != "selectedLogin" || strictjson.Decode(tagged.Value, &struct{}{}) != nil {
+		return errors.New("invalid close authority")
+	}
+	*a = CloseSelectedLogin
+	return nil
+}
 
 // Each command addresses the store incarnation which issued its operation key.
 // The containing target or plan supplies the authenticated destination.
 type CloseCommand struct {
-	Kind   string      `json:"kind"`
-	Target *LiveTarget `json:"target,omitempty"`
-	Mode   string      `json:"mode,omitempty"`
-	Plan   string      `json:"plan,omitempty"`
-	Digest string      `json:"digest,omitempty"`
+	Kind   string         `json:"kind"`
+	Target *LiveTarget    `json:"target,omitempty"`
+	Mode   string         `json:"mode,omitempty"`
+	Plan   string         `json:"plan,omitempty"`
+	Digest string         `json:"digest,omitempty"`
+	RunAs  CloseAuthority `json:"runAs,omitempty"`
 }
 
 // Decode the selected variant separately so even an empty field from another
@@ -26,19 +53,21 @@ func (c *CloseCommand) UnmarshalJSON(data []byte) error {
 	switch tag.Kind {
 	case "leaf":
 		var v struct {
-			Kind   string     `json:"kind" required:"true"`
-			Target LiveTarget `json:"target" required:"true"`
-			Mode   string     `json:"mode" required:"true"`
+			Kind   string         `json:"kind" required:"true"`
+			Target LiveTarget     `json:"target" required:"true"`
+			Mode   string         `json:"mode" required:"true"`
+			RunAs  CloseAuthority `json:"runAs,omitempty"`
 		}
 		if err := strictjson.Decode(data, &v); err != nil {
 			return err
 		}
-		*c = CloseCommand{Kind: v.Kind, Target: &v.Target, Mode: v.Mode}
+		*c = CloseCommand{Kind: v.Kind, Target: &v.Target, Mode: v.Mode, RunAs: v.RunAs}
 	case "confirm":
 		var v struct {
-			Kind   string `json:"kind" required:"true"`
-			Plan   string `json:"plan" required:"true"`
-			Digest string `json:"digest" required:"true"`
+			Kind   string         `json:"kind" required:"true"`
+			Plan   string         `json:"plan" required:"true"`
+			Digest string         `json:"digest" required:"true"`
+			RunAs  CloseAuthority `json:"runAs,omitempty"`
 		}
 		if err := strictjson.Decode(data, &v); err != nil {
 			return err
@@ -46,7 +75,7 @@ func (c *CloseCommand) UnmarshalJSON(data []byte) error {
 		if !ValidUUID(v.Plan) || !ValidSHA256(v.Digest) {
 			return errors.New("invalid close confirmation")
 		}
-		*c = CloseCommand{Kind: v.Kind, Plan: v.Plan, Digest: v.Digest}
+		*c = CloseCommand{Kind: v.Kind, Plan: v.Plan, Digest: v.Digest, RunAs: v.RunAs}
 	default:
 		return errors.New("invalid close command")
 	}
@@ -81,9 +110,10 @@ type CloseMember struct {
 }
 
 type ClosePlan struct {
-	ID      string        `json:"id"`
-	Digest  string        `json:"digest"`
-	Members []CloseMember `json:"members"` // parent first
+	ID      string         `json:"id"`
+	Digest  string         `json:"digest"`
+	Members []CloseMember  `json:"members"` // parent first
+	RunAs   CloseAuthority `json:"runAs,omitempty"`
 }
 
 type CloseAttempt struct {

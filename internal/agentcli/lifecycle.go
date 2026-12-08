@@ -68,19 +68,23 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 		return reply(api.LifecycleCloseResult{}, api.OperationKey{}, errors.New("host enrollment changed · select the session again"))
 	}
 	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
+	var runAs api.CloseAuthority
+	if command.request.Interactive {
+		runAs = api.CloseSelectedLogin
+	}
 	mode := "terminal"
 	if _, managed := target.Binding.(api.ManagedBinding); managed {
 		mode = "managed"
 	} else if !command.request.TerminalOnly {
 		mode = "interrupt"
 	}
-	r, err := client.LifecycleClose(request, target.Address, key, api.CloseCommand{Kind: "leaf", Target: &target, Mode: mode})
+	r, err := client.LifecycleClose(request, target.Address, key, api.CloseCommand{Kind: "leaf", Target: &target, Mode: mode, RunAs: runAs})
 	cancel()
 	if err != nil || r.Plan == nil || command.json {
 		return reply(r, key, err)
 	}
 	plan := *r.Plan
-	if len(plan.Members) < 2 || plan.ID != key.ID || plan.Members[0].Target != target {
+	if len(plan.Members) < 2 || plan.ID != key.ID || plan.Members[0].Target != target || plan.RunAs != runAs {
 		return reply(r, key, errors.New("close plan changed · review again"))
 	}
 	for _, member := range plan.Members {
@@ -126,7 +130,7 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	fmt.Fprintf(stderr, "closing branch · continue with --id %s\n", key.String())
 	confirmed, cancelConfirm := context.WithTimeout(ctx, fleetclient.Timeout)
 	defer cancelConfirm()
-	r, err = client.LifecycleClose(confirmed, target.Address, key, api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest})
+	r, err = client.LifecycleClose(confirmed, target.Address, key, api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: runAs})
 	if err == nil {
 		a := r.Attempt
 		if a == nil || a.Root != target.Address || a.Plan != (api.OperationKey{Incarnation: key.Incarnation, ID: plan.ID}) || a.ID != key.ID || a.Digest != plan.Digest {

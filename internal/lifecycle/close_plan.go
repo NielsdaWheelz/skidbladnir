@@ -27,7 +27,7 @@ func (s *CloseService) confirm(ctx context.Context, tx *sql.Tx, k api.OperationK
 	if err != nil {
 		return api.LifecycleCloseResult{}, err
 	}
-	if len(p.Members) == 0 || p.Digest != c.Digest {
+	if len(p.Members) == 0 || p.Digest != c.Digest || p.RunAs != c.RunAs {
 		return api.LifecycleCloseResult{}, ErrFamilyChanged
 	}
 	a := api.CloseAttempt{Root: p.Members[0].Target.Address, Plan: api.OperationKey{ID: p.ID, Incarnation: k.Incarnation}, ID: k.ID, Digest: p.Digest}
@@ -437,7 +437,7 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 		return r, err
 	}
 	k := api.OperationKey{Incarnation: q.Incarnation, ID: q.Attempt.ID}
-	effect := s.Runtime.CloseTarget(ctx, k, m.Target, m.Mode, provider)
+	effect := s.Runtime.CloseTarget(ctx, k, m.Target, m.Mode, provider, d.Plan.RunAs)
 	ctx = context.WithoutCancel(ctx)
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 		if err := checkRestoredPeer(ctx, tx, q.Attempt.Root.Enrollment, q.Attempt.Plan.Incarnation); err != nil {

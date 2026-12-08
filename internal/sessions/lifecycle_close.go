@@ -17,8 +17,8 @@ import (
 // CloseTarget receives one durable dispatch authorization. It never retries an
 // ambiguous interrupt or tmux command. The writer provider comes from the
 // instance's indexed claim, because thread ids alone do not identify a writer.
-// Only the paired lifecycle close operation supplies interactive retirement.
-func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.LiveTarget, mode, provider string) api.CloseEffect {
+// Interactive retirement requires the explicit owner intent in the close operation.
+func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.LiveTarget, mode, provider string, runAs api.CloseAuthority) api.CloseEffect {
 	if !key.Valid() || !t.Valid() {
 		return api.CloseEffect{Phase: "refused", Reason: "target_changed"}
 	}
@@ -113,7 +113,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "writer_unverified"}
 		}
-		interactive := provider == agentruntime.ProviderAntigravity.String()
+		interactive := provider == agentruntime.ProviderAntigravity.String() && runAs == api.CloseSelectedLogin
 		st, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status", Interactive: interactive})
 		if err != nil || st.Thread != b.Conversation || st.Epoch != b.Epoch {
 			return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}

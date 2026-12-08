@@ -21,7 +21,7 @@ var (
 )
 
 type CloseRuntime interface {
-	CloseTarget(context.Context, api.OperationKey, api.LiveTarget, string, string) api.CloseEffect
+	CloseTarget(context.Context, api.OperationKey, api.LiveTarget, string, string, api.CloseAuthority) api.CloseEffect
 }
 
 // These reads authenticate the specific owner directly. A coordinator's
@@ -126,8 +126,8 @@ func (s *CloseService) Family(ctx context.Context, t api.LiveTarget) (m api.Clos
 	return
 }
 
-func (s *CloseService) preview(ctx context.Context, key api.OperationKey, root api.CloseMember) (api.ClosePlan, error) {
-	plan := api.ClosePlan{ID: key.ID, Members: []api.CloseMember{root}}
+func (s *CloseService) preview(ctx context.Context, key api.OperationKey, root api.CloseMember, runAs api.CloseAuthority) (api.ClosePlan, error) {
+	plan := api.ClosePlan{ID: key.ID, Members: []api.CloseMember{root}, RunAs: runAs}
 	seen := map[api.LiveAddress]bool{root.Target.Address: true}
 	for i := 0; i < len(plan.Members); i++ {
 		for _, child := range plan.Members[i].Children {

@@ -76,14 +76,14 @@ func (m *model) bindCloseSelection(d *branchDialog) error {
 func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
 	work := d.lifecycle
 	target, key, plan := work.target, work.key, work.plan
-	command := api.CloseCommand{Kind: "leaf", Target: &target, Mode: "interrupt"}
+	command := api.CloseCommand{Kind: "leaf", Target: &target, Mode: "interrupt", RunAs: api.CloseSelectedLogin}
 	if _, ok := target.Binding.(api.ManagedBinding); ok {
 		command.Mode = "managed"
 	}
 	if plan != nil {
 		key.ID = api.NewUUID()
 		work.key = key
-		command = api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest}
+		command = api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: api.CloseSelectedLogin}
 	}
 	d.phase = closeSending
 	if v := m.rail.visit; v != nil && v.live != nil && *v.live == target {
