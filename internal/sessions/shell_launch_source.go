@@ -44,7 +44,10 @@ func (m *Manager) shellLaunchSource(ctx context.Context, source api.LiveTarget, 
 		// A reused PID sampled after the first read cannot adopt a successor
 		// raw terminal. Its immutable generation must still own the outer pane.
 		current, err := m.tmux.ReadRawPane(ctx, server, pane.SessionID, pane.PaneID, binding.Generation)
-		if err != nil || current.OuterPID != pane.ProcessID {
+		if err != nil {
+			return selected, row, err
+		}
+		if current.OuterPID != pane.ProcessID {
 			return selected, row, ErrTerminalTargetChanged
 		}
 		row.CWD, row.PanePID = current.CWD, current.ShellPID

@@ -76,6 +76,7 @@ func (client Client) CreateLaunchSession(ctx context.Context, directory, parent 
 		conditions = append(conditions, sessionIDCondition(pane.SessionID),
 			"#{==:#{pane_id},"+pane.PaneID+"}",
 			"#{==:#{pane_pid},"+strconv.Itoa(pane.ProcessID)+"}",
+			"#{==:#{pane_dead},0}",
 			"#{==:#{pane_spawn_serial},"+source.serial+"}")
 	}
 	epoch := "#{" + launchEpochOption + "}"
