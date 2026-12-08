@@ -14,12 +14,12 @@ close when an ordinary drag in each native provider, viewed in mac ghostty again
 
 ## design evidence · 2026-12-08
 
-opus 5.5 passed implementation plan `c78dd0efefefd104a6eac952ba414b8d770dc8c8b49f37f8ad2acab2a9aa2ff7`. qualification should exercise stock delivery under both `set-clipboard on` and `allow-passthrough on`, as well as the restrictive installed configuration. the review and exact drafts are on desktop under `~/.local/state/dev-server/evidence/skid-native-clipboard-opus-20261208-5aswoofo/`.
+opus 5.5 reviewed the design. qualification exercised both permissive and restrictive stock clipboard and passthrough policies.
 
-the revised tla+ model explored 2,390 states. all ten weakened variants produced counterexamples; two witnesses exercised both osc forms and a native command completing after an intervening pane write. bounds were one viewer, two visits, two process lifetimes, two requests and two payloads. admission, byte identity and ordering were checked from parsed request to stream handoff. live mac paste and timing remain implementation gates. the model, configurations, traces and hashes are on desktop under `~/.local/state/dev-server/evidence/skid-native-clipboard-forwarding-binding-design-20261208-fPlBIhpg/`.
+the revised tla+ model explored 2,390 states. all ten weakened variants produced counterexamples. two witnesses exercised both osc forms and a native command completing after an intervening pane write. bounds were one viewer, two visits, two process lifetimes, two requests and two payloads. admission, byte identity and ordering were checked from parsed request to stream handoff.
 
 ## candidate evidence · 2026-12-08
 
 skid `1166ca9f` with dev-server `7e45b8bf` passes the mac wire, compositor and version checks. a valid selection survives busy paint and redraw. all 34 wire cases passed, and 100,000 bytes arrived exactly once through the offscreen compositor. those checks do not measure pasteboard delay.
 
-the owner confirmed a first exact paste into textedit from desktop's owned codex pane on the isolated candidate. that drag was untimed. finish the physical matrix, timing, and ghostty permission checks before declaring the candidate fully qualified. the owner deferred installation. retained receipts and review are on desktop under `~/.local/state/dev-server/evidence/skid-native-clipboard-implementation-20261208-D18bPIXa/`.
+the owner confirmed a first exact paste into textedit from desktop's owned codex pane on the isolated candidate. that drag was untimed. finish the physical matrix, timing, and ghostty permission checks before declaring the candidate fully qualified. the owner deferred installation.

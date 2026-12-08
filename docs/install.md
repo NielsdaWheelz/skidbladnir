@@ -14,7 +14,7 @@ fleet. For the Android app, see the [archived phone setup guide][phone setup].
 | macOS | macOS 26 or later on Apple silicon, with [Homebrew](https://brew.sh) |
 | Linux | amd64 with systemd user services, running Ubuntu 24.04 or later or an Arch-family distribution (`ID=arch`, or `arch` in `ID_LIKE` in `/etc/os-release`). Ubuntu derivatives and Debian are refused |
 | Every computer | curl; bash or zsh as your login shell, or a `shell:` set in [configuration](#configuration) |
-| Terminal service and session browser (`skid`) | the fleet's pinned tmux `3.8-skid2` on `PATH` |
+| Terminal service and session browser (`skid`) | the fleet's pinned tmux `3.8-skid3` on `PATH` |
 | Phone | Android 13 or later with Google Play services ([archived setup guide][phone setup]) |
 
 stage the pinned tmux with dev-server's `scripts/stage-tmux` before installing or
@@ -519,7 +519,7 @@ restore verifies the pair, stages a fresh store generation and checks surviving 
 | Symptom or message | Fix |
 | --- | --- |
 | `command not found: skid` | Open a new terminal, or run the `export PATH=...` line the installer printed. Shells other than bash and zsh need `~/.local/bin` on their `PATH` |
-| `skid browser: needs tmux 3.8-skid2 ...` | put the fleet's activated `3.8-skid2` first on the viewer's `PATH`. if the fleet still runs the outgoing tmux, use the [quiet-window procedure](native-terminal-controls.md#release-gates). `skid list` and standalone `skid enter` do not use the local compositor |
+| `skid browser: needs tmux 3.8-skid3 ...` | put the fleet's activated `3.8-skid3` first on the viewer's `PATH`. if the fleet still runs the outgoing tmux, use the [quiet-window procedure](native-terminal-controls.md#release-gates). `skid list` and standalone `skid enter` do not use the local compositor |
 | `skid browser: tmux: open terminal failed: missing or unsuitable terminal: ...` | Install your terminal's terminfo on the remote computer. From Ghostty, run `infocmp -x \| ssh HOST -- tic -x -` |
 | `skid is not installed; run skid install` | The gateway has never started successfully. Read the logs |
 | `skid service unavailable; check skid status and network access` | The local gateway, or the hub it needed, did not answer. Read the logs; on a member, check that the hub is online |

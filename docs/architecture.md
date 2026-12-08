@@ -1785,7 +1785,7 @@ conversation, and its history owns the saved reading position and focus.
   `skid enter` resends `Resize` on SIGWINCH. browser visits resend it when
   the size settles and differs from the last send. SIGINT,
   SIGTERM and SIGHUP end the visit. Each write has 5 s and is never repeated.
-- **compositor.** `skid` starts a private tmux `3.8-skid2` server attached to
+- **compositor.** `skid` starts a private tmux `3.8-skid3` server attached to
   the terminal. `skid rail` runs the browser and `skid stage` runs each visit. The
   server binds `ctrl-]`, Home, End, option with `1`–`9`, the
   primary button with or without option and the plain wheel, and never enter
@@ -3738,7 +3738,7 @@ ships the worker’s python runtime and the opt-in workflow engine. session star
 downloads nothing. supported: `darwin-arm64` on macos 26+; `linux-amd64` on
 ubuntu 24.04+ or arch-family (`ID=arch`, or `arch` in `ID_LIKE`) with systemd
 user services (`internal/install/platform.go`); the browser and terminal service
-use the fleet's pinned tmux `3.8-skid2`; android 13+ (min sdk 33, target
+use the fleet's pinned tmux `3.8-skid3`; android 13+ (min sdk 33, target
 36) with google play services, where the owner waives verification on versions
 older than the test phone's.
 
