@@ -267,7 +267,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	input.nativeLaunch = command
 	dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	created, err := m.createLocked(dispatch, input, nil, confirmed)
+	created, err := m.createLocked(dispatch, input, confirmed)
 	if err != nil && !errors.Is(err, ErrCreateDispatchUnknown) && created.Target() == nil {
 		if claim.LaunchID != "" {
 			claim.NotStarted = true

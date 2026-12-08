@@ -62,3 +62,7 @@ func (s LaunchService) RunBackground(ctx context.Context, key api.OperationKey, 
 	}
 	return receipt, err
 }
+
+func (s LaunchService) OpenBackgroundCommandShell(ctx context.Context, key api.OperationKey, cwd string, before func(context.Context) error) (api.LifecycleLaunchReceipt, error) {
+	return s.PutReviewedShell(ctx, backgroundLaunchOwner, key, cwd, before)
+}

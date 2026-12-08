@@ -61,11 +61,6 @@ type workerLaunch struct {
 	CheckpointClaim                        string
 }
 
-type ShellInput struct {
-	TmuxID        string
-	IdentityToken string
-}
-
 type SetGroupInput struct {
 	TmuxID        string
 	IdentityToken string

@@ -23,30 +23,6 @@ import (
 // ErrCreateDispatchUnknown means a session may exist; callers must not replay.
 var ErrCreateDispatchUnknown = errors.New("session creation completion is unknown")
 
-func (manager *Manager) CreateTerminal(ctx context.Context, input TerminalInput) (ObservedSession, error) {
-	return manager.create(ctx, createInput{TerminalInput: input}, nil)
-}
-
-// OpenEditorTerminal sends the selected path as one argument to the host's editor
-// in a new ordinary shell. The caller rechecks its source immediately before dispatch.
-func (manager *Manager) OpenEditorTerminal(ctx context.Context, id, editor, workspace, selected string, confirm func() error) (ObservedSession, error) {
-	if !api.ValidUUID(id) || editor == "" || !validWorkspacePath(selected) {
-		return ObservedSession{}, errors.New("invalid editor selection")
-	}
-	terminal, err := manager.CreateTerminal(ctx, TerminalInput{CWD: workspace, OptionalTmuxName: "instructions-" + id})
-	if err != nil {
-		return terminal, err
-	}
-	command := "/bin/sh -c " + quoteLaunchArgument(editor) + " sh " + quoteLaunchArgument(selected)
-	return terminal, manager.RunCreatedShell(ctx, terminal, workspace, command, confirm)
-}
-
-// CreateShell starts a terminal at the selected-pane directory and in its group.
-// The same create queue rechecks the source lifetime before dispatch.
-func (manager *Manager) CreateShell(ctx context.Context, source ShellInput) (ObservedSession, error) {
-	return manager.create(ctx, createInput{}, &source)
-}
-
 func requireLocalShellSource(row tmuxclient.InventoryRow) error {
 	unavailable := newSessionError(ErrorWorkingDirectoryUnavailable, "The source directory is unavailable.")
 	if row.PanePID <= 0 {
@@ -65,37 +41,21 @@ func requireLocalShellSource(row tmuxclient.InventoryRow) error {
 	return nil
 }
 
-func (manager *Manager) create(ctx context.Context, input createInput, shell *ShellInput) (ObservedSession, error) {
+func (manager *Manager) create(ctx context.Context, input createInput) (ObservedSession, error) {
 	if err := manager.acquire(ctx); err != nil {
 		return ObservedSession{}, err
 	}
 	var confirmed tmuxclient.ServerIdentity
 	defer manager.finishLaunchMutation(ctx, &confirmed, input.launchPermit)
-	return manager.createLocked(ctx, input, shell, &confirmed)
+	return manager.createLocked(ctx, input, &confirmed)
 }
 
-func (manager *Manager) createLocked(ctx context.Context, input createInput, shell *ShellInput, confirmed *tmuxclient.ServerIdentity) (_ ObservedSession, resultErr error) {
+func (manager *Manager) createLocked(ctx context.Context, input createInput, confirmed *tmuxclient.ServerIdentity) (_ ObservedSession, resultErr error) {
 	var sourceServer tmuxclient.ServerIdentity
 	var sourceID string
 	var launchSource *tmuxclient.LaunchSource
-	if shell != nil {
-		server, row, err := manager.resolve(ctx, shell.TmuxID, shell.IdentityToken)
-		if err != nil {
-			return ObservedSession{}, err
-		}
-		raw, err := manager.tmux.ReadRawPanes(ctx, server)
-		if err != nil {
-			return ObservedSession{}, err
-		}
-		row, _ = rawForeground(row, raw[row.ID])
-		if err := requireLocalShellSource(row); err != nil {
-			return ObservedSession{}, err
-		}
-		sourceID, sourceServer = shell.TmuxID, server
-		input.CWD, input.Group = row.CWD, group.DecodeMetadata(row.LocalSession.Group)
-	}
 	if permit := input.launchPermit; permit != nil && permit.Source != nil {
-		if shell != nil || input.Parent != nil {
+		if input.Parent != nil {
 			return ObservedSession{}, ErrTerminalTargetChanged
 		}
 		if managed, ok := permit.Source.Binding.(api.ManagedBinding); ok {

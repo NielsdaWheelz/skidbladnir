@@ -260,7 +260,7 @@ func (manager *Manager) launchAssignment(ctx context.Context, id string, request
 			return birth.Receipt, err
 		}
 	}
-	created, err := manager.createLocked(ctx, terminal, nil, &confirmed)
+	created, err := manager.createLocked(ctx, terminal, &confirmed)
 	target := created.Target()
 	if target == nil {
 		if errors.Is(err, ErrCreateDispatchUnknown) || ctx.Err() != nil {

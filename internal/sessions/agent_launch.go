@@ -674,12 +674,6 @@ func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
 	return fmt.Sprintf("skid created a checkout at %q. the session launch is still unconfirmed", p.Root)
 }
 
-// LaunchAgent reserves the birth before tmux sees it. A crash after reservation
-// can leave unknown forever; repeating the request never creates another pane.
-func (manager *Manager) LaunchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label) (api.AgentLaunchReceipt, error) {
-	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "", nil, true, nil)
-}
-
 func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, transfer *conversationHandoff, ordinary bool, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
 	if !api.ValidUUID(id) {
 		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")

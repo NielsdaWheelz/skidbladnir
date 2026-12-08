@@ -239,10 +239,6 @@ func (owner RawOwner) shellTarget() PaneTarget {
 }
 
 // RunShellCommand uses the new shell's inner PTY and tmux generation guard.
-func (client Client) RunShellCommand(ctx context.Context, owner RawOwner, command string, revalidate func() error) error {
-	return client.PasteRawTerminal(ctx, owner, command, "", revalidate)
-}
-
 func (client Client) PasteRawTerminal(ctx context.Context, owner RawOwner, command, stamp string, revalidate func() error) error {
 	target := owner.shellTarget()
 	target.ScreenStamp = stamp

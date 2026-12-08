@@ -2,12 +2,21 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
+
+func (m *Manager) RunMemoryEditor(ctx context.Context, incarnation api.StoreIncarnation, binding api.OwnedBinding, cwd, editor, path string, confirm func() error) error {
+	if editor == "" || !validWorkspacePath(path) {
+		return errors.New("invalid editor selection")
+	}
+	command := "/bin/sh -c " + quoteLaunchArgument(editor) + " sh " + quoteLaunchArgument(path)
+	return m.RunReviewedShell(ctx, incarnation, binding, cwd, command, confirm)
+}
 
 // shellLaunchSource is captured under the create queue. The new shell uses
 // this local directory and group only if tmux still has the same outer pane.

@@ -103,7 +103,7 @@ func (m *Manager) CreateLifecycleTerminal(ctx context.Context, permit LifecycleL
 	if err != nil {
 		return ObservedSession{}, err
 	}
-	return m.create(ctx, createInput{TerminalInput: input, launchPermit: &permit, nativeGeneration: permit.Generation, holdInput: input.BeforeBirth != nil}, nil)
+	return m.create(ctx, createInput{TerminalInput: input, launchPermit: &permit, nativeGeneration: permit.Generation, holdInput: input.BeforeBirth != nil})
 }
 
 func (m *Manager) ObserveLifecycleTerminal(ctx context.Context, permit LifecycleLaunchPermit) (api.OwnedBinding, error) {

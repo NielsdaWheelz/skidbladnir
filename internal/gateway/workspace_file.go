@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,9 +13,9 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
@@ -175,13 +174,16 @@ func (g *Gateway) openClaudeMemoryEditor(ctx context.Context, socket string, inp
 		}
 		editor = program + ` "$1"`
 	}
-	confirm := func() error {
-		current, err := g.managedActor(ctx, target)
+	confirm := func(effect context.Context, prepare bool) error {
+		current, err := g.managedActor(effect, target)
 		if err != nil || current != socket {
 			return review.ErrStale
 		}
-		selection.Operation = "prepare"
-		checked, err := managedworker.Call(ctx, socket, selection)
+		check := selection
+		if prepare {
+			check.Operation = "prepare"
+		}
+		checked, err := managedworker.Call(effect, socket, check)
 		if err != nil {
 			return err
 		}
@@ -189,23 +191,39 @@ func (g *Gateway) openClaudeMemoryEditor(ctx context.Context, socket string, inp
 			!api.ValidUUID(checked.NativeID) || checked.Workspace != source.Workspace || checked.ClaudeMemorySource == nil || checked.ClaudeMemorySource.Path != source.ClaudeMemorySource.Path {
 			return review.ErrStale
 		}
-		receipt.NativeID = checked.NativeID
-		source.ClaudeMemorySource.Created = source.ClaudeMemorySource.Created || checked.ClaudeMemorySource.Created
+		if prepare {
+			receipt.NativeID = checked.NativeID
+			source.ClaudeMemorySource.Created = source.ClaudeMemorySource.Created || checked.ClaudeMemorySource.Created
+		}
 		return nil
 	}
-	terminal, err := g.sessions.OpenEditorTerminal(ctx, receipt.ActionID, editor, source.Workspace, source.ClaudeMemorySource.Path, confirm)
-	switch {
-	case err == nil:
-		receipt.State, receipt.Reason = "applied", fmt.Sprintf("editor command sent to %s (%s)", terminal.Session.TmuxName, terminal.Session.TmuxID)
-	case errors.Is(err, review.ErrStale):
-		receipt.State, receipt.Reason = "conflict", "the verified memory source changed before editor dispatch"
-	case errors.Is(err, sessions.ErrCreateDispatchUnknown) || terminal.Target() != nil:
-		receipt.State, receipt.Reason = "unknown", "editor command dispatch could not be confirmed"
-	default:
-		receipt.State, receipt.Reason = "failed", "editor terminal could not start"
+	key, err := g.launches.BackgroundKey(ctx, api.WorkflowID("claude memory editor", receipt.ActionID))
+	if err != nil || key.Incarnation != g.lifecycle.Incarnation() {
+		receipt.State, receipt.Reason = "unknown", "the original editor launch authority is unavailable"
+		return g.reviews.FinishInput(receipt)
 	}
-	if err != nil && terminal.Target() != nil {
-		receipt.Reason += fmt.Sprintf(" · terminal %s (%s) was created", terminal.Session.TmuxName, terminal.Session.TmuxID)
+	birth, err := g.launches.OpenBackgroundCommandShell(ctx, key, source.Workspace, func(effect context.Context) error {
+		if err := confirm(effect, false); errors.Is(err, review.ErrStale) {
+			return lifecycle.ErrShellOfferChanged
+		} else {
+			return err
+		}
+	})
+	if errors.Is(err, lifecycle.ErrShellOfferChanged) || birth.Phase == api.LaunchRefused {
+		receipt.State, receipt.Reason = "conflict", "the verified memory source or editor terminal changed"
+		return g.reviews.FinishInput(receipt)
+	}
+	if err != nil || birth.Target == nil {
+		receipt.State, receipt.Reason = "unknown", "editor terminal unconfirmed · check the original launch "+key.String()
+		return g.reviews.FinishInput(receipt)
+	}
+	if target, ok := birth.Target.Binding.(api.OwnedBinding); ok {
+		err = g.sessions.RunMemoryEditor(ctx, key.Incarnation, target, source.Workspace, editor, source.ClaudeMemorySource.Path, func() error { return confirm(ctx, true) })
+		if err == nil {
+			receipt.State, receipt.Reason = "applied", "editor command sent to the confirmed terminal"
+		} else {
+			receipt.State, receipt.Reason = "unknown", "editor terminal opened · command dispatch could not be confirmed"
+		}
 	}
 	if source.ClaudeMemorySource.Created {
 		receipt.Reason += " · memory source created"
