@@ -114,29 +114,23 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
     fun applyShare(share: ComposerShare, target: SessionTarget) {
         val pin = share.forge ?: return
         if (importing != null || share !in inbox || target.machineHandle != pin.machine) return
+        val receiver = target.lifecycleTarget()
+        val binding = receiver?.binding as? LifecycleBinding.Managed ?: return
+        fun stillSelected() = controller.conversationTarget?.lifecycleTarget() == receiver
         importing = share.id
         scope.launch {
             try {
                 val reader = controller.reader(target)
                 reader.poll(expected = null, fullPage = true)
                 val page = reader.latest ?: throw ReviewCallFailure(null, "The destination draft is unavailable")
-                val thread = page.conversation?.thread ?: throw ReviewCallFailure(null, "The destination conversation is unavailable")
-                val lifecycle = target.session.managedLiveTarget?.binding as? LifecycleBinding.Managed
-                val currentBirth = if (lifecycle != null && LifecycleOperationKey.parse(pin.launchId) != null) {
-                    lifecycle.conversation == thread && lifecycle.epoch == page.epoch && lifecycle.account == pin.account
-                } else {
-                    val location = locate(pin.machine, thread)
-                    location.conversation == page.conversation && location.launchId == pin.launchId &&
-                        location.pane.lifetime(target.machineHandle) == target.lifetime && location.pane.paneId == target.pane.paneId
-                }
-                if (!reader.workCurrent || !currentBirth || page.environmentId != pin.machine.encoded ||
-                    page.conversation.account != pin.account || page.conversation.provider != pin.provider.name ||
-                    page.target?.word("profile") != pin.profile.encoded || !selected(target)) {
+                if (!reader.workCurrent || page.conversation != ReviewConversation(pin.provider.name, pin.account, binding.conversation) ||
+                    binding.account != pin.account || page.epoch != binding.epoch || page.environmentId != pin.machine.encoded ||
+                    page.target?.word("profile") != pin.profile.encoded || !stillSelected()) {
                     throw ReviewCallFailure(null, "The destination changed · the share is still in your inbox")
                 }
                 val draft = controller.drafts(target)
                 draft.observe(page)
-                draft.importShare(share, files) { selected(target) && share in inbox }
+                draft.importShare(share, files) { stillSelected() && share in inbox }
                 files.remove(share)
                 inbox = files.pending()
                 showMain = target.pane
