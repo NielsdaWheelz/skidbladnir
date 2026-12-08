@@ -280,7 +280,7 @@ func (client *Client) startDelegation(ctx context.Context, req Request, host pee
 	if req.DelegatedAssignment == nil {
 		req.Text = api.TrimPromptText(req.Text)
 	} else {
-		if profile.Provider != "Antigravity" {
+		if profile.Provider != "Antigravity" || !profile.NativeAssignment {
 			return Failed("native_profile_unavailable", "not_sent")
 		}
 		scope := profile.AccountScope

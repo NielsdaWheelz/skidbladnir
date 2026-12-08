@@ -42,18 +42,7 @@ func (p *passageView) handoffCheckoutReview(target pointerTarget) tea.Cmd {
 	ctx, generation := p.ctx, p.gitReview
 	operation := p.browser.status.begin()
 	if target.kind == pointerCopyReview {
-		if copyURL := viewerCopy(ctx, target.value, operation); copyURL != nil {
-			p.gitCopyReview = pointerTarget{}
-			return func() tea.Msg {
-				result := copyURL()
-				if copied, ok := result.(passageClipboardError); ok {
-					return passageReviewHandoff{operation, p, generation, target, copied.err}
-				}
-				return result
-			}
-		}
-		p.fail("clipboard unavailable")
-		return nil
+		return p.browser.status.copy(ctx, target.value, "pr url")
 	}
 	return func() tea.Msg {
 		return passageReviewHandoff{operation, p, generation, target, openDesktopURL(ctx, target.value)}

@@ -100,19 +100,19 @@ func (m *model) onParentRead(msg parentReadMsg) tea.Cmd {
 		return nil
 	}
 	if msg.err != nil {
-		m.inform(msg.err.Error())
+		m.fail(msg.err.Error())
 		return nil
 	}
 	work.hub, work.fleet = msg.hub, msg.fleet
 	if a := msg.active; a != nil {
 		if a.Historical {
-			m.inform("historical parent grant · restore reconciliation required")
+			m.receipt("historical parent grant · restore reconciliation required")
 			return nil
 		}
 		work.key, work.request, work.phase = a.Operation, &a.Request, a.Phase
 		work.cancelReview = false
 		work.foreign = a.Request.Expected.Child != work.child
-		m.inform("an existing hub parent change needs reconciliation")
+		m.receipt("an existing hub parent change needs reconciliation")
 		return nil
 	}
 	work.expected = msg.binding
@@ -131,7 +131,7 @@ func (m *model) pinParentChoice(e *parentEditor) bool {
 	row := m.parentRow(*e.parent)
 	p, err := m.exactParentRow(row)
 	if err != nil {
-		m.inform(err.Error())
+		m.fail(err.Error())
 		return false
 	}
 	e.exact.choice = &p
@@ -183,20 +183,20 @@ func (m *model) onParentWrite(msg parentWriteMsg) tea.Cmd {
 		if m.parentEditor == msg.editor {
 			m.fold = fold{}
 			m.parentEditor = nil
-			m.inform("parent change unavailable · reopen to check the current hub")
+			m.receipt("parent change unavailable · reopen to check the current hub")
 		}
 		return nil
 	}
 	if msg.err != nil {
 		if m.parentEditor == msg.editor {
-			m.inform("parent change unconfirmed · retry the original operation")
+			m.receipt("parent change unconfirmed · retry the original operation")
 		}
 		return nil
 	}
 	w.phase = msg.receipt.Phase
 	if w.phase != "done" && w.phase != "aborted" {
 		if m.parentEditor == msg.editor {
-			m.inform("parent change " + w.phase + " · retry")
+			m.receipt("parent change " + w.phase + " · retry")
 		}
 		return nil
 	}
@@ -206,13 +206,13 @@ func (m *model) onParentWrite(msg parentWriteMsg) tea.Cmd {
 		m.fold = fold{}
 		m.parentEditor = nil
 		if w.foreign {
-			m.inform("previous parent change settled · reopen to edit this session")
+			m.receipt("previous parent change settled · reopen to edit this session")
 		} else if w.phase == "done" && msg.cancel {
-			m.inform("parent changed · cancellation arrived after commit")
+			m.receipt("parent changed · cancellation arrived after commit")
 		} else if w.phase == "done" {
-			m.inform("parent changed")
+			m.receipt("parent changed")
 		} else {
-			m.inform("parent change aborted · " + msg.receipt.Reason)
+			m.receipt("parent change aborted · " + msg.receipt.Reason)
 		}
 	}
 	return m.refresh(false)

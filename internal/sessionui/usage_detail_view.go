@@ -124,9 +124,6 @@ func (m *model) quotaText() []string {
 	}
 	if view.Provider == "Claude" {
 		lines = append(lines, "open claude usage settings", claudeUsageSettings)
-		if d.handoff != "" {
-			lines = append(lines, d.handoff)
-		}
 		if reading := view.ClaudeUsage; reading != nil && view.State == api.QuotaReady {
 			lines = claudeQuotaText(lines, reading, m.now)
 		}

@@ -1,6 +1,10 @@
 # desktop status bar
 
-implementation spec · desktop tui
+the [window notices contract](desktop-window-notices.md) governs the current desktop. it preserves the close-reconciliation, consent and input ownership guarantees described here.
+
+## historical design record
+
+previous implementation spec · desktop tui
 
 ## what the user sees
 

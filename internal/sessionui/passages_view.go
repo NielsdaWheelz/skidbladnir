@@ -250,27 +250,31 @@ func (p *passageView) publish(r statusResult) {
 	if p.receiptResult != nil {
 		*p.receiptResult = r
 	} else if p.visible() {
-		p.browser.status.result = r
+		p.browser.status.publish(r)
 	}
 }
 
-func (p *passageView) fail(text string) { p.publish(statusFailure{text}) }
-
-func (p *passageView) inform(text string) {
+func (p *passageView) fail(text string) {
 	if text != "" {
-		p.publish(statusSuccess{text})
+		p.publish(statusFailure{text})
+	}
+}
+
+func (p *passageView) receipt(text string) {
+	if text != "" {
+		p.publish(statusReceipt{text})
 	}
 }
 
 func (p *passageView) resultText() (string, bool) {
-	r := p.browser.status.result
+	r := p.browser.status.result()
 	if p.receiptResult != nil {
 		r = *p.receiptResult
 	}
 	switch v := r.(type) {
 	case statusFailure:
 		return v.text, true
-	case statusSuccess:
+	case statusReceipt:
 		return v.text, false
 	}
 	return "", false
@@ -285,7 +289,7 @@ func (p *passageView) result(message string, failed bool) {
 	if failed {
 		p.fail(message)
 	} else {
-		p.inform(message)
+		p.receipt(message)
 	}
 }
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
@@ -445,17 +449,8 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 	}
 }
 
-type passageClipboardError struct {
-	statusOperation
-	err error
-}
-
 func (p *passageView) copyText() tea.Cmd {
-	if command := viewerCopy(p.ctx, p.copy, p.browser.status.begin()); command != nil {
-		return command
-	}
-	p.fail("clipboard unavailable in this terminal")
-	return nil
+	return p.browser.status.copy(p.ctx, p.copy, "passage")
 }
 
 func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -466,9 +461,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.receiptResult = &result
 		defer func() {
 			p.receiptResult = nil
-			if result != nil {
-				p.browser.status.finish(r.receiptOperation(), result)
-			}
+			p.browser.status.finish(r.receiptOperation(), result)
 		}()
 	}
 	if _, blurred := msg.(tea.BlurMsg); blurred {
@@ -552,7 +545,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch input := msg.(type) {
 		case tea.KeyPressMsg:
 			if input.String() != "ctrl+]" {
-				p.inform("finishing stash edit · ctrl+] closes the reader")
+				p.fail("finishing stash edit · ctrl+] closes the reader")
 				return p, p.flushEditor()
 			}
 		case tea.PasteMsg, tea.MouseMsg:
@@ -628,7 +621,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				_, cmd := p.diff.Update(msg)
 				return p, cmd
 			}
-		case passageClipboardError, filePreviewClosed:
+		case filePreviewClosed:
 			_, command := p.diff.Update(msg)
 			return p, command
 		case tea.WindowSizeMsg:
@@ -698,12 +691,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case codeQuoteResult:
 		return p, p.acceptCodeQuote(event)
 	case passagePlanDownloaded:
-		if p.detail == event.detail {
-			if event.err != nil {
-				p.fail("could not download plan · " + event.err.Error())
-			} else {
-				p.inform("downloaded " + event.path)
-			}
+		if event.err != nil {
+			p.fail("could not download plan · " + event.err.Error())
+		} else {
+			p.receipt("downloaded " + event.path)
 		}
 	case linkedFileRead:
 		if p.linkedFile == event.view {
@@ -795,7 +786,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.fail(p.editorResultText)
 				p.editorResultText = "" // The feedback row holds the failure.
 			} else {
-				p.inform(p.editorResultText)
+				p.receipt(p.editorResultText)
 			}
 		}
 		return p, cmd
@@ -830,10 +821,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if event.err != nil {
 				p.fail(reviewError(event.err))
 			}
-		}
-	case passageClipboardError:
-		if event.err != nil {
-			p.fail("could not copy passage")
 		}
 	case passageFlush:
 		if event.view == p && event.generation == p.editGeneration {
@@ -871,7 +858,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					p.observeEditor(&event.result.Editor)
 					p.local.Caret = event.result.Caret
 				}
-				p.inform("previous input restored · edit or send")
 			}
 		}
 	case passageThreadResponse:
@@ -964,7 +950,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, p.pointer(event)
 	case tea.PasteMsg:
 		if p.local.Switch != nil {
-			p.inform("provider switch pending")
+			p.fail("provider switch pending")
 			return p, nil
 		}
 		if m := p.commandsMenu; m != nil {
@@ -1135,7 +1121,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.terminalKey(key)
 	}
 	if p.lifecycle != nil {
-		cmd, back := p.lifecycle.key(key, p.browser.statusWidth())
+		cmd, back := p.lifecycle.key(key, p.browser.statusCanConfirm())
 		if back {
 			p.lifecycle = nil
 		}
@@ -1172,7 +1158,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		if key.Text == "/" && p.focus == passageEditor && !p.note && p.child == nil && p.answer == nil && len(p.switchChoices) == 0 && passageDraftSize(p.local.Draft) == 0 && len(p.local.MainThreads) == 0 {
 			return p.openCommands()
 		}
-		p.inform("provider switch pending · /switch checks it")
+		p.fail("provider switch pending · /switch checks it")
 		return nil
 	}
 	if len(p.switchChoices) > 0 {

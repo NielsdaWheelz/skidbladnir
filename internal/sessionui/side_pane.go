@@ -22,9 +22,8 @@ type sideSection struct {
 
 // sideLines builds the top and the work independently. Empty rows between
 // them absorb changes in the checkout while the rule and button stay put.
-func (m *model) sideLines() []line {
+func (m *model) sideLines(height int) []line {
 	const panelEdge = compositor.SideColumns - 1
-	height := m.rail.state.Rows - 2
 	if height < 3 {
 		return nil
 	}

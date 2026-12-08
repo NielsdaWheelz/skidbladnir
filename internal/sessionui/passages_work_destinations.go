@@ -82,7 +82,6 @@ func (p *passageView) visitWork(visit passageWorkVisit) tea.Cmd {
 						p.work = p.newWorkPanel("tasks")
 						p.work.id = visit.id
 						p.workNotice = ""
-						p.inform("reading task output…")
 						p.windowGeneration++
 						return tea.Batch(p.cancelSeek(), p.readScoped(passageWorkLatest, "", nil, visit.id))
 					}
@@ -292,7 +291,6 @@ func (p *passageView) stopCurrentOffer(offer api.ReviewAvailableAction) tea.Cmd 
 	if cmd != nil {
 		p.stopID = p.local.WorkReceipt.ID
 		p.stoppedRoot = p.latest.CurrentRoot
-		p.inform(p.stopLabel("stopping"))
 	} else {
 		p.result(p.workNotice, p.workNoticeFailed)
 	}

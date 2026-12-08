@@ -35,6 +35,16 @@ var compositorConfig string
 
 var version = regexp.MustCompile(`[0-9]+\.[0-9]+`)
 
+func terminalConfig() string {
+	return strings.NewReplacer(
+		"RAIL_COLUMNS", strconv.Itoa(RailColumns), "SPLIT_COLUMNS", strconv.Itoa(SplitColumns),
+		"SIDE_COLUMNS", strconv.Itoa(SideColumns), "WIDE_COLUMNS", strconv.Itoa(WideColumns),
+		"MINIMUM_ROWS", strconv.Itoa(terminal.MinimumRows), "MINIMUM_COLUMNS", strconv.Itoa(terminal.MinimumColumns),
+		"FOOTER_ROWS", strconv.Itoa(FooterRows),
+		"TAB_THRESHOLD", strconv.Itoa(FooterRows+terminal.MinimumRows+1),
+	).Replace(compositorConfig)
+}
+
 // Launch runs the browser as pane %0 of a new private tmux attached to this
 // terminal and returns the browser's exit status.
 func Launch(ctx context.Context, tmux, command, config string, input, output *os.File) (status int, result error) {
@@ -77,13 +87,7 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	}()
 	socket := filepath.Join(directory, "tmux")
 	conf := filepath.Join(directory, "conf")
-	body := strings.NewReplacer(
-		"RAIL_COLUMNS", strconv.Itoa(RailColumns), "SPLIT_COLUMNS", strconv.Itoa(SplitColumns),
-		"SIDE_COLUMNS", strconv.Itoa(SideColumns), "WIDE_COLUMNS", strconv.Itoa(WideColumns),
-		"MINIMUM_ROWS", strconv.Itoa(terminal.MinimumRows), "MINIMUM_COLUMNS", strconv.Itoa(terminal.MinimumColumns),
-		"FOOTER_ROWS", strconv.Itoa(FooterRows),
-	).Replace(compositorConfig)
-	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(conf, []byte(terminalConfig()), 0o600); err != nil {
 		return 1, fmt.Errorf("private directory unavailable: %w", err)
 	}
 

@@ -269,6 +269,7 @@ func managedSession(s fleetclient.Session) bool {
 // A cold reader has no usable page yet. Keep its destination uncommitted
 // until the first normal review read succeeds.
 type readerOpen struct {
+	operation   statusOperation
 	created     bool // the creation receipt can arrive before the next inventory
 	keepBack    bool // a provider switch replaces the writer within its existing history
 	reader      *passageView
@@ -281,11 +282,13 @@ type readerOpen struct {
 func (m *model) cancelReaderOpen() {
 	if open := m.rail.waitingReader; open != nil {
 		m.rail.waitingReader = nil
+		m.status.finish(open.operation, nil)
 	}
 }
 
 func (m *model) requestReader(request readerOpen) tea.Cmd {
 	m.cancelReaderOpen()
+	request.operation = m.status.begin()
 	open := &request
 	opening := m.beginPaneOpening(paneManagedOpening{open})
 	return m.schedulePaneOpening(func() tea.Cmd { return m.attachReader(open, opening) })
@@ -324,6 +327,9 @@ func (m *model) attachReader(open *readerOpen, opening bool) tea.Cmd {
 }
 
 func (m *model) showReader(open *readerOpen) tea.Cmd {
+	if m.navOpening == nil {
+		m.status.finish(open.operation, nil)
+	}
 	p := open.reader
 	if row := m.rowForReference(p.ref); row != nil {
 		m.prepareOpen(row, open.number)
@@ -620,7 +626,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 				event.view.latestReading = false
 				return nil, true
 			}
-			m.cancelReaderOpen()
+			m.rail.waitingReader = nil
 			row := m.rowForReference(event.view.ref)
 			var failure string
 			var sameBinding bool
@@ -750,7 +756,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		if !m.terminalLent {
 			owner = p
 		}
-	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg, passageClipboardError:
+	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg:
 		if p == nil || m.readerTTY == nil && m.optionKey(message) {
 			return nil, false
 		}

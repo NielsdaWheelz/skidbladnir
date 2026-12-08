@@ -236,7 +236,7 @@ func (p *passageView) paintInputHistory(line func(int, string)) {
 	line(1, "search  "+displaytext.SingleLine(h.query))
 	if h.loading {
 		line(3, "Searching…")
-	} else if len(h.list.Entries) == 0 && p.browser.status.result == nil {
+	} else if len(h.list.Entries) == 0 && p.browser.status.result() == nil {
 		line(3, "No matching inputs")
 	} else {
 		count := max(1, p.height-5)

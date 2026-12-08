@@ -570,15 +570,13 @@ the others. for duplicate sessions use the active number when applicable, otherw
 managed reader's shelf draws its rows without the column. the caption names an
 exceptional host or group and known direct children hidden by the current
 view. the parent editor reviews the chosen name and host, or `top-level`, with
-enough lines to distinguish choices in the rail. one rule separates the body
-from the usage band, while shown, and the controls. hints use ink and quiet.
-a successful close removes the row and proposal together. visible saves and
-intentional detach need no footer. an interrupt receipt names the session, host
-and confirmed delivery. the first deliberate action clears it and acts, but an
-option key from inside a session or a managed reader that opens nothing, one
-for the session on screen or a refused one, leaves it. on idle
-it expires on the first five-second tick after two seconds. errors keep their
-specific evidence. `! details` opens a report or parked draft on demand.
+enough lines to distinguish choices in the rail. optional usage sits below
+the body. full-width status precedes the ruled selection caption and key
+hints. hints use ink and quiet. a successful close removes the row and
+proposal together. visible saves and intentional detach leave status quiet.
+invisible effects earn a truthful receipt for 1.5 seconds or until the next
+deliberate command. `f2 issues` opens current failures and available recovery
+actions.
 on phone, close details fits the existing bar and leaves the terminal and ime
 in place. choosing a passage destination returns typing to its original field.
 the search box puts `/` in column 2 and its words in column 5: gold `/` and

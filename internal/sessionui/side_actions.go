@@ -93,7 +93,7 @@ func (m *model) runSideKey(key sideKey, report *sideReport) tea.Cmd {
 			}
 		}
 	}
-	m.inform("no changes to read")
+	m.fail("no changes to read")
 	return nil
 }
 
@@ -287,7 +287,7 @@ func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 	}
 	if result.OK && action.provider != "" {
 		action.asked = m.now
-		m.status.finish(action.operation, statusSuccess{"asked " + action.provider + " to resolve conflicts"})
+		m.status.finish(action.operation, statusReceipt{"asked " + action.provider + " to resolve conflicts"})
 		if index := m.peerIndex(action.ref.Machine); index >= 0 {
 			return m.refreshInventory(index, true)
 		}
@@ -348,7 +348,7 @@ func (m *model) reconcileSideAction(report *sideReport) {
 				} else {
 					outcome := map[string]string{"commit": "committed", "pull": "pulled", "push": "pushed", "pr": "pull request created"}[a.verb]
 					if outcome != "" {
-						m.status.finish(a.operation, statusSuccess{outcome})
+						m.status.finish(a.operation, statusReceipt{outcome})
 					}
 				}
 			}

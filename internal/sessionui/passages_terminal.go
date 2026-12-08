@@ -191,8 +191,8 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 		d.mode = "listeners"
 		if event.err != nil {
 			p.browser.status.finish(event.listenerOperation, statusFailure{"listener request unconfirmed · refresh on the local host"})
-		} else if event.servers.Notice != "" {
-			p.browser.status.finish(event.listenerOperation, statusSuccess{event.servers.Notice})
+		} else {
+			p.browser.status.finish(event.listenerOperation, nil)
 		}
 		return nil
 	}
@@ -399,7 +399,7 @@ func shellKey(key tea.KeyPressMsg) (string, string) {
 func (p *passageView) attachTerminalSelection() tea.Cmd {
 	d := p.terminalDrawer
 	if d.mode == "select" && d.anchor < 0 {
-		p.inform("press space on the first line, then enter to attach")
+		p.fail("press space on the first line, then enter to attach")
 		return nil
 	}
 	if !p.workCurrent || p.latest.Conversation == nil || *p.latest.Conversation != d.origin || p.latest.Epoch != d.epoch || p.localUnavailable || p.note || p.child != nil || p.editorPending() || p.local.Edit != nil || p.local.Delivery != nil || p.local.WaitRevision != 0 || p.sending || p.local.Conflict || p.local.ID != d.editor || p.local.Revision != d.revision || !slices.EqualFunc(d.draft, p.local.Draft, passageSameSegment) {
@@ -451,7 +451,6 @@ func (p *passageView) attachTerminalSelection() tea.Cmd {
 	cmd := p.changeEditor(caret, caret, []api.ReviewSegment{chip})
 	if cmd != nil {
 		p.closeHostTerminal()
-		p.inform("terminal excerpt attached · enter sends the draft")
 	}
 	return cmd
 }

@@ -150,11 +150,11 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 	target := fleetclient.CloseTarget{Ref: ref, Name: "atlas", Label: "laptop", Managed: api.PeerForeground{Provider: "Codex", PID: 123, StartIdentity: "one"}}
 	original := &branchDialog{request: fleetclient.Request{Operation: "close", Ref: ref}, name: target.Name, actor: target.Managed, reader: &passageView{}, operation: m.status.begin(), phase: closeSending}
 	newer := m.status.begin()
-	m.status.finish(newer, statusSuccess{"copied"})
+	m.status.finish(newer, statusReceipt{"copied"})
 	msg := branchClosedMsg{original, fleetclient.CloseReport{Targets: []fleetclient.CloseOutcome{{CloseTarget: target, Terminal: "unknown"}}, Failure: &fleetclient.Failure{Code: "unavailable", Dispatch: "unknown"}}}
 	m.onBranchClosed(msg)
 	m.onBranchClosed(msg)
-	if m.status.result != (statusSuccess{"copied"}) || len(m.closeIssues()) != 1 {
+	if m.status.result() != (statusReceipt{"copied"}) || len(m.closeIssues()) != 1 {
 		t.Fatal("an old or repeated receipt overwrote the current result or duplicated an issue")
 	}
 	m.status.begin()
@@ -183,8 +183,8 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 
 	attempt := &branchDialog{reader: original.reader, operation: m.status.begin(), name: "atlas", phase: closeSending}
 	m.onBranchClosed(branchClosedMsg{attempt, fleetclient.CloseReport{Targets: []fleetclient.CloseOutcome{{CloseTarget: target, Terminal: "closed"}}}})
-	if m.status.result != (statusSuccess{"atlas closed"}) {
-		t.Fatalf("receipt did not reach surviving window: %#v", m.status.result)
+	if m.status.result() != nil || len(m.closeIssues()) != 0 {
+		t.Fatalf("successful close left window feedback: %#v", m.status.result())
 	}
 }
 
@@ -196,7 +196,7 @@ func TestCloseStatusScopeAndFit(t *testing.T) {
 	other.Name = "other"
 	other.Ref.ConversationID = api.NewUUID()
 	d := m.openCloseTarget(target.Ref, target.Name, target.Label, target.Managed, nil)
-	if presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+	if m.statusPresentation().questionFits {
 		t.Fatal("clipped subject was confirmable")
 	}
 	for _, k := range m.branchKeys() {
@@ -236,7 +236,7 @@ func TestPartialCloseRetainsOnlyUnconfirmedWriter(t *testing.T) {
 	batch := fleetclient.CloseReport{Failure: &fleetclient.Failure{Code: "ManagedWriterExitUnconfirmed", Dispatch: "unknown"}, Targets: []fleetclient.CloseOutcome{{CloseTarget: sibling, Terminal: "closed"}, {CloseTarget: target, Terminal: "closed"}, {CloseTarget: third, Terminal: "remaining", Attempt: "skipped"}}}
 	one := &branchDialog{operation: m.status.begin(), phase: closeSending, name: "atlas"}
 	m.onBranchClosed(branchClosedMsg{one, batch})
-	if m.status.result != (statusFailure{"2 of 3 sessions closed"}) || len(m.unresolvedCloses) != 1 || m.unresolvedCloses[0].target.Ref != target.Ref {
+	if m.status.result() != nil || len(m.unresolvedCloses) != 1 || m.unresolvedCloses[0].target.Ref != target.Ref {
 		t.Fatal("wrong partial result or another target inherited the last writer's uncertainty")
 	}
 	m.reconcileCloses(fleetclient.Peer{Machine: "host", OK: true})

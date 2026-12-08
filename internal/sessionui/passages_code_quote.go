@@ -8,7 +8,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -127,7 +126,6 @@ func (p *passageView) acceptCodeQuote(r codeQuoteResult) tea.Cmd {
 		return nil
 	}
 	m.quote = nil
-	p.inform("added to " + q.composer.name() + " · " + displaytext.SingleLine(chip.Label()))
 	return edit
 }
 

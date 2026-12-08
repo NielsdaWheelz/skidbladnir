@@ -3,16 +3,31 @@
 # resolve the same provider executable and the worker from this skid release.
 set -eo pipefail
 
+sha256_file() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum < "$1"
+  else
+    shasum -a 256 < "$1"
+  fi
+}
+
 # Native profiles share the ordinary agy entry point with manual sessions.
 native_agy() {
   local operation="$1" profile="$2" provider="$3" account="$4"
   shift 4
-  [[ "$provider" == antigravity && -n "$profile" && -d "$HOME/.gemini" && "$(realpath "$account")" == "$(realpath "$HOME/.gemini")" ]] || return 78
-  local native wrapper digest
+  [[ "$provider" == antigravity && -n "$profile" && "$(realpath "$account")" == "$(realpath "$HOME/.gemini")" ]] || return 78
+  local native wrapper digest observer
   wrapper="$HOME/bin/agy"
-  native="$(realpath "$HOME/.local/bin/agy")" || return 78
-  [[ -f "$native" && -x "$native" && -f "$wrapper" && -x "$wrapper" ]] || return 78
-  digest="$(shasum -a 256 < "$native")" || return 78
+  observer="$HOME/.local/share/dev-server/agy-observer"
+  native="$(realpath "$HOME/.local/bin/agy")" || return 88
+  [[ -f "$native" && -x "$native" && -f "$wrapper" && -x "$wrapper" ]] || return 88
+  [[ -x "$observer" ]] || return 89
+  "$observer" check >/dev/null || {
+    local code=$?
+    [[ "$code" != 87 ]] || return 87
+    return 89
+  }
+  digest="$(sha256_file "$native")" || return 88
   digest="${digest%% *}"
   if [[ "$operation" == launch-native ]]; then
     [[ "$#" -ge 2 && "$1" == "$native" && "$2" == "$digest" ]] || return 78
@@ -55,7 +70,7 @@ codex_resume() {
   shift 6
   if [[ "$operation" == launch-codex-resume-installed ]]; then
     (($# >= 6)) && [[ "$profile" =~ ^[[:alnum:]][[:alnum:]_-]*$ && "$2" == /* ]] || return 78
-    digest="$(shasum -a 256 < "$HOME/.local/share/dev-server/codex-resume-route.json")" || return 78
+    digest="$(sha256_file "$HOME/.local/share/dev-server/codex-resume-route.json")" || return 78
     [[ "${digest%% *}" == "$1" ]] || return 78
     helper="$HOME/.local/share/dev-server/ai-native-launch"
     account_source="$2"
@@ -82,9 +97,9 @@ codex_resume() {
     echo 'skid: the original native codex permission setting changed' >&2; return 78
   fi
   unset SKIDBLADNIR_REQUIRE_CODEX_BYPASS
-  digest="$(shasum -a 256 < "$wrapper")"; [[ "${digest%% *}" == "$wrapper_digest" ]] || return 78
-  digest="$(shasum -a 256 < "$helper")"; [[ "${digest%% *}" == "$helper_digest" ]] || return 78
-  digest="$(shasum -a 256 < "$HOME/.local/bin/codex")"; [[ "${digest%% *}" == "$native_digest" ]] || return 78
+  digest="$(sha256_file "$wrapper")"; [[ "${digest%% *}" == "$wrapper_digest" ]] || return 78
+  digest="$(sha256_file "$helper")"; [[ "${digest%% *}" == "$helper_digest" ]] || return 78
+  digest="$(sha256_file "$HOME/.local/bin/codex")"; [[ "${digest%% *}" == "$native_digest" ]] || return 78
   export CODEX_HOME="$account"
   [[ -z "$flag" ]] || set -- "$flag" "$@"
   codex_route_progress "$$" || return 78
@@ -107,21 +122,27 @@ main() {
   shift 4
   [[ "$operation" == check || "$operation" == launch ]] || return 64
   [[ "$provider" == codex || "$provider" == claude || "$provider" == antigravity ]] || return 64
-  [[ "$profile" =~ ^[[:alnum:]_.-]+$ && "$account" == /* && -d "$account" ]] || return 78
+  [[ "$profile" =~ ^[[:alnum:]_.-]+$ && "$account" == /* ]] || return 78
 
-  account="$(realpath "$account")" || return 78
   local release native worker
   release="$(cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
   local program="$provider"
   if [[ "$provider" == antigravity ]]; then
-    [[ "$account" == "$(realpath "$HOME/.gemini")" ]] || return 78
+    [[ "$(realpath "$account")" == "$(realpath "$HOME/.gemini")" ]] || return 78
     program=agy
   fi
   native="$HOME/.local/bin/$program"
   if [[ ! -x "$native" ]]; then
+    [[ "$provider" != antigravity ]] || return 88
     native="$(type -P "$program")" || return 78
   fi
   native="$(realpath "$native")" || return 78
+  if [[ "$provider" == antigravity ]]; then
+    [[ -f "$native" && -x "$native" ]] || return 88
+    [[ -d "$account" ]] || return 83
+  fi
+  [[ -d "$account" ]] || return 78
+  account="$(realpath "$account")" || return 78
   worker="$(realpath "$release/managed/bin/skid-managed-worker")" || return 78
   [[ -f "$native" && -x "$native" && -f "$worker" && -x "$worker" ]] || return 78
 
@@ -148,7 +169,7 @@ main() {
       --writer-image)
         [[ "$provider" == codex && "$operation" == launch && "${2:-}" =~ ^[0-9a-f]{64}$ ]] || return 64
         local image_digest
-        image_digest="$(shasum -a 256 < "$native")"
+        image_digest="$(sha256_file "$native")"
         [[ "${image_digest%% *}" == "$2" ]] || return 78
         shift 2
         ;;
@@ -172,7 +193,7 @@ main() {
         shift 2
         ;;
       --workspace)
-        [[ "$operation" == check && "$provider" == claude && -z "$workspace" && "${2:-}" == /* ]] || return 64
+        [[ "$operation" == check && ( "$provider" == claude || "$provider" == antigravity ) && -z "$workspace" && "${2:-}" == /* ]] || return 64
         workspace="$2"
         options+=(--workspace "$workspace")
         shift 2
@@ -265,8 +286,10 @@ main() {
   unset SKID_REPLY_TO
 
   local -a preflight=()
-  if [[ "$operation" == launch && "$provider" == claude ]]; then
+  if [[ "$operation" == launch && ( "$provider" == claude || "$provider" == antigravity ) ]]; then
     workspace="$PWD"
+  fi
+  if [[ -n "$workspace" ]]; then
     preflight=(--workspace "$workspace")
   fi
   (
@@ -278,6 +301,7 @@ main() {
       77) [[ -n "$workspace" ]] && return 77 ;;
       79) [[ -n "$worktree" ]] && return 79 ;;
       80 | 81 | 82) return "$code" ;;
+      83 | 84 | 85 | 86 | 88) [[ "$provider" == antigravity ]] && return "$code" ;;
     esac
     return 78
   }

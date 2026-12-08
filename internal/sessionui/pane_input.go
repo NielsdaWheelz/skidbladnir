@@ -12,7 +12,7 @@ type paneStageNavigation struct {
 }
 
 func (m *model) paneModal() bool {
-	if m.status.issuesOpen || m.side.popup || m.fold.kind != foldNone {
+	if m.status.inspection != nil || m.side.popup || m.fold.kind != foldNone {
 		return true
 	}
 	if p := m.managed; p != nil {
@@ -197,7 +197,7 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		if o := m.navOpening; o != nil && (o.source.SameWire(event) && o.source.Anchor == event.Anchor || initial) {
 			o.ignored = true
 		} else if initial {
-			m.inform("early input ignored")
+			m.fail("early input ignored")
 		}
 		return nil
 	case compositor.NavBegin:
@@ -320,7 +320,7 @@ func (m *model) movePaneSelection(gesture paneGesture) tea.Cmd {
 		observed = m.readRail(nil)
 		now := m.rail.state
 		if m.nav == nil || m.rail.err != nil || now.Columns != old.Columns || now.Rows != old.Rows ||
-			now.Top != old.Top || now.Live != old.Live || now.Visit != old.Visit || !now.Focused {
+			now.Stage != old.Stage || now.Live != old.Live || now.Visit != old.Visit || !now.Focused {
 			return observed
 		}
 	}

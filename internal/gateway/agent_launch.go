@@ -12,7 +12,7 @@ func presentAgentLaunch(receipt api.AgentLaunchReceipt) api.AgentLaunchReceipt {
 	}
 	if receipt.State == "refused" {
 		receipt.Attention = api.AttentionForReason(receipt.Reason)
-		receipt.Message = cmp.Or(receipt.Message, receipt.Attention.Text())
+		receipt.Message = cmp.Or(receipt.Message, receipt.Attention.Text(), api.ProfileUnavailableText(receipt.Reason))
 		switch receipt.Reason {
 		case api.AdditionalDirectoryTrustRequired:
 			receipt.Message = "Claude needs a fresh trust decision for the selected additional directories before starting this session."

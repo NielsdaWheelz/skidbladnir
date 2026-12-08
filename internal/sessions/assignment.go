@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -93,6 +94,18 @@ func researchHelper() (string, error) {
 	return filepath.Join(home, ".local", "share", "dev-server", "agy-research"), err
 }
 
+func nativeResearchAvailable() bool {
+	if runtime.GOOS != "darwin" || syscall.Access("/usr/bin/sandbox-exec", 1) != nil {
+		return false
+	}
+	helper, err := researchHelper()
+	if err != nil || syscall.Access(helper, 1) != nil {
+		return false
+	}
+	path, err := exec.LookPath("provider-runtime-agy-assignment")
+	return err == nil && filepath.IsAbs(path)
+}
+
 func assignmentDigest(request api.AgentLaunchRequest, caller string) (string, error) {
 	encoded, err := json.Marshal(struct {
 		Request api.AgentLaunchRequest
@@ -172,6 +185,8 @@ func (manager *Manager) launchAssignment(ctx context.Context, id string, request
 	switch {
 	case !found || profile.Provider != agentruntime.ProviderAntigravity || !profile.Supports(api.LaunchNative):
 		return refuse("profile_unavailable", "this host has no enrolled agy profile with that key.")
+	case profile.AntigravityEnrollment() != "":
+		return refuse("profile_unavailable", "this host no longer has the selected agy enrollment.")
 	case accountErr != nil || account != request.ExpectedAccount || profile.AccountEmail == "":
 		return refuse("account_changed", "the selected agy account changed.")
 	case request.Model != nil || request.Effort != nil:

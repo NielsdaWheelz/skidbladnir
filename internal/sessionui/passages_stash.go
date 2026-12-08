@@ -198,7 +198,6 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 			return nil
 		}
 		p.stashing = true
-		p.inform("saving draft files…")
 		edit := p.newLocalEdit(true)
 		files := slices.Clone(p.local.MainAttachments)
 		return func() tea.Msg {
@@ -299,7 +298,7 @@ func (p *passageView) clearStashedDraft() tea.Cmd {
 		return nil
 	}
 	p.pruneAttachmentCache()
-	p.inform("prompt stashed")
+	p.receipt("prompt stashed")
 	return p.flushEditor()
 }
 
@@ -447,7 +446,6 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 		return nil
 	}
 	p.stashPicker = nil
-	p.inform("restoring prompt…")
 	if missing {
 		p.fail("file expired or unavailable · remove or replace it with option+f before sending")
 	}
@@ -564,7 +562,7 @@ func (p *passageView) stashKey(key string) tea.Cmd {
 			picker.confirmation = ""
 			return nil
 		}
-		if key == "enter" && !p.browser.statusPresentation().questionFits {
+		if key == "enter" && !p.browser.statusCanConfirm() {
 			return nil
 		}
 	}
@@ -625,7 +623,6 @@ func (p *passageView) stashKey(key string) tea.Cmd {
 			return nil
 		}
 		p.stashPicker = nil
-		p.inform("stash deleted")
 		return nil
 	}
 	return p.restoreStash(s, index)

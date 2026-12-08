@@ -368,7 +368,6 @@ func (m *model) openBrowserTab(row browserRow, number int) tea.Cmd {
 	if row.key.kind == browserDecision && row.target.Thread == "" {
 		key := row.key
 		m.wantedDecision = &key
-		m.inform("checking the selected request…")
 		return m.readBrowserWork(owner)
 	}
 	visit := passageWorkVisit{target: row.target, epoch: row.key.epoch, id: row.workID}

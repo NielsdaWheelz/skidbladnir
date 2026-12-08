@@ -1507,7 +1507,7 @@ internal class SkidbladnirController(
         if (forge.launchId == null && draft.launch != LaunchChoice.Terminal() &&
             draft.launch !in profile?.launches.orEmpty()) return
         if (share != null && forge.launchId == null &&
-            (!forge.form.managed || profile?.managed != true || profile.provider == null || profile.accountScope.isNullOrBlank())) return
+            (!forge.form.managed || profile?.managed != true || profile.provider == null || profile.retainedAccountScope.isNullOrBlank())) return
         if (forge.launchId == null && draft.retained == null && forge.form.managed && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
         if (forge.launchId == null && draft.retained == null && draft.expectedAccount != null && draft.expectedAccount != profile?.accountScope) {
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account changed. Choose the profile again.")) }
@@ -1572,7 +1572,7 @@ internal class SkidbladnirController(
         }
         if (share != null && forge.launchId == null) {
             val pin = ComposerShareForge(launchId, handle, submission.cwd, checkNotNull(profile).key,
-                checkNotNull(profile.provider), checkNotNull(submission.expectedAccount), draft.parent?.lifetime,
+                checkNotNull(profile.provider), checkNotNull(profile.retainedAccountScope), draft.parent?.lifetime,
                 draft.scratch, draft.newWorktree)
             if (!composerEntry.pinForge(share, pin)) {
                 updateForge { it.copy(failure = ForgeFailure.Unresolved("Shared draft changed · reopen it before creating a conversation")) }

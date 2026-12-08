@@ -40,7 +40,7 @@ func (m *model) openParent() tea.Cmd {
 	if err != nil {
 		m.fold = fold{}
 		m.parentEditor = nil
-		m.inform(err.Error())
+		m.fail(err.Error())
 		return nil
 	}
 	e := &parentEditor{ref: row.Session.Ref.Reference, exact: &exactParentEditor{child: p}}

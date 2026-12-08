@@ -27,6 +27,10 @@ type ProfileKey string
 type Profile struct {
 	ManagedAntigravity bool // the release router qualified the active personal login path
 	NativeAntigravity  bool // applied native status observer enrollment
+	NativeAssignment   bool
+	NativeUnavailable  string
+	ManagedUnavailable string
+	localHome          string
 	AccountEmail       string
 	Key                ProfileKey
 	Label              string
@@ -83,6 +87,8 @@ func ResolveProfiles(settings hostconfig.Settings, home string) []Profile {
 		profile.Provider = ConfiguredProvider(item.Provider)
 		if profile.Provider == ProviderAntigravity {
 			profile.NativeAntigravity = settings.NativeAntigravity
+			profile.NativeUnavailable = settings.AntigravityObserverReason
+			profile.localHome = home
 		}
 		if profile.Provider == "" && item.Provider != "" {
 			panic("unadmitted profile provider")
@@ -97,6 +103,10 @@ func ResolveProfiles(settings hostconfig.Settings, home string) []Profile {
 		profiles = append(profiles, profile)
 	}
 	return profiles
+}
+
+func (p Profile) AntigravityEnrollment() string {
+	return hostconfig.AntigravityEnrollment(p.localHome, p.AccountEmail)
 }
 
 // MatchProfile is the one same-provider profile whose canonical home the

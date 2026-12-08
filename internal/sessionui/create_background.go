@@ -142,7 +142,7 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 	if draft.Foreground {
 		m.form.agentLaunch = draft.ID
 	}
-	m.inform("saving launch on " + peer.Label)
+	m.receipt("saving launch on " + peer.Label)
 	client, parentContext := m.client, m.ctx
 	files = slices.Clone(files)
 	return func() tea.Msg {
@@ -506,7 +506,7 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 		for _, d := range v.drafts {
 			cmds = append(cmds, m.addDraftLaunch(d, false))
 			if d.Foreground && !d.Complete && v.err == nil {
-				m.inform("checking a saved launch on " + d.Machine)
+				m.receipt("checking a saved launch on " + d.Machine)
 			}
 		}
 		return tea.Batch(cmds...), true
@@ -523,7 +523,7 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		if v.draft.Foreground {
-			m.inform("starting on " + m.form.machine.Label + " · enter checks the same launch")
+			m.receipt("starting on " + m.form.machine.Label + " · enter checks the same launch")
 		} else {
 			m.advanceSubmittedDraft(v.background)
 		}
@@ -559,7 +559,7 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 						return m.settleForegroundLaunch(run), true
 					}
 					if v.row.Reason != "" {
-						m.inform("check launch · " + displaytext.SingleLine(v.row.Reason))
+						m.receipt("check launch · " + displaytext.SingleLine(v.row.Reason))
 					}
 				}
 			}

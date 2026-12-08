@@ -143,7 +143,7 @@ func (m *model) confirmRefusal() string {
 	if !current.Available {
 		return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
 	}
-	if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+	if !m.statusCanConfirm() {
 		return "enlarge to confirm"
 	}
 	return ""
@@ -265,14 +265,14 @@ func (m *model) formCondition() statusCondition {
 			if v.problem != "" {
 				return problem(v.problem)
 			}
-			return statusInfo{"defaults", v.status}
+			return nil
 		}
 		if p := m.form.send; p != nil && p.open {
 			if p.preview != nil {
 				return problem(p.preview.problem)
 			}
 			if p.waiting || p.plainPaste {
-				return statusInfo{"draft", p.notice}
+				return nil
 			}
 			return problem(p.notice)
 		}
@@ -329,18 +329,11 @@ func (m *model) foldLines(capacity, columns int) []line {
 		lines = m.parentLines(width)
 	case m.fold.metadata():
 		editor := m.metadata
-		notice := ""
-		if editor.checking {
-			notice = "checking inventory"
-		}
 		draft := displaytext.SingleLine(m.metadataDraftDisplay())
 		editing := !m.busy && !editor.checking && !editor.saveFocused
 		if m.fold.kind == foldRename {
 			value := trimField(draft, width-6, editing)
 			lines = append(lines, line{{text: "name  ", role: quietRole}, {text: value, bold: editing}})
-			if notice == "" && m.status.result == nil {
-				_, notice, _ = m.metadataRequest(false)
-			}
 		} else {
 			draft = trimField(draft, (width-7)/2, editing)
 			lines = append(lines, line{{text: "group  ", role: quietRole}, {text: draft, bold: editing}})
@@ -354,9 +347,6 @@ func (m *model) foldLines(capacity, columns int) []line {
 			if editor.saveFocused && capacity == 1 {
 				lines = lines[1:]
 			}
-		}
-		if notice != "" {
-			lines = append(lines, line{{text: notice, role: quietRole}})
 		}
 	case m.fold.kind == foldDraft:
 		background = m.ground.forge
@@ -530,16 +520,36 @@ func (m *model) draftLines(capacity, width int) []line {
 				continue
 			}
 		case formInterface:
+			profile := m.draftProfile()
 			if m.form.launch.mode == "" {
 				var choices []string
-				for _, mode := range interfaceChoices(m.draftProfile()) {
+				for _, mode := range interfaceChoices(profile) {
 					choices = append(choices, string(mode))
 				}
 				if len(choices) > 0 {
 					value = "choose " + strings.Join(choices, " or ")
+				} else if profile.Key != "" {
+					value = "unavailable"
 				}
 			} else if focused && m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
 				note = m.newThreadLabel()
+			}
+			if profile.Provider == "Antigravity" && m.form.launch.mode == api.LaunchManaged {
+				value += " · active login"
+			}
+			if peer := m.draftPeer(); peer != nil && !peer.OK && profile.Key != "" {
+				value += " · stale"
+			}
+			if reason := profileUnavailable(profile); focused && reason != "" {
+				note = reason
+			}
+		case formMachine:
+			if peer := m.draftPeer(); peer != nil && !peer.OK {
+				if peer.ObservedAt.IsZero() {
+					value += " · unavailable"
+				} else {
+					value += " · stale"
+				}
 			}
 		case formPaths:
 			if !m.form.newWorktree && m.form.trustedExtraDirs.account != "" && m.form.trustedExtraDirs == m.draftPathsScope() {
@@ -611,7 +621,7 @@ func (m *model) draftLines(capacity, width int) []line {
 		focus = len(lines)
 	}
 	lines = append(lines, line{{text: button, bold: m.field == formCreate}})
-	if !m.busy && m.field == formCreate && m.status.result == nil {
+	if !m.busy && m.field == formCreate && m.status.result() == nil {
 		_, note, _ = m.draftRequest()
 	}
 	// A note may use spare space but cannot displace a field when all fit.

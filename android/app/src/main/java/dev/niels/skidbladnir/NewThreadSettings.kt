@@ -98,7 +98,8 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
         Text("$source · $label · $model · $effort")
     } else if (report.unavailable.isNotBlank()) Text(report.unavailable, color = Muted)
     else if (explicitProfile == null) Text("Choose a launch profile or set a default.", color = Muted)
-    if (form.parent != null) Text("Supervised · parent branch", color = Muted)
+    if (active?.provider == AgentProvider.Antigravity.name) Text("Antigravity applies its managed sandbox and review policy.", color = Muted)
+    else if (form.parent != null) Text("Supervised · parent branch", color = Muted)
     else if (effective.permission.isNotBlank()) Text("${effective.permission} preference · subject to native policy", color = Muted)
     TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(if (expanded) "Close new-thread options" else "New-thread options") }
     if (!expanded) return
@@ -197,7 +198,7 @@ private fun PreferenceEditor(
             modifier = Modifier.fillMaxWidth(), label = { Text("Reasoning effort") }, placeholder = { Text("Provider default") },
             singleLine = true, enabled = editable)
     }
-    if (scope != "This launch") {
+    if (scope != "This launch" && profile?.provider != AgentProvider.Antigravity) {
         val permissions = listOf("", "Supervised", "Auto-accept edits", "Auto", "Full access")
         SessionChoiceField("Permission preference", permissions.map { SessionFormChoice(it, it.ifEmpty { "Inherit" }, editable) }, permission) { permission = it }
     }

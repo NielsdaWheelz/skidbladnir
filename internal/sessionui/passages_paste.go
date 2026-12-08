@@ -232,7 +232,6 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 		return nil
 	}
 	p.selection = nil
-	p.inform("attached " + part.Descriptor.Name + " · ctrl+v before paste keeps text inline")
 	if awaitingSend {
 		p.sendAfterEdit = nil
 		p.fail("attached " + part.Descriptor.Name + " · draft changed before sending · send again")
@@ -261,9 +260,7 @@ func (p *passageView) pasteAnswer(text string, plain bool) {
 				return
 			}
 			picker := passageAttachmentPicker{question: p.answer}
-			if p.setPickerFiles(&picker, append(slices.Clone(value.Files), part)) {
-				p.inform("attached " + part.Descriptor.Name + " · ctrl+v before paste keeps text inline")
-			}
+			p.setPickerFiles(&picker, append(slices.Clone(value.Files), part))
 			return
 		}
 	}

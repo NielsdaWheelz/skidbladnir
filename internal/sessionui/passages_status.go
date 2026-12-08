@@ -3,8 +3,6 @@ package sessionui
 import (
 	"cmp"
 	"fmt"
-
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
 // Embedded in asynchronous replies whose outcome belongs to a deliberate command.
@@ -54,93 +52,60 @@ func (p *passageView) statusForeground() statusForeground {
 }
 
 func (p *passageView) statusConditions() []statusCondition {
-	var out []statusCondition
-	add := func(source, text string, failed bool) {
-		if text == "" {
-			return
-		}
-		if failed {
-			out = append(out, statusIssue{"reader", p.ref.Machine, source, p.ref.Encode(), text})
-		} else {
-			out = append(out, statusInfo{source, text})
-		}
-	}
 	if d := p.diff; d != nil {
-		out = append(out, d.statusConditions()...)
-		if p.local.WorkReceipt != nil {
-			add("host editor", p.editorStatus(), false)
+		return d.statusConditions()
+	}
+	var out []statusCondition
+	add := func(source, text string) {
+		if text != "" {
+			out = append(out, statusIssue{"reader", p.ref.Machine, source, p.ref.Encode(), text})
 		}
-		return out
 	}
 	if v := p.linkedFile; v != nil {
-		add("linked file", v.problem, true)
+		add("linked file", v.problem)
 	}
 	if v := p.attachmentPreview; v != nil {
-		add("attachment", v.problem, true)
+		add("attachment", v.problem)
 	}
 	if l := p.lifecycle; l != nil {
-		add("lifecycle", l.problemText(), true)
+		add("lifecycle", l.problemText())
 	}
-	if d := p.detail; d != nil {
-		add("detail", p.detailProblem(), true)
+	if p.detail != nil {
+		add("detail", p.detailProblem())
 	}
-	if t := p.threadPicker; t != nil {
-		if h := t.history; h != nil {
-			add("comment history", h.notice, true)
-			if h.loading {
-				add("comment history", "reading…", false)
-			}
-		}
-		if t.loading {
-			add("threads", "reading…", false)
-		}
+	if t := p.threadPicker; t != nil && t.history != nil {
+		add("comment history", t.history.notice)
 	}
-	if w := p.workspacePicker; w != nil && w.loading {
-		add("workspace", "reading workspace…", false)
-	}
-	if h := p.inputHistory; h != nil {
-		if h.saving {
-			add("input history", "restoring draft…", false)
-		}
-		if h.row >= 0 && h.row < len(h.list.Entries) {
-			add("input history", h.list.Entries[h.row].Unavailable, true)
-		}
+	if h := p.inputHistory; h != nil && h.row >= 0 && h.row < len(h.list.Entries) {
+		add("input history", h.list.Entries[h.row].Unavailable)
 	}
 	if p.answerForm != nil {
-		add("answer", p.answerForm.problem, true)
+		add("answer", p.answerForm.problem)
 	}
 	if w := p.work; w != nil && p.threadPicker == nil && p.answer == nil {
 		if c := w.confirm; c != nil {
-			add("control form", c.form.problem, true)
+			add("control form", c.form.problem)
 		}
 		if !p.workScope(w.target, w.epoch) {
-			add("work", "live work unavailable", true)
+			add("work", "live work unavailable")
 		}
 	}
 	if d := p.terminalDrawer; d != nil && d.project != nil {
-		add("project action", d.project.problem, true)
-		add("project actions", d.project.view.Problem, true)
+		add("project action", d.project.problem)
+		add("project actions", d.project.view.Problem)
 	}
-	if panel := p.bottomPanel(); panel != nil {
-		add("controls", panel.status, panel.statusFailed)
+	if panel := p.bottomPanel(); panel != nil && panel.statusFailed {
+		add("controls", panel.status)
 	}
-	add("checkout", p.gitError, true)
+	add("checkout", p.gitError)
 	if p.localUnavailable {
-		add("draft storage", "local draft storage unavailable", true)
+		add("draft storage", "local draft storage unavailable")
 	}
-	add("recovery", p.recoveryNotice(), false)
-	if p.appViewer != nil {
-		add("app viewer", "app viewer open", false)
-	}
-	if key := p.detachKey; key != nil {
-		hint := "d detach"
-		if key.drawer == nil || key.live {
-			hint += " · x close session"
-		}
-		add("session keys", hint, false)
-	}
-	if p.latestFailure != "" {
-		add("conversation", cmp.Or(p.sourceProblem, displaytext.SingleLine(p.latestFailure)), true)
+	add("recovery", p.recoveryNotice())
+	if p.latestFailure != "" && p.latestFailure != "refreshing" {
+		add("conversation", cmp.Or(p.sourceProblem, p.latestFailure))
+	} else if p.latest.Activity == "offline" && p.latest.Target != nil {
+		add("conversation", "conversation unavailable")
 	}
 	return out
 }

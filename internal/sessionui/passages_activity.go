@@ -133,7 +133,7 @@ func (p *passageView) openWaiting() tea.Cmd {
 	}
 	switch len(rows) {
 	case 0:
-		p.inform("nothing waiting")
+		p.receipt("nothing waiting")
 	case 1:
 		return p.openActivity(rows[0])
 	default:

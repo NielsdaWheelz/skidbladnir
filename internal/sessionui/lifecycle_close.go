@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -165,6 +164,7 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 			if m.fold.branch == d {
 				m.busy = false
 			}
+			m.status.finish(d.operation, nil)
 			if d.here(m) {
 				d.phase = closeAskAll
 			} else {
@@ -232,9 +232,5 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 	if r.ParentCleanup == "pending" {
 		report.CleanupFailure = fleetclient.Failed("unavailable", "unknown").Error
 	}
-	cmd := m.onBranchClosed(branchClosedMsg{d, report})
-	if msg.err != nil || r.Phase == "unresolved" || r.Phase == "closing" {
-		m.status.finish(d.operation, statusFailure{fmt.Sprintf("%d of %d sessions closed · check %s", len(d.lifecycle.confirmed), len(report.Targets), d.lifecycle.key.String())})
-	}
-	return cmd
+	return m.onBranchClosed(branchClosedMsg{d, report})
 }

@@ -55,7 +55,7 @@ func (p *passageView) submitSideChat(mode string, draft []api.ReviewSegment, tex
 		return nil
 	}
 	if p.sideChatBusy {
-		p.inform("side chat pending · check its result")
+		p.fail("side chat pending · check its result")
 		return nil
 	}
 	if p.local.SideChat != nil {
@@ -120,7 +120,6 @@ func (p *passageView) checkSideChat(create bool) tea.Cmd {
 		return nil
 	}
 	p.sideChatBusy = true
-	p.inform("checking side chat…")
 	return func() tea.Msg {
 		out := passageSideChatResult{view: p, id: pending.ID}
 		ctx, cancel := context.WithTimeout(p.ctx, 15*time.Second)
@@ -209,7 +208,6 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 			return nil
 		}
 		p.sideChatBusy = true
-		p.inform("checking side chat question…")
 		return func() tea.Msg {
 			request := fleetclient.Request{Operation: "send", ID: pending.InputID,
 				Mode: "direct", Ref: ref, ReviewTarget: child, Epoch: out.child.ReadyEpoch, Text: pending.Question,
@@ -283,7 +281,6 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	if pending.Source.ThroughTurn != "" {
 		name = "fork"
 	}
-	p.inform(name + " ready")
 	if !p.visible() {
 		return clear
 	}

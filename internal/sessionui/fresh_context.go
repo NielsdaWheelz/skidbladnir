@@ -73,17 +73,17 @@ func (p *passageView) clearCommand(words []api.ReviewSegment) bool {
 
 func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
 	if p.freshArm().thread.ThreadID == "" || !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
-		p.inform("fresh context unavailable in this conversation")
+		p.fail("fresh context unavailable in this conversation")
 		return nil
 	}
 	if p.hasBlockingInteraction() || p.recalledMainInput(false) != nil {
-		p.inform("finish the pending question or queue edit first")
+		p.fail("finish the pending question or queue edit first")
 		return nil
 	}
 	hasMessages := p.latest.CurrentRoot != "" || p.latest.OlderCursor != "" ||
 		slices.ContainsFunc(p.latest.Blocks, func(b api.ReviewBlock) bool { return b.Source.Turn != "" })
 	if !hasMessages {
-		p.inform("this conversation already starts fresh")
+		p.fail("this conversation already starts fresh")
 		return nil
 	}
 	var cmd tea.Cmd
@@ -92,7 +92,7 @@ func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
 	}
 	if words == nil || len(p.local.Draft) == 0 {
 		p.armFresh("")
-		p.inform("next message starts a fresh context · option+c cancels")
+		p.receipt("next message starts a fresh context · option+c cancels")
 	}
 	return cmd
 }

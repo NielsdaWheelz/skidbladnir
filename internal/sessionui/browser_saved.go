@@ -33,6 +33,7 @@ type savedBrowser struct {
 	settledExpanded               bool
 	landAfter                     *browserRowKey
 	catalog, previous             *savedCatalog
+	scope                         retainedScope
 	back                          selectedView
 	backKey, actionFocus          browserRowKey
 	haveBackKey, focusing, typing bool
@@ -44,7 +45,6 @@ type savedBrowser struct {
 	pendingRevision               uint64
 	pendingRead                   bool
 	pendingProblem                string
-	problems                      []statusIssue
 }
 
 type savedEnrollment struct {
@@ -62,15 +62,10 @@ func savedEnrollments(peers []fleetclient.Peer, closedOnly bool) []savedEnrollme
 		seen[peer.Machine] = true
 		host := retainedScope{machine: peer.Machine}
 		if !peer.OK {
-			problem := "inventory unavailable"
-			if checking(peer) {
-				problem = "checking inventory"
-			}
-			result = append(result, savedEnrollment{scope: host, problem: problem})
+			result = append(result, savedEnrollment{scope: host, problem: "inventory unavailable"})
 			continue
 		}
 
-		before := len(result)
 		for _, p := range peer.Profiles {
 			if !p.Supports(api.LaunchManaged) {
 				continue
@@ -92,9 +87,6 @@ func savedEnrollments(peers []fleetclient.Peer, closedOnly bool) []savedEnrollme
 				e.problem = "profile account unavailable"
 			}
 			result = append(result, e)
-		}
-		if len(result) == before {
-			result = append(result, savedEnrollment{scope: host, problem: "no enrolled managed profiles"})
 		}
 	}
 	slices.SortFunc(result, func(a, b savedEnrollment) int {
@@ -197,6 +189,7 @@ type savedPageRead struct {
 	catalog *savedCatalog
 	source  *savedSource
 	cursor  string
+	read    uint64
 	result  fleetclient.Result
 }
 
@@ -208,10 +201,11 @@ func (m *model) fetchSavedPages() tea.Cmd {
 	_, need, _ := m.savedWindow(c)
 	var commands []tea.Cmd
 	for _, s := range need {
-		if s.loading {
+		if s.cancel != nil || m.savedScopeProblem(s.scope) != "" {
 			continue
 		}
-		s.loading = true
+		s.read++
+		read := s.read
 		scope, cursor := s.scope, s.next
 		client := m.client
 		ctx, cancel := context.WithCancel(c.ctx)
@@ -227,57 +221,87 @@ func (m *model) fetchSavedPages() tea.Cmd {
 					return nil
 				}
 			}
-			return savedPageRead{c, s, cursor, client.ConversationPage(ctx, scope.machine, api.AgentConversationsRequest{View: api.ConversationHistory, Profile: scope.profile, Query: c.query, Shelf: c.shelf, ClosedOnly: c.closedOnly, Cursor: cursor})}
+			return savedPageRead{c, s, cursor, read, client.ConversationPage(ctx, scope.machine, api.AgentConversationsRequest{View: api.ConversationHistory, Profile: scope.profile, Query: c.query, Shelf: c.shelf, ClosedOnly: c.closedOnly, Cursor: cursor})}
 		})
 	}
 	return tea.Batch(commands...)
 }
 
 func (m *model) refreshSavedBrowser() tea.Cmd {
+	return m.refreshSavedCatalog(false)
+}
+
+func (m *model) refreshSavedCatalog(force bool) tea.Cmd {
 	if m.ctx == nil || m.ctx.Err() != nil || m.client == nil {
 		return nil
 	}
 	b := &m.savedBrowser
 	m.observeSavedGroups()
-	shelf, query := "settled", ""
+	shelf, query, scope := "settled", "", retainedScope{}
 	if m.view.kind == viewResume {
 		shelf, query = cmp.Or(b.shelf, "recent"), b.query
+		scope = b.scope
 	}
 	closedOnly := m.view.kind != viewResume || b.closedOnly
 	roster := savedEnrollments(m.peers, closedOnly)
-	c := b.catalog
-	fresh := c == nil || c.closedOnly != closedOnly || c.shelf != shelf || c.query != query || time.Since(c.started) > time.Minute && !slices.ContainsFunc(c.sources, func(s *savedSource) bool { return s.loading })
-	if fresh {
-		if c != nil && c != b.previous {
-			c.cancel()
-		}
-		ctx, cancel := context.WithCancel(m.ctx)
-		c = &savedCatalog{closedOnly: closedOnly, shelf: shelf, query: query, ctx: ctx, cancel: cancel, started: time.Now()}
-		b.catalog = c
+	if scope != (retainedScope{}) {
+		roster = slices.DeleteFunc(roster, func(e savedEnrollment) bool {
+			return e.scope != scope && e.scope != (retainedScope{machine: scope.machine})
+		})
 	}
-	changed := !slices.Equal(c.roster, roster)
-	if changed {
-		prior := make(map[savedEnrollment]*savedSource, len(c.sources))
-		for i, s := range c.sources {
-			prior[c.roster[i]] = s
+	c := b.catalog
+	same := c != nil && c.closedOnly == closedOnly && c.shelf == shelf && c.query == query && c.scope == scope
+	fresh := !same || force || time.Since(c.started) > time.Minute && !slices.ContainsFunc(c.sources, func(s *savedSource) bool { return s.cancel != nil })
+	changed := !same || !slices.EqualFunc(c.sources, roster, func(source *savedSource, enrollment savedEnrollment) bool {
+		return source.savedEnrollment == enrollment
+	})
+	if fresh || changed {
+		prior := make(map[retainedScope]*savedSource)
+		if same {
+			for _, s := range c.sources {
+				prior[s.scope] = s
+			}
+		}
+		if fresh {
+			if c != nil {
+				if c != b.previous {
+					c.cancel()
+				} else {
+					c.started = time.Time{}
+					for _, source := range c.sources {
+						source.stopRead()
+					}
+				}
+			}
+			ctx, cancel := context.WithCancel(m.ctx)
+			c = &savedCatalog{closedOnly: closedOnly, scope: scope, shelf: shelf, query: query, ctx: ctx, cancel: cancel, started: time.Now()}
+			b.catalog = c
 		}
 		c.sources = nil
 		for _, e := range roster {
-			source := prior[e]
-			if source == nil {
-				source = &savedSource{scope: e.scope, problem: e.problem}
+			source := prior[e.scope]
+			if fresh || source == nil || e != source.savedEnrollment {
+				next := &savedSource{savedEnrollment: e}
+				if e.problem != "" {
+					next.fail(e.problem, false)
+				} else if source != nil {
+					verified := *source.observed()
+					if verified.coverage != nil {
+						verified.cancel = nil
+						next.verified = &verified
+					}
+				}
+				if source != nil {
+					source.stopRead()
+				}
+				source = next
 			}
-			delete(prior, e)
+			delete(prior, e.scope)
 			c.sources = append(c.sources, source)
 		}
-		for _, s := range prior {
-			if s.cancel != nil {
-				s.cancel()
-			}
+		for _, source := range prior {
+			source.stopRead()
 		}
-		c.roster = roster
-	}
-	if fresh || changed {
 		m.rebuild()
 	}
 	var reminders tea.Cmd
@@ -291,22 +315,40 @@ func (m *model) invalidateSavedCatalog() tea.Cmd {
 	b := &m.savedBrowser
 	if b.catalog != nil {
 		b.catalog.cancel()
-		b.catalog = nil
 	}
-	if b.previous != nil {
+	if b.previous != nil && b.previous != b.catalog {
 		b.previous.cancel()
-		b.previous = nil
 	}
+	b.catalog, b.previous = nil, nil
 	return m.refreshSavedBrowser()
 }
 
+func (m *model) retireSavedMachine(machine string) {
+	b := &m.savedBrowser
+	for _, c := range []*savedCatalog{b.catalog, b.previous} {
+		if c == nil {
+			continue
+		}
+		for _, s := range c.sources {
+			if s.scope.machine == machine && s.problem == "" && m.savedScopeProblem(s.scope) != "" {
+				s.stopRead()
+				*s = savedSource{savedEnrollment: s.savedEnrollment, read: s.read}
+			}
+		}
+	}
+}
+
 func (m *model) openAgentHistory(shelf string, closedOnly bool) tea.Cmd {
+	return m.openScopedHistory(shelf, closedOnly, retainedScope{})
+}
+
+func (m *model) openScopedHistory(shelf string, closedOnly bool, scope retainedScope) tea.Cmd {
 	if m.view.kind == viewResume {
 		return m.refreshSavedBrowser()
 	}
 	b := &m.savedBrowser
 	b.back, b.previous = m.view, b.catalog
-	b.closedOnly = closedOnly
+	b.closedOnly, b.scope = closedOnly, scope
 	b.backIndex, b.backTyping = m.cursor, m.sessionSearch.typing
 	m.sessionSearch.typing = false
 	if r := m.selectedEntry(); r != nil {
@@ -327,7 +369,10 @@ func (m *model) openAgentHistory(shelf string, closedOnly bool) tea.Cmd {
 	} else if m.view.kind == viewSearch {
 		b.query = m.view.words
 	}
-	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != b.query || b.catalog.closedOnly != b.closedOnly) {
+	if b.catalog != nil && (b.catalog.shelf != shelf || b.catalog.query != b.query || b.catalog.closedOnly != b.closedOnly || b.catalog.scope != scope) {
+		for _, s := range b.catalog.sources {
+			s.stopRead()
+		}
 		b.catalog = nil
 	}
 	m.fold = fold{}
@@ -350,6 +395,7 @@ func (m *model) leaveSavedBrowser() tea.Cmd {
 		c.cancel()
 	}
 	b.catalog, b.previous = b.previous, nil
+	b.scope = retainedScope{}
 	m.view, m.sessionSearch.typing = b.back, b.backTyping
 	b.landAfter = nil
 	m.cursor, m.guest = -1, false
@@ -456,7 +502,6 @@ func (m *model) distinguishSavedTitles(rows []browserRow) {
 
 func (m *model) savedBrowserRows() []browserRow {
 	b := &m.savedBrowser
-	b.problems = b.problems[:0]
 	full := m.view.kind == viewResume
 	var rows []browserRow
 	source := func(id, title, detail string, scope retainedScope) {
@@ -465,24 +510,19 @@ func (m *model) savedBrowserRows() []browserRow {
 	if full && (b.typing || b.query != "") {
 		source("search", "search  "+b.query, "enter to finish", retainedScope{})
 	}
-	visible, need, more := m.savedWindow(b.catalog)
-	// Do not hold responsive machines behind a blocked first request. These
-	// rows form a safe prefix of the explicitly named available catalogs.
-	partial := false
-	if len(need) > 0 && b.catalog != nil {
-		ready := *b.catalog
-		ready.sources = nil
-		for _, s := range b.catalog.sources {
-			if !s.loaded && s.problem == "" {
-				partial = true
-				continue
+	var shown *savedCatalog
+	if c := b.catalog; c != nil {
+		observed := *c
+		observed.sources = nil
+		for _, s := range c.sources {
+			if s = s.observed(); s.coverage != nil || s.next != "" {
+				observed.sources = append(observed.sources, s)
 			}
-			ready.sources = append(ready.sources, s)
 		}
-		if partial {
-			visible, _, _ = m.savedWindow(&ready)
-		}
+		shown = &observed
 	}
+	visible, need, more := m.savedWindow(shown)
+	complete := shown.complete() && len(shown.sources) == len(b.catalog.sources)
 	total := len(visible)
 	depth := 0
 	if !full {
@@ -491,7 +531,7 @@ func (m *model) savedBrowserRows() []browserRow {
 			heading += "-" + fleetview.GroupHeading(label)
 		}
 		switch {
-		case b.catalog.complete():
+		case complete:
 			heading += fmt.Sprintf(" %d", total)
 		case total > 0:
 			heading += fmt.Sprintf(" %d+", total)
@@ -523,75 +563,16 @@ func (m *model) savedBrowserRows() []browserRow {
 		source("history", fmt.Sprintf("show %d more", min(total-settledPreviewSize, settledMoreSize)), "", retainedScope{})
 		rows[len(rows)-1].depth = 1
 	}
-	hasStatus := false
-	if c := b.catalog; c != nil {
-		// Enrollments are sorted by machine. The browser summarizes each machine;
-		// full resume keeps the result of each profile's read.
-		for sources := c.sources; len(sources) > 0; {
-			machine := sources[0].scope.machine
-			end := 1
-			for end < len(sources) && sources[end].scope.machine == machine {
-				end++
-			}
-			group := sources[:end]
-			sources = sources[end:]
-			host := machine
-			if i := m.peerIndex(machine); i >= 0 {
-				peer := m.peers[i]
-				// The browser already reports this machine's inventory once below the list.
-				if !peer.OK && (peer.Error != nil || len(peer.Sessions) == 0) {
-					hasStatus = true
-					continue
-				}
-				host = cmp.Or(peer.Label, machine)
-			}
-			start := len(rows)
-			for _, s := range group {
-				reason := cmp.Or(s.problem, m.savedScopeProblem(s.scope))
-				if reason == "" && !s.loading && !slices.Contains(need, s) {
-					continue
-				}
-				hasStatus = true
-				label := host
-				if s.scope.profile != "" {
-					label += " / " + s.scope.profile
-				}
-				if reason != "" {
-					b.problems = append(b.problems, statusIssue{"read", machine, "saved chats", s.scope.profile, label + " · " + reason})
-				} else {
-					source("waiting", "checking "+label, "", s.scope)
-				}
-			}
-			if !full && len(rows)-start > 1 {
-				rows = rows[:start]
-				source("waiting", "checking "+host, "", retainedScope{machine: machine})
-			}
-			for _, s := range group {
-				if s.problem != "" || m.savedScopeProblem(s.scope) != "" {
-					continue
-				}
-				for _, reason := range s.partial {
-					hasStatus = true
-					detail := ""
-					if reason == api.CatalogWriterStateUnknown {
-						detail = "enter to show saved chats"
-					}
-					source(string(reason), host+" / "+s.scope.profile+" · "+catalogNotice(reason), detail, s.scope)
-				}
+	if full && len(visible) == 0 && (complete || b.catalog != nil && len(b.catalog.sources) == 0 && b.scope == (retainedScope{})) {
+		label := "no enrolled managed profiles"
+		if complete {
+			label = "no matching saved chats"
+			if b.closedOnly {
+				label = "no matching closed chats"
 			}
 		}
-	}
-	if full && len(visible) == 0 && !hasStatus {
-		switch {
-		case b.catalog == nil:
-			source("waiting", "checking saved chats…", "", retainedScope{})
-		case len(b.catalog.sources) == 0:
-			source("empty", "no enrolled machines", "", retainedScope{})
-		case b.closedOnly:
-			source("empty", "no matching closed chats", "", retainedScope{})
-		default:
-			source("empty", "no matching saved chats", "", retainedScope{})
-		}
+		source("empty", label, "", retainedScope{})
+
 	} else if full && len(visible) > 0 && len(need) == 0 && more {
 		detail := "next page by last activity"
 		if b.shelf == "settled" {
@@ -603,6 +584,9 @@ func (m *model) savedBrowserRows() []browserRow {
 		filter := "closed only off"
 		if b.closedOnly {
 			filter = "closed only on"
+		}
+		if b.scope != (retainedScope{}) {
+			filter += " · " + m.savedSourceLabel(b.scope)
 		}
 		source("filters", "filters · "+savedShelfLabel(b.shelf)+" · "+filter, "", retainedScope{})
 	}
@@ -656,7 +640,6 @@ func (m *model) landSavedRows(received bool) {
 				m.navigateRow(index)
 			}
 			m.activationDisarmed = true
-			m.inform("results ready · ↓ to choose a chat")
 			return
 		}
 		m.navigateRow(i)

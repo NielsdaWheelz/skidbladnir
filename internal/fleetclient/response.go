@@ -3,7 +3,9 @@ package fleetclient
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -133,13 +135,15 @@ func knownProfileProvider(provider string) bool {
 	return provider == "" || provider == "Codex" || provider == "Claude" || provider == "Antigravity"
 }
 
+var profileKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
 // clientSession projects one gateway session. It keeps only what the client depends on: ids that
 // form a reference, the enums it branches on, the group label, and the agent provider, which the
 // hub republishes in notification foregrounds to the phone's closed enum (NotificationState.kt).
 // The host's status copy is the phone's; go clients render api.PresentStatus.
 func clientSession(wire api.Session, machine string) (Session, bool) {
 	ref := Reference{Machine: machine, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}
-	if wire.Open.Kind == "managed" && wire.Open.Target != nil {
+	if wire.Open.Target != nil {
 		ref.ConversationID = wire.Open.Target.ConversationID
 	}
 	label, err := group.Parse(wire.Group)
@@ -148,9 +152,6 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	}
 	open := wire.Open
 	unsupported := wire.Agent != nil && !knownProfileProvider(wire.Agent.Provider)
-	if unsupported {
-		open = api.SessionOpen{Kind: "unsupported"}
-	}
 	if open.Kind == "direct" && open.Target != nil {
 		ref.Root = open.Target.Root
 		if ref.Root == "" {
@@ -176,11 +177,21 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	case "":
 		return Session{}, false
 	default:
-		open = api.SessionOpen{Kind: "unsupported"}
+		if target := open.Target; target != nil && *target != (api.Target{}) {
+			ref.Root = target.Root
+			if !ref.valid() || *target != ref.Target() {
+				return Session{}, false
+			}
+		}
 		unsupported = true
 	}
 	row := Session{Open: open, TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
 	if unsupported {
+		if a := wire.Agent; a != nil && (a.Provider == "" || a.PaneID != wire.ActivePaneID || !(api.PeerForeground{PID: a.PID, StartIdentity: a.StartIdentity}).ValidProcess() || wire.Connection != nil) {
+			return Session{}, false
+		}
+		row.Open = api.SessionOpen{Kind: "unsupported"}
+		row.RawPanes = nil
 		return row, true
 	}
 	if agent := wire.Agent; agent != nil {
@@ -214,12 +225,17 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || !value.Recovery.Known() {
 			return nil, false
 		}
+		profiles := make(map[string]bool, len(value.Profiles))
 		for i, profile := range value.Profiles {
+			if !profileKeyPattern.MatchString(profile.Key) || strings.TrimSpace(profile.Label) == "" || profiles[profile.Key] {
+				return nil, false
+			}
+			profiles[profile.Key] = true
 			// A reader may keep an unknown profile visible without offering a launch.
 			modes := make([]api.LaunchMode, 0, len(profile.Interfaces))
 			if knownProfileProvider(profile.Provider) {
 				for _, mode := range profile.Interfaces {
-					if mode.Valid() && !slices.Contains(modes, mode) {
+					if mode.Valid() && (mode == api.LaunchNative || profile.Provider != "") && !slices.Contains(modes, mode) {
 						modes = append(modes, mode)
 					}
 				}

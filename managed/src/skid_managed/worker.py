@@ -4494,6 +4494,8 @@ def main() -> None:
                 raise SystemExit(1)
             return
         if refusal := _launch_refusal(options, options.resume, grants):
+            if options.provider == "antigravity":
+                raise SystemExit(86 if options.agy_account else 88)
             raise SystemExit(
                 79
                 if refusal in ("worktree_unverified", "worktree_setup_required")
@@ -4505,9 +4507,9 @@ def main() -> None:
             from ._worker_antigravity import check_interactive_settings
 
             try:
-                check_interactive_settings(Path.home())
-            except LaunchRefused:
-                raise SystemExit(1) from None
+                check_interactive_settings(Path.home(), options.workspace)
+            except LaunchRefused as refusal:
+                raise SystemExit({"settings_missing": 83, "workspace_untrusted": 85}.get(refusal.code, 84)) from None
         if refusal := _check_additional_directories(options):
             raise SystemExit(81 if refusal == "additional_directory_trust_required" else 82)
         if options.workspace is not None and options.provider == "claude":

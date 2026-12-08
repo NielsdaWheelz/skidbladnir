@@ -33,9 +33,71 @@ type tablePlacement struct {
 	index, line, heading int
 }
 
+// windowFooter measures the reserved rows before any surface lays out its body.
+type windowFooter struct{ status, caption, hints int }
+
+func measureFooter(height int, caption bool) windowFooter {
+	f := windowFooter{status: height - 2, caption: -1, hints: height - 1}
+	if caption {
+		f.caption = f.status
+		f.status--
+	}
+	if height == 1 {
+		f.status = 0
+	}
+	return f
+}
+
+func (f windowFooter) body() int { return max(0, f.status) }
+
+func (f windowFooter) paintStatus(row line, set func(int, line)) {
+	if f.status >= 0 && len(row) != 0 {
+		set(f.status, row)
+	}
+}
+
+func statusHintRoom(width, count int) int {
+	if count > 0 && width >= len(issuesHint) {
+		return max(0, width-len(issuesHint)-2)
+	}
+	return width
+}
+
+func (m *model) footer() windowFooter {
+	if p := m.managed; p != nil {
+		return measureFooter(p.height, false)
+	}
+	return m.browserFooter()
+}
+
+func (m *model) browserFooter() windowFooter {
+	if s := m.rail.state; m.rail.visit != nil && s.Live {
+		f := measureFooter(s.Rows, false)
+		if status := s.Stage.Top + s.Stage.Height; status < f.status {
+			f.caption, f.status = f.status, status
+		}
+		return f
+	}
+	return measureFooter(m.height, m.height >= 6)
+}
+
+func (m *model) inspectionSize() (int, int) {
+	if p := m.managed; p != nil {
+		return p.width, m.footer().body()
+	}
+	if s := m.rail.state; m.rail.visit != nil && s.Live {
+		if s.Stage.Left == 0 {
+			return 0, 0
+		}
+		return s.Stage.Left - 1, m.footer().body()
+	}
+	return m.width, m.footer().body()
+}
+
 type frame struct {
 	width, rowWidth, body, top int
-	strip, bar, blank, caption bool
+	strip, bar, blank          bool
+	footer                     windowFooter
 	columns                    tableColumns
 	rows                       []tablePlacement
 	foldAt                     int
@@ -49,7 +111,8 @@ func (f frame) bandLimit() int { return (f.body - len(f.fold)) / 2 }
 
 // chrome assigns room before laying out any action or key hint.
 func (m *model) chrome() frame {
-	f := frame{width: m.width, rowWidth: m.width, body: max(0, m.height-2), top: m.top}
+	footer := m.browserFooter()
+	f := frame{width: m.width, rowWidth: m.width, body: footer.body(), top: m.top, footer: footer}
 	if m.width >= 4 {
 		f.width -= 2
 		f.rowWidth--
@@ -58,8 +121,7 @@ func (m *model) chrome() frame {
 	f.blank = m.height >= 12 && f.strip
 	// The table draws the tab bar under the strip; beside a visit it is the session's.
 	f.bar = m.height >= 5 && f.strip && m.rail.visit == nil && m.tabbed()
-	f.caption = m.height >= 6
-	for _, drawn := range [...]bool{f.strip, f.bar, f.blank, f.caption} {
+	for _, drawn := range [...]bool{f.strip, f.bar, f.blank} {
 		if drawn {
 			f.body--
 		}
@@ -70,8 +132,14 @@ func (m *model) chrome() frame {
 	}
 	if m.band && m.fold.kind != foldQuota && m.fold.kind != foldUsageHistory {
 		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
-		f.body -= len(f.band)
 	}
+	if len(f.band) == 0 && f.footer.caption >= 0 && f.width >= 12 && f.body > len(f.fold)+1 &&
+		m.fold.kind != foldQuota && m.fold.kind != foldUsageHistory && !m.fold.savedConversationPicker() {
+		if usage := m.weeklyQuota(f.width); len(usage) != 0 {
+			f.band = []line{usage}
+		}
+	}
+	f.body -= len(f.band)
 	return f
 }
 
@@ -153,7 +221,7 @@ func (m *model) frame() frame {
 			f.composeInline(m.cursor, lines)
 		}
 	}
-	if !f.caption {
+	if f.footer.caption < 0 {
 		return f
 	}
 	room := f.width
@@ -182,11 +250,11 @@ func (m *model) frame() frame {
 		f.rule = caption
 		return f
 	}
-	var quota line
-	if len(f.band) == 0 && m.fold.kind != foldQuota && m.fold.kind != foldUsageHistory && !m.fold.savedConversationPicker() {
-		quota = m.weeklyQuota(f.width - caption.width() - 6)
+	f.rule = append(line{{text: "── ", role: quietRole}}, caption...)
+	if len(caption) > 0 {
+		f.rule = append(f.rule, span{text: " "})
 	}
-	f.rule = rule(caption, quota, f.width)
+	f.rule = append(f.rule, span{text: strings.Repeat("─", max(0, f.width-f.rule.width())), role: quietRole})
 	return f
 }
 
@@ -524,14 +592,6 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		{text: " on " + displaytext.SingleLine(row.Label)},
 		{text: "   "},
 		{text: displaytext.SingleLine(view.Label), role: signSpan(view.Sign).role, italic: !m.rowAttachable(*row)},
-	}
-	if page := m.workCatalog[entry.key]; m.rowDisclosed(*entry) && page != nil {
-		if page.reading && page.epoch == "" {
-			caption = append(caption, span{text: " · reading child work…", role: quietRole})
-		}
-	}
-	if m.hostChecking(*row) {
-		caption = append(caption, span{text: " · checking", role: mutedRole, italic: true})
 	}
 	if m.guest {
 		note := "left the queue"

@@ -1,22 +1,24 @@
 # bottom-align the settled shelf
 
+the [window notices contract](desktop-window-notices.md) governs status, catalog warnings and footer geometry. the shelf placement below remains current.
+
 desktop terminal browser · implementation plan · source baseline `v0.39.0` (`d90e4630`).
 
 ## target
 
-live work starts at the top. the compact settled section rests immediately above the browser’s caption and footer whenever the entire list fits. the intervening blank lines disappear first as work arrives. this applies to the full browser and left rail in all, group and session-search views.
+live work starts at the top. the compact settled section rests at the bottom of the list body whenever the entire list fits. the intervening blank lines disappear first as work arrives. this applies to the full browser and left rail in all, group and session-search views.
 
 | state | content designer’s acceptance examples |
 |---|---|
 | folded | `▸ settled-solid 0` means complete and empty. `▸ settled-solid 3+` means three verified matches with incomplete coverage. omit the number when coverage is incomplete and zero are verified. omit the group suffix in fleet scope. |
 | expanded | keep the heading selected. it rises to make room for up to ten closed chats, newest settlement first, with existing titles and right-aligned ages where width permits. with twelve matches, `show 2 more` continues in the same group and closed-only history. existing cached results land on chat eleven. delayed results retain their activation guard. escape returns to the invoking row by key. |
-| partial or pending | catalog notices follow the preview, directly beneath the heading when folded. enter on `some chats omitted · writer status unknown` opens settled history with closed-only off. pending changes are actionable recovery work and sit above the gap. read failures keep their existing status route. |
+| partial or pending | catalog warnings appear in window status for the visible list. inspect writer uncertainty with `f2` and choose `show saved chats` to open scoped settled history with closed-only off. pending changes stay above the gap. |
 
 one down-arrow from the final row above the gap selects the heading. blank cells have no target. space previews a saved chat, enter uses its existing verified open. with only the shelf present, it still rests at the bottom. full history uses ordinary top-down placement. needs-input still shows pending changes. the family overlay, git inspector and android have independent layouts.
 
 ## implementation boundaries
 
-1. **row order — catalog and navigation.** in `internal/sessionui/browser_saved.go` and `navigation.go`, order the keyed list as follows — drafts and live tree, pending changes, compact settled heading, disclosed children and continuation, catalog notices. construct pending rows once. preserve full-history order and search’s invoking group. identify the boundary with the existing `browserRowKey` for source `settled`. after removing any previous guest, clamp insertion of a retained live guest to the live block, before pending changes or settled. keep its identity even if that moves its index.
+1. **row order — catalog and navigation.** in `internal/sessionui/browser_saved.go` and `navigation.go`, order the keyed list as follows — drafts and live tree, pending changes, compact settled heading, disclosed children and continuation. construct pending rows once. preserve full-history order and search’s invoking group. identify the boundary with the existing `browserRowKey` for source `settled`. after removing any previous guest, clamp insertion of a retained live guest to the live block, before pending changes or settled. keep its identity even if that moves its index.
 2. **coordinates — browser viewport.** in `internal/sessionui/layout.go`, use `tableViewport` and `[]tablePlacement` (index, line, optional heading). only the compact browser with a settled row and `m.fold.kind == foldNone && m.fold.lost == nil` gets the rule below. help needs the spare lines and a preview owns its footer. `session.go` stores the resulting `frame.top`; painting must use that same viewport decision. leave the shared table primitive usable by the family overlay.
 3. **input — existing browser adapters.** `tableLines` paints the placements. `view.go`, `pointer.go` and `pane_paint.go` derive hit targets and pane controls from the same spans. navigation walks existing keys. preserve release-time target validation, selection reconciliation on refresh and the initial all-view choice of the first live row. layout performs no i/o.
 
@@ -27,9 +29,9 @@ one down-arrow from the final row above the gap selects the heading. blank cells
 
 **state.** toggle changes disclosure, resize changes capacity, refresh replaces keyed rows. history entry saves the invoking key and escape restores it when present. the existing cursor and scroll origin persist. the gap is derived. tlc models row membership, disclosure, focus, scroll origin, fold and height; it checks reachability, ordering, hit identity and geometry. proof, bounds and replay commands are on macbook in `~/.local/state/dev-server/evidence/settled-shelf-design/proof.md`. real headings, lost-key recovery, input delivery and timing require live checks.
 
-**cutover and trade-offs.** use one placement path and the existing typed keys. wire, storage, settings, catalog reads and writer ownership need no changes. git supplies the spacing precedent; its truncation policy belongs to git. settled can scroll offscreen under pressure. expansion or a late catalog result can move its heading. an open fold temporarily releases the gap so help can use that space. a folded warning costs a line to explain an incomplete count. remove displaced logic and count net production lines and branches across the change. fivefold savings have no established baseline here.
+**cutover and trade-offs.** use one placement path and the existing typed keys. wire, storage, settings, catalog reads and writer ownership need no changes. git supplies the spacing precedent; its truncation policy belongs to git. settled can scroll offscreen under pressure. expansion or a late catalog result can move its heading. an open fold temporarily releases the gap so help can use that space. the window status row explains incomplete coverage even when the shelf is folded. remove displaced logic and count net production lines and branches across the change. fivefold savings have no established baseline here.
 
-## implementation gate
+## historical implementation gate
 
 one small pr. on macbook use dev-server’s `scripts/rehearse-worktree`, a private tmux server, disposable sessions and catalog fixtures. write temporary end-to-end journeys through the actual `skid` entry point. capture the outer terminal grid.
 

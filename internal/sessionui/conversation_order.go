@@ -43,7 +43,7 @@ func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
 		return nil
 	}
 	if !msg.ok || len(msg.page.OrderPlan) == 0 {
-		m.inform("conversation order changed or move unavailable")
+		m.fail("conversation order changed or move unavailable")
 		return m.readSavedOrder(p)
 	}
 	var actions []triageAction
@@ -62,7 +62,7 @@ func (m *model) acceptConversationOrder(msg conversationOrderMsg) tea.Cmd {
 		}
 	}
 	if len(actions) != len(msg.page.OrderPlan) {
-		m.inform("saved selection changed")
+		m.fail("saved selection changed")
 		return nil
 	}
 	p.screen, p.choice = "actions", ""

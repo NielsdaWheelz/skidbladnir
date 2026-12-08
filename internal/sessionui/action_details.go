@@ -80,8 +80,8 @@ func (m *model) detailKeys() []key {
 	if m.detailIndex > 0 {
 		keys = append(keys, key{keys: []string{"right", "l"}, keepsResult: true, show: "→", label: "older", rank: 2, act: func(m *model) tea.Cmd { m.detailIndex--; m.detailOffset = 0; return nil }})
 	}
-	keys = append(keys, key{keys: []string{"c"}, show: "c", label: "copy", rank: 1, act: func(*model) tea.Cmd {
-		return tea.SetClipboard(entry.copyText())
+	keys = append(keys, key{keys: []string{"c"}, show: "c", label: "copy", rank: 1, act: func(m *model) tea.Cmd {
+		return terminalClipboard(entry.copyText(), m.status.beginEffect(), "request details")
 	}})
 	return append(keys, key{keys: []string{"d"}, show: "d", label: "discard", rank: 2, act: func(m *model) tea.Cmd {
 		m.history = slices.Delete(m.history, m.detailIndex, m.detailIndex+1)

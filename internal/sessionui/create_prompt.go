@@ -142,7 +142,7 @@ func (m *model) loadDraftModels() tea.Cmd {
 		defer cancel()
 		result := draftPromptRead{owner: p, models: []draftModel{}}
 		for _, profile := range profiles {
-			if !profile.Supports(api.LaunchManaged) || !api.ValidSHA256(profile.AccountScope) {
+			if !profile.Supports(api.LaunchManaged) || profile.Provider == "Antigravity" || !api.ValidSHA256(profile.AccountScope) {
 				continue
 			}
 			models, err := client.AsideModels(ctx, host, profile.Key, profile.AccountScope)
@@ -319,7 +319,7 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 			return nil
 		}
 		if t.machine != scope.machine || !slices.ContainsFunc(m.draftPeer().Profiles, func(profile api.Profile) bool {
-			return profile.Supports(api.LaunchManaged) && profile.Key == t.profile && profile.Provider == t.provider && profile.AccountScope == t.account && api.ValidSHA256(t.account)
+			return profile.Supports(api.LaunchManaged) && profile.Key == t.profile && profile.Provider == t.provider && profile.RetainedAccountScope() == t.account && api.ValidSHA256(t.account)
 		}) {
 			p.notice = "selected provider account changed · choose the models again"
 			return nil
@@ -340,8 +340,9 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 		res := draftPromptRead{owner: p}
 		for _, t := range targets {
 			member := request
-			member.ID, member.ExpectedAccount = newUUID(), t.account
+			member.ID = newUUID()
 			if isolated {
+				member.ExpectedAccount = t.account
 				member.Profile, member.DefaultsRevision, member.Effort = t.profile, "", nil
 				opts, err := client.AsideModels(ctx, scope.machine, t.profile, t.account)
 				if err != nil || !slices.Contains(opts, t.model) {

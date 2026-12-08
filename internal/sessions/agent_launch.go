@@ -967,6 +967,11 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return ErrAgentLaunchPreflightUnavailable
 		}
 		if err != nil {
+			if err.Error() == "workspace_untrusted" {
+				if path, pathErr := filepath.EvalSymlinks(cwd); pathErr == nil {
+					birth.Receipt.Message = fmt.Sprintf("approve %q on the execution host before starting managed agy", path)
+				}
+			}
 			return err
 		}
 		input.Worker.ProfileCommand = compactionCommand(window, command)

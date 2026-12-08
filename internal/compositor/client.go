@@ -18,26 +18,14 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
 
-// StageSize leaves status and hints below the visit. A tab is optional.
-func StageSize(columns, rows, top int) (left, first, width, height int) {
-	height = max(0, rows-FooterRows)
-	if height-top >= terminal.MinimumRows {
-		first = top
-		height -= top
-	}
-	if columns >= SplitColumns {
-		left = RailColumns + 1
-	}
-	width = columns - left
-	if columns >= WideColumns {
-		width -= SideColumns + 1
-	}
-	return
-}
+// Stage is the rectangle tmux will give a visit at the current window size.
+type Stage struct{ Left, Top, Width, Height int }
+
+func (s Stage) Fits() bool { return terminal.ValidSize(s.Width, s.Height) }
 
 type State struct {
 	Columns, Rows int
-	Top           int
+	Stage         Stage
 	Visit         string
 	Live          bool
 	Presented     bool
@@ -92,39 +80,41 @@ func (client *Client) Close() {
 func (client *Client) Woken() <-chan os.Signal { return client.woken }
 
 func (client *Client) State() (State, error) {
-	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t#{@skid_top}\t" +
+	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
+		"#{E:@skid_stage_left}\t#{E:@skid_stage_top}\t#{E:@skid_stage_width}\t#{E:@skid_stage_height}\t" +
 		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}\t#{@skid_notice}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 12 {
+	if len(fields) != 15 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
-	for index, target := range []*int{&state.Columns, &state.Rows, &state.Returns, &state.Top} {
+	for index, target := range []*int{&state.Columns, &state.Rows, &state.Returns,
+		&state.Stage.Left, &state.Stage.Top, &state.Stage.Width, &state.Stage.Height} {
 		*target, err = strconv.Atoi(fields[index])
 		if err != nil {
 			return State{}, errors.New("invalid compositor state")
 		}
 	}
-	if fields[4] != "0" && fields[4] != "1" || fields[5] != "0" && fields[5] != "1" ||
-		fields[8] != "0" && fields[8] != "1" {
+	if fields[7] != "0" && fields[7] != "1" || fields[8] != "0" && fields[8] != "1" ||
+		fields[11] != "0" && fields[11] != "1" {
 		return State{}, errors.New("invalid compositor state")
 	}
-	switch fields[7] {
+	switch fields[10] {
 	case "", "rail", "size", "exit":
 	default:
 		return State{}, errors.New("invalid compositor state")
 	}
-	state.FocusEvents, err = strconv.ParseUint(fields[10], 10, 64)
+	state.FocusEvents, err = strconv.ParseUint(fields[13], 10, 64)
 	if err != nil {
 		return State{}, errors.New("invalid compositor state")
 	}
-	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
-	state.Visit, state.End, state.Notice = fields[6], fields[7], fields[11]
-	state.Presented = state.Visit != "" && fields[9] == state.Visit
+	state.Live, state.StageKeys, state.Focused = fields[7] == "1", fields[8] == "1", fields[11] == "1"
+	state.Visit, state.End, state.Notice = fields[9], fields[10], fields[14]
+	state.Presented = state.Visit != "" && fields[12] == state.Visit
 	return state, nil
 }
 
@@ -137,7 +127,7 @@ func (client *Client) ReserveVisit() string {
 
 // Visit mounts the given route in the session pane at its final size. The
 // caller adopts the visit only when State reports its exact id.
-func (client *Client) Visit(visit, ref string, top int, stageKeys, opening bool) error {
+func (client *Client) Visit(visit, ref string, stageKeys, opening bool) error {
 	outcome := filepath.Join(client.directory, "outcome-"+visit)
 	selectPane := "skid-select-rail"
 	if stageKeys {
@@ -147,7 +137,6 @@ func (client *Client) Visit(visit, ref string, top int, stageKeys, opening bool)
 		"if-shell", "-F", "-t", "%0", "#{==:#{window_panes},1}",
 		"new-pane -d -B none -E -t %0", "if -F '#{@skid_live}' 'skid-retire rail'",
 		";", "if-shell", "-F", "-t", "%0", "#{window_zoomed_flag}", "resize-pane -Z -t %0",
-		";", "set-option", "-s", "@skid_top", strconv.Itoa(top),
 		";", "set-option", "-s", "@skid_presented", "",
 		";", "set-option", "-s", "@skid_notice", "",
 		";", "skid-place",
@@ -205,11 +194,6 @@ func (client *Client) FocusStage(visit string) error {
 
 func (client *Client) Table(visit string) error {
 	return client.whileLive(visit, "skid-retire rail ; skid-layout")
-}
-
-// Top places a live visit's session again from row top.
-func (client *Client) Top(visit string, top int) error {
-	return client.whileLive(visit, "set-option -s @skid_top "+strconv.Itoa(top)+" ; skid-place")
 }
 
 func (client *Client) whileLive(visit, action string) error {
