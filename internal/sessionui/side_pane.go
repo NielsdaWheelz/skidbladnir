@@ -20,20 +20,42 @@ type sideSection struct {
 	total   int
 }
 
+// lines spends room on the heading, a window of rows, and an overflow
+// count. A collapsed window never displaces its focused row.
+func (s sideSection) lines(room, focused int) []line {
+	if s.heading == nil || room < 1 {
+		return nil
+	}
+	n := min(5, len(s.rows), room-1)
+	if n > 1 && n < s.total && n+1 == room {
+		n--
+	}
+	if n == 0 {
+		return []line{s.heading}
+	}
+	first := max(0, focused-n+1)
+	rows := append([]line{s.heading}, s.rows[first:first+n]...)
+	if n < s.total && len(rows) < room {
+		rows = append(rows, sideWords(fmt.Sprintf("… %d more", s.total-n), quietRole))
+	}
+	return rows
+}
+
 // sideLines builds the top and the work independently. Empty rows between
 // them absorb changes in the checkout while the rule and button stay put.
-func (m *model) sideLines(height int) []line {
+// A selections section is supplied only once the chat's seven side rows fit.
+func (m *model) sideLines(height int, selections sideSection, focused int) []line {
 	const panelEdge = compositor.SideColumns - 1
 	if height < 3 {
 		return nil
 	}
 
 	s := &m.side
-	current := m.rail.visit
+	current := m.shown()
 	row := m.rowForReference(current.ref)
 	report := s.report
 	cwd, reason := m.sideCheckout(row)
-	if reason != "" {
+	if reason != "" || report != nil && report.shown != current {
 		report = nil
 	}
 
@@ -56,12 +78,14 @@ func (m *model) sideLines(height int) []line {
 		}
 	} else {
 		repository := report.Repository
-		where := sideFolder(report.Folder, report.Home, current.host, current.ref.Machine != m.client.Self())
+		where := sideFolder(report.Folder, report.Home, row.Label, current.ref.Machine != m.client.Self())
 		if repository == nil {
 			title = line{{text: " "}, {text: where, bold: true}}
 			if current.ref.Machine == m.client.Self() && m.client.Editor() != "" {
 				title[1].under = ansi.UnderlineSingle
-				title = sideControl(title, pointerTarget{kind: pointerEditor, ref: report.ref, folder: report.Folder, editor: m.client.Editor()})
+				target := report.control(pointerEditor, "")
+				target.editor = m.client.Editor()
+				title = sideControl(title, target)
 			}
 			rule = sideRule("not in git", quietRole)
 		} else {
@@ -85,19 +109,21 @@ func (m *model) sideLines(height int) []line {
 			title = line{{text: " "}, {text: ansi.Truncate(displaytext.SingleLine(name), panelEdge-1-ansi.StringWidth(status), "…"), bold: true},
 				{text: status, role: quietRole}}
 			if repository.Branch != "" {
-				title = sideControl(title, pointerTarget{kind: pointerCopyBranch, ref: report.ref, value: repository.Branch})
+				title = sideControl(title, report.control(pointerCopyBranch, repository.Branch))
 			}
 			folder = sideWords(where, quietRole)
 			if current.ref.Machine == m.client.Self() {
 				if command := m.client.Editor(); command != "" {
 					folder[1].role, folder[1].under = inkRole, ansi.UnderlineSingle
-					folder = sideControl(folder, pointerTarget{kind: pointerEditor, ref: report.ref, folder: report.Folder, editor: command})
+					target := report.control(pointerEditor, "")
+					target.editor = command
+					folder = sideControl(folder, target)
 				}
 			}
 			if repository.WorktreeOf != "" {
 				worktree = sideWords("worktree of "+displaytext.SingleLine(repository.WorktreeOf), quietRole)
 			}
-			shared, sharers = m.sharedLines(repository.SharedWith, current.ref)
+			shared, sharers = m.sharedLines(repository.SharedWith, current)
 
 			if repository.Changed > 0 {
 				sections[0] = sideSection{heading: line{}, total: repository.Changed}
@@ -128,7 +154,9 @@ func (m *model) sideLines(height int) []line {
 			if fact != "" && fact != pushFact {
 				remote = sideRight(nil, fact, quietRole, false, panelEdge)
 				if repository.Upstream != nil && repository.Upstream.Behind > 0 && repository.OldCopies == 0 && !repository.RemoteGone {
-					remote = sideControl(remote, pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: "behind"})
+					target := report.control(pointerCheckoutDiff, "")
+					target.section = "behind"
+					remote = sideControl(remote, target)
 				}
 			}
 
@@ -140,7 +168,14 @@ func (m *model) sideLines(height int) []line {
 		}
 	}
 	button, review := m.sideFooter(report), m.sideReview(report)
-	parent, children, childSummary := m.familyLines(current.ref)
+	parent, children, childSummary := m.familyLines(current)
+	floor := 0
+	if selections.heading != nil {
+		floor = 1
+		if focused >= 0 {
+			floor++
+		}
+	}
 	separateFamily := true
 	shown := [3]int{min(len(files), 12), len(sections[1].rows), len(sections[2].rows)}
 	separateTop, separateSections, folded := true, true, false
@@ -226,20 +261,22 @@ func (m *model) sideLines(height int) []line {
 				head = nil
 			}
 		}
-		if air := height - len(head) - len(pile) - len(notes) - 2; air >= 0 {
+		if air := height - len(head) - len(pile) - len(notes) - 2; air >= floor {
 			if sections[0].heading != nil {
 				visible := files[:shown[0]]
 				resolveVisible := slices.ContainsFunc(button, func(part span) bool { return part.text == "resolve " })
 				rows := uncommittedRows(report.Repository, visible, panelEdge-1, resolveVisible, "uncommitted")
 				for i, row := range rows {
-					target := pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: "uncommitted"}
+					target := report.control(pointerCheckoutDiff, "")
+					target.section = "uncommitted"
 					if i > 0 {
-						target = pointerTarget{kind: pointerFile, ref: report.ref, folder: report.Folder, file: visible[i-1].File}
+						target.kind, target.file = pointerFile, visible[i-1].File
 					}
 					pile[i] = sideControl(append(line{{text: " "}}, row...), target)
 				}
 			}
-			return slices.Concat(head, make([]line, air), pile, notes, []line{base, button})
+			selection := selections.lines(air, focused)
+			return slices.Concat(head, selection, make([]line, air-len(selection)), pile, notes, []line{base, button})
 		}
 		switch {
 		case separateFamily && (parent != nil || childSummary != nil):
@@ -288,10 +325,11 @@ func (m *model) sideLines(height int) []line {
 
 // Family navigation belongs to the shown session. A failed checkout cannot
 // remove it. Both desktop surfaces draw these same spans and exact controls.
-func (m *model) familyLines(source fleetclient.Reference) (parent line, children []line, summary line) {
+func (m *model) familyLines(current shownKey) (parent line, children []line, summary line) {
+	source := current.ref
 	family := m.family(source)
 	if family.parent != nil {
-		parent = m.sessionLink(*family.parent, pointerTarget{kind: pointerFamilyParent, source: source, ref: family.parent.Session.Ref.Reference})
+		parent = m.sessionLink(*family.parent, pointerTarget{kind: pointerFamilyParent, shown: current, source: source, ref: family.parent.Session.Ref.Reference})
 	} else if family.parentNotice != "" {
 		parent = sideWords(family.parentNotice, quietRole)
 	}
@@ -321,7 +359,7 @@ func (m *model) familyLines(source fleetclient.Reference) (parent line, children
 		default:
 			count = "see all " + count
 		}
-		summary = sideControl(sideWords(count, quietRole), pointerTarget{kind: pointerFamilyReveal, source: source, ref: source})
+		summary = sideControl(sideWords(count, quietRole), pointerTarget{kind: pointerFamilyReveal, shown: current, source: source, ref: source})
 	} else {
 		summary = sideWords(count, quietRole)
 	}
@@ -330,12 +368,12 @@ func (m *model) familyLines(source fleetclient.Reference) (parent line, children
 	}
 	children = []line{heading}
 	for _, child := range family.children[:min(3, n)] {
-		children = append(children, m.sessionLink(child, pointerTarget{kind: pointerFamilyChild, source: source, ref: child.Session.Ref.Reference}))
+		children = append(children, m.sessionLink(child, pointerTarget{kind: pointerFamilyChild, shown: current, source: source, ref: child.Session.Ref.Reference}))
 	}
 	return parent, children, summary
 }
 
-func (m *model) sharedLines(refs []api.SessionRef, source fleetclient.Reference) (summary line, expanded []line) {
+func (m *model) sharedLines(refs []api.SessionRef, current shownKey) (summary line, expanded []line) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
@@ -353,7 +391,7 @@ func (m *model) sharedLines(refs []api.SessionRef, source fleetclient.Reference)
 		if node == nil {
 			return summary, nil
 		}
-		expanded = append(expanded, m.sessionLink(node.row, pointerTarget{kind: pointerAttach, source: source, ref: node.row.Session.Ref.Reference}))
+		expanded = append(expanded, m.sessionLink(node.row, pointerTarget{kind: pointerAttach, shown: current, source: current.ref, ref: node.row.Session.Ref.Reference}))
 	}
 	return summary, expanded
 }
@@ -446,7 +484,8 @@ func sideCommits(report *sideReport, section string, commits *checkout.Commits, 
 	if commits == nil || commits.Count == 0 {
 		return sideSection{}
 	}
-	target := pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: section}
+	target := report.control(pointerCheckoutDiff, "")
+	target.section = section
 	heading := line{{text: " "}, {text: fmt.Sprintf("%s %d", section, commits.Count), bold: true}}
 	var rows []line
 	for i, subject := range commits.Subjects[:min(5, len(commits.Subjects))] {

@@ -25,6 +25,14 @@ internal class NotificationClient {
           catch (_: IllegalStateException) { null }
     }
 
+    fun watch(credential: MachineCredential) =
+        gateway.watchGatewayEvents(credential, listOf("v1", "notifications", "events"), 90) { event, lines ->
+            if (event != "data: changed" || lines.readUtf8LineStrict(1024).isNotEmpty()) {
+                throw IOException("invalid notification hint")
+            }
+            Unit
+        }
+
     fun handled(credential: MachineCredential, slot: String, episode: Long, readyGeneration: Long): Boolean =
         send(credential, "POST", listOf("v1", "notifications", "handled"),
             mapOf("slot" to JsonPrimitive(slot), "episode" to JsonPrimitive(episode), "readyGeneration" to JsonPrimitive(readyGeneration))) == 204

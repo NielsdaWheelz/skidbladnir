@@ -3,58 +3,56 @@ package sessionui
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
-func (p *passageView) View() tea.View {
-	return p.view(p.browser.statusFrame(p.width, p.width, measureFooter(p.height, false).body()))
+// A painted stage retains its input map until the replacement is flushed.
+type stagePaint struct {
+	rows    []string
+	caret   *tea.Cursor
+	pointer func(tea.MouseMsg) tea.Cmd
 }
 
-func (p *passageView) view(shown statusPresentation) tea.View {
-	p.familyShelf.paneWork = false
+type passageHit struct {
+	x, y, width int
+	target      pointerTarget
+	history     *passageHistory
+}
+
+func (h passageHit) contains(x, y int) bool { return y == h.y && x >= h.x && x < h.x+h.width }
+
+func passageHitAt(hits []passageHit, x, y int) passageHit {
+	for _, hit := range hits {
+		if hit.contains(x, y) {
+			return hit
+		}
+	}
+	return passageHit{}
+}
+
+func (p *passageView) View() tea.View {
+	return tea.NewView(strings.Join(p.paint(p.width, p.height).rows, "\n"))
+}
+
+func (p *passageView) paint(width, height int) stagePaint {
 	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
-	p.browser.status.record(shown)
-	if p.browser.status.inspection != nil {
-		footer := measureFooter(p.height, false)
-		rows := make([]line, p.height)
-		copy(rows, shown.inspector)
-		if footer.hints >= 0 {
-			rows[footer.hints] = shown.inspectionHints
+	rows := p.paintRows(width, height)
+	if h := p.pointerPress; h.target.kind != 0 && passageHitAt(p.pointerHits, h.x, h.y) != h {
+		p.pointerPressChanged = true
+	}
+	if p.ground.noColor {
+		for i, row := range rows {
+			rows[i] = ansi.Strip(row)
 		}
-		footer.paintStatus(shown.row, func(y int, row line) { rows[y] = row })
-		view := tea.NewView(p.browser.render(rows))
-		view.AltScreen, view.ReportFocus = true, true
-		return view
 	}
-	d := p.browser.fold.branch
-	if p.diff != nil && (d == nil || d.reader != p || d.phase != closeAskOne && d.phase != closeAskAll) {
-		p.paintCodeQuotes()
-		shown.issueCount = p.issueHintCount(shown)
-		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
-		view.ReportFocus = true
-		return view
-	}
-	content := p.paintWithStatus(shown)
-	if h := p.familyShelf.press; h.target.kind != 0 && hitFamily(p.familyShelf.hits, h.x, h.y) != h {
-		p.familyShelf.pressChanged = true
-	}
-	if p.browser != nil && p.browser.ground.noColor {
-		content = ansi.Strip(content)
-	}
-	view := tea.NewView(content)
-	view.AltScreen = true
-	view.ReportFocus = true
-	view.MouseMode = tea.MouseModeCellMotion
 	// The terminal may still show this frame while a later layout is pending.
 	panelHits, panelX, panelWidth := p.panelHits, p.startX, p.textW
 	panel := p.work
@@ -63,20 +61,17 @@ func (p *passageView) view(shown statusPresentation) tea.View {
 		workHits = panel.hits
 	}
 	frameWidth, frameHeight := p.width, p.height
-	button := p.figureButton
-	hits := p.familyShelf.hits
+	hits := p.pointerHits
 	readButtons := p.readButtons
-	prompt := p.promptHit
 	var shell shellViewport
 	if p.terminalDrawer != nil {
 		shell = p.terminalDrawer.painted
 	}
-	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+	pointer := func(msg tea.MouseMsg) tea.Cmd {
 		p.shellHit = shell
 		mouse := msg.Mouse()
 		p.clickedRead = readingButtonAt(readButtons, mouse.X, mouse.Y)
-		p.familyShelf.painted = hitFamily(hits, mouse.X, mouse.Y)
-		p.clickedFigure = nil
+		p.pointerPainted = passageHitAt(hits, mouse.X, mouse.Y)
 		click, ok := msg.(tea.MouseClickMsg)
 		p.clickedAnswer = answerHit{}
 		p.clickedWork = nil
@@ -88,94 +83,45 @@ func (p *passageView) view(shown statusPresentation) tea.View {
 		} else if ok && click.Button == tea.MouseLeft && click.X >= panelX && click.X < panelX+panelWidth && panelHits[click.Y].activity.kind != "" {
 			p.clickedAnswer.activity.kind = "changed"
 		}
-		p.promptClick = promptHint{}
-		if ok && click.Button == tea.MouseLeft && button.figure.Kind == "html" && click.Y == button.y && click.X >= button.x && click.X < button.x+button.width {
-			p.clickedFigure = &button
-			return nil
-		}
-		if ok && click.Button == tea.MouseLeft && prompt.width > 0 && click.Y == prompt.y &&
-			click.X >= prompt.x && click.X < prompt.x+prompt.width {
-			p.promptClick = prompt
-		}
 		return nil
 	}
-	return view
+	return stagePaint{rows: rows, pointer: pointer}
 }
 
-// readerRows is the reader's least height: in fewer it draws nothing.
-const readerRows = 8
+const readerRows, readerColumns = 6, 12
 
-func (p *passageView) paint() string {
-	return p.paintWithStatus(p.browser.statusFrame(p.width, p.width, measureFooter(p.height, false).body()))
-}
+func (p *passageView) fitsStage() bool { return p.width >= readerColumns && p.height >= readerRows }
 
-func (p *passageView) issueHintCount(shown statusPresentation) int {
-	if p.browser.ownsStatusKeys() {
-		return shown.issueCount
-	}
-	return 0
-}
-
-func (p *passageView) paintWithStatus(shown statusPresentation) string {
+func (p *passageView) paintRows(width, height int) []string {
 	p.panelHits = nil
+	p.keysPaint = passageKeys{}
 	p.promptHit = promptHint{}
-	p.shelfX, p.composerY = -1, -1
+	p.composerY = -1
 	p.readButtons = nil
-	p.familyShelf.hits = nil // the last flushed view retains its own hit map
-	p.familyShelf.paneItems, p.familyShelf.paneWork, p.familyShelf.paneHeading = nil, false, -1
-	p.rows, p.chips, p.shelfRows = nil, nil, 0
+	p.pointerHits = nil
+	p.rows, p.chips = nil, nil
 	p.startX, p.startY = 0, 1
-	rail := 0
-	switch {
-	case p.width >= compositor.WideColumns:
-		rail = compositor.SideColumns
-		p.shelfX = p.width - rail + 1
-	case p.width >= compositor.SplitColumns && len(p.shelf) > 0:
-		rail = compositor.RailColumns
-		p.startX += rail
-		p.shelfX = 1
-	case len(p.shelf) > 0 && p.focus == passageShelf:
-		p.shelfX = max(4, p.width-compositor.SideColumns)
-	}
-	if p.terminalDrawer != nil {
-		p.terminalDrawer.painted = shellViewport{}
-		rail = min(max(20, p.width/2), p.width-3)
-		p.startX = 0
-		p.shelfX = -1
-	}
-	p.textW = max(1, p.width-rail)
-	if p.height < 1 || p.width < 1 {
-		return ""
-	}
-	geometry := measureFooter(p.height, false)
-	count := p.issueHintCount(shown)
-	lines := make([]string, p.height)
-	geometry.paintStatus(shown.row, func(y int, row line) { lines[y] = p.ground.renderLine(row) })
-	consequence := shown.question.consequence
-	if consequence != "" {
-		lines[geometry.hints] = p.ground.renderLine(statusLine(consequence, quietRole, p.width))
-	}
-	hints := func(text string, width int) string {
-		return p.ground.renderLine(statusHints(line{{text: ansi.Truncate(text, statusHintRoom(width, count), "…")}}, count, width))
+	lines := make([]string, max(0, height))
+	if !p.fitsStage() {
+		p.keysPaint.words = "ctrl+] leave"
+		return lines
 	}
 	if d := p.browser.fold.branch; d != nil && d.reader == p && d.phase == closeAskAll {
 		rows := d.lines(p.browser.branchSpace(d))
-		for i, row := range rows[:min(len(rows), geometry.body())] {
-			lines[i] = p.ground.renderLine(row)
+		for i, row := range rows[:min(len(rows), height)] {
+			lines[i] = ansi.Truncate(p.ground.renderLine(row), width, "…")
 		}
-		if geometry.hints > geometry.status && consequence == "" {
-			lines[geometry.hints] = hints("↑↓ read · n cancel", p.width)
-		}
-		return strings.Join(lines, "\n")
+		p.keysPaint.words = "↑↓ read · n cancel"
+		return lines
 	}
-	if p.height < readerRows || p.width < 12 {
-		if consequence == "" && (geometry.hints > geometry.status || len(shown.row) == 0) {
-			lines[geometry.hints] = hints("", p.width)
-		}
-		return strings.Join(lines, "\n")
+	rail := 0
+	if p.terminalDrawer != nil {
+		p.terminalDrawer.painted = shellViewport{}
+		rail = min(max(20, width/2), width-3)
 	}
+	p.textW = width - rail
 	place := func(x, y, width int, value string) {
-		if y < 0 || y >= len(lines) || y == geometry.status || y == geometry.hints && consequence != "" || x < 0 || x >= p.width || width <= 0 {
+		if y < 0 || y >= len(lines) || x < 0 || x >= p.width || width <= 0 {
 			return
 		}
 		prior := ansi.Truncate(lines[y], x, "")
@@ -188,26 +134,15 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 	}
 	if p.terminalDrawer != nil {
 		p.paintTerminal(place, p.width-rail, rail-1)
+		drawerKeys := p.keysPaint
+		defer func() { p.keysPaint = drawerKeys }()
 	}
-	placeHints := func(text string) {
-		if count > 0 && p.textW < len(issuesHint) {
-			place(0, geometry.hints, p.width, hints("", p.width))
-			return
-		}
-		place(p.startX, geometry.hints, p.textW, text)
-	}
-	stage := func(y int, text string) {
-		if y == geometry.hints {
-			placeHints(hints(text, p.textW))
-		} else {
-			place(p.startX, y, p.textW, text)
-		}
-	}
+	stage := func(y int, text string) { place(p.startX, y, p.textW, text) }
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
-	p.paintHeading(rail, place)
+	p.paintHeading(place)
 	if v := p.linkedFile; v != nil {
 		stage(2, "linked file · "+displaytext.SingleLine(v.name))
-		for i, line := range v.rows(p.textW, max(1, p.height-6)) {
+		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
 			stage(4+i, line)
 		}
 		hint := "↑↓ read · esc back"
@@ -218,23 +153,23 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			hint = "enter open file · esc back"
 		}
 		p.paintModalFooter(stage, hint)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.outputActions != nil {
 		p.paintOutputActions(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if v := p.attachmentPreview; v != nil {
 		stage(2, "preview · "+displaytext.SingleLine(v.name))
-		for i, line := range v.rows(p.textW, max(1, p.height-6)) {
+		for i, line := range v.rows(p.textW, max(1, p.height-4)) {
 			stage(4+i, line)
 		}
 		p.paintModalFooter(stage, "↑↓ scroll · esc back")
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.attachmentPicker != nil {
 		p.paintAttachments(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if selected := p.promptEdit; selected != nil {
 		stage(2, bold("edit from here?"))
@@ -251,7 +186,7 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			row++
 		}
 		p.paintModalFooter(stage, "esc cancel")
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.lifecycle != nil {
 		content := p.lifecycle.lines()
@@ -259,12 +194,12 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			stage(2+i, v)
 		}
 		p.paintModalFooter(stage, content[len(content)-1])
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if len(p.switchChoices) != 0 {
 		stage(2, bold("switch provider"))
 		stage(3, "keep this conversation and draft")
-		room := max(1, p.height-7)
+		room := max(1, p.height-5)
 		first := max(0, p.switchRow-room+1)
 		for i, profile := range p.switchChoices[first:min(len(p.switchChoices), first+room)] {
 			label := displaytext.SingleLine(profile.Label + " · " + profile.Key)
@@ -274,56 +209,55 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			stage(5+i, label)
 		}
 		p.paintModalFooter(stage, "↑↓ profile · enter switch · esc cancel")
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.detail != nil {
 		p.paintDetail(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.work != nil && p.threadPicker == nil && p.answer == nil {
 		p.paintWork(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.inputHistory != nil {
 		p.paintInputHistory(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.threadPicker != nil {
 		p.paintThreadPicker(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.workspacePicker != nil {
 		p.paintWorkspace(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.transcript != nil && p.transcript.mode != "" {
 		p.paintTranscript(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.stashPicker != nil {
 		p.paintStash(stage)
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	if p.child != nil && p.focus == passageEditor && p.commandsMenu == nil && !p.modelOpen() {
 		stage(2, bold("new session"))
 		child := p.childLines()
 		if p.child.preview || p.child.Trust != nil {
 			for i, text := range child {
-				if 4+i >= p.height-2 {
+				if 4+i >= p.height {
 					break
 				}
 				stage(4+i, displaytext.SingleLine(text))
 			}
 			p.paintModalFooter(stage, "esc back")
-			return strings.Join(lines, "\n")
+			return lines
 		}
 		for i, text := range child {
 			stage(4+i, displaytext.SingleLine(text))
 		}
 	}
 	panel := p.bottomPanel()
-	p.familyShelf.paneWork = true
-	bottom := p.height - 2
+	bottom := height
 	var footer string
 	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
@@ -348,45 +282,11 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 	if p.modelOpen() {
 		right = ""
 	}
-	// Drop secondary shortcuts whole when the model takes up the remaining cells.
-	if p.focus == passageEditor && panel == nil && p.child == nil {
-		room := statusHintRoom(p.textW-2, count)
-		if right != "" {
-			modelWidth := ansi.StringWidth(ansi.Truncate(right, p.textW/2, "…"))
-			first, _, _ := strings.Cut(footer, " · ")
-			if ansi.StringWidth(first)+1+modelWidth > room {
-				right = ""
-			} else {
-				room -= 1 + modelWidth
-			}
-		}
-		for ansi.StringWidth(footer) > room {
-			cut := strings.LastIndex(footer, " · ")
-			if cut < 0 {
-				break
-			}
-			footer = footer[:cut]
-		}
+	p.keysPaint = passageKeys{
+		words: footer, model: right,
+		rank:      p.focus == passageEditor && panel == nil && p.child == nil,
+		clickable: p.answer == nil && p.commandsMenu == nil && p.child == nil && p.terminalDrawer == nil,
 	}
-	footerRoom := p.textW
-	if right != "" {
-		footerRoom -= 1 + min(ansi.StringWidth(right), p.textW/2)
-	}
-	if count > 0 && footerRoom < len(issuesHint) {
-		right = ""
-		footerRoom = p.textW
-	}
-	footer = ansi.Truncate(footer, statusHintRoom(footerRoom, count), "…")
-	footerLine := frameLine(statusHints(keyWords(footer), count, footerRoom), right, p.textW)
-	if right != "" && p.answer == nil && p.commandsMenu == nil && p.child == nil && p.terminalDrawer == nil && !p.onShelf(p.startX+p.textW-1) {
-		if scope := p.modelScope(); scope.epoch != "" {
-			last := &footerLine[len(footerLine)-1]
-			last.under = ansi.UnderlineSingle
-			width := ansi.StringWidth(last.text)
-			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{p.startX + p.textW - width, p.height - 1, width, pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: right}, nil})
-		}
-	}
-	placeHints(p.ground.renderLine(footerLine))
 	if p.latest.CurrentRoot != "" && bottom > 1 {
 		bottom--
 		live := line{{text: "  ▸ ", role: frostRole}, {text: p.liveStep()}}
@@ -435,64 +335,80 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 			p.paintRegion(height, place)
 		}
 	}
-	if p.shelfX >= 0 {
-		_, _, navigating := p.browser.paneFocus()
-		width := p.shelfWidth()
-		shelfLine := func(y int, text string) { place(p.shelfX, y, width, ansi.Truncate(text, width, "…")) }
-		header, bottom := 1, bottom
-		if rail == compositor.SideColumns {
-			bottom = p.height - 2
-			if p.familyShelf.tree != nil && p.drawFamilyTree(width, place) {
-				return strings.Join(lines, "\n")
+	return lines
+}
+
+type passageKeys struct {
+	words, model    string
+	rank, clickable bool
+}
+
+func (p *passageView) keysLine(width, count int) line {
+	footer, right := p.keysPaint.words, p.keysPaint.model
+	// Drop secondary shortcuts whole when the model takes up the remaining cells.
+	if p.keysPaint.rank {
+		room := statusHintRoom(width, count)
+		if right != "" {
+			modelWidth := ansi.StringWidth(ansi.Truncate(right, width/2, "…"))
+			first, _, _ := strings.Cut(footer, " · ")
+			if ansi.StringWidth(first)+1+modelWidth > room {
+				right = ""
+			} else {
+				room -= 1 + modelWidth
 			}
-			header = p.drawCheckoutShelf(width, bottom, place)
 		}
-		if len(p.shelf) == 0 {
-			return strings.Join(lines, "\n")
-		}
-		shelfLine(header, bold("selections"))
-		p.shelfY = header + 2
-		p.shelfRows = min(len(p.shelf), max(0, bottom-p.shelfY))
-		p.shelfFirst = max(0, p.row-p.shelfRows+1)
-		for i := range p.shelfRows {
-			index := p.shelfFirst + i
-			citation := p.shelf[index]
-			words := displaytext.SingleLine(citation.Text)
-			label := fmt.Sprintf("%d  %s", index+1, words)
-			if citation.ID != "" && len(citation.Parts) > 0 && width > len(strconv.Itoa(index+1))+2 && strings.TrimSpace(words) != "" {
-				p.familyShelf.paneItems = append(p.familyShelf.paneItems, navItem{
-					target: navCitation{reader: p, id: citation.ID}, verb: "jump",
-					preferred: index == p.row && p.familyShelf.selected.kind == 0,
-				})
+		for ansi.StringWidth(footer) > room {
+			cut := strings.LastIndex(footer, " · ")
+			if cut < 0 {
+				break
 			}
-			if !navigating && index == p.row && p.focus == passageShelf && p.familyShelf.selected.kind == 0 {
-				label = p.ground.renderLine(line{{text: label, inverse: true}})
-				if p.browser != nil && p.browser.ground.noColor {
-					place(p.shelfX-1, p.shelfY+i, 1, "▌")
-				}
-			}
-			shelfLine(p.shelfY+i, label)
+			footer = footer[:cut]
 		}
 	}
-	return strings.Join(lines, "\n")
+	footerRoom := width
+	if right != "" {
+		footerRoom -= 1 + min(ansi.StringWidth(right), width/2)
+	}
+	if count > 0 && footerRoom < len(issuesHint) {
+		right = ""
+		footerRoom = width
+	}
+	footer = ansi.Truncate(footer, statusHintRoom(footerRoom, count), "…")
+	hints := keyWords(footer)
+	if b := p.figureButton; b.figure.Kind == "html" && ansi.StringWidth(footer) >= b.x+b.width {
+		title := line{{text: ansi.Cut(footer, b.x, b.x+b.width), under: ansi.UnderlineSingle}}
+		title.mark(pointerTarget{kind: pointerFigure, shown: p.browser.shown(), value: b.key()})
+		hints = append(keyWords(ansi.Cut(footer, 0, b.x)), title...)
+		hints = append(hints, span{text: ansi.Cut(footer, b.x+b.width, ansi.StringWidth(footer)), role: quietRole})
+	}
+	keys := frameLine(statusHints(hints, count, footerRoom), right, width)
+	if len(keys) > 0 && width > 1 && right != "" && p.keysPaint.clickable {
+		if scope := p.modelScope(); scope.epoch != "" {
+			last := keys[len(keys)-1:]
+			last[0].under = ansi.UnderlineSingle
+			last.mark(pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: right})
+		}
+	}
+	if len(keys) > 0 && p.promptHit.text.RunID != "" && strings.HasPrefix(footer, usePromptLabel) {
+		keys[0].pointer = &pointerControl{target: pointerTarget{
+			kind: pointerUsePrompt, shown: p.browser.shown(), value: p.promptHit.text.RunID,
+		}, cells: len(usePromptLabel)}
+	}
+	return keys
 }
 
 func (p *passageView) paintModalFooter(stage func(int, string), hints ...string) int {
-	last := max(0, p.height-1)
-	// Multi-line menus keep their explanatory text above the fixed status row.
-	start := max(0, last-len(hints))
-	for i, hint := range hints {
-		if i == len(hints)-1 {
-			stage(last, hint)
-		} else {
-			stage(start+i, hint)
-		}
+	last := len(hints) - 1
+	start := max(0, p.height-last)
+	for i, hint := range hints[:last] {
+		stage(start+i, hint)
 	}
+	p.keysPaint.words = hints[last]
 	return start
 }
 
 func (p *passageView) footerHint() string {
-	if p.focus == passageShelf && p.familyShelf.tree == nil && p.familyShelf.selected.kind == 0 && len(p.shelf) > 0 {
+	if p.focus == passageShelf && len(p.shelf) > 0 {
 		return "q quote  n note  a ask  j jump  x remove"
 	} else if p.focus == passageConversation && p.book.caret != p.book.anchor {
 		return "shift+arrows select · esc composer"
@@ -508,7 +424,6 @@ func (p *passageView) footerHint() string {
 		hint := p.deliveryHints()
 		if p.promptHit.text.RunID != "" {
 			hint = usePromptLabel + " · esc dismiss"
-			p.promptHit.x, p.promptHit.y, p.promptHit.width = p.startX+2, p.height-1, min(p.textW, len(usePromptLabel))
 		}
 		if p.latestFailure != "" || p.latest.Activity == "offline" {
 			hint, p.promptHit = "ctrl+g commands", promptHint{}
@@ -520,9 +435,6 @@ func (p *passageView) footerHint() string {
 	}
 	if p.focus == passageConversation {
 		return "↑↓ messages · shift+arrows select · esc composer"
-	}
-	if p.focus == passageShelf {
-		return "↑↓ choose · enter open · esc composer"
 	}
 	return ""
 }
@@ -693,7 +605,10 @@ func frameLine(left line, right string, width int) line {
 }
 
 func keyWords(hint string) line {
-	result := line{{text: "  "}}
+	if hint == "" {
+		return nil
+	}
+	var result line
 	for i, phrase := range strings.Split(hint, "·") {
 		if i > 0 {
 			result = append(result, span{text: " · ", role: quietRole})
@@ -704,21 +619,14 @@ func keyWords(hint string) line {
 	return result
 }
 
-func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) {
+func (p *passageView) paintHeading(place func(int, int, int, string)) {
 	x := p.startX
 	if p.previous != nil {
 		label := ansi.Truncate("← "+displaytext.SingleLine(p.previous.reader.name), p.textW/4, "…")
 		w := ansi.StringWidth(label)
 		place(x, 0, w, p.ground.renderLine(line{{text: label, role: quietRole}}))
-		p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x, 0, w, pointerTarget{kind: pointerPassageBack, ref: p.previous.reader.ref, source: p.ref}, p.previous})
+		p.pointerHits = append(p.pointerHits, passageHit{x, 0, w, pointerTarget{kind: pointerPassageBack, ref: p.previous.reader.ref, source: p.ref}, p.previous})
 		x += w + 1
-	} else if p.browser != nil && rail != compositor.SideColumns {
-		parent, _, _ := p.browser.familyLines(p.ref)
-		if len(parent) > 0 {
-			w := min(parent.width(), p.textW/4)
-			p.drawFamily(x, 0, w, parent, place, false)
-			x += w + 1
-		}
 	}
 	status := api.SignReady
 	words := ""
@@ -738,13 +646,6 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 		status = api.SignUnknown
 	}
 	left := line{signSpan(status), {text: " " + words, role: quietRole}, {text: displaytext.SingleLine(p.name), bold: true}}
-	folder := displaytext.SingleLine(p.cwd)
-	if report := p.checkout; report != nil {
-		folder = sideFolder(report.Folder, report.Home, "", false)
-		if branch := sideBranch(report.Repository); branch != "" {
-			folder += " · " + branch
-		}
-	}
 	if l := p.latest.Lifecycle; l != nil && l.State != "active" {
 		left = append(left, span{text: " · " + lifecycleLabel(l), role: quietRole})
 	}
@@ -758,7 +659,6 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 		}
 		left = append(left, span{text: " · " + displaytext.SingleLine(label), role: quietRole})
 	}
-	left = append(left, span{text: "  " + folder, role: quietRole})
 	identity, short := "", ""
 	if c := p.latest.Conversation; c != nil {
 		identity = strings.ToLower(c.Provider)
@@ -773,7 +673,6 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 	}
 	width := p.textW - (x - p.startX)
 	if width >= 2 {
-		p.familyShelf.paneHeading = x + 1
 	}
 	place(x, 0, width, p.ground.renderLine(frameLine(left, identity, width)))
 }
@@ -833,7 +732,7 @@ func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
 		}
 		pos := y - attachment
 		stage(pos, p.ground.renderLine(line{{text: "  "}, {text: label, under: ansi.UnderlineSingle}, {text: " · pasted as text", role: quietRole}}))
-		p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x: p.startX + 2, y: pos, width: len(label),
+		p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + 2, y: pos, width: len(label),
 			target: pointerTarget{kind: pointerAttachPasted, source: p.ref, paste: offer}})
 	}
 	if len(names) != 0 {

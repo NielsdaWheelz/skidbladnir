@@ -45,7 +45,7 @@ func (m *model) bindCloseSelection(d *branchDialog) error {
 		if d.terminal != nil && d.terminal.Live != nil && *d.terminal.Live != target {
 			continue
 		}
-		if current := m.rail.visit; current != nil && current.live != nil && current.ref.SessionEqual(d.request.Ref) && m.rail.state.StageKeys && *current.live != target {
+		if current := m.nativeVisit(); current != nil && current.live != nil && current.ref.SessionEqual(d.request.Ref) && m.rail.state.StageKeys && *current.live != target {
 			continue
 		}
 		match := false
@@ -91,7 +91,7 @@ func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
 		work.key = key
 	}
 	d.phase = closeSending
-	if v := m.rail.visit; v != nil && v.live != nil && *v.live == target {
+	if v := m.nativeVisit(); v != nil && v.live != nil && *v.live == target {
 		m.rail.closing = &closingVisit{visit: v, proposal: d}
 	}
 	client, ctx := m.client, m.ctx
@@ -191,15 +191,15 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		if target := m.relaunch.selected; target != nil && slices.Contains(retired, *target) {
 			m.relaunch.selected = nil
 		}
-		if p := m.managed; p != nil && p.live != nil && slices.Contains(w.confirmed, *p.live) {
+		if p := m.chat(); p != nil && p.live != nil && slices.Contains(w.confirmed, *p.live) {
 			m.hideReader()
-			if m.readerTTY != nil {
+			if m.standalone {
 				return tea.Quit
 			}
 		}
 		m.rebuild()
 	}
-	if v := m.rail.visit; v != nil && v.live != nil && slices.Contains(terminalOnly, *v.live) {
+	if v := m.nativeVisit(); v != nil && v.live != nil && slices.Contains(terminalOnly, *v.live) {
 		// Keep a returning attachment or its delayed disconnect associated
 		// with the receipt, even when the original tab was already gone.
 		m.rail.closing = &closingVisit{visit: v, proposal: d, closed: true}
@@ -215,7 +215,7 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 }
 
 func (m *model) resumeCloseVisit(d *branchDialog) tea.Cmd {
-	if v := d.native; v != nil && m.rail.visit == v && !m.rail.state.StageKeys && !m.rail.moving && !slices.Contains(d.lifecycle.confirmed, d.lifecycle.target) {
+	if v := d.native; v != nil && m.nativeVisit() == v && !m.rail.state.StageKeys && !m.rail.moving && !slices.Contains(d.lifecycle.confirmed, d.lifecycle.target) {
 		d.native = nil
 		return m.returnStageKeys(v.id)
 	}

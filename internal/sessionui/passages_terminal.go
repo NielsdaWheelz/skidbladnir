@@ -22,6 +22,18 @@ type shellChoice struct {
 	target fleetclient.RawTerminalTarget
 }
 
+// The drawer reads an owned pane's grid. Its pane generation selects the
+// grid, and the matching lifecycle binding selects the terminal transport.
+func drawerTarget(session fleetclient.Session, pane api.RawPane) (fleetclient.RawTerminalTarget, bool) {
+	pinned := session.RawTerminal(pane)
+	for _, bound := range session.LiveTargets {
+		if target, ok := fleetclient.RawTerminalForLive(bound); ok && target.Generation != "" && target.RefersTo(pinned) {
+			return target, true
+		}
+	}
+	return fleetclient.RawTerminalTarget{}, false
+}
+
 type shellViewport struct {
 	wraps               []bool
 	drawer              *passageTerminal
@@ -99,7 +111,9 @@ func (p *passageView) openHostTerminal() tea.Cmd {
 				if session.Agent != nil && session.Ref.SessionEqual(p.ref) && pane.PaneID == p.ref.PaneID {
 					continue
 				}
-				event.choices = append(event.choices, shellChoice{fmt.Sprintf("%s · %s · %s", session.Name, pane.PaneID, pane.CWD), session.RawTerminal(pane)})
+				if target, ok := drawerTarget(session, pane); ok {
+					event.choices = append(event.choices, shellChoice{fmt.Sprintf("%s · %s · %s", session.Name, pane.PaneID, pane.CWD), target})
+				}
 			}
 		}
 		return event
@@ -126,10 +140,14 @@ func (p *passageView) closeHostTerminal() {
 }
 
 func (p *passageView) shellDimensions() (int, int) {
-	return max(20, min(1024, p.width/2-2)), max(5, min(512, p.height-5))
+	return max(20, min(1024, p.width/2-2)), max(5, min(512, p.height-3))
 }
 
 func (p *passageView) visitShell(choice shellChoice) tea.Cmd {
+	if choice.target.Live == nil || choice.target.Generation == "" {
+		p.fail("selected shell has no live pane binding · reopen host terminal")
+		return nil
+	}
 	d := p.terminalDrawer
 	width, height := p.shellDimensions()
 	stage, err := compositor.OpenShellDrawer(d.ctx, p.stateDir, choice.target.Encode(), width, height)
@@ -291,7 +309,11 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 					event.err = fmt.Errorf("shell created · reopen the list to choose its pane")
 					return event
 				}
-				target := row.RawTerminal(row.RawPanes[0])
+				target, ok := drawerTarget(row, row.RawPanes[0])
+				if !ok {
+					event.err = fmt.Errorf("shell created · its live pane binding is unavailable")
+					return event
+				}
 				event.created = &shellChoice{row.Name + " · " + target.PaneID, target}
 				return event
 			}
@@ -515,7 +537,7 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		if result.choice != nil {
 			hint = "enter inspect shell · " + hint
 		}
-		line(p.height-1, hint)
+		p.keysPaint.words = hint
 	case "running-command":
 		line(2, "running selected command…")
 	case "loading", "starting":
@@ -524,7 +546,7 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		p.paintListeners(line)
 	case "choose":
 		line(1, "choose a shell pane")
-		room := max(1, p.height-6)
+		room := max(1, p.height-4)
 		top := max(0, d.row-room+1)
 		for i := top; i <= min(len(d.choices), top+room-1); i++ {
 			word := "new shell here"
@@ -537,14 +559,14 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 			}
 			line(3+i-top, prefix+word)
 		}
-		line(p.height-1, "↑↓ choose · enter open · a project actions · esc close")
+		p.keysPaint.words = "↑↓ choose · enter open · a project actions · esc close"
 	default:
 		line(1, d.choice.label)
 		rows, wraps := d.frame, d.wraps
 		if d.mode == "select" || d.mode == "picked" || d.mode == "drag" {
 			rows, wraps = d.frozen, d.frozenWrap
 		}
-		room := max(1, p.height-5)
+		room := max(1, p.height-3)
 		top := max(0, len(rows)-room)
 		if d.mode == "select" {
 			top = min(top, max(0, d.row-room/2))
@@ -593,6 +615,6 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		if d.mode == "select" {
 			hint = "↑↓ line · space anchor · enter attach · esc cancel"
 		}
-		line(p.height-1, hint)
+		p.keysPaint.words = hint
 	}
 }

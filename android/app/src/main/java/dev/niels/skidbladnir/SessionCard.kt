@@ -89,7 +89,7 @@ internal fun SessionCard(
                                 StatusSign(status.sign, status.workContinues, Modifier.alignByBaseline())
                                 when {
                                     session.agent?.provider == AgentProvider.Antigravity || needsInputView || session.parent != null || status.sign == SessionSign.Error ||
-                                        session.terminalStatus?.source == "screen" && status.sign == SessionSign.Terminal ->
+                                        (session.terminalStatus?.source == "screen" || session.terminalStatus?.source == "codex_pane") && status.sign == SessionSign.Terminal ->
                                         Text(
                                             text = buildAnnotatedString {
                                                 withStyle(SpanStyle(color = signFace(status.sign).ink, fontWeight = FontWeight.Bold)) {

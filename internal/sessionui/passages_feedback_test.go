@@ -12,25 +12,25 @@ import (
 
 func TestReaderErrorAboveFooter(t *testing.T) {
 	for _, width := range []int{32, 80} {
-		m := &model{width: width, height: 14, ground: ground{noColor: true}, cursor: -1}
-		p := &passageView{width: width, height: 14, ground: &m.ground, triage: &m.triage, browser: m}
-		m.managed = p
+		m := &model{standalone: true, width: width, height: 14, ground: ground{noColor: true}, cursor: -1}
+		p := &passageView{width: width, height: 12, ground: &m.ground, triage: &m.triage, browser: m}
+		m.tenant = p
 		p.latest.Activity = "offline"
 		p.focus = passageEditor
-		quiet := strings.Split(ansi.Strip(p.paint()), "\n")
-		if strings.TrimSpace(quiet[p.height-2]) != "" {
-			t.Fatalf("quiet status: %q", quiet[p.height-2])
+		quiet := strings.Split(ansi.Strip(m.View().Content), "\n")
+		if strings.TrimSpace(quiet[p.height]) != "" {
+			t.Fatalf("quiet status: %q", quiet[p.height])
 		}
 		p.fail("source offline")
-		failed := strings.Split(ansi.Strip(p.paint()), "\n")
-		if strings.Join(quiet[:p.height-2], "\n") != strings.Join(failed[:p.height-2], "\n") {
+		failed := strings.Split(ansi.Strip(m.View().Content), "\n")
+		if strings.Join(quiet[:p.height], "\n") != strings.Join(failed[:p.height], "\n") {
 			t.Fatal("feedback moved reader content")
 		}
 		check := func(want string) {
 			t.Helper()
-			screen := ansi.Strip(p.paint())
+			screen := ansi.Strip(m.View().Content)
 			rows := strings.Split(screen, "\n")
-			if len(rows) != p.height || strings.TrimSpace(rows[len(rows)-2]) != want || strings.TrimSpace(rows[len(rows)-1]) == "" || strings.Count(screen, want) != 1 {
+			if len(rows) != m.height || strings.TrimSpace(rows[len(rows)-2]) != want || strings.TrimSpace(rows[len(rows)-1]) == "" || strings.Count(screen, want) != 1 {
 				t.Fatalf("width %d: expected %q once just above the footer, got:\n%s", width, want, screen)
 			}
 		}
@@ -46,7 +46,7 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 		p.detail = nil
 		p.receipt("copied")
 		check("copied")
-		m.managed = nil
+		m.tenant = nil
 		if got := m.statusPresentation().row; len(got) != 1 || got[0].text != "copied" {
 			t.Fatalf("result lost after teardown: %v", got)
 		}
@@ -56,9 +56,9 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 func TestReaderReceiptAfterNavigation(t *testing.T) {
 	m := &model{cursor: -1, width: 80, height: 24}
 	p := &passageView{browser: m, ground: &m.ground, triage: &m.triage}
-	m.managed = p
+	m.tenant = p
 	op := m.status.begin()
-	m.managed = nil
+	m.tenant = nil
 	p.Update(passageControlAnswer{op, p, errors.New("control unavailable")})
 	if got := m.status.result(); got != (statusFailure{"control unavailable"}) {
 		t.Fatalf("missing original result: %v", got)
@@ -72,19 +72,19 @@ func TestReaderReceiptAfterNavigation(t *testing.T) {
 }
 
 func TestReaderIssuesCoverEveryEmbeddedView(t *testing.T) {
-	m := &model{width: 65, height: 16, cursor: -1, ground: ground{noColor: true}}
-	p := &passageView{width: 65, height: 16, browser: m, ground: &m.ground, triage: &m.triage, gitError: "checkout unavailable"}
-	m.managed = p
+	m := &model{standalone: true, width: 65, height: 16, cursor: -1, ground: ground{noColor: true}}
+	p := &passageView{width: 65, height: 14, browser: m, ground: &m.ground, triage: &m.triage, latestFailure: "source unavailable"}
+	m.tenant = p
 	for _, diff := range []*checkoutDiff{nil, {owner: p, width: p.width, height: p.height, ground: p.ground, request: api.ReviewPageRequest{Kind: "workspace-diff"}, loadError: "comparison unavailable", basePicker: &diffBasePicker{refs: []string{"selected"}}}} {
 		p.diff = diff
-		normal := p.View().Content
+		normal := m.View().Content
 		m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
-		overlay := p.View().Content
-		if lines := strings.Split(overlay, "\n"); len(lines) != p.height || !strings.Contains(lines[0], "current issues") || !strings.Contains(lines[p.height-1], "esc back") {
+		overlay := m.View().Content
+		if lines := strings.Split(overlay, "\n"); len(lines) != m.height || !strings.Contains(lines[0], "current issues") || !strings.Contains(lines[m.height-1], "esc back") {
 			t.Fatalf("missing full reader overlay: %v", lines)
 		}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-		if p.diff != diff || p.View().Content != normal {
+		if p.diff != diff || m.View().Content != normal {
 			t.Fatal("issues overlay changed the active reader")
 		}
 	}

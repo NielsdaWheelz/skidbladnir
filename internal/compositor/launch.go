@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 const (
@@ -34,8 +34,6 @@ const (
 
 //go:embed compositor.conf
 var compositorConfig string
-
-var version = regexp.MustCompile(`[0-9]+\.[0-9]+`)
 
 func terminalConfig() string {
 	return strings.NewReplacer(
@@ -68,23 +66,17 @@ func (c *Client) Relaunch(executable string, resume []byte) error {
 
 // Launch runs the browser as pane %0 of a new private tmux attached to this
 // terminal and returns the browser's exit status.
-func Launch(ctx context.Context, tmux, command, config string, input, output *os.File, next *BrowserTransfer) (status int, result error) {
+func Launch(ctx context.Context, tmuxPath, command, config string, input, output *os.File, next *BrowserTransfer) (status int, result error) {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
 	defer stop()
 
-	probe, probeErr := tmuxCommand(ctx, tmux, "-V").Output()
+	probe, probeErr := tmuxCommand(ctx, tmuxPath, "-V").Output()
 	if err := ctx.Err(); err != nil {
 		return 1, err
 	}
 	report := strings.TrimSpace(string(probe))
-	majorText, minorText, _ := strings.Cut(version.FindString(report), ".")
-	major, majorErr := strconv.Atoi(majorText)
-	minor, minorErr := strconv.Atoi(minorText)
-	if probeErr != nil || majorErr != nil || minorErr != nil {
-		return 1, fmt.Errorf("needs tmux 3.8 or later; %s -V printed %q; skid list and enter work without it", tmux, report)
-	}
-	if major < 3 || major == 3 && minor < 8 {
-		return 1, fmt.Errorf("needs tmux 3.8 or later; %s is %d.%d; skid list and enter work without it", tmux, major, minor)
+	if probeErr != nil || report != "tmux "+tmux.PinnedVersion {
+		return 1, fmt.Errorf("needs tmux %s. %s -V printed %q. skid list and enter work without it", tmux.PinnedVersion, tmuxPath, report)
 	}
 
 	directory, err := os.MkdirTemp("", "skid-rail-")
@@ -121,8 +113,8 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	}
 
 	args := []string{"-u", "-S", socket, "-T", "RGB", "-f", conf, "new-session", "-s", "skid", "--"}
-	args = append(args, paneCommand(command, "rail", config, "--compositor", directory, "--tmux", tmux)...)
-	attach := tmuxCommand(ctx, tmux, args...)
+	args = append(args, paneCommand(command, "rail", config, "--compositor", directory, "--tmux", tmuxPath)...)
+	attach := tmuxCommand(ctx, tmuxPath, args...)
 	attach.Env = append(attach.Env, "SKID_VIEWER_CLIPBOARD="+ViewerClipboard())
 
 	// A normal tmux shutdown restores the outer TTY before its client exits.
@@ -135,7 +127,7 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	cleanup, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	// The private server also exits by itself when its attached client goes away.
-	if err := tmuxCommand(cleanup, tmux, "-N", "-S", socket, "kill-server").Run(); err != nil {
+	if err := tmuxCommand(cleanup, tmuxPath, "-N", "-S", socket, "kill-server").Run(); err != nil {
 		// Tmux can exit before the kill and leave the pathname without a listener.
 		connection, dialErr := (&net.Dialer{}).DialContext(cleanup, "unix", socket)
 		if dialErr == nil {

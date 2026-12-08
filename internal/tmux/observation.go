@@ -35,7 +35,7 @@ const (
 	// paneScreenFormat is read once and then required unchanged by the capture.
 	paneScreenFormat = "#{pane_width} #{pane_height} #{alternate_on}"
 	// The same stamp is read with the rows and compared in the paste queue.
-	editorFormat = paneScreenFormat + " #{pane_output_generation} #{cursor_x} #{cursor_y} #{cursor_flag} #{bracket_paste_flag} #{pane_in_mode} #{pane_input_off} #{pane_synchronized}"
+	editorFormat = paneScreenFormat + " #{pane_output_generation} #{cursor_x} #{cursor_y} #{cursor_flag} #{bracket_paste_flag} #{pane_in_mode} #{pane_input_off} #{pane_synchronized}|#{pane_codex_status}"
 )
 
 // PaneRegion is a contiguous run of physical visible rows: Rows covers rows
@@ -51,12 +51,52 @@ type PaneRegion struct {
 	Rows     []string
 }
 
+// CodexPaneStatus carries the two foreground-bound OSC 7501 records.
+// The parser admits only the main states and scoped dialogs the fork exports.
+type CodexPaneStatus struct {
+	Main   CodexState
+	Dialog CodexState
+}
+
+type CodexState string
+
+const (
+	CodexWorking    CodexState = "working"
+	CodexIdle       CodexState = "idle"
+	CodexDone       CodexState = "done"
+	CodexError      CodexState = "error"
+	CodexPermission CodexState = "permission"
+	CodexQuestion   CodexState = "question"
+	CodexAuth       CodexState = "auth"
+)
+
+func ParseCodexPaneStatus(wire string) CodexPaneStatus {
+	main, dialog, _ := strings.Cut(wire, ",")
+	status := CodexPaneStatus{Main: CodexState(main), Dialog: CodexState(dialog)}
+	switch status.Main {
+	case CodexWorking, CodexIdle, CodexDone, CodexError, CodexPermission, CodexQuestion, CodexAuth:
+	case "unknown":
+		status.Main = ""
+	default:
+		return CodexPaneStatus{}
+	}
+	switch status.Dialog {
+	case CodexPermission, CodexQuestion:
+	case "none":
+		status.Dialog = ""
+	default:
+		return CodexPaneStatus{}
+	}
+	return status
+}
+
 // PaneObservation is one bounded sample of the visible screen: the bottom rows
 // and, for a pane taller than the bottom region, the rows above them. Regions
 // are in screen order (top first) and contiguous unless a limit clipped one.
 // It is not an atomic snapshot of the program drawing it, and it never
 // includes scrollback.
 type PaneObservation struct {
+	Codex   CodexPaneStatus
 	Width   int
 	Height  int
 	Regions []PaneRegion
@@ -112,7 +152,9 @@ func (client Client) ObservePane(ctx context.Context, target PaneTarget) (PaneOb
 	}
 	observation, err := rows.observation()
 	// Older tmux and panes without bracketed paste cannot guard this screen.
-	fields = strings.Split(stamp, " ")
+	editor, report, _ := strings.Cut(stamp, "|")
+	observation.Codex = ParseCodexPaneStatus(report)
+	fields = strings.Split(editor, " ")
 	if len(fields) == 11 && fields[7] == "1" && fields[8] == "0" && fields[9] == "0" && fields[10] == "0" {
 		output, parseErr := strconv.ParseUint(fields[3], 10, 64)
 		if parseErr == nil && output > 0 {

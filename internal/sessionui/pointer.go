@@ -14,7 +14,7 @@ func openDesktopURL(ctx context.Context, url string) error {
 
 type reviewHandoffMsg struct {
 	operation statusOperation
-	visit     *visit
+	shown     shownKey
 	target    pointerTarget
 	err       error
 }
@@ -81,7 +81,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 				m.touch = touch{hovered: hovered, x: mouse.X, y: mouse.Y}
 			}
 		case mouse.Button == tea.MouseLeft && press.pressed.kind != 0 &&
-			mouse.Y == press.y && m.onSide(press.x) && m.onSide(mouse.X):
+			mouse.Y == press.y && m.onSide(press.x, press.y) && m.onSide(mouse.X, mouse.Y):
 			m.touch = touch{pressed: press.pressed, x: press.x, y: press.y}
 		}
 		return nil
@@ -89,7 +89,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	if mouse.Button != tea.MouseLeft {
 		return nil
 	}
-	side := m.onSide(mouse.X)
+	side := m.onSide(mouse.X, mouse.Y)
 	_, release := message.(tea.MouseReleaseMsg)
 	if side && !release {
 		last := m.side.pressedAt
@@ -115,7 +115,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	// another control where it was pressed, or took it from under a pointer
 	// that still sees it, asks for the click again. A control gone to blank,
 	// or a release off it, does nothing.
-	if release && press.pressed.kind != 0 && m.onSide(press.x) {
+	if release && press.pressed.kind != 0 && m.onSide(press.x, press.y) {
 		current := m.currentPointer(press.x, press.y).target
 		switch {
 		case current != press.pressed && (current.kind != 0 || painted.target == press.pressed):
@@ -168,6 +168,12 @@ func (m *model) foldClick(t pointerTarget) bool {
 // A row click may park a lost draft and act on the clicked row. A click on a
 // tab follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
+	if d := m.fold.branch; d != nil && d.reader != nil && d.phase == closeAskAll {
+		return false
+	}
+	if !target.shown.ref.IsZero() && target.shown != m.shown() {
+		return false
+	}
 	if target.tab != 0 {
 		_, admitted := m.tabKey(target)
 		return admitted
@@ -181,6 +187,9 @@ func (m *model) admitsClick(target pointerTarget) bool {
 // click acts on a control its frame admitted: the browser's, or the right
 // sidebar's.
 func (m *model) click(target pointerTarget) tea.Cmd {
+	if !target.shown.ref.IsZero() && target.shown != m.shown() {
+		return nil
+	}
 	m.browserNavigated = true
 	if target.tab != 0 {
 		if entry, admitted := m.tabKey(target); admitted {
@@ -198,6 +207,30 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	m.leaveClose()
 	m.activationDisarmed = false
 	switch target.kind {
+	case pointerSelection:
+		if p := m.chat(); p != nil {
+			for _, picked := range p.shelf {
+				if picked.ID == target.value {
+					m.nav, m.listKeys = nil, false
+					p.focus = passageConversation
+					return p.jump(picked)
+				}
+			}
+		}
+		m.fail(listingChanged)
+	case pointerPassageModel:
+		if p := m.chat(); p != nil && p.modelScope() == target.modelScope {
+			return p.openModel()
+		}
+	case pointerFigure:
+		if p := m.chat(); p != nil && p.figureButton.figure.Kind == "html" && target.value == p.figureButton.key() {
+			return p.pressFigure(p.figureButton)
+		}
+	case pointerUsePrompt:
+		if p := m.chat(); p != nil && p.promptHit.text.RunID == target.value {
+			cmd, _ := p.takePrompt(false)
+			return cmd
+		}
 	case pointerEditor:
 		return m.openEditor(target.editor, target.folder)
 	case pointerFile:
@@ -206,8 +239,8 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		m.status.track(m.status.operation)
 		return terminalClipboard(target.value, m.status.operation, "branch")
 	case pointerVisitReview:
-		visit, ctx, operation := m.side.visit, m.ctx, m.status.operation
-		return func() tea.Msg { return reviewHandoffMsg{operation, visit, target, openDesktopURL(ctx, target.value)} }
+		shown, ctx, operation := m.shown(), m.ctx, m.status.operation
+		return func() tea.Msg { return reviewHandoffMsg{operation, shown, target, openDesktopURL(ctx, target.value)} }
 	case pointerCopyReview:
 		return m.status.copy(m.ctx, target.value, "pr url")
 	case pointerCheckoutDiff:

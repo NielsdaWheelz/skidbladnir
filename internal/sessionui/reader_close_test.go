@@ -40,7 +40,8 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	m := &fixture
 	ref := row.Session.Ref.Reference
 	p := &passageView{browser: m, ref: ref, name: "visible", live: &target, width: 80, height: 24, ground: &m.ground, triage: &m.triage}
-	m.managed = p
+	m.standalone, p.height = true, m.height-2
+	m.tenant = p
 	prefix := tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl}
 	x := tea.KeyPressMsg{Code: 'x', Text: "x"}
 
@@ -59,11 +60,13 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	if d == nil || d.reader != p || d.request.Ref != ref {
 		t.Fatal("close preview lost the viewed conversation")
 	}
-	if m.closing != nil || !strings.Contains(p.View().Content, "close visible on host?") {
-		t.Fatal("missing immediate named confirmation")
+	frame := m.View().Content
+	if m.closing != nil || !strings.Contains(frame, "close visible on host? [y/n]") ||
+		!strings.Contains(frame, "unfinished work may be lost · codex may stop another program") {
+		t.Fatal("missing immediate named confirmation or consequence")
 	}
 	m.updateReader(tea.KeyPressMsg{Code: 'n', Text: "n"})
-	if m.fold.branch != nil || m.closing != nil || m.managed != p {
+	if m.fold.branch != nil || m.closing != nil || m.chat() != p {
 		t.Fatal("cancel must leave the original reader open")
 	}
 

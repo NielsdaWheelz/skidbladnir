@@ -67,7 +67,7 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 }
 
 func (d *branchDialog) here(m *model) bool {
-	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != nil && d.reader != m.managed {
+	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != nil && d.reader != m.chat() {
 		return false
 	}
 	if d.source == (browserRowKey{}) {
@@ -127,7 +127,7 @@ func (m *model) scrollBranch(delta int) {
 
 func (m *model) branchSpace(d *branchDialog) (capacity, width int) {
 	if p := d.reader; p != nil {
-		return max(0, p.height-2), max(1, p.width-1)
+		return max(0, p.height), max(1, p.width-1)
 	}
 	f := m.chrome()
 	return m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart)

@@ -55,9 +55,9 @@ func (m *model) checkBrowserRelease() tea.Cmd {
 
 func (m *model) resumeBrowser() browserResume {
 	var next browserResume
-	if p := m.managed; p != nil && p.live != nil {
+	if p := m.chat(); p != nil && p.live != nil {
 		next.Selected, next.Open = p.live, true
-	} else if v := m.rail.visit; v != nil && v.live != nil {
+	} else if v := m.nativeVisit(); v != nil && v.live != nil {
 		next.Selected, next.Open = v.live, true
 	} else if d := m.fold.branch; d != nil {
 		next.Selected = &d.lifecycle.target
@@ -78,8 +78,8 @@ func (m *model) resumeBrowser() browserResume {
 }
 
 func (m *model) relaunchBrowser() tea.Cmd {
-	if m.rail.moving || m.terminalLent || m.navOpening != nil ||
-		m.fold.kind != foldNone && m.fold.kind != foldBranch || m.managed != nil && m.managed.paneModal() {
+	if m.rail.moving || m.navOpening != nil ||
+		m.fold.kind != foldNone && m.fold.kind != foldBranch || m.chat() != nil && m.chat().paneModal() {
 		m.fail("leave this editor before relaunching")
 		return nil
 	}

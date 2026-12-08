@@ -480,6 +480,7 @@ internal class SkidbladnirController(
             machines.install(stored.credentials)
             machines.start(span)
             notifications.fleetChanged()
+            notifications.watchForeground(span)
             span.launch {
                 for (pane in draftRecovery.savedComposers) drafts(pane)
                 while (isActive) {

@@ -9,7 +9,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -82,6 +81,7 @@ type passageDetach struct {
 }
 
 type passageView struct {
+	keysPaint     passageKeys
 	now           func() time.Time
 	heardAt       time.Time
 	clockTicking  bool
@@ -96,10 +96,8 @@ type passageView struct {
 	clickedWork   func() tea.Cmd
 
 	keptCodeNote                     string // note of a quote whose reader closed under it
-	clickedFigure                    *passageFigureButton
 	figureButton                     passageFigureButton
 	promptHit                        promptHint
-	promptClick                      promptHint
 	triage                           *triageNotice
 	pasteTarget                      string
 	pasteSequence                    int
@@ -146,15 +144,8 @@ type passageView struct {
 	editorResult                     *passageWorkReceipt
 	editorResultText                 string
 	windowGeneration                 uint64
-	checkout                         *checkout.Report
 	diff                             *checkoutDiff
 	ground                           *ground
-	gitError                         string
-	gitReadAt                        time.Time
-	gitLane                          lane
-	gitReview                        uint64
-	gitTargetMissing                 bool
-	gitCopyReview                    pointerTarget
 	seekGeneration                   uint64
 	journal                          string
 	journalSaved                     bool
@@ -174,14 +165,14 @@ type passageView struct {
 	searching                        bool
 	jumpBack                         bool
 	chips                            []passageChip
-	shelfFirst                       int
-	shelfRows                        int
 	composerY                        int
 	browser                          *model
 	sourceProblem                    string
 	workOperation, deliveryOperation statusOperation
 	receiptResult                    *statusResult // written while applying one operation’s reply on the UI thread
-	familyShelf                      passageFamilyShelf
+	pointerHits                      []passageHit
+	pointerPress, pointerPainted     passageHit
+	pointerPressChanged              bool
 	appViewer                        context.CancelFunc
 	ctx                              context.Context
 	cancel                           context.CancelFunc
@@ -225,8 +216,6 @@ type passageView struct {
 	startX                           int
 	startY                           int
 	textW                            int
-	shelfX                           int
-	shelfY                           int
 	readButtons                      []readingButton
 	clickedRead                      readingButton
 	pressedRead                      readingButton
@@ -295,7 +284,7 @@ func (p *passageView) result(message string, failed bool) {
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &passageView{now: time.Now, triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
-		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1}
+		leave: tea.Quit, stateDir: client.StateDirectory()}
 	return p
 }
 
@@ -352,7 +341,7 @@ func (p *passageView) acknowledgeApp(page api.ReviewPage) tea.Cmd {
 }
 
 func (p *passageView) Init() tea.Cmd {
-	return tea.Batch(p.read(passageLatest, "", nil), p.readCheckout())
+	return p.read(passageLatest, "", nil)
 }
 
 func (p *passageView) tick() tea.Cmd {
@@ -557,6 +546,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyPressMsg:
 			if value.String() == "ctrl+]" && p.browser.nav == nil {
 				p.diff = nil
+				p.browser.side.owe()
 				return p, p.key(value)
 			}
 			if value.String() == "ctrl+c" || value.String() == "ctrl+]" {
@@ -576,7 +566,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				p.diff = p.diff.parent
 				if p.diff == nil {
-					return p, p.readCheckout()
+					p.browser.side.owe()
 				}
 				return p, nil
 			}
@@ -630,24 +620,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch event := msg.(type) {
 	case tea.WindowSizeMsg:
-		firstSize := p.width == 0
 		p.width, p.height = event.Width, event.Height
 		if d := p.terminalDrawer; d != nil && d.stage != nil {
 			w, h := p.shellDimensions()
 			d.stage.Resize(w, h)
 		}
-		if p.width < compositor.WideColumns {
-			p.familyShelf.tree = nil
-			p.familyShelf.selected = pointerTarget{}
-			if p.focus == passageShelf && len(p.shelf) == 0 {
-				p.focus = passageEditor
-			}
-		}
-		p.familyShelf.press = passageHit{}
+		p.pointerPress = passageHit{}
 		p.drag = false
-		if firstSize {
-			return p, p.readCheckout()
-		}
 	case triageBatch:
 		event.notice.accept(event)
 		if event.notice.problem != "" && p.lifecycle == nil {
@@ -663,17 +642,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case lifecycleReply:
 		if p.lifecycle == event.menu {
 			p.lifecycle.accept(event)
-		}
-	case passageCheckout:
-		return p, p.acceptCheckout(event)
-	case passageReviewHandoff:
-		if event.err != nil && event.generation == p.gitReview {
-			p.gitCopyReview = event.target
-			p.gitCopyReview.kind = pointerVisitReview
-			p.gitCopyReview.source = fleetclient.Reference{}
-			if event.target.kind == pointerCopyReview {
-				p.fail("could not copy pr url")
-			}
 		}
 	case readingMessageResult:
 		return p, p.receiveMessage(event)
@@ -755,11 +723,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return p, read
 			}
 			p.lastMaintenance = time.Now()
-			var checkout tea.Cmd
-			if p.gitLane.flight == 0 && time.Since(p.gitReadAt) >= time.Minute {
-				checkout = p.readCheckout()
-			}
-			return p, tea.Batch(read, syncTriage(p.ctx, p.client), checkout, p.observeQueuedAttachments(), p.acknowledgeDisplayed())
+			return p, tea.Batch(read, syncTriage(p.ctx, p.client), p.observeQueuedAttachments(), p.acknowledgeDisplayed())
 		}
 	case passageQueueReceipts:
 		if event.view == p {
@@ -831,7 +795,18 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passageEditResponse:
 		return p, p.settleEdit(event)
 	case passageSendResponse:
+		resolving := event.action == p.local.DeliveryID && p.local.Delivery != nil &&
+			p.local.CommandID == event.action && explicitResolve(p.local.Delivery.Segments)
 		p.settleDelivery(event)
+		if a := p.browser.side.action; resolving && p.visible() && a != nil && a.delivery == event.action && p.local.DeliveryID == "" {
+			a.pending = false
+			if receipt := event.delivery.Receipt; receipt != nil && (receipt.State == "accepted" || receipt.State == "steered") {
+				a.asked = p.browser.now
+			} else {
+				a.refused = true
+			}
+			p.browser.side.owe()
+		}
 		if event.view == p && p.visible() {
 			return p, p.read(passageLatest, "", nil)
 		}
@@ -908,10 +883,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if p.stashPicker != nil || p.outputActions != nil || p.linkedFile != nil {
 			return p, nil
-		}
-		if pressed := p.clickedFigure; pressed != nil {
-			p.clickedFigure = nil
-			return p, p.pressFigure(*pressed)
 		}
 		if detail := p.detail; detail != nil {
 			if wheel, ok := event.(tea.MouseWheelMsg); ok {
@@ -1027,7 +998,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return p, nil
 		}
-		if p.familyShelf.tree == nil && p.work == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
+		if p.work == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
 			return p, p.pasteComposer(event.Content, plain)
 		}
 	case tea.KeyPressMsg:
@@ -1094,7 +1065,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			}
 			return v.open()
 		default:
-			v.scroll(key.String(), max(1, p.height-6))
+			v.scroll(key.String(), max(1, p.height-4))
 		}
 		return nil
 	}
@@ -1103,7 +1074,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			v.cancel()
 			p.attachmentPreview = nil
 		} else {
-			v.scroll(key.String(), max(1, p.height-6))
+			v.scroll(key.String(), max(1, p.height-4))
 		}
 		return nil
 	}
@@ -1148,9 +1119,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		case "down":
 			detail.top++
 		case "pgup":
-			detail.top = max(0, detail.top-max(1, p.height-7))
+			detail.top = max(0, detail.top-max(1, p.height-5))
 		case "pgdown":
-			detail.top += max(1, p.height-7)
+			detail.top += max(1, p.height-5)
 		}
 		return nil
 	}
@@ -1188,9 +1159,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.work != nil && p.answer == nil {
 		return p.workKey(key)
 	}
-	if p.familyShelf.tree != nil {
-		return p.treeKey(key.String())
-	}
 	if cancel && p.child == nil && !p.note && p.focus == passageEditor && p.seekCancel == nil && !p.jumpBack && p.reveal == nil {
 		p.sendAfterEdit = nil
 		return p.stopTurn()
@@ -1210,6 +1178,10 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 	switch key.String() {
 	case "esc":
 		p.sendAfterEdit = nil
+		if p.focus == passageShelf {
+			p.focus = passageEditor
+			return nil
+		}
 		if p.seekCancel != nil {
 			p.windowGeneration++
 
@@ -1252,7 +1224,9 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 	case "ctrl+up":
 		return p.focusMessage(false)
 	case "ctrl+right":
-		p.focusShelf()
+		if len(p.shelf) > 0 {
+			p.focus = passageShelf
+		}
 		return nil
 	case "pgup", "pgdown":
 		step := max(1, len(p.rows)-1)
@@ -1266,9 +1240,6 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 	}
 	switch p.focus {
 	case passageShelf:
-		if handled, cmd := p.familyKey(key.String()); handled {
-			return cmd
-		}
 		if len(p.shelf) == 0 {
 			return nil
 		}
@@ -1280,6 +1251,9 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 		case "x":
 			p.shelf = append(p.shelf[:p.row], p.shelf[p.row+1:]...)
 			p.row = max(0, min(len(p.shelf)-1, p.row))
+			if len(p.shelf) == 0 {
+				p.focus = passageEditor
+			}
 		case "j", "enter":
 			return p.jump(p.shelf[p.row])
 		case "q", "n":

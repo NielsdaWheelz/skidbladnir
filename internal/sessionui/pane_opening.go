@@ -59,7 +59,7 @@ func (m *model) beginPaneOpening(destination paneDestination) bool {
 	}
 	if route := m.navRoute; route != nil {
 		open.source = route.origin
-		if v := m.rail.visit; v != nil {
+		if v := m.nativeVisit(); v != nil {
 			v.returnTo = nil
 		}
 	}
@@ -87,10 +87,10 @@ func (m *model) retirePaneSource(event compositor.NavEvent) tea.Cmd {
 		return start()
 	}
 	defer m.finishPaneOpening(o)
-	if v := m.rail.visit; v != nil && v.id == event.Anchor.Visit {
+	if v := m.nativeVisit(); v != nil && v.id == event.Anchor.Visit {
 		err := m.rail.client.Table(v.id)
 		command := m.readRail(nil)
-		if err != nil && m.rail.visit == v {
+		if err != nil && m.nativeVisit() == v {
 			o.refusal = "could not retire " + v.subject()
 		}
 		return command
@@ -113,8 +113,8 @@ func (m *model) failPaneReader(open *readerOpen, message string) {
 		if o.start == nil {
 			m.finishPaneOpening(o)
 			m.hideReader()
-			if m.readerTTY != nil && o.refusal != "" {
-				m.readerTTY.err = errors.New(o.refusal)
+			if m.standalone && o.refusal != "" {
+				m.rail.err = errors.New(o.refusal)
 			}
 		}
 	} else if message != "" {
@@ -182,9 +182,9 @@ func (m *model) readyPaneNative(event compositor.NavEvent) {
 		return
 	}
 	state := m.rail.state
-	if m.rail.err != nil || m.rail.visit != v || state.Visit != v.id || !state.Live ||
+	if m.rail.err != nil || m.nativeVisit() != v || state.Visit != v.id || !state.Live ||
 		!state.Focused || !state.StageKeys || o.revoked || !m.paneTabCurrent(o) {
-		if m.rail.visit == v {
+		if m.nativeVisit() == v {
 			if !m.paneTabCurrent(o) {
 				o.refusal = "the selected tab changed"
 				v.restoreNotice = o.refusal
@@ -204,9 +204,9 @@ func (o *paneOpening) readerChanged(p *passageView) bool {
 
 func (m *model) paneReaderReady(o *paneOpening) bool {
 	d, managed := o.destination.(paneManagedOpening)
-	p := m.managed
-	if !managed || p == nil || d.request.reader != p || o.revoked || m.terminalLent ||
-		p.width < 12 || p.height < readerRows || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
+	p := m.chat()
+	if !managed || p == nil || d.request.reader != p || o.revoked ||
+		!p.fitsStage() || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
 		return false
 	}
 	return (o.readerActor == (api.PeerForeground{}) || p.latest.Target != nil && !o.readerChanged(p)) &&
@@ -250,18 +250,13 @@ const paneFrameTitle = "skid-private-pane-frame:"
 // the terminal bytes, then admit keys only once the write has succeeded.
 type paneOutput struct {
 	*os.File
-	written      atomic.Uint64
-	failed       atomic.Uint64
-	statusFrame  atomic.Uint64
-	lendingFocus atomic.Bool
+	written     atomic.Uint64
+	failed      atomic.Uint64
+	statusFrame atomic.Uint64
 }
 
 func (output *paneOutput) Write(data []byte) (int, error) {
 	length := len(data)
-	if output.lendingFocus.Load() && bytes.Contains(data, []byte(ansi.ResetModeFocusEvent)) {
-		// The native opening still consumes focus-out across this handoff.
-		data = bytes.ReplaceAll(data, []byte(ansi.ResetModeFocusEvent), nil)
-	}
 	head, frame, marked := bytes.Cut(data, []byte("\x1b]2;"+paneFrameTitle))
 	if !marked {
 		reset := []byte(ansi.SetWindowTitle(""))
