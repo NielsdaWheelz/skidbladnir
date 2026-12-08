@@ -17,8 +17,14 @@ type stagePress struct {
 	pointer                  func(tea.MouseMsg) tea.Cmd
 }
 
+func (p *stagePress) cancel() {
+	p.reader.drag = false
+	p.reader.pointerPress = passageHit{}
+	p.reader.pressedRead = readingButton{}
+}
+
 func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.MouseMsg) tea.Cmd {
-	m.chatMouse = nil
+	m.chatMouse, m.discardMouse = nil, false
 	mouse := input.Mouse()
 	m.paintedPointer = chrome.at(mouse.X, mouse.Y)
 	route := m.chatPress
@@ -27,6 +33,10 @@ func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.
 	switch input.(type) {
 	case tea.MouseClickMsg:
 		if mouse.Button == tea.MouseLeft {
+			if route != nil {
+				route.cancel()
+				m.chatPress, route = nil, nil
+			}
 			m.chromePress = !inside
 			if inside {
 				m.chatPress, route = &stage, &stage
@@ -49,15 +59,33 @@ func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.
 	m.paintedPointer = pointerHit{}
 	if route.shown != m.shown() || route.reader != m.chat() {
 		if _, released := input.(tea.MouseReleaseMsg); released {
-			route.reader.drag = false
-			route.reader.pointerPress = passageHit{}
-			route.reader.pressedRead = readingButton{}
+			route.cancel()
 		}
 		return nil
 	}
 	m.chatMouse = translateMouse(input, route.left, route.top)
 	if route.pointer != nil {
 		return route.pointer(m.chatMouse)
+	}
+	return nil
+}
+
+func (m *model) diffPointer(pointer func(tea.MouseMsg) tea.Cmd, input tea.MouseMsg) tea.Cmd {
+	m.discardMouse = false
+	if press := m.chatPress; press != nil {
+		switch input.(type) {
+		case tea.MouseMotionMsg:
+			m.discardMouse = true
+		case tea.MouseReleaseMsg:
+			press.cancel()
+			m.chatPress, m.discardMouse = nil, true
+		case tea.MouseClickMsg:
+			press.cancel()
+			m.chatPress = nil
+		}
+	}
+	if !m.discardMouse && pointer != nil {
+		return pointer(input)
 	}
 	return nil
 }
@@ -81,7 +109,9 @@ func (p *passageView) selections(focus bool, width int) (sideSection, int) {
 		}
 		row := sideWords(fmt.Sprintf("%s%d  %s", mark, first+i+1, displaytext.SingleLine(citation.Text)), inkRole)
 		row = frameLine(row, "", width)
-		row.mark(pointerTarget{kind: pointerSelection, shown: p.browser.shown(), value: citation.ID})
+		if citation.ID != "" {
+			row.mark(pointerTarget{kind: pointerSelection, shown: p.browser.shown(), value: citation.ID})
+		}
 		section.rows = append(section.rows, row)
 	}
 	return section, focused

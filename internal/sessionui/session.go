@@ -57,6 +57,7 @@ type model struct {
 	chatMouse             tea.MouseMsg
 	chatPress             *stagePress
 	chromePress           bool
+	discardMouse          bool
 	triage                triageNotice
 	launches              []*desktopLaunch
 	recapFocus            *desktopReviewFocus
@@ -222,6 +223,10 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if _, mouse := message.(tea.MouseMsg); mouse && m.discardMouse {
+		m.discardMouse = false
+		return m, nil
+	}
 	if motion, ok := message.(tea.MouseMotionMsg); !ok || motion.Button != tea.MouseNone || m.chatPress != nil {
 		m.chatPaint = stagePaint{}
 	}

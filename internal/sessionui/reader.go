@@ -341,9 +341,6 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	p.searching = false
 	p.seekCancel()
 	p.seekCancel = nil
-	if result.panes != nil && result.panes != m.nav {
-		return nil
-	}
 	if result.err != nil {
 		p.fail(reviewError(result.err))
 		return nil
@@ -372,9 +369,6 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	}
 	p.sendAfterEdit = nil
 	next.follow, next.focus, next.jumpBack, next.reveal = false, passageConversation, true, nil
-	if result.panes != nil {
-		m.beginPaneOpening(paneManagedOpening{&readerOpen{reader: next}})
-	}
 	return tea.Batch(m.resumeReader(next), next.readBindings())
 }
 
@@ -728,6 +722,12 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case tea.KeyPressMsg, tea.PasteMsg:
 		if p == nil || m.keysOwner() != keysTenant || !m.standalone && m.optionKey(message) {
 			return nil, false
+		}
+		if !p.fitsStage() && p.diff == nil {
+			key, ok := message.(tea.KeyPressMsg)
+			if !ok || key.String() != "ctrl+]" {
+				return nil, true
+			}
 		}
 		if !m.rail.moving {
 			owner = p

@@ -407,12 +407,6 @@ func (m *model) stage() (left, top, width, height int) {
 
 func (m *model) stageFits() bool { return m.rail.state.Stage.Fits() }
 
-// onBar is whether cell x, y is on the tab bar over a visit's session.
-func (m *model) onBar(x, y int) bool {
-	left, top, width, _ := m.stage()
-	return m.hasStage() && y < top && x >= left && x < left+width
-}
-
 // The command result is not a layout or input verdict. An acknowledged or
 // uncertain start is adopted only when the compositor reports its exact id.
 func (m *model) readRail(attempt *visit) tea.Cmd {

@@ -103,6 +103,7 @@ func (p *passageView) paintRows(width, height int) []string {
 	p.startX, p.startY = 0, 1
 	lines := make([]string, max(0, height))
 	if !p.fitsStage() {
+		p.keysPaint.words = "ctrl+] leave"
 		return lines
 	}
 	if d := p.browser.fold.branch; d != nil && d.reader == p && d.phase == closeAskAll {

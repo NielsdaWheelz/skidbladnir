@@ -55,7 +55,6 @@ func (p *passageView) readBindings() tea.Cmd {
 }
 
 type passageSourceResolved struct {
-	panes      *paneSelection
 	generation uint64
 	from       *passageView
 	ref        fleetclient.Reference

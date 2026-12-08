@@ -1065,16 +1065,16 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		}
 		return p.stageAttachments(id, req, slices.Clone(files))
 	}
-	return p.sendDelivery(id, req)
+	return p.sendDelivery(id, req, p.browser.status.operation)
 }
 
-func (p *passageView) sendDelivery(id string, req *api.ReviewDeliveryRequest) tea.Cmd {
+func (p *passageView) sendDelivery(id string, req *api.ReviewDeliveryRequest, operation statusOperation) tea.Cmd {
 	p.local.DeliveryID, p.local.Delivery = id, req
 	if !p.persist() {
 		p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
 		return nil
 	}
-	send := p.callDelivery(http.MethodPut, id, req)
+	send := p.callDelivery(http.MethodPut, id, req, operation)
 	return tea.Batch(send, p.tick())
 }
 
@@ -1082,12 +1082,11 @@ func (p *passageView) inspectDelivery() tea.Cmd {
 	if p.local.Delivery == nil || p.sending {
 		return nil
 	}
-	return p.callDelivery(http.MethodGet, p.local.DeliveryID, nil)
+	return p.callDelivery(http.MethodGet, p.local.DeliveryID, nil, p.browser.status.operation)
 }
 
-func (p *passageView) callDelivery(method, action string, request any) tea.Cmd {
+func (p *passageView) callDelivery(method, action string, request any, operation statusOperation) tea.Cmd {
 	p.sending = true
-	operation := p.browser.status.operation
 	p.deliveryOperation = operation
 	path := "/v1/reviews/" + p.ref.Handle() + "/deliveries/" + action
 	return func() tea.Msg {
@@ -1377,7 +1376,7 @@ func (p *passageView) typedCommand(name, arg string) tea.Cmd {
 		p.fail(cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes["queue"]), "compaction unavailable"))
 		return nil
 	}
-	return p.sendExplicit(text, api.ReviewDeliveryRequest{CompactCommand: compact, GoalCommand: name == "goal"})
+	return p.sendExplicit(text, api.ReviewDeliveryRequest{CompactCommand: compact, GoalCommand: name == "goal"}, p.browser.status.operation)
 }
 
 const resolveCheckoutMessage = "resolve the merge conflicts in this checkout."
@@ -1387,7 +1386,7 @@ func explicitResolve(segments []api.ReviewSegment) bool {
 	return len(segments) == 1 && segments[0].Text != nil && *segments[0].Text == resolveCheckoutMessage
 }
 
-func (p *passageView) resolveCheckoutConflicts() tea.Cmd {
+func (p *passageView) resolveCheckoutConflicts(operation statusOperation) tea.Cmd {
 	if !p.visible() || p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) || !p.candidatePage() ||
 		p.latest.WorkspaceCWD == "" {
 		p.fail("message controls unavailable")
@@ -1402,11 +1401,11 @@ func (p *passageView) resolveCheckoutConflicts() tea.Cmd {
 		return nil
 	}
 	return p.sendExplicit(resolveCheckoutMessage,
-		api.ReviewDeliveryRequest{Interactive: p.latest.Target.Foreground.Provider == "Antigravity"})
+		api.ReviewDeliveryRequest{Interactive: p.latest.Target.Foreground.Provider == "Antigravity"}, operation)
 }
 
 // A command has its own literal input and owns neither composer.
-func (p *passageView) sendExplicit(text string, request api.ReviewDeliveryRequest) tea.Cmd {
+func (p *passageView) sendExplicit(text string, request api.ReviewDeliveryRequest, operation statusOperation) tea.Cmd {
 	target := *p.latest.Target
 	request.SessionProtocol, request.Target, request.Session = api.ManagedSessionProtocol, target, &target.Session
 	request.Scope, request.Mode = "note", "direct"
@@ -1414,5 +1413,5 @@ func (p *passageView) sendExplicit(text string, request api.ReviewDeliveryReques
 	request.Segments = []api.ReviewSegment{{Text: &text}}
 	id := newUUID()
 	p.local.CommandID = id
-	return p.sendDelivery(id, &request)
+	return p.sendDelivery(id, &request, operation)
 }

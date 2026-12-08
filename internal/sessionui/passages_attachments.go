@@ -794,7 +794,7 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 	}
 	files := p.composerAttachments(note)
 	*files = event.staged
-	cmd := p.sendDelivery(event.id, req)
+	cmd := p.sendDelivery(event.id, req, p.browser.status.operation)
 	if cmd == nil {
 		*files = event.files
 	}

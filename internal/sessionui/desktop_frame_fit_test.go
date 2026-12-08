@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestDesktopFrameSelectionFit(t *testing.T) {
@@ -82,6 +84,33 @@ func TestDesktopFrameSelectionFit(t *testing.T) {
 						t.Errorf("row %d should contain %q, got %q", i, want, got[i])
 					}
 				}
+			}
+		})
+	}
+	m.rail.client = &compositor.Client{}
+	for _, tc := range []struct{ columns, left, stage, height int }{
+		{109, 0, 109, 7}, {110, 29, 81, 6}, {161, 29, 132, 6}, {162, 29, 100, 6}, {200, 29, 138, 6},
+	} {
+		t.Run(fmt.Sprint(tc.columns), func(t *testing.T) {
+			m.rail.state.Columns, m.rail.state.Rows = tc.columns, 10
+			m.rail.state.Stage = compositor.Stage{Left: tc.left, Top: 1, Width: tc.stage, Height: tc.height}
+			footer := m.footer()
+			lines := make([]line, 10)
+			lines[1] = line{{text: "list"}}
+			chrome := m.window(paintedBrowser{lines: lines, footer: footer})
+			stage := stagePaint{rows: make([]string, tc.height)}
+			stage.rows[0] = strings.Repeat("s", tc.stage)
+			rendered := strings.Split(ansi.Strip(m.stageContent(chrome, stage)), "\n")
+			body := rendered[1]
+			if got := ansi.Cut(body, tc.left, tc.left+tc.stage); got != stage.rows[0] {
+				t.Fatalf("stage clipped or overwritten: %q", got)
+			}
+			if strings.Contains(body, "list") != (tc.left > 0) {
+				t.Fatalf("list visibility at %d: %q", tc.columns, body)
+			}
+			row := rendered[0]
+			if strings.Contains(row, "topic") != (tc.columns >= 162) {
+				t.Fatalf("sidebar visibility at %d: %q", tc.columns, row)
 			}
 		})
 	}

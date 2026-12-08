@@ -342,6 +342,9 @@ func (m *model) View() tea.View {
 			p.paintCodeQuotes()
 			view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
 			view.ReportFocus = true
+			view.MouseMode = tea.MouseModeAllMotion
+			pointer := view.OnMouse
+			view.OnMouse = func(message tea.MouseMsg) tea.Cmd { return m.diffPointer(pointer, message) }
 			return m.panePaint(view)
 		}
 		if m.chatPaint.rows == nil {

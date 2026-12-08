@@ -65,9 +65,7 @@ func statusHintRoom(width, count int) int {
 	return width
 }
 
-func (m *model) footer() windowFooter { return m.browserFooter() }
-
-func (m *model) browserFooter() windowFooter {
+func (m *model) footer() windowFooter {
 	if m.standalone {
 		return measureFooter(m.height, false)
 	}
@@ -110,7 +108,7 @@ func (f frame) bandLimit() int { return (f.body - len(f.fold)) / 2 }
 
 // chrome assigns room before laying out any action or key hint.
 func (m *model) chrome() frame {
-	footer := m.browserFooter()
+	footer := m.footer()
 	f := frame{width: m.width, rowWidth: m.width, body: footer.body(), top: m.top, footer: footer}
 	if m.width >= 4 {
 		f.width -= 2

@@ -27,6 +27,7 @@ type sideAction struct {
 	folder       string
 	branch       string
 	verb         string
+	delivery     string    // the persisted chat command's action id
 	reviewTarget string    // host identity observed when this create was offered
 	previous     time.Time // the last checkout receipt before the start
 	pending      bool      // a request to start has not answered yet
@@ -42,8 +43,9 @@ type sideActionMsg struct {
 }
 
 type sideResolveReady struct {
-	action *sideAction
-	shown  shownKey
+	action    *sideAction
+	shown     shownKey
+	workspace string
 }
 
 type sidePollMsg struct{ shown shownKey }
@@ -246,6 +248,10 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	action.operation = m.status.begin()
 	client, ctx := m.client, m.ctx
 	if target.value == "resolve" {
+		workspace := ""
+		if p := m.chat(); p != nil {
+			workspace = p.latest.WorkspaceCWD
+		}
 		action.provider = "agent"
 		if row := m.rowForReference(target.ref); row != nil && row.Session.Agent != nil && row.Session.Agent.Provider != "" {
 			action.provider = row.Session.Agent.Provider
@@ -264,7 +270,7 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 				}}}
 			}
 			if !target.shown.native {
-				return sideResolveReady{action, target.shown}
+				return sideResolveReady{action, target.shown, workspace}
 			}
 			result := client.Execute(ctx, fleetclient.Request{
 				Operation: "send", Ref: target.ref, Text: resolveCheckoutMessage,
@@ -282,15 +288,18 @@ func (m *model) admitSideResolve(ready sideResolveReady) tea.Cmd {
 		return nil
 	}
 	p := m.chat()
-	if p == nil || p.latest.WorkspaceCWD != ready.action.folder || m.status.operation != ready.action.operation {
+	if p == nil || p.latest.WorkspaceCWD != ready.workspace {
+		m.status.finish(ready.action.operation, statusFailure{listingChanged})
 		m.side.action = nil
 		m.side.owe()
 		return nil
 	}
-	command := p.resolveCheckoutConflicts()
+	command := p.resolveCheckoutConflicts(ready.action.operation)
 	if command == nil {
 		m.side.action = nil
 		m.side.owe()
+	} else {
+		ready.action.delivery = p.local.DeliveryID
 	}
 	return command
 }

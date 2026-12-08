@@ -565,6 +565,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					p.diff.visualCancel()
 				}
 				p.diff = p.diff.parent
+				if p.diff == nil {
+					p.browser.side.owe()
+				}
 				return p, nil
 			}
 			if p.diff.saved != nil {
@@ -795,7 +798,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		resolving := event.action == p.local.DeliveryID && p.local.Delivery != nil &&
 			p.local.CommandID == event.action && explicitResolve(p.local.Delivery.Segments)
 		p.settleDelivery(event)
-		if a := p.browser.side.action; resolving && p.visible() && a != nil && a.verb == "resolve" && event.statusOperation == a.operation && p.local.DeliveryID == "" {
+		if a := p.browser.side.action; resolving && p.visible() && a != nil && a.delivery == event.action && p.local.DeliveryID == "" {
 			a.pending = false
 			if receipt := event.delivery.Receipt; receipt != nil && (receipt.State == "accepted" || receipt.State == "steered") {
 				a.asked = p.browser.now
