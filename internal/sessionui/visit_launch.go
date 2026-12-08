@@ -21,6 +21,7 @@ type visitLaunch struct {
 	paint            uint64
 	cancelPaint      context.CancelFunc
 	key              api.OperationKey
+	opened           *fleetclient.ObservedSession
 	status           string
 	ignored, revoked bool
 	sample           bool
@@ -35,6 +36,7 @@ type launchSetup struct {
 
 type launchKeys struct {
 	visit *visitLaunch
+	open  *paneOpening
 	paint uint64
 	input terminalclient.ParkedInput
 	err   error
@@ -77,6 +79,10 @@ func (m *model) settleNativeLaunch(v *visitLaunch) tea.Cmd {
 		return nil
 	}
 	v.park = nil
+	if v.parkAck == compositor.NavLost {
+		v.origin = nil
+		return m.leaveVisitLaunch("session changed · terminal input ended")
+	}
 	if v.parkAck != compositor.NavParked || !m.launchOriginCurrent(v) || m.rail.state.StageKeys || !m.rail.state.Zoomed || !m.rail.state.Focused {
 		return m.leaveVisitLaunch("could not park terminal input")
 	}
@@ -140,7 +146,12 @@ func (m *model) paintLaunchKeys(v *visitLaunch) tea.Cmd {
 	v.paint = m.navSequence
 	ctx, cancel := context.WithCancel(m.ctx)
 	v.cancelPaint = cancel
-	id, output := v.paint, m.navOutput
+	return m.awaitLaunchFrame(ctx, launchKeys{visit: v, paint: v.paint})
+}
+
+func (m *model) awaitLaunchFrame(ctx context.Context, result launchKeys) tea.Cmd {
+	tty, output := m.inputTTY, m.navOutput
+	id := result.paint
 	wait := &launchPaint{id: id, done: make(chan struct{})}
 	output.launchPaint.Store(wait)
 	return func() tea.Msg {
@@ -151,15 +162,16 @@ func (m *model) paintLaunchKeys(v *visitLaunch) tea.Cmd {
 		case <-wait.done:
 		}
 		if output.failed.Load() == id {
-			return launchKeys{visit: v, paint: id, err: io.ErrShortWrite}
+			result.err = io.ErrShortWrite
+			return result
 		}
 		tty.inputMu.Lock()
 		defer tty.inputMu.Unlock()
 		if ctx.Err() != nil {
 			return nil
 		}
-		input, err := tty.reviewInput.Park(ctx, tty.input, nil)
-		return launchKeys{v, id, input, err}
+		result.input, result.err = tty.reviewInput.Park(ctx, tty.input, nil)
+		return result
 	}
 }
 
@@ -181,14 +193,7 @@ func (m *model) leaveVisitLaunch(reason string) tea.Cmd {
 		t.err = err
 		return tea.Quit
 	}
-	t.inputMu.Lock()
-	_, err := t.reviewInput.Park(m.ctx, t.input, nil)
-	t.inputMu.Unlock()
-	if err != nil {
-		t.err = err
-		return tea.Quit
-	}
-	if err := t.resumeInput(); err != nil {
+	if err := t.resumeParkedInput(); err != nil {
 		t.err = err
 		return tea.Quit
 	}
@@ -213,6 +218,9 @@ func (m *model) leaveVisitLaunch(reason string) tea.Cmd {
 }
 
 func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
+	if keys, ok := message.(launchKeys); ok && keys.open != nil {
+		return m.acceptOpeningInput(keys), true
+	}
 	v := m.launchVisit
 	if v == nil {
 		return nil, false
@@ -254,6 +262,9 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		v.ignored = v.ignored || msg.input.Ignored
 		v.revoked = v.revoked || msg.input.Blurred
 		v.paint = 0
+		if v.opened != nil {
+			return m.adoptDraftCreated(v.key, *v.opened), true
+		}
 		if err := t.resumeInput(); err != nil {
 			t.err = err
 			return tea.Quit, true
@@ -272,6 +283,9 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 			v.revoked = true
 		}
 	case tea.KeyPressMsg:
+		if msg.IsRepeat && msg.String() == "enter" {
+			return nil, true
+		}
 		if v.paint != 0 || v.park != nil {
 			return nil, true
 		}
@@ -285,12 +299,19 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		if v.status != "" {
 			return nil, true
 		}
+		if width, height := m.windowSize(); msg.String() != "esc" && !launchFormFits(width, height) {
+			return nil, true
+		}
 	case tea.PasteMsg, tea.MouseMsg:
-		if v.paint != 0 || v.status != "" || v.key.Valid() {
+		if width, height := m.windowSize(); v.paint != 0 || v.status != "" || v.key.Valid() || !launchFormFits(width, height) {
 			return nil, true
 		}
 	}
 	return nil, false
+}
+
+func launchFormFits(width, height int) bool {
+	return width >= rowNameStart+19 && height >= 9
 }
 
 func (m *model) visitLaunchView() tea.View {
@@ -299,6 +320,8 @@ func (m *model) visitLaunchView() tea.View {
 	rows := make([]line, max(0, height))
 	if v.status != "" && len(rows) != 0 {
 		rows[0] = statusLine(v.status, quietRole, width)
+	} else if !launchFormFits(width, height) && len(rows) != 0 {
+		rows[0] = statusLine("enlarge for session draft · esc returns", quietRole, width)
 	} else if len(rows) > 2 {
 		title := "new session"
 		if v.seed != nil {
@@ -308,7 +331,9 @@ func (m *model) visitLaunchView() tea.View {
 		copy(rows[1:], m.foldLines(m.fold, height-3, width))
 	}
 	if len(rows) > 1 {
-		rows[len(rows)-1] = m.keyHints(width)
+		if launchFormFits(width, height) {
+			rows[len(rows)-1] = m.keyHints(width)
+		}
 		rows[len(rows)-2] = m.statusFrame(width, width, max(0, height-2)).row
 	}
 	if v.ignored && len(rows) > 2 && len(rows[len(rows)-2]) == 0 {
@@ -316,6 +341,7 @@ func (m *model) visitLaunchView() tea.View {
 	}
 	view := tea.NewView(m.render(rows))
 	view.AltScreen, view.ReportFocus = true, true
+	view.KeyboardEnhancements.ReportEventTypes = true
 	if v.paint != 0 {
 		view.WindowTitle = paneFrameTitle + strconv.FormatUint(v.paint, 10)
 	}
@@ -335,6 +361,11 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		m.receipt("session created · open it from sessions")
 		return nil
 	}
+	if v.paint != 0 {
+		v.opened = &value
+		v.status = "session created · opening…"
+		return nil
+	}
 	if v.revoked {
 		return m.leaveCreatedLaunch("session created · open it from sessions")
 	}
@@ -352,20 +383,20 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		m.directNext = value.Session.LiveTargets[0]
 		return tea.Quit
 	}
-	if t := m.inputTTY; t.source == nil {
-		t.inputMu.Lock()
-		_, err := t.reviewInput.Park(m.ctx, t.input, nil)
-		t.inputMu.Unlock()
-		if err == nil {
-			err = t.resumeInput()
+	m.nav = &paneSelection{origin: v.origin}
+	cmd := m.adoptCreated(peer, value)
+	if o := m.navOpening; o != nil {
+		if _, managed := o.destination.(paneManagedOpening); managed {
+			return tea.Batch(cmd, m.holdOpeningInput(o))
 		}
-		if err != nil {
+	}
+	if t := m.inputTTY; t.source == nil {
+		if err := t.resumeParkedInput(); err != nil {
 			t.err = err
 			return tea.Quit
 		}
 	}
-	m.nav = &paneSelection{origin: v.origin}
-	return m.adoptCreated(peer, value)
+	return cmd
 }
 
 func (m *model) leaveCreatedLaunch(notice string) tea.Cmd {

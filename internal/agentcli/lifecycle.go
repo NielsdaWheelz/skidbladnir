@@ -35,7 +35,7 @@ func lifecycleCLIshell(ctx context.Context, client *fleetclient.Client, command 
 	return lifecycleCLIreply(command, stdout, stderr, receipt.Phase == api.LaunchOpened, receipt, operation, err)
 }
 
-func enterNative(ctx context.Context, client *fleetclient.Client, command command, raw fleetclient.RawTerminalTarget, input, output *os.File, stderr io.Writer) (api.LiveTarget, int) {
+func enterNative(ctx context.Context, client *fleetclient.Client, command command, raw fleetclient.RawTerminalTarget, prior *terminalclient.ReviewInput, input, output *os.File, stderr io.Writer) (api.LiveTarget, int) {
 	// Capture the host authority with the initial selection, before the close chord.
 	observation, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
 	selected := client.CurrentPeer(observation, command.live.Address.Host)
@@ -55,7 +55,6 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 		}
 	}
 	hosts[command.live.Address.Host] = host
-	var prior *terminalclient.ReviewInput
 	for {
 		result := terminalclient.RunAfterReview(ctx, client, raw, input, output, prior)
 		prior = result.ReviewInput
@@ -316,19 +315,21 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 }
 
 func enterView(ctx context.Context, client *fleetclient.Client, command command, input, output *os.File, stderr io.Writer) int {
+	prior := new(terminalclient.ReviewInput)
+	handoff := false
 	for {
 		var next api.LiveTarget
 		if raw, ok := fleetclient.RawTerminalForLive(*command.live); ok {
 			fmt.Fprintln(stderr, "connecting to terminal · ctrl+] n new · ctrl+] c another like this · ctrl+] d leaves")
 			var status int
-			next, status = enterNative(ctx, client, command, raw, input, output, stderr)
+			next, status = enterNative(ctx, client, command, raw, prior, input, output, stderr)
 			if status != 0 {
 				return status
 			}
 		} else if _, ok := command.live.Binding.(api.ManagedBinding); ok {
 			row := fleetclient.ObservedLifecycleLaunch(*command.live, "", "", "").Session
 			var err error
-			next, err = sessionui.RunManaged(ctx, client, row, input, output)
+			next, err = sessionui.RunManaged(ctx, client, row, prior, handoff, input, output)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
@@ -341,5 +342,6 @@ func enterView(ctx context.Context, client *fleetclient.Client, command command,
 			return 0
 		}
 		command.live = &next
+		handoff = true
 	}
 }

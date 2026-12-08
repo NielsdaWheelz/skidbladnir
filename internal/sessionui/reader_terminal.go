@@ -23,7 +23,6 @@ type readerTerminal struct {
 	ctx           context.Context
 	program       *tea.Program
 	input, output *os.File
-	fd            uintptr
 	inputMu       sync.RWMutex
 	source        cancelreader.CancelReader
 	lease         uint64
@@ -138,6 +137,16 @@ func (t *readerTerminal) resumeInput() error {
 	return nil
 }
 
+func (t *readerTerminal) resumeParkedInput() error {
+	t.inputMu.Lock()
+	_, err := t.reviewInput.Park(t.ctx, t.input, nil)
+	t.inputMu.Unlock()
+	if err != nil {
+		return err
+	}
+	return t.resumeInput()
+}
+
 // Acquisition and release are serialized by the owning event loop. Cancel
 // first, then wait for any physical read to leave the poller before closing it.
 func (t *readerTerminal) Close() error {
@@ -158,21 +167,22 @@ func (t *readerTerminal) Close() error {
 }
 
 func (t *readerTerminal) restore() error {
-	t.reviewTail = t.reviewInput.ReturnToWork()
-	if err := t.acquireInput(); err != nil {
-		return err
-	}
 	if err := t.program.RestoreTerminal(); err != nil {
 		return err
 	}
-	t.startInput()
-	return nil
+	return t.resumeInput()
 }
 
 // RunManaged opens the chat directly, without a browser compositor.
-func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient.Session, input, output *os.File) (api.LiveTarget, error) {
-	return runDirect(ctx, client, input, output, new(terminalclient.ReviewInput), func(m *model) {
-		m.tenant = m.readerForSession(&fleetclient.Row{Session: row})
+func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient.Session, prior *terminalclient.ReviewInput, handoff bool, input, output *os.File) (api.LiveTarget, error) {
+	return runDirect(ctx, client, input, output, prior, func(m *model) {
+		reader := m.readerForSession(&fleetclient.Row{Session: row})
+		m.tenant = reader
+		if handoff {
+			m.navSequence++
+			request := &readerOpen{reader: reader, operation: m.status.begin()}
+			m.navOpening = &paneOpening{destination: paneManagedOpening{request}, sequence: m.navSequence, operation: request.operation}
+		}
 	})
 }
 
@@ -197,7 +207,7 @@ func RunNativeLaunch(ctx context.Context, client *fleetclient.Client, target api
 func runDirect(ctx context.Context, client *fleetclient.Client, input, output *os.File, prior *terminalclient.ReviewInput, setup func(*model)) (api.LiveTarget, error) {
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
 	defer cancel()
-	tty := &readerTerminal{ctx: ctx, input: input, output: output, fd: input.Fd(), reviewInput: prior}
+	tty := &readerTerminal{ctx: ctx, input: input, output: output, reviewInput: prior}
 	if err := tty.acquireInput(); err != nil {
 		return api.LiveTarget{}, err
 	}

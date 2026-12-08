@@ -168,7 +168,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		return err
 	}
 	browserContext, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
-	tty := &readerTerminal{ctx: browserContext, input: input, output: output, fd: input.Fd(), reviewInput: new(terminalclient.ReviewInput)}
+	tty := &readerTerminal{ctx: browserContext, input: input, output: output, reviewInput: new(terminalclient.ReviewInput)}
 	if err := tty.acquireInput(); err != nil {
 		cancel()
 		return err
@@ -214,7 +214,10 @@ func (m *model) initRoster() {
 }
 
 func (m *model) Init() tea.Cmd {
-	if m.inputTTY != nil {
+	var opening tea.Cmd
+	if m.navOpening != nil {
+		opening = m.holdOpeningInput(m.navOpening)
+	} else if m.inputTTY != nil {
 		m.inputTTY.startInput()
 	}
 	if m.standalone {
@@ -228,7 +231,7 @@ func (m *model) Init() tea.Cmd {
 				reader = m.paintLaunchKeys(v)
 			}
 		}
-		return tea.Batch(m.ground.probe(), reader, m.recoverDraftLaunches(), m.refresh(false), tick())
+		return tea.Batch(opening, m.ground.probe(), reader, m.recoverDraftLaunches(), m.refresh(false), tick())
 	}
 	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(),
 		m.waitForCompositor(), m.waitForPaneInput(), m.waitForNotificationHint(), m.checkBrowserRelease(), m.checkOutstandingCloses(false))

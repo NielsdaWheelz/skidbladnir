@@ -265,6 +265,10 @@ func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
 }
 
 func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
+	if v := m.launchVisit; v != nil && v.park != nil && event.SameWire(*v.park) && event.Key == compositor.NavLost {
+		v.parkAck = compositor.NavLost
+		return m.settleNativeLaunch(v)
+	}
 	if v := m.launchVisit; v != nil && v.park != nil && event.SameWire(*v.park) &&
 		event.Anchor == v.park.Anchor && event.Stroke == v.park.Stroke {
 		switch event.Key {
