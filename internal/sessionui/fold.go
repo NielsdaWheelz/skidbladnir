@@ -499,13 +499,6 @@ func (m *model) draftLines(capacity, width int) []line {
 		}
 		switch field {
 		case formProfile:
-			if values[field] == "" && m.form.defaults != nil {
-				if m.form.defaults.problem == "" && m.form.defaults.page.DefaultsRevision == "" {
-					value = "reading profile…"
-				} else {
-					value = "choose a profile"
-				}
-			}
 			if selected := m.form.retained; selected != nil {
 				note = retainedLabel(selected.row)
 			}
@@ -531,8 +524,6 @@ func (m *model) draftLines(capacity, width int) []line {
 				} else if profile.Key != "" {
 					value = "unavailable"
 				}
-			} else if focused && m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
-				note = m.newThreadLabel()
 			}
 			if profile.Provider == "Antigravity" && m.form.launch.mode == api.LaunchManaged {
 				value += " · active login"

@@ -310,6 +310,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 		return m, nil
 	}
+	if r, ok := message.(createPrepared); ok {
+		return m, m.settleCreatePreparation(r)
+	}
 	if r, ok := message.(defaultsRead); ok {
 		return m, m.settleDefaults(r)
 	}

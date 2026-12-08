@@ -195,6 +195,13 @@ func (k key) refusal(m *model) string {
 }
 
 func (m *model) keys() []key {
+	if p := m.form.preparing; m.fold.kind == foldDraft && p != nil {
+		return []key{{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd {
+			p.cancel()
+			m.form.preparing, m.busy = nil, false
+			return nil
+		}}}
+	}
 	if m.busy {
 		// The submitted request retains the writer. Its vanished draft can
 		// still be edited, parked, inspected, copied, or discarded locally.
@@ -369,6 +376,13 @@ func (m *model) tableKeys() []key {
 					return m.openDraft(*saved, formCreate, false)
 				}
 				draft.launch = launchChoice{kind: fleetclient.LaunchAgent}
+				if i := m.peerIndex(defaultMachine.Handle); i >= 0 && len(m.peers[i].Profiles) > 0 {
+					p := m.peers[i].Profiles[0]
+					draft.launch.profile = p.Key
+					if modes := interfaceChoices(p); len(modes) > 0 {
+						draft.launch.mode = modes[0]
+					}
+				}
 				return m.openDraft(draft, formProfile, false)
 			}},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,

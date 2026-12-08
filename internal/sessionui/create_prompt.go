@@ -67,7 +67,8 @@ func (m *model) openInitialPrompt() tea.Cmd {
 	p := m.form.send
 	p.windowPicker = localWindowPicker()
 	p.open, p.field, p.notice = true, "", ""
-	return m.refreshChangedDefaults()
+	m.form.defaults = nil
+	return nil
 }
 
 // An initial message owns local file selections until the user chooses to start it.
@@ -340,7 +341,6 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 		res := draftPromptRead{owner: p}
 		for _, t := range targets {
 			member := request
-			member.ID = newUUID()
 			if isolated {
 				member.ExpectedAccount = t.account
 				member.Profile, member.DefaultsRevision, member.Effort = t.profile, "", nil
@@ -365,6 +365,15 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 				member.WorktreeBaseRef = page.Project.BaseRef
 				member.CWD = page.CWD
 			}
+			if !isolated {
+				var problem string
+				member, _, problem = prepareNewThread(ctx, client, member)
+				if problem != "" {
+					res.problem = problem
+					return res
+				}
+			}
+			member.ID = newUUID()
 			res.requests = append(res.requests, member)
 		}
 		return res
@@ -380,7 +389,7 @@ func (m *model) checkNextDraftWorkspace() tea.Cmd {
 			p.notice = "host unavailable"
 			return nil
 		}
-		profile := cmp.Or(req.Profile, m.resolvedDraftProfile())
+		profile := req.Profile
 		i := slices.IndexFunc(peer.Profiles, func(t api.Profile) bool {
 			return t.Supports(api.LaunchManaged) && t.Key == profile && t.AccountScope == req.ExpectedAccount
 		})
