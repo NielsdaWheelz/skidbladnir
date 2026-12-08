@@ -338,13 +338,15 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
 	{"group", `skid group HANDLE (--set LABEL | --clear)
   sets or clears the session's group.
 `},
-	{"close", `skid close HANDLE [--terminal-only]
+	{"close", `skid close REF [--terminal-only]
+skid close REF --observe --id OPERATION_KEY
   closes managed agent sessions and keeps their saved history. already-started
   external work may continue. ordinary terminals receive an interrupt first;
   a parent with descendants requires interactive confirmation. for that branch,
   --json or redirected input/output previews the targets. a single leaf closes.
   --terminal-only closes without interrupting. closure may leave shared or
   remote work running.
+  --observe reads the original close receipt using its full operation key.
 `},
 	{"read", `skid read HANDLE [--max-bytes N]
   bounded rendered terminal text, at most N bytes (1-32768, default 16384).
@@ -1132,8 +1134,9 @@ func parse(args []string) (command, error) {
 		exact := ref.SessionRef()
 		request.Parent = &exact
 	}
-	_, scopedLaunch := api.ParseOperationKey(request.ID)
-	if values.has("--id") && (!api.ValidUUID(request.ID) && !(operation == "start" && scopedLaunch) ||
+	_, scopedID := api.ParseOperationKey(request.ID)
+	closeObservation := operation == "close" && request.Observe && scopedID && !request.TerminalOnly
+	if values.has("--id") && !closeObservation && (!api.ValidUUID(request.ID) && !(operation == "start" && scopedID) ||
 		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read" && operation != "pull-requests") {
 		return result, invalid
 	}

@@ -221,7 +221,10 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		switch reason {
 		case "writer_exit_unconfirmed":
 			report.Failure = fleetclient.Failed("ManagedWriterExitUnconfirmed", "unknown").Error
-		case "writer_busy", "provider_refused":
+		case "native_drain_unverified":
+			report.Failure = fleetclient.Failed("ManagedCloseBlocked", "not_sent").Error
+			report.Failure.Message = "provider retirement unverified"
+		case "draining", "work_pending", "unsettled_input", "result_pending", "unacknowledged_result", "writer_unverified", "provider_refused":
 			report.Failure = fleetclient.Failed("ManagedCloseBlocked", "not_sent").Error
 		case "target_changed", "terminal_changed", "close_revoked_before_effect", "close_unarmed", "imported_close_guard_unavailable":
 			report.Failure = fleetclient.Failed("TerminalTargetChanged", "not_sent").Error

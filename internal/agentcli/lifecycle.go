@@ -14,10 +14,15 @@ import (
 func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command command, stdin io.Reader, stdout, stderr io.Writer) int {
 	target := *command.live
 	if !command.json {
-		fmt.Fprintln(stderr, "checking close scope")
+		fmt.Fprintln(stderr, "checking close")
 	}
 	ctx, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
 	defer cancel()
+	if command.request.Observe {
+		key, _ := api.ParseOperationKey(command.request.ID)
+		receipt, err := client.ObserveLifecycleClose(ctx, target.Address, key)
+		return lifecycleCLIreply(command, stdout, stderr, receipt.Phase == "closed" && receipt.ParentCleanup == "", receipt, key.String(), err)
+	}
 	caps, err := client.LifecycleCapabilities(ctx, target.Address.Host)
 	if err != nil {
 		return lifecycleCLIreply(command, stdout, stderr, false, nil, "", err)
@@ -67,6 +72,14 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 	}
 	if close, valid := value.(api.LifecycleCloseResult); valid && failure == nil {
 		message = close.Phase
+		if close.Effect != nil && close.Effect.Reason == "native_drain_unverified" {
+			message = "provider retirement unverified"
+		} else if close.Effect != nil && close.Effect.Reason != "" {
+			message += " · " + strings.ReplaceAll(close.Effect.Reason, "_", " ")
+		}
+		if close.ParentCleanup == "pending" {
+			message += " · parent cleanup pending"
+		}
 	}
 	if command.json {
 		body, err := api.EncodeJSON(struct {

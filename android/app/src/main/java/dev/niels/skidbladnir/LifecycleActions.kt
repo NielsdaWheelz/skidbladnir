@@ -144,7 +144,8 @@ internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val
     val writer: String? = null, val reason: String? = null,
 ) {
     fun describe(): String = listOfNotNull(terminal?.let { "terminal: " + it.replace('_', ' ') },
-        interrupt?.let { "interrupt: " + it.replace('_', ' ') }, writer?.let { "writer: " + it.replace('_', ' ') }, reason).joinToString(" · ")
+        interrupt?.let { "interrupt: " + it.replace('_', ' ') }, writer?.let { "writer: " + it.replace('_', ' ') },
+        if (reason == "native_drain_unverified") "provider retirement unverified" else reason?.replace('_', ' ')).joinToString(" · ")
 }
 @Serializable internal data class LifecycleCloseReceipt(
     val phase: String,

@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -394,7 +395,7 @@ func closeFailure(report fleetclient.CloseReport, request fleetclient.Request, n
 		case "BranchChanged", "SessionIdentityMismatch", "TerminalTargetChanged":
 			parts = append(parts, "session changed")
 		case "ManagedCloseBlocked":
-			parts = append(parts, "agent isn’t ready to stop")
+			parts = append(parts, cmp.Or(f.Message, "agent isn’t ready to stop"))
 		case "BranchPending", "BranchUnresolved":
 			parts = append(parts, "couldn’t verify which sessions would close")
 		default:
