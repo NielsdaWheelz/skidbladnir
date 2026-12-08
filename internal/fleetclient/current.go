@@ -177,6 +177,11 @@ func currentSession(row api.CurrentRow) (Session, bool) {
 	if !ok {
 		return Session{}, false
 	}
+	if a := row.ManagedAgent; a != nil && session.Open.Kind == "managed" &&
+		a.PaneID == "" && a.Profile != "" && a.SessionProtocol == api.ManagedSessionProtocol &&
+		api.ValidPeerForeground(api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}) {
+		session.Selection = a.Selection
+	}
 	session.Parent, session.Revision, session.ParentUnresolved = nil, row.ParentRevision, row.ParentUnresolved
 	if parent := row.Parent; parent != nil {
 		if !parent.Valid() {

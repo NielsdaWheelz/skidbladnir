@@ -147,9 +147,8 @@ func (manager *Manager) release() { <-manager.mutations }
 
 // List returns one admitted lifetime's sessions and
 // the one settings snapshot their launch profiles and agents name. The
-// inventory's B and E records prove that lifetime for every row and token, and
-// List proves it only through normalization: agentcontrol.Inventory proves it
-// through status collection. Epoch admission runs only for a lifetime List has
+// inventory's B and E records prove that lifetime for every row and token
+// through normalization. Epoch admission runs only for a lifetime List has
 // not admitted, including an empty server. Native ownership precedes all writes.
 func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 	inventory, terminalErr := manager.listTerminals(ctx)

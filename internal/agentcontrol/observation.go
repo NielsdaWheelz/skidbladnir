@@ -13,14 +13,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-// ObservationFailure is a content-free record of one failed inventory
-// observation: its unavailable reason and elapsed time.
-type ObservationFailure struct {
-	TmuxID  string
-	Reason  api.StatusReason
-	Elapsed time.Duration
-}
-
 // terminalStatus handles inventory rows that have no local managed worker.
 func terminalStatus(session sessions.Session) (api.TerminalStatus, bool) {
 	switch {
@@ -54,13 +46,8 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 	}
 
 	if session.Agent.WorkerSocket == "" {
-		frame, err := service.sessions.ObserveNativeScreen(ctx, session)
-		if err != nil {
-			inspected.TerminalStatus = api.UnknownStatus(api.ReasonProcessFailed)
-			return inspected
-		}
-		read := readProvider(session.Agent.Provider, parseScreen(frame))
-		inspected.TerminalStatus = read.status()
+		read, status := service.readNative(ctx, session)
+		inspected.TerminalStatus = status
 		if explain && len(read.rules) != 0 {
 			inspected.Diagnostics.Rules = read.rules
 		}
@@ -119,6 +106,15 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		}
 	}
 	return inspected
+}
+
+func (service *Service) readNative(ctx context.Context, session sessions.Session) (reading, api.TerminalStatus) {
+	frame, err := service.sessions.ObserveNativeScreen(ctx, session)
+	if err != nil {
+		return reading{}, api.UnknownStatus(api.ReasonProcessFailed)
+	}
+	read := readProvider(session.Agent.Provider, parseScreen(frame))
+	return read, read.status()
 }
 
 func workerObservationFailure(ctx context.Context, err error) api.TerminalStatus {

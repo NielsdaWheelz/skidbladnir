@@ -141,7 +141,7 @@ func apiSession(session sessions.Session, statusProtocol string) api.Session {
 		Status:          api.PresentStatus(status, session.Agent != nil, open, time.Time{}),
 	}
 	if agent := session.Agent; agent != nil {
-		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel, Selection: session.Selection}
+		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
 		if open.Kind == "managed" {
 			wire.Agent.SessionProtocol = api.ManagedSessionProtocol
 			wire.ManagedCloseUnqualified = session.ManagedCloseUnqualified

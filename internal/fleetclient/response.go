@@ -22,7 +22,6 @@ type Agent struct {
 	Profile       string `json:"profile,omitempty"`
 	Label         string `json:"-"` // the host's configured label for Profile
 
-	Selection sessionselection.Selection `json:"selection"`
 }
 type ExecutionContext struct {
 	Kind    string            `json:"kind"`
@@ -54,6 +53,8 @@ type Session struct {
 	Connection       *api.Connection    `json:"connection,omitempty"`
 	Execution        *ExecutionContext  `json:"execution,omitempty"`
 	Group            group.Label        `json:"group,omitzero"`
+
+	Selection sessionselection.Selection `json:"-"`
 
 	ManagedCloseUnqualified bool `json:"managedCloseUnqualified,omitempty"`
 }
@@ -214,7 +215,8 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || !valid {
 			return Session{}, false
 		}
-		row.Agent = &Agent{Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity, Selection: agent.Selection}
+		row.Agent = &Agent{Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
+		row.Selection = agent.Selection
 	}
 	return row, true
 }
