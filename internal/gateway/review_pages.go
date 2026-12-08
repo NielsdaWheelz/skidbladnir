@@ -401,7 +401,8 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 				}
 			}
 		}
-		out.CurrentRoot, out.Model, out.Activity = view.CurrentRoot, view.Model, view.Activity
+		out.CurrentRoot, out.Activity = view.CurrentRoot, view.Activity
+		out.Model, out.Effort = view.Model, view.Effort
 		out.EditorRevision, out.Editor = view.EditorRevision, view.Editor
 		out.Modes, out.UnavailableModes = view.Modes, view.UnavailableModes
 		out.Interaction, out.PendingInteractions = view.PublicInteractions()
