@@ -178,6 +178,15 @@ each superseded doc is amended in the cut that makes it false: pane navigation a
 
 the model evidence is in `~/.local/state/dev-server/evidence/desktop-frame-model-11aab3a1` on macbook. the baseline structural red is in `desktop-frame-baseline-8af510ab-r5`. code revision `eb5d3d46` passed the session ui and compositor tests and `scripts/check verify all` in `desktop-frame-check-eb5d3d46`. its check log and receipt were reopened and hashed, and the detached checkout was removed. the retained fit test checks the seven-row selection floor and cell boundaries at 109, 110, 161, 162 and 200 columns.
 
+the exact same code passed the real pty geometry, checkout and family, selections and drawer, standalone, and local-editor journeys in `skid-desktop-frame-journeys-green-r8`. r8's combined runner returned nonzero for latency setup, not those five journeys. the focused rerun in `skid-desktop-frame-journeys-green-r9` passed latency on the same code. the macbook evidence preserves both outcomes. the native and managed wire responses used private loopback fixtures. git commit and push used a real disposable repository and local remote. pr creation used a private forge fixture. the local editor boundary ran an actual process with the exact folder argument.
+
+| input in the 2,000-row chat | samples | maximum |
+| --- | ---: | ---: |
+| keystroke | 10 | 50.314 ms |
+| pointer motion | 10 | 55.300 ms |
+| chat/terminal tab switch | 10 | 60.407 ms |
+| resize across 162 columns | 10 | 257.520 ms |
+
 **established by reading.** a chat's worker reports working and idle (`internal/agentcontrol/managed.go`), so the sidebar's own refresh and resolve settlement hold for it. a row with an ssh or mosh connection has no agent (`internal/sessions/manager.go`), so it is never a chat. **not established:** whether a press on a terminal's stage returns its keys; the tmux build is custom and its root bindings are unbound. a chat's press in the stage is defined here. a terminal keeps whatever it does today.
 
 ## costs accepted
