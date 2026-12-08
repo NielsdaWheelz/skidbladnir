@@ -188,7 +188,7 @@ func (i *installer) runtimeChanged(ctx context.Context, payload string, s servic
 	}
 	// The installer itself prepends its bin directory to new login shells.
 	// This alone does not replace the running tmux executable or service.
-	path := os.Getenv("PATH")
+	path := i.servicePath(true)
 	prior, added := strings.CutPrefix(path, i.dirs.Bin+string(os.PathListSeparator))
 	if added {
 		entry := func(value string) string {

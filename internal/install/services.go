@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,12 +32,19 @@ func xmlText(value string) string {
 func systemdQuote(value string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(value) + `"`
 }
-func (i *installer) environment() [][2]string {
+func (i *installer) servicePath(terminal bool) string {
+	path := os.Getenv("PATH")
+	if terminal && !slices.Contains(filepath.SplitList(path), i.dirs.Bin) {
+		return i.dirs.Bin + string(os.PathListSeparator) + path
+	}
+	return path
+}
+func (i *installer) environment(terminal bool) [][2]string {
 	locale := "en_US.UTF-8"
 	if runtime.GOOS == "linux" {
 		locale = "C.UTF-8"
 	}
-	return [][2]string{{"HOME", i.dirs.Home}, {"PATH", os.Getenv("PATH")}, {"LANG", locale}, {"XDG_CONFIG_HOME", filepath.Dir(i.dirs.Config)}, {"XDG_DATA_HOME", filepath.Dir(i.dirs.Data)}, {"XDG_STATE_HOME", filepath.Dir(i.dirs.State)}}
+	return [][2]string{{"HOME", i.dirs.Home}, {"PATH", i.servicePath(terminal)}, {"LANG", locale}, {"XDG_CONFIG_HOME", filepath.Dir(i.dirs.Config)}, {"XDG_DATA_HOME", filepath.Dir(i.dirs.Data)}, {"XDG_STATE_HOME", filepath.Dir(i.dirs.State)}}
 }
 func (i *installer) unit(name string, args []string, terminal bool) service {
 	text := "[Unit]\nDescription=skid "
@@ -53,7 +61,7 @@ func (i *installer) unit(name string, args []string, terminal bool) service {
 		text += systemdQuote(strings.ReplaceAll(arg, "$", "$$"))
 	}
 	text += "\n"
-	for _, entry := range i.environment() {
+	for _, entry := range i.environment(terminal) {
 		text += "Environment=" + systemdQuote(entry[0]+"="+entry[1]) + "\n"
 	}
 	text += "\n[Install]\nWantedBy=default.target\n"
@@ -74,7 +82,7 @@ func (i *installer) agent(name string, args []string, terminal bool) service {
 		}
 	}
 	text += `<key>EnvironmentVariables</key><dict>`
-	for _, entry := range i.environment() {
+	for _, entry := range i.environment(terminal) {
 		text += "<key>" + entry[0] + "</key><string>" + xmlText(entry[1]) + "</string>"
 	}
 	text += "</dict></dict></plist>\n"
@@ -92,7 +100,7 @@ func (i *installer) gatewayServices() []service {
 		return []service{i.unit("skidbladnir.service", []string{filepath.Join(current, "skidbladnir"), "serve"}, false)}
 	}
 	args := []string{"/usr/bin/open", "-g", "-W", "-a", filepath.Join(current, "Skid.app")}
-	for _, entry := range i.environment() {
+	for _, entry := range i.environment(false) {
 		args = append(args, "--env", entry[0]+"="+entry[1])
 	}
 	args = append(args, "--args", "--config", i.dirs.State, "--skid", filepath.Join(current, "skidbladnir"))
