@@ -234,6 +234,7 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) error {
 		}
 	}
 	for _, session := range inventory.Sessions {
+		session = g.agents.ObserveNativeStatus(ctx, session)
 		display := apiSession(session, api.ScreenStatusProtocol)
 		row := api.CurrentRow{
 			Target: api.LiveTarget{Address: api.LiveAddress{Enrollment: authority.Enrollment, Host: authority.Host}},

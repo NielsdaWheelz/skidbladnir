@@ -344,7 +344,32 @@ func (s *Store) ReadCurrent(ctx context.Context) (revision uint64, rows []api.Cu
 		row.ObservedAt = time.UnixMilli(observed).UTC()
 		rows = append(rows, row)
 	}
-	return revision, rows, query.Err()
+	if err := query.Err(); err != nil {
+		return 0, nil, err
+	}
+	if err := query.Close(); err != nil {
+		return 0, nil, err
+	}
+	for i := range rows {
+		row := &rows[i]
+		err := checkUnfenced(ctx, tx, row.Target.Address.Instance)
+		if err == nil {
+			var parent api.ParentBinding
+			parent, err = readParent(ctx, tx, api.ParentEndpoint{Target: row.Target, Incarnation: s.incarnation})
+			if err == nil {
+				row.ParentRevision = parent.Revision
+				if parent.Parent != nil {
+					row.Parent = &parent.Parent.Target
+				}
+			}
+		}
+		if errors.Is(err, ErrFamilyPending) || errors.Is(err, ErrFamilyChanged) {
+			row.ParentUnresolved = true
+		} else if err != nil {
+			return 0, nil, err
+		}
+	}
+	return revision, rows, nil
 }
 
 func isUniqueConflict(err error) bool {

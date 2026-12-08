@@ -14,13 +14,16 @@ type CurrentRevision struct {
 
 // CurrentRow is a last observation. Its target still requires exact admission.
 type CurrentRow struct {
-	Target     LiveTarget      `json:"target"`
-	Name       string          `json:"name"`
-	Group      string          `json:"group,omitempty"`
-	Workspace  string          `json:"workspace,omitempty"`
-	Status     *TerminalStatus `json:"status,omitempty"`
-	ObservedAt time.Time       `json:"observed_at"`
-	Display    *Session        `json:"display,omitempty"` // cached metadata, never an admission witness
+	Target           LiveTarget      `json:"target"`
+	Name             string          `json:"name"`
+	Group            string          `json:"group,omitempty"`
+	Workspace        string          `json:"workspace,omitempty"`
+	Status           *TerminalStatus `json:"status,omitempty"`
+	ObservedAt       time.Time       `json:"observed_at"`
+	Display          *Session        `json:"display,omitempty"` // cached metadata, never an admission witness
+	Parent           *LiveTarget     `json:"parent,omitempty"`
+	ParentRevision   string          `json:"parentRevision,omitempty"`
+	ParentUnresolved bool            `json:"parentUnresolved,omitempty"`
 }
 
 type CurrentPage struct {

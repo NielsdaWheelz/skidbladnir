@@ -145,7 +145,11 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			}
 			key := session.Ref.SessionRef()
 			if i, found := bySession[key]; found {
-				peer.Sessions[i].LiveTargets = append(peer.Sessions[i].LiveTargets, row.Target)
+				targets := append(peer.Sessions[i].LiveTargets, row.Target)
+				if pane, native := RawTerminalForLive(row.Target); native && pane.PaneID == session.ActivePaneID {
+					peer.Sessions[i] = session
+				}
+				peer.Sessions[i].LiveTargets = targets
 			} else {
 				bySession[key] = len(peer.Sessions)
 				session.LiveTargets = []api.LiveTarget{row.Target}
@@ -166,6 +170,26 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 }
 
 func currentSession(row api.CurrentRow) (Session, bool) {
+	session, ok := decodeCurrentDisplay(row)
+	if !ok {
+		return Session{}, false
+	}
+	session.Parent, session.Revision, session.ParentUnresolved = nil, row.ParentRevision, row.ParentUnresolved
+	if parent := row.Parent; parent != nil {
+		if !parent.Valid() {
+			return Session{}, false
+		}
+		if binding, managed := parent.Binding.(api.ManagedBinding); managed {
+			session.Parent = &api.SessionRef{Machine: parent.Address.Host, ConversationID: binding.Conversation}
+		} else if t, native := parent.BindingTarget(); native {
+			ref := t.SessionRef(parent.Address.Host)
+			session.Parent = &ref
+		}
+	}
+	return session, true
+}
+
+func decodeCurrentDisplay(row api.CurrentRow) (Session, bool) {
 	if row.Display != nil {
 		session, ok := clientSession(*row.Display, row.Target.Address.Host)
 		if !ok {
