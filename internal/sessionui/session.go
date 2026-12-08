@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -72,6 +73,8 @@ type model struct {
 	guest                 bool
 	busy                  bool
 	closing               *branchDialog // submitted proposal, independent of the fold on screen
+	closeInput            *branchDialog
+	inputTTY              *readerTerminal
 	width, height         int
 	status                windowStatus
 	unresolvedCloses      []unresolvedClose
@@ -116,7 +119,9 @@ type model struct {
 	navOutput             *paneOutput
 	managed               *passageView
 	managedViews          map[fleetclient.Reference]*passageView
-	detachFrom            *passageView
+	shortcutOrigin        navBinding
+	nativePrefix          compositor.NavEvent
+	parkClose             *paneClosePark
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
 	keepFullHistory       map[api.ReviewThreadRef]bool
@@ -153,9 +158,14 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		return err
 	}
 	browserContext, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
+	tty := &readerTerminal{input: input, output: output, fd: input.Fd(), reviewInput: new(terminalclient.ReviewInput)}
+	if err := tty.acquireInput(); err != nil {
+		cancel()
+		return err
+	}
 	m := &model{
 		ground: terminalGround(output),
-		ctx:    browserContext, client: client,
+		ctx:    browserContext, client: client, inputTTY: tty,
 		rail:   rail{client: compositorClient, state: state},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
 	}
@@ -165,12 +175,14 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	m.navOutput = &paneOutput{File: output}
-	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile)).Run()
+	tty.program = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(tty), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
+	_, err = tty.program.Run()
 	m.recapFocus.close()
 	cancel()
 	m.rail.mutations.Wait()
+	tty.done.Wait()
 	m.closeReaders()
-	return errors.Join(err, m.rail.err)
+	return errors.Join(err, m.rail.err, tty.Close())
 }
 func (m *model) initRoster() {
 	for _, machine := range m.client.Machines() {
@@ -221,6 +233,24 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	switch review := message.(type) {
+	case closeReviewAccepted:
+		m.acceptCloseReview(review)
+		return m, nil
+	case closeReviewFinished:
+		return m, m.finishCloseReview(review)
+	}
+	if m.closeInput != nil {
+		switch message.(type) {
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
+			return m, nil
+		}
+	}
+
+	if k, ok := message.(tea.KeyPressMsg); ok && !k.IsRepeat && k.Code == 'y' && k.Mod&^(tea.ModCapsLock|tea.ModNumLock) == 0 && m.inputTTY != nil &&
+		m.parkClose == nil && !m.terminalLent && m.fold.branch == nil {
+		m.inputTTY.reviewInput.WorkYHandled()
+	}
 	if m.status.updateClock(message, time.Now()) {
 		return m, m.status.wake(m.statusForeground())
 	}

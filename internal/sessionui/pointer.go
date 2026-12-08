@@ -58,10 +58,6 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 			case foldNone:
 				m.leaveClose()
 				m.move(delta)
-			case foldBranch:
-				if painted.preview == m.fold.branch && m.currentPointer(mouse.X, mouse.Y).preview == painted.preview {
-					m.scrollBranch(delta)
-				}
 			}
 		case tea.MouseWheelLeft, tea.MouseWheelRight:
 			if m.fold.kind == foldNone {

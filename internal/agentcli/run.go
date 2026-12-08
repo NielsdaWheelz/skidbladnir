@@ -168,8 +168,8 @@ var commandHelp = [...]struct{ name, text string }{
   shift+r opens saved agent history. f filters by lifecycle or closed only.
   / searches, space previews and enter revalidates and opens the selection.
   shift+u shows usage and its history. click a changed file to read its diff.
-  e opens the folder in your editor. in managed chat, ctrl+b then d detaches
-  and ctrl+b then x reviews closing the viewed session and its descendants.
+  e opens the folder in your editor. ctrl+] then d detaches
+  and ctrl+] then x reviews closing the viewed session and its descendants.
   from the list, ctrl-d detaches the terminal. ? lists the keys.
 `},
 	{"list", `skid list [--machine HOST] [--group LABEL | --unassigned]
@@ -250,13 +250,13 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   in managed chat, ctrl+g opens commands. / also opens them when the prompt
   has no text or references, even with files attached. ctrl+c dismisses the
   foreground interaction or asks to stop the current turn.
-  ctrl+b then d detaches the whole visit and leaves the agent running.
+  ctrl+] then d detaches the whole visit and leaves the agent running.
   ctrl+] selects work when the managed sidebar is visible. tab and shift+tab
   cycle, enter activates the marked item, and esc resumes the reader.
-  with work alone, ctrl+] goes back from a quote or side chat or leaves chat.
+  ctrl+] then b returns to the previous reader.
   in a native terminal, ctrl+] then d leaves the visit.
   ctrl+] twice sends one literal ctrl+].
-  ctrl+b then x in a managed chat asks to close the session and its descendants.
+  ctrl+] then x asks to close the session and its descendants.
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
@@ -1715,7 +1715,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		if parsed.request.Operation == "enter" {
 			if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok && parsed.shellPane == "" {
-				fmt.Fprintln(stderr, "connecting to terminal · ctrl+] then d leaves · ctrl+b then x reviews close")
+				fmt.Fprintln(stderr, "connecting to terminal · ctrl+] then d leaves · ctrl+] then x reviews close")
 				return enterNative(ctx, client, parsed, raw, stdin.(*os.File), stdout.(*os.File), stderr)
 			}
 			if _, managed := parsed.live.Binding.(api.ManagedBinding); managed && parsed.shellPane == "" {

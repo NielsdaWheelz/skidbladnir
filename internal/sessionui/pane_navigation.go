@@ -28,11 +28,15 @@ type navBinding interface {
 type navNative struct{ visit *visit }
 
 type navManaged struct {
-	reader *passageView
-	actor  api.PeerForeground
-	epoch  string
-	shell  *compositor.ShellDrawer
-	focus  passageFocus
+	reader     *passageView
+	live       *api.LiveTarget
+	drawer     *passageTerminal
+	drawerMode string
+	previous   *passageHistory
+	actor      api.PeerForeground
+	epoch      string
+	shell      *compositor.ShellDrawer
+	focus      passageFocus
 }
 
 type navPointer struct {
@@ -181,10 +185,11 @@ func (m *model) currentPaneBinding() navBinding {
 		return nil
 	}
 	if p := m.managed; p != nil {
-		attached := navManaged{reader: p, epoch: p.latest.Epoch, focus: p.focus}
-		if d := p.terminalDrawer; d != nil && d.mode == "live" {
-			attached.epoch, attached.shell = "", d.stage
-		} else if p.latest.Target != nil {
+		attached := navManaged{reader: p, live: p.live, epoch: p.latest.Epoch, focus: p.focus, actor: p.tabWriter, drawer: p.terminalDrawer, previous: p.previous}
+		if d := attached.drawer; d != nil {
+			attached.shell, attached.drawerMode = d.stage, d.mode
+		}
+		if p.latest.Target != nil {
 			attached.actor = p.latest.Target.Foreground
 		}
 		return attached

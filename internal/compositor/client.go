@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
@@ -32,6 +33,7 @@ type State struct {
 	End           string
 	Notice        string
 	StageKeys     bool
+	Zoomed        bool
 	Returns       int
 	Focused       bool
 	FocusEvents   uint64
@@ -82,13 +84,13 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
 		"#{E:@skid_stage_left}\t#{E:@skid_stage_top}\t#{E:@skid_stage_width}\t#{E:@skid_stage_height}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}\t#{@skid_notice}"
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t#{@skid_presented}\t#{@skid_focus_events}\t#{@skid_notice}\t#{window_zoomed_flag}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 15 {
+	if len(fields) != 16 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -114,6 +116,7 @@ func (client *Client) State() (State, error) {
 	}
 	state.Live, state.StageKeys, state.Focused = fields[7] == "1", fields[8] == "1", fields[11] == "1"
 	state.Visit, state.End, state.Notice = fields[9], fields[10], fields[14]
+	state.Zoomed = fields[15] == "1"
 	state.Presented = state.Visit != "" && fields[12] == state.Visit
 	return state, nil
 }
@@ -169,8 +172,21 @@ func PresentStage(outcome string, number int) error {
 	return client.whileLive(visit, "set-option -s @skid_presented "+visit+" ; skid-wake")
 }
 
+// ParkClose gives the review the whole display while the floating guest keeps
+// its connection and geometry. Returning stage keys restores that geometry.
+func (client *Client) ParkClose(visit string) error {
+	// A visit with physical stage keys is unzoomed. Use one guarded tmux
+	// command sequence; the event loop verifies the observed zoom afterwards.
+	err := client.whileLive(visit, "select-pane -t %0 ; resize-pane -Z -t %0")
+	var failed *exec.ExitError
+	if errors.As(err, &failed) && len(failed.Stderr) != 0 {
+		return fmt.Errorf("%w · %s", err, displaytext.SingleLine(string(failed.Stderr)))
+	}
+	return err
+}
+
 func (client *Client) Keys(visit string, stage bool) error {
-	action := "skid-rail-keys"
+	action := "select-pane -t %0"
 	if stage {
 		action = "skid-stage-keys"
 	}

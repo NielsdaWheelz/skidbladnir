@@ -2814,9 +2814,10 @@ question stays visible on the session without generating a new alert.
    browser entry, the phone's terminal page) reads its row while dialing and,
    after the first nonempty output, sends that row's episode and ready
    generation. The state read runs beside dialing and never delays output.
-   A detach before the first output posts nothing. In that case `skid enter`
-   also cancels its pending state read. A failed read or ack is secondary
-   (`skid enter` prints `notifications unavailable`, its exit unchanged).
+   a detach before the first output posts nothing. relinquishing the desktop
+   tty cancels unfinished notification work. a failed read or acknowledgement
+   after presentation is secondary. the visit reports `notifications unavailable`
+   without delaying detach or close review.
    Acknowledging on any device clears everywhere; a watched session alerts like
    any other.
 8. Reconcile, per client (`reconcile.go`): read the OS's delivered notices,

@@ -60,7 +60,7 @@ func (m *model) endSearch() {
 func (m *model) rebuild() { m.rebuildRevealing(fleetclient.Reference{}) }
 
 func (m *model) rebuildRevealing(created fleetclient.Reference) {
-	if d := m.fold.branch; d != nil && (d.phase == closeAskOne || d.phase == closeAskAll) {
+	if d := m.fold.branch; d != nil && d.phase == closeLoading {
 		defer func() {
 			if m.fold.branch == d && !d.here(m) {
 				m.leaveClose()

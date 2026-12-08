@@ -37,7 +37,7 @@ func (p *passageView) view(shown statusPresentation) tea.View {
 		return view
 	}
 	d := p.browser.fold.branch
-	if p.diff != nil && (d == nil || d.reader != p || d.phase != closeAskOne && d.phase != closeAskAll) {
+	if p.diff != nil && (d == nil || d.reader != p || d.phase != closeLoading) {
 		p.paintCodeQuotes()
 		shown.issueCount = p.issueHintCount(shown)
 		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
@@ -157,16 +157,6 @@ func (p *passageView) paintWithStatus(shown statusPresentation) string {
 	}
 	hints := func(text string, width int) string {
 		return p.ground.renderLine(statusHints(line{{text: ansi.Truncate(text, statusHintRoom(width, count), "…")}}, count, width))
-	}
-	if d := p.browser.fold.branch; d != nil && d.reader == p && d.phase == closeAskAll {
-		rows := d.lines(p.browser.branchSpace(d))
-		for i, row := range rows[:min(len(rows), geometry.body())] {
-			lines[i] = p.ground.renderLine(row)
-		}
-		if geometry.hints > geometry.status && consequence == "" {
-			lines[geometry.hints] = hints("↑↓ read · n cancel", p.width)
-		}
-		return strings.Join(lines, "\n")
 	}
 	if p.height < readerRows || p.width < 12 {
 		if consequence == "" && (geometry.hints > geometry.status || len(shown.row) == 0) {

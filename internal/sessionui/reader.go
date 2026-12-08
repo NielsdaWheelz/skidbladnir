@@ -121,6 +121,10 @@ func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget
 	if !p.visible() {
 		return nil
 	}
+	if terminal == nil && p.live == nil {
+		p.fail("no live session to close")
+		return nil
+	}
 	ref, name, actor := p.ref, p.name, p.tabWriter
 	if terminal != nil {
 		ref, name, actor = terminal.Reference, terminal.Handle(), api.PeerForeground{}
@@ -474,27 +478,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			return nil, m.paintedPointer.target.kind != pointerTab && m.touch.pressed.kind != pointerTab
 		}
 	}
-	if k, ok := message.(tea.KeyPressMsg); ok {
-		if from := m.detachFrom; from != nil {
-			m.detachFrom = nil
-			if from != p || m.terminalLent || m.rail.moving {
-				from.detachKey = nil
-				return nil, true
-			}
-		}
-		if p != nil && !m.terminalLent && !m.rail.moving && k.String() == "ctrl+b" {
-			m.detachFrom = p
-		}
-	} else {
-		switch message.(type) {
-		case tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
-			if from := m.detachFrom; from != nil {
-				from.detachKey = nil
-				m.detachFrom = nil
-			}
-		}
-	}
-
 	var owner *passageView
 	switch event := message.(type) {
 	case passageTerminalEvent:

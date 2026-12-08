@@ -35,29 +35,25 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	ref := row.Session.Ref.Reference
 	p := &passageView{browser: m, ref: ref, name: "visible", live: &target, width: 80, height: 24, ground: &m.ground, triage: &m.triage}
 	m.managed = p
-	prefix := tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl}
+	// Reserve the tty owner. This test inspects the dialog handed to it.
+	m.closeInput = &branchDialog{}
+	prefix := tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl}
 	x := tea.KeyPressMsg{Code: 'x', Text: "x"}
 
-	m.updateReader(prefix)
+	m.updatePaneInput(prefix)
 	p.latest.Epoch = "new writer"
-	m.updateReader(x)
-	if m.fold.branch != nil {
-		t.Fatal("a stale prefix opened a close dialog")
+	if _, handled := m.updatePaneInput(x); !handled || m.fold.branch != nil {
+		t.Fatal("a stale suffix reached the new writer")
 	}
 	p.latest.Epoch = target.Binding.(api.ManagedBinding).Epoch
-	m.updateReader(prefix)
-	if cmd, handled := m.updateReader(x); !handled || cmd != nil {
-		t.Fatal("opening the confirmation must not contact a host")
-	}
+	m.updatePaneInput(prefix)
+	m.updatePaneInput(x)
 	d := m.fold.branch
-	if d == nil || d.reader != p || d.request.Ref != ref {
-		t.Fatal("close preview lost the viewed conversation")
+	if d == nil || d.reader != p || d.request.Ref != ref || d.lifecycle.target != target || m.closing != nil {
+		t.Fatal("preview lost the viewed conversation")
 	}
-	if m.closing != nil || !strings.Contains(p.View().Content, "close visible on host?") {
-		t.Fatal("missing immediate named confirmation")
-	}
-	m.updateReader(tea.KeyPressMsg{Code: 'n', Text: "n"})
-	if m.fold.branch != nil || m.closing != nil || m.managed != p {
+	m.cancelBranch()
+	if m.fold.branch != nil || m.managed != p {
 		t.Fatal("cancel must leave the original reader open")
 	}
 
@@ -73,68 +69,83 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	shell = raw.Reference
 	m.peers[0].Sessions = append(m.peers[0].Sessions, fleetclient.ObservedLifecycleLaunch(shellTarget, "shell", "", "").Session)
 	p.terminalDrawer = &passageTerminal{mode: "live", choice: shellChoice{target: raw}}
-	m.updateReader(prefix)
-	m.updateReader(x)
-	if d := m.fold.branch; d == nil || d.request.Ref != shell || d.terminal == nil || *d.terminal != p.terminalDrawer.choice.target {
+	m.updatePaneInput(prefix)
+	m.updatePaneInput(x)
+	if d := m.fold.branch; d == nil || d.request.Ref != shell || d.terminal == nil || *d.terminal != p.terminalDrawer.choice.target || !d.here(m) || p.terminalDrawer.mode != "live" {
 		t.Fatal("closing the drawer targeted its containing conversation")
 	}
 }
 
-func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
-	for _, scenario := range []string{"leaf", "descendants", "replacement"} {
-		t.Run(scenario, func(t *testing.T) {
-			fixture, row, root := closeFixture(t, "laptop")
-			m := &fixture
-			press := func(k rune) tea.Cmd { return m.onKey(tea.KeyPressMsg{Code: k, Text: string(k)}) }
-			if cmd := press('x'); cmd != nil || m.fold.branch == nil {
-				t.Fatal("x must open the confirmation locally")
-			}
-			if cmd := press('n'); cmd != nil || m.fold.branch != nil {
-				t.Fatal("n must leave the session alone")
-			}
-			press('x')
-			d := m.fold.branch
-			if press('y') == nil || !m.busy || m.closing != d || press('y') != nil {
-				t.Fatal("one yes must submit the selected session once")
-			}
-			switch scenario {
-			case "leaf":
-				effect := &api.CloseEffect{Phase: "closed", Terminal: "closed", Writer: "provider_released", ExitProof: "fixture-exit"}
-				m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: root.Address, Phase: "closed", Effect: effect}})
-				if m.closing != nil || len(d.lifecycle.confirmed) != 1 || d.lifecycle.confirmed[0] != root {
-					t.Fatal("one yes must close only its exact leaf")
-				}
-			case "descendants":
-				child := root
-				child.Address.Instance = api.InstanceID(api.NewUUID())
-				child.Binding = api.ManagedBinding{Conversation: api.NewUUID(), Account: api.BoundSubscriber(strings.Repeat("3", 64)), Epoch: api.NewUUID()}
-				m.peers[0].Sessions[0].Name = row.Session.Name
-				plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: root, Name: row.Session.Name}, {Target: child, Name: "child"}}}
-				if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.busy || m.fold.branch != d {
-					t.Fatal("the first yes must not close a descendant")
-				}
-				q := m.actionStatus().(statusQuestion)
-				if !strings.HasPrefix(q.text, "close all 2 sessions?") || q.yes != "enter" || !strings.Contains(m.render(d.lines(6, 80)), "child on laptop") {
-					t.Fatal("the second confirmation must name the additional target")
-				}
-				if press('y') != nil || m.busy || m.fold.branch != d {
-					t.Fatal("a held y must not confirm the expanded scope")
-				}
-				if m.onKey(tea.KeyPressMsg{Code: tea.KeyEnter}) == nil || m.closing != d {
-					t.Fatal("enter must submit the named branch")
-				}
-			case "replacement":
-				replacement := root
-				binding := replacement.Binding.(api.ManagedBinding)
-				binding.Epoch = api.NewUUID()
-				replacement.Binding = binding
-				plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: replacement}, {Target: root}}}
-				if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.busy || m.fold.branch != nil {
-					t.Fatal("a replacement writer must leave only an inline failure")
-				}
-			}
-		})
+func TestReaderShortcutKeepsTheVisitAndHistoryDistinct(t *testing.T) {
+	m := &model{}
+	p := &passageView{browser: m, previous: &passageHistory{reader: &passageView{}}}
+	p.leave = func() tea.Msg { return passageLeave{p} }
+	m.managed = p
+	prefix := tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl}
+	suffix := func(key rune) tea.Cmd {
+		t.Helper()
+		cmd, handled := m.updatePaneInput(tea.KeyPressMsg{Code: key, Text: string(key)})
+		if !handled {
+			t.Fatalf("suffix %q escaped to the editor", key)
+		}
+		return cmd
 	}
+	m.updatePaneInput(prefix)
+	if back := suffix('b')(); back != (passageBack{p, p.previous}) {
+		t.Fatalf("back returned %#v", back)
+	}
+	m.updatePaneInput(prefix)
+	if leave := suffix('d')(); leave != (passageLeave{p}) {
+		t.Fatalf("detach returned %#v", leave)
+	}
+	m.updatePaneInput(prefix)
+	p.previous = nil
+	if cmd := suffix('d'); cmd != nil {
+		t.Fatal("a different history entry accepted an old prefix")
+	}
+	m.updatePaneInput(prefix)
+	if _, handled := m.updatePaneInput(tea.PasteMsg{Content: "x"}); handled || m.shortcutOrigin != nil {
+		t.Fatal("marked paste must return to the working editor")
+	}
+	if _, handled := m.updatePaneInput(tea.KeyPressMsg{Code: 'x', Text: "x"}); handled {
+		t.Fatal("bare x must reach the editor")
+	}
+}
+
+func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
+	m, row, root := closeFixture(t, "laptop")
+	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", api.PeerForeground{}, nil, nil)
+	if d == nil || d.lifecycle.target != root {
+		t.Fatal("list close must bind the exact selected writer")
+	}
+	cmd, handled := m.updateReader(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if cmd != nil || handled && m.closing != nil || m.busy {
+		t.Fatal("an ordinary decoded y must not submit a close")
+	}
+	child := root
+	child.Address.Instance = api.InstanceID(api.NewUUID())
+	plan := &api.ClosePlan{Members: []api.CloseMember{{Target: root, Name: "atlas"}, {Target: child, Name: "atlas"}}}
+	view := describeClose(plan, map[string]string{root.Address.Host: "laptop"})
+	if view.title != "close atlas and its descendant?" ||
+		!strings.Contains(view.members[0], string(root.Address.Instance)) ||
+		!strings.Contains(view.members[1], string(child.Address.Instance)) {
+		t.Fatal("the question must disambiguate identical names")
+	}
+	m.cancelBranch()
+	if m.fold.branch != nil || m.closing != nil {
+		t.Fatal("cancel must discard the inert question")
+	}
+}
+
+func closeReceipt(d *branchDialog, target api.LiveTarget, phase api.ClosePhase, proof *api.CloseEffect) api.LifecycleCloseResult {
+	inc := d.lifecycle.key.Incarnation
+	if d.lifecycle.plan == nil {
+		d.lifecycle.plan = &api.ClosePlan{ID: api.NewUUID(), Digest: "digest", Members: []api.CloseMember{{Target: target, Incarnation: inc}}}
+	}
+	p := d.lifecycle.plan
+	a := api.CloseAttempt{Root: target.Address, ID: d.lifecycle.key.ID, Plan: api.OperationKey{Incarnation: inc, ID: p.ID}, Digest: p.Digest}
+	m := api.MemberReceipt{Participant: api.CloseParticipant{Attempt: a, Instance: target.Address.Instance, Incarnation: inc}, Phase: api.MemberClosed, Effect: proof}
+	return api.LifecycleCloseResult{Root: target.Address, Phase: phase, Attempt: &a, Members: []api.MemberReceipt{m}}
 }
 
 func TestCloseReceiptOutlivesItsReader(t *testing.T) {
@@ -144,7 +155,7 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 	newer := m.status.begin()
 	m.status.finish(newer, statusReceipt{"copied"})
 	partial := &api.CloseEffect{Phase: "unresolved", Terminal: "outer_closed", Reason: "conversation_exit_unconfirmed"}
-	msg := exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: live.Address, Phase: "unresolved", Effect: partial}}
+	msg := exactCloseMsg{dialog: d, result: closeReceipt(d, live, api.CloseUnresolved, partial)}
 	m.onExactClose(msg)
 	m.onExactClose(msg)
 	if m.status.result() != (statusReceipt{"copied"}) || len(m.closeIssues()) != 1 ||
@@ -158,7 +169,7 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 	}
 	_ = m.checkClose(d)
 	proof := &api.CloseEffect{Phase: "closed", Terminal: "closed", Writer: "provider_released", ExitProof: "fixture-exit"}
-	m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: live.Address, Phase: "closed", Effect: proof}})
+	m.onExactClose(exactCloseMsg{dialog: d, result: closeReceipt(d, live, api.CloseClosed, proof)})
 	if len(m.closeIssues()) != 0 || len(m.peers[0].Sessions) != 0 {
 		t.Fatal("verified issue survived, or receipt did not remove the exact writer")
 	}
@@ -167,44 +178,24 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 func TestCloseStatusScopeAndFit(t *testing.T) {
 	m, row, live := closeFixture(t, "macbook")
 	m.width, m.height, m.cursor = 24, 9, -1
-	target := struct {
-		Ref         fleetclient.Reference
-		Name, Label string
-		Managed     api.PeerForeground
-	}{Ref: row.Session.Ref.Reference, Name: "atlas", Label: "macbook"}
-	other := target
-	other.Name = "other"
-	other.Ref.ConversationID = api.NewUUID()
-	d := m.openCloseTarget(target.Ref, target.Name, target.Label, target.Managed, nil, nil)
+	open := func() *branchDialog {
+		return m.openCloseTarget(row.Session.Ref.Reference, "atlas", "macbook", api.PeerForeground{}, nil, nil)
+	}
+	d := open()
 	if m.statusPresentation().questionFits {
-		t.Fatal("clipped subject was confirmable")
+		t.Fatal("browsing chrome is not allowed to confirm a close")
 	}
-	for _, k := range m.branchKeys() {
-		if k.show == "y" && k.refusal(&m) == "" {
-			t.Fatal("resize permitted invisible yes")
-		}
-	}
-	m.cancelBranch()
-	m.width = 80
-	d = m.openCloseTarget(target.Ref, target.Name, target.Label, target.Managed, nil, nil)
-	d.phase, m.closing, m.busy = closeSending, d, true
 	m.leaveClose()
-	plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: live}, {Target: live}}}
-	if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.fold.branch != nil || d.phase != closeSettled {
-		t.Fatal("a widened proposal survived leaving its view")
+	if d.phase != closeSettled || m.fold.branch != nil {
+		t.Fatal("leaving must retire an unsubmitted question")
 	}
-	d = m.openCloseTarget(target.Ref, target.Name, target.Label, target.Managed, nil, nil)
+	d = open()
 	d.phase, m.closing, m.busy = closeSending, d, true
 	m.leaveClose()
 	effect := &api.CloseEffect{Phase: "closed", Terminal: "closed", Writer: "provider_released", ExitProof: "fixture-exit"}
-	m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Root: live.Address, Phase: "closed", Effect: effect}})
+	m.onExactClose(exactCloseMsg{dialog: d, result: closeReceipt(d, live, api.CloseClosed, effect)})
 	if !slices.Contains(d.lifecycle.confirmed, live) {
 		t.Fatal("leaving the view suppressed an already authorized leaf")
-	}
-	d.phase, d.lifecycle.members = closeAskAll, []string{other.Name + " on " + other.Label, target.Name + " on " + target.Label}
-	_, named, _ := d.body(1, 4)
-	if named {
-		t.Fatal("one wrapped fragment concealed the full branch target")
 	}
 }
 

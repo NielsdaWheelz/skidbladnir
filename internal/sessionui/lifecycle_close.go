@@ -9,7 +9,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -20,7 +19,6 @@ type lifecycleCloseDialog struct {
 	key       api.OperationKey
 	plan      *api.ClosePlan
 	confirmed []api.LiveTarget
-	members   []string
 }
 
 type exactCloseMsg struct {
@@ -79,29 +77,6 @@ func (m *model) bindCloseSelection(d *branchDialog) error {
 	return nil
 }
 
-func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
-	work := d.lifecycle
-	target, key, plan := work.target, work.key, work.plan
-	command := api.CloseCommand{Kind: "leaf", Target: &target, Mode: "interrupt", RunAs: api.CloseSelectedLogin}
-	if _, ok := target.Binding.(api.ManagedBinding); ok {
-		command.Mode = "managed"
-	}
-	if plan != nil {
-		key.ID = api.NewUUID()
-		work.key = key
-		command = api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: api.CloseSelectedLogin}
-	}
-	d.phase = closeSending
-	if v := m.rail.visit; v != nil && v.live != nil && *v.live == target {
-		m.rail.closing = &closingVisit{visit: v, proposal: d}
-	}
-	client, ctx := m.client, m.ctx
-	return func() tea.Msg {
-		r, err := client.LifecycleClose(ctx, target.Address, key, command)
-		return exactCloseMsg{dialog: d, result: r, err: err}
-	}
-}
-
 func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 	d, r := msg.dialog, msg.result
 	if d.phase != closeSending {
@@ -113,54 +88,28 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		m.finishClose(d, closeSettled, statusFailure{"historical close · current session unchanged"})
 		return m.resumeCloseVisit(d)
 	}
-	if r.Phase == api.CloseNeedsConfirmation && msg.err == nil {
-		if r.Plan == nil || len(r.Plan.Members) < 2 || r.Plan.Members[0].Target != w.target || r.Plan.ID != w.key.ID || w.plan != nil {
-			msg.err = errors.New("close plan changed · reopen")
-		} else if d.here(m) {
-			w.plan = r.Plan
-			for _, member := range slices.Backward(r.Plan.Members) {
-				host := member.Target.Address.Host
-				if i := m.peerIndex(host); i >= 0 {
-					host = cmp.Or(m.peers[i].Label, host)
-				}
-				w.members = append(w.members, displaytext.SingleLine(cmp.Or(member.Name, string(member.Target.Address.Instance)))+" on "+displaytext.SingleLine(host))
-			}
-			m.finishClose(d, closeAskAll, nil)
-			return nil
+	if msg.err == nil {
+		if r.Root != w.target.Address {
+			msg.err = errors.New("close receipt belongs to another session")
+		} else {
+			w.confirmed = (CloseReviewResult{Plan: w.plan, Effect: w.key, Receipt: r}).ClosedTargets()
 		}
-	}
-	if msg.err == nil && r.Root == w.target.Address {
-		if w.plan == nil && r.Phase == api.CloseClosed && fleetclient.ProvedClose(r.Effect, isManagedClose(w.target)) {
-			w.confirmed = []api.LiveTarget{w.target}
-		}
-		if a := r.Attempt; w.plan != nil && a != nil &&
-			a.Root == w.target.Address && a.ID == w.key.ID && a.Plan == (api.OperationKey{Incarnation: w.key.Incarnation, ID: w.plan.ID}) && a.Digest == w.plan.Digest {
-			for _, receipt := range r.Members {
-				if receipt.Historical || receipt.Participant.Attempt != *a || receipt.Phase != api.MemberClosed {
-					continue
-				}
-				for _, member := range w.plan.Members {
-					if member.Target.Address.Instance == receipt.Participant.Instance && member.Incarnation == receipt.Participant.Incarnation &&
-						fleetclient.ProvedClose(receipt.Effect, isManagedClose(member.Target)) && !slices.Contains(w.confirmed, member.Target) {
-						w.confirmed = append(w.confirmed, member.Target)
-					}
-				}
-			}
-		}
-	} else if msg.err == nil && r.Phase != api.CloseNeedsConfirmation {
-		msg.err = errors.New("close receipt belongs to another session")
 	}
 	if r.Phase == api.CloseClosed && (len(w.confirmed) == 0 || w.plan != nil && len(w.confirmed) != len(w.plan.Members)) {
 		msg.err = errors.New("close receipt lacks exact exit proof")
 	}
 	failure, refused := errors.AsType[*fleetclient.Failure](msg.err)
 	notSent := !msg.observation && refused && failure.Dispatch == "not_sent"
-	outstanding := r.Phase == api.CloseClosing || r.Phase == api.CloseUnresolved || msg.err != nil && !notSent || r.ParentCleanup == "pending"
+	review := CloseReviewResult{Plan: w.plan, Effect: w.key, Receipt: r}
+	noEffect := msg.err == nil && review.CloseNotSent()
+	outstanding := r.Phase == api.CloseClosing || r.Phase == api.CloseUnresolved && !noEffect || msg.err != nil && !notSent || r.ParentCleanup == "pending"
 	m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(prior unresolvedClose) bool { return prior.dialog == d })
 	if outstanding {
 		message := "close unconfirmed"
 		switch {
-		case r.Effect != nil && r.Effect.Terminal == "outer_closed":
+		case slices.ContainsFunc(r.Members, func(member api.MemberReceipt) bool {
+			return member.Participant.Instance == w.target.Address.Instance && member.Effect != nil && member.Effect.Terminal == "outer_closed"
+		}):
 			message = "terminal closed · conversation exit unconfirmed"
 		case r.Phase == api.CloseClosing:
 			message = "close in progress"
@@ -170,16 +119,38 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		if w.plan != nil {
 			message = fmt.Sprintf("%d of %d sessions closed · %s", len(w.confirmed), len(w.plan.Members), message)
 		}
-		m.unresolvedCloses = append(m.unresolvedCloses, unresolvedClose{d, message})
+		issue := unresolvedClose{dialog: d, summary: message}
+		if w.plan != nil && len(w.plan.Members) > 1 {
+			hosts := make(map[string]string, len(m.peers))
+			for _, peer := range m.peers {
+				hosts[peer.Machine] = peer.Label
+			}
+			issue.members = CloseReviewProgress(CloseReviewResult{Plan: w.plan, Effect: w.key, Receipt: r}, hosts)
+		}
+		m.unresolvedCloses = append(m.unresolvedCloses, issue)
 	}
 	var notice statusResult
-	if !outstanding && (r.Phase == api.CloseRefused || notSent) {
+	if !outstanding && msg.err == nil && r.Phase == api.CloseClosed {
+		text := "closed 1 session"
+		if len(w.confirmed) > 1 {
+			text = fmt.Sprintf("closed %d sessions", len(w.confirmed))
+		}
+		notice = statusReceipt{text}
+	}
+	if !outstanding && (r.Phase == api.CloseRefused || notSent || noEffect) {
 		reason := r.Reason
 		if notSent {
 			reason = failure.Error()
 		}
 		if r.Effect != nil {
 			reason = cmp.Or(r.Effect.Reason, reason)
+		}
+		if noEffect {
+			proof := review.memberReceipt(w.plan.Members[0])
+			reason = cmp.Or(proof.Effect.Reason, reason, "close not sent")
+		}
+		if reason == "plan_aborted" || reason == "family_changed" {
+			reason = "session tree changed · review it again"
 		}
 		notice = statusFailure{"could not close " + d.name + " · " + strings.ReplaceAll(cmp.Or(reason, "refused"), "_", " ")}
 	}
@@ -208,6 +179,9 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		if target := m.relaunch.selected; target != nil && slices.Contains(w.confirmed, *target) {
 			m.relaunch.selected = nil
 		}
+		if source := d.drawer; source.reader != nil && source.reader.terminalDrawer == source.drawer && source.drawer.stage == source.shell && slices.Contains(w.confirmed, w.target) {
+			source.reader.closeHostTerminal()
+		}
 		if p := m.managed; p != nil && p.live != nil && slices.Contains(w.confirmed, *p.live) {
 			m.hideReader()
 			if m.readerTTY != nil {
@@ -215,6 +189,11 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 			}
 		}
 		m.rebuild()
+	}
+	if v := m.rail.visit; v != nil && v.live != nil && slices.Contains(w.confirmed, *v.live) && !m.rail.moving {
+		// The exact exit receipt is stronger than a delayed attachment exit.
+		client := m.rail.client
+		return m.moveKeys(func() movementResult { return movementResult{err: client.Table(v.id)} })
 	}
 	return m.resumeCloseVisit(d)
 }

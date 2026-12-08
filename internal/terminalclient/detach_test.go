@@ -1,8 +1,8 @@
 package terminalclient
 
 import (
+	"errors"
 	"testing"
-	"time"
 )
 
 func TestVisitChords(t *testing.T) {
@@ -10,34 +10,82 @@ func TestVisitChords(t *testing.T) {
 		name    string
 		reads   []string
 		sent    string
-		command bool
+		command string
 	}{
-		{"app chord", []string{"before\x02xafter"}, "before\x02xafter", false},
-		{"detach across reads", []string{"before\x1d", "dafter"}, "before", true},
-		{"kitty detach split", []string{"\x1b[93;", "5u\x1b", "[100u"}, "", true},
-		{"modify-other-keys detach", []string{"\x1b[27;5;93~\x1b[27;1;100~"}, "", true},
-		{"alternate prefix x", []string{"\x1dx"}, "\x1dx", false},
-		{"literal prefix", []string{"\x1d\x1dx"}, "\x1dx", false},
-		{"unrelated key", []string{"\x1b[93;5ua"}, "\x1b[93;5ua", false},
-		{"split paste markers", []string{"\x1b[2", "00~\x1dd\x1b[93;5u\x1b[100u\x1b[20", "1~\x1dd"}, pasteStart + "\x1dd\x1b[93;5u\x1b[100u" + pasteEnd, true},
+		{"app chord", []string{"before\x02xafter"}, "before\x02xafter", ""},
+		{"detach across reads", []string{"before\x1d", "dafter"}, "before", "detach"},
+		{"kitty detach split", []string{"\x1b[93;", "5u\x1b", "[100u"}, "", "detach"},
+		{"modify-other-keys detach", []string{"\x1b[27;5;93~\x1b[27;1;100~"}, "", "detach"},
+		{"close", []string{"\x1dx"}, "", "close"},
+		{"literal prefix", []string{"\x1d\x1dx"}, "\x1dx", ""},
+		{"unrelated key", []string{"\x1b[93;5ua"}, "", ""},
+		{"unicode suffix split", []string{"a\x1d\xe7", "\x95\x8cb"}, "ab", ""},
+		{"alt unicode suffix", []string{"a\x1d\x1béb"}, "ab", ""},
+		{"split paste markers", []string{"\x1b[2", "00~\x1dd\x1b[93;5u\x1b[100u\x1b[20", "1~\x1dd"}, pasteStart + "\x1dd\x1b[93;5u\x1b[100u" + pasteEnd, "detach"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var keys visitKeys
+			var route stageNavigation
 			var sent []byte
-			for i, read := range tt.reads {
-				out, command := keys.read([]byte(read), time.Now())
-				sent = append(sent, out...)
-				if i < len(tt.reads)-1 && command {
-					t.Fatalf("early command %t on read %d", command, i)
+			var command string
+			for _, read := range tt.reads {
+				if command != "" {
+					t.Fatalf("early %s", command)
 				}
-				if i == len(tt.reads)-1 && command != tt.command {
-					t.Errorf("command = %t, want %t", command, tt.command)
+				detach, err := route.read(&keys, []byte(read), false, func(data []byte) error {
+					sent = append(sent, data...)
+					return nil
+				})
+				switch {
+				case errors.Is(err, ErrCloseRequested):
+					command = "close"
+				case err != nil:
+					t.Fatal(err)
+				case detach:
+					command = "detach"
 				}
 			}
-			if string(sent) != tt.sent {
-				t.Errorf("forwarded %q, want %q", sent, tt.sent)
+			if command != tt.command || string(sent) != tt.sent {
+				t.Errorf("command %q, guest %q; want %q, %q", command, sent, tt.command, tt.sent)
 			}
 		})
+	}
+}
+
+// A review and its restored reader may each split a paste across physical
+// reads. Only the reader that received the opener owns its continuation.
+func TestReviewReturnFraming(t *testing.T) {
+	var input ReviewInput
+	input.Track([]byte("\x1b[20"))
+	work := input.ReturnToWork()
+	for _, step := range []struct{ in, want string }{
+		{"0~y\r\x1b[20", ""},
+		{"1~a\x1b[20", "a\x1b[20"},
+		{"0~new", "0~new"},
+	} {
+		got := work([]byte(step.in))
+		if string(got) != step.want {
+			t.Fatalf("restored input %q, want %q", got, step.want)
+		}
+		input.Track(got)
+	}
+	if !input.keys.pasting {
+		t.Fatal("restored reader lost its own paste")
+	}
+}
+
+func TestReopenReviewDuringReturnPaste(t *testing.T) {
+	var input ReviewInput
+	input.Track([]byte(pasteStart + "early"))
+	work := input.ReturnToWork()
+	if got := work([]byte("still pasted")); len(got) != 0 {
+		t.Fatalf("restored work got %q", got)
+	}
+	input.question = 1
+	var keys string
+	input.scan([]byte("y"+pasteEnd+"n"), 1, func(s ReviewStroke) { keys += s.Key })
+	if keys != "n" {
+		t.Fatalf("second review got %q, want the fresh n", keys)
 	}
 }

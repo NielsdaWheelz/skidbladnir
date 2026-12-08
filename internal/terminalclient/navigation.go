@@ -12,12 +12,6 @@ import (
 type stageMode uint8
 
 const (
-	closePrefix compositor.NavKey = 255
-	closeSuffix compositor.NavKey = 254
-)
-const closeChordTimeout = 300 * time.Millisecond
-
-const (
 	stageWork stageMode = iota
 	stageNavigate
 )
@@ -30,19 +24,19 @@ type sentStroke struct {
 // stageNavigation holds the unread part of the current tty read while a
 // decision is pending. Guest output does not wait for a keyboard decision.
 type stageNavigation struct {
-	wire                      *compositor.NavWire
-	mode                      stageMode
-	lifetime                  uint64
-	sequence                  uint64
-	pending                   *sentStroke
-	tail                      []byte
-	held                      map[string][]byte
-	closePrefix, closeRelease []byte
-	closeBy                   time.Time
+	wire     *compositor.NavWire
+	mode     stageMode
+	lifetime uint64
+	sequence uint64
+	pending  *sentStroke
+	tail     []byte
+	held     map[string][]byte
+	prefix   bool
+	park     func([]byte) (compositor.NavKey, error)
 }
 
 func (s *stageNavigation) request(key compositor.NavKey, token inputToken) error {
-	if key == compositor.NavBegin || key == compositor.NavClose && s.mode == stageWork {
+	if key == compositor.NavBegin {
 		s.lifetime++
 		s.sequence = 0
 	} else if key != compositor.NavReady {
@@ -111,102 +105,78 @@ func reportedRelease(token inputToken) (id string, release []byte) {
 	return "", nil
 }
 
-func (s *stageNavigation) flushClose(out []byte) []byte {
-	if len(s.closePrefix) != 0 && len(s.closeRelease) == 0 {
-		s.paired(inputToken{kind: keyPress, key: closePrefix, wire: s.closePrefix}, true)
-	}
-	out = append(append(out, s.closePrefix...), s.closeRelease...)
-	s.closePrefix, s.closeRelease, s.closeBy = nil, nil, time.Time{}
-	return out
-}
-
 func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forward func([]byte) error) (bool, error) {
 	var out []byte
 	var detach bool
 	var err error
-	now := time.Now()
-	if !s.closeBy.IsZero() && !now.Before(s.closeBy) {
-		out = s.flushClose(out)
-	}
 	accept := func(token inputToken) bool {
 		var command compositor.NavKey
-		switch s.mode {
-		case stageWork:
-			if len(s.closePrefix) != 0 {
-				switch {
-				case token.key == closePrefix && token.kind == keyRelease:
-					s.closeRelease = bytes.Clone(token.wire)
-					return false
-				case token.key == closePrefix && token.kind == keyRepeat:
-					return false
-				case token.kind == terminalData:
-					out = append(out, token.wire...)
-					return false
-				case token.key == closeSuffix && token.kind == keyPress:
-					s.closePrefix, s.closeRelease, s.closeBy = nil, nil, time.Time{}
-					if s.wire == nil {
-						err = ErrCloseRequested
-						return true
-					}
-					command = compositor.NavClose
-				default:
-					out = s.flushClose(out)
-				}
+		send := s.mode == stageWork
+		switch token.kind {
+		case terminalData, focusIn:
+			send = true
+		case keyRelease, mouseRelease:
+			send = false // paired below, regardless of where focus moved
+		case keyRepeat:
+			if id, _ := reportedRelease(token); id != "" {
+				_, held := s.held[id]
+				send = send && !s.prefix && held
 			}
-			if command != 0 {
-				break
-			}
-			if token.kind == keyPress && token.key == closePrefix && len(keys.prefix) == 0 {
-				s.closePrefix, s.closeBy = bytes.Clone(token.wire), now.Add(closeChordTimeout)
-				return false
-			}
-			if s.wire != nil && token.kind == keyPress && token.key == escapePrefix && len(keys.prefix) == 0 {
-				command = compositor.NavBegin
-			} else if token.kind == keyRelease || token.kind == mouseRelease {
-				if s.paired(token, false) || len(keys.prefix) != 0 && token.key == escapePrefix {
-					out, detach = keys.accept(out, token)
-				}
-			} else {
-				old := len(out)
-				out, detach = keys.accept(out, token)
-				if len(out) != old {
-					s.paired(token, true)
-				}
-			}
-		case stageNavigate:
-			if token.key == closeSuffix || token.key == closePrefix {
-				token.key = otherKey
-			}
-			switch token.kind {
-			case keyRelease, mouseRelease:
-				if s.paired(token, false) {
-					out = append(out, token.wire...)
-				}
-			case terminalData:
-				out = append(out, token.wire...)
-			case focusOut:
-				out = append(out, token.wire...)
+		case focusOut:
+			s.prefix, send = false, true
+			if s.mode == stageNavigate {
 				command = compositor.NavBlur
-			case keyPress, mousePress, bracketedPaste:
-				command = token.key
+			}
+		default:
+			switch {
+			case s.mode == stageNavigate:
+				switch token.kind {
+				case mouseMotion:
+					command = compositor.NavOther
+				case keyPress, mousePress, bracketedPaste:
+					command = token.key
+				}
+			case s.prefix:
+				s.prefix = false
+				if token.kind == keyPress {
+					send = false
+					switch token.key {
+					case detachSuffix:
+						detach = true
+					case compositor.NavCloseKey:
+						if s.wire == nil {
+							err = ErrCloseRequested
+						} else {
+							command = compositor.NavClose
+						}
+					case escapePrefix:
+						send = true
+					}
+				}
+			case token.kind == keyPress && token.key == escapePrefix:
+				send = false
+				if s.wire == nil {
+					s.prefix = true
+				} else {
+					command = compositor.NavBegin
+				}
 			}
 		}
-		if command == 0 {
-			return detach
+		if s.paired(token, send) {
+			out = append(out, token.wire...)
 		}
-		err = forward(out)
-		out = nil
-		if err == nil {
-			err = s.request(command, token)
+		if command != 0 {
+			if err = forward(out); err == nil {
+				err = s.request(command, token)
+			}
+			out = nil
 		}
-		return err != nil || s.pending != nil
+		return detach || err != nil || s.pending != nil
 	}
 	if expired {
-		if !keys.deadline.IsZero() && !now.Before(keys.deadline) {
-			accept(keys.expired())
-		}
+		accept(keys.expired())
 	} else {
-		s.tail = keys.scan(data, now, accept)
+		s.tail = keys.scan(data, time.Now(), accept)
 	}
 	if send := forward(out); send != nil {
 		err = send
@@ -229,18 +199,37 @@ func (s *stageNavigation) decide(keys *visitKeys, decision compositor.NavDecisio
 	s.pending = nil
 	switch decision.Verdict {
 	case compositor.NavPrefix:
-		keys.prefix = bytes.Clone(pending.token.wire)
-		keys.suppressUp = false
+		s.prefix = true
 	case compositor.NavStay:
 		s.mode = stageNavigate
 	case compositor.NavResume, compositor.NavLiteral:
 		s.mode = stageWork
+		if decision.Verdict == compositor.NavResume && pending != nil && pending.token.key == compositor.NavCloseKey {
+			// A refused proposal still owned the remainder of the close read.
+			_, err := s.park(s.tail)
+			s.tail = nil
+			return false, err
+		}
 		if !decision.Final && (decision.Verdict == compositor.NavLiteral || pending.token.kind == mousePress) {
 			s.paired(pending.token, true)
 			if err := forward(pending.token.wire); err != nil {
 				return false, err
 			}
 		}
+	case compositor.NavParkClose:
+		if pending == nil || pending.token.key != compositor.NavCloseKey {
+			return false, nil
+		}
+		s.mode, s.prefix = stageWork, false
+		if err := forward(s.releaseHeld()); err != nil {
+			return false, err
+		}
+		key, err := s.park(s.tail)
+		s.tail = nil
+		if err != nil {
+			return false, err
+		}
+		return false, s.wire.Send(compositor.NavStroke{Lifetime: s.lifetime, Stroke: pending.sequence, Key: key})
 	case compositor.NavYield, compositor.NavDetach:
 		if err := forward(s.releaseHeld()); err != nil {
 			return true, err

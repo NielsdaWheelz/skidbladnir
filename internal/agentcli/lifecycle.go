@@ -10,10 +10,12 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/muesli/cancelreader"
 )
@@ -39,6 +41,10 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 	selected := client.CurrentPeer(observation, command.live.Address.Host)
 	cancel()
 	name, host := raw.Reference.TmuxID, command.live.Address.Host
+	hosts := make(map[string]string)
+	for _, machine := range client.Machines() {
+		hosts[machine.Handle] = machine.Label
+	}
 	if selected.OK {
 		peer := selected.Value.(fleetclient.Peer)
 		for _, row := range peer.Sessions {
@@ -48,21 +54,86 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 			}
 		}
 	}
+	hosts[command.live.Address.Host] = host
+	var prior *terminalclient.ReviewInput
 	for {
-		result := terminalclient.Run(ctx, client, raw, input, output)
+		result := terminalclient.RunAfterReview(ctx, client, raw, input, output, prior)
+		prior = result.ReviewInput
 		if result.NotificationErr != nil {
 			fmt.Fprintln(stderr, "notifications unavailable")
 		}
 		if result.RestoreErr == nil && errors.Is(result.Err, terminalclient.ErrCloseRequested) {
-			fmt.Fprintf(stderr, "close %s on %s? unfinished work may be lost. on affected codex builds another program may stop. type y to close: ", displaytext.SingleLine(name), displaytext.SingleLine(host))
-			answer, err := bufio.NewReader(io.LimitReader(input, 32)).ReadString('\n')
-			if err != nil {
-				return 0
+			key := api.OperationKey{Incarnation: command.closeIncarnation, ID: api.NewUUID()}
+			if !key.Valid() {
+				fmt.Fprintln(stderr, "close preview unavailable · session changed")
+				continue
 			}
-			if strings.TrimSpace(answer) == "y" {
-				return lifecycleCLIclose(ctx, client, command, input, output, stderr)
+			review := sessionui.ReviewTerminalClose(ctx, client, *command.live, key, name, hosts, input, output, result.ReviewInput)
+			if review.RestoreErr != nil {
+				fmt.Fprintln(stderr, "terminal restoration failed")
 			}
-			continue
+			if !review.Effect.Valid() {
+				if review.RestoreErr != nil {
+					return 1
+				}
+				if review.Err != nil && ctx.Err() == nil {
+					fmt.Fprintln(stderr, review.Err)
+				}
+				if ctx.Err() != nil {
+					return 1
+				}
+				continue
+			}
+			if review.Err == nil && (review.Receipt.Phase == api.CloseClosing || review.Receipt.ParentCleanup == "pending") {
+				watch, done := context.WithTimeout(ctx, fleetclient.Timeout)
+				poll := time.NewTicker(500 * time.Millisecond)
+				for review.Err == nil && (review.Receipt.Phase == api.CloseClosing || review.Receipt.ParentCleanup == "pending") {
+					select {
+					case <-watch.Done():
+						review.Err = watch.Err()
+					case <-poll.C:
+						r, err := client.ObserveLifecycleClose(watch, command.live.Address, review.Effect)
+						if err == nil {
+							review.Receipt = r
+						}
+						review.Err = err
+					}
+				}
+				poll.Stop()
+				done()
+			}
+			proved := sessionui.ProvedCloseReview(review)
+			if proved {
+				fmt.Fprintln(stderr, "closed "+displaytext.SingleLine(name))
+				if review.Receipt.ParentCleanup == "" {
+					if review.RestoreErr != nil {
+						return 1
+					}
+					return 0
+				}
+			}
+			if review.Err != nil {
+				fmt.Fprintln(stderr, review.Err)
+			}
+			for _, item := range sessionui.CloseReviewProgress(review, hosts) {
+				fmt.Fprintln(stderr, item)
+			}
+			if failure, ok := errors.AsType[*fleetclient.Failure](review.Err); ok && failure.Dispatch == "not_sent" && review.RestoreErr == nil {
+				continue
+			}
+			if review.Err == nil && review.RestoreErr == nil && (review.Receipt.Phase == api.CloseRefused || review.CloseNotSent()) {
+				if review.Receipt.Reason != "" {
+					fmt.Fprintln(stderr, "close refused · "+strings.ReplaceAll(review.Receipt.Reason, "_", " "))
+				}
+				continue
+			}
+			reference, _ := api.EncodeLifecycleReference(*command.live)
+			message := "close unconfirmed"
+			if proved {
+				message = "parent link cleanup pending"
+			}
+			fmt.Fprintf(stderr, "%s · skid close %s --id %s --observe\n", message, reference, review.Effect)
+			return 1
 		}
 		if err := errors.Join(result.Err, result.RestoreErr); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -83,8 +154,8 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 		proved := fleetclient.ProvedClose(r.Effect, managed)
 		if a := r.Attempt; a != nil {
 			proved = a.Root == target.Address && a.ID == key.ID && a.Plan.Incarnation == key.Incarnation &&
-				len(r.Members) > 1 && slices.ContainsFunc(r.Members, func(m api.MemberReceipt) bool {
-				return m.Participant.Instance == target.Address.Instance && fleetclient.ProvedClose(m.Effect, managed)
+				len(r.Members) > 0 && slices.ContainsFunc(r.Members, func(m api.MemberReceipt) bool {
+				return m.Participant.Instance == target.Address.Instance && m.Participant.Incarnation == key.Incarnation && fleetclient.ProvedClose(m.Effect, managed)
 			}) && !slices.ContainsFunc(r.Members, func(m api.MemberReceipt) bool {
 				return m.Historical || m.Participant.Attempt != *a || m.Phase != api.MemberClosed || !fleetclient.ProvedClose(m.Effect, false)
 			})
