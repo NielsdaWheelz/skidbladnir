@@ -31,12 +31,13 @@ internal class Reading(val blocks: List<ReviewBlock>) {
         for (block in blocks) {
             val continued = previous?.let { block.continues(it) } == true
             if (previous != null && !continued) append("\n\n")
-            if (!continued && block.role == ReviewRole.Step) {
-                block.step?.verb?.takeIf(String::isNotBlank)?.let { verb ->
-                    val start = length
-                    append(verb).append('\n')
-                    annotations += start until length
+            if (!continued) {
+                val start = length
+                if (block.unplaced) append("unplaced · order unknown\n")
+                if (block.role == ReviewRole.Step) {
+                    block.step?.verb?.takeIf(String::isNotBlank)?.let { append(it).append('\n') }
                 }
+                if (start < length) annotations += start until length
             }
             windows += Window(block, length)
             append(block.visibleText)

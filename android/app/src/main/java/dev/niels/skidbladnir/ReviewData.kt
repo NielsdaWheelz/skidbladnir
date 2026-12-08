@@ -236,7 +236,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val diff: ReviewByteRange? = null, val child: String? = null, val requestId: String? = null,
     val directory: String? = null, val sandbox: String? = null, val raw: ReviewItemDetail? = null)
 @Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
-    val role: ReviewRole? = null, val step: ReviewStep? = null,
+    val role: ReviewRole? = null, val step: ReviewStep? = null, val unplaced: Boolean = false,
     val startByte: Int = 0, val codeIndex: Int = 0, val codeFiles: List<ReviewCodeFile> = emptyList(),
     val sealed: Boolean = false, val workId: String? = null, val moreInItem: Boolean = false,
     val figures: List<ReviewFigure> = emptyList(), val figure: ReviewFigurePage? = null,
