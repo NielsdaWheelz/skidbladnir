@@ -1,0 +1,32 @@
+package sessionui
+
+import (
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+)
+
+// A reference names a session. Its binding names the incarnation whose
+// checkout and controls the frame may show.
+type shownKey struct {
+	ref        fleetclient.Reference
+	generation string
+	live       api.LiveTarget
+	writer     api.ReviewTarget
+}
+
+func (m *model) shown() shownKey {
+	if p := m.managed; p != nil {
+		key := shownKey{ref: p.ref}
+		if p.live != nil {
+			key.live = *p.live
+		}
+		if p.latest.Target != nil {
+			key.writer = *p.latest.Target
+		}
+		return key
+	}
+	if v := m.rail.visit; v != nil {
+		return shownKey{ref: v.ref, generation: v.generation}
+	}
+	return shownKey{}
+}

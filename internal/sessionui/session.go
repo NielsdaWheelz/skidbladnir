@@ -388,7 +388,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case sideActionMsg:
 		command = m.acceptSideAction(message)
 	case sidePollMsg:
-		if message.visit == m.side.visit {
+		if message.shown == m.side.shown && message.shown == m.shown() {
 			s := &m.side
 			s.polling = false
 			s.lane.trailing = true
@@ -414,7 +414,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		m.acceptQuotaRedemption(message)
 	case reviewHandoffMsg:
 		report := m.side.report
-		if message.err != nil && message.visit == m.side.visit && report != nil && report.PullRequest != nil &&
+		if message.err != nil && message.shown == m.shown() && report != nil && report.PullRequest != nil &&
 			report.control(message.target.kind, report.PullRequest.URL) == message.target {
 			m.side.copyReview = report.control(pointerVisitReview, report.PullRequest.URL)
 			if message.target.kind == pointerCopyReview {

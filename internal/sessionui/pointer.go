@@ -14,7 +14,7 @@ func openDesktopURL(ctx context.Context, url string) error {
 
 type reviewHandoffMsg struct {
 	operation statusOperation
-	visit     *visit
+	shown     shownKey
 	target    pointerTarget
 	err       error
 }
@@ -168,6 +168,9 @@ func (m *model) foldClick(t pointerTarget) bool {
 // A row click may park a lost draft and act on the clicked row. A click on a
 // tab follows its numbered shortcut wherever that shortcut is admitted.
 func (m *model) admitsClick(target pointerTarget) bool {
+	if !target.shown.ref.IsZero() && target.shown != m.shown() {
+		return false
+	}
 	if target.tab != 0 {
 		_, admitted := m.tabKey(target)
 		return admitted
@@ -181,6 +184,9 @@ func (m *model) admitsClick(target pointerTarget) bool {
 // click acts on a control its frame admitted: the browser's, or the right
 // sidebar's.
 func (m *model) click(target pointerTarget) tea.Cmd {
+	if !target.shown.ref.IsZero() && target.shown != m.shown() {
+		return nil
+	}
 	m.browserNavigated = true
 	if target.tab != 0 {
 		if entry, admitted := m.tabKey(target); admitted {
@@ -206,8 +212,8 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		m.status.track(m.status.operation)
 		return terminalClipboard(target.value, m.status.operation, "branch")
 	case pointerVisitReview:
-		visit, ctx, operation := m.side.visit, m.ctx, m.status.operation
-		return func() tea.Msg { return reviewHandoffMsg{operation, visit, target, openDesktopURL(ctx, target.value)} }
+		shown, ctx, operation := m.shown(), m.ctx, m.status.operation
+		return func() tea.Msg { return reviewHandoffMsg{operation, shown, target, openDesktopURL(ctx, target.value)} }
 	case pointerCopyReview:
 		return m.status.copy(m.ctx, target.value, "pr url")
 	case pointerCheckoutDiff:

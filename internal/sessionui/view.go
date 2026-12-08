@@ -59,6 +59,7 @@ const (
 )
 
 type pointerTarget struct {
+	shown                  shownKey
 	kind                   pointerKind
 	browser                browserRowKey
 	tab                    int // 1–9 for a tab or its close button
@@ -436,7 +437,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	drawn := m.sideDrawn()
 	var side []line
 	if drawn {
-		side = m.sideLines(list.footer.body())
+		side = m.sideLines(list.footer.body(), sideSection{}, -1)
 	}
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.

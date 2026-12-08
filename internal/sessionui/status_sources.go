@@ -144,7 +144,7 @@ func (m *model) browserStatus() []statusCondition {
 		}
 	}
 	if text := m.sideError(); text != "" {
-		ref := m.side.visit.ref
+		ref := m.side.shown.ref
 		conditions = append(conditions, statusIssue{"read", ref.Machine, "checkout", ref.Encode(), text})
 	}
 	left, _, _, _ := m.stage()
