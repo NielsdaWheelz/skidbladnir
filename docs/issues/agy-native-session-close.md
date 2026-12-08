@@ -1,4 +1,6 @@
-# prove safe close for a native agy writer
+# qualify configured native antigravity close
+
+the release blocker is opening a normally configured native session in a real disposable enrollment, then exercising explicit close and exact terminal exit. identifying which provider thread the terminal will stop is not a gate for explicit close. it remains relevant to any claim of saved conversation exit or lossless retirement.
 
 skid refuses to interrupt or close a native agy terminal born with a reserved first message or opened by exact resume from that saved owner conversation. the pane can contain the original writer or a successor. its exit alone says nothing about saved work. the signed 1.5.26 baseline reported the pane closed after killing the original stock root before any stock close handshake.
 
@@ -7,3 +9,7 @@ the candidate refused both close modes with `native_drain_unverified` while the 
 once input is available, use stock `/quit` in the original agy terminal. if skid still holds input while checking the first message, the original input receipt remains observable. skid's managed session close uses the qualified acp operation. [managed close evidence](managed-antigravity-close.md)
 
 resolve when an owner close can fence new native input, prove outstanding work settled or refuse before dispatch, and confirm stock preserved the exact original thread before releasing the writer. exercise the original, busy and replaced foregrounds, a lost reply, and cold resume with the same contents. qualify the exit and current row removal through the normal client. [parity requirements](../agy-session-parity.md)
+
+the selected-close rehearsal on macbook later started actual stock 1.5.26 manually inside a disposable skid-owned terminal. the candidate gateway closed the exact terminal in 117 ms, removed its current row and left the unrelated terminal and its row alive. an independent probe observed the stock foreground vanish. the receipt correctly did not claim conversation exit. the fixture had no saved native archive or provider answer to reopen. evidence `skid-agy-close-native-stock-v4-20261208/native.txt` sha256 `4478f24a6da8ad7882a9af4b834516d03f73e1d94fd77feab3280f212c839022`.
+
+this does not qualify configured native launch. the installed macbook observer executable exists but its local configuration receipt `~/.local/share/dev-server/agy-observer.json` is missing. the read-only observer check exited 89 on both macbook and the linux desktop. the rehearsal left the installed observer and account settings untouched. a normally enrolled fixture still needs the configured launch, an actual pending approval, and cold reopen where stock saved the thread.
