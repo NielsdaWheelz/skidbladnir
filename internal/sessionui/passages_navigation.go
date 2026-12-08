@@ -27,7 +27,7 @@ func (p *passageView) readBindings() tea.Cmd {
 	seen := make(map[api.ReviewBindingItem]bool)
 	for _, block := range p.window.Blocks {
 		s := block.Source
-		if s.ItemKind != "user" && s.ItemKind != "userMessage" && s.ItemKind != "user_message" {
+		if !isStrip(block) {
 			continue
 		}
 		item := api.ReviewBindingItem{Turn: s.Turn, Item: s.Item}

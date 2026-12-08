@@ -73,7 +73,7 @@ func (d *markdownReader) table(node *ext.Table, first setLine, style span) {
 // tableRuns keeps each rendered pipe bound to its full source escape.
 func (d *markdownReader) tableRuns(out, runs []setRun, cellStart int) []setRun {
 	visible := setRow{runs: runs}
-	visible.expandControls()
+	visible.expandControls(0)
 	for _, run := range visible.runs {
 		// Goldmark keeps an escaped pipe in plain text and splits
 		// its backslash out of code spans. Both paint one glyph.

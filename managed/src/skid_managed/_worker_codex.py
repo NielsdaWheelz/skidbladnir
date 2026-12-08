@@ -6,7 +6,6 @@ import asyncio
 import base64
 import json
 import os
-import shlex
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -57,11 +56,12 @@ from ._review_items import (
     command_approval_heading,
     display_json,
     file_approval_heading,
+    in_conversation,
     review_timestamp,
     tool_content,
     visible_text,
 )
-from ._review_steps import codex_step
+from ._review_steps import CODEX_EXCLUSIONS, State, codex_event, codex_review_subject, codex_step
 from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
 from ._workflow_output import HANDOFF, WorkflowOutput
@@ -95,6 +95,15 @@ from .worker import LAUNCH_ENVIRONMENT, Attention, Outcome, _valid_uuid
 
 
 @dataclass
+class _ItemObservation:
+    started_at: int | None
+    observed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    observed_ns: int = field(default_factory=time.monotonic_ns)
+    raw_selector: dict[str, str] | None = None
+    stream: dict[str, bytes] = field(default_factory=dict)
+
+
+@dataclass
 class _Turn:
     id: str
     thread: str
@@ -103,6 +112,8 @@ class _Turn:
         default_factory=lambda: asyncio.get_running_loop().create_future()
     )
     items: dict[str, dict[str, Any]] = field(default_factory=dict)
+    item_observations: dict[str, _ItemObservation] = field(default_factory=dict)
+    ledger: dict[str, Any] = field(default_factory=dict)
     answer: str = ""
     completed_plan: str = ""
     final_item: str = ""
@@ -249,6 +260,8 @@ class CodexWorker:
         self._native_controls: controls._Controls | None = None
         self._standing = _codex_standing.Standing()
         self._requests: dict[CodexRequestId, asyncio.Task[None]] = {}
+        self._ledger_requests: dict[CodexRequestId, dict[str, Any]] = {}
+        self._ledger_running: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.app_captures: dict[asyncio.Task[None], str] = {}
         self.app_connections: dict[tuple[str | None, str], str] = {}
         self._waiting: dict[str, _Admission] = {}
@@ -705,8 +718,12 @@ class CodexWorker:
         for turn in self._active.values():
             rows.extend(turn.completed_questions.values())
             for item in turn.items.values():
-                if row := _row(self.thread_id, turn.thread, turn.id, item, None, streaming=True):
-                    rows.append(row)
+                row = _row(self.thread_id, turn.thread, turn.id, item, None, streaming=True)
+                if (observation := turn.item_observations.get(item["id"])) is not None:
+                    row["step"]["at"] = _codex_at(observation.started_at, observation.observed_at)
+                    if observation.raw_selector:
+                        row["step"]["raw"] = observation.raw_selector
+                rows.append(row)
         return rows
 
     def live_block(self) -> dict[str, Any] | None:
@@ -1694,6 +1711,7 @@ class CodexWorker:
                             self._answer(message, item.get("changes") if item else None)
                         )
                     else:
+                        self._record_request(message)
                         continue
                     self._requests[message.request_id] = task
                     task.add_done_callback(
@@ -1720,7 +1738,7 @@ class CodexWorker:
                         except (CodexAppServerResponseError, ProtocolDefect):
                             self.view.note_gap("native_window_unavailable")
                 self._observe_settings(message)
-                self._event(message.method, params)
+                self._event(message.method, params, record=message)
                 if message.method == "item/completed" and isinstance(
                     item := params.get("item"), dict
                 ):
@@ -1751,13 +1769,20 @@ class CodexWorker:
                 self.view.note_gap("provider_connection_lost")
                 self._show_output(f"codex connection stopped · {type(error).__name__}")
         finally:
-            for pending in self._waiting.values():
-                pending.changed.set()
-            for turn in self._active.values():
-                if not turn.done.done():
-                    if turn.thread == self.thread_id and turn.id == self.root_id:
-                        self.view.observe_run(self.thread_id, turn.id, "disconnected")
-                    turn.done.set_result(Outcome("unknown", "provider_lost"))
+            try:
+                for request_id in list(self._ledger_requests):
+                    self._close_request(request_id, "unknown")
+                self._settle_ledger_events()
+                for turn in self._active.values():
+                    self._settle_items(turn, "unknown")
+            finally:
+                for pending in self._waiting.values():
+                    pending.changed.set()
+                for turn in self._active.values():
+                    if not turn.done.done():
+                        turn.done.set_result(Outcome("unknown", "provider_lost"))
+                        if turn.thread == self.thread_id and turn.id == self.root_id:
+                            self.view.observe_run(self.thread_id, turn.id, "disconnected")
 
     @staticmethod
     def _bind_question_positions(turn: _Turn, snapshot: dict, history: AppHistory) -> None:
@@ -1789,10 +1814,131 @@ class CodexWorker:
             self._reader.cancel()
 
     def _show_output(
-        self, text: str, work_id: str = "", *, progress_kind: Literal["usage", "diff"] | None = None
+        self, text: str, work_id: str = "",
     ) -> None:
-        text = visible_text(text)
-        self.view.observe_output("codex", self.thread_id, work_id, text, progress_kind=progress_kind)
+        self.view.observe_output("codex", self.thread_id, work_id, visible_text(text))
+
+    def _ledger_row(
+        self,
+        thread: str,
+        turn: str,
+        kind: str,
+        ident: str,
+        text: str,
+        step: dict,
+        raw: bytes = b"",
+        *,
+        export_only: bool = False,
+    ) -> dict[str, Any]:
+        row = block(
+            "codex", thread, turn or thread, "ledger/" + ident, "ledger/" + kind,
+            ident if export_only else None, text,
+        )
+        row["role"] = "step"
+        row["source"]["exportOnly" if export_only else "displayOnly"] = True
+        row["step"] = {"id": row["id"], "actor": {"kind": "harness"}, **step}
+        if thread != self.thread_id:
+            row["workId"] = thread
+        elif turn:
+            row["workId"] = turn
+        row = in_conversation(row, self.thread_id)
+        self.view.observe(row, retain=True, rendered=True, raw=raw or None)
+        return row
+
+    def _record_event(self, message: CodexNotification, *, terminal_note: str | None = None) -> None:
+        method, params = message.method, message.params
+        if method in CODEX_EXCLUSIONS:
+            return
+        thread = params.get("threadId")
+        if isinstance(native := params.get("thread"), dict) and method == "thread/started":
+            thread = native.get("id")
+        if thread is None and method in ("warning", "deprecationNotice", "configWarning"):
+            thread = self.thread_id
+        if (
+            not isinstance(thread, str)
+            or thread != self.thread_id
+            and thread not in self.client.children
+        ):
+            return
+        turn = params.get("turnId")
+        if isinstance(native := params.get("turn"), dict):
+            turn = native.get("id")
+        turn = turn if isinstance(turn, str) else ""
+        active = self._active.get(turn)
+        ident, text, step, export_only = codex_event(
+            method, params, live_turn=active is not None and active.thread == thread,
+            root=thread == self.thread_id, terminal_note=terminal_note,
+        )
+        if not ident:
+            # Identical provider snapshots of this event join one row. A changed
+            # wire payload, including its emission timestamp, is a new occurrence.
+            ident = sha256(message.raw or display_json(params).encode()).hexdigest()
+        family, _, _ = ident.partition("/")
+        family = family if family != ident else method
+        if "at" not in step:
+            step["at"] = _codex_at(message.emitted_at_ms)
+        row = self._ledger_row(thread, turn, family, ident, text, step, message.raw, export_only=export_only)
+        key = thread, turn, ident
+        if step["state"] == "running":
+            self._ledger_running[key] = row
+        else:
+            self._ledger_running.pop(key, None)
+
+    def _settle_ledger_events(self, scope: tuple[str, str] | None = None) -> None:
+        for key in list(self._ledger_running):
+            if scope is None or key[:2] == scope:
+                row = self._ledger_running.pop(key)
+                row["step"] = {**row["step"], "state": "unknown"}
+                self.view.observe(row, retain=True, rendered=True)
+
+    def _record_request(self, request: CodexServerRequest) -> None:
+        params = request.params
+        thread = params.get("threadId")
+        if (
+            not isinstance(thread, str)
+            or thread != self.thread_id
+            and thread not in self.client.children
+        ):
+            return
+        turn = params.get("turnId")
+        ident = f"request/{sha256(request.raw).hexdigest()}"
+        verb, name = {
+            "item/commandExecution/requestApproval": ("run", "command approval"),
+            "item/fileChange/requestApproval": ("edit", "file change approval"),
+            "item/permissions/requestApproval": ("sys", "permission approval"),
+            "item/tool/requestUserInput": ("ask", "question"),
+            "mcpServer/elicitation/request": ("call", "tool request"),
+            "item/tool/call": ("call", "tool call"),
+        }.get(request.method, ("other", request.method))
+        detail = params.get("command") or params.get("reason") or params.get("message")
+        text = name + (f"\n{detail}" if isinstance(detail, str) and detail else "")
+        obj = params.get("command") or params.get("serverName") or params.get("tool")
+        object_line = visible_text(obj.split("\n", 1)[0])[:160] if isinstance(obj, str) else name
+        pending = request.kind == "permission"
+        row = self._ledger_row(
+            thread,
+            turn if isinstance(turn, str) else "",
+            "request",
+            ident,
+            text,
+            {
+                "verb": verb,
+                "object": object_line,
+                "state": "running" if pending else "unknown",
+                "at": _codex_at(params.get("startedAtMs")),
+                **({"requestId": display_json(request.request_id)} if pending else {}),
+            },
+            request.raw,
+        )
+        if pending:
+            self._ledger_requests[request.request_id] = row
+
+    def _close_request(self, request_id: CodexRequestId, state: State) -> dict[str, Any] | None:
+        if (row := self._ledger_requests.pop(request_id, None)) is not None:
+            row["step"] = {**row["step"], "state": state}
+            row["step"].pop("requestId", None)
+            self.view.observe(row, retain=True, conversation=self.thread_id, rendered=True)
+        return row
 
     def _observe_hook(self, thread: str, params: dict[str, Any], *, completed: bool) -> None:
         run = params["run"]
@@ -1825,13 +1971,18 @@ class CodexWorker:
                 "label": label,
                 **({"progress": "\n".join(entries)} if entries else {}),
             }
-            if completed:
-                scope = params.get("turnId") if thread == self.thread_id else thread
-                self._show_output(
-                    "\n".join([f"hook {run['status']} · {label}", *entries]), scope or thread
-                )
 
-    def _event(self, method: str, params: dict[str, Any], *, archival: bool = False) -> None:
+    def _event(
+        self, method: str, params: dict[str, Any], *, archival: bool = False,
+        record: CodexNotification | None = None,
+    ) -> None:
+        if record is not None and method not in ("item/started", "item/completed", "turn/completed") and not (
+            method in _ITEM_UPDATES
+            and (turn := self._active.get(params.get("turnId"))) is not None
+            and turn.thread == params.get("threadId")
+            and params.get("itemId") in turn.items
+        ):
+            self._record_event(record)
         if method == "mcpServer/startupStatus/updated" and params.get("threadId") == self.thread_id:
             if params.get("status") in ("starting", "failed", "cancelled"):
                 self.app_connections.pop((params.get("environmentId"), params["name"]), None)
@@ -1863,6 +2014,7 @@ class CodexWorker:
             return
         if method == "serverRequest/resolved":
             ident = params["requestId"]
+            self._close_request(ident, "unknown")
             if task := self._requests.get(ident):
                 task.cancel()
             self.session.answer_closed(display_json(ident))
@@ -1890,14 +2042,8 @@ class CodexWorker:
                     root = thread == self.thread_id
                     if root:
                         self.warnings.append((method, message))
-                    self.view.observe_output(
-                        "codex", self.thread_id, thread, message, warning=method if root else ""
-                    )
             return
         if method in ("modelProvider/authRecoveryStarted", "modelProvider/authRecoveryCompleted"):
-            self._show_output(
-                params["message"], params["turnId"] if thread == self.thread_id else thread
-            )
             return
         if method in ("hook/started", "hook/completed"):
             self._observe_hook(thread, params, completed=method == "hook/completed")
@@ -1911,12 +2057,6 @@ class CodexWorker:
             self._goal = params.get("goal")
             self.goal_changed.set()
             self._goals_available = True
-            self._show_output(
-                f"goal {self._goal['status']} · {self._goal['objective']}"
-                if self._goal
-                else "goal cleared",
-                thread,
-            )
             return
         native = params.get("turn")
         if method in ("turn/started", "turn/completed"):
@@ -1972,7 +2112,9 @@ class CodexWorker:
             for entry in native.get("items", []):
                 self._observe_stop_item(thread, turn_id, entry, legacy=self._history_mode(thread) == "legacy")
             if thread == self.thread.id:
-                self.view.observe_turn(thread, _review_turn(native))
+                if not archival and isinstance(self._selection, dict):
+                    turn.ledger = dict(self._selection)
+                self.view.observe_turn(thread, {**_review_turn(native), **turn.ledger})
                 self.root_id = turn_id
                 if not archival:
                     self.view.observe_run(thread, turn_id, "running")
@@ -1981,15 +2123,19 @@ class CodexWorker:
             self._observe_stop_item(thread, turn_id, item)
         turn = self._active.get(turn_id)
         if turn is None or turn.thread != thread:
+            if record and method in ("item/started", "item/completed") and isinstance(item, dict):
+                row = _row(self.thread_id, thread, turn_id, item, None, state="unknown" if method == "item/started" else "done")
+                row["step"]["at"] = _codex_at(params.get("startedAtMs", record.emitted_at_ms))
+                self.view.observe(row, retain=True, conversation=self.thread_id, rendered=True, raw=record.raw or None)
+            elif record and method == "turn/completed":
+                self._record_event(record)
             return
-        scope = turn_id if thread == self.thread_id else thread
         if method == "autoApprovalReview/strictReviewRequired":
-            self._show_output("additional safety checks may delay this tool call", scope)
             return
         if method in ("item/autoApprovalReview/started", "item/autoApprovalReview/completed"):
             key = "review/" + params["reviewId"]
             state = params["review"]["status"]
-            subject = _review_subject(params["action"])
+            subject = codex_review_subject(params["action"])
             if subject is None:
                 self.view.note_gap("provider_projection_unverified")
                 subject = "tool action"
@@ -1997,19 +2143,12 @@ class CodexWorker:
                 turn.progress[key] = "automatic approval review · " + subject
             else:
                 turn.progress.pop(key, None)
-                if state in ("denied", "timedOut"):
-                    status = "denied" if state == "denied" else "timed out"
-                    self._show_output(
-                        f"automatic approval review {status} · {subject}",
-                        scope,
-                    )
-                elif state not in ("approved", "aborted"):
+                if state not in ("approved", "aborted", "denied", "timedOut"):
                     self.view.note_gap("provider_projection_unverified")
             return
         if method == "item/commandExecution/terminalInteraction":
             subject = f"background terminal {params['processId']}"
             if params["stdin"]:
-                self._show_output(f"{subject}\n{params['stdin']}", scope)
                 turn.progress.pop("terminal", None)
             else:
                 turn.progress["terminal"] = "waiting for " + subject
@@ -2021,6 +2160,14 @@ class CodexWorker:
                 native, turn.answer or incomplete, streaming=not turn.answer,
                 completed_plan=turn.completed_plan,
             )
+            terminal: State = "stopped" if native.get("status") == "interrupted" else "failed" if native.get("status") == "failed" else "unknown"
+            self._settle_ledger_events((thread, turn_id))
+            self._settle_items(turn, terminal, archival=archival)
+            if record:
+                note = None
+                if outcome.reason and not (turn.input_vetoed and outcome.reason == "no_final_answer"):
+                    note = str((native.get("error") or {}).get("message") or outcome.reason)
+                self._record_event(record, terminal_note=note)
             if not turn.done.done():
                 turn.done.set_result(outcome)
             self._active.pop(turn_id)
@@ -2034,7 +2181,7 @@ class CodexWorker:
             if self.root_id == turn_id:
                 self.root_id = None
             if thread == self.thread.id:
-                self.view.observe_turn(thread, _review_turn(native))
+                self.view.observe_turn(thread, {**_review_turn(native), **turn.ledger})
             if thread == self.thread.id and not archival:
                 limited = outcome.reason in ("quota_exhausted", "rate_limited")
                 reset = self.quota_reset if outcome.reason == "quota_exhausted" else None
@@ -2065,23 +2212,21 @@ class CodexWorker:
                         pending.ended_turns.add(turn_id)
                     if pending.needs_receipt_check:
                         pending.changed.set()
-            if (
-                not archival
-                and outcome.reason
-                and not (turn.input_vetoed and outcome.reason == "no_final_answer")
-            ):
-                error = native.get("error") or {}
-                self._show_output(str(error.get("message") or outcome.reason), scope)
             return
         if method in ("item/started", "item/completed") and isinstance(item, dict):
             item_id = item["id"]
             message = _message(item)
             if method == "item/started":
                 turn.items[item_id] = item
+                start = params.get("startedAtMs")
+                if start is None and record is not None:
+                    start = record.emitted_at_ms
+                turn.item_observations[item_id] = _ItemObservation(start if type(start) is int else None)
                 if message == "final":
                     turn.final_item = item_id
             else:
-                turn.items.pop(item_id, None)
+                if (previous := turn.items.pop(item_id, None)) is not None:
+                    self._record_unreplaced_stream(turn, previous, item)
                 if thread == self.thread.id and item.get("type") == "userMessage":
                     pending = self._waiting.get(item.get("clientId") or "")
                     if pending:
@@ -2098,7 +2243,9 @@ class CodexWorker:
                 and not archival and thread == self.thread_id and turn_id == self.root_id
                 else None
             )
-            row = self._publish(turn, item, live=method == "item/started", archival=archival, question=question)
+            row = self._publish(turn, item, live=method == "item/started", archival=archival, question=question, record=record)
+            if method == "item/completed":
+                turn.item_observations.pop(item_id, None)
             if row and question and row.get("messageQuestion"):
                 turn.completed_questions[item_id] = row
             if (
@@ -2108,35 +2255,35 @@ class CodexWorker:
                 _codex_mcp_apps.completed(self, row, item)
         elif method.startswith("item/"):
             current = turn.items.get(params.get("itemId") or "")
-            if current is not None and _delta(method, params, current):
+            if current is not None and (stream := _delta(method, params, current)):
+                if record is not None and (observation := turn.item_observations.get(current["id"])) is not None:
+                    observation.stream[stream] = record.raw
                 self._publish(turn, current, live=True)
-            elif method not in ("item/reasoning/textDelta", "item/reasoning/summaryPartAdded"):
-                self.view.note_gap("provider_projection_unverified")
+            elif current is not None and record and method in _ITEM_UPDATES:
+                self._record_event(record)
         elif method == "turn/diff/updated":
             turn.progress["diff"] = params["diff"]
-            self._show_output(params["diff"], scope, progress_kind="diff")
         elif method == "turn/plan/updated":
             lines = [f"{step['status']} · {step['step']}" for step in params["plan"]]
             if isinstance(explanation := params.get("explanation"), str) and explanation:
                 lines.insert(0, explanation)
             text = "\n".join(lines)
             turn.progress["plan"] = text
-            self._show_output(text, scope)
         elif method == "thread/tokenUsage/updated":
             usage = params["tokenUsage"]["last"]
+            summary = {"input": usage["inputTokens"], "output": usage["outputTokens"]}
+            size = params["tokenUsage"].get("modelContextWindow")
+            current = usage.get("totalTokens")
+            if type(size) is int and size > 0 and type(current) is int and current >= 0:
+                summary["contextPercent"] = round(100 * current / size)
+            turn.ledger["usage"] = summary
             if thread == self.thread_id:
-                size = params["tokenUsage"].get("modelContextWindow")
-                current = usage.get("totalTokens")
+                self.view.observe_turn(thread, {"id": turn_id, **turn.ledger})
                 self.portable_window = size if type(size) is int and size>0 else None
                 self.portable_used = current if type(current) is int and current>=0 else None
             turn.progress["usage"] = (
                 f"tokens · {usage['inputTokens']} in · {usage['outputTokens']} out"
             )
-            self._show_output(turn.progress["usage"], scope, progress_kind="usage")
-        elif method == "error":
-            self._show_output(str(params["error"]["message"]), scope)
-        elif method.startswith("turn/") and method != "turn/moderationMetadata":
-            self.view.note_gap("provider_projection_unverified")
 
     def _observe_stop_item(
         self, thread: str, turn_id: str, item: dict[str, Any], *, legacy: bool = False
@@ -2150,27 +2297,110 @@ class CodexWorker:
         self._stop_lineage.item(self, scope, item, legacy=legacy)
 
     def _publish(
-        self, turn: _Turn, item: dict[str, Any], *, live: bool, archival: bool = False, question: list[dict] | None = None
-    ) -> dict[str, Any] | None:
+        self,
+        turn: _Turn,
+        item: dict[str, Any],
+        *,
+        live: bool,
+        archival: bool = False,
+        question: list[dict] | None = None,
+        state: State = "done",
+        record: CodexNotification | None = None,
+    ) -> dict[str, Any]:
         from ._reply_figures import ReplyMarkdown
 
-        row = _row(self.thread_id, turn.thread, turn.id, item, None, streaming=live)
+        row = _row(self.thread_id, turn.thread, turn.id, item, None, streaming=live, state=state)
+        if state != "done":
+            row["source"]["displayOnly"] = True
         if isinstance(row, ReplyMarkdown) and row.files:
             row.completed_here = not live and not archival and turn.thread == self.thread_id
-        if row is not None:
-            rendered = not live and item["type"] != "userMessage"
-            self.view.observe(
-                row,
-                retain=live
-                and item["type"] in ("agentMessage", "reasoning", "plan")
-                or _native_tail(item),
-                conversation=self.thread_id,
-                rendered=rendered,
-                question=question,
-            )
-        if item["type"] not in _PUBLIC_ITEMS:
-            self.view.note_gap("provider_projection_unverified")
+        step = row["step"]
+        observation = turn.item_observations.get(item["id"])
+        if observation is not None:
+            started = observation.started_at
+            step["at"] = _codex_at(started, observation.observed_at)
+            if observation.raw_selector:
+                step["raw"] = observation.raw_selector
+            completed = record.params.get("completedAtMs") if record else None
+            if "took" not in step and not live:
+                if started is not None and type(completed) is int and completed >= started:
+                    step["took"] = {"millis": completed - started, "source": "provider"}
+                else:
+                    step["took"] = {
+                        "millis": (time.monotonic_ns() - observation.observed_ns) // 1_000_000,
+                        "source": "observed",
+                    }
+        elif record:
+            step["at"] = _codex_at(record.params.get("completedAtMs", record.emitted_at_ms))
+        row = in_conversation(row, self.thread_id)
+        self.view.observe(
+            row,
+            retain=live or _native_tail(item),
+            rendered=not live and item["type"] != "userMessage",
+            question=question,
+            history_origin="live" if record and live else None,
+            archival=archival,
+            raw=record.raw if record and record.raw else None,
+        )
+        if observation is not None:
+            observation.raw_selector = row["step"].get("raw")
         return row
+
+    def _settle_items(self, turn: _Turn, state: State, *, archival: bool = False) -> None:
+        for item in turn.items.values():
+            self._record_unreplaced_stream(turn, item, None, state=state)
+            self._publish(turn, item, live=False, state=state, archival=archival)
+
+    def _record_unreplaced_stream(
+        self,
+        turn: _Turn,
+        previous: dict,
+        completed: dict | None,
+        *,
+        state: State = "done",
+    ) -> None:
+        observation = turn.item_observations.get(previous["id"])
+        if observation is None:
+            return
+        for part, raw in observation.stream.items():
+            if completed is None and part not in ("content", "_output"):
+                continue
+            original = previous.get(part)
+            reported = completed.get(part) if completed is not None else None
+            if not original or original == reported:
+                continue
+            if isinstance(original, str) and isinstance(reported, str) and original in reported:
+                continue
+            label, verb = {
+                "text": ("streamed text", "sys"),
+                "aggregatedOutput": ("streamed command output", "run"),
+                "_output": ("streamed patch output", "edit"),
+                "_progress": ("tool progress", "call"),
+                "changes": ("streamed proposed patch", "edit"),
+                "summary": ("streamed reasoning summary", "think"),
+                "content": ("streamed reasoning detail", "think"),
+            }[part]
+            text = (
+                "\n".join(str(entry.get("diff", "")) for entry in original)
+                if part == "changes"
+                else "\n".join(original)
+                if isinstance(original, list)
+                else str(original)
+            )
+            self._ledger_row(
+                turn.thread,
+                turn.id,
+                "stream",
+                f"{previous['id']}/stream/{part}",
+                text,
+                {
+                    "verb": verb,
+                    "object": label,
+                    "state": state,
+                    "actor": {"kind": "agent" if turn.thread == self.thread_id else "child"},
+                },
+                raw,
+            )
 
     def _goal_key(self) -> list[Any]:
         return [self._goal["createdAt"], self._goal["objective"]] if self._goal else ["", ""]
@@ -2505,6 +2735,8 @@ class CodexWorker:
             except SessionMismatch:
                 self.client.complete_callback(request.request_id)
                 return
+        if request.request_id not in self._ledger_requests:
+            self._record_request(request)
         work_id = str(params.get("turnId") or params["threadId"])
         request_id = display_json(request.request_id)
         family = _answer_family(request)
@@ -2691,6 +2923,7 @@ class CodexWorker:
                     await self.client.respond(
                         request.request_id, {"action": "cancel", "content": None}
                     )
+                    self._close_request(request.request_id, "stopped")
                     reason = (
                         "requires an external page" if params.get("mode") == "url"
                         else "requires a field this client cannot enter"
@@ -2839,6 +3072,22 @@ class CodexWorker:
             selection.written = True
             standing.retain(selection)
         self.session.answer_submitted(request_id)
+        decision = response.get("decision") or response.get("action")
+        if "permissions" in response:
+            decision = "accept" if response["permissions"] else "decline"
+        allowed = decision in ("accept", "acceptForSession", "approved", "approved_for_session") or isinstance(decision, dict)
+        denied = decision in ("decline", "denied", "reject", "cancel", "abort")
+        if (row := self._close_request(request.request_id, "declined" if denied else "done")) is not None:
+            step = row["step"]
+            self._ledger_row(
+                thread_id, str(turn_id or ""), "decision", row["id"].removeprefix("ledger/") + "/decision",
+                str(step["object"]), {
+                    "verb": "allow" if allowed else "deny" if denied else "answer",
+                    "object": step["object"], "state": "declined" if denied else "done",
+                    "actor": {"kind": "harness"} if repeat else {"kind": "author", "name": "caller"},
+                    "at": _codex_at(None),
+                },
+            )
 
 
 def _answer_family(request: CodexServerRequest) -> str:
@@ -2879,26 +3128,6 @@ def _show_operation(params: dict[str, object], **details: object) -> str:
         and value is not None
     }
     return json.dumps(operation, indent=2, ensure_ascii=False)
-
-
-def _review_subject(action: dict[str, Any]) -> str | None:
-    match action["type"]:
-        case "command":
-            return action["command"]
-        case "execve":
-            return shlex.join(action["argv"] or [action["program"]])
-        case "writeStdin":
-            return f"write to terminal {action['processId']}"
-        case "applyPatch":
-            return "edit " + ", ".join(action["files"])
-        case "networkAccess":
-            return str(action["target"])
-        case "mcpToolCall":
-            return f"{action['server']}.{action['toolName']}"
-        case "requestPermissions":
-            return action.get("reason") or "request permissions"
-        case _:
-            return None
 
 
 def _native_input(prompt: Input, *, inline_images: bool = False) -> list[dict[str, str]]:
@@ -2980,9 +3209,17 @@ def _outcome(
     raise ProtocolDefect("Codex completed a turn with an unrecognized disposition")
 
 
-def _delta(method: str, params: Mapping[str, Any], item: dict[str, Any]) -> bool:
+_ITEM_UPDATES = {
+    "item/fileChange/patchUpdated", "item/fileChange/outputDelta", "item/agentMessage/delta",
+    "item/plan/delta", "item/commandExecution/outputDelta", "item/reasoning/summaryTextDelta",
+    "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/mcpToolCall/progress",
+}
+
+
+def _delta(method: str, params: Mapping[str, Any], item: dict[str, Any]) -> str:
     if method == "item/fileChange/patchUpdated":
         item["changes"] = params["changes"]
+        return "changes"
     elif method in (
         "item/agentMessage/delta",
         "item/plan/delta",
@@ -2990,43 +3227,30 @@ def _delta(method: str, params: Mapping[str, Any], item: dict[str, Any]) -> bool
     ):
         key = "aggregatedOutput" if item["type"] == "commandExecution" else "text"
         item[key] = (item.get(key) or "") + params["delta"]
-    elif method == "item/reasoning/summaryTextDelta":
-        summary = item.setdefault("summary", [])
-        index = params["summaryIndex"]
-        if 0 <= index <= len(summary):
-            if index == len(summary):
-                summary.append("")
-            summary[index] += params["delta"]
+        return key
+    elif method in (
+        "item/reasoning/summaryTextDelta",
+        "item/reasoning/summaryPartAdded",
+        "item/reasoning/textDelta",
+    ):
+        content = method == "item/reasoning/textDelta"
+        field = "content" if content else "summary"
+        parts = item.get(field) or []
+        index = params["contentIndex" if content else "summaryIndex"]
+        if not 0 <= index <= len(parts):
+            return ""
+        if index == len(parts):
+            parts.append("")
+        parts[index] += params.get("delta", "")
+        item[field] = parts
+        return field
     elif method == "item/mcpToolCall/progress":
         item["_progress"] = params["message"]
+        return "_progress"
     elif method == "item/fileChange/outputDelta":
         item["_output"] = item.get("_output", "") + params["delta"]
-    else:
-        return False
-    return True
-
-
-_PUBLIC_ITEMS = {
-    "userMessage",
-    "hookPrompt",
-    "agentMessage",
-    "functionCallOutput",
-    "plan",
-    "reasoning",
-    "commandExecution",
-    "fileChange",
-    "mcpToolCall",
-    "dynamicToolCall",
-    "collabAgentToolCall",
-    "subAgentActivity",
-    "webSearch",
-    "imageView",
-    "sleep",
-    "imageGeneration",
-    "enteredReviewMode",
-    "exitedReviewMode",
-    "contextCompaction",
-}
+        return "_output"
+    return ""
 
 
 def _native_tail(item: Mapping[str, Any]) -> bool:
@@ -3085,14 +3309,14 @@ def _row(
     cutoff: str | None,
     *,
     streaming: bool = False,
-) -> dict[str, Any] | None:
+    state: State = "done",
+) -> dict[str, Any]:
+    kind = item["type"]
     if (
-        item["type"] == "mcpToolCall"
+        kind == "mcpToolCall"
         and item.get("server") == WORKFLOW_SERVER
         and item.get("tool") == _sent_message.NAME
     ):
-        if item.get("status") == "inProgress":
-            return None
         if item.get("status") == "completed" and not item.get("error"):
             ident = item["id"]
             # A legacy item-N is a position, sealed only with the whole snapshot.
@@ -3100,10 +3324,19 @@ def _row(
             row = _sent_message.published_block("codex", thread, turn, ident, end, item.get("result"))
             if row is not None:
                 row["workId"] = turn if thread == conversation else thread
+                row["role"] = "reply"
+                row["step"] = {"id": ident, "state": state, "actor": {"kind": "agent"}}
                 return row
-    if not (text := _visible(item, streaming=streaming)):
-        return None
-    row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
+    text = _visible(item, streaming=streaming)
+    row = block("codex", thread, turn, item["id"], kind, cutoff, text)
+    row["role"] = {"userMessage": "prompt", "agentMessage": "reply"}.get(kind, "step")
+    step = codex_step(item, row["visibleText"], state="running" if streaming else state)
+    row["step"] = step
+    if kind != "userMessage":
+        actor = "harness" if step.get("verb") == "sys" else "agent" if thread == conversation else "child"
+        step["actor"] = {"kind": actor}
+    if kind == "hookPrompt" or step.get("verb") == "other":
+        row["source"]["displayOnly"] = True
     if (
         item["type"] == "userMessage" and thread == conversation
         and isinstance(action := item.get("clientId"), str) and _valid_uuid(action)
@@ -3143,8 +3376,6 @@ def _row(
         if media:
             row = _tool_images.ToolImages(row, media)
     row["workId"] = turn if thread == conversation else thread
-    if step := codex_step(item, row["visibleText"]):
-        row["step"] = step
     if item["type"] == "fileChange" and item.get("status") == "completed":
         paths = []
         for change in item["changes"]:
@@ -3173,9 +3404,9 @@ def _visible(item: dict[str, Any], *, streaming: bool = False) -> str:
     if kind == "plan":
         return item["text"]
     if kind == "reasoning":
-        return "\n".join(item["summary"])
+        return "\n".join(item.get("summary") or ())
     if kind == "hookPrompt":
-        return ""
+        return "\n".join(fragment["text"] for fragment in item["fragments"])
     if kind == "functionCallOutput":
         return delegated_output(item)
     if kind == "collabAgentToolCall":
@@ -3184,9 +3415,8 @@ def _visible(item: dict[str, Any], *, streaming: bool = False) -> str:
             lines.append(item["prompt"])
         for child in item["receiverThreadIds"]:
             state = (item.get("agentsStates") or {}).get(child, {})
-            lines.append(
-                " · ".join(filter(None, (child, state.get("status"), state.get("message"))))
-            )
+            if label := " · ".join(filter(None, (state.get("status"), state.get("message")))):
+                lines.append(label)
         return "\n".join(lines)
     if kind == "subAgentActivity":
         return f"{item['agentPath']} · {item['kind']}"
@@ -3288,7 +3518,15 @@ def _review_turn(native: dict) -> dict:
     for source, name in (("startedAt", "startedAt"), ("completedAt", "endedAt")):
         if stamp := review_timestamp(native.get(source)):
             record[name] = stamp
+    if type(ms := native.get("durationMs")) is int and ms >= 0:
+        record["took"] = {"millis": ms, "source": "provider"}
     return record
+
+
+def _codex_at(value: object, observed: datetime | None = None) -> dict[str, str]:
+    if stamp := review_timestamp(value, milliseconds=True):
+        return {"value": stamp, "source": "provider"}
+    return {"value": (observed or datetime.now(UTC)).isoformat(), "source": "observed"}
 
 
 async def _page(

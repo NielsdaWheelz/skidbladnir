@@ -2831,10 +2831,14 @@ class Worker:
 
         thread = self.provider.thread_id
         if selection := request.get("detail"):
+            choices = request.keys() & {"raw_offset", "plan_offset", "figure", "linked_file_index"}
+            work = request.get("work_id", "")
             if (
-                set(request) - {"plan_offset", "figure", "linked_file_index"} != {"op", "account", "thread", "epoch", "detail"}
-                or "linked_file_index" in request and (type(request["linked_file_index"]) is not int
-                    or request["linked_file_index"] < 0 or "plan_offset" in request or "figure" in request)
+                set(request) - choices - {"work_id"} != {"op", "account", "thread", "epoch", "detail"}
+                or ("work_id" in request and ("raw_offset" not in choices or not isinstance(work, str) or not work))
+                or len(choices) > 1
+                or any(type(request[key]) is not int or request[key] < 0
+                       for key in choices - {"figure"})
                 or not isinstance(selection, dict)
                 or set(selection) != {"sourceThreadId", "sourceItemId", "revision"}
                 or not all(isinstance(value, str) for value in selection.values())
@@ -2847,11 +2851,16 @@ class Worker:
             history = self.view.history
             if history is None:
                 return {"state": "unavailable"}
+            if "raw_offset" in request:
+                detail = history.record_page(selection, request["raw_offset"])
+                if detail is None or work and detail.get("workId") != work:
+                    return {"state": "position_unavailable"}
+                return {"state": "page", "thread": thread, "epoch": self.editor.epoch, "work_id": work, "blocks": [detail]}
             detail = history.item_detail(selection, link_index=request.get("linked_file_index"))
             if detail is None:
                 return {"state": "position_unavailable"}
             if "figure" in request:
-                if "plan_offset" in request or not isinstance(request["figure"], dict):
+                if not isinstance(request["figure"], dict):
                     return {"state": "invalid"}
                 figure = await _reply_figures.page(history, detail, selection, request["figure"])
                 if account != self.input_account or thread != self.provider.thread_id or history is not self.view.history:
@@ -3831,7 +3840,7 @@ class Worker:
                         if response["state"] == "page":
                             from ._review_items import projection_version
 
-                            response["codex_projection"] = projection_version("codex")
+                            response["history_projection"] = projection_version(self.conversation.scope["provider"])
                             response["execution_backend"] = _EXECUTION_BACKEND
                     finally:
                         reading.cancel()
@@ -4224,6 +4233,15 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         except ValueError as error:
             raise SessionMismatch("provider opened a different conversation") from error
         assert binding.history is not None
+        if resume and binding.history.ledger_candidate and options.provider != "antigravity":
+            try:
+                async with asyncio.timeout(0.35):
+                    latest = await provider.page("", "desc")
+                continued = binding.history.confirm_ledger_head(latest)
+            except (TimeoutError, AgentRuntimeError, AgentRuntimeDefect, OSError, SessionMismatch):
+                continued = False
+            if not continued:
+                worker.session.review_view.note_gap("retained_order_unverified")
         if initial_delegation:
             effective = provider.delegation_modes()
             ranks = PERMISSION_LEVELS

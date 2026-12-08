@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from ._acp import AcpConnection, AcpRequest, AcpResponseError
@@ -20,6 +21,7 @@ from ._input_attachments import ANTIGRAVITY_IMAGE, ComposedInput, Input, require
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._process import ManagedProcess, ProcessLimits
 from ._review_items import block
+from ._review_steps import State, Verb, activity, typed_row
 from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
 from .errors import LaunchRefused, ProtocolDefect, UnsupportedCapability
@@ -27,6 +29,15 @@ from .worker import Outcome
 
 MANAGED_SETTINGS_DIRECTORY = "skid-managed"
 _IMAGE_FRAME_LIMIT = 16 << 20
+_TOOL_VERBS: dict[str, Verb] = {
+    "read": "read", "edit": "edit", "delete": "edit", "move": "edit", "search": "search",
+    "execute": "run", "fetch": "fetch", "think": "think", "switch_mode": "sys",
+}
+_HARNESS_UPDATES = {
+    "available_commands_update", "compaction_summary_chunk", "compaction_update",
+    "config_option_update", "current_mode_update", "session_info_update", "state_update",
+    "usage_update",
+}
 
 
 def _object(value: object) -> dict[str, Any]:
@@ -82,11 +93,12 @@ class _Prompt:
     item: str = ""
     text: str = ""
     size: int = 0
+    reply: dict[str, Any] | None = None
     next_segment: bool = False
     stream_closed: bool = False
-    tools: set[str] = field(default_factory=set)
-    seen_tools: set[str] = field(default_factory=set)
-    plan_tools: set[str] = field(default_factory=set)
+    tools: dict[str, tuple[dict[str, Any], float]] = field(default_factory=dict)
+    thought: dict[str, Any] | None = None
+    ordinal: int = 0
 
 
 class AntigravityWorker:
@@ -309,7 +321,7 @@ class AntigravityWorker:
         if resume:
             method = "session/resume"
             parameters["sessionId"] = resume
-        def collect_after_reply() -> None:
+        def collect_after_reply(_raw: bytes) -> None:
             self._startup_config = {}
 
         try:
@@ -380,7 +392,7 @@ class AntigravityWorker:
                 params["type"] = "id"
             reply_revision = -1
 
-            def note_reply() -> None:
+            def note_reply(_raw: bytes) -> None:
                 nonlocal reply_revision
                 reply_revision = self._config_revision
 
@@ -411,77 +423,148 @@ class AntigravityWorker:
             return options[0]
         return {}
 
-    def on_notification(self, method: str, params: dict[str, Any]) -> None:
-        if method != "session/update":
-            return
+    def on_notification(self, method: str, params: dict[str, Any], raw: bytes) -> None:
         native, update = params.get("sessionId"), _object(params.get("update"))
-        kind = update.get("sessionUpdate")
-        if not isinstance(native, str) or _object(params.get("_meta")).get("isReplay") is True:
-            return
-        if not self.thread_id and kind == "config_option_update" and self._startup_config is not None:
+        kind = update.get("sessionUpdate") if method == "session/update" else method
+        if not isinstance(kind, str):
+            kind = "unknown session update"
+        if _object(params.get("_meta")).get("isReplay") is True:
+            return  # Resume does not claim an authoritative transcript replay.
+        if not self.thread_id and isinstance(native, str) and kind == "config_option_update" and self._startup_config is not None:
             self._startup_config[native] = update.get("configOptions")
-        if native != self.thread_id:
+        if not self.thread_id or native not in (None, self.thread_id) or (
+            method == "session/update" and native != self.thread_id
+        ):
             return
+        native = self.thread_id
         if kind == "config_option_update":
             self._set_config(update.get("configOptions"))
-            return
         turn = self._prompt
-        if turn is None or not turn.wire or turn.stream_closed:
-            return
-        if kind == "state_update" and turn.idle and update.get("state") == "idle":
+        if turn is not None and not turn.wire:
+            turn = None
+        if turn is not None and turn.stream_closed:
+            turn = None
+        view = self.session.review_view
+        if kind not in ("agent_thought_chunk", "agent_message_chunk") and turn is not None:
+            turn.thought = None
+        if kind in ("tool_call", "tool_call_update") and turn is not None:
+            tool = update.get("toolCallId")
+            if isinstance(tool, str) and tool:
+                self._observe_tool(turn, tool, update, raw)
+                return
+        if kind in ("compaction_update", "compaction_summary_chunk") and turn is not None:
+            if isinstance(compaction := update.get("compactionId"), str) and compaction:
+                self._observe_tool(turn, "compaction:" + compaction,
+                                   {**update, "title": "compaction", "kind": "switch_mode"}, raw)
+                return
+        if turn is not None and kind == "agent_message_chunk":
+            content = _object(update.get("content"))
+            if content.get("type") == "text" and isinstance(text := content.get("text"), str):
+                turn.thought = None
+                turn.size += len(text.encode())
+                if turn.size > _MAX_FINAL_TEXT_BYTES:
+                    raise ProtocolDefect("The ACP answer exceeded the result limit")
+                if not turn.item or turn.next_segment:
+                    if turn.reply is not None:
+                        view.observe({**turn.reply, "step": {**turn.reply["step"], "state": "done"}},
+                                     retain=True, rendered=True)
+                    turn.next_segment = False
+                    turn.text = ""
+                    turn.item = f"assistant:{native}:runtime:{self._acp.visit}:segment:{self._segment}"
+                    self._segment += 1
+                turn.text += text
+                row = typed_row(block("antigravity", native, turn.wire, turn.item, "assistant", None, turn.text),
+                                "reply", {"state": "running"}, actor="agent", observed=True)
+                if turn.reply is not None and turn.reply["id"] == row["id"] and (at := turn.reply["step"].get("at")):
+                    row["step"]["at"] = at
+                turn.reply = row
+                view.observe(row, retain=True, rendered=True, raw=raw)
+                return
+        if turn is not None:
+            turn.ordinal += 1
+            address = turn.wire
+            item = f"{address}:{kind}:{turn.ordinal}"
+        else:
+            address = f"session:{self._acp.visit}"
+            item = f"{address}:{hashlib.sha256(raw).hexdigest()}"
+        verb: Verb = "other"
+        obj, body = kind.replace("_", " "), ""
+        timestamp = update.get("timestamp")
+        if kind == "agent_thought_chunk":
+            verb = "think"
+            text = _object(update.get("content")).get("text")
+            body = text if isinstance(text, str) else ""
+            if turn and turn.thought is not None:
+                item = turn.thought["id"]
+                body = turn.thought["visibleText"] + body
+            obj = body.partition(". ")[0].partition("\n")[0] or "thought"
+        elif kind == "plan":
+            verb = "plan"
+            supplied = update.get("entries")
+            entries = [_object(entry) for entry in supplied] if isinstance(supplied, list) else []
+            descriptions = [entry["content"] for entry in entries if isinstance(entry.get("content"), str)]
+            body = "\n".join(descriptions)
+            obj = next((entry["content"] for entry in entries if entry.get("status") == "in_progress"
+                        and isinstance(entry.get("content"), str)), "plan")
+        elif kind in _HARNESS_UPDATES:
+            verb = "sys"
+            detail = update.get("summary") or update.get("message") or update.get("state")
+            body = detail if isinstance(detail, str) else ""
+        elif kind in ("agent_message_chunk", "user_message_chunk"):
+            verb = "see"
+            obj = str(_object(update.get("content")).get("type") or kind)
+        row = activity("antigravity", native, address, item, kind, verb, obj, text=body,
+                       timestamp=timestamp, observed=True)
+        if kind == "plan" and entries:
+            row["step"]["plan"] = {"current": sum(entry.get("status") == "completed" for entry in entries),
+                                   "total": len(entries)}
+        if turn and kind == "agent_thought_chunk":
+            turn.thought = row
+        view.observe(row, retain=True, rendered=True, raw=raw)
+        if turn is not None and kind == "state_update" and turn.idle and update.get("state") == "idle":
             turn.stream_closed = True
             turn.idle.set_result(update)
-            return
-        tool_update = kind == "tool_call_update" or (kind == "tool_call" and not self._version_two)
-        compaction = kind in ("compaction_update", "compaction_summary_chunk")
-        if tool_update or compaction:
-            tool_id = update.get("compactionId" if compaction else "toolCallId")
-            if not isinstance(tool_id, str) or not tool_id:
-                raise ProtocolDefect("The ACP update has no native tool id")
-            if compaction:
-                tool_id = f"acp-compaction:{tool_id}"
-            status = update.get("status")
-            settled = status in ("completed", "failed") or (compaction and status == "cancelled")
-            # agy sends checklist updates as a tool call, including followups
-            # that contain only its id. T3 projects this native call as a plan.
-            if tool_id in turn.plan_tools or (
-                update.get("title") == "Run update_steps" and update.get("kind") in (None, "other")
-            ):
-                if settled:
-                    turn.plan_tools.discard(tool_id)
-                else:
-                    turn.plan_tools.add(tool_id)
-                return
-            if tool_id not in turn.seen_tools:
-                turn.seen_tools.add(tool_id)
-                turn.next_segment = True
-                turn.tools.add(tool_id)
-            if settled:
-                turn.tools.discard(tool_id)
-            elif compaction or status in ("pending", "in_progress"):
-                turn.tools.add(tool_id)
-            return
-        if kind != "agent_message_chunk":
-            return
-        content = _object(update.get("content"))
-        text = content.get("text")
-        if content.get("type") != "text" or not isinstance(text, str):
-            raise ProtocolDefect("The ACP assistant chunk is not text")
-        if not text:
-            return
-        turn.size += len(text.encode())
-        if turn.size > _MAX_FINAL_TEXT_BYTES:
-            raise ProtocolDefect("The ACP answer exceeded the result limit")
-        if not turn.item or turn.next_segment:
-            turn.next_segment = False
-            turn.text = ""
-            turn.item = f"assistant:{native}:runtime:{self._acp.visit}:segment:{self._segment}"
-            self._segment += 1
-        turn.text += text
-        self.session.review_view.observe(
-            block("antigravity", native, turn.wire, turn.item, "assistant", None, turn.text),
-            retain=True, rendered=True,
-        )
+
+    def _observe_tool(self, turn: _Prompt, tool: str, update: dict[str, Any], raw: bytes) -> None:
+        view = self.session.review_view
+        previous, started = turn.tools.get(tool, (None, monotonic()))
+        facts = previous["step"] if previous else {}
+        status = update.get("status")
+        state: State = {"completed": "done", "failed": "failed", "cancelled": "stopped",
+                        "pending": "running", "in_progress": "running"}.get(
+                            status if isinstance(status, str) else "", facts.get("state", "running"))
+        label = update.get("title") or facts.get("object") or "tool call"
+        native_kind = update.get("kind")
+        verb = facts.get("verb") or _TOOL_VERBS.get(native_kind if isinstance(native_kind, str) else "", "call")
+        if label == "Run update_steps":
+            verb = "plan"
+        if previous is None and verb != "plan":
+            turn.next_segment = True
+        output = _object(update.get("rawOutput"))
+        body = output.get("stdout") or output.get("output") or update.get("content")
+        if isinstance(body, list):
+            body = "\n".join(content["text"] for part in map(_object, body)
+                             if isinstance((content := _object(part.get("content"))).get("text"), str))
+        if not isinstance(body, str):
+            body = previous["visibleText"] if previous and "body" in facts else ""
+        row = activity("antigravity", self.thread_id, turn.wire, f"{turn.wire}:tool:{tool}",
+                       "tool_call", verb, str(label), text=body, state=state,
+                       timestamp=update.get("timestamp"), observed=True)
+        new = row["step"]
+        if facts.get("at"):
+            new["at"] = facts["at"]
+        if "body" in new:
+            new["output"] = new["body"]
+        if type(exit_code := output.get("exitCode")) is int:
+            new["exit"] = exit_code
+            if exit_code:
+                new["state"] = "failed"
+        if type(duration := update.get("durationMs")) is int and duration >= 0:
+            new["took"] = {"millis": duration, "source": "provider"}
+        elif previous is not None:
+            new["took"] = {"millis": int((monotonic() - started) * 1000), "source": "observed"}
+        turn.tools[tool] = row, started
+        view.observe(row, retain=True, rendered=True, raw=raw)
 
     async def on_request(self, request: AcpRequest) -> None:
         if request.method != "session/request_permission":
@@ -494,7 +577,7 @@ class AntigravityWorker:
             tool = _object(subject.get("toolCall")) or subject
         tool_id = tool.get("toolCallId")
         cancelled = {"outcome": {"outcome": "cancelled"}}
-        options: dict[str, str] = {}
+        options: dict[str, tuple[str, str]] = {}
         offered = params.get("options")
         for option in map(_object, offered if isinstance(offered, list) else []):
             key, name = option.get("optionId"), option.get("name")
@@ -504,7 +587,7 @@ class AntigravityWorker:
             ):
                 if key in options:
                     raise ProtocolDefect("An ACP permission repeats an offered choice")
-                options[key] = name
+                options[key] = (name, option["kind"])
         if (
             not self._ready or request.repeated or params.get("sessionId") != self.thread_id
             or not isinstance(tool_id, str) or not tool_id or tool_id.startswith("interaction_")
@@ -513,19 +596,37 @@ class AntigravityWorker:
             await request.respond(cancelled)
             return
         title = params.get("title") if subject.get("type") == "command" else tool.get("title")
+        title = title if isinstance(title, str) and title else "tool approval"
         choices = tuple(options)
-        labels = " · ".join(f"{key} ({label})" for key, label in options.items())
-        choice, _ = await self.session.ask(
-            "approval", title if isinstance(title, str) else "", labels, choices.__contains__,
-            operation="request.answer", request_id=request.key, choices=choices,
-        )
+        labels = " · ".join(f"{key} ({label})" for key, (label, _) in options.items())
+        view = self.session.review_view
+        turn = self._prompt.wire if self._prompt and self._prompt.wire else f"session:{self._acp.visit}"
+        item = f"{turn}:request:{request.key}"
+        pending = activity("antigravity", self.thread_id, turn, item, "approval_request", "call", title,
+                           state="running", observed=True)
+        pending["step"]["requestId"] = request.key
+        view.observe(pending, retain=True, rendered=True, raw=request.raw)
+        state: State = "unknown"
         try:
-            _check_policy(self._settings, self._cwd, self._grant)
-        except (LaunchRefused, OSError):
-            await request.respond(cancelled)
-            raise ProtocolDefect("Antigravity launch authority changed") from None
-        await request.respond({"outcome": {"outcome": "selected", "optionId": choice}})
-        self.session.answer_submitted(request.key)
+            choice, _ = await self.session.ask(
+                "approval", title, labels, choices.__contains__,
+                operation="request.answer", request_id=request.key, choices=choices,
+            )
+            try:
+                _check_policy(self._settings, self._cwd, self._grant)
+            except (LaunchRefused, OSError):
+                await request.respond(cancelled)
+                raise ProtocolDefect("Antigravity launch authority changed") from None
+            await request.respond({"outcome": {"outcome": "selected", "optionId": choice}})
+            state = "done" if options[choice][1] == "allow_once" else "declined"
+            self.session.answer_submitted(request.key)
+        finally:
+            step = {k: v for k, v in pending["step"].items() if k != "requestId"}
+            view.observe({**pending, "step": {**step, "state": state}}, retain=True, rendered=True)
+        decision = activity("antigravity", self.thread_id, turn, item + "/decision", "approval_decision",
+                            "allow" if state == "done" else "deny", title, observed=True)
+        decision["step"]["actor"] = {"kind": "owner"}
+        view.observe(decision, retain=True, rendered=True)
 
     async def run(self, text: Input, admitted: Callable[[str, str], None], action: str) -> Outcome:
         if self.busy() or not self.connected:
@@ -546,13 +647,22 @@ class AntigravityWorker:
                 })
         turn = _Prompt(asyncio.get_running_loop().create_future() if self._version_two else None)
         self._prompt = turn
+        view = self.session.review_view
+        state: State = "unknown"
 
         def identify(native_id: int) -> None:
             turn.wire = f"acp:{self._acp.visit}:{native_id}"
+            if view.history is not None:
+                view.history.reserve_positions([turn.wire])
+            view.observe_turn(self.thread_id, {"id": turn.wire, "state": "running",
+                                              "model": self.model, "effort": self.effort})
 
-        def seal() -> None:
+        def seal(raw: bytes) -> None:
             if turn.idle is None:
                 turn.stream_closed = True
+            record = activity("antigravity", self.thread_id, turn.wire, turn.wire + "/result", "prompt_result",
+                              "sys", "prompt result", observed=True)
+            view.observe(record, retain=True, rendered=True, raw=raw)
 
         try:
             cursor = await asyncio.to_thread(begin_prompt, self._home / ".gemini", self.thread_id)
@@ -580,18 +690,18 @@ class AntigravityWorker:
                        else await asyncio.to_thread(prompt_outcome, cursor, stop))
             if outcome == "failed":
                 result = Outcome("failed", "provider_error")
-            elif outcome == "answered" and turn.item and not turn.tools:
+                state = "failed"
+            elif outcome == "answered" and turn.item and not any(
+                row["step"]["state"] == "running" and row["step"]["verb"] != "plan" for row, _ in turn.tools.values()
+            ):
                 result = Outcome("answered", answer=turn.text)
-                self.session.review_view.observe(
-                    block("antigravity", self.thread_id, turn.wire, turn.item, "assistant",
-                          hashlib.sha256(turn.text.encode()).hexdigest(), turn.text),
-                    retain=True, rendered=True,
-                )
+                state = "done"
             else:
                 await self._acp.close()
                 return Outcome("unknown", "provider_outcome_unconfirmed")
             self._last_result = action, turn.wire, result
             admitted(turn.wire, turn.wire)
+            view.observe_turn(self.thread_id, {"id": turn.wire, "state": state})
             return result
         except asyncio.CancelledError:
             await self._acp.close()
@@ -600,6 +710,19 @@ class AntigravityWorker:
             await self._acp.close()
             return Outcome("unknown", "provider_lost")
         finally:
+            if turn.item:
+                end = hashlib.sha256(turn.text.encode()).hexdigest() if state == "done" else None
+                row = typed_row(block("antigravity", self.thread_id, turn.wire, turn.item, "assistant", end, turn.text),
+                                "reply", {"state": state}, actor="agent", observed=True)
+                if turn.reply and (at := turn.reply["step"].get("at")):
+                    row["step"]["at"] = at
+                view.observe(row, retain=True, rendered=True)
+            for row, _ in turn.tools.values():
+                if row["step"]["state"] == "running":
+                    step = {**row["step"], "state": "failed" if state == "failed" else "unknown"}
+                    view.observe({**row, "step": step}, retain=True, rendered=True)
+            if view.history:
+                view.history.reserved_positions.pop(turn.wire, None)
             self._prompt = None
 
 
@@ -654,4 +777,6 @@ async def open_antigravity(
             raise LaunchRefused("provider_unavailable") from None
         if session.bind_native_view:
             session.bind_native_view(worker.thread_id)
+        if resume:
+            session.review_view.note_gap("native_history_unavailable")
         yield worker

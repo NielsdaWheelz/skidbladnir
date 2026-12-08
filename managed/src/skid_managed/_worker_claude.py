@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from math import ceil
 from pathlib import Path
 from threading import Event
@@ -61,6 +63,7 @@ from ._input_history import InputBindings, TimedInput
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._review_items import block as review_block
 from ._review_items import command_approval_heading, file_approval_heading
+from ._review_steps import State, activity, typed_row
 from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
 from ._worker_qualification import (
@@ -193,6 +196,8 @@ class ClaudeWorker:
         self.native_queue: set[str] = set()
         self.changed = asyncio.Event()
         self.streams: dict[str, dict[str, Any]] = {}
+        self.request_rows: dict[str, tuple[dict[str, Any], str, str]] = {}
+        self.hook_rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.portable_window: int | None = None
         self.portable_used: int | None = None
         self.last_assistant: dict[str, str] = {}
@@ -278,6 +283,11 @@ class ClaudeWorker:
         def closed(ident: str) -> None:
             guidance.decision_closed(ident)
             session.answer_closed(ident)
+            worker._settle_request_row(ident, "")
+
+        def submitted(ident: str, behavior: str) -> None:
+            guidance.decision_submitted(ident)
+            worker._settle_request_row(ident, behavior)
 
         checkout = cwd if fork_from or move_from is not None else None
         if move_from is not None:
@@ -303,7 +313,7 @@ class ClaudeWorker:
         thread = resume or empty_session_id or str(uuid4())
         from ._claude_permissions import session_choices
 
-        permissions = ClaudePermissionRequests(thread, guidance.decision_submitted, closed)
+        permissions = ClaudePermissionRequests(thread, submitted, closed)
 
         # SDK permissions fire for asks. A profile's allowed rules or explicit
         # bypass still govern its normal tools.
@@ -344,6 +354,10 @@ class ClaudeWorker:
             if name == "AskUserQuestion":
                 operation = f"request.answer.question.{scope}"
                 turn = work_id or await worker.tool_root(context.tool_use_id)
+                ask = permissions.tools.get(request_id)
+                if ask:
+                    worker._open_request_row(request_id, turn, work_id, "question",
+                                             "answer a question", ask.raw)
                 result = await _ask(
                     session,
                     command,
@@ -405,6 +419,8 @@ class ClaudeWorker:
             choices = ("allow once", *session_rules, "deny", "cancel turn")
             if init_tool:
                 choices = ("allow once", "deny")
+            if ask:
+                worker._open_request_row(request_id, root.id if root else "", work_id, "approval", heading, ask.raw)
             answer, note = await session.ask(
                 "approval",
                 "\n".join(
@@ -442,6 +458,9 @@ class ClaudeWorker:
                 )
 
             permissions.prepare_answer(request_id, enabled)
+            if request_id in worker.request_rows:
+                row, request_kind, _ = worker.request_rows[request_id]
+                worker.request_rows[request_id] = row, request_kind, answer
             if init is not None and init_tool and answer == "deny" and enabled():
                 init.denied = True
             if answer in ("deny", "cancel turn"):
@@ -1852,12 +1871,15 @@ class ClaudeWorker:
         try:
             await self._read_stream(guidance, permissions)
         except Exception:
-            self._show_output("provider connection lost")
+            self._show_output("provider connection lost", state="failed")
             self.session.review_view.note_gap("provider_connection_lost")
         else:
             self.session.review_view.note_gap("provider_connection_lost")
         finally:
             self.connected = False
+            self._end_hooks()
+            for request in tuple(self.request_rows):
+                self._settle_request_row(request, "")
             if self._root_observer is not None:
                 self._root_observer.cancel()
                 await asyncio.gather(self._root_observer, return_exceptions=True)
@@ -1887,10 +1909,10 @@ class ClaudeWorker:
                     # The journal can flush between the final result and EOF.
                     await self._save_deferred_replies(app, deferred, [], None)
                 finally:
-                    orphaned = [slot for slot in app.pending_reply_positions if slot.rsplit("/", 1)[0] in deferred]
+                    orphaned = [slot for slot in app.reserved_positions if slot.rsplit("/", 1)[0] in deferred]
                     if orphaned:
                         for slot in orphaned:
-                            del app.pending_reply_positions[slot]
+                            del app.reserved_positions[slot]
                         self.session.review_view.note_gap("provider_projection_unverified")
 
     async def _consume_stream(
@@ -1919,6 +1941,7 @@ class ClaudeWorker:
                     and not message.get("agent_id") and text
                 ):
                     self.prompt_suggestion = (suggestion_root, text)
+                await self._display(message, [suggestion_root] if suggestion_root else [], "")
                 continue
             if kind == "user" and not message.get("isReplay"):
                 guidance.tool_result(message)
@@ -2054,7 +2077,7 @@ class ClaudeWorker:
                             if row["source"]["itemKind"] == "assistant"
                         ]
                         if rows:
-                            app.reserve_reply_positions([r["id"] for r in rows])
+                            app.reserve_positions([r["id"] for r in rows])
                             deferred.setdefault(item, (native_message.get("id"), rows))
             if (kind == "result" and not nested and not message.get("isReplay") and deferred
                     and app is not None and app.native == self.thread_id):
@@ -2157,7 +2180,7 @@ class ClaudeWorker:
     ) -> str | None:
         # After a tool round, an assistant callback may precede its journal entry.
         try:
-            canonical = await asyncio.to_thread(self.history.observed_replies, tuple(app.pending_reply_positions))
+            canonical = await asyncio.to_thread(self.history.observed_replies, tuple(app.reserved_positions))
         except _INIT_JOURNAL_ERRORS:
             canonical = []
             self.session.review_view.note_gap("provider_projection_unverified")
@@ -2176,11 +2199,11 @@ class ClaudeWorker:
                     located.append((row, "live"))
         retained = {}
         for row, origin in located:
-            if row["id"] in app.pending_reply_positions:
+            if row["id"] in app.reserved_positions:
                 if isinstance(row, _reply_figures.ReplyMarkdown):
                     row.completed_here = True
                 self.session.review_view.observe(row, retain=True, history_origin=origin)
-                if row["id"] not in app.pending_reply_positions:
+                if row["id"] not in app.reserved_positions:
                     retained[row["id"]] = row
         projected = None
         projected_root = echoes[0] if len(echoes) == 1 else None
@@ -2202,10 +2225,10 @@ class ClaudeWorker:
                 if all(part and part["source"]["turn"] == projected_root for part in parts):
                     projected = "\n".join(part["visibleText"] for part in parts if part)
         # A native rewind definitively retires its observed slots.
-        for slot in tuple(app.pending_reply_positions):
+        for slot in tuple(app.reserved_positions):
             if slot.rsplit("/", 1)[0] in self.history.removed:
-                del app.pending_reply_positions[slot]
-        remaining = {slot.rsplit("/", 1)[0] for slot in app.pending_reply_positions}
+                del app.reserved_positions[slot]
+        remaining = {slot.rsplit("/", 1)[0] for slot in app.reserved_positions}
         for item in deferred.keys() - remaining:
             del deferred[item]
         return projected
@@ -2311,8 +2334,53 @@ class ClaudeWorker:
                 elif not self.attention or self.attention["kind"] == "work_failure":
                     self.attention = {"kind": "work_failure", "reason": "provider_failed"}
 
-    def _show_output(self, text: str, work_id: str = "") -> None:
-        self.session.review_view.observe_output("claude", self.thread_id, work_id, text)
+    def _show_output(self, text: str, work_id: str = "", *, state: State = "done") -> None:
+        item = "notice:" + str(uuid4())
+        turn = work_id or (self.root.id if self.root else item)
+        row = activity("claude", self.thread_id, turn, item, "worker_notice", "sys",
+                       text.partition("\n")[0], text=text, state=state, observed=True)
+        if work_id:
+            row["workId"] = work_id
+        self.session.review_view.observe(row, retain=True, rendered=True)
+
+    def _end_hooks(self, scope: str = "") -> None:
+        for key, row in tuple(self.hook_rows.items()):
+            if scope and key[0] != scope:
+                continue
+            del self.hook_rows[key]
+            self.session.review_view.observe(
+                {**row, "step": {**row["step"], "state": "unknown"}}, retain=True, rendered=True,
+            )
+
+    def _open_request_row(self, request: str, turn: str, work: str, kind: str,
+                          heading: str, raw: bytes | None) -> None:
+        item = "request:" + request
+        row = activity("claude", self.thread_id, work or turn or item, item, kind + "_request",
+                       "call", heading, state="running", observed=True)
+        row["step"]["requestId"] = request
+        if work:
+            row["workId"] = work
+        self.request_rows[request] = row, kind, ""
+        self.session.review_view.observe(row, retain=True, rendered=True, raw=raw)
+
+    def _settle_request_row(self, request: str, behavior: str) -> None:
+        entry = self.request_rows.pop(request, None)
+        if entry is None:
+            return
+        row, kind, choice = entry
+        step = {k: v for k, v in row["step"].items() if k != "requestId"}
+        step["state"] = "done" if behavior == "allow" else "declined" if behavior == "deny" else "unknown"
+        view = self.session.review_view
+        view.observe({**row, "step": step}, retain=True, rendered=True)
+        if not behavior:
+            return
+        verb = "answer" if kind == "question" else "allow" if behavior == "allow" else "deny"
+        decision = activity("claude", self.thread_id, row["source"]["turn"], row["id"] + "/decision",
+                            "request_decision", verb, step["object"], text=choice, observed=True)
+        decision["step"]["actor"] = {"kind": "author"}
+        if work := row.get("workId"):
+            decision["workId"] = work
+        view.observe(decision, retain=True, rendered=True)
 
     async def command_response(
         self, name: str, argument: str, operation: str, timeout: float = _STEER_CUSTODY_SECONDS,
@@ -2369,6 +2437,8 @@ class ClaudeWorker:
         self, message: dict[str, Any], echoes: list[str], owner: str, projected_final: str | None = None
     ) -> None:
         kind, item = message.get("type"), message.get("uuid")
+        raw = getattr(message, "raw", None)
+        stamp = message.get("timestamp")
         agent = message.get("agent_id")
         if owner and isinstance(agent, str) and self.tasks.agent_owners.get(agent) == owner:
             turn = agent
@@ -2394,6 +2464,8 @@ class ClaudeWorker:
                     )
                     if owner:
                         row["workId"] = owner
+                    typed_row(row, "reply", {"state": "running"}, actor="child" if owner else "agent",
+                              timestamp=stamp, observed=True)
                     self.streams[scope] = row
             elif event.get("type") == "content_block_delta":
                 delta = event.get("delta") or {}
@@ -2405,6 +2477,8 @@ class ClaudeWorker:
             self.streams.pop(scope, None)
             if _private_assistant(message):
                 return  # The diagnostic action projects this private output separately.
+        if not item and kind not in ("assistant", "user"):
+            item = "event:" + hashlib.sha256(raw or json.dumps(message, sort_keys=True).encode()).hexdigest()
         if not item:
             return
         if kind in ("assistant", "user"):
@@ -2429,32 +2503,45 @@ class ClaudeWorker:
                     call for (source, call), (name, _) in self.figure_calls.items()
                     if source == scope and name == "Write"
                 } if kind == "user" else (),
+                timestamp=stamp,
+                observed=True,
             ):
                 if owner:
                     row["workId"] = owner
+                    row["step"]["actor"] = {"kind": "child"}
                 item_kind = row["source"]["itemKind"]
-                if kind == "assistant" and item_kind == "tool_use" and isinstance(content, list):
+                if kind == "assistant" and item_kind in ("tool_use", "server_tool_use") and isinstance(content, list):
                     part = content[int(row["id"].rsplit("/", 1)[1])]
-                    if isinstance(call := part.get("id"), str):
-                        self.figure_calls[scope, call] = part["name"], row
+                    if isinstance(call := part.get("id"), str) and isinstance(name := part.get("name"), str):
+                        self.figure_calls[scope, call] = name, row
+                if (item_kind == "tool_result" or item_kind.endswith("_tool_result")) and view:
+                    call = row["step"]["id"]
+                    pending = self.figure_calls.get((scope, call))
+                    if pending and pending[1]["source"]["turn"] == turn:
+                        name, original = pending
+                        self.figure_calls.pop((scope, call))
+                        result = row["step"]
+                        result["verb"] = original["step"]["verb"]
+                        step = {**original["step"], "state": result["state"]}
+                        step.update({key: result[key] for key in ("exit", "took", "count") if key in result})
+                        start, end = step.get("at", {}), result.get("at", {})
+                        if "took" not in step and start.get("source") == end.get("source") and "value" in start and "value" in end:
+                            duration = datetime.fromisoformat(end["value"]) - datetime.fromisoformat(start["value"])
+                            if duration.total_seconds() >= 0:
+                                step["took"] = {"millis": int(duration.total_seconds() * 1000), "source": start["source"]}
+                        finished = {**original, "step": step}
+                        outputs = tool_outputs(content, message.get("tool_use_result"))
+                        if call in outputs:
+                            finished = tool_figure(finished, name, call, outputs[call]) or finished
+                        view.observe(finished, retain=True, rendered=True)
                 rendered = item_kind != "user" and not message.get("isReplay")
                 if isinstance(row, _reply_figures.ReplyMarkdown) and row.files:
                     row.completed_here = rendered and not (owner or agent or message.get("parent_tool_use_id"))
                 if rendered and item_kind == "assistant":
                     texts.append(row["visibleText"])
                 if view:
-                    view.observe(row, retain=bool(owner), rendered=rendered)
+                    view.observe(row, retain=True, rendered=rendered, raw=raw)
             if kind == "user" and isinstance(content, list):
-                outputs = tool_outputs(content, message.get("tool_use_result"))
-                for part in content:
-                    if not isinstance(part, dict) or not isinstance(call := part.get("tool_use_id"), str):
-                        continue
-                    pending = self.figure_calls.pop((scope, call), None)
-                    if pending and view and call in outputs:
-                        name, original = pending
-                        if original["source"]["turn"] == turn:
-                            if figure := tool_figure(original, name, call, outputs[call]):
-                                view.observe(figure, retain=bool(owner))
                 self.sent_calls.difference_update(
                     p["tool_use_id"] for p in content if isinstance(p, dict) and "tool_use_id" in p
                 )
@@ -2464,23 +2551,28 @@ class ClaudeWorker:
         if kind == "result":
             if message.get("isReplay"):
                 return
-            self.figure_calls = {key: row for key, row in self.figure_calls.items() if key[0] != scope}
+            for key, (_, started) in tuple(self.figure_calls.items()):
+                if key[0] == scope:
+                    del self.figure_calls[key]
+                    step = {**started["step"], "state": "unknown"}
+                    if view:
+                        view.observe({**started, "step": step}, retain=True, rendered=True)
             work_id = owner or turn or ""
             self.mcp_app_calls = {call: pending for call, pending in self.mcp_app_calls.items() if pending[0] != turn}
             self.streams.pop(scope, None)
+            self._end_hooks(scope)
             index = message.get("result_index")
             if type(index) is int and not owner:
                 if self.result_index is not None and index > self.result_index + 1 and view:
                     view.note_gap("provider_projection_unverified")
                     self._show_output(
-                        f"claude omitted {index - self.result_index - 1} result(s)", work_id
+                        f"claude omitted {index - self.result_index - 1} result(s)", owner, state="failed"
                     )
                 self.result_index = index
             private_output = message.get("local_command") == "heapdump"
             answer = None if private_output else message.get("result")
             previous = self.last_assistant.pop(scope, None)
-            if isinstance(answer, str) and answer and answer != previous and answer != projected_final:
-                self._show_output(answer, work_id)
+            unexpected = answer if isinstance(answer, str) and answer != previous and answer != projected_final else ""
             reason = message.get("terminal_reason")
             subtype = message.get("subtype")
             if not private_output and (
@@ -2500,8 +2592,9 @@ class ClaudeWorker:
                         and value not in details
                     ):
                         details.append(value)
-                detail = " · ".join(details)
-                self._show_output(detail, work_id)
+                summary = " · ".join(details)
+            else:
+                summary = "turn usage"
             # Streaming result usage covers the main turn. The per-model breakdown
             # and estimated cost are running totals and include child agents.
             shown = {
@@ -2516,46 +2609,36 @@ class ClaudeWorker:
                 )
                 if message.get(key) is not None
             }
-            if shown and view and turn and isinstance(item, str):
+            if not private_output and view and isinstance(item, str):
                 usage = shown.get("main_turn_usage")
                 incoming = usage.get("input_tokens") if isinstance(usage, dict) else None
                 outgoing = usage.get("output_tokens") if isinstance(usage, dict) else None
-                summary = (
-                    f"tokens · {incoming:,} in · {outgoing:,} out"
-                    if type(incoming) is int and type(outgoing) is int
-                    else "token usage"
-                )
-                row = review_block(
-                    "claude", self.thread_id, turn, item + "/usage", "usage", None, summary
-                )
+                failed = bool(reason and reason != "completed" or message.get("is_error") or subtype != "success")
+                if not failed and type(incoming) is int and type(outgoing) is int:
+                    summary = f"tokens · {incoming:,} in · {outgoing:,} out"
+                row = activity("claude", self.thread_id, turn or work_id or item, item + "/usage", "usage",
+                               "sys", summary, text=unexpected, state="failed" if failed else "done",
+                               timestamp=stamp, observed=True)
+                if type(duration := shown.get("duration_ms")) is int and duration >= 0:
+                    row["step"]["took"] = {"millis": duration, "source": "provider"}
+                if not owner and turn:
+                    usage = {key: count for key, count in (("input", incoming), ("output", outgoing))
+                             if type(count) is int and count >= 0}
+                    view.observe_turn(self.thread_id, {"id": turn, **({"usage": usage} if usage else {})})
                 if owner:
                     row["workId"] = owner
-                if view.history is not None:
-                    view.history.retain_detail(row, json.dumps(shown, indent=2))
-                view.observe(row, retain=True)
+                view.observe(row, retain=True, rendered=True, raw=raw)
             return
         subtype = message.get("subtype")
-        if not owner and not (
-            kind == "system"
-            and not (agent or message.get("parent_tool_use_id"))
-            and subtype
-            in ("status", "compact_boundary", "hook_started", "hook_progress", "hook_response")
-        ):
-            return
-        if not view:
+        if not view or message.get("isReplay"):
             return
         status = (message.get("patch") or {}).get("status") or message.get("status")
         description = message.get("summary") or message.get("description")
-        if not owner and subtype == "status" and status == "requesting" and not description:
-            # A completed turn must not leave a transient status in the transcript.
-            if view.history and turn and isinstance(item, str) and not message.get("isReplay"):
-                row = review_block("claude", self.thread_id, turn, item, "status", None, status)
-                view.history.observe(row)
-            return
         if subtype == "compact_boundary":
-            if not message.get("isReplay"):
-                row = compaction_block(self.thread_id, item)
-                view.observe(row, retain=True, rendered=True)
+            row = compaction_block(self.thread_id, item)
+            typed_row(row, "step", {"verb": "sys", "object": "conversation compacted"}, actor="harness",
+                      timestamp=stamp, observed=True)
+            view.observe(row, retain=True, rendered=True, raw=raw)
             return
         elif subtype in ("hook_started", "hook_progress", "hook_response"):
             stdout, stderr = message.get("stdout"), message.get("stderr")
@@ -2591,8 +2674,30 @@ class ClaudeWorker:
             )
         if not description and status:
             description = str(status)
-        if isinstance(description, str) and description and not message.get("isReplay"):
-            self._show_output(description, owner or turn or "")
+        name = str(subtype or kind or "unknown record")
+        hook = message.get("hook_id") if subtype in ("hook_started", "hook_progress", "hook_response") else None
+        if not isinstance(hook, str) or not hook:
+            hook = ""
+        previous = self.hook_rows.get((scope, hook)) if hook else None
+        if hook:
+            item = "hook:" + hook
+            name = "hook"
+        running = bool(hook) and subtype != "hook_response"
+        state = "failed" if message.get("is_error") or message.get("outcome") == "error" else "running" if running else "done"
+        row = activity("claude", self.thread_id, (previous or {}).get("source", {}).get("turn") or turn or item,
+                       item, name,
+                       "sys" if kind in ("system", "command_lifecycle", "prompt_suggestion", "rate_limit_event") else "other",
+                       str(message.get("hook_name") or name.replace("_", " ")), text=description if isinstance(description, str) else "",
+                       state=state, timestamp=stamp, observed=True)
+        if owner:
+            row["workId"] = owner
+        if previous and (at := previous["step"].get("at")):
+            row["step"]["at"] = at
+        if running:
+            self.hook_rows[scope, hook] = row
+        elif hook:
+            self.hook_rows.pop((scope, hook), None)
+        view.observe(row, retain=True, rendered=True, raw=raw)
         for child in message.get("workflow_progress", []):
             if child.get("type") != "workflow_agent" or type(child.get("index")) is not int:
                 continue
@@ -2610,15 +2715,9 @@ class ClaudeWorker:
             ]
             if not parts:
                 continue
-            row = review_block(
-                "claude",
-                self.thread_id,
-                child_id,
-                f"{workflow_member_id(owner, child['index'])}/attempt/{attempt}",
-                "status",
-                None,
-                "\n".join(parts),
-            )
+            row = activity("claude", self.thread_id, child_id,
+                           f"{workflow_member_id(owner, child['index'])}/attempt/{attempt}",
+                           "status", "ask", "workflow member", text="\n".join(parts), observed=True)
             row["workId"] = child_id
             view.observe(row, retain=True)
 

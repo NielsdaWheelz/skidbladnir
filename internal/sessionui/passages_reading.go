@@ -133,8 +133,14 @@ func (p *passageView) useReadingButton(b readingButton) tea.Cmd {
 	case "step":
 		p.toggleEntry(transcriptPos{block: b.block, place: linePlace})
 		return nil
-	case "output":
-		p.toggleEntry(transcriptPos{block: b.block, place: bytesPlace})
+	case "request":
+		if row.Step != nil {
+			for _, q := range p.pageInteractions() {
+				if q.RequestID == row.Step.RequestID && p.latest.Epoch == b.scope.epoch {
+					return p.openLedgerDetail(&q, ledgerInput)
+				}
+			}
+		}
 		return nil
 	}
 	if b.key == "t" {
@@ -164,9 +170,7 @@ func (p *passageView) paintReadingActions(bottom int, stage func(int, string)) i
 		}
 		actions = []readingAction{{"c", "copy"}, {"q", "quote"}, {"a", "collect quote"}}
 	} else {
-		if p.selectedDetailBlock() != nil {
-			actions = append(actions, readingAction{"d", "inspect"})
-		}
+		actions = append(actions, readingAction{"i", "inspect"})
 		if p.selectedPrompt() != nil {
 			actions = append(actions, readingAction{"e", "edit from here"})
 		}
@@ -216,34 +220,67 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 	if p.focus != passageConversation || p.window.WorkInspection != nil {
 		return false, nil
 	}
+	b := &p.book
+	prefix := b.prefix
+	b.prefix = 0
+	if prefix != 0 && (key == "f" || key == "u") {
+		dir := 1
+		if prefix == '[' {
+			dir = -1
+		}
+		match := findFailure
+		if key == "u" {
+			match = findPrompt
+		}
+		return true, p.findMessage(b.page, b.caret.block+dir, dir, match)
+	}
 	switch key {
-	case "up", "down":
-		dir := -1
-		if key == "down" {
-			dir = 1
+	case "[", "]":
+		b.prefix = key[0]
+		return true, nil
+	case "1", "2", "3", "4":
+		b.depth = ledgerDepth(key[0] - '0')
+		clear(b.folds)
+		clear(b.bodies)
+		p.reflowLedger(b.caret, true)
+		return true, nil
+	case "up", "down", "left", "right", "shift+up", "shift+down", "shift+left", "shift+right":
+		p.moveCaret(key)
+		return true, nil
+	case "space":
+		p.toggleEntry(b.caret)
+		return true, nil
+	case "c", "y", "q", "a":
+		if b.anchor != b.caret && p.copy != "" {
+			if key == "c" || key == "y" {
+				return true, p.copyText()
+			}
+			return true, p.sealSelection(key == "q")
 		}
-		return true, p.findMessage(p.window, p.book.caret.block+dir, dir, false)
-	case "c", "q", "a":
-		if p.book.anchor == p.book.caret || p.copy == "" {
-			return false, nil
+		if key == "y" || key == "q" {
+			return true, p.ledgerRowText(key == "q")
 		}
-		if key == "c" {
-			return true, p.copyText()
+		return false, nil
+	case "enter":
+		if b.anchor != b.caret {
+			return true, p.saveSelection()
 		}
-		return true, p.sealSelection(key == "q")
-	case "t", "enter":
-		if key == "enter" && (p.book.caret.place != changesPlace || p.book.anchor != p.book.caret) {
-			return false, nil
+		if b.caret.place != changesPlace {
+			if block := p.selectedLiveBlock(); block != nil && block.Step != nil && block.Step.Verb == api.ReviewAsk && block.Step.Child != "" && p.latest.Target != nil {
+				return true, p.inspectTask(*p.latest.Target, p.latest.Epoch, block.Step.Child)
+			}
+			return true, p.openLedgerDetail(nil, ledgerOutput)
 		}
-		if key == "enter" && (p.book.caret.block >= len(p.book.entries) || !p.book.entries[p.book.caret.block].changes) {
-			return false, nil
-		}
-		if b := p.selectedLiveBlock(); b != nil {
-			if turn, ok := recordedTurn(p.window, *b); ok {
+		fallthrough
+	case "t":
+		if block := p.selectedLiveBlock(); block != nil {
+			if turn, ok := recordedTurn(p.window, *block); ok {
 				return true, p.openPassageDiff("edits", turn)
 			}
 		}
 		return true, nil
+	case "i":
+		return true, p.openLedgerDetail(nil, ledgerInput)
 	case "d":
 		return true, p.openDetail()
 	case "e":
@@ -261,6 +298,37 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 	return false, nil
 }
 
+func (p *passageView) ledgerRowText(quote bool) tea.Cmd {
+	area := p.regionRows()
+	if len(area) == 0 {
+		return nil
+	}
+	b := &p.book
+	r := area[regionIndex(area, b.caret)]
+	lo, hi := r.body.bounds()
+	if lo < 0 {
+		if quote {
+			p.fail("open the row to select its source text")
+			return nil
+		}
+		var content strings.Builder
+		for _, part := range r.head {
+			content.WriteString(part.text)
+		}
+		if r.outcome != "" {
+			content.WriteString(" · " + r.outcome)
+		}
+		return p.browser.status.copy(p.ctx, strings.TrimSpace(content.String()), "row")
+	}
+	if !quote {
+		block := b.page.Blocks[r.at.block]
+		return p.browser.status.copy(p.ctx, block.VisibleText[lo:hi], "row")
+	}
+	b.anchor, b.caret, b.verified = r.at, transcriptPos{r.at.block, bytesPlace, hi}, nil
+	p.copy = b.selectedText()
+	return p.sealSelection(true)
+}
+
 func (p *passageView) focusMessage(previousUser bool) tea.Cmd {
 	if p.window.WorkInspection != nil {
 		if !previousUser {
@@ -276,14 +344,38 @@ func (p *passageView) focusMessage(previousUser bool) tea.Cmd {
 	} else if len(p.rows) > 0 {
 		start = p.rows[len(p.rows)-1].at.block
 	}
-	return p.findMessage(page, start, -1, previousUser)
+	match := findTalk
+	if previousUser {
+		match = findPrompt
+	}
+	return p.findMessage(page, start, -1, match)
 }
 
-func messageIndex(blocks []api.ReviewBlock, start, dir int, user bool, skip api.ReviewSource) int {
+type readingMatch uint8
+
+const (
+	findTalk readingMatch = iota
+	findPrompt
+	findFailure
+)
+
+func messageIndex(blocks []api.ReviewBlock, start, dir int, match readingMatch, skip api.ReviewBlock) int {
 	for i := start; i >= 0 && i < len(blocks); i += dir {
 		b := blocks[i]
-		if b.Source != skip && b.Source.Kind == "item" && (b.Source.IsPrompt() || !user && b.Source.IsReply()) {
-			return i
+		switch match {
+		case findTalk:
+			if b.Source != skip.Source && (isStrip(b) || reply(b)) {
+				return i
+			}
+		case findPrompt:
+			if isStrip(b) && b.Source != skip.Source {
+				return i
+			}
+		case findFailure:
+			if b.Step != nil && b.Step.State == api.ReviewFailed &&
+				(skip.Step == nil || b.Step.ID != skip.Step.ID || b.Source.Turn != skip.Source.Turn || b.Source.NativeThread != skip.Source.NativeThread) {
+				return i
+			}
 		}
 	}
 	return -1
@@ -294,21 +386,25 @@ func (p *passageView) selectMessage(page api.ReviewPage, i int) {
 		p.showPage(page, false)
 	}
 	b := &p.book
-	pos := transcriptPos{i, bytesPlace, 0}
-	e := b.entries[i]
-	if e.work && e.over {
-		b.folds[b.page.Blocks[e.stretch].ID] = true
-		b.laid = nil
-	}
-	area := p.regionRows()
-	if len(area) == 0 {
+	selected := page.Blocks[i]
+	i = slices.IndexFunc(b.page.Blocks, func(v api.ReviewBlock) bool {
+		return v.Source == selected.Source && v.ID == selected.ID
+	})
+	if i < 0 {
 		return
 	}
-	index := regionIndex(area, pos)
-	for index < len(area)-1 && area[index].spacer {
-		index++
+	place := bytesPlace
+	if reply(selected) {
+		i, place = b.entries[i].turn.header, foldPlace
+	} else if e := b.entries[i]; e.step != nil {
+		i, place = e.step.first, linePlace
 	}
-	pos = area[index].at
+	area := p.regionRows()
+	if len(area) == 0 || i < 0 {
+		return
+	}
+	index := regionIndex(area, transcriptPos{i, place, 0})
+	pos := area[index].at
 	top := regionIndex(area, b.top)
 	if p.follow && len(p.rows) > 0 {
 		top = regionIndex(area, p.rows[0].at)
@@ -332,13 +428,13 @@ type readingMessageResult struct {
 	err     error
 }
 
-func (p *passageView) findMessage(page api.ReviewPage, start, dir int, user bool) tea.Cmd {
+func (p *passageView) findMessage(page api.ReviewPage, start, dir int, match readingMatch) tea.Cmd {
 	cancel := p.cancelSeek()
-	var skip api.ReviewSource
-	if p.focus == passageConversation && p.book.caret.block >= 0 && p.book.caret.block < len(p.book.page.Blocks) && !user {
-		skip = p.book.page.Blocks[p.book.caret.block].Source
+	var skip api.ReviewBlock
+	if p.focus == passageConversation && p.book.caret.block >= 0 && p.book.caret.block < len(p.book.page.Blocks) {
+		skip = p.book.page.Blocks[p.book.caret.block]
 	}
-	if i := messageIndex(page.Blocks, start, dir, user, skip); i >= 0 {
+	if i := messageIndex(page.Blocks, start, dir, match, skip); i >= 0 {
 		p.selectMessage(page, i)
 		return cancel
 	}
@@ -370,7 +466,7 @@ func (p *passageView) findMessage(page api.ReviewPage, start, dir int, user bool
 			if dir > 0 {
 				from, next = 0, result.page.NewerCursor
 			}
-			result.index = messageIndex(result.page.Blocks, from, dir, user, skip)
+			result.index = messageIndex(result.page.Blocks, from, dir, match, skip)
 			if result.index >= 0 || next == "" {
 				return result
 			}

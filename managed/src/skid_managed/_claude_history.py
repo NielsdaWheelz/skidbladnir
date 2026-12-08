@@ -37,7 +37,7 @@ from ._review_items import (
     tool_content,
     visible_text,
 )
-from ._review_steps import claude_step
+from ._review_steps import ProviderRecord, activity, claude_step, typed_row
 from ._workflow_output import CLAUDE_SENT_MESSAGE
 from .errors import SessionMismatch
 
@@ -330,31 +330,35 @@ def content_blocks(
     write_calls: Collection[str] = (),
     declined: bool = False,
     outputs: dict[str, object] | None = None,
+    timestamp: object = None,
+    observed: bool = False,
 ) -> list[dict[str, Any]]:
     """Use the same provider row and content indices in the journal and live reader."""
     parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
     result = []
     for i, part in enumerate(parts):
-        if not isinstance(part, dict):
-            continue
+        part = part if isinstance(part, dict) else {}
         kind = part.get("type")
+        if not isinstance(kind, str):
+            kind = "untyped content"
+        display_only = False
         if kind == "text":
             text, kind = part.get("text"), role
-        elif kind == "tool_result":
+        elif kind == "tool_result" or kind.endswith("_tool_result"):
             if sent_calls and part.get("tool_use_id") in sent_calls and not part.get("is_error"):
                 published = _sent_message.published_block(
                     "claude", thread, turn, f"{item}/{i}", item, part.get("content")
                 )
                 if published is not None:
-                    result.append(published)
+                    result.append(typed_row(published, "step", {"verb": "call", "object": "published reply"}, actor="agent", timestamp=timestamp))
                     continue
-            text = tool_content(part.get("content"))
+            display_only = kind != "tool_result"
+            text = tool_content(part.get("content")) or kind.replace("_", " ")
             if part.get("is_error"):
                 text = f"error\n{text}"
         elif kind in ("tool_use", "server_tool_use"):
-            if part.get("name") == CLAUDE_SENT_MESSAGE:
-                continue
-            text = f"{part['name']}\n{display_json(part.get('input'))}"
+            display_only = part.get("name") == CLAUDE_SENT_MESSAGE
+            text = f"{part.get('name') or 'unnamed tool'}\n{display_json(part.get('input'))}"
         elif kind == "thinking":
             text = part.get("thinking")
         elif kind == "redacted_thinking":
@@ -363,8 +367,8 @@ def content_blocks(
             title = part.get("title")
             text = f"[{kind}: {title}]" if isinstance(title, str) and title else f"[{kind}]"
         else:
-            continue
-        if isinstance(text, str) and text:
+            text, display_only = kind, True
+        if isinstance(text, str):
             row = block("claude", thread, turn, f"{item}/{i}", kind, cutoff, text)
             if kind == "tool_use" and outputs and isinstance(call := part.get("id"), str):
                 if call in outputs:
@@ -376,23 +380,30 @@ def content_blocks(
                 row = _reply_figures.assistant(row, text)
                 if lines := commands(text):
                     row["shellLines"] = lines
-            if step := claude_step(part, row["id"], row["visibleText"]):
-                row["step"] = step
-            result.append(row)
+            if kind in ("user", "assistant"):
+                result.append(typed_row(row, "prompt" if kind == "user" else "reply", {},
+                                        actor="author" if kind == "user" else "agent",
+                                        timestamp=timestamp, observed=observed))
+            else:
+                facts = claude_step(part, row["id"], row["visibleText"], archived=bool(cutoff),
+                                    result=tool_result if len(parts) == 1 else None)
+                result.append(typed_row(row, "step", facts, actor="agent", timestamp=timestamp,
+                                        observed=observed, display_only=display_only))
         if kind == "tool_use" and part.get("name") == "ExitPlanMode":
             if plan := proposed_plan(part.get("input")):
                 result.append(
-                    ProposedPlan(
+                    typed_row(ProposedPlan(
                         block("claude", thread, turn, f"{item}/plan-{i}", "proposed_plan", cutoff, plan),
                         plan,
-                    )
+                    ), "step", {"verb": "plan", "object": "proposed plan"}, actor="agent",
+                              timestamp=timestamp, observed=observed)
                 )
     tool_ids = [p.get("tool_use_id") for p in parts if isinstance(p, dict) and p.get("type") == "tool_result"]
     if declined:
         row = block("claude", thread, turn, f"{item}/diff", "file_change", cutoff, "File edit declined")
-        if len(tool_ids) == 1 and tool_ids[0]:
-            row["step"] = {"id": tool_ids[0]}
-        result.append(row)
+        result.append(typed_row(row, "step", {"id": tool_ids[0] if len(tool_ids) == 1 else row["id"],
+                                               "verb": "edit", "state": "declined"},
+                                actor="agent", timestamp=timestamp, observed=observed))
     elif (
         isinstance(tool_result, dict)
         and isinstance(path := tool_result.get("filePath"), str)
@@ -445,9 +456,9 @@ def content_blocks(
         span = {"startByte": len(head.encode()), "endByte": len(row["visibleText"].encode())}
         if os.path.isabs(path) and body and row["visibleText"].startswith(head) and span["endByte"] > span["startByte"]:
             row["codeFiles"] = [{**span, "path": path, **({"plainSide": "new"} if created else {})}]
-        if tool_ids[0]:
-            row["step"] = {"id": tool_ids[0], "body": span, "added": added, "removed": removed}
-        result.append(row)
+        result.append(typed_row(row, "step", {"id": tool_ids[0] or row["id"], "verb": "edit", "object": path,
+                                               "body": span, "diff": span, "added": added, "removed": removed},
+                                actor="agent", timestamp=timestamp, observed=observed))
     return result
 
 
@@ -879,6 +890,8 @@ class ClaudeHistory:
                 and addr["type"] not in ("user", "assistant")
                 or addr["isMeta"]
             ):
+                if addr["type"] in ("system", "progress", "attachment"):
+                    review.append({**addr, "turn": root or addr["uuid"]})
                 continue
             if addr["starts"]:
                 root = addr["uuid"]
@@ -1555,9 +1568,29 @@ class ClaudeHistory:
         committed_images: tuple[PartDigest, ...] | None = None,
     ) -> list[dict[str, Any]]:
         stream.seek(addr["offset"])
-        row = json.loads(stream.readline())
+        raw = stream.readline()
+        row = json.loads(raw)
         if row.get("uuid") != addr["uuid"] or row.get("sessionId") != self.thread:
             raise SessionMismatch("The native Claude item changed")
+        projected = self._project_blocks(stream, addr, row, expected_digest, committed_images)
+        for index, block in enumerate(projected):
+            if "step" not in block:
+                typed_row(block, "step", {"verb": "sys", "object": block["visibleText"].partition("\n")[0]},
+                          actor="harness", timestamp=addr.get("timestamp"))
+            if type(block) is dict:
+                projected[index] = ProviderRecord(block, raw)
+            else:
+                block.raw = raw
+        return projected
+
+    def _project_blocks(
+        self,
+        stream: BinaryIO,
+        addr: dict[str, Any],
+        row: dict[str, Any],
+        expected_digest: str | None,
+        committed_images: tuple[PartDigest, ...] | None,
+    ) -> list[dict[str, Any]]:
         if addr.get("compaction"):
             return [compaction_block(self.thread, addr["uuid"])]
         if addr.get("away_summary"):
@@ -1616,6 +1649,13 @@ class ClaudeHistory:
             if not isinstance(text, str) or not text:
                 return []
             return [command_block(self.thread, addr["turn"], addr["uuid"], text)]
+        if addr["type"] not in ("user", "assistant"):
+            kind = row.get("subtype") or addr["type"]
+            value = row.get("content") or row.get("summary") or row.get("description")
+            return [activity("claude", self.thread, addr["turn"], addr["uuid"], str(kind),
+                             "sys" if addr["type"] in ("system", "progress") else "other",
+                             str(kind).replace("_", " "), text=value if isinstance(value, str) else "",
+                             timestamp=addr.get("timestamp"))]
         content = row["attachment"]["prompt"] if addr["steer"] else row["message"].get("content")
         if expected_digest is not None:
             observed = claude_input_digest(content)
@@ -1684,6 +1724,7 @@ class ClaudeHistory:
             write_calls=write_calls,
             declined=declined,
             outputs=outputs,
+            timestamp=addr.get("timestamp"),
         )
 
     def page(

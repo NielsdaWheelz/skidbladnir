@@ -98,7 +98,7 @@ internal class Reading(val blocks: List<ReviewBlock>) {
             val from = (minOf(start, end) - w.start).coerceIn(0, words.length)
             val to = (maxOf(start, end) - w.start).coerceIn(0, words.length)
             if (from == to) return@mapNotNull null
-            if (!w.block.sealed || w.block.source.word("kind") != "item" || w.block.source.word("displayOnly") == "true") return null
+            if (!w.block.sealed || w.block.source.word("kind") != "item" || (w.block.source.word("displayOnly") == "true" || w.block.source.word("exportOnly") == "true")) return null
             val first = snapToGrapheme(words, from, forward = false)
             val last = snapToGrapheme(words, to, forward = true)
             val excerpt = words.substring(first, last)

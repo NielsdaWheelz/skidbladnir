@@ -122,7 +122,7 @@ func paneView(file *os.File, account string, in api.ReviewPageRequest, page api.
 		} else if conversation.Provider != provider || conversation.Thread != key[1] {
 			return page, managedworker.ErrReviewThreadChanged
 		}
-		if row != nil && row.Source.Kind == "item" && row.Source.Projection != api.ReviewItemProjectionVersion(key[0], row.Source.ItemKind) {
+		if row != nil && row.Source.Kind == "item" && row.Source.Projection != api.ReviewProjectionVersion(key[0]) {
 			legacyProjection = true
 			row = nil
 		}
@@ -182,13 +182,13 @@ func validPaneEntry(key []string, row *api.ReviewBlock, renderEnd int) bool {
 		return ok && len(id) == 32 && strings.Trim(id, "0123456789abcdef") == "" &&
 			row.WorkID == key[2] && !row.Sealed && renderEnd > 0 && row.Source == expected
 	}
-	projection := api.ReviewItemProjectionVersion(key[0], key[4])
+	projection := api.ReviewProjectionVersion(key[0])
 	if key[0] == "codex" && row.Source.Projection > 0 && row.Source.Projection < projection {
 		projection = row.Source.Projection // validate the saved position, then withhold its body
 	}
 	expected.Kind, expected.Projection, expected.Turn, expected.Item, expected.ItemKind =
 		"item", projection, key[2], row.ID, key[4]
-	expected.Cutoff = row.Source.Cutoff
+	expected.Cutoff, expected.DisplayOnly, expected.ExportOnly = row.Source.Cutoff, row.Source.DisplayOnly, row.Source.ExportOnly
 	if len(key) == 6 {
 		expected.NativeThread = key[5]
 		if key[0] != "codex" || key[5] == "" || key[5] == key[1] {
@@ -212,7 +212,7 @@ func seekPanePage(page api.ReviewPage, rows []api.ReviewBlock, seek api.ReviewSe
 	row := slices.IndexFunc(rows, func(row api.ReviewBlock) bool { return row.Source == seek.Parts[0].Source })
 	var words strings.Builder
 	for i, anchor := range seek.Parts {
-		if anchor.Source.Kind != "item" || anchor.Source.Cutoff == "" || anchor.StartByte < 0 || anchor.EndByte <= anchor.StartByte ||
+		if anchor.Source.DisplayOnly || anchor.Source.ExportOnly || anchor.Source.Kind != "item" || anchor.Source.Cutoff == "" || anchor.StartByte < 0 || anchor.EndByte <= anchor.StartByte ||
 			seek.Seal && (anchor.PrefixDigest != "" || len(anchor.Text) != anchor.EndByte-anchor.StartByte) ||
 			!seek.Seal && !api.ValidSHA256(anchor.PrefixDigest) {
 			return page, review.ErrInvalid

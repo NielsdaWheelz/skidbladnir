@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -14,6 +15,7 @@ from typing import Any
 from ._claude_guidance import ClaudeApprovalGuidance
 from ._claude_history import ClaudeHistory
 from ._claude_resume_dialog import ClaudeResumeDialogs
+from ._review_steps import ProviderRecord
 from .errors import NativeWriterExitUnconfirmed
 
 
@@ -23,13 +25,14 @@ class _PermissionRequest:
     system_received: int
     may_add_rules: bool
     may_offer_whole_tool: bool
+    raw: bytes | None
 
 
 class ClaudePermissionRequests:
     """Join the SDK callback's tool ID to the CLI's outstanding control request."""
 
     def __init__(
-        self, thread: str, submitted: Callable[[str], None], closed: Callable[[str], None]
+        self, thread: str, submitted: Callable[[str, str], None], closed: Callable[[str], None]
     ) -> None:
         self.thread = thread
         self.system_received = 0
@@ -85,6 +88,7 @@ class ClaudePermissionRequests:
                 )),
                 request.get("decision_reason_type") in (None, "other")
                 and not request.get("blocked_path"),
+                getattr(packet, "raw", None),
             )
 
     def wrote(self, identifier: str, response: dict[str, Any]) -> None:
@@ -96,7 +100,7 @@ class ClaudePermissionRequests:
         ):
             # A local ledger failure cannot turn a drained success into a second
             # (error) response from the SDK to the same native request.
-            asyncio.get_running_loop().call_soon(self.submitted, identifier)
+            asyncio.get_running_loop().call_soon(self.submitted, identifier, answer["behavior"])
 
 
 def session_client(
@@ -109,8 +113,30 @@ def session_client(
     prompt_suggestions: bool | None = None,
 ):
     """Use the pinned SDK transport with Skid's native control handlers."""
+    from anyio import EndOfStream
+    from anyio.streams.text import TextReceiveStream
     from claude_agent_sdk import ClaudeSDKClient, ClaudeSDKError
-    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport, _LineFramer
+
+    class RecordStream(TextReceiveStream):
+        def __init__(self, source: TextReceiveStream) -> None:
+            super().__init__(source.transport_stream)
+            self.lines: deque[bytes] = deque()
+            self.framer = _LineFramer()
+
+        async def receive(self) -> str:
+            try:
+                chunk = await super().receive()
+            except EndOfStream:
+                tail = self.framer.flush()
+                if tail.lstrip().startswith("{"):
+                    self.lines.append(tail.encode())
+                raise
+            # The SDK owns parsing, bounds and control-packet handling. Match
+            # its framing without stripping the retained provider record.
+            self.lines.extend((line + "\n").encode() for line in self.framer.push(chunk)
+                              if line.lstrip().startswith("{"))
+            return chunk
 
     class SessionTransport(SubprocessCLITransport):
         attest = directory is not None
@@ -118,9 +144,17 @@ def session_client(
         configure_suggestions = prompt_suggestions is not None
         initialize_id = ""
 
+        async def connect(self) -> None:
+            await super().connect()
+            if self._stdout_stream is not None:
+                self._stdout_stream = RecordStream(self._stdout_stream)
+
         async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
+            stream = self._stdout_stream
             try:
                 async for packet in super().read_messages():
+                    if isinstance(stream, RecordStream):
+                        packet = ProviderRecord(packet, stream.lines.popleft())
                     if resume_dialogs:
                         if resume_dialogs.receive(packet, self.write):
                             continue

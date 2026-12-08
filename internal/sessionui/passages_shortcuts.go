@@ -334,7 +334,7 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, p.promptStash(false)
 		}
 	case "alt+i":
-		return true, p.openWaiting()
+		return true, p.inspectPending()
 	case "alt+f":
 		if p.focus == passageEditor && p.child == nil {
 			p.openAttachmentPicker()

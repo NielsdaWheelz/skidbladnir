@@ -18,14 +18,15 @@ type setRun struct {
 type delimiterPair struct{ open, inside, outside, close int }
 
 type setLine struct {
-	runs   []setRun
-	prefix string // repeated on every row, including wrapped continuations
-	hang   int    // additional indentation on continuations
-	prose  bool
-	pairs  []delimiterPair
-	header bool
-	table  *replyTable
-	cells  []tableCell
+	runs    []setRun
+	prefix  string // repeated on every row, including wrapped continuations
+	hang    int    // additional indentation on continuations
+	tabBase int    // cells before the source column
+	prose   bool
+	pairs   []delimiterPair
+	header  bool
+	table   *replyTable
+	cells   []tableCell
 }
 
 type setRow struct{ runs []setRun }
@@ -51,18 +52,14 @@ func plainLines(text string, start int) []setLine {
 	}
 }
 
-func formattedReply(source api.ReviewSource) bool {
-	return source.IsReply() || source.ItemKind == "plan" || source.ItemKind == "proposed_plan"
-}
-
 func lines(block api.ReviewBlock) []setLine {
-	prose := formattedReply(block.Source)
+	prose := reply(block)
 	if prose && block.StartByte == 0 {
 		return markdownLines(block.VisibleText)
 	}
 	out := plainLines(block.VisibleText, 0)
 	for i := range out {
-		out[i].prose = block.Source.IsPrompt() || prose
+		out[i].prose = isStrip(block) || prose
 	}
 	return out
 }
@@ -143,23 +140,24 @@ func rows(lines []setLine, width int) []setRow {
 				row.runs = append(row.runs, markRun(prefix))
 			}
 			first = false
-			end := p
-			word := p
+			end, breakAt := p, p
+			seenWord, inSpace := false, false
 			for end.run < len(l.runs) {
 				g, w := setGlyph(l.runs[end.run].text[end.at:])
 				space := g == " " || g == "\t"
-				w = cellWidth(clusterCell(g, w), x)
+				if space && seenWord && !inSpace {
+					breakAt = end
+				}
+				w = cellWidth(clusterCell(g, w), max(0, x-l.tabBase))
 				if end != p && x+w > limit {
-					if l.prose && !space && word != p {
-						end = word
+					if breakAt != p {
+						end = breakAt
 					}
 					break
 				}
 				x += w
 				end = end.next(l.runs, len(g))
-				if space {
-					word = end
-				}
+				seenWord, inSpace = seenWord || !space, space
 			}
 			for p != end {
 				r := l.runs[p.run]
@@ -176,7 +174,16 @@ func rows(lines []setLine, width int) []setRow {
 				row.runs = append(row.runs, r)
 				p = p.next(l.runs, len(frag))
 			}
-			row.expandControls()
+			if seenWord {
+				for p.run < len(l.runs) {
+					c := l.runs[p.run].text[p.at]
+					if c != ' ' && c != '\t' {
+						break
+					}
+					p = p.next(l.runs, 1)
+				}
+			}
+			row.expandControls(l.tabBase)
 			result = append(result, row)
 		}
 	}
@@ -185,7 +192,7 @@ func rows(lines []setLine, width int) []setRow {
 
 // A tab's first space addresses the tab. Its alignment padding is a mark.
 // Never emit control bytes from the source into the terminal.
-func (r *setRow) expandControls() {
+func (r *setRow) expandControls(tabBase int) {
 	x := 0
 	var out []setRun
 	for i, s := range r.runs {
@@ -208,7 +215,7 @@ func (r *setRow) expandControls() {
 					out = append(out, s.part(first, at))
 				}
 				v := s.part(at, at+len(raw))
-				v.text, w = displayCell(raw, cell, x)
+				v.text, w = displayCell(raw, cell, max(0, x-tabBase))
 				v.substitute = true
 				if cell == tabCell {
 					v.text = " "

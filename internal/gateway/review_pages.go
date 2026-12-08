@@ -58,6 +58,16 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if in.UsageLimits && (in.Kind != "conversation" || !in.Latest || in.Conversation == nil || in.Conversation.Thread == "" || !api.ValidUUID(in.Epoch) || in.WorkID != "" || in.Since != "" || in.Detail != nil) {
 		return false
 	}
+	if in.RawOffset != nil {
+		if in.Detail == nil || in.Figure != nil || in.PlanOffset != nil ||
+			*in.RawOffset < 0 || *in.RawOffset%api.ReviewPageSize != 0 {
+			return false
+		}
+		key, raw := strings.CutPrefix(in.Detail.SourceItemID, "raw:")
+		if !raw || !api.ValidSHA256(key) || !api.ValidSHA256(in.Detail.Revision) {
+			return false
+		}
+	}
 	if in.Figure != nil && (in.Detail == nil || in.PlanOffset != nil || !in.Figure.Valid()) {
 		return false
 	}
@@ -94,7 +104,7 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 			in.Seek != nil && (len(in.Seek.Parts) > api.ReviewSeekPartsLimit || len(in.Seek.Continuation) > 512) {
 			return false
 		}
-		if in.Detail != nil && (!in.Detail.Valid() || !api.ValidUUID(in.Epoch) || in.WorkID != "") {
+		if in.Detail != nil && (!in.Detail.Valid() || !api.ValidUUID(in.Epoch) || in.WorkID != "" && in.RawOffset == nil) {
 			return false
 		}
 		count := 0

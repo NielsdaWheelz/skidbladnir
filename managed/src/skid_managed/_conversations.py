@@ -350,6 +350,7 @@ class ConversationBinding:
         return self.expected
 
     def bind(self, native_thread: str, *, replace_empty: bool = False) -> str:
+        fresh_ledger = not (self.row or self.expected or self.switch or self.parent or self.fork_native or self.side)
         if replace_empty:
             if not self.row or self.expected != self.row["native"]:
                 raise ValueError("unconfirmed turnless conversation")
@@ -359,6 +360,9 @@ class ConversationBinding:
             finally:
                 previous.db.close()
             self.row["native"] = self.expected = native_thread
+            if previous.ledger_candidate:
+                self.row["ledgerBirth"] = AppHistory.ledger_birth(self.scope["provider"], native_thread)
+                fresh_ledger = True
         if not _uuid(native_thread) or self.expected and self.expected != native_thread:
             raise ValueError("provider opened a different conversation")
         if not self.row:
@@ -384,7 +388,10 @@ class ConversationBinding:
                 **({"initialTitle": None} if automatic_title else {}),
                 **self.inherited,
             }
+            if fresh_ledger:
+                self.row["ledgerBirth"] = AppHistory.ledger_birth(self.scope["provider"], native_thread)
         self.history = AppHistory(self.results, self.row)
+        self.history.ledger_ready = fresh_ledger
         if self.parent and self.through and not self.switch:
             parent = find_conversation(
                 self.results,

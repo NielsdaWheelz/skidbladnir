@@ -173,7 +173,6 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 	}
 	m.cancelReaderOpen()
 	if m.chat() != p {
-		p.requestSeen = nil
 		m.hideReader()
 	}
 	m.tenant, m.listKeys = p, false

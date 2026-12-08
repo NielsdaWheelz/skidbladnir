@@ -168,7 +168,7 @@ func transcriptPosition(b api.ReviewBlock, in api.ReviewPageRequest) (transcript
 	}
 	switch s.Kind {
 	case "item":
-		if s.Item == "" || s.Item != b.ID || s.Turn == "" || s.ItemKind == "" || s.Projection != api.ReviewItemProjectionVersion(s.Provider, s.ItemKind) || b.Sealed != (s.Cutoff != "") {
+		if s.Item == "" || s.Item != b.ID || s.Turn == "" || s.ItemKind == "" || s.Projection != api.ReviewProjectionVersion(s.Provider) || b.Sealed != (s.Cutoff != "") {
 			return transcriptItem{}, false
 		}
 	case "pane-output":
@@ -240,6 +240,29 @@ func (c *transcriptCapture) finish(out *transcriptSpool) error {
 	return nil
 }
 
+// The ledger is a read projection, not an export grant. Older visible text
+// keeps its existing eligibility; neither a new payload nor an unknown verb travels.
+func historicalText(b api.ReviewBlock) bool {
+	if b.Source.DisplayOnly {
+		return false
+	}
+	if b.Step == nil {
+		return b.Role != api.ReviewWorkRow
+	}
+	switch b.Step.Verb {
+	case "":
+		return b.Role != api.ReviewWorkRow
+	case api.ReviewThink, api.ReviewPlan, api.ReviewRead, api.ReviewSearch, api.ReviewRun,
+		api.ReviewEdit, api.ReviewWrite, api.ReviewWeb, api.ReviewFetch, api.ReviewCall,
+		api.ReviewAsk, api.ReviewSee, api.ReviewSys:
+		return true
+	case api.ReviewAllow, api.ReviewDeny, api.ReviewAnswer:
+		return b.Source.ExportOnly
+	default:
+		return false
+	}
+}
+
 func readTranscript(ctx context.Context, in api.ReviewPageRequest, page api.ReviewPage,
 	read func(context.Context, api.ReviewPageRequest) (api.ReviewPage, error), last bool,
 	out *transcriptSpool, index *transcriptIndex,
@@ -270,6 +293,9 @@ func readTranscript(ctx context.Context, in api.ReviewPageRequest, page api.Revi
 			if !valid {
 				reason = "earlier interval has no verified item identity"
 				break
+			}
+			if !historicalText(b) {
+				continue
 			}
 			if b.VisibleText == "" || last && item.oldest.ID == "" && !transcriptAssistant(b, in.WorkID) {
 				continue

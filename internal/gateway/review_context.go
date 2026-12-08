@@ -136,6 +136,9 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 			bounds.MissingBefore = page.ClippedBefore
 		}
 		for _, block := range page.Blocks {
+			if block.Source.ExportOnly || !historicalText(block) {
+				continue
+			}
 			block.Source.Account = r.Target.Account
 			item := block.Source
 			if bounds.Last.Item != "" && item != bounds.Last {
@@ -168,7 +171,7 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 				started = true
 				bounds.MissingBefore = false
 			}
-			if item.Projection != api.ReviewItemProjectionVersion(item.Provider, item.ItemKind) {
+			if item.Projection != api.ReviewProjectionVersion(item.Provider) {
 				return bounds, errContextGap
 			}
 			if !block.Sealed || item.Cutoff == "" || item.Kind != "item" ||
