@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,17 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		owner, err := m.tmux.ReadRawPane(ctx, server, target.TmuxID, b.Pane, b.Generation)
 		if err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified"}
+		}
+		birth, err := m.readBirth(b.Generation)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
+		}
+		if birth.Receipt.FirstInputID != "" {
+			if birth.FirstInputRoot == nil || birth.Receipt.Target == nil || *birth.Receipt.Target != target {
+				return api.CloseEffect{Phase: "refused", Reason: "target_changed", Terminal: "not_sent"}
+			}
+			// This birth owns a native writer. A pane exit cannot prove stock saved it.
+			return api.CloseEffect{Phase: "refused", Reason: "native_drain_unverified", Terminal: "not_sent"}
 		}
 		armed, err := m.tmux.ArmOwnedClose(ctx, server, target.TmuxID, b.Pane, b.Generation, owner.OuterPID, effectKey, string(t.Address.Instance))
 		if err != nil || !armed {
