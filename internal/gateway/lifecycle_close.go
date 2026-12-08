@@ -96,6 +96,11 @@ func (g *Gateway) lifecycleClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := g.closes.Put(r.Context(), owner, key, command)
+	if command.Target != nil {
+		result.Root = command.Target.Address
+	} else if result.Attempt != nil {
+		result.Root = result.Attempt.Root
+	}
 	replyLifecycle(w, result, err)
 }
 

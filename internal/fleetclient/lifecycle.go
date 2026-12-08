@@ -166,7 +166,11 @@ func (c *Client) LifecycleClose(ctx context.Context, dest api.LiveAddress, key a
 }
 
 func (c *Client) ObserveLifecycleClose(ctx context.Context, dest api.LiveAddress, key api.OperationKey) (api.LifecycleCloseResult, error) {
-	return lifecycleCall[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodGet, "/v2/closes/"+key.String(), nil)
+	r, err := lifecycleCall[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodGet, "/v2/closes/"+key.String(), nil)
+	if err == nil && r.Root != dest {
+		return api.LifecycleCloseResult{}, errors.New("this operation belongs to another session")
+	}
+	return r, err
 }
 
 func (c *Client) RunLifecyclePlan(ctx context.Context, attempt api.CloseAttempt) (api.LifecycleCloseResult, error) {

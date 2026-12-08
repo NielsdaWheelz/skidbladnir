@@ -325,6 +325,7 @@ internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val
 }
 @Serializable internal data class LifecycleCloseReceipt(
     val phase: String,
+    val root: LifecycleLiveAddress,
     val historical: Boolean = false,
     val reason: String? = null,
     val plan: LifecycleClosePlan? = null,
@@ -359,6 +360,7 @@ internal suspend fun GatewayClient.executeLifecycleClose(
     }.toString()
     suspend fun request(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null, { raw ->
         productJson.decodeFromString<LifecycleCloseReceipt>(raw).also { receipt ->
+            require(receipt.root == selection.target.address)
             require(receipt.plan?.members?.firstOrNull()?.target.let { it == null || it == selection.target })
         }
     }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)

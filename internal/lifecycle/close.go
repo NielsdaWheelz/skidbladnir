@@ -30,8 +30,18 @@ func readClose(row *sql.Row, owner string, request []byte) (r api.LifecycleClose
 	if kind != "close" || who != owner || request != nil && !bytes.Equal(request, stored) {
 		return r, ErrCloseConflict
 	}
-	err = json.Unmarshal(receipt, &r)
-	return
+	if err = json.Unmarshal(receipt, &r); err != nil {
+		return r, err
+	}
+	if r.Attempt != nil {
+		r.Root = r.Attempt.Root
+	} else {
+		var command api.CloseCommand
+		if err = json.Unmarshal(stored, &command); err == nil && command.Target != nil {
+			r.Root = command.Target.Address
+		}
+	}
+	return r, err
 }
 
 const closeQuery = "SELECT kind,owner,request,receipt FROM operation WHERE incarnation=? AND id=?"

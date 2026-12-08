@@ -124,6 +124,7 @@ type MemberReceipt struct {
 }
 
 type LifecycleCloseResult struct {
+	Root          LiveAddress     `json:"root,omitzero"`
 	Phase         string          `json:"phase"`
 	Reason        string          `json:"reason,omitempty"`
 	Plan          *ClosePlan      `json:"plan,omitempty"`
