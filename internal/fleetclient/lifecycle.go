@@ -424,6 +424,10 @@ func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabi
 		out.Handle, _ = api.EncodeLifecycleReference(*reply.Target)
 	case api.LaunchRefused, api.LaunchCanceled:
 		out.State = "refused"
+		if reply.Reason == api.LaunchWriterInUse && reply.Target != nil {
+			out.Handle, _ = api.EncodeLifecycleReference(*reply.Target)
+			out.Message = "the conversation is already open"
+		}
 	default:
 		out.State = "unknown"
 	}

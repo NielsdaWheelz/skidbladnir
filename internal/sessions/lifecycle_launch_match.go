@@ -35,6 +35,25 @@ func (m *Manager) MatchLifecycleWriter(ctx context.Context, p LifecycleLaunchPer
 	if err != nil || w.Target == nil {
 		return receipt, errWriterUnavailable
 	}
+	var open api.SessionOpen
+	var incumbentMode api.LaunchMode
+	var ownerHome bool
+	switch b := binding.(type) {
+	case api.ManagedBinding:
+		if w.Socket == "" || b.Conversation != c.Thread || b.Account.Scope() != c.Account {
+			return receipt, errWriterUnavailable
+		}
+		incumbentMode, ownerHome = api.LaunchManaged, b.Account.OwnerHome()
+		open = api.SessionOpen{Kind: "managed", Target: w.Target}
+	case api.OwnedBinding:
+		if w.NativeGeneration == "" || api.NewOwnedBinding(*w.Target, w.NativeGeneration) != b {
+			return receipt, errWriterUnavailable
+		}
+		incumbentMode = api.LaunchNative
+		open = api.SessionOpen{Kind: "terminal", PaneID: b.Pane, Generation: b.Generation}
+	default:
+		return receipt, errWriterUnavailable
+	}
 	mode := r.Interface
 	if r.ResumeFrom != "" {
 		if !r.ValidExactResume(p.Generation) {
@@ -63,7 +82,8 @@ func (m *Manager) MatchLifecycleWriter(ctx context.Context, p LifecycleLaunchPer
 			return receipt, ErrRetainedUnavailable
 		}
 		account, err := agentruntime.AccountScope(profile)
-		if mode == api.LaunchManaged && r.RunAs.UsesSelectedLogin() && profile.Provider == agentruntime.ProviderAntigravity {
+		if profile.Provider == agentruntime.ProviderAntigravity && (mode == api.LaunchManaged && r.RunAs.UsesSelectedLogin() ||
+			mode != incumbentMode && ownerHome && !p.Background) {
 			account, err = agentruntime.ActiveAntigravityScope(profile)
 		}
 		if err != nil || account != c.Account {
@@ -76,24 +96,11 @@ func (m *Manager) MatchLifecycleWriter(ctx context.Context, p LifecycleLaunchPer
 			}
 		}
 	}
-	var open api.SessionOpen
-	switch b := binding.(type) {
-	case api.ManagedBinding:
-		if mode != api.LaunchManaged || w.Socket == "" || b.Conversation != c.Thread || b.Account.Scope() != c.Account {
-			return receipt, errWriterUnavailable
-		}
-		open = api.SessionOpen{Kind: "managed", Target: w.Target}
-	case api.OwnedBinding:
-		if mode != api.LaunchNative || w.NativeGeneration == "" || api.NewOwnedBinding(*w.Target, w.NativeGeneration) != b {
-			return receipt, errWriterUnavailable
-		}
+	if mode == incumbentMode && mode == api.LaunchNative {
 		server, err := parseLifetime(w.Target.TmuxID, w.Target.IdentityToken)
 		if err != nil || server != p.Server {
 			return receipt, errWriterUnavailable
 		}
-		open = api.SessionOpen{Kind: "terminal", PaneID: b.Pane, Generation: b.Generation}
-	default:
-		return receipt, errWriterUnavailable
 	}
 	boot, err := process.BootIdentity()
 	if err != nil {
@@ -105,5 +112,9 @@ func (m *Manager) MatchLifecycleWriter(ctx context.Context, p LifecycleLaunchPer
 	if proof.Phase != "active" || proof.Binding != binding || proof.Conversation != *c || proof.NativeThread != p.NativeThread {
 		return receipt, errWriterUnavailable
 	}
-	return api.AgentLaunchReceipt{LaunchID: p.Generation, State: "reattached", Interface: mode, Target: w.Target, Open: &open}, nil
+	state := "reattached"
+	if mode != incumbentMode {
+		state = api.LaunchWriterInUse
+	}
+	return api.AgentLaunchReceipt{LaunchID: p.Generation, State: state, Interface: incumbentMode, Target: w.Target, Open: &open}, nil
 }

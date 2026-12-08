@@ -453,11 +453,14 @@ func (s LaunchService) reuseWriter(ctx context.Context, key api.OperationKey, re
 	if ctx.Err() != nil {
 		return launchReceipt(key, record)
 	}
-	if err != nil || effect.State != "reattached" || effect.LaunchID != permit.Generation {
+	if err != nil || (effect.State != "reattached" && effect.State != api.LaunchWriterInUse) || effect.LaunchID != permit.Generation {
 		return receipt, ErrWriterClaim
 	}
 	target := api.LiveTarget{Address: api.LiveAddress{Host: s.Store.host, Enrollment: s.Store.enrollment, Instance: id}, Binding: binding}
 	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchOpened, Target: &target, Effects: &effect}
+	if effect.State == api.LaunchWriterInUse {
+		receipt.Phase, receipt.Reason = api.LaunchRefused, api.LaunchWriterInUse
+	}
 	body, err := api.EncodeJSON(receipt)
 	if err != nil {
 		return api.LifecycleLaunchReceipt{}, err
@@ -489,7 +492,7 @@ func (s LaunchService) reuseWriter(ctx context.Context, key api.OperationKey, re
 		if _, err := tx.ExecContext(ctx, "UPDATE instance SET phase='canceled' WHERE id=? AND phase='reserved'", prior.instance); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE operation SET instance=?,phase='opened',revision=revision+1,receipt=? WHERE incarnation=? AND id=? AND phase='reserved'", id, body, key.Incarnation, key.ID)
+		_, err = tx.ExecContext(ctx, "UPDATE operation SET instance=?,phase=?,revision=revision+1,receipt=? WHERE incarnation=? AND id=? AND phase='reserved'", id, receipt.Phase, body, key.Incarnation, key.ID)
 		return err
 	})
 	if result != nil {

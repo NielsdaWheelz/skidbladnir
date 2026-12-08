@@ -30,6 +30,8 @@ type homeBinding struct {
 func BoundSubscriber(scope string) AccountBinding { return AccountBinding{scope: scope} }
 func BoundOwnerHome(scope string) AccountBinding  { return AccountBinding{scope: scope, home: true} }
 
+func (a AccountBinding) OwnerHome() bool { return a.home }
+
 func (a AccountBinding) Scope() string { return a.scope }
 func (a AccountBinding) SubscriberUnverified() bool {
 	return a.home && a.observed == (subscriberObservation{})

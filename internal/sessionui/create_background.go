@@ -416,6 +416,11 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 			return pending(birth.AdmissionFailure.Error())
 		}
 		if birth.State == "refused" {
+			if birth.Reason == api.LaunchWriterInUse && birth.Live != nil && d.Prompt == "" && len(d.Files) == 0 {
+				existing := fleetclient.ObservedLifecycleLaunch(*birth.Live, "", choice.Request.CWD, "")
+				row.Ref, row.Live = existing.Session.Ref.Reference, *birth.Live
+				return save("created", birth.Message)
+			}
 			row.Inspection = birth.InspectionRef
 			return save("refused", cmp.Or(birth.Message, birth.Reason))
 		}

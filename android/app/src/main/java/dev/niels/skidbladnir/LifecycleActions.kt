@@ -321,14 +321,16 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
         val settled = disposition(parent, "settle", parentPath)
         if (settled is GatewayResult.Failure) "parent registration unconfirmed · check launch $key" else null
     } else null
+    val existing = receipt.phase == "refused" && receipt.reason == "writer_in_use"
+    if (receipt.phase == "opened" || existing) {
+        val target = receipt.target ?: return unresolved()
+        val name = draft.optionalTmuxName.ifBlank { (draft.launch as? LaunchChoice.Agent)?.profile?.encoded ?: "shell" }
+        val row = LifecycleCurrentRow(target, name, group = draft.group?.text, workspace = draft.cwd)
+        val display = currentDisplay(row) ?: return unresolved()
+        val notice = if (existing) "The conversation is already open." else warning
+        return GatewayResult.Success(CreatedChild(display.copy(lifecycleTargets = listOf(target)), notice))
+    }
     return when (receipt.phase) {
-        "opened" -> {
-            val target = receipt.target ?: return unresolved()
-            val name = draft.optionalTmuxName.ifBlank { (draft.launch as? LaunchChoice.Agent)?.profile?.encoded ?: "shell" }
-            val row = LifecycleCurrentRow(target, name, group = draft.group?.text, workspace = draft.cwd)
-            val display = currentDisplay(row) ?: return unresolved()
-            GatewayResult.Success(CreatedChild(display.copy(lifecycleTargets = listOf(target)), warning))
-        }
         "canceled", "refused", "ended" -> {
             val message = receipt.reason?.let { if (it == "workspace_placement_unavailable") profileReadiness(it) else it }
             val reason = receipt.effects?.refusal()?.takeUnless { it.launchAttention == null && message != null }

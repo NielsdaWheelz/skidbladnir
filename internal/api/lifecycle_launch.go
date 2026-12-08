@@ -147,6 +147,8 @@ func NormalizeCreateCommand(command CreateCommand) CreateCommand {
 	}
 }
 
+const LaunchWriterInUse = "writer_in_use"
+
 type LaunchPhase string
 
 const (
