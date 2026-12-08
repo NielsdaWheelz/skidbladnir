@@ -180,7 +180,15 @@ func (s *Store) SurveyRestore(ctx context.Context, enrollment string, r api.Rest
 
 // ResolveRestored is called under the offline locks with every peer fenced.
 // Only exact surviving active objects can inherit the original logical instance.
-func (s *Store) ResolveRestored(ctx context.Context, a Adoption, peers []api.RestoreSurvey) error {
+type NativeExitObserver func(context.Context, api.SessionBinding) (string, error)
+
+func (s *Store) ResolveRestored(ctx context.Context, a Adoption, peers []api.RestoreSurvey, observe NativeExitObserver) error {
+	return s.resolveRestored(ctx, a, peers, observe, false)
+}
+func (s *Store) CheckRestoredRuntime(ctx context.Context, a Adoption, observe NativeExitObserver) error {
+	return s.resolveRestored(ctx, a, nil, observe, true)
+}
+func (s *Store) resolveRestored(ctx context.Context, a Adoption, peers []api.RestoreSurvey, observe NativeExitObserver, preview bool) error {
 	return closeTx(ctx, s.db, func(tx *sql.Tx) error {
 		var inc api.StoreIncarnation
 		var pending bool
@@ -239,22 +247,31 @@ func (s *Store) ResolveRestored(ctx context.Context, a Adoption, peers []api.Res
 			return errors.New("restored predecessor cutover lacks a final decision")
 		}
 		live := map[api.SessionBinding]AdoptedInstance{}
+		physical := map[[2]string]bool{}
+		ended := map[string]string{}
 		for _, v := range a.Instances {
 			if _, ok := live[v.Binding]; ok {
 				return ErrBinding
 			}
+			switch b := v.Binding.(type) {
+			case api.OwnedBinding:
+				physical[[2]string{b.Server, b.Pane}] = true
+			case api.ImportedBinding:
+				physical[[2]string{b.Server, b.Pane}] = true
+			}
 			live[v.Binding] = v
 		}
-		rows, e := tx.QueryContext(ctx, `SELECT i.id,i.binding,w.provider,w.account,w.conversation,w.native_thread FROM restore_source p JOIN instance i ON p.id=i.id LEFT JOIN writer_claim w ON w.instance=i.id`)
+		rows, e := tx.QueryContext(ctx, `SELECT i.id,i.binding,i.profile,i.server_lifetime,i.pane_id,w.provider,w.account,w.conversation,w.native_thread FROM restore_source p JOIN instance i ON p.id=i.id LEFT JOIN writer_claim w ON w.instance=i.id`)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id string
+			var id, profile string
+			var server, pane sql.NullString
 			var raw []byte
 			var provider, account, conversation, native sql.NullString
-			if e = rows.Scan(&id, &raw, &provider, &account, &conversation, &native); e != nil {
+			if e = rows.Scan(&id, &raw, &profile, &server, &pane, &provider, &account, &conversation, &native); e != nil {
 				return e
 			}
 			binding, e := api.DecodeSessionBinding(raw)
@@ -263,6 +280,18 @@ func (s *Store) ResolveRestored(ctx context.Context, a Adoption, peers []api.Res
 			}
 			v, ok := live[binding]
 			if !ok {
+				// Offline restore already holds the old gateway, runtime and family gates.
+				// A native death is monotone. A missing row or a moved pane is not a death.
+				if observe != nil && profile == "" && !provider.Valid && server.Valid && pane.Valid && !physical[[2]string{server.String, pane.String}] {
+					stamp, err := observe(ctx, binding)
+					if err != nil {
+						return err
+					}
+					if stamp != "" {
+						ended[id] = stamp
+						continue
+					}
+				}
 				return fmt.Errorf("no current runtime custody proof for restored instance %s", id)
 			}
 			c := v.Conversation
@@ -277,8 +306,16 @@ func (s *Store) ResolveRestored(ctx context.Context, a Adoption, peers []api.Res
 		if len(live) > 0 {
 			return fmt.Errorf("%d live runtime bindings absent from backup; original birth and family custody required", len(live))
 		}
+		if preview {
+			return nil
+		}
 		if _, e = tx.ExecContext(ctx, "UPDATE instance SET phase='active' WHERE id IN(SELECT id FROM restore_source WHERE phase='active')"); e != nil {
 			return e
+		}
+		for id, stamp := range ended {
+			if _, e = tx.ExecContext(ctx, "UPDATE instance SET phase='ended',exit_proof=? WHERE id=?", stamp, id); e != nil {
+				return e
+			}
 		}
 		for _, p := range peers {
 			if !api.ValidEnrollment(p.Capabilities.Enrollment) || !api.ValidUUID(string(p.Capabilities.StoreIncarnation)) {
@@ -308,14 +345,14 @@ func (s *Store) CheckBackupCut(ctx context.Context) error {
 			return e
 		}
 		if pending {
-			return errors.New("settle outstanding lifecycle operations before creating a recovery backup")
+			return fmt.Errorf("outstanding lifecycle operations: %w", ErrFamilyPending)
 		}
 		_, b, e := familySurvey(ctx, tx)
 		if e != nil {
 			return e
 		}
 		if b != "" {
-			return fmt.Errorf("settle family custody before creating a recovery backup: %s", b)
+			return fmt.Errorf("outstanding family custody %s: %w", b, ErrFamilyPending)
 		}
 		return nil
 	})

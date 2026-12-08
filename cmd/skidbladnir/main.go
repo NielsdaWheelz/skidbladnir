@@ -32,7 +32,7 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return agentcli.Run(context.Background(), arguments, stdin, stdout, stderr)
 	}
 	// internal/install parses the installation commands' flags and owns their help.
-	if len(arguments) == 2 && arguments[0] == "help" && slices.Contains([]string{"install", "update", "uninstall"}, arguments[1]) {
+	if len(arguments) == 2 && arguments[0] == "help" && slices.Contains([]string{"install", "update", "uninstall", "lifecycle-store"}, arguments[1]) {
 		arguments = []string{arguments[1], "-h"}
 	}
 	switch arguments[0] {

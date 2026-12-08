@@ -22,6 +22,7 @@ import (
 )
 
 type backupAuthority struct {
+	CustodyHold                         string `json:",omitempty"`
 	Format                              int
 	Fleet, Host, Enrollment, Generation string
 	Incarnation                         api.StoreIncarnation
@@ -51,8 +52,13 @@ func offlineFile(from, to string) (digest string, err error) {
 // LifecycleStore holds the same stable locks as the installer and normal
 // service. The gateway must be stopped before this operation is requested.
 func LifecycleStore(ctx context.Context, args []string, out io.Writer) (result error) {
+	const usage = "usage: skid lifecycle-store backup|restore|reconcile DIRECTORY (stop the gateway first)"
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		_, e := fmt.Fprintln(out, usage)
+		return e
+	}
 	if len(args) != 2 || (args[0] != "backup" && args[0] != "restore" && args[0] != "reconcile") {
-		return errors.New("usage: skid lifecycle-store backup|restore|reconcile DIRECTORY (stop the gateway first)")
+		return errors.New(usage)
 	}
 	d, err := appdir.All()
 	if err != nil {
@@ -101,8 +107,9 @@ func backupLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loca
 		return e
 	}
 	defer s.Close()
-	if e = s.CheckBackupCut(ctx); e != nil {
-		return e
+	cut := s.CheckBackupCut(ctx)
+	if cut != nil && !errors.Is(cut, lifecycle.ErrFamilyPending) && !errors.Is(cut, lifecycle.ErrGated) {
+		return cut
 	}
 	if e = s.Verify(ctx); e != nil {
 		return e
@@ -116,6 +123,9 @@ func backupLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loca
 		return e
 	}
 	manifest.LocalFamily = localWitness.Family
+	if cut != nil {
+		manifest.CustodyHold = cut.Error()
+	}
 	roster := local.ComputerRoster()
 	for h := range roster {
 		if h == local.Machine {
@@ -126,7 +136,7 @@ func backupLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loca
 			return fmt.Errorf("backup peer %s: %w", h, e)
 		}
 		if p.Blocker != "" {
-			return fmt.Errorf("backup peer %s needs reconciliation: %s", h, p.Blocker)
+			manifest.CustodyHold = fmt.Sprintf("peer %s: %s", h, p.Blocker)
 		}
 		if !maps.Equal(roster, p.Roster) || !api.ValidSHA256(p.Family) {
 			return fmt.Errorf("backup peer %s roster or family history changed", h)
@@ -155,7 +165,11 @@ func backupLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loca
 		return e
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
-	for _, name := range []string{"lifecycle-backup-witness", "fleet-backup-witness"} {
+	if manifest.CustodyHold != "" {
+		_, e = fmt.Fprintf(out, "saved an inspection copy with unsettled custody (%s); it cannot authorize an automatic restore\n", manifest.CustodyHold)
+		return e
+	}
+	for _, name := range []string{"fleet-backup-witness", "lifecycle-backup-witness"} {
 		if e = privatefile.WriteAuthority(filepath.Join(d.Config, name), []byte(digest)); e != nil {
 			return e
 		}
@@ -226,6 +240,10 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			return e
 		}
 		localFamilyChecked := string(witness) == digest
+		hadCurrent := s != nil
+		if m.CustodyHold != "" {
+			return fmt.Errorf("inspection copy has unsettled custody (%s); use the original authority or a verified recovery backup", m.CustodyHold)
+		}
 		for h, w := range m.Peers {
 			p, e := fleet.FetchRestoreSurvey(ctx, local, h, api.RestoreSweep{Action: "observe"})
 			if e != nil {
@@ -257,6 +275,27 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 		if e != nil {
 			return e
 		}
+		if hadCurrent {
+			config, e := (&installer{dirs: d}).restartConfiguration()
+			if e != nil {
+				return e
+			}
+			manager, e := sessions.New(config.config)
+			if e != nil {
+				return e
+			}
+			sample, e := sampleRestoreRuntime(ctx, manager, config.config.CheckpointPath, false)
+			if e != nil {
+				return e
+			}
+			clone, e := lifecycle.Open(ctx, d.State, local.Machine, local.DeviceID, g)
+			if e != nil {
+				return e
+			}
+			if e = errors.Join(clone.CheckRestoredRuntime(ctx, sample, manager.ObserveNativeExit), clone.Close()); e != nil {
+				return fmt.Errorf("staged restore held; existing authority retained: %w", e)
+			}
+		}
 		if e = fleet.PublishRestore(d.State, filepath.Join(d.Config, "machine-handle"), local, g, dir, digest); e != nil {
 			return e
 		}
@@ -284,6 +323,9 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 				result = errors.Join(result, fmt.Errorf("retry reconcile to release %s: %w", h, e))
 			}
 		}
+		if result == nil {
+			_, result = fmt.Fprintf(out, "reconciled %s incarnation %s\n", local.Machine, s.Incarnation())
+		}
 	}()
 
 	if pending {
@@ -299,7 +341,7 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			return e
 		}
 
-		a, e := sampleRestoreRuntime(ctx, manager, config.config.CheckpointPath)
+		a, e := sampleRestoreRuntime(ctx, manager, config.config.CheckpointPath, true)
 		if e != nil {
 			return e
 		}
@@ -330,14 +372,14 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			}
 			peers = append(peers, p)
 		}
-		b, e := sampleRestoreRuntime(ctx, manager, config.config.CheckpointPath)
+		b, e := sampleRestoreRuntime(ctx, manager, config.config.CheckpointPath, true)
 		if e != nil {
 			return e
 		}
 		if !reflect.DeepEqual(a, b) {
 			return errors.New("runtime custody changed during restore census")
 		}
-		if e = s.ResolveRestored(ctx, a, peers); e != nil {
+		if e = s.ResolveRestored(ctx, a, peers, manager.ObserveNativeExit); e != nil {
 			return e
 		}
 		if e = s.Seal(ctx, d.State); e != nil {
@@ -356,11 +398,10 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 		}
 	}
 
-	_, e = fmt.Fprintf(out, "reconciled %s incarnation %s\n", local.Machine, s.Incarnation())
-	return e
+	return nil
 }
 
-func sampleRestoreRuntime(ctx context.Context, manager *sessions.Manager, checkpoint string) (lifecycle.Adoption, error) {
+func sampleRestoreRuntime(ctx context.Context, manager *sessions.Manager, checkpoint string, revoke bool) (lifecycle.Adoption, error) {
 	manifest, e := sessions.ReadLegacyLaunchManifest(checkpoint)
 	if e != nil {
 		return lifecycle.Adoption{}, e
@@ -368,7 +409,7 @@ func sampleRestoreRuntime(ctx context.Context, manager *sessions.Manager, checkp
 	// The agent owner persists a birth record before starting a managed
 	// executor. Seal every recovered key before probing its current custody.
 	for _, birth := range manifest.Births {
-		if birth.Receipt.Interface == api.LaunchManaged {
+		if revoke && birth.Receipt.Interface == api.LaunchManaged {
 			if _, e = manager.RevokeLifecycleLaunch(ctx, sessions.LifecycleLaunchPermit{Generation: birth.ID}); e != nil {
 				return lifecycle.Adoption{}, e
 			}
@@ -385,6 +426,9 @@ func sampleRestoreRuntime(ctx context.Context, manager *sessions.Manager, checkp
 				return lifecycle.Adoption{}, fmt.Errorf("native assignment %s requires terminal input and retirement quiescence", birth.ID)
 			}
 		}
+	}
+	if e = manager.CheckPredecessorHandoffs(); e != nil {
+		return lifecycle.Adoption{}, e
 	}
 	if e = manager.CheckRestoreRetirements(writers); e != nil {
 		return lifecycle.Adoption{}, e

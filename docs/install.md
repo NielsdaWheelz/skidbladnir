@@ -504,6 +504,17 @@ Linux, `launchctl kickstart -k gui/$(id -u)/dev.niels.skidbladnir` on macOS.
 | `the installed gateway did not become ready within its recovery and startup deadline` | Check the native gateway job and content-free service logs; startup allows recovery's 30-second budget plus five seconds |
 | `the terminal service requires exit-empty off and exit-unattached off; ...` | Correct those settings in the normal tmux configuration before retrying |
 
+### offline lifecycle backup and restore
+
+stop the local gateway and keep the terminal service running. leave the other enrolled computers online. use a new private directory for each backup. it contains the fleet credentials.
+
+```sh
+skid lifecycle-store backup "$backup_dir"
+skid lifecycle-store restore "$backup_dir"
+```
+
+restore verifies the pair, stages a fresh store generation and checks surviving processes and family custody before reopening writes. a reported hold can leave the replacement gated. after resolving the named evidence gap, run `skid lifecycle-store reconcile "$backup_dir"` against the same directory. restart the gateway after success. loss of the fleet document requires independent evidence that the backed-up membership and credentials stayed current. interruption or a custody hold never authorizes another launch.
+
 ### After installing
 
 | Symptom or message | Fix |
