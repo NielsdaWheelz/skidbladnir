@@ -15,7 +15,7 @@ func (m *model) paneModal() bool {
 	if m.status.inspection != nil || m.side.popup || m.fold.kind != foldNone {
 		return true
 	}
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		return p.paneModal()
 	}
 	return m.sessionSearch.typing
@@ -65,7 +65,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			switch {
 			case !m.paneTabCurrent(o):
 				refusal = "the selected tab changed"
-			case m.managed == d.request.reader && o.readerChanged(m.managed),
+			case m.chat() == d.request.reader && o.readerChanged(m.chat()),
 				o.readerGrant != nil && !m.samePaneReader(*o.readerGrant):
 				refusal = "the selected writer changed"
 			case m.navOutput != nil && m.navOutput.failed.Load() == o.sequence:
@@ -73,7 +73,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			}
 			if refusal != "" {
 				m.failPaneReader(d.request, refusal)
-				if m.standalone && m.managed == nil {
+				if m.standalone && m.chat() == nil {
 					return tea.Quit, true
 				}
 				switch message.(type) {
@@ -93,7 +93,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			m.navRoute.prefix = false
 		}
 	}
-	if m.standalone && m.managed == nil {
+	if m.standalone && m.chat() == nil {
 		return tea.Quit, true
 	}
 	switch input := message.(type) {
@@ -120,7 +120,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		if m.nav == nil {
-			return nil, m.managed != nil && m.keysOwner() == keysTenant && m.managed.detachKey == nil && input.String() == "ctrl+]" &&
+			return nil, m.chat() != nil && m.keysOwner() == keysTenant && m.chat().detachKey == nil && input.String() == "ctrl+]" &&
 				m.beginPaneNavigation(m.currentPaneBinding())
 		}
 		if m.navRoute != nil {
@@ -142,7 +142,7 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		if m.navRoute != nil {
 			m.navRoute.prefix = false
 		}
-		if m.managed != nil && m.inStage(input.X, input.Y) {
+		if m.chat() != nil && m.inStage(input.X, input.Y) {
 			_ = m.resumePane(m.nav.origin)
 		}
 	case tea.MouseReleaseMsg, tea.MouseWheelMsg:
@@ -170,12 +170,12 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		if route := m.navRoute; route != nil && route.origin.SameWire(event) {
 			m.nav, m.navRoute = nil, nil
 		}
-		if v := m.rail.visit; v != nil && v.id == event.Anchor.Visit && !m.rail.moving {
+		if v := m.nativeVisit(); v != nil && v.id == event.Anchor.Visit && !m.rail.moving {
 			return m.readRail(nil)
 		}
 		return nil
 	case compositor.NavIgnored:
-		v := m.rail.visit
+		v := m.nativeVisit()
 		initial := v != nil && v.id == event.Anchor.Visit && event.Anchor.Lifetime == 0
 		if o := m.navOpening; o != nil && (o.source.SameWire(event) && o.source.Anchor == event.Anchor || initial) {
 			o.ignored = true
@@ -184,7 +184,7 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		}
 		return nil
 	case compositor.NavBegin:
-		v := m.rail.visit
+		v := m.nativeVisit()
 		switch {
 		case v == nil || v.id != event.Anchor.Visit:
 			m.replyPane(event, compositor.NavYield)
@@ -278,7 +278,7 @@ func (m *model) endPaneRoute(verdict compositor.NavVerdict) {
 // Finish the chrome gesture before returning physical keys to the mounted
 // decoder. The next logical stroke can then keep its native read tail.
 func (m *model) restorePaneStage() tea.Cmd {
-	v, state := m.rail.visit, m.rail.state
+	v, state := m.nativeVisit(), m.rail.state
 	if v == nil || !state.Live || state.StageKeys || !state.Focused || m.rail.moving ||
 		m.touch.pressed.kind != 0 || m.paneModal() {
 		return nil
@@ -317,7 +317,7 @@ func (m *model) movePaneSelection(gesture paneGesture) tea.Cmd {
 		// Browser forms need the rail's keys. The checkout popup takes its own
 		// keys from tmux and never routes them through either pane.
 		if m.navRoute != nil && m.fold.kind != foldNone && m.rail.state.StageKeys {
-			v := m.rail.visit
+			v := m.nativeVisit()
 			command = tea.Batch(command, m.moveKeys(func() movementResult {
 				return movementResult{err: m.rail.client.Keys(v.id, false)}
 			}))
@@ -345,13 +345,13 @@ func (m *model) resumePane(binding navBinding) tea.Cmd {
 			m.nav, m.listKeys = nil, false
 			return nil
 		}
-		if expected.shell == nil && m.managed == expected.reader {
+		if expected.shell == nil && m.chat() == expected.reader {
 			m.hideReader()
 		}
 	}
 	m.endPaneRoute(compositor.NavYield)
 	m.fail("the pane that yielded has ended")
-	if m.standalone && m.managed == nil {
+	if m.standalone && m.chat() == nil {
 		return tea.Quit
 	}
 	return nil

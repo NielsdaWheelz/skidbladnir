@@ -57,7 +57,7 @@ func (m *model) openFileDiff(ref fleetclient.Reference, folder string, file api.
 }
 
 func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) tea.Cmd {
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		report := m.side.report
 		if p.ref != ref || report == nil || report.shown != m.shown() || report.Folder != req.Worktree ||
 			p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) || p.latest.WorkspaceCWD == "" {

@@ -67,7 +67,7 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 	if m.busy || m.fold.branch != nil {
 		return nil
 	}
-	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, actor: actor, terminal: terminal, reader: m.managed}
+	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, actor: actor, terminal: terminal, reader: m.chat()}
 	if err := m.bindCloseSelection(d); err != nil {
 		m.fail(err.Error())
 		return nil
@@ -79,7 +79,7 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 const managedCloseUnqualified = "safe close is unavailable for this managed session"
 
 func (d *branchDialog) here(m *model) bool {
-	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != m.managed {
+	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != m.chat() {
 		return false
 	}
 	if d.source == (browserRowKey{}) {
@@ -293,7 +293,7 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	}
 	m.rebuild()
 	var reads []tea.Cmd
-	if p := d.reader; p != nil && p == m.managed {
+	if p := d.reader; p != nil && p == m.chat() {
 		if slices.ContainsFunc(msg.report.Targets, func(t fleetclient.CloseOutcome) bool {
 			if d.lifecycle != nil {
 				return p.live != nil && slices.Contains(d.lifecycle.confirmed, *p.live)

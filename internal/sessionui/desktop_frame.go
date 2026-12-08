@@ -47,7 +47,7 @@ func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.
 		return nil
 	}
 	m.paintedPointer = pointerHit{}
-	if route.shown != m.shown() || route.reader != m.managed {
+	if route.shown != m.shown() || route.reader != m.chat() {
 		if _, released := input.(tea.MouseReleaseMsg); released {
 			route.reader.drag = false
 			route.reader.pointerPress = passageHit{}

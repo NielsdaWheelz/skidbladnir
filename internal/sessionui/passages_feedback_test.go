@@ -14,7 +14,7 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 	for _, width := range []int{32, 80} {
 		m := &model{standalone: true, width: width, height: 14, ground: ground{noColor: true}, cursor: -1}
 		p := &passageView{width: width, height: 12, ground: &m.ground, triage: &m.triage, browser: m}
-		m.managed = p
+		m.tenant = p
 		p.latest.Activity = "offline"
 		p.focus = passageEditor
 		quiet := strings.Split(ansi.Strip(m.View().Content), "\n")
@@ -46,7 +46,7 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 		p.detail = nil
 		p.receipt("copied")
 		check("copied")
-		m.managed = nil
+		m.tenant = nil
 		if got := m.statusPresentation().row; len(got) != 1 || got[0].text != "copied" {
 			t.Fatalf("result lost after teardown: %v", got)
 		}
@@ -56,9 +56,9 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 func TestReaderReceiptAfterNavigation(t *testing.T) {
 	m := &model{cursor: -1, width: 80, height: 24}
 	p := &passageView{browser: m, ground: &m.ground, triage: &m.triage}
-	m.managed = p
+	m.tenant = p
 	op := m.status.begin()
-	m.managed = nil
+	m.tenant = nil
 	p.Update(passageControlAnswer{op, p, errors.New("control unavailable")})
 	if got := m.status.result(); got != (statusFailure{"control unavailable"}) {
 		t.Fatalf("missing original result: %v", got)
@@ -74,7 +74,7 @@ func TestReaderReceiptAfterNavigation(t *testing.T) {
 func TestReaderIssuesCoverEveryEmbeddedView(t *testing.T) {
 	m := &model{standalone: true, width: 65, height: 16, cursor: -1, ground: ground{noColor: true}}
 	p := &passageView{width: 65, height: 14, browser: m, ground: &m.ground, triage: &m.triage, latestFailure: "source unavailable"}
-	m.managed = p
+	m.tenant = p
 	for _, diff := range []*checkoutDiff{nil, {owner: p, width: p.width, height: p.height, ground: p.ground, request: api.ReviewPageRequest{Kind: "workspace-diff"}, loadError: "comparison unavailable", basePicker: &diffBasePicker{refs: []string{"selected"}}}} {
 		p.diff = diff
 		normal := m.View().Content

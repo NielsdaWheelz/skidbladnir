@@ -165,7 +165,7 @@ func (s paneSelection) step(key paneGesture, frame navFrame) (paneSelection, pan
 }
 
 func (m *model) currentPaneBinding() navBinding {
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		attached := navManaged{reader: p, epoch: p.latest.Epoch, focus: p.focus}
 		if d := p.terminalDrawer; d != nil && d.mode == "live" {
 			attached.epoch, attached.shell = "", d.stage
@@ -174,7 +174,7 @@ func (m *model) currentPaneBinding() navBinding {
 		}
 		return attached
 	}
-	if v := m.rail.visit; v != nil && v.presented && m.rail.state.Live && m.rail.state.Visit == v.id {
+	if v := m.nativeVisit(); v != nil && v.presented && m.rail.state.Live && m.rail.state.Visit == v.id {
 		return navNative{v}
 	}
 	return nil

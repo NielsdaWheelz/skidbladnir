@@ -16,7 +16,7 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
 	m := &model{ctx: ctx, client: client, standalone: true, cursor: -1, ground: terminalGround(output)}
 	m.initRoster()
-	m.managed = m.readerForSession(&fleetclient.Row{Session: row})
+	m.tenant = m.readerForSession(&fleetclient.Row{Session: row})
 	m.recapFocus = startDesktopReviewFocus(ctx, client)
 	m.navOutput = &paneOutput{File: output}
 	_, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile)).Run()

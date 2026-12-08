@@ -19,7 +19,6 @@ import (
 type rail struct {
 	client    *compositor.Client
 	state     compositor.State
-	visit     *visit
 	closing   *closingVisit
 	moving    bool
 	mutations sync.WaitGroup
@@ -42,8 +41,7 @@ type visit struct {
 	presented        bool
 	ignoredPaneInput bool
 	// Until the first output, a rejected replacement can return to its source.
-	previous          *visit
-	previousReader    *passageView
+	previous          tenant
 	previousStageKeys bool
 	restoreNotice     string
 }
@@ -67,7 +65,7 @@ func (m *model) settleClosingVisit(proposal *branchDialog, report fleetclient.Cl
 	if match.disconnect != "" && !match.closed && m.status.operation == proposal.operation {
 		m.showVisitFailure(match.disconnect)
 	}
-	if !match.closed || match.disconnect != "" || m.rail.visit != match.visit {
+	if !match.closed || match.disconnect != "" || m.nativeVisit() != match.visit {
 		m.rail.closing = nil
 	}
 }
@@ -149,8 +147,8 @@ func (m *model) finishMovement(result movementResult) tea.Cmd {
 		o.ready = nil
 		m.readyPaneNative(ready)
 	}
-	if result.err != nil && m.rail.err == nil && m.rail.visit != nil && returns == m.rail.state.Returns {
-		m.fail("could not return the keys to " + m.rail.visit.subject() + ".")
+	if v := m.nativeVisit(); result.err != nil && m.rail.err == nil && v != nil && returns == m.rail.state.Returns {
+		m.fail("could not return the keys to " + v.subject() + ".")
 	}
 	return command
 }
@@ -233,7 +231,7 @@ func (m *model) tabRow(key browserRowKey) *fleetclient.Row {
 func (m *model) goToTab(number int) tea.Cmd {
 	m.cancelReaderOpen()
 	key := m.rail.tabs[number-1]
-	if v := m.rail.visit; v != nil && v.presented && key == rawTabKey(fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation}) {
+	if v := m.nativeVisit(); v != nil && v.presented && key == rawTabKey(fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation}) {
 		return m.returnStageKeys(v.id)
 	}
 	row := m.tabRow(key)
@@ -257,17 +255,17 @@ func (m *model) closeTab(n int) tea.Cmd {
 	}
 	m.cancelReaderOpen()
 	// Detaching a visit can fail. Retire the tab only after the visit ends.
-	if v := m.rail.visit; v != nil {
+	if v := m.nativeVisit(); v != nil {
 		if err := m.rail.client.Table(v.id); err != nil {
 			m.fail("could not detach from " + v.subject() + ".")
 			return nil
 		}
-		v.returnTo, v.previous, v.previousReader, v.tab = nil, nil, nil, 0
+		v.returnTo, v.previous, v.tab = nil, nil, 0
 	}
 	m.hideReader()
 	m.writeTab(n, browserRowKey{})
 	m.selectRemainingTab()
-	if m.rail.visit != nil {
+	if m.nativeVisit() != nil {
 		return m.readRail(nil)
 	}
 	return nil
@@ -335,7 +333,7 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 		tab = m.currentTab()
 	}
 	m.prepareOpen(row, number)
-	if v := m.rail.visit; m.managed == nil && v != nil && v.ref == target.Reference && v.generation == target.Generation &&
+	if v := m.nativeVisit(); v != nil && v.ref == target.Reference && v.generation == target.Generation &&
 		(v.live == nil && target.Live == nil || v.live != nil && target.Live != nil && *v.live == *target.Live) {
 		if number != 0 && v.tab != tab {
 			v.returnTo = nil
@@ -353,17 +351,16 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 		return m.returnStageKeys(v.id)
 	}
 	candidate := &visit{ref: target.Reference, generation: target.Generation, live: target.Live, name: displaytext.SingleLine(row.Session.Name),
-		host: displaytext.SingleLine(row.Label), tab: tab, previousReader: m.managed}
+		host: displaytext.SingleLine(row.Label), tab: tab, previous: m.tenant}
 
 	if number == 0 {
-		candidate.returnTo = m.managed
+		candidate.returnTo = m.chat()
 	}
-	if v := m.rail.visit; v != nil && m.managed == nil {
+	if v := m.nativeVisit(); v != nil {
 		if v.presented {
 			candidate.previous, candidate.previousStageKeys = v, m.rail.state.StageKeys
 		} else {
-			candidate.previous, candidate.previousReader = v.previous, v.previousReader
-			candidate.previousStageKeys = v.previousStageKeys
+			candidate.previous, candidate.previousStageKeys = v.previous, v.previousStageKeys
 		}
 	}
 	m.hideReader()
@@ -383,7 +380,7 @@ func (m *model) prepareOpen(row *fleetclient.Row, number int) {
 func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 	opening := m.beginPaneOpening(paneNativeOpening{candidate})
 	if opening {
-		candidate.previous, candidate.previousReader = nil, nil
+		candidate.previous = nil
 	}
 	client := m.rail.client
 	target := fleetclient.RawTerminalTarget{Reference: candidate.ref, Generation: candidate.generation, Live: candidate.live}
@@ -419,6 +416,10 @@ func (m *model) onBar(x, y int) bool {
 // The command result is not a layout or input verdict. An acknowledged or
 // uncertain start is adopted only when the compositor reports its exact id.
 func (m *model) readRail(attempt *visit) tea.Cmd {
+	// A concurrent reply cannot adopt a pending movement's pane.
+	if m.rail.moving {
+		return nil
+	}
 	state, err := m.rail.client.State()
 	if err != nil {
 		m.rail.err = err
@@ -439,8 +440,8 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	if state.StageKeys && !m.rail.state.StageKeys || !state.Focused && m.rail.state.Focused {
 		m.status.inspection = nil
 		m.leaveStatusQuestion()
-		if m.managed != nil {
-			m.managed.leaveStatusQuestion()
+		if p := m.chat(); p != nil {
+			p.leaveStatusQuestion()
 		}
 	}
 	previous := m.rail.state
@@ -452,7 +453,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.revokePaneOpening()
 	}
 	m.width, m.height = state.Columns, state.Rows
-	if state.Live || m.managed != nil {
+	if state.Live || m.chat() != nil {
 		m.width = compositor.RailColumns
 	}
 	resized := m.sizeReader()
@@ -460,17 +461,17 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		if match := m.rail.closing; match != nil && match.visit.id != attempt.id && match.closed {
 			m.rail.closing = nil
 		}
-		m.rail.visit = attempt
+		m.tenant = attempt
 	}
-	current := m.rail.visit
-	if current != nil && state.Visit != current.id {
+	current := m.nativeVisit()
+	if current == nil && state.Live || current != nil && state.Visit != current.id {
 		m.rail.err = errors.New("the compositor reported an unrequested visit")
 		return tea.Quit
 	}
-	if current != nil && !current.presented && state.Presented && m.managed == nil {
+	if current != nil && !current.presented && state.Presented {
 		current.presented = true
 		m.setTab(current.tab, rawTabKey(fleetclient.RawTerminalTarget{Reference: current.ref, Generation: current.generation}))
-		current.previous, current.previousReader = nil, nil
+		current.previous = nil
 	}
 	if o := m.navOpening; o != nil && o.revoked && current != nil && state.Live &&
 		o.destination == (paneNativeOpening{current}) && !m.rail.moving {
@@ -499,7 +500,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 				text = attempt.restoreNotice + " · " + text
 			}
 			m.fail(text)
-			if m.managed == nil && (current == nil || !state.Live) {
+			if m.tenant == nil {
 				return m.restoreAfterFailure(attempt)
 			}
 			if current != nil {
@@ -508,7 +509,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		}
 		return resized
 	}
-	m.rail.visit = nil
+	m.tenant = nil
 	m.losePaneVisit(current)
 	m.failPaneNative(current)
 	switch state.End {
@@ -537,17 +538,13 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.showVisitFailure("attach failed for " + attempt.subject())
 	}
 	refresh := tea.Batch(resized, m.refresh(true))
-	p := current.returnTo
-	if m.managed != nil {
-		return refresh
-	}
 	if attempt != nil && state.Visit != attempt.id {
 		return tea.Batch(refresh, m.restoreAfterFailure(attempt))
 	}
 	if state.End == "exit" && !current.presented {
 		return tea.Batch(refresh, m.restoreAfterFailure(current))
 	}
-	if p != nil {
+	if p := current.returnTo; p != nil {
 		return tea.Batch(refresh, m.resumeReader(p))
 	}
 	return refresh
@@ -556,14 +553,15 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 // A replacement respawns the pane, so returning to the preceding terminal
 // means attaching again. A restore has no previous visit of its own.
 func (m *model) restoreAfterFailure(failed *visit) tea.Cmd {
-	if p := failed.previousReader; p != nil {
-		return m.resumeReader(p)
-	}
-	return m.restoreVisit(failed.previous, failed.previousStageKeys)
+	return m.restoreTenant(failed.previous, failed.previousStageKeys)
 }
 
-func (m *model) restoreVisit(old *visit, stageKeys bool) tea.Cmd {
-	if old == nil {
+func (m *model) restoreTenant(previous tenant, stageKeys bool) tea.Cmd {
+	if p, ok := previous.(*passageView); ok {
+		return m.resumeReader(p)
+	}
+	old, ok := previous.(*visit)
+	if !ok {
 		return nil
 	}
 	key := rawTabKey(fleetclient.RawTerminalTarget{Reference: old.ref, Generation: old.generation})
@@ -588,9 +586,9 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		return nil
 	}
 	var ended, action tea.Cmd
-	if m.rail.visit != nil {
+	if m.nativeVisit() != nil {
 		ended = m.readRail(nil)
-		if m.rail.moving || m.rail.err != nil || m.managed != nil {
+		if m.rail.moving || m.rail.err != nil || m.chat() != nil {
 			return ended
 		}
 		if _, pointer := message.(tea.MouseMsg); !pointer && m.rail.state.StageKeys {
@@ -639,11 +637,11 @@ func (m *model) revealFamily(ref fleetclient.Reference) tea.Cmd {
 		return nil
 	}
 	m.scrollToFirstChild()
-	if m.managed != nil {
+	if m.chat() != nil {
 		m.nav, m.listKeys = nil, true
 		return nil
 	}
-	current := m.rail.visit
+	current := m.nativeVisit()
 	if current == nil || m.nav != nil || !m.rail.state.StageKeys {
 		return nil
 	}

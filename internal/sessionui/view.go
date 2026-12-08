@@ -238,7 +238,7 @@ func (p paintedBrowser) at(x, y int) pointerHit {
 
 func (m *model) currentPointer(x, y int) pointerHit {
 	painted := m.paint()
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		painted.selection = m.narrowSelections(p)
 	}
 	return painted.at(x, y)
@@ -287,7 +287,7 @@ func (m *model) paint() paintedBrowser {
 	statusWidth := m.statusWidth()
 	bodyWidth, bodyHeight := m.inspectionSize()
 	shown := m.statusFrame(statusWidth, bodyWidth, bodyHeight)
-	if m.status.inspection != nil && m.managed == nil {
+	if m.status.inspection != nil && m.chat() == nil {
 		clear(lines[:f.footer.body()])
 		copy(lines[:f.footer.body()], shown.inspector)
 	}
@@ -307,7 +307,7 @@ func (m *model) paintFooter(painted *paintedBrowser) {
 			count = shown.issueCount
 		}
 		var hints line
-		if p := m.managed; m.status.inspection != nil {
+		if p := m.chat(); m.status.inspection != nil {
 			hints = shown.inspectionHints
 		} else if p != nil && m.keysOwner() == keysTenant {
 			hints = p.keysLine(painted.width, count)
@@ -329,7 +329,7 @@ func (m *model) View() tea.View {
 		}
 		defer func() { r.show(scope) }()
 	}
-	p := m.managed
+	p := m.chat()
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
 		if d := m.fold.branch; p.diff != nil && m.status.inspection == nil && (d == nil || d.reader != p || d.phase != closeAskAll) {
@@ -467,7 +467,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	var side []line
 	if drawn {
 		section, focused := sideSection{}, -1
-		if p := m.managed; p != nil {
+		if p := m.chat(); p != nil {
 			section, focused = p.selections(m.keysOwner() == keysTenant && !m.paneModal() && p.terminalDrawer == nil, compositor.SideColumns)
 		}
 		side = m.sideLines(list.footer.body(), section, focused)

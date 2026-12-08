@@ -13,9 +13,9 @@ import (
 func TestDesktopFrameSelectionFit(t *testing.T) {
 	ref := fleetclient.Reference{Machine: "fixture", ConversationID: "reader"}
 	m := model{
-		managed: &passageView{ref: ref},
-		client:  &fleetclient.Client{},
-		peers:   []fleetclient.Peer{{Machine: ref.Machine, Label: "test", OK: true, Sessions: []fleetclient.Session{{Ref: fleetclient.Ref{Reference: ref}, CWD: "/fixture", Revision: "first"}}}},
+		tenant: &passageView{ref: ref},
+		client: &fleetclient.Client{},
+		peers:  []fleetclient.Peer{{Machine: ref.Machine, Label: "test", OK: true, Sessions: []fleetclient.Session{{Ref: fleetclient.Ref{Reference: ref}, CWD: "/fixture", Revision: "first"}}}},
 	}
 	m.sessionLineage = projectLineage(m.peers)
 	m.side.report = &sideReport{shown: m.shown(), Report: checkout.Report{

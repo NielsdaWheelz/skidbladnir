@@ -118,7 +118,7 @@ type model struct {
 	navOpening            *paneOpening
 	navSequence           uint64
 	navOutput             *paneOutput
-	managed               *passageView
+	tenant                tenant
 	managedViews          map[fleetclient.Reference]*passageView
 	detachFrom            *passageView
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
@@ -182,7 +182,7 @@ func (m *model) initRoster() {
 
 func (m *model) Init() tea.Cmd {
 	if m.standalone {
-		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
+		return tea.Batch(m.ground.probe(), m.chat().Init(), m.refresh(false), tick())
 	}
 	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput())
 }
@@ -230,7 +230,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	previousFold := m.fold.kind
 	defer func() {
-		if m.managed != nil && previousFold != m.fold.kind {
+		if m.chat() != nil && previousFold != m.fold.kind {
 			m.listKeys = m.fold.kind != foldNone
 		}
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
@@ -260,7 +260,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		case tea.KeyPressMsg:
 			if input.String() == "f2" || m.status.inspection != nil {
 				alreadyOpen := m.status.inspection != nil
-				if m.blurred || (m.managed != nil && m.managed.blurred) ||
+				if m.blurred || (m.chat() != nil && m.chat().blurred) ||
 					(input.String() == "enter" || input.String() == "d") && (!m.statusPainted() || m.rail.moving) {
 					return m, nil
 				}
@@ -271,8 +271,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 					}
 					if !alreadyOpen {
 						m.leaveStatusQuestion()
-						if m.managed != nil {
-							m.managed.leaveStatusQuestion()
+						if p := m.chat(); p != nil {
+							p.leaveStatusQuestion()
 						}
 						m.status.inspection.origin = m.statusSurface()
 					}
@@ -296,7 +296,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		reply, handled = m.updateSavedBrowser(message)
 	}
 	if handled {
-		if m.managed == nil {
+		if m.chat() == nil {
 			m.top = m.viewport().top
 		}
 		return m, reply

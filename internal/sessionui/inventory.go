@@ -184,7 +184,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
 			m.forgetContext(index)
 		}
-		if p := m.managed; p != nil {
+		if p := m.chat(); p != nil {
 			p.observeInventoryCWD(m.peers[index])
 		}
 		owner.ready = nil

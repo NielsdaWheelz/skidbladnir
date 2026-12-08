@@ -208,7 +208,7 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	m.activationDisarmed = false
 	switch target.kind {
 	case pointerSelection:
-		if p := m.managed; p != nil {
+		if p := m.chat(); p != nil {
 			for _, picked := range p.shelf {
 				if picked.ID == target.value {
 					m.nav, m.listKeys = nil, false
@@ -219,15 +219,15 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		}
 		m.fail(listingChanged)
 	case pointerPassageModel:
-		if p := m.managed; p != nil && p.modelScope() == target.modelScope {
+		if p := m.chat(); p != nil && p.modelScope() == target.modelScope {
 			return p.openModel()
 		}
 	case pointerFigure:
-		if p := m.managed; p != nil && p.figureButton.figure.Kind == "html" && target.value == p.figureButton.key() {
+		if p := m.chat(); p != nil && p.figureButton.figure.Kind == "html" && target.value == p.figureButton.key() {
 			return p.pressFigure(p.figureButton)
 		}
 	case pointerUsePrompt:
-		if p := m.managed; p != nil && p.promptHit.text.RunID == target.value {
+		if p := m.chat(); p != nil && p.promptHit.text.RunID == target.value {
 			cmd, _ := p.takePrompt(false)
 			return cmd
 		}

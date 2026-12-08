@@ -96,7 +96,8 @@ func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWo
 	if tab == 0 {
 		tab = m.currentTab()
 	}
-	if p == m.managed {
+	if p == m.chat() {
+		m.listKeys = false
 		if m.nav != nil {
 			_ = m.resumePane(m.nav.origin)
 		}
@@ -113,7 +114,7 @@ func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWo
 }
 
 func (p *passageView) visible() bool {
-	return p.browser != nil && p.browser.managed == p
+	return p.browser != nil && p.browser.chat() == p
 }
 
 func (p *passageView) closeViewedSession(terminal *fleetclient.RawTerminalTarget) *branchDialog {
@@ -147,14 +148,14 @@ func (m *model) closeReaders() {
 func (m *model) hideReader() {
 	m.cancelReaderOpen()
 	m.rail.unlistedReaderTab = 0
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		p.leaveStatusQuestion()
 		if d := m.fold.branch; d != nil && d.reader == p {
 			m.leaveClose()
 		}
 		p.lastEscape = time.Time{}
 		p.sendAfterEdit, p.drag = nil, false
-		m.managed = nil
+		m.tenant = nil
 		if !m.standalone && !m.rail.state.Live {
 			m.width = m.rail.state.Columns
 		}
@@ -169,11 +170,11 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 		}
 	}
 	m.cancelReaderOpen()
-	if m.managed != p {
+	if m.chat() != p {
 		p.requestSeen = nil
 		m.hideReader()
 	}
-	m.managed, m.listKeys = p, false
+	m.tenant, m.listKeys = p, false
 	if !m.standalone {
 		m.width = compositor.RailColumns
 		m.selectVisit(p.ref)
@@ -208,7 +209,7 @@ func (m *model) readerSize() (width, height int) {
 // sizeReader gives the reader on screen the window's new size, or the row the
 // tab bar took or gave back.
 func (m *model) sizeReader() tea.Cmd {
-	p := m.managed
+	p := m.chat()
 	width, height := m.readerSize()
 	if p == nil || p.width == width && p.height == height {
 		return nil
@@ -252,7 +253,7 @@ type readerOpen struct {
 	keepBack    bool // a provider switch replaces the writer within its existing history
 	reader      *passageView
 	number, tab int
-	previous    *visit
+	previous    tenant
 	work        *passageWorkVisit
 	stageKeys   bool
 }
@@ -275,27 +276,28 @@ func (m *model) requestReader(request readerOpen) tea.Cmd {
 func (m *model) attachReader(open *readerOpen, opening bool) tea.Cmd {
 	p := open.reader
 	ready := m.standalone || p.window.Conversation != nil
-	if ready && !opening {
-		return m.showReader(open)
-	}
 	var retired tea.Cmd
-	if v := m.rail.visit; v != nil {
+	if v := m.nativeVisit(); v != nil {
 		if !opening {
 			open.previous, open.stageKeys = v, m.rail.state.StageKeys
 			if !v.presented {
 				open.previous, open.stageKeys = v.previous, v.previousStageKeys
 			}
 		}
-		// Only the list can accept input while the new reader is loading.
-		// Save the source for recovery, including its original Back target.
+		// Retire the physical pane before putting a chat over its cells.
+		// Only the new opening owns recovery during the handoff.
 		if err := m.rail.client.Table(v.id); err != nil {
 			m.failPaneReader(open, "could not detach from "+v.subject()+".")
 			return nil
 		}
-		savedReturn := v.returnTo
-		v.returnTo = nil
+		savedReturn, savedPrevious := v.returnTo, v.previous
+		v.returnTo, v.previous = nil, nil
 		retired = m.readRail(nil)
-		v.returnTo = savedReturn
+		v.returnTo, v.previous = savedReturn, savedPrevious
+		if m.rail.err != nil || m.nativeVisit() != nil {
+			m.failPaneReader(open, "could not detach from "+v.subject()+".")
+			return retired
+		}
 	}
 	if ready {
 		return tea.Batch(retired, m.showReader(open))
@@ -315,7 +317,7 @@ func (m *model) showReader(open *readerOpen) tea.Cmd {
 	if open.number != 0 {
 		m.hideReader()
 	}
-	if source := m.managed; source != nil && source != p && !open.keepBack {
+	if source := m.chat(); source != nil && source != p && !open.keepBack {
 		p.previous, p.jumpBack = source.history(), false
 	}
 	if m.rail.client != nil {
@@ -327,11 +329,6 @@ func (m *model) showReader(open *readerOpen) tea.Cmd {
 	}
 	if open.created && m.rail.client != nil && m.tree[p.ref.SessionRef()] == nil {
 		m.rail.unlistedReaderTab = open.tab
-	}
-	if current := m.rail.visit; current != nil && m.rail.state.Live {
-		return tea.Batch(command, m.moveKeys(func() movementResult {
-			return movementResult{err: m.rail.client.Table(current.id)}
-		}))
 	}
 	return command
 }
@@ -401,7 +398,7 @@ func (p *passageView) observeInventoryCWD(peer fleetclient.Peer) {
 }
 
 func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
-	p := m.managed
+	p := m.chat()
 	switch event := message.(type) {
 	case exactCloseMsg:
 		if event.dialog.reader != nil {
@@ -436,7 +433,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		case tea.KeyPressMsg:
 			if input.String() == "esc" {
 				m.cancelReaderOpen()
-				return m.restoreVisit(open.previous, open.stageKeys), true
+				return m.restoreTenant(open.previous, open.stageKeys), true
 			}
 			// While the destination is opening, typing belongs to neither the
 			// previous reader nor the list. Only an explicit tab choice can replace it.
@@ -556,7 +553,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			p.copy = ""
 			p.reveal = nil
 			p.focus = passageEditor
-			m.managed = nil
+			m.tenant = nil
 			if !m.standalone && !m.rail.state.Live {
 				m.width = m.rail.state.Columns
 			}
@@ -619,7 +616,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			if failure != "" {
 				event.view.latestReading = false
 				m.failPaneReader(open, "could not open "+event.view.name+" · "+failure)
-				return m.restoreVisit(open.previous, open.stageKeys), true
+				return m.restoreTenant(open.previous, open.stageKeys), true
 			}
 			event.view.tabWriter = event.page.Target.Foreground
 			if event.live != nil {

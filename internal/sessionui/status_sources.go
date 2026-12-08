@@ -25,7 +25,7 @@ func (m *model) statusForeground() statusForeground {
 	if phase := m.paneForeground(); phase != nil {
 		return phase
 	}
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		if !p.fitsStage() {
 			return statusResize{attachSize}
 		}
@@ -103,7 +103,7 @@ func (m *model) statusConditions() []statusCondition {
 		ref := m.side.shown.ref
 		conditions = append(conditions, statusIssue{"read", ref.Machine, "checkout", ref.Encode(), text})
 	}
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		return orderedStatus(append(conditions, p.statusConditions()...), statusFocus{p.ref.Machine, p.ref.Encode()})
 	}
 	var focused statusFocus
@@ -146,7 +146,7 @@ func (m *model) browserStatus() []statusCondition {
 		}
 	}
 	left, _, _, _ := m.stage()
-	if m.rail.visit == nil || left > 0 || !m.rail.state.Live {
+	if m.nativeVisit() == nil || left > 0 || !m.rail.state.Live {
 		if len(m.rows) == 0 && m.inventoryUnobserved() {
 			conditions = append(conditions, statusFirstLoad{"loading sessions…"})
 		}
@@ -161,7 +161,7 @@ func (m *model) browserStatus() []statusCondition {
 }
 
 func (m *model) ownsStatusKeys() bool {
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		return m.keysOwner() != keysTenant || p.terminalDrawer == nil || p.terminalDrawer.mode != "live"
 	}
 	return m.keysOwner() != keysTenant
@@ -179,7 +179,7 @@ func (m *model) statusAtFooter() statusForeground {
 	}
 	footer := m.footer()
 	q.bodyFits = q.bodyFits && footer.status >= 0 && footer.hints > footer.status
-	if m.managed == nil && m.rail.visit != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
+	if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
 		q.bodyFits = q.bodyFits && (m.fold.kind == foldConfirm || m.fold.branch != nil && m.fold.branch.phase == closeAskOne)
 	}
 	return q
@@ -188,7 +188,7 @@ func (m *model) statusAtFooter() statusForeground {
 func (m *model) statusCanConfirm() bool {
 	q, ok := m.statusAtFooter().(statusQuestion)
 	return ok && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
-		(m.managed == nil || !m.managed.blurred) && q.fits(m.statusWidth()) &&
+		(m.chat() == nil || !m.chat().blurred) && q.fits(m.statusWidth()) &&
 		(m.navOutput == nil || q == m.status.question && m.statusPainted())
 }
 
@@ -199,5 +199,5 @@ type statusSurface struct {
 }
 
 func (m *model) statusSurface() statusSurface {
-	return statusSurface{m.managed, m.view, m.fold.kind}
+	return statusSurface{m.chat(), m.view, m.fold.kind}
 }

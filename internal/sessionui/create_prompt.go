@@ -215,7 +215,7 @@ func (m *model) acceptDraftPrompt(r draftPromptRead) tea.Cmd {
 			f.Close()
 		}
 	}
-	if p != r.owner || !p.open || m.fold.kind != foldDraft || m.standalone || m.managed != nil {
+	if p != r.owner || !p.open || m.fold.kind != foldDraft || m.standalone || m.chat() != nil {
 		discard()
 		return nil
 	}

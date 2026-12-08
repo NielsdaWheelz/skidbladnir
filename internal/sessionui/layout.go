@@ -84,7 +84,7 @@ func (m *model) browserFooter() windowFooter {
 func (m *model) inspectionSize() (int, int) {
 	left, _, width, height := m.stage()
 	switch {
-	case m.managed != nil:
+	case m.chat() != nil:
 		return width, height
 	case m.hasStage():
 		return max(0, left-1), m.footer().body()
@@ -196,7 +196,7 @@ func (m *model) viewport() frame {
 func (m *model) frame() frame {
 	f := m.viewport()
 	nameRoom := f.rowWidth - rowNameStart
-	if m.rail.visit != nil {
+	if m.nativeVisit() != nil {
 		nameRoom-- // the last row cell names the session shown on the stage
 	}
 	f.columns = m.fitColumns(max(0, nameRoom))

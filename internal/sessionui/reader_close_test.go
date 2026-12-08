@@ -35,7 +35,7 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	ref := row.Session.Ref.Reference
 	p := &passageView{browser: m, ref: ref, name: "visible", live: &target, width: 80, height: 24, ground: &m.ground, triage: &m.triage}
 	m.standalone, p.height = true, m.height-2
-	m.managed = p
+	m.tenant = p
 	prefix := tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl}
 	x := tea.KeyPressMsg{Code: 'x', Text: "x"}
 
@@ -58,7 +58,7 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 		t.Fatal("missing immediate named confirmation")
 	}
 	m.updateReader(tea.KeyPressMsg{Code: 'n', Text: "n"})
-	if m.fold.branch != nil || m.closing != nil || m.managed != p {
+	if m.fold.branch != nil || m.closing != nil || m.chat() != p {
 		t.Fatal("cancel must leave the original reader open")
 	}
 

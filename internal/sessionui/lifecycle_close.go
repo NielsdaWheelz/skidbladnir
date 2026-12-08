@@ -39,7 +39,7 @@ func (m *model) bindCloseSelection(d *branchDialog) error {
 		if d.terminal != nil && d.terminal.Live != nil && *d.terminal.Live != target {
 			continue
 		}
-		if current := m.rail.visit; current != nil && current.live != nil && current.ref.SessionEqual(d.request.Ref) && m.rail.state.StageKeys && *current.live != target {
+		if current := m.nativeVisit(); current != nil && current.live != nil && current.ref.SessionEqual(d.request.Ref) && m.rail.state.StageKeys && *current.live != target {
 			continue
 		}
 		match := false
@@ -86,7 +86,7 @@ func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
 		command = api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: api.CloseSelectedLogin}
 	}
 	d.phase = closeSending
-	if v := m.rail.visit; v != nil && v.live != nil && *v.live == target {
+	if v := m.nativeVisit(); v != nil && v.live != nil && *v.live == target {
 		m.rail.closing = &closingVisit{visit: v, proposal: d}
 	}
 	client, ctx := m.client, m.ctx

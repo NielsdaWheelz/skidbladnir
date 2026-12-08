@@ -281,7 +281,7 @@ func (m *model) admitSideResolve(ready sideResolveReady) tea.Cmd {
 	if m.side.action != ready.action || m.shown() != ready.shown || m.side.shown != ready.shown {
 		return nil
 	}
-	p := m.managed
+	p := m.chat()
 	if p == nil || p.latest.WorkspaceCWD != ready.action.folder || m.status.operation != ready.action.operation {
 		m.side.action = nil
 		m.side.owe()

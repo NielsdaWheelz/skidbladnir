@@ -126,7 +126,7 @@ func (m *model) actionStatus() statusForeground {
 	if open := m.rail.waitingReader; open != nil && m.navOpening == nil {
 		return statusWorking{"opening " + open.reader.name + "… · esc cancel"}
 	}
-	if m.managed != nil {
+	if m.chat() != nil {
 		return nil
 	}
 	if m.fold.kind == foldConfirm {

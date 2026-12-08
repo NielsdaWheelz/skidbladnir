@@ -57,7 +57,7 @@ func TestTabBar(t *testing.T) {
 		t.Fatalf("wide tab bar: %q", got)
 	}
 	reader := m.reader(ref, session.Name, "", "")
-	m.managed = reader
+	m.tenant = reader
 	t.Cleanup(reader.cancel)
 	pressClose := func() tea.MouseReleaseMsg {
 		t.Helper()
@@ -97,13 +97,13 @@ func TestTabBar(t *testing.T) {
 	release = pressClose()
 	m.View().OnMouse(release)
 	m.Update(release)
-	if m.managed != reader || m.rail.activeTab != 2 || m.rail.tabs != ([9]browserRowKey{1: key}) {
+	if m.chat() != reader || m.rail.activeTab != 2 || m.rail.tabs != ([9]browserRowKey{1: key}) {
 		t.Fatal("closing a background tab disturbed the active reader")
 	}
 	release = pressClose()
 	m.View().OnMouse(release)
 	m.Update(release)
-	if m.managed != nil || m.rail.activeTab != 0 || m.tabbed() || m.tree[ref.SessionRef()] == nil {
+	if m.chat() != nil || m.rail.activeTab != 0 || m.tabbed() || m.tree[ref.SessionRef()] == nil {
 		t.Fatal("closing the last tab should return to the list with its session intact")
 	}
 }

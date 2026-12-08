@@ -15,21 +15,43 @@ type shownKey struct {
 	writer     api.ReviewTarget
 }
 
+// A window can show a chat, a compositor visit, or the unoccupied table.
+type tenant interface{ tenantKey() shownKey }
+
+func (m *model) chat() *passageView {
+	p, _ := m.tenant.(*passageView)
+	return p
+}
+
+func (m *model) nativeVisit() *visit {
+	v, _ := m.tenant.(*visit)
+	return v
+}
+
 func (m *model) shown() shownKey {
-	if p := m.managed; p != nil {
-		key := shownKey{ref: p.ref}
-		if p.live != nil {
-			key.live = *p.live
-		}
-		if p.latest.Target != nil {
-			key.writer = *p.latest.Target
-		}
-		return key
-	}
-	if v := m.rail.visit; v != nil {
-		return shownKey{ref: v.ref, native: true, generation: v.generation}
+	if m.tenant != nil {
+		return m.tenant.tenantKey()
 	}
 	return shownKey{}
+}
+
+func (p *passageView) tenantKey() shownKey {
+	key := shownKey{ref: p.ref}
+	if p.live != nil {
+		key.live = *p.live
+	}
+	if p.latest.Target != nil {
+		key.writer = *p.latest.Target
+	}
+	return key
+}
+
+func (v *visit) tenantKey() shownKey {
+	key := shownKey{ref: v.ref, native: true, generation: v.generation}
+	if v.live != nil {
+		key.live = *v.live
+	}
+	return key
 }
 
 type keysOwner uint8
@@ -41,21 +63,27 @@ const (
 )
 
 func (m *model) keysOwner() keysOwner {
+	if m.tenant == nil {
+		return keysList
+	}
 	if m.nav != nil {
 		return keysNavigation
 	}
-	if m.managed != nil {
+	switch m.tenant.(type) {
+	case *passageView:
 		if !m.listKeys {
 			return keysTenant
 		}
-	} else if m.rail.visit != nil && m.rail.state.StageKeys {
-		return keysTenant
+	case *visit:
+		if m.rail.state.StageKeys {
+			return keysTenant
+		}
 	}
 	return keysList
 }
 
 func (m *model) hasStage() bool {
-	return m.managed != nil || m.rail.visit != nil && m.rail.state.Live
+	return m.tenant != nil && (m.chat() != nil || m.rail.state.Live)
 }
 
 func (m *model) inStage(x, y int) bool {

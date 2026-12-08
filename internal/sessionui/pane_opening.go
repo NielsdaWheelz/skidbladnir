@@ -59,7 +59,7 @@ func (m *model) beginPaneOpening(destination paneDestination) bool {
 	}
 	if route := m.navRoute; route != nil {
 		open.source = route.origin
-		if v := m.rail.visit; v != nil {
+		if v := m.nativeVisit(); v != nil {
 			v.returnTo = nil
 		}
 	}
@@ -87,10 +87,10 @@ func (m *model) retirePaneSource(event compositor.NavEvent) tea.Cmd {
 		return start()
 	}
 	defer m.finishPaneOpening(o)
-	if v := m.rail.visit; v != nil && v.id == event.Anchor.Visit {
+	if v := m.nativeVisit(); v != nil && v.id == event.Anchor.Visit {
 		err := m.rail.client.Table(v.id)
 		command := m.readRail(nil)
-		if err != nil && m.rail.visit == v {
+		if err != nil && m.nativeVisit() == v {
 			o.refusal = "could not retire " + v.subject()
 		}
 		return command
@@ -182,9 +182,9 @@ func (m *model) readyPaneNative(event compositor.NavEvent) {
 		return
 	}
 	state := m.rail.state
-	if m.rail.err != nil || m.rail.visit != v || state.Visit != v.id || !state.Live ||
+	if m.rail.err != nil || m.nativeVisit() != v || state.Visit != v.id || !state.Live ||
 		!state.Focused || !state.StageKeys || o.revoked || !m.paneTabCurrent(o) {
-		if m.rail.visit == v {
+		if m.nativeVisit() == v {
 			if !m.paneTabCurrent(o) {
 				o.refusal = "the selected tab changed"
 				v.restoreNotice = o.refusal
@@ -204,7 +204,7 @@ func (o *paneOpening) readerChanged(p *passageView) bool {
 
 func (m *model) paneReaderReady(o *paneOpening) bool {
 	d, managed := o.destination.(paneManagedOpening)
-	p := m.managed
+	p := m.chat()
 	if !managed || p == nil || d.request.reader != p || o.revoked ||
 		p.width < 12 || p.height < readerRows || p.window.Conversation == nil || p.ctx.Err() != nil || !m.paneTabCurrent(o) {
 		return false
