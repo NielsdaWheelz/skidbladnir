@@ -6,6 +6,8 @@ a second run backed up the stopped hub, removed its fleet document and sqlite fi
 
 both candidate reinstalls preserved running shells. each linux guest then rebooted. both kept their store generation and incarnation, marked the old pane ended and registered a fresh active successor. see `signed-reboot-pair/pair.json`, sha256 `7a6d6769ef7325c45dc749b650fb6d9599adad024a53a2fdb8762d000ae12278`.
 
+the final host source `9154812a` repeated signed stock activation, complete loss of the hub fleet document and sqlite files, exact restore, both gateway restarts and stock downgrade refusal. the same tmux and shell identities survived. see `~/.local/state/dev-server/evidence/skid-lifecycle-completion/signed-exact-final`, pair sha256 `3b31e694c03845f9898b3d40833de4f3c58a33bdc541a8b4dce3989d40e14652`. the rehearsal removed both guests, disks and checkout.
+
 the real darwin v0.39.0 worker required its compatible codex 0.171.0. the stock launcher refused 0.174.0 before creating a usable writer. the pinned run admitted the existing worker under a new sqlite instance; pid, kernel start, journal lease, native alias, public thread, socket and epoch survived the conversion. evidence is in `real-stock-worker-adopt` under the same evidence root, journey sha256 `ce4cd5bb2e14d7dcc8fbe905b4f4ad5adfe6dcf3ec036351d4797452b6d50fd1`.
 
 a signed stock terminal launch with an explicit parent on the other host produced a real cross-host family. after both updates the hub and member recorded the same durable edge key and parent incarnation. all three terminal process identities survived. see `signed-family-handle/pair.json`, sha256 `44441acaa1e47460b5e8d00ad9fc864612674b3ff8f2656fcb1b3ae66f8daf43`.
