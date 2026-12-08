@@ -46,7 +46,7 @@ Preview ==
                     earlyConsent, wrongScope>>
 
 Switch ==
-    /\ visit = 1 /\ consent = 0 /\ visit' = 2 /\ question' = NoScope /\ painted' = 0
+    /\ visit = 1 /\ client.phase = "idle" /\ visit' = 2 /\ question' = NoScope /\ painted' = 0
     /\ UNCHANGED <<rev, prefix, number, read, consent, client, host, conflict,
                     wrongOrigin, earlyConsent, wrongScope, earlyYes>>
 
@@ -62,37 +62,50 @@ Paint ==
     /\ UNCHANGED <<visit, rev, prefix, number, question, read, consent, client, host, conflict,
                     wrongOrigin, earlyConsent, wrongScope, earlyYes>>
 
+\* Resize, scroll or refocus replaces the painted question's input grant.
+\* An already acquired raw yes can still be waiting for dispatch.
+Repaint ==
+    /\ question # NoScope /\ painted = number /\ consent = 0 /\ number < 2
+    /\ number' = number + 1 /\ painted' = 0
+    /\ UNCHANGED <<visit, rev, prefix, question, read, consent, client, host, conflict,
+                    wrongOrigin, earlyConsent, wrongScope, earlyYes>>
+
 Acquire(kind) ==
     /\ consent = 0 /\ read[2] = "none" /\ read' = <<painted, kind>>
-    /\ earlyYes' = (earlyYes \/ (kind = "legacy_early" /\ question # NoScope /\ painted # number))
+    /\ earlyYes' = (earlyYes \/ (kind = "legacy" /\ question # NoScope /\ painted # number))
     /\ UNCHANGED <<visit, rev, prefix, number, question, painted, consent, client, host, conflict,
                     wrongOrigin, earlyConsent, wrongScope>>
 
 Dispatch ==
     /\ read[2] # "none" /\ read' = <<0,"none">>
+    /\ earlyYes' = (earlyYes \/ (read[2] = "legacy" /\ question # NoScope /\ read[1] # number))
     /\ LET accepted == question # NoScope /\ consent = 0 /\ painted = number
                        /\ (read[1] = number \/ Weak = "read")
-                       /\ (read[2] = "confirm" \/ Weak = "kind")
+                       /\ (read[2] \in {"confirm","legacy"} \/ Weak = "kind")
                        /\ (~earlyYes \/ Weak = "held")
        IN /\ consent' = IF accepted THEN number ELSE consent
-          /\ earlyConsent' = (earlyConsent \/ (accepted /\ (read # <<number,"confirm">> \/ earlyYes)))
+          /\ earlyConsent' = (earlyConsent \/ (accepted /\
+                  (read[1] # number \/ read[2] \notin {"confirm","legacy"} \/ earlyYes)))
     /\ UNCHANGED <<visit, rev, prefix, number, question, painted, client, host, conflict,
-                    wrongOrigin, wrongScope, earlyYes>>
+                    wrongOrigin, wrongScope>>
 
 \* A question with a legacy yes observed before paint is unanswerable.
 \* Cancel it and use the next question id; repeated raw yes cannot admit it.
 \* Cancel an unanswered question, including on blur; its old read may still
 \* be delivered after the same target and scope receive a different question.
 Cancel ==
-    /\ question # NoScope /\ consent = 0 /\ question' = NoScope /\ painted' = 0
+    /\ question # NoScope /\ client.phase = "idle" /\ question' = NoScope /\ painted' = 0
     /\ UNCHANGED <<visit, rev, prefix, number, read, consent, client, host, conflict,
                     wrongOrigin, earlyConsent, wrongScope, earlyYes>>
 
 Submit ==
     /\ consent # 0 /\ client.phase = "idle"
-    /\ client' = [client EXCEPT !.key = "a", !.phase = "sent"]
+    /\ LET ownsQuestion == question # NoScope /\ question[1] = visit /\ painted = consent
+       IN /\ (ownsQuestion \/ Weak = "admission")
+          /\ client' = [client EXCEPT !.key = "a", !.phase = "sent"]
+          /\ wrongOrigin' = (wrongOrigin \/ ~ownsQuestion)
     /\ UNCHANGED <<visit, rev, prefix, number, question, painted, read, consent,
-                    host, conflict, wrongOrigin, earlyConsent, wrongScope, earlyYes>>
+                    host, conflict, earlyConsent, wrongScope, earlyYes>>
 
 Accept ==
     /\ client.phase = "sent" /\ host.key = "none"
@@ -150,8 +163,8 @@ Observe(key) ==
     /\ UNCHANGED <<visit, rev, prefix, number, question, painted, read, consent,
                     host, conflict, wrongOrigin, earlyConsent, wrongScope, earlyYes>>
 
-Next == Begin \/ Disarm \/ Preview \/ Switch \/ ChangeFamily \/ Paint \/ Cancel \/
-        Dispatch \/ (\E k \in {"confirm","paste","repeat","legacy_early"} : Acquire(k)) \/
+Next == Begin \/ Disarm \/ Preview \/ Switch \/ ChangeFamily \/ Paint \/ Repaint \/ Cancel \/
+        Dispatch \/ (\E k \in {"confirm","paste","repeat","legacy"} : Acquire(k)) \/
         Submit \/ Accept \/ Settle \/ (\E arrives \in BOOLEAN : Reply(arrives)) \/
         Redeliver \/ OtherKey \/ (\E key \in {"a","b"} : Observe(key))
 Spec == Init /\ [][Next]_vars
