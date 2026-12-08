@@ -421,7 +421,8 @@ private fun ForgeFormContent(
         )
         val choices = machines.filter { it.canMutate }.flatMap { machine ->
             machine.inventory.lastSnapshot()?.sessions.orEmpty().filterNot { it.parentUnresolved }.map { session ->
-                ParentChoice(SessionTarget(machine.machine.handle, session).lifetime, "${session.tmuxName} on ${machine.machine.label.text}")
+                val target = SessionTarget(machine.machine.handle, session)
+                ParentChoice(target.lifetime, "${session.tmuxName} on ${machine.machine.label.text}", target.lifecycleTarget())
             }
         }.sortedBy { it.label }
         val chosen = forge.form.parent

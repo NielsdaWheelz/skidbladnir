@@ -32,7 +32,7 @@ import okio.BufferedSink
 
 private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 private const val MAXIMUM_HTTP_BODY_BYTES = 64 * 1024
-private const val AGENT_CALL_TIMEOUT_MILLIS = 15_000L
+internal const val AGENT_CALL_TIMEOUT_MILLIS = 15_000L
 
 internal fun String.oneShotJsonBody(): RequestBody {
     val encoded = toRequestBody(jsonMediaType)
@@ -107,17 +107,6 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
     }
 }
 
-@Serializable private data class CreateTerminalRequest(
-    @kotlinx.serialization.Required val kind: String = "terminal",
-    val profile: String? = null,
-    val expectedAccount: String? = null,
-    val cwd: String,
-    val optionalTmuxName: String? = null,
-    val group: String? = null,
-    val parent: SessionLifetime? = null,
-    val admission: String? = null,
-    val protocol: Int? = null,
-)
 @Serializable private data class AgentLaunchRequest(
     @kotlinx.serialization.Required val launchProtocol: String = AGENT_LAUNCH_PROTOCOL,
     @kotlinx.serialization.SerialName("interface") val mode: String,
@@ -206,14 +195,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
 }
 internal const val AGENT_LAUNCH_PROTOCOL = "agent-launch/1"
 
-@Serializable internal data class AgentLaunchSupport(
-    val gateway: String, val agentLaunch: String? = null, val managedGateway: String? = null, val managedWorker: String? = null,
-)
-
-internal fun agentLaunchUpgrade(label: String) = "Update Skid on the execution host ($label) before starting an agent."
-
 @Serializable private data class DirectoryListingRequest(val directory: String)
-@Serializable private data class CloseTerminalRequest(val identityToken: String, val closeId: String, val protocol: Int, val managed: PeerForeground?)
 @Serializable private data class WireSessionNaming(val mode: NameMode, val name: String? = null)
 @Serializable private data class RenameSessionRequest(
     val identityToken: String,
@@ -350,44 +332,6 @@ internal object GatewayClient {
         200, { productJson.decodeFromString<TerminalContext>(it) },
     )
 
-    suspend fun createTerminal(credential: MachineCredential, draft: ForgeDraft, admission: String? = null): GatewayResult<TmuxSession> = call(
-        credential, "POST", listOf("v1", "sessions"),
-        productJson.encodeToString(CreateTerminalRequest(
-            profile = (draft.launch as LaunchChoice.Terminal).profile?.encoded, expectedAccount = draft.expectedAccount,
-            cwd = draft.cwd, optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, group = draft.group?.text,
-            parent = draft.parent?.lifetime, admission = admission, protocol = BRANCH_PROTOCOL.takeIf { draft.parent != null },
-        )),
-        201, ::decodeCreatedSession,
-    )
-
-    suspend fun checkAgentLaunch(credential: MachineCredential, mode: LaunchMode): GatewayResult<Unit> {
-        val result = call(credential, "GET", listOf("v1", "passage-protocol"), null, 200,
-            { productJson.decodeFromString<AgentLaunchSupport>(it).also { support -> require(support.gateway.isNotBlank()) } })
-        val label = credential.machine.label.text
-        when (result) {
-            is GatewayResult.Success -> {
-                if (result.value.agentLaunch != AGENT_LAUNCH_PROTOCOL) return GatewayResult.Failure(gatewayApiFailure(
-                    "AgentLaunchProtocolMismatch", agentLaunchUpgrade(label), MutationDispatch.NotSent))
-                if (mode == LaunchMode.Native || (result.value.managedGateway == MANAGED_SESSION_PROTOCOL &&
-                    result.value.managedWorker == MANAGED_SESSION_PROTOCOL)) return GatewayResult.Success(Unit)
-            }
-            is GatewayResult.Failure -> when (val failure = result.failure) {
-                GatewayFailure.Transport -> return GatewayResult.Failure(GatewayFailure.Api(
-                    ApiErrorCode.InternalError, "Could not verify launch support on $label. Check the connection and try again.",
-                    MutationDispatch.NotSent))
-                is GatewayFailure.Api -> {
-                    // Older gateways use this exact error for an unrecognized route.
-                    if (failure.httpStatus != 400 || failure.code != ApiErrorCode.InvalidRequest ||
-                        failure.message != "The request is not valid.") {
-                        return GatewayResult.Failure(failure.copy(dispatch = MutationDispatch.NotSent))
-                    }
-                }
-            }
-        }
-        return GatewayResult.Failure(gatewayApiFailure("ManagedSessionProtocolMismatch",
-            agentLaunchUpgrade(label), MutationDispatch.NotSent))
-    }
-
     private val workspaceTrustPath = listOf("v1", "agent-workspace-trust")
 
     suspend fun inspectWorkspaceTrust(
@@ -424,29 +368,6 @@ internal object GatewayClient {
         }, AGENT_CALL_TIMEOUT_MILLIS)
     }
 
-    suspend fun agentLaunch(
-        credential: MachineCredential, id: String, draft: ForgeDraft? = null, admission: String? = null,
-    ): GatewayResult<AgentLaunchReceipt> {
-        val body = draft?.let { encodeAgentLaunchRequest(it, admission) }
-        return call(credential, if (body == null) "GET" else "PUT", listOf("v1", "agent-sessions", id), body, 200, { encoded ->
-            productJson.decodeFromString<AgentLaunchReceipt>(encoded).also { receipt ->
-                require(receipt.launchId == id)
-                fun BranchTarget.exact() = managed || conversationId == null && identityToken.isNotBlank() &&
-                    tmuxId.matches(Regex("[$][0-9]+")) && paneId.matches(Regex("%[0-9]+"))
-                when (receipt.state) {
-                    "created", "reattached" -> require(receipt.target?.exact() == true &&
-                        receipt.target.managed == (receipt.mode == LaunchMode.Managed.wire) && receipt.terminal == null)
-                    "refused" -> require(receipt.target == null && !receipt.reason.isNullOrBlank() && receipt.terminal?.let { it.exact() && !it.managed } != false)
-                    "claimed", "unknown" -> require(receipt.target?.exact() != false && receipt.terminal == null)
-                    else -> throw IllegalArgumentException("invalid launch receipt")
-                }
-            }.let { receipt ->
-                // Tmux can allocate a pane before the provider proves a managed birth.
-                if (receipt.state in setOf("claimed", "unknown")) receipt.copy(target = null) else receipt
-            }
-        }, AGENT_CALL_TIMEOUT_MILLIS)
-    }
-
     suspend fun createShell(credential: MachineCredential, source: SessionTarget): GatewayResult<TmuxSession> = call(
         credential, "POST", listOf("v1", "sessions", source.session.tmuxId, "shell"),
         productJson.encodeToString(SessionIdentityRequest(source.session.identityToken)), 201, ::decodeCreatedSession,
@@ -456,17 +377,6 @@ internal object GatewayClient {
         credential, "POST", listOf("v1", "sessions", target.session.tmuxId, "terminal", "keys"),
         productJson.encodeToString(TerminalControlRequest(target.session.identityToken, target.session.activePaneId, keys = listOf("ctrl-c"), root = target.session.open.target?.root)),
         200, { productJson.decodeFromString<TerminalWriteResult>(it) }, AGENT_CALL_TIMEOUT_MILLIS,
-    )
-
-    suspend fun interruptAndCloseTerminal(credential: MachineCredential, session: SessionLifetime, pane: BranchTarget, closeId: String): GatewayResult<TerminalCloseResult> = call(
-        credential, "POST", listOf("v1", "sessions", session.tmuxId, "terminal", "close"),
-        productJson.encodeToString(TerminalControlRequest(session.identityToken, pane.paneId, closeId, BRANCH_PROTOCOL, root = pane.root)),
-        200, { productJson.decodeFromString<TerminalCloseResult>(it) }, AGENT_CALL_TIMEOUT_MILLIS,
-    )
-
-    suspend fun closeSession(credential: MachineCredential, session: SessionLifetime, closeId: String, managed: PeerForeground?): GatewayResult<Unit> = call(
-        credential, "DELETE", listOf("v1", "sessions", session.conversationId ?: session.tmuxId),
-        productJson.encodeToString(CloseTerminalRequest(session.identityToken, closeId, BRANCH_PROTOCOL, managed)), 204, {},
     )
 
     suspend fun renameSession(
@@ -485,13 +395,23 @@ internal object GatewayClient {
         productJson.encodeToString(GroupRequest(target.session.identityToken, label?.text.orEmpty())), 204, {},
     )
 
-    internal fun terminalRequest(credential: MachineCredential, target: SessionTarget, pane: TerminalBinding): Request =
-        authorizedRequest(credential, listOf("v1", "sessions", target.session.tmuxId, "terminal"))
+    internal fun terminalRequest(
+        credential: MachineCredential, target: SessionTarget, pane: TerminalBinding,
+        live: LifecycleLiveTarget?, size: TerminalViewport.Fitted,
+    ): Request {
+        if (live != null) return authorizedRequest(credential, listOf("v2", "instances", live.address.instance, "terminal"))
+            .header("Sec-WebSocket-Protocol", TERMINAL_TOUCH_PROTOCOL)
+            .header(LIFECYCLE_TARGET_HEADER, live.encodeLifecycleReference())
+            .header(LIFECYCLE_COLUMNS_HEADER, size.columns.toString())
+            .header(LIFECYCLE_ROWS_HEADER, size.rows.toString())
+            .build()
+        return authorizedRequest(credential, listOf("v1", "sessions", target.session.tmuxId, "terminal"))
             .header("Skidbladnir-Session-Identity", target.session.identityToken)
             .header("Skidbladnir-Pane-Id", pane.paneId)
             .header("Sec-WebSocket-Protocol", TERMINAL_TOUCH_PROTOCOL)
             .header(pane.header, pane.value)
             .build()
+    }
 
     /**
      * Every ordinary bearer request is bound to a pinned machine; there is no headerless variant.
@@ -509,6 +429,7 @@ internal object GatewayClient {
             .header("Skidbladnir-Machine", credential.machine.handle.encoded)
             .header("Skidbladnir-Passage-Protocol", "1")
             .header("Skidbladnir-Status-Protocol", "screen/1")
+            .apply { if (segments.firstOrNull() == "v2") header(LIFECYCLE_HEADER, LIFECYCLE_PROTOCOL) }
     }
 
     /**
@@ -528,8 +449,12 @@ internal object GatewayClient {
         maximumResponseBytes: Int = MAXIMUM_HTTP_BODY_BYTES,
         conflictBody: Boolean = false, // a 409 carrying the operation's own result, as the managed editor answers a stale revision
         linkedFileRead: Boolean = false,
+        lifecycleTarget: LifecycleLiveTarget? = null,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.oneShotJsonBody()).build())
+        val request = authorizedRequest(credential, segments, query)
+            .apply { lifecycleTarget?.let { header(LIFECYCLE_TARGET_HEADER, it.encodeLifecycleReference()) } }
+            .method(method, body?.oneShotJsonBody()).build()
+        val call = client.newCall(request)
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {

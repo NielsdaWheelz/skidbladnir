@@ -156,6 +156,15 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
     }
 
     private val pollLock = Mutex()
+    private var lifecycleTarget: LifecycleLiveTarget? = null
+
+    fun bindLifecycleTarget(target: LifecycleLiveTarget?) {
+        if (target != lifecycleTarget) {
+            lifecycleTarget = target
+            refreshWindow = true
+            workCurrent = false
+        }
+    }
     private var refreshWindow = false
     var notificationPrompt by mutableStateOf<ReviewInteraction?>(null)
     var messageQuestionOpen = false
@@ -199,7 +208,15 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
     }
 
     private suspend fun read(body: JsonObject): ConversationPage = try {
-        val page = api.read<ConversationPage>(pane.lifetime.machine, "POST", listOf("review-pages"), body)
+        val target = lifecycleTarget
+        val page = if (target == null) api.read<ConversationPage>(pane.lifetime.machine, "POST", listOf("review-pages"), body)
+            else api.readLifecyclePage(target, body)
+        if (lifecycleTarget != target || target?.binding is LifecycleBinding.Managed &&
+            (page.epoch != target.binding.epoch || page.session != pane.lifetime ||
+                page.conversation?.thread != target.binding.conversation || page.conversation.account != target.binding.account)
+        ) {
+            throw ReviewCallFailure(409, "conversation identity changed", "ReviewWindowExpired")
+        }
         val work = body.word("workId")
         val epoch = body.word("epoch")
         val wanted = body.objectAt("conversation")
@@ -225,8 +242,10 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
 
     fun park() { workCurrent = false }
 
-    suspend fun noticeRequest(provider: AgentProvider, decision: NotificationDecision): ReviewInteraction? {
-        poll(expected = ReviewConversation(provider.name, decision.account, decision.thread), fullPage = true)
+    suspend fun noticeRequest(provider: AgentProvider?, decision: NotificationDecision): ReviewInteraction? {
+        val scope = provider?.let { ReviewConversation(it.name, decision.account, decision.thread) }
+        if (scope == null && lifecycleTarget == null) return null
+        poll(expected = scope, fullPage = true)
         val page = latest ?: return null
         if (!workCurrent || page.epoch != decision.epoch || page.target?.word("account") != decision.account ||
             page.target.word("thread") != decision.thread || MANAGED_SESSION_PROTOCOL !in page.capabilities) return null

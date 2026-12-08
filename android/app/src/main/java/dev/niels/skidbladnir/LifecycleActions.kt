@@ -1,0 +1,237 @@
+package dev.niels.skidbladnir
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+
+@Serializable internal data class LifecycleOperationKey(val storeIncarnation: String, val id: String) {
+    init {
+        val canonical = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        require(canonical.matches(storeIncarnation) && canonical.matches(id))
+    }
+    override fun toString() = "$storeIncarnation.$id"
+
+    companion object {
+        fun parse(text: String) = runCatching {
+            LifecycleOperationKey(text.substringBefore('.', ""), text.substringAfter('.', ""))
+        }.getOrNull()
+    }
+}
+
+@Serializable private data class LifecycleLaunchReceipt(
+    val operation: LifecycleOperationKey,
+    val phase: String,
+    val target: LifecycleLiveTarget? = null,
+    val reason: String? = null,
+    val effects: AgentLaunchReceipt? = null,
+)
+
+@Serializable internal data class LifecycleChildAdmission(
+    val id: String,
+    val parent: LifecycleLiveTarget,
+    val parentIncarnation: String,
+    val destinationHost: MachineHandle,
+    val destinationEnrollment: String,
+    val launch: LifecycleOperationKey,
+)
+
+@Serializable private data class LifecycleChildDisposition(
+    val historical: Boolean = false,
+    val admission: LifecycleChildAdmission,
+    val phase: String,
+)
+
+internal suspend fun GatewayClient.executeLifecycleLaunch(
+    credential: MachineCredential,
+    authority: LifecycleAuthority,
+    key: LifecycleOperationKey,
+    draft: ForgeDraft,
+    observe: Boolean,
+    placement: LifecycleChildAdmission?,
+    parent: MachineCredential?,
+): GatewayResult<CreatedChild> {
+    fun failure(message: String, dispatch: MutationDispatch = MutationDispatch.NotSent) =
+        GatewayResult.Failure(gatewayApiFailure(if (dispatch == MutationDispatch.Unknown) "AgentLaunchUnresolved" else "InvalidRequest", message, dispatch))
+    fun unresolved() = failure("Launch outcome unknown · check launch $key", MutationDispatch.Unknown)
+    if (authority.host != credential.machine.handle) return failure("launch host changed")
+    if (!observe && (draft.launch as? LaunchChoice.Terminal)?.profile != null) {
+        return failure("This host cannot apply a profile to a plain shell. Choose a shell or a provider launch.")
+    }
+    if (placement != null && parent == null || draft.parent != null && placement == null && !observe) return failure("Select an available exact parent before starting.")
+    val route = listOf("v2", "launches", key.toString())
+    val command = if (observe) null else buildJsonObject {
+        val selected = draft.retained
+        val shell = draft.launch is LaunchChoice.Terminal
+        val resume = !shell && selected != null && !draft.newWorktree
+        put("kind", when { shell -> "shell"; resume -> "resume"; else -> "agent" })
+        put("value", buildJsonObject {
+            if (shell) {
+                put("cwd", draft.cwd)
+                if (draft.optionalTmuxName.isNotBlank()) put("name", draft.optionalTmuxName)
+                draft.group?.let { put("group", it.text) }
+            } else {
+                val options = productJson.parseToJsonElement(encodeAgentLaunchRequest(draft, null)).jsonObject
+                put("options", JsonObject(options - setOf("parent", "admission", "conversation")))
+                if (resume) {
+                    put("saved", productJson.encodeToJsonElement(LifecycleSavedAddress.serializer(),
+                        LifecycleSavedAddress(authority.enrollment, authority.host, selected.conversation)))
+                }
+            }
+            placement?.let { put("child", productJson.encodeToJsonElement(LifecycleChildAdmission.serializer(), it)) }
+        })
+    }.toString()
+    suspend fun status(input: String?) = call(credential, if (input == null) "GET" else "PUT", route,
+        input, null, { raw ->
+            productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
+                require(it.operation == key)
+                require(it.target == null || it.target.address.host == authority.host && it.target.address.enrollment == authority.enrollment)
+            }
+        }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
+
+    suspend fun disposition(host: MachineCredential, action: String, path: List<String>) = call(host, "PUT", path,
+        buildJsonObject {
+            put("action", action)
+            put("admission", productJson.encodeToJsonElement(LifecycleChildAdmission.serializer(), requireNotNull(placement)))
+        }.toString(), 200, { raw ->
+            productJson.decodeFromString<LifecycleChildDisposition>(raw).also { require(it.admission == placement && !it.historical) }
+        })
+    val parentPath = placement?.let { listOf("v2", "instances", it.parent.address.instance, "admissions", it.id) }
+    if (!observe && parent != null && parentPath != null) {
+        val reserved = disposition(parent, "reserve", parentPath)
+        if ((reserved as? GatewayResult.Success)?.value?.phase != "reserved") {
+            return if (reserved is GatewayResult.Failure && gatewayRefusedBeforeDispatch(reserved.failure)) reserved else unresolved()
+        }
+    }
+    var result = status(command)
+    if (result is GatewayResult.Failure && gatewayRefusedBeforeDispatch(result.failure) && !observe) {
+        if (placement != null && parent != null && parentPath != null) {
+            disposition(credential, "cancel", listOf("v2", "admissions", placement.id))
+            disposition(parent, "settle", parentPath)
+        }
+        return result
+    }
+    val receipt = withTimeoutOrNull(12_000L) {
+        var latest = (result as? GatewayResult.Success)?.value
+        while (latest == null || latest.phase in setOf("reserved", "dispatching")) {
+            delay(300)
+            result = status(null)
+            latest = (result as? GatewayResult.Success)?.value
+        }
+        latest
+    } ?: return unresolved()
+    val warning = if (parent != null && parentPath != null && receipt.phase in setOf("opened", "canceled", "refused", "ended")) {
+        val settled = disposition(parent, "settle", parentPath)
+        if (settled is GatewayResult.Failure) "parent registration unconfirmed · check launch $key" else null
+    } else null
+    return when (receipt.phase) {
+        "opened" -> {
+            val target = receipt.target ?: return unresolved()
+            val name = draft.optionalTmuxName.ifBlank { (draft.launch as? LaunchChoice.Agent)?.profile?.encoded ?: "shell" }
+            val row = LifecycleCurrentRow(target, name, group = draft.group?.text, workspace = draft.cwd)
+            val display = currentDisplay(row) ?: return unresolved()
+            GatewayResult.Success(CreatedChild(display.copy(lifecycleTargets = listOf(target)), warning))
+        }
+        "canceled", "refused", "ended" -> {
+            val reason = receipt.effects?.refusal()?.takeUnless { it.launchAttention == null && receipt.reason != null }
+                ?: gatewayApiFailure("InvalidRequest", receipt.reason ?: "Launch " + receipt.phase, MutationDispatch.NotSent)
+            GatewayResult.Failure(reason.copy(message = listOfNotNull(reason.message, warning).joinToString(" · ")))
+        }
+        "partial" -> GatewayResult.Failure(gatewayApiFailure("AgentLaunchUnresolved",
+            listOfNotNull(receipt.reason, "Launch partially applied", "check launch $key").joinToString(" · "), MutationDispatch.Unknown))
+        else -> unresolved()
+    }
+}
+
+internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val incarnation: String, val mode: String)
+@Serializable internal data class LifecycleClosePlan(val id: String, val digest: String, val members: List<LifecycleCloseMember>)
+@Serializable internal data class LifecycleCloseMember(val name: String, val target: LifecycleLiveTarget)
+@Serializable internal data class LifecycleCloseEffect(
+    val terminal: String? = null, val exitProof: String? = null, val interrupt: String? = null,
+    val writer: String? = null, val reason: String? = null,
+) {
+    fun describe(): String = listOfNotNull(terminal?.let { "terminal: " + it.replace('_', ' ') },
+        interrupt?.let { "interrupt: " + it.replace('_', ' ') }, writer?.let { "writer: " + it.replace('_', ' ') }, reason).joinToString(" · ")
+}
+@Serializable internal data class LifecycleCloseReceipt(
+    val phase: String,
+    val reason: String? = null,
+    val plan: LifecycleClosePlan? = null,
+    val effect: LifecycleCloseEffect? = null,
+    val members: List<LifecycleCloseMemberReceipt> = emptyList(),
+    val parentCleanup: String? = null,
+)
+@Serializable internal data class LifecycleCloseMemberReceipt(
+    val participant: LifecycleParticipant, val phase: String, val effect: LifecycleCloseEffect? = null,
+)
+@Serializable internal data class LifecycleParticipant(val instance: String)
+
+internal suspend fun GatewayClient.executeLifecycleClose(
+    credential: MachineCredential, selection: LifecycleCloseSelection, key: LifecycleOperationKey,
+    plan: LifecycleClosePlan?, observe: Boolean,
+): GatewayResult<LifecycleCloseReceipt> {
+    val route = listOf("v2", "closes", key.toString())
+    val command = if (observe) null else buildJsonObject {
+        if (plan == null) {
+            put("kind", "leaf")
+            put("target", productJson.encodeToJsonElement(LifecycleLiveTarget.serializer(), selection.target))
+            put("mode", selection.mode)
+        } else {
+            put("kind", "confirm")
+            put("plan", plan.id)
+            put("digest", plan.digest)
+        }
+    }.toString()
+    suspend fun request(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, 200, { raw ->
+        productJson.decodeFromString<LifecycleCloseReceipt>(raw).also { receipt ->
+            require(receipt.plan?.members?.firstOrNull()?.target.let { it == null || it == selection.target })
+        }
+    }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
+    val result = request(command)
+    if (observe || result !is GatewayResult.Failure || gatewayRefusedBeforeDispatch(result.failure)) return result
+    return when (val checked = request(null)) {
+        is GatewayResult.Success -> checked
+        is GatewayResult.Failure -> GatewayResult.Failure(gatewayApiFailure("CloseUnresolved",
+            "Close reply lost · check the original operation $key", MutationDispatch.Unknown))
+    }
+}
+
+
+internal data class CreatedChild(val session: TmuxSession?, val warning: String? = null, val refusal: GatewayFailure.Api? = null)
+internal data class CloseDetail(
+    val id: Long, val root: SessionLifetime, val name: String, val host: String,
+    val terminalOnly: Boolean, val summary: List<String>,
+) {
+    val label get() = "$name on $host"
+}
+
+internal class CloseActions {
+    val lanes = MachineLanes()
+    val details = mutableStateListOf<CloseDetail>()
+    var pending by mutableStateOf(false)
+        private set
+    private var nextId = 0L
+    var announcedThrough = 0L
+        private set
+
+    fun markAnnounced(id: Long) { announcedThrough = maxOf(announcedThrough, id) }
+    fun beginExact() {
+        check(!pending)
+        pending = true
+    }
+    fun finishExact() { pending = false }
+
+    fun recordExact(close: CloseState, lines: List<String>) {
+        val previous = details.firstOrNull()
+        if (previous?.root == close.target.lifetime && previous.summary == lines) return
+        details.add(0, CloseDetail(++nextId, close.target.lifetime, close.target.session.tmuxName,
+            close.machine.label.text, close.terminalOnly, lines))
+    }
+}

@@ -68,7 +68,7 @@ internal fun compareCaseInsensitiveUtf8(first: String, second: String): Int {
 
 private fun asciiLowercase(byte: Int): Int = if (byte in 0x41..0x5a) byte + 0x20 else byte
 
-internal data class ParentChoice(val lifetime: SessionLifetime, val label: String)
+internal data class ParentChoice(val lifetime: SessionLifetime, val label: String, val live: LifecycleLiveTarget? = null)
 
 internal data class ForgeForm(
     val machineHandle: MachineHandle?,

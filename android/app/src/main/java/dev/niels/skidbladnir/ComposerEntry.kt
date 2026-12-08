@@ -121,11 +121,15 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
                 reader.poll(expected = null, fullPage = true)
                 val page = reader.latest ?: throw ReviewCallFailure(null, "The destination draft is unavailable")
                 val thread = page.conversation?.thread ?: throw ReviewCallFailure(null, "The destination conversation is unavailable")
-                val location = locate(pin.machine, thread)
-                val pane = location.pane
-                if (!reader.workCurrent || location.conversation != page.conversation || location.launchId != pin.launchId ||
-                    pane.lifetime(target.machineHandle) != target.lifetime ||
-                    pane.paneId != target.pane.paneId || page.environmentId != pin.machine.encoded ||
+                val lifecycle = target.session.managedLiveTarget?.binding as? LifecycleBinding.Managed
+                val currentBirth = if (lifecycle != null && LifecycleOperationKey.parse(pin.launchId) != null) {
+                    lifecycle.conversation == thread && lifecycle.epoch == page.epoch && lifecycle.account == pin.account
+                } else {
+                    val location = locate(pin.machine, thread)
+                    location.conversation == page.conversation && location.launchId == pin.launchId &&
+                        location.pane.lifetime(target.machineHandle) == target.lifetime && location.pane.paneId == target.pane.paneId
+                }
+                if (!reader.workCurrent || !currentBirth || page.environmentId != pin.machine.encoded ||
                     page.conversation.account != pin.account || page.conversation.provider != pin.provider.name ||
                     page.target?.word("profile") != pin.profile.encoded || !selected(target)) {
                     throw ReviewCallFailure(null, "The destination changed · the share is still in your inbox")

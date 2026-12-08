@@ -393,6 +393,20 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         }
     }
 
+    suspend fun readLifecyclePage(target: LifecycleLiveTarget, body: JsonObject): ConversationPage {
+        val encoded = body.toString()
+        if (encoded.encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
+            throw ReviewCallFailure(413, "request exceeds the review transport limit", "RequestTooLarge", notSent = true)
+        }
+        val path = listOf("v2", "instances", target.address.instance, "review-pages")
+        return when (val result = GatewayClient.call(paired(target.address.host), "POST", path, encoded, 200,
+            { productJson.decodeFromString<ConversationPage>(it) }, client = GatewayClient.reviewHttp,
+            maximumResponseBytes = PROMPT_RESPONSE_BYTES, linkedFileRead = body.objectAt("linkedFile") != null, lifecycleTarget = target)) {
+            is GatewayResult.Success -> result.value
+            is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
+        }
+    }
+
     suspend fun requirePassages(machine: MachineHandle, worker: Boolean = false) {
         val support = try {
             read<PassageSupport>(machine, "GET", listOf("passage-protocol"))

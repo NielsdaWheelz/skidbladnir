@@ -170,16 +170,21 @@ internal sealed interface TerminalBinding {
     val connection: RemoteConnection? = null,
     val open: SessionOpen,
     val rawPanes: List<RawPane> = emptyList(),
+    @kotlinx.serialization.Transient val lifecycleTargets: List<LifecycleLiveTarget> = emptyList(),
 ) {
     val nativeStatus: NativeStatus? get() = terminalStatus?.native?.takeIf {
         terminalStatus.source == "native" && terminalStatus.reason == "recognized" && agent?.provider == AgentProvider.Antigravity
     }
     val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
+    val managedLiveTarget: LifecycleLiveTarget? get() = lifecycleTargets.singleOrNull {
+        it.binding is LifecycleBinding.Managed && it.binding.conversation == conversationId
+    }
+
     /** A managed agent renders its conversation; other panes stay terminals. */
     val managed: Boolean get() =
         open.kind == "managed" && open.target?.managed == true && tmuxId.isEmpty() && identityToken.isEmpty() && activePaneId.isEmpty() &&
-            agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL &&
-            agent.provider != AgentProvider.Unsupported
+            (managedLiveTarget != null || agent?.sessionProtocol == MANAGED_SESSION_PROTOCOL &&
+                agent.provider != AgentProvider.Unsupported)
     val direct: Boolean get() = open.kind == "direct" && agent == null && connection == null && rawPanes.isEmpty() &&
         open.target?.let { !it.root.isNullOrBlank() && it == BranchTarget(tmuxId, identityToken, activePaneId, it.root) } == true && open.paneId == null && open.generation == null
     fun terminalBinding(pane: RawPane?): TerminalBinding? = when {
@@ -228,6 +233,12 @@ internal sealed interface TerminalBinding {
 internal data class SessionTarget(val machineHandle: MachineHandle, val session: TmuxSession) {
     val lifetime: SessionLifetime get() = session.lifetime(machineHandle)
 
+    fun lifecycleTarget(rawPane: RawPane? = session.terminalPane): LifecycleLiveTarget? {
+        if (rawPane == null) session.managedLiveTarget?.let { return it.takeIf { it.address.host == machineHandle } }
+        val pane = session.terminalBinding(rawPane) ?: return null
+        return session.lifecycleTargets.singleOrNull { it.address.host == machineHandle && it.matches(session, pane) }
+    }
+
     fun sameLifetime(other: SessionTarget): Boolean =
         machineHandle == other.machineHandle && session.sameLifetime(other.session)
 }
@@ -235,9 +246,11 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
 @Serializable internal data class SessionsResponse(
     val machine: MachineSummary,
     @Serializable(with = InstantSerializer::class) val observedAt: Instant,
-    val recovery: WorkspaceRecovery,
+    val recovery: WorkspaceRecovery?,
     val profiles: List<ProfileChoice>,
     val sessions: List<TmuxSession>,
+    @kotlinx.serialization.Transient val lifecycleRevision: LifecycleCurrentRevision? = null,
+    @kotlinx.serialization.Transient val lifecycleAuthority: LifecycleAuthority? = null,
 ) {
     val sessionsByTmuxId by lazy { sessions.sortedWith(compareBy<TmuxSession> { it.conversationId != null }
         .thenBy { it.tmuxId.removePrefix("$").toBigIntegerOrNull() }.thenBy { it.conversationId }) }

@@ -1,6 +1,7 @@
 package dev.niels.skidbladnir
 
 import java.util.Locale
+import java.io.IOException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -135,6 +136,8 @@ private class Poll(val credential: MachineCredential, val scope: CoroutineScope)
     var read = InventoryRead.Idle
     var pressureReading = false
     var contexts: Job? = null
+    var currentRevision: LifecycleCurrentRevision? = null
+    var currentSubscription = 0L
 }
 
 /**
@@ -363,13 +366,28 @@ internal class Machines(
         stopPoll(handle)
         val poll = Poll(credential, CoroutineScope(span.coroutineContext + Job(span.coroutineContext.job)))
         polls[handle] = poll
-        requestRead(poll, awaited = true)
-        // The body suspends only in delay, so ticks keep a fixed rate; a tick during a read is dropped.
+        poll.scope.launch {
+            while (true) {
+                try {
+                    GatewayClient.watchLifecycleCurrent(credential).collect { revision ->
+                        if (poll.currentRevision?.epoch != revision.epoch) poll.currentSubscription++
+                        poll.currentRevision = revision
+                        requestRead(poll, awaited = true)
+                    }
+                } catch (_: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    poll.currentSubscription++
+                    poll.currentRevision = null
+                    fail(handle, GatewayFailure.Transport)
+                    listener.changed()
+                }
+                delay(CADENCE_MILLIS)
+            }
+        }
         poll.scope.launch {
             while (true) {
                 readPressure(handle, poll)
                 delay(CADENCE_MILLIS)
-                requestRead(poll, awaited = false)
             }
         }
     }
@@ -401,7 +419,8 @@ internal class Machines(
         val handle = poll.credential.machine.handle
         val lane = lanes[handle]
         while (true) {
-            val (fence, result) = lane.mutex.withLock { lane.completed to GatewayClient.listSessions(poll.credential) }
+            val subscription = poll.currentSubscription
+            val (fence, result) = lane.mutex.withLock { lane.completed to GatewayClient.readLifecycleCurrent(poll.credential) }
             currentCoroutineContext().ensureActive()
             // Access belongs to the live credential even if this inventory predates a close.
             when (result) {
@@ -409,7 +428,14 @@ internal class Machines(
                 is GatewayResult.Success -> if (result.value.machine.handle != handle) accessFailure(handle, identityMismatch())
             }
             currentCoroutineContext().ensureActive()
+            if (subscription != poll.currentSubscription) return GatewayResult.Failure(GatewayFailure.Transport)
             if (fence < lane.closeFence) continue
+            val newest = poll.currentRevision
+            if (result is GatewayResult.Success && newest != null) {
+                val version = result.value.lifecycleRevision ?: return GatewayResult.Failure(GatewayFailure.Transport)
+                if (version.epoch != newest.epoch) return GatewayResult.Failure(GatewayFailure.Transport)
+                if (version.revision < newest.revision) continue
+            }
             applyRead(handle, fence, result)
             currentCoroutineContext().ensureActive()
             return result

@@ -49,6 +49,7 @@ internal class TerminalAttachment(
     private var detached = false
     private var page: TerminalPage? = null
     private var connection: TerminalConnection? = null
+    private var attachedClients: Int? = null
     private var unpresentedVisit: Deferred<NotificationRow?>? = null
     val presented: Boolean get() = connection != null && unpresentedVisit == null
     val rawPaneAvailable: Boolean get() =
@@ -82,12 +83,19 @@ internal class TerminalAttachment(
         val ready = page ?: return
         val fit = viewport as? TerminalViewport.Fitted ?: return
         val life = target.lifetime
+        val live = target.session.lifecycleTargets.singleOrNull { it.address.host == life.machine && it.matches(target.session, pane) }
+        if (target.session.lifecycleTargets.isNotEmpty() && live == null) {
+            reconnectRequired("Selected pane is no longer available.")
+            return
+        }
         unpresentedVisit = notifications.beginVisit(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId))
-        connection = TerminalConnection(GatewayClient, credential, target, pane, fit, ready, this).also { it.start() }
+        connection = TerminalConnection(GatewayClient, credential, target, pane, live, fit, ready, this).also { it.start() }
     }
 
     override fun onConnected(attachedClients: Int) {
-        if (!detached) status = TerminalUiStatus.Connected(attachedClients)
+        if (detached) return
+        this.attachedClients = attachedClients
+        if (presented) status = TerminalUiStatus.Connected(attachedClients)
     }
 
     override fun onResizeRejected(columns: Int, rows: Int) {
@@ -104,11 +112,12 @@ internal class TerminalAttachment(
         val visit = unpresentedVisit ?: return
         if (!owns(source)) return
         unpresentedVisit = null
+        attachedClients?.let { status = TerminalUiStatus.Connected(it) }
         notifications.presented(visit)
     }
 
     fun send(bytes: ByteArray) {
-        if (rawInputAllowed && status is TerminalUiStatus.Connected) connection?.send(bytes)
+        if (rawInputAllowed && terminalInputAdmissible(status, viewport)) connection?.send(bytes)
     }
 
     fun sendAccessory(accessory: TerminalAccessory) {

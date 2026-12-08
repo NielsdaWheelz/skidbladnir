@@ -89,7 +89,7 @@ internal class DashboardEntryState {
     private var installed = false
 
     fun openChildren(parent: VisibleSession) {
-        branches += Branch(ParentChoice(parent.target.lifetime, parent.target.session.tmuxName), ownedGridState)
+        branches += Branch(ParentChoice(parent.target.lifetime, parent.target.session.tmuxName, parent.target.lifecycleTarget()), ownedGridState)
         ownedGridState = LazyGridState()
     }
 

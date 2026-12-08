@@ -7,13 +7,6 @@ import kotlinx.serialization.Serializable
     @SerialName("written") Written, @SerialName("unknown") Unknown,
 }
 @Serializable internal data class TerminalWriteResult(val outcome: TerminalWriteOutcome)
-@Serializable internal enum class TerminalInterrupt {
-    @SerialName("written") Written, @SerialName("not_sent") NotSent, @SerialName("unknown") Unknown,
-}
-@Serializable internal enum class TerminalClosure {
-    @SerialName("closed") Closed, @SerialName("not_closed") NotClosed, @SerialName("unknown") Unknown,
-}
-@Serializable internal data class TerminalCloseResult(val interrupt: TerminalInterrupt, val terminal: TerminalClosure)
 internal fun terminalStopMessage(result: TerminalWriteResult): String = when (result.outcome) {
     TerminalWriteOutcome.Written -> "interrupt key sent; stopping is unconfirmed."
     TerminalWriteOutcome.Unknown -> TERMINAL_INPUT_UNKNOWN

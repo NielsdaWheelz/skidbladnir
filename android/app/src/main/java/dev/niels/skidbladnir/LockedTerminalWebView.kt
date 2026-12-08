@@ -4,11 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -79,12 +81,15 @@ internal class LockedTerminalWebView(
     // Output posted to the page that xterm has not yet written. Frames still
     // queued on a busy main looper count only once write runs.
     private var unappliedOutputBytes = 0
+    private var waitingForFirstDraw = false
+    private var firstVisualStateReady = false
     private val pageReadinessDeadline = Runnable(::markUnavailable)
     private var activeTouchEvent: MotionEvent? = null
     private val live: Boolean get() = ready && !unavailable
 
     init {
         requireWebMessagePort()
+        super.setEnabled(false)
         setBackgroundColor(Color.rgb(12, 13, 15))
         isFocusable = true
         isFocusableInTouchMode = true
@@ -168,7 +173,18 @@ internal class LockedTerminalWebView(
             cancelActiveTouch()
             resetInputState()
         }
+        if (enabled != isEnabled) postCommand(JSONObject().put("kind", "InputEnabled").put("enabled", enabled))
         super.setEnabled(enabled)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = isEnabled && super.dispatchKeyEvent(event)
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (firstVisualStateReady) {
+            firstVisualStateReady = false
+            post { if (live) attempt.present(this) }
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -337,8 +353,19 @@ internal class LockedTerminalWebView(
                         "ViewportTooSmall" -> attempt.resize(TerminalViewport.TooSmall)
                         "OutputApplied" -> {
                             val bytes = decoded.opt("bytes") as? Int ?: return markUnavailable()
+                            if (bytes <= 0 || bytes > unappliedOutputBytes) return markUnavailable()
                             unappliedOutputBytes -= bytes
-                            attempt.present(this@LockedTerminalWebView)
+                            if (!waitingForFirstDraw) {
+                                waitingForFirstDraw = true
+                                postVisualStateCallback(1, object : VisualStateCallback() {
+                                    override fun onComplete(requestId: Long) {
+                                        if (live) {
+                                            firstVisualStateReady = true
+                                            invalidate()
+                                        }
+                                    }
+                                })
+                            }
                         }
                         "ModifierState" -> onModifiersChanged(
                             TerminalModifiers(
