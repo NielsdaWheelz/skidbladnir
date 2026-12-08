@@ -1902,27 +1902,24 @@ internal class SkidbladnirController(
         val handle = MachineHandle(open.key.machine)
         val machine = machines[handle]?.machine?.takeUnless { state is SkidbladnirUiState.FleetConnect }
         val read = machine?.let {
-            machines.read(handle) { result ->
-                if (sessionOpen !== open) return@read
+            machines.observe(open.key) { result ->
+                if (sessionOpen !== open) return@observe
                 try {
                     when (result) {
                         is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
                         is GatewayResult.Success -> {
-                            val session = result.value.sessions.singleOrNull {
-                                it.conversationId == open.key.conversationId && it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken &&
-                                    it.activePaneId == open.key.paneId && (open.managed == null || it.managed == open.managed)
-                            }
+                            val session = result.value?.takeIf { open.managed == null || it.managed == open.managed }
                             if (session == null) {
                                 notificationFailure("That pane is no longer available.")
-                                return@read
+                                return@observe
                             }
                             open.decision?.let { decision ->
                                 val reader = reader(SessionTarget(handle, session))
                                 val prompt = reader.noticeRequest(session.agent!!.provider, decision)
-                                if (sessionOpen !== open) return@read
+                                if (sessionOpen !== open) return@observe
                                 if (prompt == null) {
                                     notificationFailure("This request is no longer pending.")
-                                    return@read
+                                    return@observe
                                 }
                                 reader.notificationPrompt = prompt
                             }

@@ -281,10 +281,33 @@ internal class Machines(
         return fence to lane.dispatch(app, fence, call)
     }
 
-    /** One lane read outside coalescing, applied like a poll read; access loss is routed instead of [complete]. */
-    fun read(handle: MachineHandle, complete: suspend (GatewayResult<SessionsResponse>) -> Unit): Job? {
+    /** Observe a notification's pane after preceding mutations, independently of a periodic inventory. */
+    fun observe(key: NotificationKey, complete: suspend (GatewayResult<TmuxSession?>) -> Unit): Job? {
+        val handle = MachineHandle(key.machine)
         val poll = polls[handle] ?: return null
-        return poll.scope.launch { complete(readInLane(poll)) }
+        val lane = lanes[handle]
+        val target = BranchTarget(key.tmuxId, key.identityToken, key.paneId, conversationId = key.conversationId)
+        fun matches(row: TmuxSession) = NotificationKey(SessionTarget(handle, row)) == key
+        return poll.scope.launch {
+            while (true) {
+                while (lane.completed < lane.reserved) lane.mutex.withLock { }
+                val fence = lane.completed
+                val result = GatewayClient.observeSession(poll.credential, target, null)
+                currentCoroutineContext().ensureActive()
+                if (result is GatewayResult.Failure && accessFailure(handle, result.failure)) return@launch
+                if (fence < lane.closeFence) continue
+                val row = when (result) {
+                    is GatewayResult.Success -> GatewayResult.Success(result.value.takeIf(::matches))
+                    is GatewayResult.Failure -> if (!result.failure.missingSessionObservation()) result
+                    else when (val old = readInLane(poll)) {
+                        is GatewayResult.Success -> GatewayResult.Success(old.value.sessions.singleOrNull(::matches))
+                        is GatewayResult.Failure -> old
+                    }
+                }
+                complete(row)
+                return@launch
+            }
+        }
     }
 
     /** A poll-scoped request outside the lane; access loss is routed before [complete]. Null when unpolled. */
