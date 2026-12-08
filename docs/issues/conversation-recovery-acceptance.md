@@ -1,5 +1,19 @@
 # conversation recovery acceptance
 
+## december 8 macbook reboot
+
+[implementation plan and approved recovery contract](../session-conversation-recovery.md)
+
+**open on installed v0.40.2 (`75380f80`).** the macbook booted at 09:37:22 pst. tmux started at 09:39:20. the gateway recorded `recovered` at 09:39:22 and `tracking` at 09:39:52. its durable restore map accounts for four sessions. matching each complete old identity token to its original launch receipt identifies four native codex sessions, all profile `work2`, all in `station-enclosure`. the old-to-new tmux ids were `$9 → $0`, `$7 → $1`, `$1 → $2`, and `$10 → $3`. shell history records four subsequent `codex-work2` commands in that directory between 09:43:29 and 09:43:54. the receipts identify the workspace and pane. their contents cannot establish which thread each pane had selected at reboot.
+
+the v0.38 cutover removed native conversation discovery from checkpointing. the installed naming code reads the inner application's title. checkpoint capture keeps an owned native pane's directory and accepts conversation ids only from pane-hosted managed workers. on restore, an owned pane without a recorded startup gets a new shell. the planner counts only recorded agents, so a missing entry cannot increment its skipped count. ordinary managed workers now run outside tmux and need their own boot recovery. the four macbook receipts establish the native case. on desktop, six native codex panes had identifiable titles and six shell entries with zero agents in the current checkpoint. [release checkpoint](https://github.com/NielsdaWheelz/skidbladnir/blob/v0.40.2/internal/sessions/recovery.go#L775-L797) · [shell reconstruction](https://github.com/NielsdaWheelz/skidbladnir/blob/v0.40.2/internal/tmux/recovery.go#L441-L446)
+
+the macbook's december 7 predecessor checkpoint contains 33 agent entries and 31 resume targets. the installer archived that file before clearing its agent entries. it predates the reboot by more than a day. the pre-reboot working checkpoint was replaced by the successful topology restore. the retained incident extract on desktop is `~/.local/state/dev-server/evidence/skid-macbook-reboot-20261208/restore-observations.json`, sha256 `40e8de24d82013075e9fe5baa44d34482179a04ad92299372b8a4a8e661c0afd`.
+
+resolve when cold boot reopens each previously open, identified native or detached managed conversation once in its original account, verifies the selected thread after launch, and leaves explicitly closed sessions closed. exercise a rename, an in-pane thread switch and two same-title chats in one directory. an ambiguous identity must produce a visible unresolved session. a gateway-only restart must reuse surviving writers.
+
+## earlier qualification
+
 problem: conversation recovery ships in v0.22.0 and its schema-2 cutover ran on
 every host, but deployed acceptance is partial. the
 contract remains unfulfilled
