@@ -106,7 +106,7 @@ func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in a
 			}
 		}
 		if in.Decision == "answer" {
-			key, keyErr := g.launches.BackgroundKey(ctx, in.ActionID)
+			key, keyErr := g.launches.BackgroundKey(ctx, api.WorkflowID("message question answer", group+"/"+in.ActionID))
 			if keyErr != nil {
 				return review.QuestionDecision{}, keyErr
 			}

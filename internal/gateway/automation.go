@@ -85,6 +85,10 @@ func (g *Gateway) scheduledTarget(ctx context.Context, t api.Target, scope autom
 	if err != nil || controls.SessionProtocol != api.ManagedSessionProtocol || controls.Workspace != scope.CWD || controls.Thread != scope.Thread || !api.ValidUUID(controls.Epoch) {
 		return api.ReviewTarget{}, empty, review.ErrStale
 	}
+	live, err := g.lifecycle.ManageTarget(ctx, controls.Thread)
+	if err != nil || live.Binding != (api.ManagedBinding{Conversation: controls.Thread, Account: target.Account, Epoch: controls.Epoch}) {
+		return api.ReviewTarget{}, empty, review.ErrStale
+	}
 	target.Thread = controls.Thread
 	return target, controls, nil
 }
@@ -122,7 +126,7 @@ func (g *Gateway) resumeWorkflow(ctx context.Context, id string, scope automatio
 
 // Resume the specified conversation in its verified account and workspace.
 func (g *Gateway) resumeConversation(ctx context.Context, key api.OperationKey, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
-	if g.lifecycle == nil || key.Incarnation != g.lifecycle.Incarnation() {
+	if g.lifecycle == nil {
 		return api.ReviewTarget{}, managedworker.Response{}, lifecycle.ErrIncarnation
 	}
 	if target, controls, err := g.scheduledTarget(ctx, scope.Terminal, scope); err == nil {
@@ -156,10 +160,10 @@ func (g *Gateway) launchScheduledDestination(ctx context.Context, key api.Operat
 		return api.ReviewTarget{}, managedworker.Response{}, review.ErrDeliveryUnknown
 	}
 	binding, ok := birth.Target.Binding.(api.ManagedBinding)
-	if !ok || (scope.Thread != "" && scope.Thread != binding.Conversation) || scope.Account != binding.Account {
+	if !ok || (scope.Thread != "" && scope.Thread != binding.Conversation) || (scope.Account != "" && scope.Account != binding.Account) {
 		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
 	}
-	scope.Thread = binding.Conversation
+	scope.Thread, scope.Account = binding.Conversation, binding.Account
 	current, err := g.lifecycle.Target(ctx, birth.Target.Address.Instance)
 	if err != nil || current != *birth.Target {
 		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
@@ -175,7 +179,7 @@ func (g *Gateway) dispatchScheduled(ctx context.Context, task automation.Task) e
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if g.lifecycle == nil || !task.Launch.Valid() || task.Launch.Incarnation != g.lifecycle.Incarnation() {
-		return g.schedules.Finish(task, "failed", "this occurrence belongs to a previous host state", "", false, time.Now())
+		return g.schedules.Finish(task, "failed", "this occurrence has no launch authority in the current host state", "", false, time.Now())
 	}
 	if task.ThreadMode == "new_thread" {
 		// A claimed task can outlive a host that committed deletion before cleaning the schedule store.

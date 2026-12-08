@@ -19,7 +19,10 @@ func (s LaunchService) BackgroundKey(ctx context.Context, id string) (api.Operat
 	if s.Store == nil || !api.ValidUUID(id) {
 		return key, ErrLaunchCommand
 	}
-	err := s.Store.db.QueryRowContext(ctx, `SELECT incarnation FROM operation WHERE id=? AND owner=? AND kind='launch'`, id, backgroundLaunchOwner).Scan(&key.Incarnation)
+	predecessor := api.WorkflowID("predecessor lifecycle namespace", s.Store.host)
+	err := s.Store.db.QueryRowContext(ctx, `SELECT incarnation FROM operation
+		WHERE id=? AND kind='launch' AND (owner=? OR incarnation=?)
+		ORDER BY incarnation=? LIMIT 1`, id, backgroundLaunchOwner, predecessor, s.Store.incarnation).Scan(&key.Incarnation)
 	if errors.Is(err, sql.ErrNoRows) {
 		key.Incarnation = s.Store.incarnation
 		return key, nil
