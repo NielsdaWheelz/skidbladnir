@@ -333,8 +333,9 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
             GatewayResult.Success(CreatedChild(display.copy(lifecycleTargets = listOf(target)), warning))
         }
         "canceled", "refused", "ended" -> {
-            val reason = receipt.effects?.refusal()?.takeUnless { it.launchAttention == null && receipt.reason != null }
-                ?: gatewayApiFailure("InvalidRequest", receipt.reason?.let(::profileReadiness) ?: "Launch " + receipt.phase, MutationDispatch.NotSent)
+            val message = receipt.reason?.let { if (it == "workspace_placement_unavailable") profileReadiness(it) else it }
+            val reason = receipt.effects?.refusal()?.takeUnless { it.launchAttention == null && message != null }
+                ?: gatewayApiFailure("InvalidRequest", message ?: "Launch " + receipt.phase, MutationDispatch.NotSent)
             GatewayResult.Failure(reason.copy(message = listOfNotNull(reason.message, warning).joinToString(" · ")))
         }
         "partial" -> GatewayResult.Failure(gatewayApiFailure("AgentLaunchUnresolved",
