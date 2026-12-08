@@ -91,6 +91,12 @@ func (gateway *Gateway) setSessionGroup(writer http.ResponseWriter, request *htt
 
 func apiProfile(profile agentruntime.Profile) api.Profile {
 	wire := api.Profile{Interfaces: profile.Interfaces(), Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String(), NativeAssignment: profile.NativeAssignment}
+	if len(wire.Interfaces) != 0 {
+		wire.Placements = make(map[api.LaunchMode][]api.WorkspacePlacement, len(wire.Interfaces))
+		for _, mode := range wire.Interfaces {
+			wire.Placements[mode] = profile.Placements(mode)
+		}
+	}
 	if profile.NativeUnavailable != "" || profile.ManagedUnavailable != "" {
 		wire.Unavailable = make(map[api.LaunchMode]string, 2)
 		if profile.NativeUnavailable != "" {

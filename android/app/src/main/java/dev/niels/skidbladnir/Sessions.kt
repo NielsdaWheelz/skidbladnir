@@ -28,6 +28,13 @@ internal object AgentProviderSerializer : KSerializer<AgentProvider> {
 
 internal enum class LaunchMode(val wire: String) { Native("native"), Managed("managed") }
 
+@Serializable
+internal enum class WorkspacePlacement {
+    @SerialName("folder") Folder,
+    @SerialName("scratch") Scratch,
+    @SerialName("worktree") Worktree,
+}
+
 @Serializable internal data class ProfileChoice(
     val key: ProfileKey,
     val label: String,
@@ -36,6 +43,7 @@ internal enum class LaunchMode(val wire: String) { Native("native"), Managed("ma
     val accountScope: String? = null,
     val managedAccountScope: String? = null,
     val unavailable: Map<String, String> = emptyMap(),
+    val placements: Map<String, List<WorkspacePlacement>> = emptyMap(),
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -286,6 +287,11 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 		profile, ok := m.Profile(agentruntime.ProfileKey(request.Profile))
 		if !ok {
 			return p, errors.New("selected profile unavailable")
+		}
+		placements := profile.Placements(mode)
+		if request.Scratch && !slices.Contains(placements, api.PlacementScratch) ||
+			request.NewWorktree && !slices.Contains(placements, api.PlacementWorktree) {
+			return p, errors.New("workspace_placement_unavailable")
 		}
 		scope := agentruntime.AccountScope
 		if request.RunAs.UsesSelectedLogin() && profile.Provider == agentruntime.ProviderAntigravity {

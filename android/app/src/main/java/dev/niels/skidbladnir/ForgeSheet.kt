@@ -185,6 +185,9 @@ private fun ForgeFormContent(
         forge.form.managed && profile?.managed == true && profile.provider != null && !profile.retainedAccountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
     val managedCheckoutOptions = forge.form.managed && profile?.managed == true && profile.provider != AgentProvider.Antigravity
+    val placements = (forge.form.launch as? LaunchChoice.Agent)?.let { profile?.placements?.get(it.mode.wire) }.orEmpty()
+    val canSetWorktree = WorkspacePlacement.Worktree in placements
+    val canSetScratch = retained == null && WorkspacePlacement.Scratch in placements
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
         profile != null && forge.form.launch in profile.launches
@@ -306,13 +309,13 @@ private fun ForgeFormContent(
             if (retained == null && (forge.form.launch == null || forge.form.managed) && fieldsEnabled) {
                 NewThreadSettings(forge.form, selected, fieldsEnabled, controller)
             }
-            if (managedCheckoutOptions && (retained == null || !retained.archived)) {
+            if ((canSetWorktree || canSetScratch) && (retained == null || !retained.archived)) {
                 SessionChoiceField(
                     "Checkout",
                     buildList {
                         add(SessionFormChoice("folder", if (retained == null) "Use this folder" else "Resume here", fieldsEnabled))
-                        add(SessionFormChoice("worktree", if (retained == null) "New worktree" else "Fork in new worktree", fieldsEnabled))
-                        if (retained == null) add(SessionFormChoice("scratch", "No project", fieldsEnabled))
+                        if (canSetWorktree) add(SessionFormChoice("worktree", if (retained == null) "New worktree" else "Fork in new worktree", fieldsEnabled))
+                        if (canSetScratch) add(SessionFormChoice("scratch", "No project", fieldsEnabled))
                     },
                     if (forge.form.scratch) "scratch" else if (forge.form.newWorktree) "worktree" else "folder",
                 ) { checkout -> controller.updateForgeDraft { it.copy(newWorktree = checkout == "worktree", scratch = checkout == "scratch") } }
@@ -359,7 +362,7 @@ private fun ForgeFormContent(
                 ) {
                     Text(if (retained == null) "Browse conversations" else "Choose another conversation")
                 }
-                if (managedCheckoutOptions && forge.form.conversationDirectoryFilter() != null) {
+                if (canSetWorktree && forge.form.conversationDirectoryFilter() != null) {
                     TextButton(onClick = {
                         focus.clearFocus()
                         keyboard?.hide()

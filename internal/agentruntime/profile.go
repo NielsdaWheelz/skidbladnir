@@ -64,6 +64,16 @@ func (p Profile) Supports(mode api.LaunchMode) bool {
 	return slices.Contains(p.Interfaces(), mode)
 }
 
+func (p Profile) Placements(mode api.LaunchMode) []api.WorkspacePlacement {
+	if !p.Supports(mode) {
+		return nil
+	}
+	if mode == api.LaunchManaged && p.Provider != ProviderAntigravity {
+		return []api.WorkspacePlacement{api.PlacementFolder, api.PlacementScratch, api.PlacementWorktree}
+	}
+	return []api.WorkspacePlacement{api.PlacementFolder}
+}
+
 // ConfiguredProvider maps an admitted configuration spelling to its public identity.
 func ConfiguredProvider(name string) Provider {
 	switch name {

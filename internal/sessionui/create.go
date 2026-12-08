@@ -762,9 +762,10 @@ func (m *model) draftKeys() []key {
 		keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "inspect terminal", rank: 4,
 			act: func(m *model) tea.Cmd { return m.enter(m.form.inspection.Reference) }})
 	}
-	if scope, _ := m.retainedScope(); m.form.launch.mode == api.LaunchManaged && scope.provider != "" && scope.provider != "Antigravity" && m.field == formDirectory &&
-		(m.form.retained == nil || !m.form.retained.row.Archived) {
-		if m.form.retained == nil {
+	placements := m.draftProfile().Placements[m.form.launch.mode]
+	canWorktree := slices.Contains(placements, api.PlacementWorktree)
+	if m.field == formDirectory && (m.form.retained == nil || !m.form.retained.row.Archived) {
+		if m.form.retained == nil && slices.Contains(placements, api.PlacementScratch) {
 			label := "no project"
 			if m.form.scratch {
 				label = "choose a folder"
@@ -775,20 +776,22 @@ func (m *model) draftKeys() []key {
 					return nil
 				}})
 		}
-		label := "new worktree"
-		if m.form.retained != nil {
-			label = "fork in a new worktree"
+		if canWorktree {
+			label := "new worktree"
+			if m.form.retained != nil {
+				label = "fork in a new worktree"
+			}
+			if m.form.newWorktree {
+				label = "use this checkout"
+			}
+			keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: label, rank: 2,
+				act: func(m *model) tea.Cmd {
+					m.form.newWorktree, m.form.scratch = !m.form.newWorktree, false
+					return nil
+				}})
 		}
-		if m.form.newWorktree {
-			label = "use this checkout"
-		}
-		keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: label, rank: 2,
-			act: func(m *model) tea.Cmd {
-				m.form.newWorktree, m.form.scratch = !m.form.newWorktree, false
-				return nil
-			}})
 	}
-	if scope, _ := m.retainedScope(); m.form.launch.mode == api.LaunchManaged && m.field == formDirectory && scope.provider != "" && scope.provider != "Antigravity" {
+	if m.field == formDirectory && canWorktree {
 		keys = append(keys, key{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "browse worktrees", rank: 2,
 			can: func(m *model) string {
 				cwd, _, _ := parseDirectoryDraft(m.form.directory)
