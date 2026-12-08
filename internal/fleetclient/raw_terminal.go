@@ -39,16 +39,9 @@ func (row Session) HasTerminal(target RawTerminalTarget) bool {
 // The viewer can be on a different pane from the workspace's active pane.
 // Verify its original binding, then preview closure of the owning session.
 func (client *Client) PreviewTerminalClose(ctx context.Context, target RawTerminalTarget) (ClosePlan, *Failure) {
-	inventory := client.InventoryMachine(ctx, target.Machine)
-	if !inventory.OK {
-		return ClosePlan{}, inventory.Error
-	}
-	for _, row := range inventory.Value.(Peer).Sessions {
-		if row.HasTerminal(target) {
-			return client.PreviewClose(ctx, Request{Operation: "close", Ref: row.Ref.Reference})
-		}
-	}
-	return ClosePlan{}, Failed("TerminalTargetChanged", "not_sent").Error
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	return client.previewCloseSelected(ctx, Request{Operation: "close", Ref: target.Reference}, &target)
 }
 
 func (target RawTerminalTarget) valid() bool {

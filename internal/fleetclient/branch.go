@@ -18,6 +18,7 @@ type ClosePlan struct {
 	Targets      []CloseTarget
 	TerminalOnly bool
 	observations []closeObservation
+	terminal     *RawTerminalTarget
 }
 
 type CloseTarget struct {
@@ -73,19 +74,12 @@ type closeObservation struct {
 	obsolete []api.BranchRegistration
 }
 
-// Branch nodes identify the session, pane and direct process. Inventory also
-// supplies the owned shell's generation, which confirmation must recheck.
-func (inventory Peer) branchSession(ref Reference) (Session, *Failure) {
-	if !inventory.OK || inventory.TerminalUnavailable && ref.ConversationID == "" {
-		return Session{}, Failed("inventory_incomplete", "not_sent").Error
-	}
-	for _, row := range inventory.Sessions {
-		current := row.Ref.Reference
-		if current.Machine == ref.Machine && current.Target() == ref.Target() && (ref.Generation == "" || current.Generation == ref.Generation) {
-			return row, nil
-		}
-	}
-	return Session{}, Failed("SessionIdentityMismatch", "not_sent").Error
+// A branch references its active pane. An observed row also retains its exact
+// owned generation for confirmation, even when the branch did not name it.
+func (row Session) matchesBranchReference(ref Reference) bool {
+	current := row.Ref.Reference
+	return current.Machine == ref.Machine && current.Target() == ref.Target() &&
+		(ref.Generation == "" || current.Generation == ref.Generation)
 }
 
 // NewBranchID mints an id for a parent edit, creation admission or close fence.
@@ -152,22 +146,20 @@ func (client *Client) PreviewClose(ctx context.Context, request Request) (CloseP
 }
 
 func (client *Client) previewClose(ctx context.Context, request Request) (ClosePlan, *Failure) {
+	return client.previewCloseSelected(ctx, request, nil)
+}
+
+func (client *Client) previewCloseSelected(ctx context.Context, request Request, terminal *RawTerminalTarget) (ClosePlan, *Failure) {
 	request.Operation = "close"
 	root, failure := client.resolve(ctx, request)
 	if failure != nil {
 		return ClosePlan{}, failure
 	}
-	plan := ClosePlan{TerminalOnly: request.TerminalOnly}
+	plan := ClosePlan{TerminalOnly: request.TerminalOnly, terminal: terminal}
 	seen := map[api.SessionRef]bool{}
-	machines := map[string]bool{}
 	var visit func(api.BranchRegistration, *api.BranchNode, api.SessionRef) (int, *Failure)
 	visit = func(edge api.BranchRegistration, parent *api.BranchNode, parentRef api.SessionRef) (int, *Failure) {
-		if !machines[edge.Child.Machine] {
-			if failure := client.checkBranchWriter(ctx, edge.Child.Machine); failure != nil {
-				return -1, failure
-			}
-			machines[edge.Child.Machine] = true
-		}
+		// Inspect negotiates the branch protocol at the same exact host.
 		result := client.branch(ctx, edge.Child, api.BranchRequest{Action: "inspect"})
 		if !result.OK {
 			if parent != nil && result.Error.Code == "SessionNotFound" {
@@ -179,10 +171,11 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 		ref := Reference{Root: node.Target.Root, Machine: edge.Child.Machine, ConversationID: node.Target.ConversationID, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
 		lifetime := ref.SessionRef()
 		if parent == nil {
-			if !ref.SessionEqual(root.ref) || ref.Root != root.ref.Root || (!request.TerminalOnly || ref.Root != "") && ref.PaneID != root.ref.PaneID {
+			if !ref.SessionEqual(root.ref) || ref.Root != root.ref.Root ||
+				terminal == nil && (!request.TerminalOnly || ref.Root != "") && ref.PaneID != root.ref.PaneID {
 				return -1, Failed("BranchChanged", "not_sent").Error
 			}
-			if !request.TerminalOnly {
+			if terminal == nil && !request.TerminalOnly {
 				ref.Generation = root.ref.Generation
 			}
 		} else {
@@ -217,15 +210,18 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 		for _, child := range direct {
 			plan.observations[child].parent = index
 		}
-		host, _ := client.peerByMachine(ref.Machine)
 		if ref.ConversationID != "" && plan.TerminalOnly {
 			return -1, Failed("TerminalSurfaceUnavailable", "not_sent").Error
 		}
-		row, failure := client.inventoryPeer(ctx, host).branchSession(ref)
+		observed, failure := client.ObserveSession(ctx, ref)
 		if failure != nil {
 			return -1, failure
 		}
-		target := CloseTarget{Ref: row.Ref.Reference, Name: node.Name, Label: host.Label}
+		row := observed.Session
+		if !row.matchesBranchReference(ref) || parent == nil && terminal != nil && !row.HasTerminal(*terminal) {
+			return -1, Failed("TerminalTargetChanged", "not_sent").Error
+		}
+		target := CloseTarget{Ref: row.Ref.Reference, Name: node.Name, Label: observed.Label}
 		target.Managed, failure = row.controlForeground(plan.TerminalOnly)
 		if failure != nil {
 			return -1, failure
@@ -253,16 +249,19 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		report.Failure = Failed("BranchChanged", "not_sent").Error
 		return report
 	}
-	machines := make(map[string]bool)
-	for _, target := range plan.Targets {
-		if !machines[target.Ref.Machine] {
-			if failure := client.checkBranchWriter(ctx, target.Ref.Machine); failure != nil {
-				report.Failure = failure
-				return report
-			}
-			machines[target.Ref.Machine] = true
+	for index, target := range plan.Targets {
+		observed, failure := client.ObserveSession(ctx, target.Ref)
+		if failure != nil {
+			report.Failure = failure
+			return report
 		}
-		managed, failure := client.controlForeground(ctx, resolved{ref: target.Ref}, plan.TerminalOnly)
+		row := observed.Session
+		if !row.matchesBranchReference(target.Ref) ||
+			plan.terminal != nil && index == len(plan.Targets)-1 && !row.HasTerminal(*plan.terminal) {
+			report.Failure = Failed("TerminalTargetChanged", "not_sent").Error
+			return report
+		}
+		managed, failure := row.controlForeground(plan.TerminalOnly)
 		if failure != nil {
 			report.Failure = failure
 			return report
@@ -454,9 +453,6 @@ func (client *Client) unlinkFromParent(ctx context.Context, child api.SessionRef
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if failure := client.checkBranchWriter(ctx, node.Relationship.Parent.Machine); failure != nil {
-		return failure
-	}
 	observed := client.branch(ctx, *node.Relationship.Parent, api.BranchRequest{Action: "inspect"})
 	if !observed.OK {
 		if observed.Error.Code == "SessionNotFound" {
