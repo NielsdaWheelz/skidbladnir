@@ -73,7 +73,11 @@ func WriteFile(path string, data []byte) error {
 }
 
 // WriteStream provides the same durable replacement for data too large to buffer.
-func WriteStream(path string, write func(io.Writer) error) (result error) {
+func WriteStream(path string, write func(io.Writer) error) error {
+	return writeStream(path, write, (*os.File).Sync, nil)
+}
+
+func writeStream(path string, write func(io.Writer) error, syncFile func(*os.File) error, after func() error) (result error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create private directory: %w", err)
 	}
@@ -90,7 +94,7 @@ func WriteStream(path string, write func(io.Writer) error) (result error) {
 	if err := write(file); err != nil {
 		return errors.Join(err, file.Close())
 	}
-	if err := file.Sync(); err != nil {
+	if err := syncFile(file); err != nil {
 		return errors.Join(err, file.Close())
 	}
 	if err := file.Close(); err != nil {
@@ -99,7 +103,13 @@ func WriteStream(path string, write func(io.Writer) error) (result error) {
 	if err := os.Rename(temporary, path); err != nil {
 		return err
 	}
-	return syncDirectory(filepath.Dir(path))
+	if err := syncDirectory(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if after != nil {
+		return after()
+	}
+	return nil
 }
 
 // Remove durably deletes one private file; a missing file is already deleted.

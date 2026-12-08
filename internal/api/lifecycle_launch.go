@@ -1,0 +1,127 @@
+package api
+
+import (
+	"errors"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+)
+
+type CreateCommand interface{ createCommand() }
+
+type ShellCreate struct {
+	CWD       string          `json:"cwd"`
+	Name      string          `json:"name,omitempty"`
+	Group     string          `json:"group,omitempty"`
+	Placement *ChildAdmission `json:"child,omitempty"`
+}
+
+type AgentCreate struct {
+	Options   AgentLaunchRequest `json:"options" required:"true"`
+	Placement *ChildAdmission    `json:"child,omitempty"`
+}
+
+type ResumeCreate struct {
+	Saved     SavedAddress       `json:"saved" required:"true"`
+	Options   AgentLaunchRequest `json:"options" required:"true"`
+	Placement *ChildAdmission    `json:"child,omitempty"`
+}
+
+type ExactResumeCreate struct {
+	Prior       OperationKey `json:"prior" required:"true"`
+	Expected    SavedAddress `json:"expected" required:"true"`
+	Interactive bool         `json:"interactive,omitempty"`
+}
+
+func (ShellCreate) createCommand()       {}
+func (AgentCreate) createCommand()       {}
+func (ResumeCreate) createCommand()      {}
+func (ExactResumeCreate) createCommand() {}
+
+func DecodeCreateCommand(data []byte) (CreateCommand, error) {
+	var tagged lifecycleVariant
+	if err := strictjson.Decode(data, &tagged); err != nil {
+		return nil, err
+	}
+	switch tagged.Kind {
+	case "shell":
+		var command ShellCreate
+		err := strictjson.Decode(tagged.Value, &command)
+		return command, err
+	case "agent":
+		var command AgentCreate
+		err := strictjson.Decode(tagged.Value, &command)
+		return command, err
+	case "resume":
+		var command ResumeCreate
+		err := strictjson.Decode(tagged.Value, &command)
+		return command, err
+	case "resume_exact":
+		var command ExactResumeCreate
+		err := strictjson.Decode(tagged.Value, &command)
+		return command, err
+	default:
+		return nil, errors.New("invalid create command")
+	}
+}
+
+func EncodeCreateCommand(command CreateCommand) ([]byte, error) {
+	switch c := NormalizeCreateCommand(command).(type) {
+	case ShellCreate:
+		return encodeLifecycleVariant("shell", c)
+	case AgentCreate:
+		return encodeLifecycleVariant("agent", c)
+	case ResumeCreate:
+		return encodeLifecycleVariant("resume", c)
+	case ExactResumeCreate:
+		return encodeLifecycleVariant("resume_exact", c)
+	default:
+		return nil, errors.New("invalid create command")
+	}
+}
+
+// NormalizeCreateCommand encodes implied defaults once. A nil model or
+// effort stays nil, requesting that the host resolve it at dispatch.
+func NormalizeCreateCommand(command CreateCommand) CreateCommand {
+	switch c := command.(type) {
+	case ShellCreate:
+		if c.CWD == "" {
+			c.CWD = "~"
+		}
+		return c
+	case AgentCreate:
+		if c.Options.Group != nil && *c.Options.Group == "" {
+			c.Options.Group = nil
+		}
+		return c
+	case ResumeCreate:
+		if c.Options.Group != nil && *c.Options.Group == "" {
+			c.Options.Group = nil
+		}
+		return c
+	default:
+		return command
+	}
+}
+
+type LaunchPhase string
+
+const (
+	LaunchReserved    LaunchPhase = "reserved"
+	LaunchDispatching LaunchPhase = "dispatching"
+	LaunchOpened      LaunchPhase = "opened"
+	LaunchCanceled    LaunchPhase = "canceled"
+	LaunchRefused     LaunchPhase = "refused"
+	LaunchPartial     LaunchPhase = "partial"
+	LaunchEnded       LaunchPhase = "ended"
+	LaunchUnresolved  LaunchPhase = "unresolved"
+)
+
+type LifecycleLaunchReceipt struct {
+	Operation OperationKey        `json:"operation"`
+	Phase     LaunchPhase         `json:"phase"`
+	Target    *LiveTarget         `json:"target,omitempty"`
+	Reason    string              `json:"reason,omitempty"`
+	Effects   *AgentLaunchReceipt `json:"effects,omitempty"`
+	Admission string              `json:"admission,omitempty"`
+	Custody   string              `json:"custody,omitempty"`
+}

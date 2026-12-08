@@ -87,6 +87,7 @@ type DelegatedWorktree struct {
 }
 
 type AgentDelegation struct {
+	Admission *ChildAdmission `json:"admission,omitempty"`
 	AgentDelegationRequest
 	ID             string                 `json:"id"`
 	InputID        string                 `json:"inputId"`
