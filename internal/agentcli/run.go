@@ -1620,6 +1620,12 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		stopStatus = delayedStatus(stderr, "reading saved chats…")
 	case op == "start" && (parsed.request.Conversation != nil || parsed.request.ResumeFrom != ""):
 		stopStatus = delayedStatus(stderr, "opening saved chat…")
+	case op == "start" && !parsed.json:
+		message := "starting session…"
+		if parsed.request.Observe {
+			message = "checking session launch…"
+		}
+		stopStatus = waitStatus(stdout, stderr, message)
 	}
 	report := func(result fleetclient.Result) int {
 		stopStatus()
@@ -1658,7 +1664,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runDiff(ctx, client, parsed, stdout, stderr, report)
 	}
 	if parsed.request.Operation == "enter" {
+		stop := waitStatus(stdout, stderr, "opening session…")
 		observed, failure := client.ObserveEntry(ctx, parsed.request)
+		stop()
 		input, output := stdin.(*os.File), stdout.(*os.File)
 		ref := parsed.request.Ref
 		if failure != nil {
@@ -1741,6 +1749,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if input != nil && output != nil {
 			return interactiveClose(ctx, client, parsed, input, output, stderr)
 		}
+		stopStatus = waitStatus(stdout, stderr, "closing session…")
 	}
 	if parsed.request.ID == "" {
 		preparePeer(ctx, &parsed.request, client)
