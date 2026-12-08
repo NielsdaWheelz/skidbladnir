@@ -19,7 +19,7 @@ type ArchiveSide struct {
 	Thread     string `json:"thread"`
 	Native     string `json:"native"`
 	Account    string `json:"account"`
-	Socket     string `json:"socket,omitempty"`
+	Blocked    string `json:"blocked,omitempty"`
 }
 
 type Request struct {

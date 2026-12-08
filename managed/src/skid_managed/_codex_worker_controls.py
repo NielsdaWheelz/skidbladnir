@@ -46,14 +46,9 @@ if TYPE_CHECKING:
 
 _Args = dict[str, Any]
 _THREAD_ACTIONS = ("settings.update", "thread.compact", "thread.fork", "shell.run")
-_LIFECYCLE = {
-    "thread.rename": ("Rename conversation", "thread/name/set"),
-    "thread.archive": ("Archive conversation", "thread/archive"),
-    "thread.delete": ("Permanently delete conversation", "thread/delete"),
-}
 _IDLE_CONTROL = {
     *_THREAD_ACTIONS,
-    *_LIFECYCLE,
+    "thread.rename",
     "thread.rewind",
     "thread.review",
     "preset.run",
@@ -209,7 +204,6 @@ class _AwayRecap:
 class _Controls:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     blocks_input: bool = False
-    removal_dispatched: bool = False
     name: str | None = None
     observing: Callable[[str, _Args], None] | None = None
     settings: _Args = field(default_factory=dict)
@@ -1574,7 +1568,7 @@ def available(worker: CodexWorker) -> list[_Args]:
                 {
                     "operation": "thread.rename",
                     "target": thread,
-                    "label": _LIFECYCLE["thread.rename"][0],
+                    "label": "Rename conversation",
                     "current": state.name,
                     "forms": [form(action_field("name", "Name", required=True))],
                 }
@@ -1589,26 +1583,6 @@ def available(worker: CodexWorker) -> list[_Args]:
                         "forms": [form(action_field("cwd", "Absolute directory", required=True))],
                     }
                 )
-                for operation in ("thread.archive", "thread.delete"):
-                    rows.append(
-                        {
-                            "operation": operation,
-                            "target": thread,
-                            "label": _LIFECYCLE[operation][0],
-                            "scope": "conversation and provider-owned descendants",
-                            "forms": [
-                                form(
-                                    action_field(
-                                        "confirm",
-                                        _LIFECYCLE[operation][0],
-                                        "boolean",
-                                        required=True,
-                                        mustBeTrue=True,
-                                    )
-                                )
-                            ],
-                        }
-                    )
         if state.modes and metadata.get("threadSource") != _SIDE_SOURCE:
             current = _current_mode(worker, state)
             modes = tuple(
@@ -2736,100 +2710,29 @@ async def read_before_resume(
         archive_progress("restored")
 
 
-async def _thread_lifecycle(
-    worker: CodexWorker,
-    state: _Controls,
-    operation: str,
-    args: _Args,
-    authorize: Callable[[], None],
+async def _rename_thread(
+    worker: CodexWorker, state: _Controls, args: _Args, authorize: Callable[[], None]
 ) -> str:
+    _keys(args, "name")
     thread_id = worker.thread.id
-    rename = operation == "thread.rename"
-    params = {"threadId": thread_id}
-    if rename:
-        _keys(args, "name")
-        params["name"] = _string(args, "name").strip()
-    else:
-        _keys(args, "confirm")
-        if args.get("confirm") is not True:
-            raise InvalidAgentRequest("confirm the exact conversation before removal")
-        await _require_idle(worker)
-
-    def authorized() -> None:
-        authorize()
-        if operation == "thread.delete":
-            worker.view.prepare_cut()
-        if not rename:
-            # Native removal unloads the writer and can take effect even if
-            # the response is lost. This worker cannot accept further work.
-            state.removal_dispatched = True
-
+    name = _string(args, "name").strip()
     ids: list[int] = []
-    try:
-        reply = await worker.client.request(
-            _LIFECYCLE[operation][1], params, on_write=authorized, on_result_id=ids.append
-        )
-    except CodexAppServerResponseError as error:
-        if operation != "thread.delete" or not error.is_referenced_delete(thread_id):
-            raise
-        worker.view.invalidate(lambda _: False)
-        snapshot = _object(
-            _object(
-                await worker.client.request(
-                    "thread/read",
-                    {
-                        "threadId": thread_id,
-                        "includeTurns": False,
-                    },
-                )
-            ).get("thread")
-        )
-        if snapshot.get("id") != thread_id:
-            raise ProtocolDefect("Codex did not read the refused deletion target") from error
-        # The native fork-reference guard runs after unloading the original.
-        if _object(snapshot.get("status")).get("type") == "idle":
-            state.removal_dispatched = False
-        raise AgentRuntimeError(
-            "Codex preserved history referenced by another conversation",
-            code="native_history_referenced",
-        ) from None
+    reply = await worker.client.request(
+        "thread/name/set", {"threadId": thread_id, "name": name},
+        on_write=authorize, on_result_id=ids.append,
+    )
     if reply != {}:
-        raise ProtocolDefect("Codex returned an unexpected lifecycle result")
-    if rename:
-        observed = _object(
-            _object(
-                await worker.client.request(
-                    "thread/read",
-                    {
-                        "threadId": thread_id,
-                        "includeTurns": False,
-                    },
-                )
-            ).get("thread")
-        )
-        if observed.get("id") != thread_id or observed.get("name") != params["name"]:
-            raise ProtocolDefect("Codex did not report the renamed conversation")
-        state.name = params["name"]
-    else:
-        for archived in (False, True):
-            row = await thread_membership(worker.client, thread_id, archived=archived)
-            if (row is not None) != (archived and operation == "thread.archive"):
-                raise ProtocolDefect("Codex did not confirm this conversation's archive membership")
-        if operation == "thread.delete":
-            try:
-                await worker.client.request(
-                    "thread/read",
-                    {
-                        "threadId": thread_id,
-                        "includeTurns": False,
-                    },
-                )
-            except CodexAppServerResponseError as error:
-                if error.code != -32600 or error.detail != f"thread not loaded: {thread_id}":
-                    raise
-            else:
-                raise ProtocolDefect("Codex can still read the deleted conversation")
-            worker.view.invalidate(lambda _: True, thread_deleted=True)
+        raise ProtocolDefect("Codex returned an unexpected rename result")
+    observed = _object(
+        _object(
+            await worker.client.request(
+                "thread/read", {"threadId": thread_id, "includeTurns": False}
+            )
+        ).get("thread")
+    )
+    if observed.get("id") != thread_id or observed.get("name") != name:
+        raise ProtocolDefect("Codex did not report the renamed conversation")
+    state.name = name
     return f"codex-rpc/{ids[0]}"
 
 
@@ -3740,11 +3643,8 @@ async def _dispatch(
             native = await _fork(worker, args, side=operation == "thread.side")
         case "thread.change_cwd":
             native = await _change_cwd(worker, args)
-        case "thread.rename" | "thread.archive":
-            native = await _thread_lifecycle(worker, state, operation, args, authorize)
-        case "thread.delete":
-            async with worker.view.lock:
-                native = await _thread_lifecycle(worker, state, operation, args, authorize)
+        case "thread.rename":
+            native = await _rename_thread(worker, state, args, authorize)
         case "thread.rewind":
             async with worker.view.lock:
                 native, removed = await _rewind(worker, state, args)

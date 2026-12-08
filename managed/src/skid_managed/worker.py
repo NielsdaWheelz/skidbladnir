@@ -1625,6 +1625,8 @@ class Worker:
         verified = self.qualified_operations
         if request["thread"] != self.provider.thread_id or request["epoch"] != self.editor.epoch:
             self.inputs.settle(action, "refused", reason="target_changed")
+        elif operation in ("thread.archive", "thread.delete"):
+            self.inputs.settle(action, "refused", reason="requires_indexed_retirement")
         elif operation == "message.edit":
             await _prompt_edit.apply(self, request)
         elif operation == "worktree.repository.add":
@@ -1760,8 +1762,6 @@ class Worker:
         elif offer.get("_queued_goal") or (operation == "goal.clear" and request.get("goal_command") and request.get("mode") == "queue"):
             await _goal_delivery.enqueue(self, request, offer)
         elif operation in (
-            "thread.archive",
-            "thread.delete",
             "thread.change_cwd",
             "claude.cwd.set",
         ) and (reason := self._retirement_blocker(action)):
@@ -3106,7 +3106,6 @@ class Worker:
         return parent
 
     async def request(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        end_writer = False
         try:
             async with asyncio.timeout(5):
                 request = json.loads(await reader.readline())
@@ -3175,7 +3174,6 @@ class Worker:
                     and self.input_account == account
                 ):
                     response = dict(_app_lifecycle.park_side(self, ident), thread=app, id=ident)
-                    end_writer = response["state"] == "parked"
                 case {"op": "mcp-app", "session_protocol": protocol, "thread": str(target),
                       "account": str(account), "id": str(ident), "mcp_app": dict(command)} if (
                     protocol == _SESSION_PROTOCOL and target == native
@@ -3212,10 +3210,6 @@ class Worker:
                             sides=request.get("archive_sides"),
                             auto=request.get("settlement_snapshot"),
                             blocked="this conversation has running delegated tasks" if request.get("archive_delegating") else "",
-                        )
-                        end_writer = bool(
-                            self.retiring == ident
-                            and command.get("operation") in ("archive", "delete", "settle")
                         )
                 case {"op": "session-retire-status"} if request.keys() == {"op"}:
                     reason = "draining" if self.retiring else self._retirement_blocker(allow_sealed_results=True)
@@ -3639,11 +3633,6 @@ class Worker:
                     }
                 ):
                     response = await self._review_action(request)
-                    end_writer = operation in ("thread.archive", "thread.delete") and getattr(
-                        getattr(self.provider, "_native_controls", None),
-                        "removal_dispatched",
-                        False,
-                    )
                 case {"op": "review-input"} if _valid_review_input(request):
                     response = await self._review_input(request)
                 case {
@@ -3772,9 +3761,6 @@ class Worker:
                 await writer.wait_closed()
             except OSError:
                 pass
-            if end_writer:
-                # The action receipt is durable and its reply has been flushed.
-                self.closed.set()
 
 
 def _valid_digest(value: Any) -> bool:

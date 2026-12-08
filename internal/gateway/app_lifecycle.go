@@ -63,6 +63,8 @@ func (g *Gateway) appLifecycle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apiError{api.Error{Code: "LifecycleNotFound", Message: "no lifecycle action with that id is recorded here."}, http.StatusNotFound})
 	case errors.Is(err, sessions.ErrConversationDeleted):
 		writeError(w, apiError{api.Error{Code: "ConversationDeleted", Message: err.Error()}, http.StatusGone})
+	case errors.Is(err, sessions.ErrAppLifecycleWriterLive):
+		writeError(w, apiError{api.Error{Code: "LifecycleWriterLive", Message: err.Error()}, http.StatusConflict})
 	case errors.Is(err, sessions.ErrAppLifecycleUnknown):
 		w.(*trackedResponseWriter).dispatch = "unknown"
 		writeError(w, apiError{api.Error{Code: "LifecycleUnknown", Message: "the writer has not confirmed the change. check its saved action."}, http.StatusBadGateway})

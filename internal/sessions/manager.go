@@ -23,14 +23,15 @@ import (
 )
 
 type Manager struct {
-	codexImages      codexImageCache
-	titleHost        string
-	workerExecutable string
-	launchRouter     string
-	tmux             tmuxclient.Client
-	workdir          *workdir.Service
-	settings         atomic.Pointer[runtimeSettings]
-	mutations        chan struct{}
+	codexImages       codexImageCache
+	titleHost         string
+	workerExecutable  string
+	launchRouter      string
+	tmux              tmuxclient.Client
+	workdir           *workdir.Service
+	settings          atomic.Pointer[runtimeSettings]
+	mutations         chan struct{}
+	appHistoryCustody func(context.Context, string) error
 	// admitted is the last managed lifetime; effects can read it outside
 	// mutations. Fresh observations and guarded commands confirm its lifetime
 	// at every use; only that exact lifetime can skip native admission.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import socket
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -607,37 +606,14 @@ def _blocker(worker: Worker, operation: str) -> str:
     return ""
 
 
-def _park(worker: Worker, state: dict[str, Any], ident: str) -> None:
-    from ._archived_draft import saved_content, visit
-
-    state["editor"] = {
-        "id": ident + ":" + worker.editor.epoch,
-        "owner": visit(worker.conversation.row),
-        "draft": saved_content(worker.editor.editor),
-    }
+_RETIRE_FIRST = "close this session and wait for confirmed retirement first"
 
 
 def park_side(worker: Worker, ident: str) -> dict[str, Any]:
     history = worker.conversation.history
-    if history is None:
-        return {"state": "kept", "reason": "the side chat has no bound app history"}
-    if worker.retiring == ident:
+    if history is not None and _state(history.db).get("parkedArchive", {}).get("id") == ident:
         return {"state": "parked"}
-    reason = _blocker(worker, "archive")
-    if reason:
-        return {"state": "kept", "reason": reason}
-    # The parent owns visibility. Closing this writer before the parent's commit
-    # leaves a recoverable draft even if the host exits between the two.
-    with history.db:
-        history.db.execute("BEGIN IMMEDIATE")
-        state = _state(history.db)
-        _park(worker, state, ident)
-        state["parkedArchive"] = {"id": ident, "inputs": _archive_inputs(worker.inputs, worker.provider.root_id)}
-        _save(history.db, state)
-    history.mark_empty(worker.reopen_settings)
-    worker.parked_archive_inputs = set(state["parkedArchive"]["inputs"].get(worker.inputs.path.name, {}))
-    worker.retiring = ident
-    return {"state": "parked"}
+    return {"state": "kept", "reason": _RETIRE_FIRST}
 
 
 def _archive_sides(
@@ -671,49 +647,16 @@ def _archive_sides(
             outcome["reason"] = "already archived"
         elif not deleting and side.get("delegating"):
             outcome["reason"] = "this conversation has running delegated tasks"
+        elif reason := side.get("blocked"):
+            outcome["reason"] = reason
         elif (parked := state.get("parkedArchive", {})).get("id") == ident:
             inputs.update(parked["inputs"])
-        elif not side.get("socket"):
+        elif side.get("socket"):
+            outcome["reason"] = _RETIRE_FIRST
+        else:
             for ledger in dormant_ledgers(results, row):
                 inputs.update(_archive_inputs(ledger, None))
         outcomes.append(outcome)
-
-    # Resolve all relationships and dormant ledgers before asking a live writer to park.
-    for side, outcome in zip(sides, outcomes, strict=True):
-        child = side["thread"]
-        path = side.get("socket")
-        if path and "reason" not in outcome:
-            try:
-                with socket.socket(socket.AF_UNIX) as sock:
-                    sock.settimeout(3)
-                    sock.connect(path)
-                    req = dict(
-                        op="park-side",
-                        parent=owner["thread"],
-                        thread=child,
-                        account=side["account"],
-                        native=side["native"],
-                        id=ident,
-                    )
-                    sock.sendall(json.dumps(req).encode() + b"\n")
-                    with sock.makefile("rb") as stream:
-                        reply = json.loads(stream.readline(8192))
-                if (
-                    reply.get("thread") != child
-                    or reply.get("id") != ident
-                    or reply.get("state") not in ("kept", "parked")
-                ):
-                    raise ValueError("side chat parking unconfirmed")
-                if reply["state"] == "kept":
-                    outcome["reason"] = reply["reason"]
-            except (OSError, ValueError):
-                pass
-            if "reason" not in outcome:
-                parked = _saved_state(results, owner["environment"], child).get("parkedArchive", {})
-                if parked.get("id") == ident:
-                    inputs.update(parked["inputs"])
-                else:
-                    outcome["reason"] = "the side chat did not confirm closure"
         if "reason" not in outcome:
             following.append(child)
             outcome["state"] = "deleted" if deleting else "archived"
@@ -791,6 +734,8 @@ def change(
                 blocked = "the conversation is already active"
             elif archived and operation not in ("restore", "delete"):
                 blocked = "restore the archived conversation first"
+        if worker is not None and operation in ("archive", "delete", "settle"):
+            blocked = _RETIRE_FIRST
         if not blocked and worker is not None:
             blocked = _blocker(worker, operation)
         elif not blocked and operation in ("settle", "archive", "delete", "snooze"):
@@ -904,7 +849,7 @@ def change(
             deleting = operation == "delete"
             following, outcomes, inputs = deletion or _archive_sides(directory, owner, ident, sides or [], deleting=False)
             for ledger in ledgers:
-                inputs.update(_archive_inputs(ledger, worker.provider.root_id if worker else None))
+                inputs.update(_archive_inputs(ledger, None))
             if deleting:
                 for actions in inputs.values():
                     for action in actions.values():
@@ -1036,18 +981,11 @@ def change(
                 state["triageUndo"] = undo
             else:
                 state.pop("triageUndo", None)
-        closing_writer = worker if not blocked and operation in ("archive", "delete", "settle") else None
-        if closing_writer is not None and operation != "delete":
-            _park(closing_writer, state, ident)
         _save(db, state)
         result["lifecycle"] = status(db, owner, saved=True)
         db.execute(
             "INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, encoded, json.dumps(result))
         )
-    if closing_writer is not None:
-        closing_writer.retiring = ident
-        if operation != "delete" and (history := closing_writer.conversation.history):
-            history.mark_empty(closing_writer.reopen_settings)
     if not blocked and operation in ("archive", "delete"):
         for entries in inputs.values():
             for action, binding in entries.items():
@@ -1055,10 +993,6 @@ def change(
                     _seal_archived_result(directory, action, binding)
         for ledger in ledgers:
             _archive_ledger(ledger, inputs)
-            if worker:
-                for action in inputs.get(ledger.path.name, {}):
-                    if event := worker.review_changed.get(action):
-                        event.set()
     if not blocked and operation == "delete":
         _purge_deleted(directory, owner["environment"], result)
     if not blocked and operation == "settle":

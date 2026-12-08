@@ -181,6 +181,10 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 // The execution claim and pane identity are established before reaching this socket.
 func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt, source []api.ReviewSegment, offsets [][2]int) (api.ReviewReceipt, error) {
 	id, thread := receipt.ActionID, receipt.Target.Thread
+	if action := input.Action; action != nil && (action.Operation == "thread.archive" || action.Operation == "thread.delete") {
+		receipt.State, receipt.Reason = "refused", sessions.ErrAppLifecycleWriterLive.Error()
+		return g.reviews.FinishInput(receipt)
+	}
 	if err := managedworker.CheckSessionProtocol(ctx, socket); err != nil {
 		receipt.State, receipt.Reason = "conflict", workerProtocolUnavailable
 		saved, saveErr := g.reviews.FinishInput(receipt)

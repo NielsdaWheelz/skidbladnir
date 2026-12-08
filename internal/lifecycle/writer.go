@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -15,6 +16,27 @@ func (s *Store) Writer(ctx context.Context, id api.InstanceID) (api.ReviewConver
 		WHERE i.id=? AND i.phase='active' AND i.kind='managed' AND i.account=w.account AND i.conversation=w.conversation`, id).
 		Scan(&c.Provider, &c.Account, &c.Thread)
 	return c, err
+}
+
+// RequireRetiredAppWriter fences fresh saved-history changes against current
+// or unresolved writer custody. The caller holds the host's launch mutex.
+func (s *Store) RequireRetiredAppWriter(ctx context.Context, conversation string) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.checkGate(ctx, tx, s.incarnation); err != nil {
+		return err
+	}
+	var claimed bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM writer_claim WHERE conversation=?)", conversation).Scan(&claimed); err != nil {
+		return err
+	}
+	if claimed {
+		return ErrWriterClaim
+	}
+	return nil
 }
 
 // ManageTarget is the exact active application target for a task belonging to
