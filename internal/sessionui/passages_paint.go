@@ -257,7 +257,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 	bottom := height
 	var caret *tea.Cursor
 	var footer, right string
-	typing := ownsKeys && p.focus == passageEditor && p.terminalDrawer == nil && !p.readerModal() &&
+	typing := ownsKeys && p.focus == passageEditor && p.terminalDrawer == nil && !p.readerModal() && !p.editorTransferPending() &&
 		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
 	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
@@ -601,23 +601,41 @@ func (p *passageView) paintHeading(place func(int, int, int, string)) {
 	place(x, 0, width, p.ground.renderLine(frameLine(left, identity, width)))
 }
 
-func (p *passageView) address(contract sendContract, typing bool, y int) (line, role) {
-	var phrases []line
+type composerKey uint8
+
+const (
+	composerEnter composerKey = 1 << iota
+	composerTab
+)
+
+type composerAddress struct {
+	row         line
+	ink         role
+	keys        composerKey
+	selection   string
+	suggestionX int
+}
+
+func (p *passageView) fitAddress(contract sendContract, typing bool, width int) composerAddress {
+	type phrase struct {
+		row line
+		key composerKey
+	}
+	var phrases []phrase
 	say := func(text string) {
 		if text != "" {
-			phrases = append(phrases, line{{text: displaytext.SingleLine(text), role: quietRole}})
+			phrases = append(phrases, phrase{row: line{{text: displaytext.SingleLine(text), role: quietRole}}})
 		}
 	}
-	bind := func(key, verb string) {
-		phrases = append(phrases, line{{text: key, bold: true}, {text: " " + verb, role: quietRole}})
+	bind := func(binding composerKey, key, verb string) {
+		phrases = append(phrases, phrase{row: line{{text: key, bold: true}, {text: " " + verb, role: quietRole}}, key: binding})
 	}
 	var delivery effect
 	var change toggle
 	var scope draftScope
-	var suggestion *api.ReviewPromptSuggestion
 	switch c := contract.(type) {
 	case contractChild:
-		return line{{text: "  question", role: quietRole}}, quietRole
+		return composerAddress{row: line{{text: "  question", role: quietRole}}, ink: quietRole}
 	case contractInFlight:
 		scope = c.scope
 		if c.claimed {
@@ -631,27 +649,28 @@ func (p *passageView) address(contract sendContract, typing bool, y int) (line, 
 		if typing {
 			change = c.toggle
 			if key, verb, ok := strings.Cut(c.recover, " "); ok {
-				bind(key, verb)
+				bind(0, key, verb)
 			}
 		}
 	case contractEmpty:
 		scope = c.scope
 		if typing {
-			delivery, change, suggestion = c.next, c.toggle, c.suggestion
+			delivery, change = c.next, c.toggle
 			switch {
-			case suggestion != nil:
-				bind("tab", "use suggestion")
-				bind("esc", "dismiss")
+			case c.suggestion != nil && width >= len(usePromptLabel):
+				key, verb, _ := strings.Cut(usePromptLabel, " ")
+				bind(composerTab, key, verb)
+				bind(0, "esc", "dismiss")
 			case change == toggleKeepFullHistory:
 				say("next send compacts first")
 			case change == toggleCancelFresh && delivery != effectNone:
 				say("next message starts fresh")
 			default:
 				if c.slash {
-					bind("/", "commands")
+					bind(0, "/", "commands")
 				}
 				if c.history {
-					bind("↑", "history")
+					bind(0, "↑", "history")
 				}
 			}
 		}
@@ -670,10 +689,10 @@ func (p *passageView) address(contract sendContract, typing bool, y int) (line, 
 				verb += " or wait for next turn"
 			}
 			if verb != "" {
-				bind("enter", verb)
+				bind(composerEnter, "enter", verb)
 			}
 			if c.tab == effectQueue {
-				bind("tab", "queue")
+				bind(composerTab, "tab", "queue")
 				if delivery == effectNone {
 					delivery = c.tab
 				}
@@ -681,7 +700,7 @@ func (p *passageView) address(contract sendContract, typing bool, y int) (line, 
 		}
 	}
 	if change != toggleNone {
-		bind("option+c", [...]string{
+		bind(0, "option+c", [...]string{
 			toggleKeepFullHistory: "keep full history", toggleCompactFirst: "compact first", toggleCancelFresh: "cancel fresh",
 		}[change])
 	}
@@ -693,7 +712,6 @@ func (p *passageView) address(contract sendContract, typing bool, y int) (line, 
 		ink = frostRole
 	}
 
-	width := p.textW
 	prefix := "  "
 	if scope == scopeNote {
 		prefix += "note"
@@ -703,7 +721,7 @@ func (p *passageView) address(contract sendContract, typing bool, y int) (line, 
 	}
 	if len(phrases) == 0 && scope != scopeNote {
 		prefix = ""
-	} else if len(phrases) != 0 && ansi.StringWidth(prefix)+phrases[0].width() > width {
+	} else if len(phrases) != 0 && ansi.StringWidth(prefix)+phrases[0].row.width() > width {
 		prefix = ""
 	}
 	leftWidth := ansi.StringWidth(prefix)
@@ -711,7 +729,7 @@ func (p *passageView) address(contract sendContract, typing bool, y int) (line, 
 		if i > 0 {
 			leftWidth += 3
 		}
-		leftWidth += phrase.width()
+		leftWidth += phrase.row.width()
 	}
 	selection := sessionselection.New(p.latest.Model, p.latest.Effort)
 	limit := min(32, width/2)
@@ -723,31 +741,36 @@ func (p *passageView) address(contract sendContract, typing bool, y int) (line, 
 		return label
 	}
 	right := fit(limit)
-	for len(phrases) > 1 && leftWidth+1+ansi.StringWidth(right) > width {
-		leftWidth -= 3 + phrases[len(phrases)-1].width()
+	room := width
+	if right != "" {
+		room -= 1 + ansi.StringWidth(right)
+	}
+	for len(phrases) > 1 && leftWidth > room {
+		leftWidth -= 3 + phrases[len(phrases)-1].row.width()
 		phrases = phrases[:len(phrases)-1]
 	}
 	right = fit(width - leftWidth - 1)
 	left := line{{text: prefix, role: quietRole}}
+	var keys composerKey
 	for i, phrase := range phrases {
 		if i > 0 {
 			left = append(left, span{text: " · ", role: quietRole})
 		}
-		left = append(left, phrase...)
+		if phrase.key != 0 {
+			cells := phrase.row.width()
+			if phrase.key == composerEnter {
+				cells = ansi.StringWidth(phrase.row[0].text) + 1 // Enter alone can keep a shortened verb.
+			}
+			if left.width()+cells <= width {
+				keys |= phrase.key
+			}
+		}
+		left = append(left, phrase.row...)
 	}
-	out := frameLine(left, right, width)
-	if scope := p.modelScope(); right != "" && scope.epoch != "" && p.terminalDrawer == nil {
-		out[len(out)-1].under = ansi.UnderlineSingle
-		cells := ansi.StringWidth(right)
-		p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + width - cells, y: y, width: cells,
-			target: pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: right}})
+	return composerAddress{
+		row: frameLine(left, right, width), ink: ink, keys: keys,
+		selection: right, suggestionX: ansi.StringWidth(prefix),
 	}
-	x := ansi.StringWidth(prefix)
-	if suggestion != nil && x+len(usePromptLabel) <= width {
-		p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + x, y: y, width: len(usePromptLabel),
-			target: pointerTarget{kind: pointerUsePrompt, source: p.ref, value: suggestion.RunID}})
-	}
-	return out, ink
 }
 
 func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, string)) (int, *tea.Cursor) {
@@ -755,7 +778,7 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 	if p.height >= 24 {
 		lip = 1
 	}
-	var contract sendContract
+	var suggestion *api.ReviewPromptSuggestion
 	footY, ink := bottom-1, quietRole
 	if p.modelOpen() {
 		footY -= 2
@@ -763,10 +786,21 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 			stage(footY+i, p.ground.renderLine(row.filled(p.ground.raise, p.textW)))
 		}
 	} else {
-		contract = p.composerContract()
-		var address line
-		address, ink = p.address(contract, typing, footY)
-		stage(footY, p.ground.renderLine(address.filled(p.ground.raise, p.textW)))
+		contract := p.composerContract()
+		address := p.fitAddress(contract, typing, p.textW)
+		ink = address.ink
+		if scope := p.modelScope(); address.selection != "" && scope.epoch != "" && p.terminalDrawer == nil {
+			address.row[len(address.row)-1].under = ansi.UnderlineSingle
+			cells := ansi.StringWidth(address.selection)
+			p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + p.textW - cells, y: footY, width: cells,
+				target: pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: address.selection}})
+		}
+		if c, ok := contract.(contractEmpty); ok && address.keys&composerTab != 0 {
+			suggestion = c.suggestion
+			p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + address.suggestionX, y: footY, width: len(usePromptLabel),
+				target: pointerTarget{kind: pointerUsePrompt, source: p.ref, value: suggestion.RunID}})
+		}
+		stage(footY, p.ground.renderLine(address.row.filled(p.ground.raise, p.textW)))
 	}
 
 	var names []string
@@ -785,18 +819,26 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 		attachments++
 	}
 	offer := p.currentPastedFiles()
+	if footY <= 2+lip+attachments {
+		// Keep the heading and a draft row before the transient invitation.
+		offer = nil
+	}
 	if offer != nil {
 		attachments++
 	}
 	width := p.textW - 2
 	limit := max(1, p.height/3-lip-1-attachments)
 	rows, cell := p.layoutComposer(width, limit, nil)
-	if c, ok := contract.(contractEmpty); typing && ok && c.suggestion != nil {
+	if suggestion != nil {
 		p.promptHit = promptHint{
-			text: *c.suggestion, epoch: p.latest.Epoch,
+			text: *suggestion, epoch: p.latest.Epoch,
 			thread: api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread},
 		}
-		rows = []line{{{text: ansi.Truncate(displaytext.SingleLine(c.suggestion.Text), width, "…"), role: faintRole, italic: true}}}
+		text := displaytext.SingleLine(suggestion.Text)
+		if p.ground.noColor {
+			text = "suggestion · " + text
+		}
+		rows = []line{{{text: ansi.Truncate(text, width, "…"), role: faintRole, italic: true}}}
 	}
 	y := footY - len(rows)
 	p.composerY = y - attachments - lip

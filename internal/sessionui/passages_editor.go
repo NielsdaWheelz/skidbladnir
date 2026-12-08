@@ -571,6 +571,10 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 	return edit
 }
 
+func (p *passageView) editorTransferPending() bool {
+	return p.local.Edit != nil && p.local.Edit.Request.RequireIdle
+}
+
 func (p *passageView) flushEditor() tea.Cmd {
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return nil
@@ -797,6 +801,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
 	p.local.Edit = nil
 	if !p.persist() || p.local.Conflict {
+		p.sendAfterEdit = nil
 		return nil
 	}
 	if fileEdit {
@@ -880,23 +885,29 @@ func modeUnavailableLabel(reason string) string {
 	}
 }
 
-func (p *passageView) submit(mode string) tea.Cmd {
-	switch c := p.composerContract().(type) {
-	case contractChild:
-		if mode == "direct" {
+func (p *passageView) submit(key composerKey) tea.Cmd {
+	contract := p.composerContract()
+	if _, child := contract.(contractChild); child {
+		if key == composerEnter {
 			p.browser.status.begin()
 			return p.submitChild()
 		}
+		return nil
+	}
+	if p.fitAddress(contract, true, p.width).keys&key == 0 {
+		return nil
+	}
+	switch c := contract.(type) {
 	case contractEmpty:
-		if mode == "queue" && c.suggestion != nil {
-			cmd, _ := p.takePrompt(false)
-			return cmd
-		}
+		cmd, _ := p.takePrompt(false)
+		return cmd
 	case contractReady:
-		if chosen := c.keyEffect(mode); chosen != effectNone {
-			p.browser.status.begin()
-			return p.dispatchComposer(c, chosen, mode)
+		mode := "direct"
+		if key == composerTab {
+			mode = "queue"
 		}
+		p.browser.status.begin()
+		return p.dispatchComposer(c, c.keyEffect(mode), mode)
 	}
 	return nil
 }
@@ -1164,9 +1175,9 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	case "shift+enter":
 		return p.insertText("\n")
 	case "enter":
-		return p.submit("direct")
+		return p.submit(composerEnter)
 	case "tab":
-		return p.submit("queue")
+		return p.submit(composerTab)
 	case "up", "down":
 		if p.child == nil && !p.note {
 			if key.String() == "up" {

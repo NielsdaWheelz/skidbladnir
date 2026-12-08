@@ -338,9 +338,9 @@ func (p *passageView) Init() tea.Cmd {
 
 func (p *passageView) tick() tea.Cmd {
 	delay := time.Second
-	if p.visible() && p.workCurrent && !p.blurred && p.follow &&
+	if p.visible() && p.workCurrent && !p.blurred &&
 		(p.focus == passageEditor && !p.readerModal() ||
-			p.rootPainted && (p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction())) {
+			p.follow && p.rootPainted && (p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction())) {
 		delay = 100 * time.Millisecond
 	}
 	p.pollGeneration++
@@ -483,9 +483,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// The keystroke that adopts a history entry can also submit it. Later
 	// input waits for its pending transfer to settle.
-	if edit := p.local.Edit; edit != nil && edit == priorEdit && edit.Request.RequireIdle {
-		switch msg.(type) {
+	if p.local.Edit == priorEdit && p.editorTransferPending() {
+		switch input := msg.(type) {
 		case tea.KeyPressMsg:
+			switch input.String() {
+			case "enter", "tab", "alt+c":
+				return p, nil
+			}
 			p.fail("finishing stash edit · ctrl+] d detaches")
 			return p, p.flushEditor()
 		case tea.PasteMsg, tea.MouseMsg:

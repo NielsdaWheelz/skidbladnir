@@ -189,7 +189,7 @@ func (p *passageView) composerContract() sendContract {
 		scope = scopeNote
 	}
 	switch {
-	case p.sending || p.local.Switch != nil:
+	case p.sending || p.local.Switch != nil || p.editorTransferPending():
 		return contractInFlight{scope: scope}
 	case p.local.Delivery != nil:
 		return contractReady{scope: scope, enter: effectCheckDelivery}
