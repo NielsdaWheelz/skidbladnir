@@ -40,7 +40,8 @@ type HostCapabilities struct {
 
 type LaunchHostCapabilities struct {
 	HostCapabilities
-	LaunchProfiles map[string]EnrollmentScope `json:"launchProfiles,omitempty"`
+	CurrentProtocol string                     `json:"currentProtocol,omitempty"`
+	LaunchProfiles  map[string]EnrollmentScope `json:"launchProfiles,omitempty"`
 }
 
 type LiveAddress struct {

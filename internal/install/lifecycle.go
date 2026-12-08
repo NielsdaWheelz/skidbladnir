@@ -19,6 +19,14 @@ import (
 // convertSessionLifecycle runs after the old gateway and its request executors
 // have stopped. The boolean marks the point at which reopening it is unsafe.
 func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions.Config) (publishing bool, result error) {
+	return i.withOfflineLifecycle(ctx, func(ctx context.Context) (bool, error) {
+		return i.stagePredecessor(ctx, config)
+	})
+}
+
+// The install lock is already held. Both conversions exclude a live service or
+// workspace writer before taking a byte snapshot of either authority.
+func (i *installer) withOfflineLifecycle(ctx context.Context, convert func(context.Context) (bool, error)) (publishing bool, result error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := gatewayAddressFree(); err != nil {
@@ -37,6 +45,10 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err := gatewayAddressFree(); err != nil {
 		return false, err
 	}
+	return convert(ctx)
+}
+
+func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config) (publishing bool, result error) {
 	old, err := fleet.ReadPredecessorAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle"))
 	if err != nil {
 		return false, err
@@ -155,6 +167,9 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil || finalFamily.SHA256 != family.SHA256 {
 		return false, errors.Join(err, errors.New("family evidence changed before publication"))
 	}
+	if err := store.StageRecoveryCensus(ctx, manager); err != nil {
+		return false, err
+	}
 	if len(snapshot.Roster) == 1 {
 		p, _, err := store.PredecessorPublication(ctx)
 		if err != nil {
@@ -170,7 +185,7 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err = store.Seal(ctx, i.dirs.State); err != nil {
 		return false, err
 	}
-	return true, old.Publish(generation)
+	return true, old.Publish(generation, manager.ConvertRecoveryLayout)
 }
 
 func runtimeAdoption(manifest sessions.LegacyLaunchManifest, writers sessions.LegacyLaunchQualification, panes []sessions.LegacyPaneProof) (lifecycle.Adoption, error) {

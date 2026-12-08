@@ -71,8 +71,9 @@ type assignmentClaim struct {
 
 // Settings belong to the birth, independent of the mutable writer lease.
 type agentLaunchSettings struct {
-	NativeCodexExplicitBypass bool   `json:"nativeCodexExplicitBypass,omitempty"` // observed on this selected native birth
-	NativeCodexImage          string `json:"nativeCodexImage,omitempty"`          // executable admitted for this birth
+	NativeClaudeExplicitBypass bool   `json:"nativeClaudeExplicitBypass,omitempty"` // verified original provider argv
+	NativeCodexExplicitBypass  bool   `json:"nativeCodexExplicitBypass,omitempty"`  // observed on this selected native birth
+	NativeCodexImage           string `json:"nativeCodexImage,omitempty"`           // executable admitted for this birth
 	// A birth can pin its window even when replaying its workspace trust is forbidden.
 	OneLaunchWorkspaceTrust bool    `json:"oneLaunchWorkspaceTrust,omitempty"`
 	AutoCompactWindow       int     `json:"autoCompactWindow,omitempty"` // zero leaves Claude in charge of its window
@@ -83,6 +84,7 @@ type agentLaunchSettings struct {
 	Effort                  *string `json:"effort,omitempty"`
 	CommandDigest           string  `json:"commandDigest"`
 	RouteDigest             string  `json:"routeDigest,omitempty"`
+	RecoveryRouteDigest     string  `json:"recoveryRouteDigest,omitempty"` // account route independent of a selected thread
 
 	AdditionalDirectories []string                     `json:"additionalDirectories,omitempty"`
 	ActiveAntigravity     bool                         `json:"activeAntigravity,omitempty"`
@@ -722,7 +724,8 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		ForkNative        string                  `json:",omitempty"`
 		ForkTurn          string                  `json:",omitempty"`
 		SideChatFrom      *api.ReviewSideChatFrom `json:",omitempty"`
-	}{request, provider, account, forkNative, forkTurn, from})
+		RecoverySettings  *RecoveryLaunchSettings `json:",omitempty"`
+	}{request, provider, account, forkNative, forkTurn, from, permit.RecoverySettings})
 	if err != nil {
 		return api.AgentLaunchReceipt{}, err
 	}
@@ -763,6 +766,13 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, Interface: mode, State: "unknown"}}
 	var original *agentLaunchSettings
+	if permit.RecoverySettings != nil {
+		if request.ResumeFrom != "" || request.Conversation == nil || !permit.RecoverySettings.exactReopenAllowed() ||
+			permit.Conversation == nil || *permit.Conversation != *request.Conversation {
+			return birth.Receipt, ErrAgentLaunchProtocol
+		}
+		original = permit.RecoverySettings
+	}
 	if request.ResumeFrom != "" {
 		var native string
 		request.Conversation, native, err = manager.resolveLaunchConversation(ctx, mode, *request.Conversation, prior.Settings.CWD, true)

@@ -55,7 +55,10 @@ internal fun DashboardViewSelection.creationDraft(): GroupDraft = when (this) {
 }
 
 internal fun observedGroups(machines: List<MachineState>, retained: GroupLabel? = null): List<GroupLabel> = buildSet {
-    for (machine in machines) machine.inventory.lastSnapshot()?.sessions?.mapNotNullTo(this, TmuxSession::group)
+    for (machine in machines) machine.inventory.lastSnapshot()?.let { snapshot ->
+        snapshot.sessions.mapNotNullTo(this, TmuxSession::group)
+        snapshot.pendingRecovery.mapNotNullTo(this) { it.group?.let(::groupLabelOf) }
+    }
     if (retained != null) add(retained)
 }.sortedWith { first, second -> compareCaseInsensitiveUtf8(first.text, second.text) }
 
@@ -68,7 +71,7 @@ internal fun dashboardViews(machines: List<MachineState>, selected: DashboardVie
         labels.forEach { add(DashboardViewSelection.Group(it)) }
         if (selected is DashboardViewKey.Named && none { it.key == selected }) add(selected)
         if (selected == DashboardViewKey.Unassigned || machines.any { machine ->
-                machine.inventory.lastSnapshot()?.sessions.orEmpty().any { it.group == null }
+                machine.inventory.lastSnapshot()?.let { s -> s.sessions.any { it.group == null } || s.pendingRecovery.any { it.group.isNullOrEmpty() } } == true
             }) add(DashboardViewKey.Unassigned)
     }
 }

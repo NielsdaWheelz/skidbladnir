@@ -16,20 +16,27 @@ import (
 // Install this authority before StartRecovery. The instance registered after
 // recovering an old terminal has a new lifetime even when its display is reused.
 type LifecycleWorkspaceRecovery interface {
-	BeginWorkspaceRestore(context.Context, string, map[string]WorkspacePaneSource) (map[string]api.InstanceID, error)
+	BeginWorkspaceRestore(context.Context, string, map[string]WorkspacePaneSource) (map[string]WorkspacePanePlan, error)
 	CancelWorkspaceRestore(context.Context, string) error
-	FinishWorkspaceRestore(context.Context, string, map[string]api.SessionBinding) error
-	PrepareWorkspaceCommit(context.Context, string, map[string]api.SessionBinding, []byte) error
-	PendingWorkspaceCommit(context.Context) (string, map[string]api.SessionBinding, []byte, error)
+	FinishWorkspaceRestore(context.Context, string, map[string]api.SessionBinding, map[string]tmux.RecoveryDestination) error
+	PrepareWorkspaceCommit(context.Context, string, map[string]api.SessionBinding, map[string]tmux.RecoveryDestination, []byte) error
+	PendingWorkspaceCommit(context.Context) (string, map[string]api.SessionBinding, map[string]tmux.RecoveryDestination, []byte, error)
 }
 
 func (m *Manager) SetLifecycleRecovery(authority LifecycleWorkspaceRecovery) {
 	m.recovery.lifecycle = authority
 }
 
+type WorkspacePanePlan struct {
+	Instance    api.InstanceID `json:"instance"`
+	Reservation string         `json:"reservation,omitempty"`
+}
+
 type WorkspacePaneSource struct {
-	Sessions []string
-	Owned    bool
+	Origin                     RecoverySource
+	Window, EmptySerial, Nonce string
+	Sessions                   []string
+	Owned                      bool
 }
 
 // The checkpoint owns one physical window and pane even when several sessions
@@ -45,6 +52,7 @@ func workspacePaneSources(c *checkpoint) map[string]WorkspacePaneSource {
 		for _, l := range s.Links {
 			for _, p := range windows[l.WindowKey] {
 				source := sources[p.Key]
+				source.Origin, source.Window, source.EmptySerial, source.Nonce = c.Source, l.WindowKey, p.EmptySerial, p.Nonce
 				source.Owned = p.OwnedShell
 				source.Sessions = append(source.Sessions, token)
 				sources[p.Key] = source
@@ -54,16 +62,15 @@ func workspacePaneSources(c *checkpoint) map[string]WorkspacePaneSource {
 	return sources
 }
 
-func filterLifecycleCheckpoint(source *checkpoint, live map[string]api.InstanceID) (*checkpoint, error) {
+func filterLifecycleCheckpoint(source *checkpoint, live map[string]WorkspacePanePlan) (*checkpoint, error) {
 	plan := *source
 	plan.Sessions = nil
 	plan.Windows = nil
-	plan.Agents = map[string]checkpointAgent{}
-	byPane := map[string]api.InstanceID{}
+	byPane := map[string]WorkspacePanePlan{}
 	for k, id := range live {
 		_, pane, ok := strings.Cut(k, "/")
-		if !ok {
-			return nil, errors.New("missing checkpoint pane identity")
+		if !ok || id.Instance != "" && !api.ValidUUID(string(id.Instance)) || id.Reservation != "" && (!api.ValidUUID(id.Reservation) || id.Instance == "") {
+			return nil, errors.New("invalid checkpoint pane plan")
 		}
 		if _, dup := byPane[pane]; dup {
 			return nil, fmt.Errorf("multiple registrations for pane %s", pane)
@@ -78,18 +85,12 @@ func filterLifecycleCheckpoint(source *checkpoint, live map[string]api.InstanceI
 			if !ok {
 				return nil, fmt.Errorf("checkpoint pane %s not adjudicated", p.Key)
 			}
-			if id != "" {
+			if id.Instance != "" {
 				active++
-				if _, agent := source.Agents[p.Key]; agent {
-					return nil, fmt.Errorf("checkpoint pane %s needs provider custody", p.Key)
-				}
 			}
 		}
 		if active == 0 {
 			continue
-		}
-		if active != len(w.Panes) {
-			return nil, fmt.Errorf("window %s contains both live and ended panes; its saved layout cannot be replayed", w.Key)
 		}
 		windows[w.Key] = true
 		plan.Windows = append(plan.Windows, w)
@@ -106,9 +107,7 @@ func filterLifecycleCheckpoint(source *checkpoint, live map[string]api.InstanceI
 		if len(links) == 0 {
 			continue
 		}
-		if s.Family != "" {
-			return nil, fmt.Errorf("checkpoint session %s requires family reconciliation", s.Key)
-		}
+		s.Family = ""
 		if !active {
 			s.ActiveWindowIndex = links[0].Index
 		}
@@ -163,7 +162,8 @@ func (m *Manager) workspaceBindings(ctx context.Context, dest tmux.ServerIdentit
 	return bindings, nil
 }
 
-func (m *Manager) restoredBindings(ctx context.Context, source *checkpoint, dest tmux.ServerIdentity, mapping *tmux.WorkspaceMapping, adjudicated map[string]api.InstanceID) (map[string]api.SessionBinding, error) {
+func (m *Manager) restoredBindings(ctx context.Context, source *checkpoint, dest tmux.ServerIdentity, mapping *tmux.WorkspaceMapping, adjudicated map[string]WorkspacePanePlan) (map[string]api.SessionBinding, map[string]tmux.RecoveryDestination, error) {
+	destinations := map[string]tmux.RecoveryDestination{}
 	wanted := map[string]bool{}
 	keys := map[string]string{}
 	owned := map[string]bool{}
@@ -177,13 +177,25 @@ func (m *Manager) restoredBindings(ctx context.Context, source *checkpoint, dest
 		sessions[source.Source.Server.SessionToken(s.Key)] = mapping.Sessions[s.Key]
 	}
 	for old, id := range adjudicated {
-		if id == "" {
+		if id.Instance == "" {
 			continue
 		}
 		token, pane, ok := strings.Cut(old, "/")
 		session, newPane := sessions[token], mapping.Panes[pane]
 		if !ok || session == "" || newPane == "" {
-			return nil, tmux.WorkspaceSourceChanged
+			return nil, nil, tmux.WorkspaceSourceChanged
+		}
+		if id.Reservation != "" {
+			d := mapping.Reservations[pane]
+			d.Session = session
+			if d.Nonce != id.Reservation || d.Server != dest || d.Pane != newPane {
+				return nil, nil, tmux.WorkspaceSourceChanged
+			}
+			if err := m.tmux.RequireRecoveryDestination(ctx, d); err != nil {
+				return nil, nil, err
+			}
+			destinations[old] = d
+			continue
 		}
 		key := dest.SessionToken(session) + "/" + newPane
 		wanted[key] = owned[pane]
@@ -191,17 +203,17 @@ func (m *Manager) restoredBindings(ctx context.Context, source *checkpoint, dest
 	}
 	observed, e := m.workspaceBindings(ctx, dest, wanted)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	result := map[string]api.SessionBinding{}
 	for old, key := range keys {
 		b := observed[key]
 		if b == nil {
-			return nil, fmt.Errorf("recovered pane %s lacks its exact binding", key)
+			return nil, nil, fmt.Errorf("recovered pane %s lacks its exact binding", key)
 		}
 		result[old] = b
 	}
-	return result, nil
+	return result, destinations, nil
 }
 
 // A positive birth witness and the validated successor recipe survived the
@@ -211,7 +223,7 @@ func (m *Manager) resumeWorkspaceCommit(ctx context.Context) (bool, error) {
 	if recovery == nil {
 		return false, nil
 	}
-	op, bindings, data, err := recovery.PendingWorkspaceCommit(ctx)
+	op, bindings, destinations, data, err := recovery.PendingWorkspaceCommit(ctx)
 	if err != nil || op == "" {
 		return false, err
 	}
@@ -252,10 +264,18 @@ func (m *Manager) resumeWorkspaceCommit(ctx context.Context) (bool, error) {
 			}
 		}
 	}
+	for _, d := range destinations {
+		if d.Server != saved.Source.Server {
+			return true, tmux.WorkspaceSourceChanged
+		}
+		if err := m.tmux.RequireRecoveryDestination(ctx, d); err != nil {
+			return true, err
+		}
+	}
 	if f := m.writeCheckpoint(saved); f != nil {
 		return true, errors.New("could not install recovered checkpoint")
 	}
-	if err := recovery.FinishWorkspaceRestore(ctx, op, bindings); err != nil {
+	if err := recovery.FinishWorkspaceRestore(ctx, op, bindings, destinations); err != nil {
 		return true, err
 	}
 	m.commitCheckpoint(saved, api.RecoveryRecovered, nil)

@@ -130,6 +130,26 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, con
 	if sourceID != "" && server != sourceServer {
 		return ObservedSession{}, sessionIdentityMismatch()
 	}
+	if permit := input.launchPermit; permit != nil && permit.Destination != nil {
+		d := *permit.Destination
+		if !d.Valid() || d.Server != server || permit.Source != nil || input.Parent != nil || permit.Conversation == nil || native == "" || input.nativeGeneration != permit.Generation {
+			return ObservedSession{}, tmuxclient.WorkspaceProtocolInvalid
+		}
+		terminal, err := manager.tmux.WithShell(manager.settings.Load().shellPath).RawTerminalCommand(cwd, permit.Generation, native, input.holdInput)
+		if err != nil {
+			return ObservedSession{}, err
+		}
+		if err := manager.tmux.RequireRecoveryDestination(ctx, d); err != nil {
+			return ObservedSession{}, err
+		}
+		if input.BeforeBirth != nil {
+			if err := input.BeforeBirth(ctx); err != nil {
+				return ObservedSession{}, err
+			}
+		}
+		output, accepted, err := manager.tmux.LaunchInRecoveryPane(ctx, cwd, string(permit.Incarnation), permit.Generation, d, terminal)
+		return manager.finishTerminalBirth(ctx, server, permit.Generation, input, confirmed, branches, output, accepted, err)
+	}
 	current, err := manager.tmux.ReadInventory(ctx, server)
 	if err != nil {
 		return ObservedSession{}, err
@@ -206,6 +226,10 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, con
 	} else {
 		output, accepted, err = manager.tmux.CreateSession(ctx, cwd, sourceID, server, commandArgs)
 	}
+	return manager.finishTerminalBirth(ctx, server, generation, input, confirmed, branches, output, accepted, err)
+}
+
+func (manager *Manager) finishTerminalBirth(ctx context.Context, server tmuxclient.ServerIdentity, generation string, input createInput, confirmed *tmuxclient.ServerIdentity, branches branchStore, output string, accepted bool, err error) (_ ObservedSession, resultErr error) {
 	if !accepted {
 		if err != nil {
 			var pathError *os.PathError
@@ -250,7 +274,15 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, con
 	if err != nil || createdServer != server {
 		return ObservedSession{}, errors.New("tmux create returned an invalid server identity")
 	}
-	created, err := manager.tmux.ReadSession(ctx, id)
+	var created tmuxclient.InventoryCapture
+	if permit := input.launchPermit; permit != nil && permit.Destination != nil {
+		if id != permit.Destination.Session || exactPane != permit.Destination.Pane {
+			return ObservedSession{}, tmuxclient.WorkspaceSourceChanged
+		}
+		created, err = manager.tmux.ReadSessionPane(ctx, *permit.Destination)
+	} else {
+		created, err = manager.tmux.ReadSession(ctx, id)
+	}
 	if err != nil {
 		return ObservedSession{}, err
 	}

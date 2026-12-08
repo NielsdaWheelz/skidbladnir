@@ -52,7 +52,7 @@ func (g *Gateway) lifecycleCapabilities(w http.ResponseWriter, _ *http.Request) 
 		writeError(w, errorLifecycleVersion)
 		return
 	}
-	caps := api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities()}
+	caps := api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities(), CurrentProtocol: api.CurrentProtocol}
 	caps.LaunchProfiles = make(map[string]api.EnrollmentScope)
 	for _, profile := range g.sessions.Profiles() {
 		if profile.Provider != "" {

@@ -63,7 +63,7 @@ func (c *Client) launchHostCapabilities(ctx context.Context, host string) (api.L
 		return caps, err
 	}
 	_, exact := c.lifecyclePeer(host, caps.Enrollment)
-	if caps.Host != host || caps.Protocol != api.LifecycleProtocol || !api.ValidEnrollment(caps.Enrollment) || !exact || !api.ValidUUID(string(caps.StoreIncarnation)) {
+	if caps.Host != host || caps.Protocol != api.LifecycleProtocol || caps.CurrentProtocol != api.CurrentProtocol || !api.ValidEnrollment(caps.Enrollment) || !exact || !api.ValidUUID(string(caps.StoreIncarnation)) {
 		return caps, errors.New("host capabilities changed · select the machine again")
 	}
 	return caps, nil

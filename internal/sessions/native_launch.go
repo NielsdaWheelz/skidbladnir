@@ -208,6 +208,11 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 			return refuse(err.Error())
 		}
 		if live != nil {
+			if permit != nil && permit.Destination != nil {
+				// A surviving writer is an independent place to visit. It cannot
+				// acknowledge the birth reserved for this particular empty pane.
+				return refuse("writer_in_use")
+			}
 			if live.Socket != "" {
 				return refuse("conversation is open in managed; reopen its original session")
 			}
@@ -244,7 +249,11 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 				return refuse(err.Error())
 			}
 		case agentruntime.ProviderClaude:
-			command += " --resume " + quoteLaunchArgument(native)
+			restoreGrant := permit != nil && permit.RecoverySettings != nil
+			if restoreGrant && (original == nil || !original.NativeClaudeExplicitBypass) {
+				return refuse("the original native claude permissions were unverified")
+			}
+			command = claudeResumeCommand(profile.Command, command, native, restoreGrant)
 		case agentruntime.ProviderAntigravity:
 			command += " --conversation " + quoteLaunchArgument(native)
 		default:
@@ -279,10 +288,17 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		// Recheck the original effective permission on the qualified wrapper.
 		command = "SKIDBLADNIR_REQUIRE_CODEX_BYPASS=1 " + command
 	}
-	if claim.LaunchID != "" && profile.Provider == agentruntime.ProviderCodex {
-		command = "SKIDBLADNIR_CODEX_ROUTE_FILE=" + quoteLaunchArgument(m.birthPath(id)+".native-route") +
-			" CODEX_TUI_RECEIVER_FILE=" + quoteLaunchArgument(m.birthPath(id)+".receiver") +
+	if profile.Provider == agentruntime.ProviderCodex && m.codexReceiverImage != "" && sessionNamePattern.MatchString(profile.Command) {
+		// Keep the ordinary command and shell alias intact. Only the provider
+		// report from the pinned running image can identify a selected chat.
+		command = "SKID_NATIVE_RECEIVER_BIRTH=1 CODEX_TUI_RECEIVER_FILE=" + quoteLaunchArgument(m.birthPath(id)+".receiver") +
 			" CODEX_TUI_RECEIVER_LAUNCH=" + quoteLaunchArgument(id) + " " + command
+		if claim.LaunchID != "" {
+			command = "SKIDBLADNIR_CODEX_ROUTE_FILE=" + quoteLaunchArgument(m.birthPath(id)+".native-route") + " " + command
+		}
+	}
+	if profile.Provider == agentruntime.ProviderClaude && sessionNamePattern.MatchString(profile.Command) {
+		command = "SKID_NATIVE_RECEIVER_BIRTH=1 " + command
 	}
 	b.Receipt.FirstInputID = r.FirstInputID
 	if err := m.writeBirth(b); err != nil {
@@ -307,6 +323,13 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		return refuse(err.Error())
 	}
 	return m.observeNativeBirth(dispatch, b, permit, &created), nil
+}
+
+func claudeResumeCommand(profile, command, native string, explicitBypass bool) string {
+	if explicitBypass {
+		command = profile + " --dangerously-skip-permissions" + strings.TrimPrefix(command, profile)
+	}
+	return command + " --resume " + quoteLaunchArgument(native)
 }
 
 // The active store carries an opaque home binding even when stock ACP provides
@@ -539,6 +562,15 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *
 			}
 			b.CodexOpenRevision = receiver.Revision
 			b.Settings.NativeCodexExplicitBypass = dispatch.ExplicitBypass
+		}
+		if a.Provider == agentruntime.ProviderClaude && permit != nil && permit.RecoverySettings != nil {
+			profile, ok := m.Profile(agentruntime.ProfileKey(b.Settings.Profile))
+			args := append(nativeProfileArguments(profile, b.Settings.Model, b.Settings.Effort), "--resume", thread)
+			if !ok || env["SKID_NATIVE_RECEIVER_PID"] != strconv.Itoa(int(f.PID)) ||
+				env["SKID_NATIVE_ARGV_SHA256"] != nativeArgvDigest(args) {
+				return b.Receipt
+			}
+			b.Settings.NativeClaudeExplicitBypass = true
 		}
 		after, err := processinfo.ObserveForeground(processinfo.PID(owner.ShellPID))
 		if err != nil || after != *f {

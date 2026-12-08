@@ -122,9 +122,9 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 	peer := Peer{Machine: target.Machine, Label: target.Label, OK: true, Sessions: []Session{}}
 	var authority api.HostCapabilities
 	var revision api.CurrentRevision
-	var last api.InstanceID
+	var last api.RecoverySessionID
 	var cursor string
-	bySession := make(map[api.SessionRef]int)
+	instances := make(map[api.InstanceID]bool)
 	for {
 		path := "/v2/current"
 		if cursor != "" {
@@ -139,7 +139,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		if cursor == "" {
-			if page.Authority == nil || page.Authority.Protocol != api.LifecycleProtocol || page.Authority.Host != target.Machine ||
+			if page.Authority == nil || page.Authority.Protocol != api.LifecycleProtocol || page.CurrentProtocol != api.CurrentProtocol || page.Authority.Host != target.Machine ||
 				!api.ValidEnrollment(page.Authority.Enrollment) || enrollment != "" && page.Authority.Enrollment != enrollment ||
 				!api.ValidUUID(string(page.Authority.StoreIncarnation)) || !api.ValidUUID(page.Epoch) {
 				return Peer{}, Failed("MachineIdentityMismatch", "not_sent").Error
@@ -148,31 +148,34 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			if peer.Profiles == nil {
 				peer.Profiles = []api.Profile{}
 			}
-		} else if page.CurrentRevision != revision || !peer.ObservedAt.Equal(page.ObservedAt) {
+		} else if page.CurrentProtocol != "" && page.CurrentProtocol != api.CurrentProtocol || page.CurrentRevision != revision || !peer.ObservedAt.Equal(page.ObservedAt) {
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		for _, row := range page.Rows {
-			addr := row.Target.Address
-			if addr.Host != authority.Host || addr.Enrollment != authority.Enrollment || addr.Instance <= last {
+			if row.Slot.SessionID <= last {
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
-			last = addr.Instance
-			session, ok := currentSession(row)
+			last = row.Slot.SessionID
+			if row.State.Kind != "open" {
+				if _, err := group.Parse(row.Group); err != nil {
+					return Peer{}, Failed("protocol_error", "not_sent").Error
+				}
+				peer.Pending = append(peer.Pending, row)
+				continue
+			}
+			live := *row.State.Target
+			addr := live.Address
+			if addr.Host != authority.Host || addr.Enrollment != authority.Enrollment || instances[addr.Instance] {
+				return Peer{}, Failed("protocol_error", "not_sent").Error
+			}
+			instances[addr.Instance] = true
+			session, ok := currentSession(row, live)
 			if !ok {
 				return Peer{}, Failed("protocol_error", "not_sent").Error
 			}
-			key := session.Ref.SessionRef()
-			if i, found := bySession[key]; found {
-				targets := append(peer.Sessions[i].LiveTargets, row.Target)
-				if pane, native := RawTerminalForLive(row.Target); native && pane.PaneID == session.ActivePaneID {
-					peer.Sessions[i] = session
-				}
-				peer.Sessions[i].LiveTargets = targets
-			} else {
-				bySession[key] = len(peer.Sessions)
-				session.LiveTargets = []api.LiveTarget{row.Target}
-				peer.Sessions = append(peer.Sessions, session)
-			}
+			session.Slot, session.Readiness, session.Surface, session.Scope = &row.Slot, row.State.Readiness, row.State.Surface, row.Scope
+			session.LiveTargets = []api.LiveTarget{live}
+			peer.Sessions = append(peer.Sessions, session)
 		}
 		if page.Next == "" {
 			break
@@ -187,8 +190,8 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 	return peer, nil
 }
 
-func currentSession(row api.CurrentRow) (Session, bool) {
-	session, ok := decodeCurrentDisplay(row)
+func currentSession(row api.CurrentRow, target api.LiveTarget) (Session, bool) {
+	session, ok := decodeCurrentDisplay(row, target)
 	if !ok {
 		return Session{}, false
 	}
@@ -212,16 +215,31 @@ func currentSession(row api.CurrentRow) (Session, bool) {
 	return session, true
 }
 
-func decodeCurrentDisplay(row api.CurrentRow) (Session, bool) {
+func decodeCurrentDisplay(row api.CurrentRow, target api.LiveTarget) (Session, bool) {
 	if row.Display != nil {
-		session, ok := clientSession(*row.Display, row.Target.Address.Host)
+		session, ok := clientSession(*row.Display, target.Address.Host)
 		if !ok {
 			return Session{}, false
 		}
-		if native, ok := RawTerminalForLive(row.Target); ok {
-			return session, session.HasTerminal(native)
+		if native, ok := RawTerminalForLive(target); ok {
+			if !session.HasTerminal(native) {
+				return Session{}, false
+			}
+			if native.Root == "" {
+				session.RawPanes = slices.DeleteFunc(session.RawPanes, func(p api.RawPane) bool { return p.PaneID != native.PaneID || p.Generation != native.Generation })
+				if session.ActivePaneID != native.PaneID {
+					session.Agent, session.Connection = nil, nil
+				}
+				session.Ref, session.ActivePaneID = Ref{native.Reference}, native.PaneID
+				session.Ref.Generation = native.Generation
+				session.TerminalHandle = session.Ref.Handle()
+				if session.Open.Kind == "choosePane" || session.Open.Kind == "terminal" {
+					session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
+				}
+			}
+			return session, true
 		}
-		managed, ok := row.Target.Binding.(api.ManagedBinding)
+		managed, ok := target.Binding.(api.ManagedBinding)
 		return session, ok && session.Ref.ConversationID == managed.Conversation
 	}
 	label, err := group.Parse(row.Group)
@@ -233,7 +251,7 @@ func decodeCurrentDisplay(row api.CurrentRow) (Session, bool) {
 		status = *row.Status
 	}
 	session := Session{Name: row.Name, NameMode: string(api.NameAutomatic), CWD: row.Workspace, Group: label, TerminalStatus: status}
-	if native, ok := RawTerminalForLive(row.Target); ok {
+	if native, ok := RawTerminalForLive(target); ok {
 		session.Ref, session.ActivePaneID = Ref{native.Reference}, native.PaneID
 		if native.Root != "" {
 			target := native.Reference.Target()
@@ -242,8 +260,8 @@ func decodeCurrentDisplay(row api.CurrentRow) (Session, bool) {
 			session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
 			session.RawPanes = []api.RawPane{{PaneID: native.PaneID, Generation: native.Generation, CWD: row.Workspace}}
 		}
-	} else if managed, ok := row.Target.Binding.(api.ManagedBinding); ok {
-		session.Ref = Ref{Reference{Machine: row.Target.Address.Host, ConversationID: managed.Conversation}}
+	} else if managed, ok := target.Binding.(api.ManagedBinding); ok {
+		session.Ref = Ref{Reference{Machine: target.Address.Host, ConversationID: managed.Conversation}}
 		target := session.Ref.Reference.Target()
 		session.Open = api.SessionOpen{Kind: "managed", Target: &target}
 	} else {
@@ -262,4 +280,38 @@ func (row Session) ManagedLiveTarget() (api.LiveTarget, bool) {
 		}
 	}
 	return api.LiveTarget{}, false
+}
+
+// ResolveRecovery submits exactly the saved selection under the observed host authority.
+func (c *Client) ResolveRecovery(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, slot api.RecoverySlotRef, conversation api.ReviewConversation) (api.LifecycleLaunchReceipt, error) {
+	return c.PutLifecycleLaunch(ctx, caps, key, api.ResolveRecoveryCreate{SessionID: slot.SessionID, ExpectedRevision: slot.Revision,
+		Saved: api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: conversation}})
+}
+
+func (c *Client) DiscardRecovery(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, slot api.RecoverySlotRef) (api.LifecycleCloseResult, error) {
+	return lifecycleJSON[api.LifecycleCloseResult](ctx, c, caps.Host, caps.Enrollment, http.MethodPut, "/v2/closes/"+key.String(), api.CloseCommand{Kind: api.DiscardRecovery, Pending: &slot})
+}
+
+func (s Session) RecoveryNotice() string {
+	switch s.Readiness {
+	case api.RecoveryNeedsChoice:
+		return "would need a conversation choice"
+	case api.RecoveryCannotOpen:
+		return "recovery blocked"
+	}
+	return ""
+}
+
+func RecoveryLabel(state api.RecoveryCurrentState) string {
+	switch state.Kind {
+	case "choose":
+		return "choose a conversation"
+	case "opening":
+		return "reopening…"
+	case "unverified":
+		return "opened terminal · conversation unverified"
+	case "blocked":
+		return "blocked · " + strings.ReplaceAll(state.Reason, "_", " ")
+	}
+	return ""
 }

@@ -23,6 +23,11 @@ func (peer Peer) Row(session Session) Row {
 func ObservedGroups(peers []Peer) []group.Label {
 	labels := map[group.Label]struct{}{}
 	for _, peer := range peers {
+		for _, row := range peer.Pending {
+			if label, err := group.Parse(row.Group); err == nil {
+				labels[label] = struct{}{}
+			}
+		}
 		for _, session := range peer.Sessions {
 			labels[session.Group] = struct{}{}
 		}

@@ -97,6 +97,18 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	// A replacement can occupy the same screen position. An enter already in
 	// flight for the vanished row must never open its replacement.
 	m.activationDisarmed = true
+	if sid := selected.key.slot; sid.Valid() {
+		machine := selected.key.ref.Machine
+		if selected.key.kind == browserRecovery {
+			machine = selected.key.scope.machine
+		}
+		if idx := slices.IndexFunc(m.rows, func(r browserRow) bool {
+			return r.key.slot == sid && (r.key.ref.Machine == machine || r.key.scope.machine == machine)
+		}); idx >= 0 {
+			m.cursor = idx
+			return
+		}
+	}
 	if selected.key.kind == browserSession && retained != nil && sessionBrowserRow(retained).key == selected.key && m.selectGuest(previous, retained) {
 		return
 	}
@@ -342,6 +354,12 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		case parent != nil:
 			node.parent = parent
 		}
+		if notice := s.RecoveryNotice(); notice != "" {
+			if node.context != "" {
+				node.context += " · "
+			}
+			node.context += notice
+		}
 		switch m.view.kind {
 		case viewGroup:
 			node.inView = s.Group == m.view.label
@@ -423,6 +441,22 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		appendBranch(root, 0, root.heading)
 	}
 	m.rows = append(m.browserDraftRows(api.SessionRef{}), m.rows...)
+	for _, peer := range m.peers {
+		for _, r := range peer.Pending {
+			if m.view.kind == viewGroup && r.Group != m.view.label.String() || m.view.kind == viewNeedsInput && r.State.Kind != "choose" && r.State.Kind != "blocked" {
+				continue
+			}
+			text := strings.ToLower(strings.Join([]string{r.Name, r.Group, r.Workspace, peer.Label, fleetclient.RecoveryLabel(r.State)}, " "))
+			if m.view.kind == viewSearch && slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+				continue
+			}
+			scope := retainedScope{machine: peer.Machine}
+			if r.Scope != nil {
+				scope.profile, scope.provider, scope.account = r.Scope.Profile, r.Scope.Provider, r.Scope.Account
+			}
+			m.rows = append(m.rows, browserRow{key: browserRowKey{kind: browserRecovery, slot: r.Slot.SessionID, scope: scope}, recovery: &r, section: "recovery", title: r.Name, detail: fleetclient.RecoveryLabel(r.State) + " · " + peer.Label})
+		}
+	}
 	m.rows = m.appendPendingRows(m.rows)
 	saved := m.savedBrowserRows()
 	if m.view.kind != viewNeedsInput {

@@ -262,6 +262,7 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
 `},
 	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id OPERATION_KEY | --stdin]
 skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --resume-from OPERATION_KEY --conversation JSON
+skid start --machine-id HANDLE --id OPERATION_KEY --recover-session UUID --if-revision N --conversation JSON
 skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --observe [--parent-ref REF]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent-ref REF]
   creates one session on the selected computer. --machine takes a literal
@@ -349,6 +350,7 @@ skid shell REF --observe --id OPERATION_KEY [--json]
   sets or clears the session's group.
 `},
 	{"close", `skid close REF [--terminal-only] [--use-selected-login]
+skid close --machine-id HANDLE --id OPERATION_KEY --recover-session UUID --if-revision N
 skid close REF --id OPERATION_KEY [--observe]
   closes managed agent sessions and keeps their saved history. already-started
   external work may continue. ordinary terminals receive an interrupt first;
@@ -566,6 +568,7 @@ func Help(command string) HelpText {
 }
 
 type command struct {
+	recovery              *api.RecoverySlotRef
 	live                  *api.LiveTarget
 	request               fleetclient.Request
 	config                string
@@ -623,7 +626,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--interface", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--interface", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--recover-session", "--if-revision", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--attach", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--select-remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of", "--assignment-id", "--after-attention":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -771,6 +774,42 @@ func parse(args []string) (command, error) {
 	}
 	result.request.Operation = operands[0]
 	operands = operands[1:]
+	if values.has("--recover-session") || values.has("--if-revision") {
+		rev, err := strconv.ParseInt(values["--if-revision"], 10, 64)
+		ref := api.RecoverySlotRef{SessionID: api.RecoverySessionID(values["--recover-session"]), Revision: rev}
+		op := result.request.Operation
+		if err != nil || strconv.FormatInt(rev, 10) != values["--if-revision"] || !ref.Valid() || len(operands) != 0 ||
+			op != "start" && op != "close" || (result.request.Machine == "") == (result.request.MachineID.String() == "") {
+			return result, errors.New("choose one enrolled machine, recovery session id and positive revision")
+		}
+		if _, valid := api.ParseOperationKey(result.request.ID); !valid {
+			return result, errors.New("supply an incarnation-scoped operation key with --id")
+		}
+		for k := range values {
+			switch k {
+			case "--config", "--machine", "--machine-id", "--json", "--id", "--recover-session", "--if-revision":
+			case "--conversation":
+				if op == "start" {
+					continue
+				}
+				fallthrough
+			default:
+				return result, errors.New("a recovery slot supplies its launch settings")
+			}
+		}
+		if len(result.attachments) != 0 || result.request.WorktreeRepositories != nil || len(result.request.AdditionalDirectories) != 0 || len(result.request.ThreadReferences) != 0 || len(result.request.PullRequests) != 0 {
+			return result, errors.New("recovery takes an exact saved conversation only")
+		}
+		if op == "start" {
+			var c api.ReviewConversation
+			if len(values["--conversation"]) > 4096 || strictjson.Decode([]byte(values["--conversation"]), &c) != nil || !api.ValidAgentThread(c.Thread) || !api.ValidSHA256(c.Account) || c.Provider == "" {
+				return result, errors.New("select an exact saved conversation with --conversation")
+			}
+			result.request.Conversation = &c
+		}
+		result.recovery = &ref
+		return result, nil
+	}
 	if input, ok := values["--assignment-id"]; ok {
 		request := &result.request
 		request.Interface = api.LaunchNative
@@ -1703,6 +1742,39 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return report(fleetclient.Result{OK: true, Value: caps})
 	}
+	if parsed.recovery != nil {
+		defer stopStatus()
+		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+		defer cancel()
+		host := parsed.request.MachineID.String()
+		if host == "" {
+			for _, m := range parsed.machines {
+				if m.Label == parsed.request.Machine {
+					if host != "" {
+						return report(fleetclient.Failed("machine_ambiguous", "not_sent"))
+					}
+					host = m.Handle
+				}
+			}
+		}
+		if host == "" {
+			return report(fleetclient.Failed("machine_unknown", "not_sent"))
+		}
+		key, _ := api.ParseOperationKey(parsed.request.ID)
+		caps, err := client.LifecycleCapabilities(bounded, host)
+		if err != nil {
+			return lifecycleCLIreply(parsed, stdout, stderr, false, nil, key.String(), err)
+		}
+		if caps.StoreIncarnation != key.Incarnation {
+			return lifecycleCLIreply(parsed, stdout, stderr, false, nil, key.String(), errors.New("host store changed; reload this session"))
+		}
+		if parsed.request.Operation == "close" {
+			r, err := client.DiscardRecovery(bounded, caps, key, *parsed.recovery)
+			return lifecycleCLIreply(parsed, stdout, stderr, err == nil && r.Phase == "closed", r, key.String(), err)
+		}
+		r, err := client.ResolveRecovery(bounded, caps, key, *parsed.recovery, *parsed.request.Conversation)
+		return lifecycleCLIreply(parsed, stdout, stderr, err == nil && r.Phase == api.LaunchOpened, r, key.String(), err)
+	}
 	if parsed.live != nil {
 		stopStatus()
 		if parsed.request.Operation == "shell" {
@@ -2028,9 +2100,18 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			for _, session := range peer.Sessions {
 				rows[session.Group] = append(rows[session.Group], peer.Row(session))
 			}
+			if peer.OK {
+				for _, r := range peer.Pending {
+					profile := ""
+					if r.Scope != nil {
+						profile = r.Scope.Profile
+					}
+					fmt.Fprintf(table, "%s\t%s\t\t%s\t%s\t%s\t%s\n", peer.Label, displaytext.SingleLine(r.Name), profile, fleetclient.RecoveryLabel(r.State), displaytext.SingleLine(r.Group), displaytext.SingleLine(r.Workspace))
+				}
+			}
 			if !peer.OK {
 				fmt.Fprintf(table, "%s\t\t\t\tunavailable: %s\t\t\n", peer.Label, peer.Error.Code)
-			} else if len(peer.Sessions) == 0 {
+			} else if len(peer.Sessions) == 0 && len(peer.Pending) == 0 {
 				fmt.Fprintf(table, "%s\tno matching sessions\t\t\t\t\t\n", peer.Label)
 			}
 		}
@@ -2065,7 +2146,11 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				if len(row.LiveTargets) == 1 {
 					handle, _ = api.EncodeLifecycleReference(row.LiveTargets[0])
 				}
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, handle, provider, fleetview.ProjectStatus(row, true, false, time.Now()).State, fleetview.GroupHeading(label), current.CWD)
+				state := fleetview.ProjectStatus(row, true, false, time.Now()).State
+				if notice := row.RecoveryNotice(); notice != "" {
+					state += " · " + notice
+				}
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, handle, provider, state, fleetview.GroupHeading(label), current.CWD)
 			}
 		}
 		if list.Partial {
@@ -2075,6 +2160,10 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 		table.Flush()
 		for _, peer := range list.Peers {
+			if peer.OK && peer.Current != nil {
+				c := peer.CurrentCounts()
+				fmt.Fprintf(stdout, "%s · %d chats · %d shells · %d other terminals · %d outstanding\n", peer.Label, c.Chats, c.Shells, c.Terminals, c.Outstanding)
+			}
 			if text, _ := fleetview.RecoveryNotice(peer); text != "" {
 				fmt.Fprintln(stdout, text)
 			}

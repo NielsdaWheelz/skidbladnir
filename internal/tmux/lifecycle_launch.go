@@ -120,11 +120,34 @@ func (client Client) CreateLaunchSession(ctx context.Context, directory, parent 
 			"#{==:#{pane_dead},0}",
 			"#{==:#{pane_spawn_serial},"+source.serial+"}")
 	}
+	birth := commandList("new-session", args) + " ; " + commandText("set-option", "-sF", "-t", "="+name+":", slot, "#{session_id}|#{pane_id}")
+	return client.consumeLaunch(ctx, directory, target, conditions, incarnation, slot, birth)
+}
+
+// LaunchInRecoveryPane starts a new terminal only in the exact reserved empty
+// pane. Native respawn without -k also refuses any live replacement.
+func (client Client) LaunchInRecoveryPane(ctx context.Context, directory, incarnation, generation string, d RecoveryDestination, terminal []string) (string, bool, error) {
+	if !d.Valid() || !api.ValidUUID(incarnation) {
+		return "", false, WorkspaceProtocolInvalid
+	}
+	slot, err := launchOption(d.Server, generation)
+	if err != nil {
+		return "", false, err
+	}
+	target := d.target()
+	args := append([]string{"-t", target, "-c", formatLiteral(directory)}, terminal...)
+	birth := commandList("respawn-pane", args) + " ; " +
+		commandText("set-option", "-sF", "-t", target, slot, "#{session_id}|#{pane_id}") + " ; " +
+		commandText("display-message", "-p", "-t", target, "#{session_id}") + " ; " +
+		commandText("display-message", "-p", "-t", target, "#{"+ServerEpochOption+"}|#{pid}|#{start_time}|#{session_id}|#{pane_id}")
+	return client.consumeLaunch(ctx, directory, target, d.conditions(d.Nonce), incarnation, slot, birth)
+}
+
+func (client Client) consumeLaunch(ctx context.Context, directory, target string, conditions []string, incarnation, slot, birth string) (string, bool, error) {
 	before := andFormatConditions(append(conditions, "#{||:"+effectEpoch("")+","+effectEpoch(incarnation)+"}", "#{==:#{"+slot+"},}"))
 	after := andFormatConditions(append(conditions, effectEpoch(incarnation), "#{==:#{"+slot+"},consumed}"))
 	// The consumed marker may run an after-set-option hook. Check the same
 	// server, source, incarnation and permit again at the actual new-session.
-	birth := commandList("new-session", args) + " ; " + commandText("set-option", "-sF", "-t", "="+name+":", slot, "#{session_id}|#{pane_id}")
 	claim := []string{"-soq", launchEpochOption, incarnation, ";", "set-option", "-s", slot, "consumed", ";", "if-shell", "-F"}
 	if target != "" {
 		claim = append(claim, "-t", target)

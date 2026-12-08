@@ -278,6 +278,15 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 	}
+	switch route {
+	case "/v2/current", "/v2/current/watch", "/v2/launches/{op}", "/v2/closes/{op}":
+		versions := request.Header.Values(api.CurrentProtocolHeader)
+		if len(versions) != 1 || versions[0] != api.CurrentProtocol {
+			tracked.dispatch = "not_sent"
+			writeError(tracked, errorLifecycleVersion)
+			return
+		}
+	}
 	if strings.HasPrefix(path, "/v1/review") || strings.Contains(path, "/managed/") {
 		versions := request.Header.Values(api.PassageProtocolHeader)
 		if len(versions) != 1 || versions[0] != api.PassageProtocol {

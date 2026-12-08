@@ -257,7 +257,24 @@ func saveMember(ctx context.Context, tx *sql.Tx, r api.MemberReceipt) error {
 	}
 	args := append(memberKey(r.Participant), r.Participant.Attempt.Digest, r.Phase, b)
 	_, err = tx.ExecContext(ctx, `INSERT INTO participant(root,plan_incarnation,plan,attempt,instance,digest,phase,receipt) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(root,plan_incarnation,plan,attempt,instance) DO UPDATE SET phase=excluded.phase,receipt=excluded.receipt`, args...)
-	return err
+	if err != nil || r.Phase != "dispatching" && r.Phase != "refused" {
+		return err
+	}
+	who := r.Participant
+	slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+" WHERE instance=?", who.Instance))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if r.Phase == "dispatching" {
+		return closeRecoveryMember(ctx, tx, slot.RecoverySlotRef, who)
+	}
+	if slot.Close == who.Attempt.Plan && slot.MemberRoot == who.Attempt.Root.Host && slot.MemberAttempt == who.Attempt.ID {
+		return restoreRefusedRecoveryMember(ctx, tx, slot.RecoverySlotRef, who)
+	}
+	return nil
 }
 
 func containsChild(m api.CloseMember, t api.LiveTarget) bool {
@@ -436,6 +453,7 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 	if err != nil || !dispatch {
 		return r, err
 	}
+	s.Store.publishCurrent(ctx)
 	k := api.OperationKey{Incarnation: q.Incarnation, ID: q.Attempt.ID}
 	effect := s.Runtime.CloseTarget(ctx, k, m.Target, m.Mode, provider, d.Plan.RunAs)
 	ctx = context.WithoutCancel(ctx)

@@ -270,7 +270,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		return err
 	}
 	// Installed metadata keeps its stable path for diagnosis and recovery.
-	if err = os.Rename(filepath.Join(payload, "release-v3.json"), filepath.Join(payload, "release.json")); err != nil {
+	if err = os.Rename(filepath.Join(payload, "release-v4.json"), filepath.Join(payload, "release.json")); err != nil {
 		return err
 	}
 	// An empty installed version (nothing installed) is never newer.
@@ -330,6 +330,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 	}
 	lifecycleMigration := false
+	var recoveryUpgrade, recoveryFenced bool
+	handlePath := filepath.Join(i.dirs.Config, "machine-handle")
 	if _, statErr := os.Stat(filepath.Join(i.dirs.State, "fleet.json")); statErr == nil {
 		state, readErr := fleet.ReadLocal(i.dirs.State)
 		if readErr != nil || state.LifecycleGeneration == "" {
@@ -340,12 +342,23 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			if runtimeChange || *restartTerminals {
 				return &ActionRequired{errors.New("this upgrade must preserve the running terminal service; install without replacing the terminal runtime")}
 			}
+		} else {
+			authority, err := fleet.ReadRecoveryAuthority(i.dirs.State, handlePath)
+			if err != nil {
+				return &ActionRequired{err}
+			}
+			recoveryUpgrade, recoveryFenced = authority.Upgrade, authority.Fenced
+			if (recoveryUpgrade || recoveryFenced) && *restartTerminals {
+				return &ActionRequired{errors.New("convert session recovery with the existing terminal service before requesting a terminal restart")}
+			}
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return statErr
+	} else if err := fleet.CheckMissingFleet(handlePath); err != nil {
+		return &ActionRequired{err}
 	}
 	predecessor = predecessor || lifecycleMigration
-	if *restartTerminals || installed.Version != "" || predecessor {
+	if *restartTerminals || installed.Version != "" || predecessor || recoveryUpgrade || recoveryFenced {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
@@ -376,7 +389,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}
 	completed = "gateway stopped"
 	var restartCheckpoint *sessions.RuntimeRestart
-	reopenGateway := installed.Version != ""
+	reopenGateway := installed.Version != "" && !recoveryFenced
 	defer func() {
 		if restartCheckpoint != nil {
 			result = cleanupError(result, restartCheckpoint.Close(), "checkpoint writer release failed")
@@ -417,14 +430,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
-	if reopenGateway || predecessor || *restartTerminals {
+	if reopenGateway || predecessor || recoveryUpgrade || recoveryFenced || *restartTerminals {
 		// Check again with intake stopped, including when only tmux will restart.
 		prepareCheckpoint := predecessor && !runtimeChange && !*restartTerminals
 		if retained, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor, prepareCheckpoint); err != nil {
 			return err
 		}
 	}
-	if !*restartTerminals && (reopenGateway || predecessor) {
+	if !*restartTerminals && (reopenGateway || predecessor || recoveryUpgrade || recoveryFenced) {
 		// An admitted shell can still need its original router even across
 		// several updates before a worker becomes visible.
 		after, _, err := i.inspectTerminal(ctx, false)
@@ -460,7 +473,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if runtimeChange || *restartTerminals {
 		if *restartTerminals {
 			capture, cancel := context.WithTimeout(ctx, 10*time.Second)
-			restartCheckpoint, err = sessions.PrepareRuntimeRestart(capture, restartConfig.config, before, present)
+			restartCheckpoint, err = i.prepareRuntimeRestart(capture, restartConfig.config, before, present, predecessor)
 			cancel()
 			if err != nil {
 				return err
@@ -520,6 +533,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return &ActionRequired{fmt.Errorf("session lifecycle conversion needs attention: %w", convertErr)}
 		}
 		completed = "session lifecycle authority published · existing runtimes preserved"
+	}
+	if recoveryUpgrade || recoveryFenced {
+		publishing, convertErr := i.convertRecoverySessions(ctx)
+		if publishing {
+			reopenGateway = false
+			completed = "session recovery authority publication started"
+		}
+		if convertErr != nil {
+			return &ActionRequired{fmt.Errorf("session recovery conversion needs attention: %w", convertErr)}
+		}
+		completed = "session recovery authority published"
 	}
 	if err = os.MkdirAll(dirs.Config, 0700); err != nil {
 		return err
@@ -604,12 +628,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 // proves the contents; this proves the host can run them.
 func validate(ctx context.Context, payload, version, sourceSHA string) (releaseManifest, error) {
 	// Predecessor installers require one of these manifests before they stop services.
-	for _, predecessor := range []string{"release.json", "release-v2.json"} {
+	for _, predecessor := range []string{"release.json", "release-v2.json", "release-v3.json"} {
 		if _, err := os.Lstat(filepath.Join(payload, predecessor)); !errors.Is(err, os.ErrNotExist) {
 			return releaseManifest{}, errors.Join(errors.New("unexpected predecessor archive manifest"), err)
 		}
 	}
-	manifest, err := readManifest(filepath.Join(payload, "release-v3.json"))
+	manifest, err := readManifest(filepath.Join(payload, "release-v4.json"))
 	if err != nil {
 		return manifest, err
 	}

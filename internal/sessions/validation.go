@@ -468,6 +468,14 @@ func nativeProfileCommand(profile agentruntime.Profile, model, effort *string) (
 	}) {
 		return "", newSessionError(ErrorLaunchOptionsInvalid, "model and effort options require one plain profile command that forwards native provider arguments.")
 	}
+	arguments := nativeProfileArguments(profile, model, effort)
+	for index, argument := range arguments {
+		arguments[index] = quoteLaunchArgument(argument)
+	}
+	return profile.Command + " " + strings.Join(arguments, " "), nil
+}
+
+func nativeProfileArguments(profile agentruntime.Profile, model, effort *string) []string {
 	var arguments []string
 	if model != nil {
 		arguments = append(arguments, "--model", *model)
@@ -481,8 +489,5 @@ func nativeProfileCommand(profile agentruntime.Profile, model, effort *string) (
 			arguments = append(arguments, "--effort", *effort)
 		}
 	}
-	for index, argument := range arguments {
-		arguments[index] = quoteLaunchArgument(argument)
-	}
-	return profile.Command + " " + strings.Join(arguments, " "), nil
+	return arguments
 }

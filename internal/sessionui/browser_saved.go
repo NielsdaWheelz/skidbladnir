@@ -26,7 +26,13 @@ func settledBrowserKey() browserRowKey {
 	return browserRowKey{kind: browserSource, id: "settled"}
 }
 
+type recoveryChoice struct {
+	slot      api.RecoverySlotRef
+	scope     retainedScope
+	authority api.HostCapabilities
+}
 type savedBrowser struct {
+	recovery                      *recoveryChoice
 	closedOnly                    bool
 	backIndex                     int
 	backTyping                    bool
@@ -100,6 +106,12 @@ func (m *model) savedScopeProblem(scope retainedScope) string {
 	i := m.peerIndex(scope.machine)
 	if i < 0 || !m.peers[i].OK {
 		return "machine inventory unavailable"
+	}
+	if choice := m.savedBrowser.recovery; choice != nil && scope == choice.scope {
+		if m.peers[i].LifecycleAuthority != nil && *m.peers[i].LifecycleAuthority == choice.authority {
+			return ""
+		}
+		return "host enrollment changed · select the session again"
 	}
 	for _, p := range m.peers[i].Profiles {
 		if p.Supports(api.LaunchManaged) && p.Key == scope.profile && p.Provider == scope.provider && p.RetainedAccountScope() == scope.account && api.ValidSHA256(scope.account) {
@@ -244,6 +256,9 @@ func (m *model) refreshSavedCatalog(force bool) tea.Cmd {
 	}
 	closedOnly := m.view.kind != viewResume || b.closedOnly
 	roster := savedEnrollments(m.peers, closedOnly)
+	if choice := b.recovery; choice != nil && scope == choice.scope {
+		roster = []savedEnrollment{{scope: scope}}
+	}
 	if scope != (retainedScope{}) {
 		roster = slices.DeleteFunc(roster, func(e savedEnrollment) bool {
 			return e.scope != scope && e.scope != (retainedScope{machine: scope.machine})
@@ -396,6 +411,7 @@ func (m *model) leaveSavedBrowser() tea.Cmd {
 	}
 	b.catalog, b.previous = b.previous, nil
 	b.scope = retainedScope{}
+	b.recovery = nil
 	m.view, m.sessionSearch.typing = b.back, b.backTyping
 	b.landAfter = nil
 	m.cursor, m.guest = -1, false
@@ -554,6 +570,9 @@ func (m *model) savedBrowserRows() []browserRow {
 		}
 		if slices.ContainsFunc(b.selected, func(other retainedSelection) bool { return r.identity() == other.identity() }) {
 			name = "[x] " + name
+		}
+		if b.recovery != nil {
+			detail += " · " + r.row.UpdatedAt + " · " + r.row.Conversation.Thread
 		}
 		k := browserRowKey{kind: browserSaved, scope: r.scope, id: r.row.Conversation.Thread}
 		rows = append(rows, browserRow{key: k, saved: &r, title: name, detail: displaytext.SingleLine(detail), depth: depth})

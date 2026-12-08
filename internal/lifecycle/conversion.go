@@ -119,7 +119,7 @@ func (s *Store) StageAdoption(ctx context.Context, adoption Adoption) (map[api.S
 // publication. Every staged binding and predecessor source identity must match
 // a newly qualified offline sample.
 func (s *Store) VerifyStagedAdoption(ctx context.Context, a Adoption) (map[api.SessionBinding]api.LiveTarget, error) {
-	_, rows, err := s.ReadCurrent(ctx)
+	_, rows, err := s.ReadLiveRows(ctx)
 	if err != nil {
 		return nil, err
 	}

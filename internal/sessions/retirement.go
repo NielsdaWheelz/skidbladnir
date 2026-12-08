@@ -258,34 +258,22 @@ func (m *Manager) retirementObservation(a retirementAttempt) (string, error) {
 	return r.State, nil
 }
 
-// A crashed installer can leave a settled worker's original shell behind. A
-// terminal receipt, its matching saved attempt and the released generation
-// together preserve that checkpoint entry across installer or gateway restart.
-func (m *Manager) settledRetirements(recipe *checkpoint) map[string]retirementAttempt {
-	settled := map[string]retirementAttempt{}
-	for pane, agent := range recipe.Agents {
-		if agent.Resume == nil {
-			continue
-		}
-		c := api.AgentConversation{Provider: agent.Provider.String(), Account: agent.Resume.AccountScope, Thread: agent.Resume.ID}
-		w, err := m.readWriter(c)
-		if err != nil {
-			continue
-		}
-		a, err := m.readRetirement(w.LaunchID)
-		if err != nil || a.Writer.Conversation != c || a.Writer.Socket != w.Socket || a.Writer.Boot != recipe.Source.BootID {
-			continue
-		}
-		target := a.Writer.Target
-		if target == nil || target.PaneID != pane || target.IdentityToken != recipe.Source.Server.SessionToken(target.TmuxID) {
-			continue
-		}
-		state, err := m.retirementObservation(a)
-		if err == nil && state == "retired" && m.previousWriterExited(a.Writer, recipe.Source.BootID) {
-			settled[pane] = a
-		}
+// The installer can retire only a ready peer whose exact kernel birth and
+// provider epoch were independently committed with replayable settings.
+func (r *RuntimeRestart) recoverableWriter(ctx context.Context, row RetirementEntry) (ManagedRecoveryWriter, error) {
+	if row.State != "ready" || !row.Managed || row.PaneID == "" || r.lookup == nil {
+		return ManagedRecoveryWriter{}, fmt.Errorf("settle the foreground in pane %s before restarting: %s", row.PaneID, row.Reason)
 	}
-	return settled
+	w, err := r.lookup(ctx, row.writer.Conversation, row.Epoch)
+	if err != nil {
+		return ManagedRecoveryWriter{}, err
+	}
+	h := row.writer
+	if w.Conversation != h.Conversation || w.Binding.Conversation != row.Thread || w.Binding.Account.Scope() != row.Account || w.Binding.Epoch != row.Epoch ||
+		!api.ValidUUID(w.NativeThread) || w.Generation != h.LaunchID || !strings.EqualFold(w.Boot, h.Boot) || w.PID != h.PID || w.Start != h.Start {
+		return ManagedRecoveryWriter{}, errors.New("the committed recovery writer differs from the retiring peer")
+	}
+	return w, nil
 }
 
 // retireWorker runs with the external checkpoint writer held and all gateway
@@ -415,18 +403,18 @@ func (restart *RuntimeRestart) Retire(ctx context.Context) error {
 	}
 	entries = slices.DeleteFunc(entries, func(row RetirementEntry) bool { return row.Detached && row.Compatible })
 	for _, row := range entries {
-		a := restart.recipe.Agents[row.PaneID]
-		if row.State != "ready" {
-			return fmt.Errorf("pane %s: %s", row.PaneID, row.Reason)
+		w, err := restart.recoverableWriter(ctx, row)
+		if err != nil {
+			return err
 		}
-		if a.Resume == nil || row.Provider != a.Provider.String() || row.Account != a.Resume.AccountScope || row.Thread != a.Resume.ID || row.Profile != string(a.Resume.Profile) {
-			return errors.New("a retirement target changed since the workspace checkpoint")
+		if w != restart.writers[row.PaneID] {
+			return errors.New("a retirement target changed after admission")
 		}
 	}
-	settled := manager.settledRetirements(&restart.recipe)
-	if len(entries)+len(settled) != len(restart.recipe.Agents) {
-		return errors.New("a checkpointed worker is missing from the retirement inventory")
+	if len(entries) != len(restart.writers) {
+		return errors.New("a planned retirement target disappeared")
 	}
+	settled := map[string]retirementAttempt{}
 	auto, err := manager.tmux.AutomaticWindowNames(ctx, restart.observed.Identity)
 	if err != nil {
 		return err
@@ -441,9 +429,25 @@ func (restart *RuntimeRestart) Retire(ctx context.Context) error {
 				break
 			}
 		}
+		w, err := restart.recoverableWriter(ctx, row)
+		if err != nil {
+			return err
+		}
+		if w != restart.writers[row.PaneID] {
+			return errors.New("a retirement target changed before dispatch")
+		}
 		if err = manager.retireWorker(ctx, row); err != nil {
 			return err
 		}
+		attempt, e := manager.readRetirement(w.Generation)
+		if e != nil || !attempt.targets(row.writer) {
+			return errors.New("the retired writer lacks its exact receipt")
+		}
+		state, e := manager.retirementObservation(attempt)
+		if e != nil || state != "retired" || !manager.previousWriterExited(row.writer, w.Boot) {
+			return errors.New("the writer exit could not be verified")
+		}
+		settled[row.PaneID] = attempt
 	}
 	remaining, err := manager.RetirementInventory(ctx)
 	if err != nil {
@@ -460,8 +464,7 @@ func (restart *RuntimeRestart) Retire(ctx context.Context) error {
 	if fail != nil || fresh.Source != restart.recipe.Source {
 		return errors.New("the terminal source changed during conditional retirement")
 	}
-	settled = manager.settledRetirements(&restart.recipe)
-	if len(settled) != len(restart.recipe.Agents) || !manager.sameRetiredWorkspace(ctx, restart.recipe, fresh, settled) {
+	if len(settled) != len(restart.writers) || !manager.sameRetiredWorkspace(ctx, restart.recipe, fresh, settled) {
 		return errors.New("the terminal workspace changed during conditional retirement")
 	}
 	return nil

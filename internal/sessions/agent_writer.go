@@ -243,36 +243,15 @@ var (
 )
 
 func liveWorkerThread(ctx context.Context, socket string) (string, error) {
-	resume, err := liveWorkerResume(ctx, socket)
-	// A previous worker may close an unrecognized operation without a reply.
-	// Only its protocol handshake can distinguish that from a connection loss.
+	controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
+	if err == nil && (controls.State != "idle" && controls.State != "working" && controls.State != "needs-input" || !api.ValidAgentThread(controls.Thread)) {
+		err = errWorkerNotReady
+	}
+	// A predecessor can close an unrecognized operation without a reply.
 	if (errors.Is(err, errWorkerNotReady) || errors.Is(err, io.EOF)) && errors.Is(managedworker.CheckSessionProtocol(ctx, socket), managedworker.ErrSessionProtocol) {
 		return "", managedworker.ErrSessionProtocol
 	}
-	return resume.thread, err
-}
-
-type workerResume struct {
-	thread                   string
-	additionalDirectories    []string
-	model, effort, workspace string
-}
-
-func (resume workerResume) matches(other workerResume) bool {
-	return resume.thread == other.thread && slices.Equal(resume.additionalDirectories, other.additionalDirectories) &&
-		resume.model == other.model && resume.effort == other.effort && resume.workspace == other.workspace
-}
-
-func liveWorkerResume(ctx context.Context, socket string) (workerResume, error) {
-	controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
-	if err != nil {
-		return workerResume{}, err
-	}
-	resume := workerResume{thread: controls.Thread, additionalDirectories: controls.AdditionalDirectories}
-	if (controls.State != "idle" && controls.State != "working" && controls.State != "needs-input") || !api.ValidAgentThread(controls.Thread) {
-		return resume, errWorkerNotReady
-	}
-	return resume, nil
+	return controls.Thread, err
 }
 
 func (manager *Manager) observedLaunchID(socket, lifetime string) string {
@@ -283,40 +262,6 @@ func (manager *Manager) observedLaunchID(socket, lifetime string) string {
 		}
 	}
 	return localLaunchID("observed", lifetime)
-}
-
-// Checkpoint both the exact provider thread and the process which held it.
-// Explicit resume must still see this owner if tmux disappears first.
-func (manager *Manager) checkpointWriter(ctx context.Context, source checkpointSource, observation recoveryAgentObservation, resume workerResume) (agentWriter, bool) {
-	confirmed, err := observeWorkerResume(ctx, observation)
-	if err != nil || !confirmed.matches(resume) {
-		return agentWriter{}, false
-	}
-	after, err := processinfo.ObserveForeground(processinfo.PID(observation.pane.PID))
-	if err != nil || after != observation.foreground {
-		return agentWriter{}, false
-	}
-	c := api.AgentConversation{Provider: observation.provider.String(), Account: observation.scope, Thread: resume.thread}
-	held, err := manager.readWriter(c)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return agentWriter{}, false
-	}
-	id := manager.observedLaunchID(observation.socket, source.Server.Epoch+"\x00"+observation.pane.Key+"\x00"+string(after.StartIdentity))
-	if held.Socket == observation.socket {
-		if held.LaunchID != id {
-			return agentWriter{}, false
-		}
-	} else {
-		if held.Socket != "" && !manager.previousWriterExited(held, source.BootID) {
-			return agentWriter{}, false
-		}
-		held = agentWriter{LaunchID: id, Socket: observation.socket, Conversation: c}
-	}
-	if held.PID == after.PID && held.Start == after.StartIdentity && held.Boot == source.BootID {
-		return held, true
-	}
-	held.Boot, held.PID, held.Start, held.NotStarted = source.BootID, after.PID, after.StartIdentity, false
-	return held, manager.writeWriter(held) == nil
 }
 
 func launchWorkerKey(id string) []byte {

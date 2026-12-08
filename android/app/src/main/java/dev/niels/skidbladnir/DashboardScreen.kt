@@ -252,8 +252,18 @@ private fun DwarfCollection(
     val recoveryNotices = machines.mapNotNull { machine ->
         workspaceRecoveryNotice(machine)?.let { machine.machine.handle to it }
     }
+    val pending = if (entry.branch != null) emptyList() else machines.flatMap { machine ->
+        machine.inventory.lastSnapshot()?.pendingRecovery.orEmpty().filter {
+            entry.view.matchesGroup(it.group?.let(::groupLabelOf)) && (!needsInputView || it.state is RecoveryState.Choose || it.state is RecoveryState.Blocked)
+        }.map { machine to it }
+    }
+    var recovery by remember { mutableStateOf<Pair<LifecycleAuthority, LifecycleCurrentRow>?>(null) }
+    var discard by remember { mutableStateOf(false) }
+    recovery?.let { (host, row) ->
+        RecoverySelection(host, row, discard, controller) { recovery = null }
+    }
     if (entry.restorationPending) {
-        SideEffect { controller.restoreDashboardOnce(items, recoveryNotices.size) }
+        SideEffect { controller.restoreDashboardOnce(items, recoveryNotices.size + pending.size + if (entry.view == DashboardViewKey.All && entry.branch == null && machines.any { it.inventory is InventoryState.Fresh }) 1 else 0) }
     }
     if (entry.restorationPending || needsInputView && items.isEmpty() && !state.needsInputSettled) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -320,7 +330,27 @@ private fun DwarfCollection(
                             .padding(horizontal = 16.dp, vertical = 2.dp),
                     )
                 }
-                if (items.isEmpty()) {
+                if (entry.view == DashboardViewKey.All && entry.branch == null) {
+                    val snapshots = machines.mapNotNull { (it.inventory as? InventoryState.Fresh)?.snapshot }
+                    if (snapshots.isNotEmpty()) item(key = "recovery-counts", span = { GridItemSpan(maxLineSpan) }) {
+                        val live = snapshots.flatMap { it.sessions }
+                        Text("${live.count { it.recoverySurface == RecoverySurface.Chat }} chats · ${live.count { it.recoverySurface == RecoverySurface.Shell }} shells · ${live.count { it.recoverySurface == RecoverySurface.Terminal }} other terminals · ${snapshots.sumOf { it.pendingRecovery.size }} outstanding", color = Muted)
+                    }
+                }
+                items(items = pending, key = { (machine, row) -> recoveryCardKey(machine.machine.handle, row.slot).encoded }) { (machine, row) ->
+                    val authority = machine.inventory.lastSnapshot()?.lifecycleAuthority
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text(row.name)
+                        Text(row.state.label + " · " + machine.machine.label.text, color = Muted)
+                        if (row.state is RecoveryState.Choose || row.state is RecoveryState.Blocked) Row {
+                            if (row.state is RecoveryState.Choose && row.scope != null) TextButton(enabled = machine.canMutate && authority != null,
+                                onClick = { authority?.let { discard = false; recovery = it to row } }) { Text("Choose conversation") }
+                            TextButton(enabled = machine.canMutate && authority != null,
+                                onClick = { authority?.let { discard = true; recovery = it to row } }) { Text("Discard…") }
+                        }
+                    }
+                }
+                if (items.isEmpty() && pending.isEmpty()) {
                     item(
                         key = "dashboard-empty-state",
                         span = { GridItemSpan(maxLineSpan) },

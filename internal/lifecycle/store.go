@@ -23,7 +23,7 @@ import (
 	sqlitelib "modernc.org/sqlite/lib"
 )
 
-const Format = 3
+const Format = 4
 
 var (
 	ErrIncarnation    = errors.New("store incarnation changed; check the original operation or select the session again")
@@ -76,7 +76,7 @@ func Create(ctx context.Context, directory, host, enrollment, generation string)
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema+reviewedShellSchema+nativeFirstInputSchema); err != nil {
+	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema+reviewedShellSchema+nativeFirstInputSchema+recoverySessionSchema); err != nil {
 		return nil, err
 	}
 	incarnation := api.StoreIncarnation(api.NewUUID())
@@ -329,7 +329,7 @@ func (s *Store) publishCurrent(ctx context.Context) {
 	}
 }
 
-func (s *Store) ReadCurrent(ctx context.Context) (revision uint64, rows []api.CurrentRow, result error) {
+func (s *Store) ReadLiveRows(ctx context.Context) (revision uint64, rows []LiveRow, result error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, nil, err
@@ -338,42 +338,47 @@ func (s *Store) ReadCurrent(ctx context.Context) (revision uint64, rows []api.Cu
 	if err := tx.QueryRowContext(ctx, "SELECT view_revision FROM meta WHERE singleton=1").Scan(&revision); err != nil {
 		return 0, nil, err
 	}
-	query, err := tx.QueryContext(ctx, `SELECT id,binding,name,group_name,workspace,status,display,observed_at
+	rows, err = s.readLiveRows(ctx, tx)
+	return revision, rows, err
+}
+
+func (s *Store) readLiveRows(ctx context.Context, tx *sql.Tx) (rows []LiveRow, result error) {
+	query, err := tx.QueryContext(ctx, `SELECT id,phase,binding,name,group_name,workspace,status,display,observed_at
 		FROM instance WHERE phase IN ('active','closing') ORDER BY id`)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	defer func() { result = errors.Join(result, query.Close()) }()
 	for query.Next() {
-		var row api.CurrentRow
+		var row LiveRow
 		var binding, status, display []byte
 		var observed int64
-		if err := query.Scan(&row.Target.Address.Instance, &binding, &row.Name, &row.Group, &row.Workspace, &status, &display, &observed); err != nil {
-			return 0, nil, err
+		if err := query.Scan(&row.Target.Address.Instance, &row.Phase, &binding, &row.Name, &row.Group, &row.Workspace, &status, &display, &observed); err != nil {
+			return nil, err
 		}
 		row.Target.Address.Enrollment, row.Target.Address.Host = s.enrollment, s.host
 		row.Target.Binding, err = api.DecodeSessionBinding(binding)
 		if err != nil {
-			return 0, nil, err
+			return nil, err
 		}
 		if status != nil {
 			if err := json.Unmarshal(status, &row.Status); err != nil {
-				return 0, nil, err
+				return nil, err
 			}
 		}
 		if display != nil {
 			if err := json.Unmarshal(display, &row.Display); err != nil {
-				return 0, nil, err
+				return nil, err
 			}
 		}
 		row.ObservedAt = time.UnixMilli(observed).UTC()
 		rows = append(rows, row)
 	}
 	if err := query.Err(); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	if err := query.Close(); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	for i := range rows {
 		row := &rows[i]
@@ -391,10 +396,10 @@ func (s *Store) ReadCurrent(ctx context.Context) (revision uint64, rows []api.Cu
 		if errors.Is(err, ErrFamilyPending) || errors.Is(err, ErrFamilyChanged) {
 			row.ParentUnresolved = true
 		} else if err != nil {
-			return 0, nil, err
+			return nil, err
 		}
 	}
-	return revision, rows, nil
+	return rows, nil
 }
 
 func isUniqueConflict(err error) bool {

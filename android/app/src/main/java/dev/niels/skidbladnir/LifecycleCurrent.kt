@@ -7,6 +7,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.decodeFromString
 import okhttp3.Call
 import okhttp3.Callback
@@ -22,15 +26,31 @@ internal suspend fun GatewayClient.readLifecycleCurrent(credential: MachineCrede
     return GatewayResult.Failure(GatewayFailure.Transport)
 }
 
+internal fun decodeCurrentPage(raw: String): LifecycleCurrentPage {
+    val page = productJson.parseToJsonElement(raw)
+    val common = setOf("slot", "state", "scope", "name", "group", "workspace", "observed_at")
+    val open = common + setOf("display", "agent", "parent", "status", "parentRevision", "parentUnresolved")
+    for (element in requireNotNull(page.jsonObject["rows"]).jsonArray) {
+        val row = element.jsonObject
+        val state = Json.decodeFromJsonElement<RecoveryState>(requireNotNull(row["state"]))
+        Json.decodeFromJsonElement<RecoverySlot>(requireNotNull(row["slot"]))
+        row["scope"]?.let { Json.decodeFromJsonElement<RecoveryScope>(it) }
+        require((if (state is RecoveryState.Open) open else common).containsAll(row.keys))
+    }
+    return productJson.decodeFromJsonElement<LifecycleCurrentPage>(page)
+}
+
 private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredential): GatewayResult<SessionsResponse> {
     var first: LifecycleCurrentPage? = null
     var cursor: String? = null
     var last = ""
-    val sessions = linkedMapOf<SessionLifetime, TmuxSession>()
+    val sessions = mutableListOf<TmuxSession>()
+    val pending = mutableListOf<LifecycleCurrentRow>()
+    val instances = mutableSetOf<String>()
     val host = credential.machine.handle
     while (true) {
         val result = call(credential, "GET", listOf("v2", "current"), null, 200,
-            decode = { productJson.decodeFromString<LifecycleCurrentPage>(it) },
+            decode = ::decodeCurrentPage,
             query = cursor?.let { mapOf("cursor" to it) } ?: emptyMap(), maximumResponseBytes = 1 shl 20)
         val page = when (result) {
             is GatewayResult.Success -> result.value
@@ -38,31 +58,30 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
         }
         val initial = first ?: page.also { first = it }
         val authority = initial.authority ?: return GatewayResult.Failure(GatewayFailure.Transport)
-        if (authority.host != host || initial.version != page.version || initial.observedAt != page.observedAt) {
+        if (initial.currentProtocol != CURRENT_PROTOCOL || page.currentProtocol != null && page.currentProtocol != CURRENT_PROTOCOL ||
+            authority.host != host || initial.version != page.version || initial.observedAt != page.observedAt) {
             return GatewayResult.Failure(GatewayFailure.Transport)
         }
         for (row in page.rows) {
-            val address = row.target.address
-            if (address.host != host || address.enrollment != authority.enrollment || address.instance <= last) {
+            if (row.slot.sessionId <= last) return GatewayResult.Failure(GatewayFailure.Transport)
+            last = row.slot.sessionId
+            val live = (row.state as? RecoveryState.Open)?.value
+            if (live == null) {
+                pending += row
+                continue
+            }
+            val target = live.target
+            if (target.address.host != host || target.address.enrollment != authority.enrollment || !instances.add(target.address.instance)) {
                 return GatewayResult.Failure(GatewayFailure.Transport)
             }
-            val session = currentDisplay(row) ?: return GatewayResult.Failure(GatewayFailure.Transport)
-            last = address.instance
-            val key = session.lifetime(host)
-            val existing = sessions[key]
-            sessions[key] = if (existing == null) {
-                session.copy(lifecycleTargets = listOf(row.target))
-            } else {
-                val targets = existing.lifecycleTargets + row.target
-                if (existing.parent != session.parent || existing.parentRevision != session.parentRevision ||
-                    existing.parentUnresolved || session.parentUnresolved
-                ) existing.copy(lifecycleTargets = targets, reportedParent = null, parentRevision = null, parentUnresolved = true)
-                else existing.copy(lifecycleTargets = targets)
-            }
+            val session = currentDisplay(target, row.name, row.group, row.workspace, row.display, row.parent, row.parentRevision, row.parentUnresolved)
+                ?: return GatewayResult.Failure(GatewayFailure.Transport)
+            sessions += session.copy(lifecycleTargets = listOf(target), recoverySlot = row.slot, recoveryReadiness = live.readiness, recoverySurface = live.surface)
+
         }
         if (page.next == null) return GatewayResult.Success(SessionsResponse(
-            MachineSummary(host, branchProtocol = 2), initial.observedAt, null, initial.profiles, sessions.values.toList(),
-            lifecycleRevision = initial.version, lifecycleAuthority = authority,
+            MachineSummary(host, branchProtocol = 2), initial.observedAt, null, initial.profiles, sessions,
+            lifecycleRevision = initial.version, lifecycleAuthority = authority, pendingRecovery = pending,
         ))
         if (page.rows.isEmpty() || page.next == cursor || Instant.now().isAfter(page.expiresAt)) {
             return GatewayResult.Failure(gatewayApiFailure("CurrentSnapshotExpired", "The session list changed. Reload this host."))
@@ -71,12 +90,15 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
     }
 }
 
-internal fun currentDisplay(row: LifecycleCurrentRow): TmuxSession? {
-    val binding = row.target.binding
-    fun withFamily(display: TmuxSession) = if (row.parentRevision == null && !row.parentUnresolved) display else display.copy(
-        reportedParent = row.parent?.lifecycleLifetime(), parentRevision = row.parentRevision, parentUnresolved = row.parentUnresolved,
+internal fun currentDisplay(
+    target: LifecycleLiveTarget, name: String, group: String? = null, workspace: String? = null, observed: TmuxSession? = null,
+    parent: LifecycleLiveTarget? = null, parentRevision: String? = null, parentUnresolved: Boolean = false,
+): TmuxSession? {
+    val binding = target.binding
+    fun withFamily(display: TmuxSession) = if (parentRevision == null && !parentUnresolved) display else display.copy(
+        reportedParent = parent?.lifecycleLifetime(), parentRevision = parentRevision, parentUnresolved = parentUnresolved,
     )
-    row.display?.let { display ->
+    observed?.let { display ->
         val matches = when (binding) {
             is LifecycleBinding.Owned -> display.identityToken == binding.session &&
                 display.rawPanes.any { it.paneId == binding.pane && it.generation == binding.generation }
@@ -84,11 +106,19 @@ internal fun currentDisplay(row: LifecycleCurrentRow): TmuxSession? {
                 display.open.target?.root == binding.birth
             is LifecycleBinding.Managed -> display.conversationId == binding.conversation
         }
-        return display.takeIf { matches }?.let(::withFamily)
+        if (!matches) return null
+        if (binding is LifecycleBinding.Owned) {
+            val panes = display.rawPanes.filter { it.paneId == binding.pane && it.generation == binding.generation }
+            val selected = display.activePaneId == binding.pane
+            return withFamily(display.copy(activePaneId = binding.pane, rawPanes = panes,
+                agent = display.agent.takeIf { selected }, connection = display.connection.takeIf { selected },
+                open = if (display.open.kind in setOf("choosePane", "terminal")) SessionOpen("terminal", paneId = binding.pane, generation = binding.generation) else display.open))
+        }
+        return withFamily(display)
     }
     val unavailable = StatusPresentation(SessionSign.Unknown, false, "checking status")
-    val shell = TmuxSession(tmuxName = row.name, nameMode = NameMode.Automatic, character = CharacterSummary("", ""),
-        group = row.group?.let(::groupLabelOf), cwd = row.workspace, status = unavailable, open = SessionOpen("unsupported"))
+    val shell = TmuxSession(tmuxName = name, nameMode = NameMode.Automatic, character = CharacterSummary("", ""),
+        group = group?.let(::groupLabelOf), cwd = workspace, status = unavailable, open = SessionOpen("unsupported"))
     return withFamily(when (binding) {
         is LifecycleBinding.Owned -> shell.copy(tmuxId = "$" + binding.session.substringAfterLast('.'), identityToken = binding.session,
             activePaneId = binding.pane, open = SessionOpen("terminal", paneId = binding.pane, generation = binding.generation),

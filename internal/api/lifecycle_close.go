@@ -35,12 +35,35 @@ func (a *CloseAuthority) UnmarshalJSON(data []byte) error {
 // Each command addresses the store incarnation which issued its operation key.
 // The containing target or plan supplies the authenticated destination.
 type CloseCommand struct {
-	Kind   string         `json:"kind"`
-	Target *LiveTarget    `json:"target,omitempty"`
-	Mode   string         `json:"mode,omitempty"`
-	Plan   string         `json:"plan,omitempty"`
-	Digest string         `json:"digest,omitempty"`
-	RunAs  CloseAuthority `json:"runAs,omitempty"`
+	Kind    string           `json:"kind"`
+	Target  *LiveTarget      `json:"target,omitempty"`
+	Mode    string           `json:"mode,omitempty"`
+	Plan    string           `json:"plan,omitempty"`
+	Digest  string           `json:"digest,omitempty"`
+	RunAs   CloseAuthority   `json:"runAs,omitempty"`
+	Pending *RecoverySlotRef `json:"-"`
+}
+
+type pendingRecoveryClose struct {
+	Kind             string            `json:"kind" required:"true"`
+	SessionID        RecoverySessionID `json:"sessionId" required:"true"`
+	ExpectedRevision int64             `json:"expectedRevision" required:"true"`
+}
+
+const DiscardRecovery = "discard_recovery"
+
+func (c CloseCommand) MarshalJSON() ([]byte, error) {
+	if c.Kind != DiscardRecovery && c.Pending == nil {
+		type ordinary CloseCommand
+		return json.Marshal(ordinary(c))
+	}
+	if c.Kind != DiscardRecovery || c.Pending == nil || !c.Pending.Valid() ||
+		c.Target != nil || c.Mode != "" || c.Plan != "" || c.Digest != "" || c.RunAs == CloseSelectedLogin {
+		return nil, errors.New("invalid pending recovery discard")
+	}
+	return json.Marshal(pendingRecoveryClose{
+		Kind: DiscardRecovery, SessionID: c.Pending.SessionID, ExpectedRevision: c.Pending.Revision,
+	})
 }
 
 // Decode the selected variant separately so even an empty field from another
@@ -76,6 +99,16 @@ func (c *CloseCommand) UnmarshalJSON(data []byte) error {
 			return errors.New("invalid close confirmation")
 		}
 		*c = CloseCommand{Kind: v.Kind, Plan: v.Plan, Digest: v.Digest, RunAs: v.RunAs}
+	case DiscardRecovery:
+		var wire pendingRecoveryClose
+		if err := strictjson.Decode(data, &wire); err != nil {
+			return err
+		}
+		slot := RecoverySlotRef{SessionID: wire.SessionID, Revision: wire.ExpectedRevision}
+		if !slot.Valid() {
+			return errors.New("invalid pending recovery discard")
+		}
+		*c = CloseCommand{Kind: DiscardRecovery, Pending: &slot}
 	default:
 		return errors.New("invalid close command")
 	}

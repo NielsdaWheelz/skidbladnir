@@ -332,9 +332,13 @@ internal object GatewayClient {
 
     suspend fun agentConversations(credential: MachineCredential, request: ForgeConversationRequest, move: ConversationMove? = null): GatewayResult<RetainedConversations> {
         if (request.worktrees) return agentWorktrees(credential, request)
+        return conversationCatalog(credential, request.scope.profile.encoded, request.cwd, request.query, request.shelf, move)
+    }
+
+    suspend fun conversationCatalog(credential: MachineCredential, profile: String, cwd: String?, query: String, shelf: String, move: ConversationMove? = null): GatewayResult<RetainedConversations> {
         val result = call(
             credential, "POST", listOf("v1", "agent-conversations"),
-            productJson.encodeToString(AgentConversationsRequest(request.scope.profile.encoded, request.cwd, request.query.trim().ifEmpty { null }, request.shelf, move)),
+            productJson.encodeToString(AgentConversationsRequest(profile, cwd, query.trim().ifEmpty { null }, shelf, move)),
             200, { it }, maximumResponseBytes = 1024 * 1024,
         )
         return when (result) {
@@ -488,7 +492,12 @@ internal object GatewayClient {
             .header("Skidbladnir-Machine", credential.machine.handle.encoded)
             .header("Skidbladnir-Passage-Protocol", "1")
             .header("Skidbladnir-Status-Protocol", "screen/1")
-            .apply { if (segments.firstOrNull() == "v2") header(LIFECYCLE_HEADER, LIFECYCLE_PROTOCOL) }
+            .apply {
+                if (segments.firstOrNull() == "v2") {
+                    header(LIFECYCLE_HEADER, LIFECYCLE_PROTOCOL)
+                    if (segments.getOrNull(1) in setOf("capabilities", "current", "launches", "closes")) header(CURRENT_HEADER, CURRENT_PROTOCOL)
+                }
+            }
     }
 
     /**

@@ -419,6 +419,7 @@ func (client *Client) list(ctx context.Context, label string, filter *group.Labe
 		for index := range value.Peers {
 			peer := &value.Peers[index]
 			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(row Session) bool { return row.Group != *filter })
+			peer.Pending = slices.DeleteFunc(peer.Pending, func(row api.CurrentRow) bool { return row.Group != filter.String() })
 		}
 	}
 	return success(value)
@@ -861,6 +862,10 @@ func (client *Client) openBoundResponse(ctx context.Context, target peer, operat
 	request.Header.Set(api.PassageProtocolHeader, api.PassageProtocol)
 	if strings.HasPrefix(route.path, "/v2/") {
 		request.Header.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
+		path, _, _ := strings.Cut(route.path, "?")
+		if path == "/v2/capabilities" || path == "/v2/current" || path == "/v2/current/watch" || strings.HasPrefix(path, "/v2/launches/") || strings.HasPrefix(path, "/v2/closes/") {
+			request.Header.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
+		}
 	}
 	if !client.LegacyStatus {
 		request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)

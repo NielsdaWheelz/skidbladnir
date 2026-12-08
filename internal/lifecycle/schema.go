@@ -1,11 +1,13 @@
 package lifecycle
 
-const hostSchema = `
+const hostMetaSchema = `
 CREATE TABLE meta (
- singleton INTEGER PRIMARY KEY CHECK(singleton=1), format INTEGER NOT NULL CHECK(format=3),
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), format INTEGER NOT NULL CHECK(format=4),
  host TEXT NOT NULL, generation TEXT NOT NULL, incarnation TEXT NOT NULL,
  gated INTEGER NOT NULL CHECK(gated IN (0,1)), restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1)), view_revision INTEGER NOT NULL DEFAULT 0
-) STRICT;
+) STRICT;`
+
+const hostSchema = hostMetaSchema + `
 CREATE TABLE instance (
  id TEXT PRIMARY KEY, runtime_birth TEXT UNIQUE,
  phase TEXT NOT NULL CHECK (phase IN ('reserved','dispatching','active','closing','ended','unresolved','canceled','refused')),

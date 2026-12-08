@@ -82,11 +82,13 @@ type WorkspaceWindow struct {
 }
 
 type WorkspacePane struct {
-	OwnedShell bool   `json:"ownedShell,omitempty"`
-	Key        string `json:"key"`
-	CWD        string `json:"cwd"`
-	PID        int    `json:"-"`
-	Title      string `json:"-"`
+	EmptySerial string `json:"emptySerial,omitempty"`
+	Nonce       string `json:"nonce,omitempty"`
+	OwnedShell  bool   `json:"ownedShell,omitempty"`
+	Key         string `json:"key"`
+	CWD         string `json:"cwd"`
+	PID         int    `json:"-"`
+	Title       string `json:"-"`
 }
 
 func (s WorkspaceSession) nativeKey() string { return s.Key }
@@ -123,16 +125,6 @@ func (w Workspace) SameTopology(other Workspace) bool {
 		}
 	}
 	return true
-}
-
-// WorkspaceStartup is opaque encoded shell startup for one saved pane. Only resume
-// requests may change directory before restoration verifies the fresh graph.
-type WorkspaceStartup struct {
-	Launch       string
-	MayChangeCwd bool
-	// RestoreWorkspace sets this for each final pane whose launch might have
-	// reached tmux. Placeholder shells never mark a provider startup.
-	MayHaveStarted bool
 }
 
 // InspectServer observes the running server, if any. It never returns
@@ -224,16 +216,25 @@ func (client Client) ValidateRecoveryServer(ctx context.Context, expected Server
 	return shell, nil
 }
 
-type WorkspaceMapping struct{ Sessions, Panes map[string]string }
+type WorkspaceMapping struct {
+	Sessions, Panes map[string]string
+	Reservations    map[string]RecoveryDestination
+}
 
 // RestoreWorkspace builds a nonempty recipe admitted by ValidateWorkspace, with
 // preflighted cwds, into the empty server whose default shell
 // ValidateRecoveryServer returned; the first construction guard pins that
 // identity, emptiness, shell and options. It uses only freshly returned native
 // ids and returns their old-to-new pane map after verifying a fresh capture.
-// Startup applies only to final unique panes. Any error can leave visible
+// A reserved pane starts without a process. Any error can leave visible
 // partial work; the manager must never replay it.
-func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity, shell string, recipe Workspace, startupByPane map[string]WorkspaceStartup) (*WorkspaceMapping, error) {
+func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity, shell string, recipe Workspace, reservation map[string]string, omitted map[string]bool) (*WorkspaceMapping, error) {
+	if len(reservation) > 0 {
+		if err := client.RequireRecoveryReservations(ctx, server); err != nil {
+			return nil, err
+		}
+	}
+	reserved := map[string]RecoveryDestination{}
 	var entropy [16]byte
 	rand.Read(entropy[:]) // never fails since go 1.24
 	prefix := "skid-recovery-" + hex.EncodeToString(entropy[:])
@@ -249,12 +250,8 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			branch = commandText("new-session", "-d", "-P", "-F", "#{session_id}|#{window_id}", "-s", name, "-t", members[0])
 		} else {
 			window := savedWindows[session.Links[0].WindowKey]
-			terminal, err := client.TerminalCommand(window.Panes[0].CWD, "")
-			if err != nil {
-				return nil, err
-			}
 			args := []string{"-d", "-P", "-F", "#{session_id}|#{window_id}", "-s", name, "-x", strconv.Itoa(window.Width), "-y", strconv.Itoa(window.Height), "-c", formatLiteral(window.Panes[0].CWD)}
-			branch = commandText("new-session", append(args, terminal...)...)
+			branch = commandText("new-session", append(args, "--", "/bin/sleep", "86400")...)
 		}
 		branch += " ; " + commandText("set-option", "-t", "="+name+":", "renumber-windows", "off")
 		if session.Profile != "" {
@@ -299,32 +296,25 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 	}
 	// tmux rejects linking between members of the same native group. One
 	// ungrouped source supports every link, including repeated indexed links.
-	var stagingID string
+	firstWindow := recipe.Windows[0]
+	stagingID, err := client.recoveryQueue(ctx, serverLifetimeConditions(server),
+		commandText("new-session", "-d", "-P", "-F", "#{session_id}", "-s", prefix+"-workspace", "-x", strconv.Itoa(firstWindow.Width), "-y", strconv.Itoa(firstWindow.Height), "--", "/bin/sleep", "86400"))
+	if err != nil {
+		return nil, err
+	}
+	if !ValidID(stagingID, '$') {
+		return nil, WorkspaceProtocolInvalid
+	}
 	for _, window := range recipe.Windows {
 		first := window.Panes[0]
-		terminal, err := client.restoredTerminal(first, startupByPane[first.Key])
+		args := []string{"-d", "-t", stagingID + ":", "-n", prefix}
+		windowID, last, r, err := client.restorePane(ctx, server, "new-window", args, first, reservation[first.Key])
 		if err != nil {
 			return nil, err
 		}
-		command := "new-window"
-		args := []string{"-d", "-P", "-F", "#{session_id}|#{window_id}|#{pane_id}", "-n", prefix, "-c", formatLiteral(first.CWD)}
-		if stagingID == "" {
-			command = "new-session"
-			args = append(args, "-s", prefix+"-workspace", "-x", strconv.Itoa(window.Width), "-y", strconv.Itoa(window.Height))
-		} else {
-			args = append(args, "-t", stagingID+":")
+		if r != nil {
+			reserved[first.Key] = *r
 		}
-		output, err := client.restorePane(ctx, server, startupByPane, first.Key, commandText(command, append(args, terminal...)...))
-		if err != nil {
-			return nil, err
-		}
-		fields := strings.Split(output, "|")
-		if len(fields) != 3 || !ValidID(fields[0], '$') || !ValidID(fields[1], '@') || !ValidID(fields[2], '%') ||
-			stagingID != "" && fields[0] != stagingID {
-			return nil, WorkspaceProtocolInvalid
-		}
-		stagingID = fields[0]
-		windowID, last := fields[1], fields[2]
 		windowIDs[window.Key], paneIDs[first.Key] = windowID, last
 		if _, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("resize-window", "-t", windowID, "-x", strconv.Itoa(window.Width), "-y", strconv.Itoa(window.Height))); err != nil {
 			return nil, err
@@ -347,19 +337,21 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			if width > height {
 				direction = "-h"
 			}
-			terminal, err := client.restoredTerminal(pane, startupByPane[pane.Key])
+			args := []string{"-d", direction, "-t", last}
+			id, paneID, r, err := client.restorePane(ctx, server, "split-window", args, pane, reservation[pane.Key])
 			if err != nil {
 				return nil, err
 			}
-			args := []string{"-d", "-P", "-F", "#{pane_id}", direction, "-t", last, "-c", formatLiteral(pane.CWD)}
-			output, err := client.restorePane(ctx, server, startupByPane, pane.Key, commandText("split-window", append(args, terminal...)...)+" ; "+commandText("select-layout", "-t", windowID, "tiled"))
-			if err != nil {
+			if id != windowID {
+				return nil, WorkspaceSourceChanged
+			}
+			if r != nil {
+				reserved[pane.Key] = *r
+			}
+			if _, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("select-layout", "-t", windowID, "tiled")); err != nil {
 				return nil, err
 			}
-			if !ValidID(output, '%') {
-				return nil, WorkspaceProtocolInvalid
-			}
-			paneIDs[pane.Key], last = output, output
+			paneIDs[pane.Key], last = paneID, paneID
 		}
 	}
 	for _, session := range recipe.Sessions {
@@ -432,29 +424,107 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyRestoredWorkspace(recipe, actual, sessionIDs, windowIDs, paneIDs, startupByPane); err != nil {
+	if err := verifyRestoredWorkspace(recipe, actual, sessionIDs, windowIDs, paneIDs); err != nil {
 		return nil, err
 	}
-	return &WorkspaceMapping{Sessions: sessionIDs, Panes: paneIDs}, nil
+	// The original tiling has been verified. Removing a cell with tmux's own
+	// layout machinery preserves its native shrinking and floating semantics.
+	for _, session := range recipe.Sessions {
+		for _, link := range session.Links {
+			w := savedWindows[link.WindowKey]
+			active := w.ActivePaneKey
+			var removed bool
+			for _, p := range w.Panes {
+				if !omitted[p.Key] {
+					continue
+				}
+				d, pending := reserved[p.Key]
+				if !pending {
+					continue
+				} // physical window already processed through another link
+				d.Session = sessionIDs[session.Key]
+				branch := commandText("kill-pane", "-t", d.target()) + " ; " + commandText("display-message", "-p", "-l", "removed")
+				out, err := client.Output(ctx, "omit-recovered-pane", "if-shell", "-F", "-t", d.target(), andFormatConditions(d.conditions(d.Nonce)), branch, commandText("display-message", "-p", "-l", identityMismatchMarker))
+				if err != nil {
+					return nil, err
+				}
+				if out != "removed" {
+					return nil, WorkspaceSourceChanged
+				}
+				delete(reserved, p.Key)
+				delete(paneIDs, p.Key)
+				removed = true
+			}
+			if !removed {
+				continue
+			}
+			if omitted[active] {
+				for _, p := range w.Panes {
+					if !omitted[p.Key] {
+						active = p.Key
+						break
+					}
+				}
+			}
+			target := sessionIDs[session.Key] + ":" + windowIDs[w.Key] + "." + paneIDs[active]
+			branch := commandText("select-pane", "-t", target)
+			if w.Zoomed {
+				branch += " ; " + commandText("if-shell", "-F", "-t", target, "#{==:#{window_zoomed_flag},0}", commandText("resize-pane", "-Z", "-t", target))
+			}
+			if _, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), branch); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &WorkspaceMapping{Sessions: sessionIDs, Panes: paneIDs, Reservations: reserved}, nil
 }
 
-func (client Client) restoredTerminal(pane WorkspacePane, startup WorkspaceStartup) ([]string, error) {
-	if pane.OwnedShell && startup.Launch == "" {
-		return client.RawTerminalCommand(pane.CWD, api.NewUUID(), "", false)
+// The creation response captures the empty serial before any later respawn can
+// reuse the pane id. Never adopt a serial obtained by rereading an old nonce.
+func (client Client) restorePane(ctx context.Context, server ServerIdentity, command string, args []string, pane WorkspacePane, nonce string) (string, string, *RecoveryDestination, error) {
+	args = append(args, "-P", "-F", "#{session_id}|#{window_id}|#{pane_id}|#{pane_empty_serial}", "-c", formatLiteral(pane.CWD))
+	if nonce != "" {
+		if !api.ValidUUID(nonce) {
+			return "", "", nil, WorkspaceProtocolInvalid
+		}
+		args = append(args, "-E")
+	} else {
+		var terminal []string
+		var err error
+		if pane.OwnedShell {
+			terminal, err = client.RawTerminalCommand(pane.CWD, api.NewUUID(), "", false)
+		} else {
+			terminal, err = client.TerminalCommand(pane.CWD, "")
+		}
+		if err != nil {
+			return "", "", nil, err
+		}
+		args = append(args, terminal...)
 	}
-	return client.TerminalCommand(pane.CWD, startup.Launch)
-}
-
-func (client Client) restorePane(ctx context.Context, server ServerIdentity, startups map[string]WorkspaceStartup, key, command string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+	out, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText(command, args...))
+	if err != nil {
+		return "", "", nil, err
 	}
-	output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), command)
-	if start, exists := startups[key]; exists && !errors.Is(err, WorkspaceTopologyChanged) {
-		start.MayHaveStarted = true
-		startups[key] = start
+	fields := strings.Split(out, "|")
+	if len(fields) != 4 || !ValidID(fields[0], '$') || !ValidID(fields[1], '@') || !ValidID(fields[2], '%') {
+		return "", "", nil, WorkspaceProtocolInvalid
 	}
-	return output, err
+	if nonce == "" {
+		return fields[1], fields[2], nil, nil
+	}
+	d := RecoveryDestination{Server: server, Session: fields[0], Window: fields[1], Pane: fields[2], Nonce: nonce, Serial: fields[3]}
+	if !d.Valid() {
+		return "", "", nil, WorkspaceProtocolInvalid
+	}
+	if _, err := client.Output(ctx, "mark-empty-pane", "if-shell", "-F", "-t", d.target(), andFormatConditions(d.conditions("")),
+		commandText("set-option", "-p", "-t", d.target(), recoveryNonceOption, nonce),
+		commandText("display-message", "-p", "-l", identityMismatchMarker)); err != nil {
+		return "", "", nil, err
+	}
+	if err := client.RequireRecoveryDestination(ctx, d); err != nil {
+		return "", "", nil, err
+	}
+	return d.Window, d.Pane, &d, nil
 }
 
 func (client Client) recoveryQueue(ctx context.Context, conditions []string, branch string) (string, error) {
@@ -477,7 +547,7 @@ func (client Client) recoveryQueue(ctx context.Context, conditions []string, bra
 	return strings.TrimSuffix(output, "\n"+complete), nil
 }
 
-func verifyRestoredWorkspace(expected, actual Workspace, sessionIDs, windowIDs, paneIDs map[string]string, startupByPane map[string]WorkspaceStartup) error {
+func verifyRestoredWorkspace(expected, actual Workspace, sessionIDs, windowIDs, paneIDs map[string]string) error {
 	invalid := WorkspaceTopologyChanged
 	if len(expected.Sessions) != len(actual.Sessions) || len(expected.Windows) != len(actual.Windows) {
 		return invalid
@@ -507,8 +577,7 @@ func verifyRestoredWorkspace(expected, actual Workspace, sessionIDs, windowIDs, 
 			return fmt.Errorf("%w: window facts", invalid)
 		}
 		for i, pane := range window.Panes {
-			// Resume startup may change cwd after entering the preflighted directory.
-			if fresh.Panes[i].Key != paneIDs[pane.Key] || !startupByPane[pane.Key].MayChangeCwd && fresh.Panes[i].CWD != pane.CWD {
+			if fresh.Panes[i].Key != paneIDs[pane.Key] || fresh.Panes[i].CWD != pane.CWD {
 				return fmt.Errorf("%w: pane facts", invalid)
 			}
 		}
@@ -675,7 +744,7 @@ func normalizedLayoutCell(encoded json.RawMessage, paneIDs map[string]string, cl
 func (client Client) CaptureWorkspace(ctx context.Context, server ServerIdentity, ids []string) (Workspace, error) {
 	graph := commandText("list-sessions", "-F", "S"+inventoryFields("session_id", "session_name", "session_group", "window_index")) + " ; " +
 		commandText("list-windows", "-a", "-F", "W"+inventoryFields("session_id", "window_index", "window_id", "window_name", "window_width", "window_height", "window_layout", "pane_id", "window_zoomed_flag")) + " ; " +
-		commandText("list-panes", "-a", "-F", "P"+inventoryFields("window_id", "pane_id", "pane_index", "pane_current_path", "pane_pid", "pane_title"))
+		commandText("list-panes", "-a", "-F", "P"+inventoryFields("window_id", "pane_id", "pane_index", "pane_current_path", "pane_pid", "pane_title", "pane_empty_serial", recoveryNonceOption))
 	scripts := make([]string, len(ids)+1)
 	scripts[0] = commandText("if-shell", "-F", "#{server_sessions}", graph, "")
 	for i, id := range ids {
@@ -707,7 +776,7 @@ func parseWorkspace(input []byte, ids []string) (Workspace, error) {
 			count = 9
 			record = "workspace_window"
 		} else if kind == 'P' {
-			count = 6
+			count = 8
 			record = "workspace_pane"
 		}
 		fields, rest, err := parseInventoryFields(input[1:], count, record)
@@ -784,7 +853,16 @@ func parseWorkspace(input []byte, ids []string) (Workspace, error) {
 				continue
 			}
 			paneIndices[fields[0]][index] = fields[1]
-			workspace.Windows[window].Panes = append(workspace.Windows[window].Panes, WorkspacePane{Key: fields[1], CWD: fields[3], PID: pid, Title: fields[5]})
+			p := WorkspacePane{Key: fields[1], CWD: fields[3], PID: pid, Title: fields[5]}
+			// Old and occupied panes have no empty-birth evidence. A nonce
+			// on a respawned live pane is merely an inherited option.
+			if fields[6] != "" && fields[6] != "0" {
+				p.EmptySerial = fields[6]
+				if api.ValidUUID(fields[7]) {
+					p.Nonce = fields[7]
+				}
+			}
+			workspace.Windows[window].Panes = append(workspace.Windows[window].Panes, p)
 		}
 	}
 	changed := len(sessions) != len(ids)
@@ -846,7 +924,7 @@ func ValidateWorkspace(workspace Workspace) error {
 		keys[window.Key], windows[window.Key] = true, true
 		active := false
 		for _, pane := range window.Panes {
-			if !ValidID(pane.Key, '%') || keys[pane.Key] {
+			if !ValidID(pane.Key, '%') || keys[pane.Key] || pane.EmptySerial != "" && (!positivePattern.MatchString(pane.EmptySerial) || pane.PID != 0 || pane.OwnedShell) || pane.Nonce != "" && (!api.ValidUUID(pane.Nonce) || pane.EmptySerial == "") {
 				return WorkspaceProtocolInvalid
 			}
 			if !filepath.IsAbs(pane.CWD) {

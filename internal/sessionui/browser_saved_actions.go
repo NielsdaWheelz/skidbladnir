@@ -94,7 +94,27 @@ func (m *model) savedBrowserKeys() []key {
 	}
 	row := *r
 	switch row.key.kind {
+	case browserRecovery:
+		i := m.peerIndex(row.key.scope.machine)
+		if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil {
+			break
+		}
+		if row.recovery.State.Kind == "choose" && row.recovery.Scope != nil {
+			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "choose a conversation", rank: 1, act: func(m *model) tea.Cmd { return m.openRecoveryChoice(row) }})
+		}
+		if row.recovery.State.Kind == "choose" || row.recovery.State.Kind == "blocked" {
+			keys = append(keys, key{keys: []string{"d"}, show: "d", label: "discard slot…", rank: 2, act: func(m *model) tea.Cmd {
+				p := m.openSavedDetail(&row, "discard recovery")
+				p.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, *m.peers[i].LifecycleAuthority}
+				return nil
+			}})
+		}
 	case browserSaved:
+		if b.recovery != nil {
+			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "reopen this conversation", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }},
+				key{keys: []string{"space", " "}, show: "space", label: "preview", rank: 2, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, true) }})
+			break
+		}
 		choose := "resume"
 		if row.saved.row.Archived {
 			choose = "offer restore"
@@ -150,7 +170,7 @@ func (m *model) closeSavedDetail(p *conversationPicker) tea.Cmd {
 }
 
 func (m *model) openSavedActions(row browserRow) tea.Cmd {
-	if row.saved == nil {
+	if m.savedBrowser.recovery != nil || row.saved == nil {
 		return nil
 	}
 	m.openSavedDetail(&row, "actions")
@@ -192,6 +212,9 @@ func (m *model) actSavedBrowser(row browserRow, preview bool) tea.Cmd {
 		m.fail(problem)
 		return nil
 	}
+	if !preview && m.savedBrowser.recovery != nil {
+		return m.submitRecovery(*m.savedBrowser.recovery, &r.row.Conversation)
+	}
 	if !preview && m.savedBrowser.focusing && m.savedBrowser.actionFocus == row.key {
 		return m.openSavedActions(row)
 	}
@@ -219,6 +242,10 @@ func (m *model) savedOptions(p *conversationPicker) []savedOption {
 	}
 	var options []savedOption
 	switch p.screen {
+	case "discard recovery":
+		if p.recovery != nil {
+			options = append(options, option("y", "discard this recovery slot", func(m *model) tea.Cmd { return m.submitRecovery(*p.recovery, nil) }))
+		}
 	case "filters":
 		options = append(options, option("c", "closed only", func(m *model) tea.Cmd {
 			m.closeSavedDetail(p)
@@ -346,7 +373,7 @@ func (m *model) savedDetailKeys(p *conversationPicker) []key {
 }
 
 func (m *model) savedDetailLines(p *conversationPicker, capacity int) []line {
-	title := map[string]string{"filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "open chat", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
+	title := map[string]string{"discard recovery": "discard this recovery slot?", "filters": "filters", "actions": "row actions", "visibility": "visibility", "restore": "restore this archived chat?", "open": "open chat", "order": "reorder in this profile", "delete": "native history", "bulk": "selected chats"}[p.screen]
 	var out []line
 	if p.bulk {
 		if text := m.triage.status(); text != "" {

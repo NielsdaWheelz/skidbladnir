@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -33,47 +35,81 @@ const (
 // The caller brackets the process and repeats this observation before allowing
 // a different writer. A missing or changing entry leaves the account in doubt.
 func NativeProcessThread(ctx context.Context, provider Provider, environment map[string]string, pid processinfo.PID) string {
-	if ctx.Err() != nil || provider != ProviderClaude || pid <= 0 {
+	if provider != ProviderClaude {
 		return ""
 	}
-	home := environmentHome(provider, environment)
-	if home == "" {
-		return ""
+	thread, _ := ClaudeProcessSelection(ctx, environment, pid)
+	return thread
+}
+
+// ClaudeProcessSelection distinguishes a failed read from a positively absent
+// or displaced PID registry entry. Valid metadata changes only when its
+// selected id changes. Invalid bytes still displace a previously good report.
+func ClaudeProcessSelection(ctx context.Context, environment map[string]string, pid processinfo.PID) (thread, report string) {
+	path := ClaudeRegistryPath(environment, pid)
+	if ctx.Err() != nil || path == "" {
+		return "", ""
 	}
-	path := filepath.Join(home, "sessions", strconv.Itoa(int(pid))+".json")
+	process, err := processinfo.Observe(pid)
+	if err != nil {
+		return "", ""
+	}
 	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() || before.Size() > 64<<10 {
-		return ""
+	if os.IsNotExist(err) {
+		return "", "missing"
+	}
+	if err != nil {
+		return "", ""
+	}
+	if !before.Mode().IsRegular() || before.Size() > 64<<10 || !processinfo.PublishedDuringBirth(process.StartIdentity, before.ModTime()) {
+		return "", "invalid"
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil || !os.SameFile(before, opened) {
-		return ""
+	if err != nil {
+		return "", ""
+	}
+	if !os.SameFile(before, opened) {
+		return "", "changed"
 	}
 	data, err := io.ReadAll(io.LimitReader(file, (64<<10)+1))
-	if err != nil || int64(len(data)) != before.Size() {
-		return ""
+	if err != nil {
+		return "", ""
 	}
 	after, err := os.Stat(path)
-	if err != nil || !os.SameFile(before, after) || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
-		return ""
+	if os.IsNotExist(err) {
+		return "", "missing"
+	}
+	if err != nil {
+		return "", ""
+	}
+	if int64(len(data)) != before.Size() || !os.SameFile(before, after) || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return "", "changed"
 	}
 	var record struct {
 		PID processinfo.PID `json:"pid"`
 		ID  string          `json:"sessionId"`
 	}
-	if json.Unmarshal(data, &record) != nil || record.PID != pid {
+	if json.Unmarshal(data, &record) == nil && record.PID == pid {
+		if id := strings.ToLower(record.ID); api.ValidUUID(id) {
+			return id, id
+		}
+	}
+	digest := sha256.Sum256(data)
+	return "", hex.EncodeToString(digest[:])
+}
+
+// ClaudeRegistryPath identifies the exact record to reread on a metadata change.
+func ClaudeRegistryPath(environment map[string]string, pid processinfo.PID) string {
+	home := environmentHome(ProviderClaude, environment)
+	if home == "" || pid <= 0 {
 		return ""
 	}
-	id := strings.ToLower(record.ID)
-	if !api.ValidUUID(id) {
-		return ""
-	}
-	return id
+	return filepath.Join(home, "sessions", strconv.Itoa(int(pid))+".json")
 }
 
 var claudeProjectPunctuation = regexp.MustCompile("[^a-zA-Z0-9]")

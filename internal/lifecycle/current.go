@@ -11,9 +11,15 @@ import (
 
 var ErrCurrentChanged = errors.New("current inventory changed during observation")
 
+type LiveRow struct {
+	api.CurrentRow
+	Target api.LiveTarget
+	Phase  string
+}
+
 // ReconcileCurrentNative publishes exact observed rows from one uninterrupted
 // sample. Absence from a sample supplies no exit proof.
-func (s *Store) ReconcileCurrentNative(ctx context.Context, previous uint64, observations []api.CurrentRow) error {
+func (s *Store) ReconcileCurrentNative(ctx context.Context, previous uint64, observations []LiveRow) error {
 	err := closeTx(ctx, s.db, func(tx *sql.Tx) error {
 		var revision uint64
 		if err := tx.QueryRowContext(ctx, "SELECT view_revision FROM meta WHERE singleton=1").Scan(&revision); err != nil {

@@ -27,6 +27,7 @@ type LaunchRuntime interface {
 	CreateLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit, sessions.TerminalInput) (sessions.ObservedSession, error)
 	ObserveLifecycleTerminalDisplay(context.Context, sessions.LifecycleLaunchPermit) (api.OwnedBinding, sessions.Session, error)
 	PrepareLifecycleAgent(context.Context, api.StoreIncarnation, string, api.AgentLaunchRequest, bool, bool) (sessions.LifecycleLaunchPermit, error)
+	PrepareRecoveryAgent(context.Context, api.OperationKey, string, api.LaunchMode, api.AgentConversation, string, sessions.RecoveryLaunchSettings) (sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, error)
 	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
 	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch, string) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
@@ -50,6 +51,7 @@ type launchSelection struct {
 	saved     *api.SavedAddress
 	admission *api.ChildAdmission
 	original  api.OperationKey
+	choice    *api.ResolveRecoveryCreate
 	label     group.Label
 }
 
@@ -96,6 +98,8 @@ func selectCreate(command api.CreateCommand) (launchSelection, error) {
 		}
 		s.original, s.saved = c.Prior, &c.Expected
 		s.options = api.AgentLaunchRequest{RunAs: c.RunAs}
+	case api.ResolveRecoveryCreate:
+		s.saved, s.choice = &c.Saved, &c
 	default:
 		return s, ErrLaunchCommand
 	}
@@ -236,7 +240,7 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	if _, aside := command.(api.AsideCreate); aside {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
-	receipt, err := s.put(ctx, owner, assignmentCaller, key, command, admit, nil, nil)
+	receipt, err := s.put(ctx, owner, assignmentCaller, key, command, admit, nil, nil, nil)
 	if err != nil {
 		return receipt, err
 	}
@@ -255,6 +259,8 @@ func (s LaunchService) presentLaunch(ctx context.Context, command api.CreateComm
 		selected = cmd.Saved.Conversation
 	case api.ExactResumeCreate:
 		selected = cmd.Expected.Conversation
+	case api.ResolveRecoveryCreate:
+		selected = cmd.Saved.Conversation
 	default:
 		return receipt
 	}
@@ -270,7 +276,7 @@ func (s LaunchService) PutReviewedShell(ctx context.Context, owner string, key a
 	if check == nil {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
-	return s.put(ctx, owner, "", key, api.ShellCreate{CWD: cwd}, check, nil, check)
+	return s.put(ctx, owner, "", key, api.ShellCreate{CWD: cwd}, check, nil, check, nil)
 }
 
 type AsideFork struct {
@@ -285,14 +291,14 @@ func (s LaunchService) PutAside(ctx context.Context, key api.OperationKey, comma
 	if command.Launch.SideChatFrom != nil && !command.Launch.Setup.EmptyFork && fork == nil {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
-	return s.put(ctx, asideLaunchOwner, "", key, command, nil, fork, nil)
+	return s.put(ctx, asideLaunchOwner, "", key, command, nil, fork, nil, nil)
 }
 
 func (s LaunchService) GetAside(ctx context.Context, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
 	return s.Get(ctx, asideLaunchOwner, key)
 }
 
-func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand, admit func(context.Context) error, fork func(context.Context) AsideFork, beforeBirth func(context.Context) error) (api.LifecycleLaunchReceipt, error) {
+func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand, admit func(context.Context) error, fork func(context.Context) AsideFork, beforeBirth func(context.Context) error, managed *ManagedRecoveryLoss) (api.LifecycleLaunchReceipt, error) {
 	if !key.Valid() || owner == "" {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
@@ -374,7 +380,13 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	var permit sessions.LifecycleLaunchPermit
 	var predecessor api.InstanceID
 	var nativeOriginal bool
-	if selected.shell != nil {
+	var choice *recoveryAdmission
+	if selected.choice != nil {
+		var slot recoverySession
+		auto := owner == backgroundLaunchOwner
+		slot, permit, selected.options, err = s.prepareRecoveryChoice(ctx, key, record.generation.String, *selected.choice, auto, managed)
+		choice = &recoveryAdmission{slot: slot, auto: auto, managed: managed}
+	} else if selected.shell != nil {
 		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, key.Incarnation, record.generation.String)
 		permit.Background = owner == backgroundLaunchOwner
 		if err == nil && selected.source != nil {
@@ -448,12 +460,15 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 			return api.LifecycleLaunchReceipt{}, err
 		}
 	}
-	won, err := s.arm(ctx, key, record.instance, permit, selected.admission, released)
+	won, err := s.arm(ctx, key, record.instance, permit, selected.admission, released, choice)
+	if choice != nil && (errors.Is(err, ErrFamilyChanged) || errors.Is(err, errRecoverySessionChanged) || errors.Is(err, ErrBinding)) {
+		return s.refuseReservation(ctx, key, record, nil, "the recovery session or its writer changed")
+	}
 	if selected.source != nil && (errors.Is(err, ErrBinding) || errors.Is(err, ErrFamilyPending)) {
 		return s.refuseReservation(ctx, key, record, selected.admission, "the source session changed or is closing")
 	}
 	if errors.Is(err, ErrWriterClaim) {
-		if selected.saved != nil && selected.admission == nil && (selected.original == (api.OperationKey{}) || predecessor != "" || nativeOriginal) {
+		if choice == nil && selected.saved != nil && selected.admission == nil && (selected.original == (api.OperationKey{}) || predecessor != "" || nativeOriginal) {
 			receipt, err := s.reuseWriter(ctx, key, record, permit, selected.options, predecessor)
 			if !errors.Is(err, ErrWriterClaim) && !errors.Is(err, ErrFamilyPending) {
 				return receipt, err
@@ -466,6 +481,9 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	}
 	if !won {
 		return s.Get(ctx, owner, key)
+	}
+	if choice != nil {
+		s.Store.publishCurrent(ctx)
 	}
 	effect, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
@@ -547,7 +565,7 @@ func (s LaunchService) reuseWriter(ctx context.Context, key api.OperationKey, re
 	return receipt, nil
 }
 
-func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission, released *releasedCodexWriter) (won bool, result error) {
+func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission, released *releasedCodexWriter, choice *recoveryAdmission) (won bool, result error) {
 	encoded, err := api.EncodeJSON(permit)
 	if err != nil {
 		return false, err
@@ -555,6 +573,15 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 	result = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 			return err
+		}
+		if choice != nil {
+			var reserved bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operation WHERE incarnation=? AND id=? AND phase='reserved')`, key.Incarnation, key.ID).Scan(&reserved); err != nil || !reserved {
+				return err
+			}
+			if err := s.Store.admitRecoveryLaunch(ctx, tx, key, *choice, id, permit); err != nil {
+				return err
+			}
 		}
 		if source := permit.Source; source != nil {
 			want, err := api.EncodeSessionBinding(source.Binding)
@@ -587,6 +614,18 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 		}
 		if released != nil {
 			if err := released.retire(ctx, tx, *permit.Conversation, permit.NativeThread); err != nil {
+				return err
+			}
+			// An ordinary exact reopen only moves an existing slot when it
+			// is still that slot's known conversation. Other intents stay.
+			slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+
+				" WHERE instance=? AND app_thread=? AND native_thread=? AND close_id IS NULL",
+				released.instance, permit.Conversation.Thread, permit.NativeThread))
+			if err == nil {
+				if err := bindRecoveryInstance(ctx, tx, slot, id); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
@@ -884,9 +923,20 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE instance SET phase=?,binding=?,name=?,group_name=?,workspace=?,observed_at=? WHERE id=?`,
-			phase, binding, display.name, display.group, display.workspace, time.Now().UnixMilli(), instance); err != nil {
+		var exit any
+		if phase == "refused" && permit.RecoverySettings != nil {
+			// The effect owner proved revocation. The refusal receipt
+			// remains immutable, while this instance holds no custody.
+			phase, exit = "ended", "recovery_dispatch_revoked/"+key.String()
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE instance SET phase=?,binding=?,name=?,group_name=?,workspace=?,observed_at=?,exit_proof=coalesce(?,exit_proof) WHERE id=?`,
+			phase, binding, display.name, display.group, display.workspace, time.Now().UnixMilli(), exit, instance); err != nil {
 			return err
+		}
+		if receipt.Target != nil {
+			if err := s.Store.recordRecoveryOpen(ctx, tx, instance, display.workspace, effect); err != nil {
+				return err
+			}
 		}
 		if a := permit.Admission; a != nil {
 			disposition := string(receipt.Phase)

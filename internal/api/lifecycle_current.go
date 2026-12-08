@@ -1,10 +1,17 @@
 package api
 
-import "time"
+import (
+	"errors"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+)
 
 const (
-	CurrentPageRows  = 128
-	CurrentPageBytes = 1 << 20
+	CurrentProtocolHeader = "X-Skid-Current"
+	CurrentProtocol       = "current/2"
+	CurrentPageRows       = 128
+	CurrentPageBytes      = 1 << 20
 )
 
 type CurrentRevision struct {
@@ -12,27 +19,61 @@ type CurrentRevision struct {
 	Revision uint64 `json:"revision"`
 }
 
-// CurrentRow is a last observation. Its target still requires exact admission.
+// CurrentRow describes one open-intent slot. Only an open state carries a live action.
 type CurrentRow struct {
-	Target           LiveTarget      `json:"target"`
-	Name             string          `json:"name"`
-	Group            string          `json:"group,omitempty"`
-	Workspace        string          `json:"workspace,omitempty"`
-	Status           *TerminalStatus `json:"status,omitempty"`
-	ObservedAt       time.Time       `json:"observed_at"`
-	Display          *Session        `json:"display,omitempty"` // cached metadata, never an admission witness
-	ManagedAgent     *Agent          `json:"agent,omitempty"`   // observed writer, outside the durable display
-	Parent           *LiveTarget     `json:"parent,omitempty"`
-	ParentRevision   string          `json:"parentRevision,omitempty"`
-	ParentUnresolved bool            `json:"parentUnresolved,omitempty"`
+	Slot             RecoverySlotRef      `json:"slot" required:"true"`
+	State            RecoveryCurrentState `json:"state" required:"true"`
+	Scope            *RecoveryScope       `json:"scope,omitempty"`
+	Name             string               `json:"name" required:"true"`
+	Group            string               `json:"group,omitempty"`
+	Workspace        string               `json:"workspace,omitempty"`
+	Status           *TerminalStatus      `json:"status,omitempty"`
+	ObservedAt       time.Time            `json:"observed_at" required:"true"`
+	Display          *Session             `json:"display,omitempty"` // cached metadata, never an admission witness
+	ManagedAgent     *Agent               `json:"agent,omitempty"`   // observed writer, outside the durable display
+	Parent           *LiveTarget          `json:"parent,omitempty"`
+	ParentRevision   string               `json:"parentRevision,omitempty"`
+	ParentUnresolved bool                 `json:"parentUnresolved,omitempty"`
+}
+
+type currentRowWire CurrentRow
+
+func (r CurrentRow) Valid() bool {
+	if !r.Slot.Valid() || !r.State.Valid() || r.ObservedAt.IsZero() || r.Scope != nil && !r.Scope.Valid() {
+		return false
+	}
+	if r.State.Kind == "open" {
+		return true
+	}
+	return r.Display == nil && r.ManagedAgent == nil && r.Parent == nil && r.ParentRevision == "" && !r.ParentUnresolved && r.Status == nil
+}
+
+func (r CurrentRow) MarshalJSON() ([]byte, error) {
+	if !r.Valid() {
+		return nil, errors.New("invalid current recovery row")
+	}
+	return EncodeJSON(currentRowWire(r))
+}
+
+func (r *CurrentRow) UnmarshalJSON(data []byte) error {
+	var wire currentRowWire
+	if err := strictjson.Decode(data, &wire); err != nil {
+		return err
+	}
+	if !CurrentRow(wire).Valid() {
+		return errors.New("invalid current recovery row")
+	}
+	*r = CurrentRow(wire)
+	return nil
 }
 
 type CurrentPage struct {
 	CurrentRevision
-	ObservedAt time.Time         `json:"observed_at"`
-	ExpiresAt  time.Time         `json:"expires_at"`
-	Rows       []CurrentRow      `json:"rows"`
-	Next       string            `json:"next,omitempty"`
-	Authority  *HostCapabilities `json:"authority,omitempty"` // first page only
-	Profiles   []Profile         `json:"profiles,omitempty"`  // loaded host settings, first page only
+	CurrentProtocol string            `json:"currentProtocol,omitempty"` // first page
+	ObservedAt      time.Time         `json:"observed_at"`
+	ExpiresAt       time.Time         `json:"expires_at"`
+	Rows            []CurrentRow      `json:"rows"`
+	Next            string            `json:"next,omitempty"`
+	Authority       *HostCapabilities `json:"authority,omitempty"` // first page only
+	Profiles        []Profile         `json:"profiles,omitempty"`  // loaded host settings, first page only
 }

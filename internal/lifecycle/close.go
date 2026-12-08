@@ -17,6 +17,8 @@ func validClose(c api.CloseCommand) bool {
 		return c.Target != nil && c.Target.Valid() && validCloseMode(*c.Target, c.Mode) && c.Plan == "" && c.Digest == ""
 	case "confirm":
 		return c.Target == nil && c.Mode == "" && api.ValidUUID(c.Plan) && api.ValidSHA256(c.Digest)
+	case api.DiscardRecovery:
+		return c.Pending != nil && c.Pending.Valid()
 	}
 	return false
 }
@@ -140,6 +142,18 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			}
 			return insertClose(ctx, tx, key, owner, request, "", r)
 		}
+		if cmd.Pending != nil {
+			r = api.LifecycleCloseResult{Phase: "closed", Reason: "recovery_discarded"}
+			if err := insertClose(ctx, tx, key, owner, request, "", r); err != nil {
+				return err
+			}
+			err := closeRecoverySession(ctx, tx, *cmd.Pending, key)
+			if !errors.Is(err, errRecoverySessionChanged) {
+				return err
+			}
+			r = api.LifecycleCloseResult{Phase: "refused", Reason: "recovery_changed_or_custody_unsettled"}
+			return updateClose(ctx, tx, key, r)
+		}
 		id := cmd.Target.Address.Instance
 		node, err := s.family(ctx, tx, *cmd.Target)
 		if err == nil {
@@ -189,10 +203,16 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		if r.Phase == "refused" {
 			id = ""
 		}
-		return insertClose(ctx, tx, key, owner, request, id, r)
+		if err := insertClose(ctx, tx, key, owner, request, id, r); err != nil || !dispatch {
+			return err
+		}
+		return advanceRecoveryClose(ctx, tx, id, key, "closing")
 	})
 	if err != nil {
 		return r, err
+	}
+	if dispatch || cmd.Pending != nil && !replay {
+		s.Store.publishCurrent(ctx)
 	}
 	if preview != nil {
 		plan, previewErr := s.preview(ctx, key, *preview, cmd.RunAs)
@@ -247,7 +267,10 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			return err
 		}
 		r = result
-		return updateClose(ctx, tx, key, r)
+		if err := updateClose(ctx, tx, key, r); err != nil {
+			return err
+		}
+		return advanceRecoveryClose(ctx, tx, cmd.Target.Address.Instance, key, r.Phase)
 	})
 	if err == nil {
 		s.Store.publishCurrent(ctx)
@@ -382,7 +405,10 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 		if err != nil {
 			return err
 		}
-		return updateClose(ctx, tx, key, prior)
+		if err := updateClose(ctx, tx, key, prior); err != nil {
+			return err
+		}
+		return advanceRecoveryClose(ctx, tx, cmd.Target.Address.Instance, key, prior.Phase)
 	})
 	if errors.Is(err, ErrGated) {
 		return prior, nil
@@ -391,4 +417,24 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 		s.Store.publishCurrent(ctx)
 	}
 	return prior, err
+}
+
+func advanceRecoveryClose(ctx context.Context, tx *sql.Tx, id api.InstanceID, key api.OperationKey, phase string) error {
+	if phase != "closing" && phase != "refused" {
+		return nil
+	}
+	slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+" WHERE instance=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if phase == "closing" {
+		return closeRecoverySession(ctx, tx, slot.RecoverySlotRef, key)
+	}
+	if slot.Close != key || slot.MemberRoot != "" {
+		return nil
+	}
+	return restoreRefusedRecoveryClose(ctx, tx, slot.RecoverySlotRef, key)
 }

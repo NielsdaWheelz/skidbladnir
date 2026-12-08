@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"fmt"
 	"image/color"
 	"slices"
 	"strconv"
@@ -512,6 +513,9 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 func (m *model) header(room int) line {
 	if m.view.kind == viewResume {
 		title := "agent history"
+		if m.savedBrowser.recovery != nil {
+			title = "choose a conversation"
+		}
 		if label, ok := m.savedGroup(); ok {
 			title += " · " + fleetview.GroupHeading(label)
 		}
@@ -553,6 +557,20 @@ func (m *model) header(room int) line {
 			}
 		case viewAll:
 			option.fixed = "all"
+			if view == m.view {
+				var chats, shells, outstanding int
+				for _, p := range m.peers {
+					if p.OK && p.Current != nil {
+						c := p.CurrentCounts()
+						chats += c.Chats
+						shells += c.Shells
+						outstanding += c.Outstanding
+					}
+				}
+				if chats+shells+outstanding > 0 {
+					option.fixed += fmt.Sprintf(" · %d chats · %d shells · %d outstanding", chats, shells, outstanding)
+				}
+			}
 		case viewGroup:
 			if view.label.IsUnassigned() {
 				option.fixed = "unassigned"
@@ -838,7 +856,7 @@ func (m *model) emptyTable() string {
 	}
 	total, partial := 0, false
 	for _, peer := range m.peers {
-		total += len(peer.Sessions)
+		total += len(peer.Sessions) + len(peer.Pending)
 		partial = partial || !peer.OK
 	}
 	if total == 0 && !partial {

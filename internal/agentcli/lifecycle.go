@@ -160,6 +160,9 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 	}
 	if close, valid := value.(api.LifecycleCloseResult); valid && failure == nil {
 		message = close.Phase
+		if close.Reason != "" {
+			message += " · " + strings.ReplaceAll(close.Reason, "_", " ")
+		}
 		if close.Effect != nil && close.Effect.Reason == "native_drain_unverified" {
 			message = "provider retirement unverified"
 		} else if close.Effect != nil && close.Effect.Reason != "" {

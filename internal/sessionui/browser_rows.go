@@ -16,6 +16,7 @@ const (
 	browserPending
 	browserSource
 	browserDraft
+	browserRecovery
 )
 
 // The same displayed name can belong to another account, writer, work item or shell.
@@ -26,11 +27,13 @@ type browserRowKey struct {
 	actor     api.PeerForeground
 	scope     retainedScope
 	id, epoch string
+	slot      api.RecoverySessionID
 }
 
 type browserRow struct {
 	key                            browserRowKey
 	owner                          *fleetclient.Row
+	recovery                       *api.CurrentRow
 	saved                          *retainedSelection
 	target                         api.ReviewTarget
 	workID                         string
@@ -42,6 +45,9 @@ type browserRow struct {
 
 func sessionBrowserRow(row *fleetclient.Row) browserRow {
 	key := browserRowKey{kind: browserSession, ref: row.Session.Ref.Reference}
+	if row.Session.Slot != nil {
+		key.slot = row.Session.Slot.SessionID
+	}
 	if managedSession(row.Session) {
 		a := row.Session.Agent
 		key.actor = api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}

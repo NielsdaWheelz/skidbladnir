@@ -14,6 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
@@ -33,6 +34,22 @@ type restartSettings struct {
 	path          string
 	encoded       []byte
 	adoptDetached bool
+}
+
+func (i *installer) prepareRuntimeRestart(ctx context.Context, config sessions.Config, before tmux.ServerObservation, present, predecessor bool) (*sessions.RuntimeRestart, error) {
+	if predecessor {
+		return sessions.PrepareRuntimeRestart(ctx, config, before, present, nil)
+	}
+	local, err := fleet.ReadLocal(i.dirs.State)
+	if err != nil {
+		return nil, err
+	}
+	store, err := lifecycle.Open(ctx, i.dirs.State, local.Machine, local.DeviceID, local.LifecycleGeneration)
+	if err != nil {
+		return nil, err
+	}
+	restart, err := sessions.PrepareRuntimeRestart(ctx, config, before, present, store.PlannedWorkerRecovery)
+	return restart, errors.Join(err, store.Close())
 }
 
 func inspectRestartSelection(ctx context.Context) (restartSelection, error) {
@@ -179,7 +196,7 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		return nil, &ActionRequired{errors.Join(blockers...)}
 	}
 	if prepareCheckpoint {
-		if err := manager.PreparePredecessorCheckpoint(rows); err != nil {
+		if err := manager.CheckPredecessorCheckpoint(rows); err != nil {
 			return nil, &ActionRequired{err}
 		}
 	}

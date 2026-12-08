@@ -115,7 +115,7 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 	}
 	// The local tmux birth marker can be the only copy of a live child's
 	// inbound edge. A missing node in the on-disk ledger is no negative proof.
-	_, rows, err := s.ReadCurrent(ctx)
+	_, rows, err := s.ReadLiveRows(ctx)
 	if err != nil {
 		return err
 	}

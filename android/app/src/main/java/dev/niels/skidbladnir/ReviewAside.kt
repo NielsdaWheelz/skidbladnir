@@ -476,7 +476,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             binding.account != setup.word("account") || receipt.word("readyEpoch")?.let { it != binding.epoch } == true) {
             throw ReviewCallFailure(null, "Child binding differs from the launch receipt")
         }
-        return currentDisplay(LifecycleCurrentRow(live, "child"))?.let { SessionTarget(host, it.copy(lifecycleTargets = listOf(live))) }
+        return currentDisplay(live, "child")?.let { SessionTarget(host, it.copy(lifecycleTargets = listOf(live))) }
     }
 
     private suspend fun bind(turn: JsonObject, manifest: JsonObject?, setup: JsonObject, host: MachineHandle): JsonObject {

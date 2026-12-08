@@ -107,15 +107,9 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || pid != 0 && !processinfo.SameMappedImage(pid, info) {
 		return ""
 	}
-	cache := &m.codexImages
-	cache.Lock()
-	for _, file := range cache.files {
-		if file.info != nil && os.SameFile(file.info, info) && file.info.ModTime() == info.ModTime() && file.info.Size() == info.Size() {
-			cache.Unlock()
-			return file.digest
-		}
+	if digest := m.cachedCodexImage(info); digest != "" {
+		return digest
 	}
-	cache.Unlock()
 	// Process enumeration also sees unrelated programs named codex. Only run
 	// the configured executable or a sibling from its standalone installer.
 	if pid != 0 && !installedCodexImage(path, info) {
@@ -133,11 +127,24 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 		return ""
 	}
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
+	cache := &m.codexImages
 	cache.Lock()
 	cache.files[cache.next].info, cache.files[cache.next].digest = info, digest
 	cache.next = (cache.next + 1) % len(cache.files)
 	cache.Unlock()
 	return digest
+}
+
+func (m *Manager) cachedCodexImage(info os.FileInfo) string {
+	cache := &m.codexImages
+	cache.Lock()
+	defer cache.Unlock()
+	for _, file := range cache.files {
+		if file.info != nil && os.SameFile(file.info, info) && file.info.ModTime() == info.ModTime() && file.info.Size() == info.Size() {
+			return file.digest
+		}
+	}
+	return ""
 }
 
 func installedCodexImage(path string, info os.FileInfo) bool {

@@ -353,8 +353,7 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
         val target = receipt.target ?: return unresolved()
             val name = if (prior != null) checkNotNull(selected).title
                 else draft.optionalTmuxName.ifBlank { (draft.launch as? LaunchChoice.Agent)?.profile?.encoded ?: "shell" }
-        val row = LifecycleCurrentRow(target, name, group = draft.group?.text, workspace = draft.cwd)
-        val display = currentDisplay(row) ?: return unresolved()
+        val display = currentDisplay(target, name, group = draft.group?.text, workspace = draft.cwd) ?: return unresolved()
         val notice = if (existing) "The conversation is already open." else warning
         return GatewayResult.Success(CreatedChild(display.copy(lifecycleTargets = listOf(target)), notice))
     }
@@ -410,7 +409,7 @@ internal suspend fun GatewayClient.runReviewedShell(
                 target.address.enrollment == source.address.enrollment && target.binding is LifecycleBinding.Owned)
             val terminal = if (!receipt.historical && !receipt.paused && birth?.phase == "opened") {
                 require(target != null)
-                currentDisplay(LifecycleCurrentRow(target, "terminal", workspace = run.block.checkout))?.copy(lifecycleTargets = listOf(target))
+                currentDisplay(target, "terminal", workspace = run.block.checkout)?.copy(lifecycleTargets = listOf(target))
             } else null
             if (receipt.input == "sent" && terminal != null) ReviewedShell.Sent(terminal)
             else ReviewedShell.Status(receipt.input, birth?.phase, receipt.reason ?: birth?.reason, receipt.historical, terminal, receipt.paused)
@@ -544,4 +543,34 @@ internal class CloseActions {
         details.add(0, CloseDetail(++nextId, close.target.lifetime, close.target.session.tmuxName,
             close.machine.label.text, close.terminalOnly, lines))
     }
+}
+
+@Serializable private data class PendingCloseResult(val phase: String, val reason: String)
+internal suspend fun GatewayClient.changeRecovery(
+    credential: MachineCredential, authority: LifecycleAuthority, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?,
+): GatewayResult<String> {
+    val result = buildJsonObject {
+        if (conversation == null) {
+            put("kind", "discard_recovery")
+            put("sessionId", slot.sessionId)
+            put("expectedRevision", slot.revision)
+        } else {
+            put("kind", "resolve_recovery")
+            put("value", buildJsonObject {
+                put("sessionId", slot.sessionId)
+                put("expectedRevision", slot.revision)
+                put("saved", productJson.encodeToJsonElement(LifecycleSavedAddress.serializer(), LifecycleSavedAddress(authority.enrollment, authority.host, conversation)))
+            })
+        }
+    }.toString()
+    return if (conversation == null) call(credential, "PUT", listOf("v2", "closes", key.toString()), result, null, { raw ->
+        val close = productJson.decodeFromString<PendingCloseResult>(raw)
+        require(close.phase in setOf("closed", "refused"))
+        close.reason.replace('_', ' ')
+    }) else call(credential, "PUT", listOf("v2", "launches", key.toString()), result, null, { raw ->
+        val launch = productJson.decodeFromString<LifecycleLaunchReceipt>(raw)
+        require(launch.operation == key && (launch.target == null || launch.target.address.host == authority.host && launch.target.address.enrollment == authority.enrollment))
+        if (launch.phase == "opened") { require(launch.target != null); "Conversation reopened" }
+        else launch.reason?.replace('_', ' ') ?: "Reopening…"
+    }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
 }
