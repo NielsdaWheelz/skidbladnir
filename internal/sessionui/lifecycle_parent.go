@@ -154,7 +154,7 @@ func (m *model) sendParentEditor(e *parentEditor, abort bool) tea.Cmd {
 		var r api.ReparentReceipt
 		var err error
 		if abort {
-			r, err = client.AbortReparent(ctx, hub, k)
+			r, err = client.AbortReparent(ctx, k, request)
 		} else {
 			r, err = client.LifecycleReparent(ctx, hub, k, request)
 		}

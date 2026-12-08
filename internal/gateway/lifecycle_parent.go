@@ -3,10 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"net/http"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 )
 
@@ -93,19 +93,15 @@ func (g *Gateway) abortParentEdit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	if _, ok := decodeJSON[struct{}](w, r); !ok {
+	req, ok := decodeJSON[api.ReparentRequest](w, r)
+	if !ok {
 		return
 	}
-	old, err := g.lifecycle.ParentGrant(r.Context(), k)
-	if err != nil {
-		writeLifecycleError(w, err)
+	if !g.ownsParent(req) {
+		writeLifecycleError(w, lifecycle.ErrFamilyChanged)
 		return
 	}
-	if !g.ownsParent(old.Request) || old.Historical {
-		writeLifecycleError(w, lifecycle.ErrIncarnation)
-		return
-	}
-	result, err := g.lifecycle.AbortReparent(r.Context(), k, g)
+	result, err := g.lifecycle.AbortReparent(r.Context(), k, req, g)
 	replyLifecycle(w, result, err)
 }
 func (g *Gateway) participateParentEdit(w http.ResponseWriter, r *http.Request) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -47,12 +48,8 @@ func (c *Client) LifecycleReparent(ctx context.Context, h api.HostCapabilities, 
 		return api.ReparentReceipt{}, errors.New("invalid parent edit")
 	}
 	r, err := lifecycleJSON[api.ReparentReceipt](ctx, c, h.Host, h.Enrollment, http.MethodPut, "/v2/parent-edits/"+k.String(), request)
-	if err == nil {
-		a, _ := api.EncodeJSON(r.Request)
-		b, _ := api.EncodeJSON(request)
-		if string(a) != string(b) {
-			return r, errors.New("parent edit receipt changed")
-		}
+	if err == nil && !reflect.DeepEqual(r.Request, request) {
+		return r, errors.New("parent edit receipt changed")
 	}
 	return parentReceipt(r, h, k, err)
 }
@@ -64,9 +61,14 @@ func (c *Client) ActiveReparent(ctx context.Context, h api.HostCapabilities) (ap
 	r, err := lifecycleCall[api.ReparentReceipt](ctx, c, h.Host, h.Enrollment, http.MethodGet, "/v2/parent-edits/active", nil)
 	return parentReceipt(r, h, r.Operation, err)
 }
-func (c *Client) AbortReparent(ctx context.Context, h api.HostCapabilities, k api.OperationKey) (api.ReparentReceipt, error) {
-	r, err := lifecycleJSON[api.ReparentReceipt](ctx, c, h.Host, h.Enrollment, http.MethodPut, "/v2/parent-edits/"+k.String()+"/abort", struct{}{})
-	return parentReceipt(r, h, k, err)
+func (c *Client) AbortReparent(ctx context.Context, k api.OperationKey, request api.ReparentRequest) (api.ReparentReceipt, error) {
+	h := request.Hub
+	r, err := lifecycleJSON[api.ReparentReceipt](ctx, c, h.Host, h.Enrollment, http.MethodPut, "/v2/parent-edits/"+k.String()+"/abort", request)
+	r, err = parentReceipt(r, h, k, err)
+	if err == nil && !reflect.DeepEqual(r.Request, request) {
+		return r, errors.New("parent edit receipt changed")
+	}
+	return r, err
 }
 
 func (c *Client) DeliverReparent(ctx context.Context, q api.ReparentParticipant) (api.ReparentAck, error) {

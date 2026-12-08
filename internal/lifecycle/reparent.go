@@ -88,28 +88,36 @@ func (s *Store) RunReparent(ctx context.Context, k api.OperationKey, request api
 	return s.driveReparent(ctx, k, peers)
 }
 
-func (s *Store) AbortReparent(ctx context.Context, k api.OperationKey, peers ReparentPeers) (api.ReparentReceipt, error) {
-	for {
-		r, err := s.ParentGrant(ctx, k)
-		if err != nil {
-			return r, err
+func (s *Store) AbortReparent(ctx context.Context, k api.OperationKey, r api.ReparentRequest, peers ReparentPeers) (api.ReparentReceipt, error) {
+	if !k.Valid() || !r.Valid() || r.Hub != s.Capabilities() {
+		return api.ReparentReceipt{}, ErrFamilyChanged
+	}
+	request, err := api.EncodeJSON(r)
+	if err != nil {
+		return api.ReparentReceipt{}, err
+	}
+	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := s.checkMutation(ctx, tx, k.Incarnation); err != nil {
+			return err
 		}
-		if r.Historical {
-			return r, ErrIncarnation
+		if _, err := tx.ExecContext(ctx, `INSERT INTO parent_grant(op,request,phase,reason) VALUES(?,?,'aborted','canceled')
+			ON CONFLICT(op) DO NOTHING`, k.String(), request); err != nil {
+			return err
 		}
-		next := ""
-		switch r.Phase {
-		case "checking":
-			next = "aborted"
-		case "preparing":
-			next = "aborting"
+		var stored []byte
+		if err := tx.QueryRowContext(ctx, "SELECT request FROM parent_grant WHERE op=?", k.String()).Scan(&stored); err != nil {
+			return err
 		}
-		if next == "" {
-			break
+		if string(stored) != string(request) {
+			return ErrCloseConflict
 		}
-		if err := s.grantPhase(ctx, r, next, "canceled"); err != nil {
-			return r, err
-		}
+		_, err := tx.ExecContext(ctx, `UPDATE parent_grant
+			SET phase=CASE phase WHEN 'checking' THEN 'aborted' ELSE 'aborting' END, reason='canceled'
+			WHERE op=? AND phase IN ('checking','preparing')`, k.String())
+		return err
+	})
+	if err != nil {
+		return api.ReparentReceipt{}, err
 	}
 	return s.driveReparent(ctx, k, peers)
 }
