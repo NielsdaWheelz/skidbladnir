@@ -2,7 +2,9 @@ package fleetclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -91,17 +93,34 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	caps := authority.HostCapabilities
 	request = request.withLaunchEnrollment(authority)
 	request.ID = (api.OperationKey{Incarnation: caps.StoreIncarnation, ID: newActionID()}).String()
-	if request.Interface == api.LaunchNative && request.Interactive && request.Text != "" {
+	if request.Interface == api.LaunchNative && request.Interactive {
 		request.FirstInputID = api.WorkflowID("native first input", request.ID)
 	}
 	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: request.ID, Creation: "not_sent", Prompt: "not_requested"}
-	if request.Text != "" {
+	if request.Text != "" || request.FirstInputID != "" {
 		value.Prompt, value.InputID = "not_sent", request.FirstInputID
 	}
 	text, included, failure := client.withReplyAddress(ctx, request)
 	if failure != nil {
 		value.Failure = failure
 		return success(value)
+	}
+	var firstBody []byte
+	var firstDigest string
+	if request.FirstInputID != "" {
+		if !api.ValidNativeFirstInputText(request.Text) || included && !api.ValidNativeFirstInputText(text) {
+			value.Failure = Failed("native_first_input_refused", "not_sent").Error
+			value.Failure.Message = "use a native prompt without commands, surrounding whitespace or control characters"
+			return success(value)
+		}
+		firstBody, err = api.EncodeJSON(struct {
+			Text string `json:"text"`
+		}{text})
+		if err != nil || len(firstBody) > api.PromptWireLimit {
+			value.Failure = Failed("input_limit", "not_sent").Error
+			return success(value)
+		}
+		firstDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	}
 	launch := client.launchAt(ctx, caps, request)
 	if !launch.OK {
@@ -162,7 +181,7 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		value.Terminal = &opened
 	}
 	if request.FirstInputID != "" {
-		return client.sendNativeFirstInput(ctx, birth, value, text, included)
+		return client.sendNativeFirstInput(ctx, birth, value, firstBody, firstDigest, included)
 	}
 	if request.Text == "" && value.Terminal != nil {
 		return success(value)

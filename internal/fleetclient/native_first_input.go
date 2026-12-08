@@ -2,8 +2,6 @@ package fleetclient
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -11,7 +9,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
-func (c *Client) nativeFirstInput(ctx context.Context, live api.LiveTarget, key api.OperationKey, text *string) (api.NativeFirstInputReceipt, *Failure) {
+func (c *Client) nativeFirstInput(ctx context.Context, live api.LiveTarget, key api.OperationKey, body []byte) (api.NativeFirstInputReceipt, *Failure) {
 	var receipt api.NativeFirstInputReceipt
 	encoded, err := api.EncodeLifecycleReference(live)
 	if err != nil || !key.Valid() {
@@ -28,15 +26,8 @@ func (c *Client) nativeFirstInput(ctx context.Context, live api.LiveTarget, key 
 		method: http.MethodGet, status: http.StatusOK,
 		path: "/v2/instances/" + string(live.Address.Instance) + "/native-first-inputs/" + key.String(),
 	}
-	var body []byte
-	if text != nil {
+	if body != nil {
 		route.method, route.write = http.MethodPut, true
-		body, err = api.EncodeJSON(struct {
-			Text string `json:"text"`
-		}{*text})
-		if err != nil || len(body) > api.PromptWireLimit {
-			return receipt, Failed("input_limit", "not_sent").Error
-		}
 	}
 	data, failure := c.exchangeBound(ctx, host, "native-first-input", route, body, api.RequestBodyLimit, encoded)
 	if failure != nil {
@@ -55,20 +46,18 @@ func (c *Client) nativeFirstInput(ctx context.Context, live api.LiveTarget, key 
 	}
 }
 
-func (c *Client) sendNativeFirstInput(ctx context.Context, birth ManagedLaunch, value StartResult, text string, included bool) Result {
+func (c *Client) sendNativeFirstInput(ctx context.Context, birth ManagedLaunch, value StartResult, body []byte, digest string, included bool) Result {
 	if birth.Live == nil || birth.FirstInputID != value.InputID {
 		value.Failure = Failed("SessionIdentityMismatch", "not_sent").Error
 		return success(value)
 	}
 	key := api.OperationKey{Incarnation: birth.Operation.Incarnation, ID: value.InputID}
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	value.ReplyAddressIncluded = &included
-	write := &text
 	for {
-		receipt, failure := c.nativeFirstInput(ctx, *birth.Live, key, write)
+		receipt, failure := c.nativeFirstInput(ctx, *birth.Live, key, body)
 		if failure != nil {
 			value.Failure = failure
-			if failure.Dispatch != "not_sent" || write == nil {
+			if failure.Dispatch != "not_sent" || body == nil {
 				value.Prompt = "unknown"
 			}
 			return success(value)
@@ -87,7 +76,8 @@ func (c *Client) sendNativeFirstInput(ctx context.Context, birth ManagedLaunch, 
 			value.Failure.Message = receipt.Reason
 			return success(value)
 		case api.NativeInputUnresolved:
-			write, value.Prompt = nil, "unknown"
+			// Archive proof can arrive later. From now on observe only.
+			body, value.Prompt = nil, "unknown"
 		case api.NativeInputWaiting:
 			// Readiness may be retried with the original bytes before contact.
 		default:
@@ -98,7 +88,7 @@ func (c *Client) sendNativeFirstInput(ctx context.Context, birth ManagedLaunch, 
 		select {
 		case <-ctx.Done():
 			value.Failure = Failed("readiness_timeout", "not_sent").Error
-			if write == nil {
+			if body == nil {
 				value.Failure = Failed("native_first_input_unresolved", "unknown").Error
 			}
 			return success(value)
