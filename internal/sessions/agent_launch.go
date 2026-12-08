@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
@@ -81,12 +82,13 @@ type agentLaunchSettings struct {
 	CommandDigest           string  `json:"commandDigest"`
 	RouteDigest             string  `json:"routeDigest,omitempty"`
 
-	AdditionalDirectories []string      `json:"additionalDirectories,omitempty"`
-	ActiveAntigravity     bool          `json:"activeAntigravity,omitempty"`
-	Family                sessionFamily `json:"family,omitzero"`
-	Label                 string        `json:"label,omitempty"`
-	Objective             string        `json:"objective,omitempty"`
-	Group                 string        `json:"group,omitempty"`
+	AdditionalDirectories []string                     `json:"additionalDirectories,omitempty"`
+	ActiveAntigravity     bool                         `json:"activeAntigravity,omitempty"`
+	NativeAGYSettings     *agynative.EffectiveSettings `json:"nativeAgySettings,omitempty"`
+	Family                sessionFamily                `json:"family,omitzero"`
+	Label                 string                       `json:"label,omitempty"`
+	Objective             string                       `json:"objective,omitempty"`
+	Group                 string                       `json:"group,omitempty"`
 }
 
 func (settings *agentLaunchSettings) exactReopenAllowed() bool {
@@ -106,7 +108,8 @@ func (settings agentLaunchSettings) matches(other agentLaunchSettings) bool {
 		settings.Profile != other.Profile || settings.CWD != other.CWD ||
 		!reflect.DeepEqual(settings.Model, other.Model) || !reflect.DeepEqual(settings.Effort, other.Effort) ||
 		!slices.Equal(settings.AdditionalDirectories, other.AdditionalDirectories) ||
-		settings.ActiveAntigravity != other.ActiveAntigravity || settings.AutoCompactWindow != other.AutoCompactWindow {
+		settings.ActiveAntigravity != other.ActiveAntigravity || !reflect.DeepEqual(settings.NativeAGYSettings, other.NativeAGYSettings) ||
+		settings.AutoCompactWindow != other.AutoCompactWindow {
 		return false
 	}
 	if settings.RouteDigest != "" && other.RouteDigest != "" {

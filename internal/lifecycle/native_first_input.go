@@ -137,6 +137,8 @@ func (s NativeFirstInputService) Put(ctx context.Context, owner string, key api.
 	var refusal string
 	if !claimed && errors.Is(err, sessions.ErrTerminalTargetChanged) {
 		refusedFrom, refusal = api.NativeInputWaiting, "target_unverified"
+	} else if !claimed && errors.Is(err, sessions.ErrNativeSettingsChanged) {
+		refusedFrom, refusal = api.NativeInputWaiting, "native_settings_changed"
 	} else if claimed && errors.Is(err, sessions.ErrNativeFirstInputNotSent) {
 		refusedFrom, refusal = api.NativeInputUnresolved, "terminal_input_blocked"
 	}
