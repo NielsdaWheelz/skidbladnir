@@ -94,8 +94,12 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		}
 		return outcome
 	case api.ManagedBinding:
-		if mode != "managed" || provider == "" {
+		if mode != "managed" {
 			break
+		}
+		provider = registeredProvider(provider)
+		if provider == "" {
+			return api.CloseEffect{Phase: "refused", Reason: "writer_unverified"}
 		}
 		conversation := api.AgentConversation{Provider: provider, Account: b.Account, Thread: b.Conversation}
 		w, err := m.readWriter(conversation)
@@ -110,8 +114,14 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if err != nil || st.Thread != b.Conversation || st.Epoch != b.Epoch {
 			return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
 		}
+		if st.State == "blocked" {
+			switch st.Reason {
+			case "native_drain_unverified", "draining", "work_pending", "unsettled_input", "result_pending", "unacknowledged_result":
+				return api.CloseEffect{Phase: "refused", Reason: st.Reason}
+			}
+		}
 		if st.State != "ready" {
-			return api.CloseEffect{Phase: "refused", Reason: "writer_busy"}
+			return api.CloseEffect{Phase: "refused", Reason: "writer_unverified"}
 		}
 		// The provider journals this id before its effect. Reuse the exit
 		// verifier, including the native receipt plus the exact worker's death.
@@ -201,6 +211,10 @@ func (m *Manager) ObserveCloseTarget(ctx context.Context, key api.OperationKey, 
 			return api.CloseEffect{Phase: "unresolved", Reason: "terminal_reply_lost", Interrupt: "written", Terminal: "unknown"}, true
 		}
 	case api.ManagedBinding:
+		provider = registeredProvider(provider)
+		if provider == "" {
+			return api.CloseEffect{}, false
+		}
 		w, err := m.readWriter(api.AgentConversation{Provider: provider, Account: b.Account, Thread: b.Conversation})
 		if err != nil || w.PID <= 0 || w.Start == "" {
 			return api.CloseEffect{}, false

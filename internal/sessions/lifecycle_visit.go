@@ -14,17 +14,18 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
+// Registry claims use lowercase provider keys. Runtime writer filenames use
+// the canonical provider label as part of the conversation hash.
+func registeredProvider(name string) string {
+	return agentruntime.ConfiguredProvider(strings.ToLower(name)).String()
+}
+
 // ResolveLifecycleManaged reads the runtime record for the already-admitted
 // registry claim. The subsequent worker call still verifies its OS socket peer.
 func (m *Manager) ResolveLifecycleManaged(ctx context.Context, conversation api.ReviewConversation) (Session, error) {
-	if ctx.Err() != nil || !api.ValidUUID(conversation.Thread) || !api.ValidSHA256(conversation.Account) {
+	conversation.Provider = registeredProvider(conversation.Provider)
+	if ctx.Err() != nil || conversation.Provider == "" || !api.ValidUUID(conversation.Thread) || !api.ValidSHA256(conversation.Account) {
 		return Session{}, errWriterUnavailable
-	}
-	for _, provider := range []agentruntime.Provider{agentruntime.ProviderCodex, agentruntime.ProviderClaude, agentruntime.ProviderAntigravity} {
-		if strings.EqualFold(provider.String(), conversation.Provider) {
-			conversation.Provider = provider.String()
-			break
-		}
 	}
 	held, err := m.readWriter(conversation)
 	if err != nil || held.NotStarted || held.Target == nil || held.Target.ConversationID != conversation.Thread || held.PID <= 0 || held.Start == "" {
