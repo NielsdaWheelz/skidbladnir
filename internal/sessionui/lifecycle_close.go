@@ -85,7 +85,7 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 	w := d.lifecycle
 	if r.Historical {
 		m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(prior unresolvedClose) bool { return prior.dialog == d })
-		m.finishClose(d, closeSettled, statusFailure{"historical close · current session unchanged"}, nil)
+		m.finishClose(d, statusFailure{"historical close · current session unchanged"}, nil)
 		return m.resumeCloseVisit(d)
 	}
 	for _, target := range msg.receipt.Ended() {
@@ -147,7 +147,7 @@ func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
 		}
 		notice = statusFailure{"could not close " + d.name + " · " + strings.ReplaceAll(cmp.Or(reason, "refused"), "_", " ")}
 	}
-	m.finishClose(d, closeSettled, notice, retired)
+	m.finishClose(d, notice, retired)
 	for i := range m.peers {
 		peer := &m.peers[i]
 		if !slices.ContainsFunc(retired, func(t api.LiveTarget) bool { return t.Address.Host == peer.Machine }) {
@@ -215,20 +215,15 @@ func (m *model) resumeCloseVisit(d *branchDialog) tea.Cmd {
 	return nil
 }
 
-func isManagedClose(target api.LiveTarget) bool {
-	_, ok := target.Binding.(api.ManagedBinding)
-	return ok
-}
-
-func (m *model) finishClose(d *branchDialog, phase closePhase, notice statusResult, retired []api.LiveTarget) {
-	d.phase = phase
+func (m *model) finishClose(d *branchDialog, notice statusResult, retired []api.LiveTarget) {
+	d.phase = closeSettled
 	if m.closing == d {
 		m.closing = nil
 		if m.fold.branch == d {
 			m.busy = false
 		}
 	}
-	if phase == closeSettled && m.fold.branch == d {
+	if m.fold.branch == d {
 		m.fold = fold{}
 	}
 	m.status.finish(d.operation, notice)

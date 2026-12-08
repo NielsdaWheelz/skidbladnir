@@ -22,7 +22,7 @@ import (
 
 func closeConsequence(plan *api.ClosePlan) string {
 	work := "unfinished work may be lost"
-	if slices.ContainsFunc(plan.Members, func(m api.CloseMember) bool { return !isManagedClose(m.Target) }) {
+	if slices.ContainsFunc(plan.Members, func(m api.CloseMember) bool { _, terminal := m.Target.BindingTarget(); return terminal }) {
 		work = "current terminal work and other unfinished work may be lost"
 	}
 	return work + " · on affected codex builds another program may stop"
@@ -74,7 +74,7 @@ func ReviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 	return reviewTerminalClose(ctx, client, target, proposal, name, hosts, tty, out, input, nil)
 }
 
-func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, proposal api.OperationKey, name string, hosts map[string]string, tty *os.File, out io.Writer, input *terminalclient.ReviewInput, accepted func(*api.ClosePlan, api.OperationKey)) (result CloseReviewResult) {
+func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, proposal api.OperationKey, name string, hosts map[string]string, tty *os.File, out io.Writer, input *terminalclient.ReviewInput, accepted func(*api.ClosePlan, api.OperationKey) bool) (result CloseReviewResult) {
 	if input == nil {
 		input = new(terminalclient.ReviewInput)
 	}
@@ -156,7 +156,16 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 	resize := make(chan os.Signal, 1)
 	signal.Notify(resize, syscall.SIGWINCH)
 	defer signal.Stop(resize)
+	setGrant := func(id uint64) {
+		select {
+		case <-painted:
+		default:
+		}
+		painted <- id
+	}
 	repaint := func() error {
+		question++
+		setGrant(0)
 		columns, rows, err := term.GetSize(fd)
 		if err != nil {
 			return err
@@ -178,12 +187,7 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 			err = io.ErrShortWrite
 		}
 		if err == nil && focused {
-			question++
-			select {
-			case <-painted:
-			default:
-			}
-			painted <- question
+			setGrant(question)
 		}
 		return err
 	}
@@ -205,6 +209,11 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 				err = repaint()
 			case "y":
 				if !focused || stroke.Question != question {
+					// Revocation can cross an already-read press in the stroke
+					// queue. A legacy repeat would look fresh after repaint.
+					if stroke.LegacyY {
+						return CloseReviewResult{Err: terminalclient.ErrEarlyConfirm}
+					}
 					continue
 				}
 				if err := ctx.Err(); err != nil {
@@ -215,8 +224,11 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 				if err != nil {
 					break
 				}
-				if accepted != nil {
-					accepted(plan, key)
+				if err := ctx.Err(); err != nil {
+					return CloseReviewResult{Err: err}
+				}
+				if accepted != nil && !accepted(plan, key) {
+					return CloseReviewResult{Err: errors.New("session changed")}
 				}
 				// A proved exit can remove the row while this request is
 				// still returning. Losing the view must not cancel its receipt.

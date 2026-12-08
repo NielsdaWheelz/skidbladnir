@@ -81,6 +81,7 @@ func (t *readerTerminal) Close() error {
 }
 
 func (t *readerTerminal) restore() error {
+	t.reviewTail = t.reviewInput.ReturnToWork()
 	if err := t.acquireInput(); err != nil {
 		return err
 	}
@@ -197,7 +198,6 @@ func (m *model) lendReaderTerminal(target fleetclient.RawTerminalTarget, loan *r
 			message += " · early input ignored"
 		}
 		p.fail(message)
-		tty.reviewTail = tty.reviewInput.ReturnToWork()
 		if err := tty.restore(); err != nil {
 			tty.err = err
 			return tea.Quit
@@ -266,7 +266,6 @@ func (m *model) restoreReaderTerminal(result readerTerminalEnded) tea.Cmd {
 	if result.ReviewInput != nil {
 		tty.reviewInput = result.ReviewInput
 	}
-	tty.reviewTail = tty.reviewInput.ReturnToWork()
 	if err := tty.restore(); err != nil {
 		tty.err = err
 		return tea.Quit
