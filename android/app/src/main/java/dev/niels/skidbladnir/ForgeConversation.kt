@@ -118,6 +118,7 @@ internal data class ForgeConversationScope(
 
 internal fun ForgeForm.conversationScope(machine: MachineState?, allowCached: Boolean = false): ForgeConversationScope? {
     val launch = launch as? LaunchChoice.Agent ?: return null
+    if (launch.enrollmentScope == null) return null
     val handle = machineHandle ?: return null
     if (machine?.machine?.handle != handle || !machine.canMutate && !(allowCached && machine.access == MachineAccess.Ready && machine.inventory is InventoryState.Stale && machine.inventory.cause == GatewayFailure.Transport)) return null
     val profile = machine.inventory.lastSnapshot()?.profiles?.singleOrNull { it.key == launch.profile } ?: return null

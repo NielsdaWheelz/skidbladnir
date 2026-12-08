@@ -184,7 +184,8 @@ private fun ForgeFormContent(
     val canUseShare = shareId == null || share != null && (forge.launchId != null ||
         forge.form.managed && profile?.managed == true && profile.provider != null && !profile.retainedAccountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
-    val mode = (forge.form.launch as? LaunchChoice.Agent)?.mode?.wire
+    val agent = forge.form.launch as? LaunchChoice.Agent
+    val mode = agent?.mode?.wire
     val placements = profile?.placements?.get(mode).orEmpty()
     val exactNative = retained?.nativePrior != null
     val canSetWorktree = !exactNative && WorkspacePlacement.Worktree.wire in placements
@@ -193,7 +194,7 @@ private fun ForgeFormContent(
         else profile?.extraDirectories?.get(mode) is ExtraDirectoryCapability.Allowed)
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.canReopen(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
-        profile != null && forge.form.launch in profile.launches
+        profile != null && agent?.enrollmentScope != null && agent in profile.launches
     val staleEnrollment = forge.launchId == null && profile != null && (forge.form.launch as? LaunchChoice.Agent)?.let {
         it.enrollmentScope != profile.accountScope
     } == true
@@ -299,9 +300,10 @@ private fun ForgeFormContent(
                             val label = "${choice.label} · ${mode.wire}"
                             val ready = launch in choice.launches
                             when {
-                                ready -> SessionFormChoice<LaunchChoice?>(launch,
+                                ready && launch.enrollmentScope != null -> SessionFormChoice<LaunchChoice?>(launch,
                                     if (choice.provider == AgentProvider.Antigravity && mode == LaunchMode.Managed) "$label · active login" else label,
                                     fieldsEnabled)
+                                ready -> SessionFormChoice<LaunchChoice?>(launch, "$label · profile enrollment unavailable", false)
                                 mode.wire in choice.unavailable -> SessionFormChoice<LaunchChoice?>(launch,
                                     "$label · ${profileReadiness(choice.unavailable.getValue(mode.wire))}", false)
                                 else -> null

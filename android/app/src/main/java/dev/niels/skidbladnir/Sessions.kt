@@ -73,7 +73,7 @@ internal sealed interface LaunchAccess {
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
     fun launch(mode: LaunchMode) = LaunchChoice.Agent(key, mode, accountScope)
-    val launches get() = if (provider == AgentProvider.Unsupported || accountScope == null) emptyList() else
+    val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
         LaunchMode.entries.filter { it.wire in interfaces && (it == LaunchMode.Native || provider != null) }.map(::launch)
     val managed get() = LaunchMode.Managed.wire in interfaces && provider != null && provider != AgentProvider.Unsupported
 }
