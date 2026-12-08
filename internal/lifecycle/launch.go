@@ -151,12 +151,24 @@ func readLaunch(row *sql.Row) (launchRecord, error) {
 }
 
 func launchReceipt(key api.OperationKey, record launchRecord) (api.LifecycleLaunchReceipt, error) {
-	if record.receipt == nil {
-		return api.LifecycleLaunchReceipt{Operation: key, Phase: record.phase}, nil
+	receipt := api.LifecycleLaunchReceipt{Operation: key, Phase: record.phase}
+	if record.receipt != nil {
+		if err := json.Unmarshal(record.receipt, &receipt); err != nil {
+			return receipt, err
+		}
 	}
-	var receipt api.LifecycleLaunchReceipt
-	err := json.Unmarshal(record.receipt, &receipt)
-	return receipt, err
+	if record.receipt == nil {
+		command, err := api.DecodeCreateCommand(record.request)
+		if err != nil {
+			return receipt, err
+		}
+		selected, err := selectCreate(command)
+		if err != nil {
+			return receipt, err
+		}
+		receipt.Placement = selected.admission
+	}
+	return receipt, nil
 }
 
 func (s LaunchService) reserve(ctx context.Context, owner string, key api.OperationKey, request []byte, selectLaunchOptions launchSelection) (r launchRecord, err error) {
@@ -199,7 +211,7 @@ func (s LaunchService) reserve(ctx context.Context, owner string, key api.Operat
 			d, readErr := readDisposition(tx.QueryRowContext(ctx, "SELECT request,phase,child FROM birth_admission WHERE id=?", a.ID), *a)
 			if readErr == nil && d.Phase == "canceled" {
 				r.phase = api.LaunchCanceled
-				r.receipt, err = api.EncodeJSON(api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchCanceled, Admission: a.ID})
+				r.receipt, err = api.EncodeJSON(api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchCanceled, Admission: a.ID, Placement: a})
 				if err != nil {
 					return err
 				}
@@ -669,7 +681,7 @@ type launchDisplay struct {
 }
 
 func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit, effect sessions.LifecycleAgentResult, effectErr error, display launchDisplay, revoked bool) (receipt api.LifecycleLaunchReceipt, result error) {
-	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchUnresolved, Reason: "outcome unknown · check launch", Custody: "held"}
+	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchUnresolved, Reason: "outcome unknown · check launch", Custody: "held", Placement: permit.Admission}
 	if effect.Receipt.LaunchID != "" {
 		receipt.Effects = &effect.Receipt
 	}
@@ -783,7 +795,7 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 }
 
 func (s LaunchService) refuseReservation(ctx context.Context, key api.OperationKey, record launchRecord, admission *api.ChildAdmission, reason string) (receipt api.LifecycleLaunchReceipt, result error) {
-	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchRefused, Reason: reason}
+	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchRefused, Reason: reason, Placement: admission}
 	result = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 		current, err := readLaunch(tx.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
 		if err != nil {
