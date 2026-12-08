@@ -86,7 +86,7 @@ func (c *Client) sendNativeFirstInput(ctx context.Context, birth ManagedLaunch, 
 		case api.NativeInputUnresolved:
 			// Archive proof can arrive later. From now on observe only.
 			body, value.Prompt = nil, "unknown"
-			if receipt.Reason != "" {
+			if receipt.Reason == "stock_archive_mismatch" || receipt.Reason == "native_writer_conflict" {
 				value.Failure = Failed("native_first_input_unresolved", "unknown").Error
 				value.Failure.Message = receipt.Reason
 				return success(value)
