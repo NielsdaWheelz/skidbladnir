@@ -349,14 +349,14 @@ skid shell REF --observe --id OPERATION_KEY [--json]
 	{"group", `skid group HANDLE (--set LABEL | --clear)
   sets or clears the session's group.
 `},
-	{"close", `skid close REF [--terminal-only]
+	{"close", `skid close REF [--terminal-only] [--use-selected-login]
 skid close REF --id OPERATION_KEY [--observe]
   closes managed agent sessions and keeps their saved history. already-started
   external work may continue. ordinary terminals receive an interrupt first;
   a parent with descendants requires interactive confirmation. for that branch,
   --json or redirected input/output previews the targets. a single leaf closes.
   --terminal-only closes without interrupting. closure may leave shared or
-  remote work running.
+  remote work running. use --use-selected-login for a paired owner agy close.
   --id continues a previously confirmed branch. --observe only reads a receipt.
   a preview key has no confirmation and can only be observed.
 `},
@@ -1199,7 +1199,7 @@ func parse(args []string) (command, error) {
 			!values.has("--parent-ref") && !values.has("--fork-from") && (values["--interface"] == string(api.LaunchManaged) ||
 			request.ResumeFrom != "" || values["--interface"] == string(api.LaunchNative) && result.stdin &&
 			request.Profile != "" && !values.has("--conversation") && request.ID == "")
-		if !ownerStart && operation != "send" && operation != "answer" || request.Observe {
+		if !ownerStart && operation != "send" && operation != "answer" && operation != "close" || request.Observe {
 			return result, invalid
 		}
 		request.Interactive = true
