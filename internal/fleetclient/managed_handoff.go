@@ -15,47 +15,25 @@ func (client *Client) switchProvider(ctx context.Context, ref Reference, request
 	path := "/v1/agent-sessions/" + request.ID + "/switch"
 	var out api.AgentSwitchReceipt
 	err := client.Review(ctx, ref.Machine, http.MethodGet, path, nil, &out)
-	var input api.AgentSwitchRequest
+	if err != nil {
+		if !request.Observe && asideFailure(err, "AgentSwitchNotFound") {
+			failure := Failed("AgentSwitchRefused", "not_sent")
+			failure.Error.Message = "provider retirement is unverified · source session remains open"
+			return failure
+		}
+		return reviewFailure(err)
+	}
 	var move *api.AgentWorktreeMove
 	if request.NewWorktree {
 		move = &api.AgentWorktreeMove{Branch: request.WorktreeBranch, BaseRef: request.WorktreeBaseRef}
 	}
-	if err == nil {
-		input = out.Request
-		if out.ID != request.ID || !managedTargetMatches(ref, input.From) || !api.ValidUUID(input.Epoch) ||
-			request.Epoch != "" && request.Epoch != input.Epoch || request.ReviewTarget != nil && *request.ReviewTarget != input.From ||
-			!request.Observe && (!reflect.DeepEqual(input.Worktree, move) || move == nil && input.Profile != request.Profile || input.ExpectedAccount != request.ExpectedAccount || !reflect.DeepEqual(input.Model, request.Model) || !reflect.DeepEqual(input.Effort, request.Effort)) {
-			return Failed("AgentLaunchConflict", "not_sent")
-		}
-	} else if request.Observe || !asideFailure(err, "AgentSwitchNotFound") {
-		return reviewFailure(err)
-	} else {
-		if err := client.checkManagedSession(ctx, ref.Machine); err != nil {
-			return reviewFailure(err)
-		}
-		from, epoch := request.ReviewTarget, request.Epoch
-		if from == nil {
-			view, e := client.managedView(ctx, ref, nil, "")
-			if e != nil {
-				return reviewFailure(e)
-			}
-			from, epoch = view.Target, view.Epoch
-		}
-		if from == nil || !managedTargetMatches(ref, *from) || !api.ValidUUID(epoch) {
-			return Failed("target_changed", "not_sent")
-		}
-		input = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: *from, Epoch: epoch, Profile: request.Profile, ExpectedAccount: request.ExpectedAccount, Model: request.Model, Effort: request.Effort, Worktree: move}
-		if move != nil {
-			input.Profile = from.Profile
-		}
+	input := out.Request
+	if !managedTargetMatches(ref, input.From) || !api.ValidUUID(input.Epoch) ||
+		request.Epoch != "" && request.Epoch != input.Epoch || request.ReviewTarget != nil && *request.ReviewTarget != input.From ||
+		!request.Observe && (!reflect.DeepEqual(input.Worktree, move) || move == nil && input.Profile != request.Profile || input.ExpectedAccount != request.ExpectedAccount || !reflect.DeepEqual(input.Model, request.Model) || !reflect.DeepEqual(input.Effort, request.Effort)) {
+		return Failed("AgentLaunchConflict", "not_sent")
 	}
-	if !request.Observe && (err != nil || out.Phase == "closing" || out.Phase == "released") {
-		err = client.Review(ctx, ref.Machine, http.MethodPut, path, input, &out)
-		if err != nil {
-			return reviewFailure(err)
-		}
-	}
-	if out.ID != request.ID || out.Thread != input.From.Thread || !reflect.DeepEqual(out.Request, input) || out.Phase == "" {
+	if out.ID != request.ID || out.Thread != input.From.Thread || out.Phase == "" {
 		return Failed("protocol_error", "unknown")
 	}
 	if out.Target != nil {

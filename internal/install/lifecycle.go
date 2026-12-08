@@ -51,6 +51,9 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil {
 		return false, err
 	}
+	if err := manager.CheckPredecessorHandoffs(); err != nil {
+		return false, err
+	}
 	manifest, err := sessions.ReadLegacyLaunchManifest(config.CheckpointPath)
 	if err != nil {
 		return false, err

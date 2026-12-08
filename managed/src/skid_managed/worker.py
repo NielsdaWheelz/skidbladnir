@@ -2704,70 +2704,6 @@ class Worker:
             for row in self.provider.work()
         )
 
-    async def _stop_for_handoff(self, ident: str, thread: str, epoch: str) -> dict[str, str]:
-        from ._conversations import handoff
-
-        app = self.conversation.public
-        transfer = handoff(self.results, self.conversation.environment, app)
-        if (
-            not transfer
-            or transfer["id"] != ident
-            or transfer["phase"] != "closing"
-            or transfer["source"]["native"] != thread
-            or thread != self.provider.thread_id
-            or epoch != self.editor.epoch
-            or not self.conversation.history
-        ):
-            return {"state": "blocked", "reason": "target_changed"}
-        if self.retiring:
-            return {"state": "blocked", "reason": "draining"}
-        move = transfer.get("request", {}).get("worktree")
-        initiating = transfer.get("initiatingRoot")
-        if move and (
-            self.provider.review_workspace != transfer["source"]["cwd"]
-            or tuple(transfer.get("sourceDirectories", ())) != self.additional_directories
-            or transfer.get("sourceEditorId") != self.inputs.editor.get("id")
-        ):
-            return {"state": "blocked", "reason": "target_changed"}
-        if move and initiating and self.provider.root_id:
-            if self.provider.root_id != initiating or self.session_background_work():
-                return {"state": "blocked", "reason": "work_changed"}
-            # A retry joins the same native stop. Never interrupt a later turn.
-            if self.inputs.data.get("worktree_interrupt") != ident:
-                self.inputs.data["worktree_interrupt"] = ident
-                self.inputs.save()
-                try:
-                    await native_controls.require(self.provider, native_controls.Interruption).interrupt(initiating)
-                except ValueError:
-                    pass  # The selected turn can complete before the native request.
-                except UnsupportedCapability as error:
-                    return {"state": "blocked", "reason": error.reason}
-                except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):
-                    # A transport failure can follow the write. Keep the original
-                    # writer and report uncertainty instead of sending a second stop.
-                    return {"state": "blocked", "reason": "native_interrupt_unconfirmed"}
-            return {"state": "waiting"}
-        reason = self._retirement_blocker(ident, allow_sealed_results=True)
-        if self.provider.input_blocked() or self.session_background_work():
-            reason = "work_pending"
-        if reason:
-            if move and initiating and reason == "work_pending" and self.turn and not self.provider.root_id:
-                return {"state": "waiting"}
-            return {"state": "blocked", "reason": reason}
-        self.conversation.history.freeze(ident, self.inputs.editor)
-        receipt = {"id": ident, "thread": app, "epoch": epoch, "state": "stopping"}
-        if move:
-            receipt["resumeNative"] = not self.conversation.history.empty_visit(
-                self.results, self.conversation.row
-            )
-        else:
-            # The provider may discard this empty native thread on exit. Save
-            # its verified settings while this exact visit still owns them.
-            self.conversation.history.mark_empty(self.reopen_settings)
-        replace_file(self.results / f"handoff-stop-{ident}.json", json.dumps(receipt).encode())
-        self.retiring = ident
-        return receipt
-
     async def _view_page(self, request: dict[str, Any], account: str) -> dict[str, Any]:
         from ._review_items import in_conversation
         from ._worker_feedback import feedback_offers
@@ -3281,20 +3217,6 @@ class Worker:
                             self.retiring == ident
                             and command.get("operation") in ("archive", "delete", "settle")
                         )
-                case {
-                    "op": "session-handoff-stop",
-                    "session_protocol": protocol,
-                    "id": str(ident),
-                    "thread": str(thread),
-                    "epoch": str(epoch),
-                } if (
-                    protocol == _SESSION_PROTOCOL
-                    and _valid_uuid(ident)
-                    and request.keys() == {"op", "session_protocol", "id", "thread", "epoch"}
-                ):
-                    response = await self._stop_for_handoff(ident, thread, epoch)
-                    if response["state"] == "stopping":
-                        self.closed.set()
                 case {"op": "session-retire-status"} if request.keys() == {"op"}:
                     reason = "draining" if self.retiring else self._retirement_blocker(allow_sealed_results=True)
                     response = {

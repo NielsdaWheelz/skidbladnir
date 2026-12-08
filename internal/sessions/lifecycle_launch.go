@@ -303,7 +303,7 @@ func (m *Manager) CreateLifecycleAside(ctx context.Context, permit LifecycleLaun
 	}
 	request.Parent, request.Admission = parent, admission
 	receipt, err := m.launchAgent(ctx, permit.Generation, request, group.Label{}, aside.Setup.Provider, aside.Setup.Account,
-		aside.SideChatFrom, fork, aside.Setup.ForkTurn, nil, false, &permit)
+		aside.SideChatFrom, fork, aside.Setup.ForkTurn, false, &permit)
 	if err != nil {
 		return LifecycleAgentResult{Receipt: receipt}, err
 	}
@@ -341,7 +341,7 @@ func (m *Manager) CreateLifecycleAgent(ctx context.Context, permit LifecycleLaun
 	if permit.Background && request.Interactive {
 		return LifecycleAgentResult{}, ErrAgentLaunchProtocol
 	}
-	receipt, err := m.launchAgent(ctx, permit.Generation, request, label, "", "", nil, "", "", nil, !permit.Background, &permit)
+	receipt, err := m.launchAgent(ctx, permit.Generation, request, label, "", "", nil, "", "", !permit.Background, &permit)
 	if err != nil {
 		return LifecycleAgentResult{Receipt: receipt}, err
 	}

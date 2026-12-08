@@ -6,10 +6,10 @@ import (
 	"os"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 const agentSwitchRoute = "/v1/agent-sessions/{launchId}/switch"
+const handoffUnavailable = "provider retirement is unverified · source session remains open"
 
 func (g *Gateway) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("launchId")
@@ -17,34 +17,16 @@ func (g *Gateway) agentSwitch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	var out api.AgentSwitchReceipt
-	var err error
-	if r.Method == http.MethodGet {
-		out, err = g.sessions.ObserveSwitch(r.Context(), id)
-	} else {
-		in, ok := decodeJSON[api.AgentSwitchRequest](w, r)
-		if !ok {
-			return
-		}
-		if in.SessionProtocol != api.ManagedSessionProtocol || !api.ValidUUID(in.From.Thread) || !api.ValidUUID(in.Epoch) || in.Profile == "" || !api.ValidPeerForeground(in.From.Foreground) || !api.ValidSHA256(in.From.Account) || !sessions.ValidSessionRef(in.From.Session) {
-			writeError(w, errorInvalidRequest)
-			return
-		}
-		out, err = g.sessions.SwitchAgent(r.Context(), id, in)
+	if r.Method == http.MethodPut {
+		writeError(w, apiError{api.Error{Code: "AgentSwitchRefused", Message: handoffUnavailable}, http.StatusConflict})
+		return
 	}
+	out, err := g.sessions.ObserveSwitch(id)
 	if errors.Is(err, os.ErrNotExist) {
 		writeError(w, apiError{api.Error{Code: "AgentSwitchNotFound", Message: "no provider switch with that id is recorded here."}, http.StatusNotFound})
 		return
 	}
 	if err != nil {
-		if errors.Is(err, sessions.ErrSwitchRefused) {
-			writeError(w, apiError{api.Error{Code: "AgentSwitchRefused", Message: err.Error()}, http.StatusConflict})
-			return
-		}
-		if errors.Is(err, sessions.ErrAgentLaunchConflict) {
-			writeError(w, apiError{api.Error{Code: "AgentLaunchConflict", Message: "the id belongs to a different request."}, http.StatusConflict})
-			return
-		}
 		writeError(w, apiError{api.Error{Code: "AgentSwitchUnavailable", Message: err.Error()}, http.StatusConflict})
 		return
 	}

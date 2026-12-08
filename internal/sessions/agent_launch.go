@@ -674,11 +674,11 @@ func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
 	return fmt.Sprintf("skid created a checkout at %q. the session launch is still unconfirmed", p.Root)
 }
 
-func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, transfer *conversationHandoff, ordinary bool, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
+func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, ordinary bool, permit *LifecycleLaunchPermit) (api.AgentLaunchReceipt, error) {
 	if !api.ValidUUID(id) {
 		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")
 	}
-	if request.Interactive && (!ordinary || provider != "" || account != "" || from != nil || transfer != nil) {
+	if request.Interactive && (!ordinary || provider != "" || account != "" || from != nil) {
 		return api.AgentLaunchReceipt{}, errors.New("interactive launch requires an explicit user start")
 	}
 	if err := manager.acquire(ctx); err != nil {
@@ -686,14 +686,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	var confirmed tmux.ServerIdentity
 	defer manager.finishLaunchMutation(ctx, &confirmed, permit)
-	var switchDigest string
-	if transfer != nil {
-		selected, e := manager.threadHandoff(transfer.Source.Thread)
-		if e != nil || selected.ID != id || (selected.Phase != "released" && selected.Phase != "starting") {
-			return api.AgentLaunchReceipt{}, ErrConversationTransition
-		}
-		switchDigest = selected.Digest
-	} else if _, err := manager.handoffByID(id); !errors.Is(err, os.ErrNotExist) {
+	if _, err := manager.handoffByID(id); !errors.Is(err, os.ErrNotExist) {
 		return api.AgentLaunchReceipt{}, ErrAgentLaunchConflict
 	}
 	encoded, err := json.Marshal(struct {
@@ -701,9 +694,8 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		Provider, Account string
 		ForkNative        string                  `json:",omitempty"`
 		ForkTurn          string                  `json:",omitempty"`
-		SwitchDigest      string                  `json:",omitempty"`
 		SideChatFrom      *api.ReviewSideChatFrom `json:",omitempty"`
-	}{request, provider, account, forkNative, forkTurn, switchDigest, from})
+	}{request, provider, account, forkNative, forkTurn, from})
 	if err != nil {
 		return api.AgentLaunchReceipt{}, err
 	}
@@ -858,12 +850,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		err = errors.New("the selected provider or account changed")
 	}
 	c := request.Conversation
-	if transfer != nil {
-		c = &api.AgentConversation{Provider: transfer.Destination.Provider, Account: transfer.Destination.Account, Thread: transfer.Source.Thread}
-		birth.Conversation = c
-		input.Worker.SwitchThread = c.Thread
-		request.Conversation = c
-	}
 	configuredAccount := birth.Account
 	if err == nil && activeAntigravity {
 		birth.Account, err = agentruntime.ActiveAntigravityScope(profile)
@@ -881,7 +867,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	if err == nil && c != nil && !c.MatchesAccount(birth.Provider, birth.Account) {
 		err = errors.New("the conversation belongs to a different profile account")
 	}
-	if err == nil && c != nil && original == nil && (transfer == nil || transfer.Request.Worktree == nil) {
+	if err == nil && c != nil && original == nil {
 		c, err = manager.publicConversation(ctx, *c, cwd, !request.RestoreArchive)
 		if err == nil {
 			request.Conversation, birth.Conversation = c, c
@@ -947,9 +933,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 		launch := request
 		launch.Interactive = activeAntigravity
-		if transfer != nil && transfer.Destination.Native == "" {
-			launch.Conversation = nil
-		}
 		launch.AdditionalDirectories = roots
 		var homeTrustLaunch string
 		var window int
@@ -1027,10 +1010,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if e := manager.writeBirth(birth); e != nil {
 			return e
 		}
-		if transfer != nil {
-			transfer.Phase, transfer.Reason = "starting", ""
-			return manager.saveHandoff(*transfer)
-		}
 		return nil
 	}
 	var reservation *agentWriter
@@ -1046,10 +1025,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		case err != nil:
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 		case held.Target != nil:
-			if transfer != nil {
-				birth.Receipt.State, birth.Receipt.Reason = "refused", "the destination already has a live writer"
-				break
-			}
 			if original != nil {
 				live, err := manager.exactLaunchSettings(held.birthID(), *c)
 				if err != nil || !original.matches(*live) {
@@ -1078,9 +1053,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 				birth.Receipt.State, birth.Receipt.Reason = "refused", "the saved worker state key is invalid"
 			}
 			input.Worker.ResumeThread = c.Thread
-			if transfer != nil {
-				input.Worker.ResumeThread = transfer.Destination.Native
-			}
 		}
 	} else if birth.Receipt.State == "unknown" {
 		if err := prepare(); err != nil {
