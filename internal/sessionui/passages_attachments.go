@@ -389,7 +389,6 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 						return nil
 					}
 					picker.loading = true
-					p.inform("reading clipboard image…")
 					routes, prior := p.pickerAttachmentRoutes(picker), p.pickerPrevious(picker)
 					target, epoch := *p.latest.Target, p.latest.Epoch
 					return func() tea.Msg { return p.pickClipboardImages(picker, target, epoch, routes, prior) }
@@ -455,7 +454,6 @@ func (p *passageView) preparePaths(picker *passageAttachmentPicker, paths []stri
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
 	picker.loading, picker.cancelCapture = true, cancel
-	p.inform("preparing " + filepath.Base(paths[0]) + "…")
 	target, epoch, cache := *p.latest.Target, p.latest.Epoch, p.attachmentCache()
 	return func() tea.Msg {
 		defer cancel()
@@ -635,7 +633,6 @@ func (p *passageView) saveDraftFiles(files []passageAttachment, remove *api.Revi
 		*local = previous
 		return nil
 	}
-	p.inform("saving draft files…")
 	return p.flushEditor()
 }
 
@@ -715,7 +712,6 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 
 func (p *passageView) stageAttachments(id string, req *api.ReviewDeliveryRequest, files []passageAttachment) tea.Cmd {
 	p.sending = true
-	p.inform("uploading attachments…")
 	return func() tea.Msg {
 		staged, err := p.uploadAttachments(req.Target, req.Epoch, id, files, req.Mode == "queue")
 		return passageAttachmentsStaged{view: p, id: id, req: req, files: files, staged: staged, err: err}

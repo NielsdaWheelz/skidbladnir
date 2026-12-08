@@ -203,26 +203,13 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	case pointerFile:
 		return m.openFileDiff(target.ref, target.folder, target.file)
 	case pointerCopyBranch:
-		m.inform("copied branch")
-		return tea.SetClipboard(target.value)
+		m.status.track(m.status.operation)
+		return terminalClipboard(target.value, m.status.operation, "branch")
 	case pointerVisitReview:
 		visit, ctx, operation := m.side.visit, m.ctx, m.status.operation
 		return func() tea.Msg { return reviewHandoffMsg{operation, visit, target, openDesktopURL(ctx, target.value)} }
 	case pointerCopyReview:
-		copyURL := viewerCopy(m.ctx, target.value, m.status.operation)
-		if copyURL == nil {
-			m.fail("clipboard unavailable")
-			return nil
-		}
-		m.side.copyReview = pointerTarget{}
-		visit, operation := m.side.visit, m.status.operation
-		return func() tea.Msg {
-			result := copyURL()
-			if copied, ok := result.(passageClipboardError); ok {
-				return reviewHandoffMsg{operation, visit, target, copied.err}
-			}
-			return result
-		}
+		return m.status.copy(m.ctx, target.value, "pr url")
 	case pointerCheckoutDiff:
 		return m.openCheckoutReader(target.ref, target.folder, target.section, target.value)
 	case pointerCheckoutSteps:

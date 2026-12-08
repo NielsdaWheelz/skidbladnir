@@ -47,7 +47,6 @@ func (p *passageView) openPromptEdit() tea.Cmd {
 		return nil
 	}
 	if p.local.Dirty || p.local.Edit != nil {
-		p.inform("saving your draft · e opens edit from here")
 		return p.flushEditor()
 	}
 	if p.local.Delivery != nil || p.local.WorkReceipt != nil {

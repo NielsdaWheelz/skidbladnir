@@ -102,7 +102,6 @@ func (p *passageView) checkSwitch() tea.Cmd {
 		}
 	}
 	p.switchBusy = true
-	p.inform("switching provider…")
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(p.ctx, 45*time.Second)
 		defer cancel()
@@ -207,7 +206,6 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	p.profile, p.tabWriter = attempt.Profile, page.Target.Foreground
 	p.work, p.reveal, p.follow, p.reading = nil, nil, true, false
 	p.windowGeneration++
-	p.inform("provider switched")
 	if p.visible() && m.rail.client != nil {
 		m.setTab(m.currentTab(), p.tabTarget())
 	}

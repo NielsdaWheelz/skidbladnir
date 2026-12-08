@@ -304,7 +304,7 @@ func (m *model) onEditor(message editorMsg) {
 	var exit *exec.ExitError
 	switch {
 	case message.err == nil:
-		m.status.finish(message.operation, statusSuccess{"editor command completed"})
+		m.status.finish(message.operation, nil)
 	case errors.As(message.err, &exit):
 		status := exit.ExitCode()
 		if ended := exit.Sys().(syscall.WaitStatus); ended.Signaled() {

@@ -56,11 +56,11 @@ func (m *model) openParent() {
 	case editor == nil:
 		return
 	case editor.retry != nil:
-		m.inform("parent change unconfirmed; reconcile or leave for later")
+		m.receipt("parent change unconfirmed; reconcile or leave for later")
 	case editor.committed():
-		m.inform("parent changed; settlement pending · ctrl-e review")
+		m.receipt("parent changed; settlement pending · ctrl-e review")
 	default:
-		m.inform("previous parent change pending · ctrl-e review")
+		m.receipt("previous parent change pending · ctrl-e review")
 	}
 }
 
@@ -172,11 +172,11 @@ func (m *model) parentKeys() []key {
 	entries := []key{{keys: []string{"esc"}, show: "esc", label: "close", keep: true, act: func(m *model) tea.Cmd {
 		m.fold = fold{}
 		if e.retry != nil {
-			m.inform("parent change unconfirmed; reopen p to reconcile")
+			m.receipt("parent change unconfirmed; reopen p to reconcile")
 		} else if e.committed() {
-			m.inform("parent changed; settlement pending · reopen p to review")
+			m.receipt("parent changed; settlement pending · reopen p to review")
 		} else if e.pending != nil {
-			m.inform("previous parent change pending; reopen p to review")
+			m.receipt("previous parent change pending; reopen p to review")
 		}
 		m.parkParentEditor()
 		return nil
@@ -232,7 +232,7 @@ func (m *model) parentKeys() []key {
 				current := api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}
 				if !current.Equal(e.expected) {
 					e.expected = current
-					m.inform("parent changed; review choice")
+					m.receipt("parent changed; review choice")
 				}
 			}
 			e.review = true
@@ -273,11 +273,11 @@ func (m *model) completeParent(operation statusOperation, subject string, result
 		e.pending = nil
 		switch {
 		case closeLive && report.CleanupFailure != nil:
-			m.status.finish(operation, statusSuccess{"parent changed · former parent cleanup pending"})
+			m.status.finish(operation, statusReceipt{"parent changed · former parent cleanup pending"})
 		case !closeLive && report.CleanupFailure != nil:
-			m.status.finish(operation, statusSuccess{"previous parent change settled · former parent cleanup pending; review and save"})
+			m.status.finish(operation, statusReceipt{"previous parent change settled · former parent cleanup pending; review and save"})
 		case !closeLive:
-			m.status.finish(operation, statusSuccess{"previous parent change settled; review and save"})
+			m.status.finish(operation, statusReceipt{"previous parent change settled; review and save"})
 		}
 	} else if !result.OK {
 		m.status.finish(operation, statusFailure{subject + ": " + e.saveFailure(m.pending, *result.Error)})
@@ -294,7 +294,7 @@ func (m *model) completeParent(operation statusOperation, subject string, result
 			text += "; settlement pending · ctrl-e review"
 		}
 		if report.CleanupFailure != nil || !closeLive {
-			m.status.finish(operation, statusSuccess{text})
+			m.status.finish(operation, statusReceipt{text})
 		}
 	}
 	if closeLive && m.fold.lost == nil && m.parkedWrite == nil {

@@ -178,11 +178,11 @@ func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 	case "esc", "ctrl+c":
 		if k.receipt != nil {
 			k.dismissed = true
-			p.inform(k.outcome("open model to check result"))
+			p.fail(k.outcome("open model to check result"))
 		} else {
 			p.modelPicker = nil
 			if k.applied != "" {
-				p.inform(k.applied)
+				p.receipt(k.applied)
 			}
 		}
 		return nil

@@ -210,7 +210,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		if key == "ctrl+y" {
 			if link := signInURL(confirm.offer); link != "" {
-				return tea.SetClipboard(link)
+				return terminalClipboard(link, p.browser.status.beginEffect(), "sign-in link")
 			}
 		}
 		if confirm.queue != nil {

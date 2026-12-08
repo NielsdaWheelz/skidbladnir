@@ -188,16 +188,10 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	}
 	switch key.String() {
 	case "c":
-		cmd := viewerCopy(p.ctx, plan.export.Markdown, p.browser.status.begin())
-		if cmd == nil {
-			p.fail("clipboard unavailable")
-		} else {
-			p.inform("copied plan")
-		}
-		return true, cmd
+		return true, p.browser.status.copy(p.ctx, plan.export.Markdown, "plan")
 	case "d":
 		export := *plan.export
-		operation := p.browser.status.begin()
+		operation := p.browser.status.beginEffect()
 		return true, func() tea.Msg {
 			path, err := downloadPlan(export)
 			return passagePlanDownloaded{operation, p, detail, path, err}

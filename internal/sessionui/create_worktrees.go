@@ -52,7 +52,7 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 					if p.selectedWorktreeRemoval() != *choice || m.worktreeRemoval != nil {
 						return "selection changed · reopen removal confirmation"
 					}
-					if !presentStatus(m.actionStatus(), nil, nil, m.statusWidth()).questionFits {
+					if !m.statusCanConfirm() {
 						return "enlarge to confirm"
 					}
 					return ""
@@ -98,7 +98,7 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 		return keys
 	}
 	row := rows[p.cursor]
-	keys = append(keys, key{keys: []string{"ctrl+y"}, show: "ctrl-y", label: "copy path", act: func(*model) tea.Cmd { return tea.SetClipboard(row.Root) }})
+	keys = append(keys, key{keys: []string{"ctrl+y"}, show: "ctrl-y", label: "copy path", act: func(m *model) tea.Cmd { return terminalClipboard(row.Root, m.status.beginEffect(), "path") }})
 	if attempt := m.worktreeRemoval; attempt != nil && attempt.scope == p.scope && attempt.input.Root == row.Root {
 		return keys
 	}
@@ -235,6 +235,9 @@ type worktreeRemovalMsg struct {
 
 func (m *model) runWorktreeRemoval(attempt *worktreeRemoval, observe bool) tea.Cmd {
 	op := m.status.begin()
+	if !observe {
+		m.status.track(op)
+	}
 	attempt.operation, attempt.running, attempt.observing = op, true, observe
 	return func() tea.Msg {
 		if observe {
@@ -252,7 +255,7 @@ func (m *model) settleWorktreeRemoval(message worktreeRemovalMsg) tea.Cmd {
 	attempt.running = false
 	receipt, ok := message.result.Value.(api.AgentWorktreeRemovalReceipt)
 	if !message.result.OK || !ok || receipt.ActionID != attempt.id || receipt.State == "unknown" {
-		m.status.finish(attempt.operation, statusFailure{"worktree removal unconfirmed · " + attempt.input.Root})
+		m.status.finish(attempt.operation, nil)
 		return nil
 	}
 	m.worktreeRemoval = nil
@@ -268,7 +271,7 @@ func (m *model) settleWorktreeRemoval(message worktreeRemovalMsg) tea.Cmd {
 	}
 	notice += " · " + displaytext.SingleLine(attempt.input.Root)
 	if receipt.State == "applied" {
-		m.status.finish(attempt.operation, statusSuccess{notice})
+		m.status.finish(attempt.operation, nil)
 	} else {
 		m.status.finish(attempt.operation, statusFailure{notice})
 	}

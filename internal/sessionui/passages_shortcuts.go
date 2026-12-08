@@ -246,7 +246,7 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			switch c.id {
 			case "switch", "model", "find", "copy", "copy-last", "export", "save-feedback":
 			default:
-				p.inform("provider switch pending · choose check provider switch")
+				p.fail("provider switch pending · choose check provider switch")
 				return nil
 			}
 		}
@@ -388,7 +388,6 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		if arm := p.freshArm(); arm.id != "" && !p.sending && p.local.Delivery == nil {
 			p.disarmFresh(arm)
 			p.sendAfterEdit = nil
-			p.inform("fresh context canceled")
 			return true, nil
 		}
 	}

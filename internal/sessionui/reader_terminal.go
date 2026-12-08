@@ -228,7 +228,7 @@ func (m *model) restoreReaderTerminal(result readerTerminalEnded) tea.Cmd {
 		}
 		p.fail(message)
 	} else if result.EarlyInputIgnored {
-		p.inform("early input ignored")
+		p.fail("early input ignored")
 	} else if result.NotificationErr != nil {
 		p.fail("notifications unavailable")
 	}

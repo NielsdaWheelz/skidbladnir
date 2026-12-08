@@ -20,9 +20,9 @@ func (m *model) paneControls(painted paintedBrowser, use func(line, int, navRegi
 					(m.managed != nil || top > 0 && x >= left && end <= left+width):
 					target := c.target
 					use(row, i, navTabs, navPointer{target: target, revision: m.rail.tabRevision[target.tab-1]})
-				case m.managed == nil && y < len(painted.lines)-2 && x > left+width && end <= painted.width:
+				case m.managed == nil && y < painted.footer.body() && x > left+width && end <= painted.width:
 					use(row, i, navSidebar, navPointer{target: c.target})
-				case m.managed == nil && c.target.kind == pointerAttach && y < len(painted.lines)-2 && end < left:
+				case m.managed == nil && c.target.kind == pointerAttach && y < painted.footer.body() && end < left:
 					use(row, i, navBrowser, navPointer{target: c.target})
 				}
 			}
@@ -145,7 +145,7 @@ func (l line) markPaneItem(first int, cells int) bool {
 func (m *model) markPaneFrame(painted paintedBrowser, region navRegion, choice navTarget) {
 	left, _, width, _ := m.stage()
 	if m.managed == nil {
-		for _, row := range painted.lines[:max(0, len(painted.lines)-2)] {
+		for _, row := range painted.lines[:painted.footer.body()] {
 			x := 0
 			for i, part := range row {
 				if part.text == "│" {

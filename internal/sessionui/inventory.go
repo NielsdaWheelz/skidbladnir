@@ -122,6 +122,7 @@ func (m *model) rebuildFromPeers() {
 }
 
 func (m *model) afterInventory(machine string) {
+	m.retireSavedMachine(machine)
 	m.rebuildFromPeers()
 	observed := fleetclient.ObservedGroups(m.peers)
 	m.groupSelection.retain(groupChoices(m.form.group, observed))
@@ -255,7 +256,12 @@ func (m *model) reconcileFleet() bool {
 			m.fenceInventory(index)
 		}
 	}
+	previous := m.peers
 	m.peers, m.inventoryLanes = peers, inventories
+	m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(issue statusIssue) bool { return m.peerIndex(issue.machine) < 0 })
+	for _, peer := range previous {
+		m.retireSavedMachine(peer.Machine)
+	}
 	m.rebuildFromPeers()
 	return true
 }

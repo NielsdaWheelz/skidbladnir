@@ -15,30 +15,36 @@ import (
 )
 
 func (p *passageView) View() tea.View {
+	return p.view(p.browser.statusFrame(p.width, p.width, measureFooter(p.height, false).body()))
+}
+
+func (p *passageView) view(shown statusPresentation) tea.View {
 	p.familyShelf.paneWork = false
 	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
-	if m := p.browser; m.status.issuesOpen && p.height > 0 {
-		conditions := m.statusConditions()
+	p.browser.status.record(shown)
+	if p.browser.status.inspection != nil {
+		footer := measureFooter(p.height, false)
 		rows := make([]line, p.height)
-		copy(rows, m.status.issueBody(conditions, p.width, p.height-2))
-		if p.height >= 2 {
-			rows[p.height-2] = presentStatus(m.statusForeground(), m.status.result, conditions, p.width).row
+		copy(rows, shown.inspector)
+		if footer.hints >= 0 {
+			rows[footer.hints] = shown.inspectionHints
 		}
-		rows[p.height-1] = statusLine("↑↓ scroll · esc back", quietRole, p.width)
-		view := tea.NewView(m.render(rows))
+		footer.paintStatus(shown.row, func(y int, row line) { rows[y] = row })
+		view := tea.NewView(p.browser.render(rows))
 		view.AltScreen, view.ReportFocus = true, true
 		return view
 	}
 	d := p.browser.fold.branch
 	if p.diff != nil && (d == nil || d.reader != p || d.phase != closeAskAll) {
 		p.paintCodeQuotes()
-		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability))
+		shown.issueCount = p.issueHintCount(shown)
+		view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
 		view.ReportFocus = true
 		return view
 	}
-	content := p.paint()
+	content := p.paintWithStatus(shown)
 	if h := p.familyShelf.press; h.target.kind != 0 && hitFamily(p.familyShelf.hits, h.x, h.y) != h {
 		p.familyShelf.pressChanged = true
 	}
@@ -100,6 +106,17 @@ func (p *passageView) View() tea.View {
 const readerRows = 8
 
 func (p *passageView) paint() string {
+	return p.paintWithStatus(p.browser.statusFrame(p.width, p.width, measureFooter(p.height, false).body()))
+}
+
+func (p *passageView) issueHintCount(shown statusPresentation) int {
+	if p.browser.ownsStatusKeys() {
+		return shown.issueCount
+	}
+	return 0
+}
+
+func (p *passageView) paintWithStatus(shown statusPresentation) string {
 	p.panelHits = nil
 	p.promptHit = promptHint{}
 	p.shelfX, p.composerY = -1, -1
@@ -130,27 +147,31 @@ func (p *passageView) paint() string {
 	if p.height < 1 || p.width < 1 {
 		return ""
 	}
-	status := p.browser.statusPresentation()
-	if d := p.terminalDrawer; d != nil && d.mode == "live" {
-		status.issueCount = 0
-	}
+	geometry := measureFooter(p.height, false)
+	count := p.issueHintCount(shown)
 	lines := make([]string, p.height)
-	if p.height >= 2 {
-		lines[p.height-2] = p.ground.renderLine(status.row)
+	geometry.paintStatus(shown.row, func(y int, row line) { lines[y] = p.ground.renderLine(row) })
+	hints := func(text string, width int) string {
+		return p.ground.renderLine(statusHints(line{{text: ansi.Truncate(text, statusHintRoom(width, count), "…")}}, count, width))
 	}
 	if d := p.browser.fold.branch; d != nil && d.reader == p && d.phase == closeAskAll {
-		for i, row := range d.lines(p.browser.branchSpace(d)) {
+		rows := d.lines(p.browser.branchSpace(d))
+		for i, row := range rows[:min(len(rows), geometry.body())] {
 			lines[i] = p.ground.renderLine(row)
 		}
-		lines[p.height-1] = p.ground.renderLine(statusHints(line{{text: "↑↓ read · n cancel"}}, status.issueCount, p.width))
+		if geometry.hints > geometry.status {
+			lines[geometry.hints] = hints("↑↓ read · n cancel", p.width)
+		}
 		return strings.Join(lines, "\n")
 	}
 	if p.height < readerRows || p.width < 12 {
-		lines[p.height-1] = p.ground.renderLine(statusHints(nil, status.issueCount, p.width))
+		if geometry.hints > geometry.status || len(shown.row) == 0 {
+			lines[geometry.hints] = hints("", p.width)
+		}
 		return strings.Join(lines, "\n")
 	}
 	place := func(x, y, width int, value string) {
-		if y < 0 || y >= len(lines) || y == p.height-2 || x < 0 || x >= p.width || width <= 0 {
+		if y < 0 || y >= len(lines) || y == geometry.status || x < 0 || x >= p.width || width <= 0 {
 			return
 		}
 		prior := ansi.Truncate(lines[y], x, "")
@@ -164,7 +185,20 @@ func (p *passageView) paint() string {
 	if p.terminalDrawer != nil {
 		p.paintTerminal(place, p.width-rail, rail-1)
 	}
-	stage := func(y int, s string) { place(p.startX, y, p.textW, s) }
+	placeHints := func(text string) {
+		if count > 0 && p.textW < len(issuesHint) {
+			place(0, geometry.hints, p.width, hints("", p.width))
+			return
+		}
+		place(p.startX, geometry.hints, p.textW, text)
+	}
+	stage := func(y int, text string) {
+		if y == geometry.hints {
+			placeHints(hints(text, p.textW))
+		} else {
+			place(p.startX, y, p.textW, text)
+		}
+	}
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
 	p.paintHeading(rail, place)
 	if v := p.linkedFile; v != nil {
@@ -293,6 +327,9 @@ func (p *passageView) paint() string {
 		bottom = p.paintActivity(p.paintComposer(bottom, stage), stage)
 		footer = p.footerHint()
 	}
+	if undo := p.triage.caption(); undo != "" && p.terminalDrawer == nil {
+		footer = strings.TrimSuffix("ctrl+z "+undo+" · "+footer, " · ")
+	}
 	right := displaytext.SingleLine(p.latest.Model)
 	if p.answer != nil {
 		draft, _ := p.editorText()
@@ -309,10 +346,7 @@ func (p *passageView) paint() string {
 	}
 	// Drop secondary shortcuts whole when the model takes up the remaining cells.
 	if p.focus == passageEditor && panel == nil && p.child == nil {
-		room := p.textW - 2
-		if p.textW >= 24 && status.issueCount > 0 {
-			room -= 11
-		}
+		room := statusHintRoom(p.textW-2, count)
 		if right != "" {
 			modelWidth := ansi.StringWidth(ansi.Truncate(right, p.textW/2, "…"))
 			first, _, _ := strings.Cut(footer, " · ")
@@ -334,10 +368,12 @@ func (p *passageView) paint() string {
 	if right != "" {
 		footerRoom -= 1 + min(ansi.StringWidth(right), p.textW/2)
 	}
-	if status.issueCount > 0 {
-		footer = ansi.Truncate(footer, max(0, footerRoom-11), "…")
+	if count > 0 && footerRoom < len(issuesHint) {
+		right = ""
+		footerRoom = p.textW
 	}
-	footerLine := frameLine(statusHints(keyWords(footer), status.issueCount, footerRoom), right, p.textW)
+	footer = ansi.Truncate(footer, statusHintRoom(footerRoom, count), "…")
+	footerLine := frameLine(statusHints(keyWords(footer), count, footerRoom), right, p.textW)
 	if right != "" && p.answer == nil && p.commandsMenu == nil && p.child == nil && p.terminalDrawer == nil && !p.onShelf(p.startX+p.textW-1) {
 		if scope := p.modelScope(); scope.epoch != "" {
 			last := &footerLine[len(footerLine)-1]
@@ -346,7 +382,7 @@ func (p *passageView) paint() string {
 			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{p.startX + p.textW - width, p.height - 1, width, pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: right}, nil})
 		}
 	}
-	stage(p.height-1, p.ground.renderLine(footerLine))
+	placeHints(p.ground.renderLine(footerLine))
 	if p.latest.CurrentRoot != "" && bottom > 1 {
 		bottom--
 		live := line{{text: "  ▸ ", role: frostRole}, {text: p.liveStep()}}
@@ -443,11 +479,7 @@ func (p *passageView) paintModalFooter(stage func(int, string), hints ...string)
 	start := max(0, last-len(hints))
 	for i, hint := range hints {
 		if i == len(hints)-1 {
-			count := p.browser.statusPresentation().issueCount
-			if count > 0 {
-				hint = ansi.Truncate(hint, max(0, p.textW-11), "…")
-			}
-			stage(last, p.ground.renderLine(statusHints(line{{text: hint}}, count, p.textW)))
+			stage(last, hint)
 		} else {
 			stage(start+i, hint)
 		}
@@ -475,9 +507,9 @@ func (p *passageView) footerHint() string {
 			p.promptHit.x, p.promptHit.y, p.promptHit.width = p.startX+2, p.height-1, min(p.textW, len(usePromptLabel))
 		}
 		if p.latestFailure != "" || p.latest.Activity == "offline" {
-			hint = "retrying · sending unavailable"
+			hint, p.promptHit = "ctrl+g commands", promptHint{}
 			if p.note {
-				hint = "reconnect to send · esc returns to main draft"
+				hint = "esc returns to main draft"
 			}
 		}
 		return displaytext.SingleLine(hint)
@@ -687,9 +719,10 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 	status := api.SignReady
 	words := ""
 	switch {
-	case p.latestFailure != "" || p.latest.Activity == "offline":
+	case p.latest.Activity == "offline":
+		status, words = api.SignUnknown, "offline · "
+	case p.latestFailure != "":
 		status = api.SignUnknown
-		words = defaultLabel(p.latestFailure, "offline") + " · "
 	case p.workCurrent && p.hasBlockingInteraction():
 		status = api.SignRequest
 		if !p.showsPendingApproval() {
@@ -699,7 +732,6 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 		status = api.SignWorking
 	case p.latest.Revision == "":
 		status = api.SignUnknown
-		words = "opening… · "
 	}
 	left := line{signSpan(status), {text: " " + words, role: quietRole}, {text: displaytext.SingleLine(p.name), bold: true}}
 	folder := displaytext.SingleLine(p.cwd)
@@ -823,9 +855,6 @@ func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
 func (p *passageView) recoveryNotice() string {
 	var message string
 	switch {
-	case p.triage.caption() != "":
-		message = "ctrl-z  " + p.triage.caption()
-
 	case p.answer != nil:
 		return ""
 	case p.latest.Editor != nil && p.latest.Editor.Pending != "":

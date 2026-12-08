@@ -40,11 +40,11 @@ func TestReaderErrorAboveFooter(t *testing.T) {
 		p.inputHistory = nil
 		p.detail = &passageDetail{problem: "item unavailable"}
 		p.fail("close refused")
-		check("error · close refused")
+		check("error · close refused  +1")
 		m.status.begin()
 		check("error · item unavailable")
 		p.detail = nil
-		p.inform("copied")
+		p.receipt("copied")
 		check("copied")
 		m.managed = nil
 		if got := m.statusPresentation().row; len(got) != 1 || got[0].text != "copied" {
@@ -60,13 +60,13 @@ func TestReaderReceiptAfterNavigation(t *testing.T) {
 	op := m.status.begin()
 	m.managed = nil
 	p.Update(passageControlAnswer{op, p, errors.New("control unavailable")})
-	if got := m.status.result; got != (statusFailure{"control unavailable"}) {
+	if got := m.status.result(); got != (statusFailure{"control unavailable"}) {
 		t.Fatalf("missing original result: %v", got)
 	}
 	m.status.begin()
-	m.inform("newer command finished")
+	m.receipt("newer command finished")
 	p.Update(passageControlAnswer{op, p, errors.New("old result")})
-	if got := m.status.result; got != (statusSuccess{"newer command finished"}) {
+	if got := m.status.result(); got != (statusReceipt{"newer command finished"}) {
 		t.Fatalf("stale result replaced the foreground: %v", got)
 	}
 }

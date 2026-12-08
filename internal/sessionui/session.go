@@ -74,6 +74,7 @@ type model struct {
 	width, height         int
 	status                windowStatus
 	unresolvedCloses      []unresolvedClose
+	uncertainInterrupts   []statusIssue
 	activationDisarmed    bool
 	history               []*lostDraft
 	nextDetail            uint64
@@ -217,7 +218,7 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 		owner.writing = true
 		m.rebuild()
 	}
-	ctx, client, operation := m.ctx, m.client, m.status.operation
+	ctx, client, operation := m.ctx, m.client, m.status.beginEffect()
 	return func() tea.Msg {
 		if request.Operation == "start" && request.ID != "" {
 			return actionMsg{operation: operation, owner: owner, machine: machine, subject: subject, result: createAgent(ctx, client, request, subject)}
@@ -227,6 +228,19 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if m.status.updateClock(message, time.Now()) {
+		return m, m.status.wake(m.statusForeground())
+	}
+	defer func() {
+		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
+			m.status.inspection = nil
+		}
+		next = tea.Batch(next, m.status.wake(m.statusForeground()))
+	}()
+	if copied, ok := message.(passageClipboardResult); ok {
+		m.status.completeClipboard(copied)
+		return m, nil
+	}
 	if route := m.navRoute; route != nil {
 		defer func() {
 			if m.navRoute == route {
@@ -240,25 +254,34 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if _, blurred := message.(tea.BlurMsg); blurred {
 		m.leaveStatusQuestion()
 	}
-	if key, pressed := message.(tea.KeyPressMsg); pressed && (key.String() == "f2" || m.status.issuesOpen) && m.ownsStatusKeys() {
-		width, height := m.width, m.height
-		if p := m.managed; p != nil {
-			width, height = p.width, p.height
-		}
-		if m.status.issuesKey(key, len(issueRows(m.statusConditions(), width)), height-2) {
-			if m.status.issuesOpen {
-				m.leaveStatusQuestion()
-				if m.managed != nil {
-					m.managed.leaveStatusQuestion()
+	if m.ownsStatusKeys() {
+		switch input := message.(type) {
+		case tea.KeyPressMsg:
+			if input.String() == "f2" || m.status.inspection != nil {
+				alreadyOpen := m.status.inspection != nil
+				if m.blurred || (m.managed != nil && m.managed.blurred) ||
+					(input.String() == "enter" || input.String() == "d") && (!m.statusPainted() || m.rail.moving) {
+					return m, nil
+				}
+				if handled, action := m.status.inspectKey(input, m.statusPresentation()); handled {
+					if action != nil {
+						m.activationDisarmed = true
+						return m, m.applySavedStatusAction(*action)
+					}
+					if !alreadyOpen {
+						m.leaveStatusQuestion()
+						if m.managed != nil {
+							m.managed.leaveStatusQuestion()
+						}
+						m.status.inspection.origin = m.statusSurface()
+					}
+					return m, nil
 				}
 			}
-			return m, nil
-		}
-	}
-	if m.status.issuesOpen {
-		switch message.(type) {
 		case tea.MouseMsg, tea.PasteMsg:
-			return m, nil
+			if m.status.inspection != nil {
+				return m, nil
+			}
 		}
 	}
 	var reply tea.Cmd
@@ -414,14 +437,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 		}
 	case quotaHandoffMsg:
-		d := &m.quotaDetails
-		if d.generation == message.generation {
-			d.handoff = "opened claude usage settings · verify the browser login there"
-			if message.err != nil {
-				d.handoff = ""
-				m.fail("could not open the browser · use the address shown")
-			}
+		var result statusResult
+		if message.err != nil {
+			result = statusFailure{"could not open claude usage settings · use the address shown"}
 		}
+		m.status.finish(message.operation, result)
 	case inventoryMsg:
 		command = m.acceptInventory(message)
 	case contextMsg:
@@ -478,7 +498,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if m.rail.client == nil {
 		return m, command
 	}
-	command = tea.Batch(command, m.placeStage(), m.sizeReader())
+	command = tea.Batch(command, m.sizeReader())
 	m.reconcileQuotaProfile()
 	frame := m.viewport()
 	m.top = frame.top
@@ -572,18 +592,23 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 		if index >= 0 {
 			return tea.Batch(m.adoptCreated(index, value), m.refreshMutation(index))
 		}
-		m.status.finish(message.operation, statusSuccess{"terminal created on " + value.Label})
+		m.status.finish(message.operation, nil)
 	case "group", "rename":
 		m.completeMetadata(message.operation, message.subject, nil)
 	default:
 		receipt := result.Value.(api.WriteResult)
 		text := message.subject + ": " + fleetview.WriteText(operation, receipt)
-		if receipt.Outcome == "unknown" {
-			m.status.finish(message.operation, statusFailure{text})
-		} else if operation == "stop" {
-			m.status.finish(message.operation, statusSuccess{"interrupt sent"})
-		} else {
-			m.status.finish(message.operation, statusSuccess{text})
+		switch {
+		case operation == "stop" && receipt.Outcome == "unknown":
+			m.interruptUnconfirmed(message.operation, text)
+		case operation == "stop":
+			ref := m.pending.Ref.Encode()
+			m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(issue statusIssue) bool { return issue.subject == ref })
+			m.status.finish(message.operation, statusReceipt{"interrupt sent"})
+		case receipt.Outcome == "unknown":
+			m.status.finish(message.operation, statusUnconfirmed{text})
+		default:
+			m.status.finish(message.operation, nil)
 		}
 	}
 	return m.refreshMutation(index)
@@ -630,7 +655,20 @@ func (m *model) onActionFailure(owner statusOperation, operation, subject string
 	if operation == "start" && m.fold.kind == foldDraft && (failure.Code == "WorkingDirectoryInvalid" || failure.Code == "WorkingDirectoryUnavailable") {
 		m.focusForm(formDirectory)
 	}
-	m.status.finish(owner, statusFailure{text})
+	if operation == "stop" && failure.Dispatch == "unknown" {
+		m.interruptUnconfirmed(owner, "interrupt unconfirmed for "+subject)
+	} else {
+		m.status.finish(owner, statusFailure{text})
+	}
+}
+
+func (m *model) interruptUnconfirmed(operation statusOperation, text string) {
+	ref := m.pending.Ref
+	issue := statusIssue{"interrupt", ref.Machine, "terminal", ref.Encode(), text}
+	if !slices.ContainsFunc(m.uncertainInterrupts, func(i statusIssue) bool { return i.subject == issue.subject }) {
+		m.uncertainInterrupts = append(m.uncertainInterrupts, issue)
+	}
+	m.status.finish(operation, nil)
 }
 
 // adoptCreated reveals and selects the new session, then attaches it unless the
@@ -688,7 +726,6 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 		}
 		m.searchProblem = problem
 		m.invalidateAccess(message.machine, failure)
-		m.fail(problem)
 		return nil
 	}
 	value := message.result.Value.(workdir.SearchResult)
@@ -696,16 +733,11 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 	if len(value.Directories) > 0 {
 		m.directorySelection.choice = &value.Directories[0]
 	}
-	if len(value.Directories) == 0 {
-		m.inform("no matching directories")
-	} else if value.Omitted {
-		m.inform("some directories are not shown")
-	}
 	return nil
 }
 
-func (m *model) inform(text string) { m.status.inform(text) }
-func (m *model) fail(text string)   { m.status.fail(text) }
+func (m *model) receipt(text string) { m.status.publish(statusReceipt{text}) }
+func (m *model) fail(text string)    { m.status.fail(text) }
 
 func (m *model) refuse(text string) { m.status.fail(text) }
 
@@ -728,6 +760,7 @@ func (m *model) invalidateAccess(machine string, failure *fleetclient.Failure) {
 	m.inventoryLanes[index].trailing = true
 	m.inventoryLanes[index].ready = nil
 	m.peers[index].OK, m.peers[index].Error = false, failure
+	m.retireSavedMachine(machine)
 	m.rebuildFromPeers()
 }
 func (m *model) selectedRow() *fleetclient.Row {

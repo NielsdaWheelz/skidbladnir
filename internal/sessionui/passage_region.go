@@ -264,7 +264,6 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			seek := *request.Seek
 			seek.Continuation = r.page.Continuation
 			request.Seek = &seek
-			p.inform("finding original…")
 			return p.readPage(r.kind, request)
 		case "found":
 			if r.kind == passageSeal {
@@ -451,7 +450,6 @@ func (p *passageView) sealSelection(toDraft bool) tea.Cmd {
 		editor, caret := p.editorText()
 		p.quoteDraft = &readingDraft{editor, slices.Clone(*editor), *caret}
 	}
-	p.inform("saving quote…")
 	request := p.transcriptRequest(scope)
 	request.Seek = &api.ReviewSeek{Seal: true, Parts: parts}
 	return tea.Batch(cancel, p.readPage(passageSeal, request))
@@ -473,7 +471,6 @@ func (p *passageView) jump(citation api.ReviewCitation) tea.Cmd {
 	if scope == nil || !scope.MatchesAccount(source.Provider, source.Account) || source.Thread != scope.Thread {
 		return tea.Batch(cancel, p.resolveCitation(citation))
 	}
-	p.inform("finding original…")
 	return tea.Batch(cancel, p.readScoped(passageJump, "", &api.ReviewSeek{Parts: citation.Parts}, citation.WorkID))
 }
 

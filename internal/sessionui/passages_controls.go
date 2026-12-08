@@ -286,7 +286,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "ctrl+v":
 		p.plainPaste = true
-		p.inform("next paste stays inline")
+		p.receipt("next paste stays inline")
 	case "alt+f":
 		if p.questionAllowsFiles() && p.answerBusy == "" {
 			picker := &passageAttachmentPicker{question: p.answer, choices: []string{"attach"}, imageReader: viewerImageReader()}
@@ -526,6 +526,6 @@ func (p *passageView) retryPending() tea.Cmd {
 	if !p.candidatePage() || page.Target == nil || page.Editor == nil || page.Editor.Pending == "" || page.Editor.PendingClaimed || p.local.Delivery != nil {
 		return nil
 	}
-	p.inform("check delivery " + page.Editor.Pending + " before sending again")
+	p.fail("check delivery " + page.Editor.Pending + " before sending again")
 	return nil
 }

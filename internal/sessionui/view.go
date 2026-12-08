@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"image/color"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -9,7 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
-	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -206,6 +206,8 @@ func (m *model) rowSign(row fleetclient.Row) span {
 type paintedBrowser struct {
 	lines           []line
 	width, rowWidth int
+	status          statusPresentation
+	footer          windowFooter
 }
 
 func (p paintedBrowser) at(x, y int) pointerHit {
@@ -245,59 +247,55 @@ func (m *model) paint() paintedBrowser {
 		}
 		return l
 	}
-	lines := make([]line, 0, m.height)
+	lines := make([]line, f.footer.hints+1)
+	var y int
 	if f.strip {
-		lines = append(lines, margin(m.header(f.width)))
+		lines[y] = margin(m.header(f.width))
+		y++
 	}
 	if f.bar {
-		// The bar's own margin stands in the table's.
-		lines = append(lines, m.tabBar(f.rowWidth, false))
+		lines[y] = m.tabBar(f.rowWidth, false)
+		y++
 	}
 	if f.blank {
-		lines = append(lines, nil)
+		y++
 	}
 	body := m.tableLines(f)
 	if len(m.rows) == 0 && len(body) > 0 {
 		body[0] = margin(line{{text: ansi.Truncate(m.emptyTable(), f.width, "…")}})
 	}
 	copy(body[f.foldAt:], f.fold)
-	lines = append(lines, body...)
-	if f.caption {
-		lines = append(lines, margin(f.rule))
+	copy(lines[y:], body)
+	for i, item := range f.band {
+		lines[f.footer.body()-len(f.band)+i] = margin(item)
 	}
-	for _, item := range f.band {
-		lines = append(lines, margin(item))
+	if f.footer.caption >= 0 {
+		lines[f.footer.caption] = margin(f.rule)
 	}
-	lines = append(lines, make([]line, min(2, m.height))...)
-	painted := paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth}
-	if m.rail.visit != nil {
+
+	statusWidth := m.statusWidth()
+	bodyWidth, bodyHeight := m.inspectionSize()
+	shown := m.statusFrame(statusWidth, bodyWidth, bodyHeight)
+	if m.status.inspection != nil {
+		clear(lines[:f.footer.body()])
+		copy(lines[:f.footer.body()], shown.inspector)
+	}
+	painted := paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth, status: shown, footer: f.footer}
+	if m.rail.visit != nil && m.rail.state.Live {
 		painted = m.window(painted)
 	}
-	conditions := m.statusConditions()
-	foreground := m.statusForeground()
-	status := presentStatus(foreground, m.status.result, conditions, m.statusWidth())
-	if notice := m.rail.state.Notice; notice != "" && foreground == nil && m.status.result == nil {
-		status.row = statusLine(notice, emberRole, m.statusWidth())
+	if f.footer.hints >= 0 {
+		count := 0
+		if m.ownsStatusKeys() {
+			count = shown.issueCount
+		}
+		hints := statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
+		if m.status.inspection != nil {
+			hints = shown.inspectionHints
+		}
+		painted.lines[f.footer.hints] = hints
 	}
-	hintWidth := painted.width
-	if !m.rail.state.StageKeys && hintWidth >= len("f2 issues") {
-		hintWidth = max(0, hintWidth-11)
-	}
-	hints := m.keyHints(hintWidth)
-	if !m.rail.state.StageKeys {
-		hints = statusHints(hints, status.issueCount, painted.width)
-	}
-	if m.status.issuesOpen {
-		clear(painted.lines)
-		copy(painted.lines, m.status.issueBody(conditions, m.width, m.height-2))
-		hints = line{{text: "esc back  ↑↓ scroll", role: quietRole}}
-	}
-	if len(painted.lines) >= 2 {
-		painted.lines[len(painted.lines)-2] = status.row
-	}
-	if len(painted.lines) >= 1 {
-		painted.lines[len(painted.lines)-1] = hints
-	}
+	f.footer.paintStatus(shown.row, func(y int, row line) { painted.lines[y] = row })
 	return painted
 }
 
@@ -311,12 +309,14 @@ func (m *model) View() tea.View {
 	}
 	painted := m.paint()
 	if p := m.managed; p != nil {
-		view := p.View()
+		shown := m.statusFrame(p.width, p.width, m.footer().body())
+		view := p.view(shown)
 		m.updatePaneFrame(m.paintPaneFrame(painted))
 		if region, choice, active := m.paneFocus(); active {
 			m.markPaneFrame(painted, region, choice)
-			hint, _ := m.paneHint(p.width)
-			view.Content = p.markManagedPane(view.Content, region, choice, m.render([]line{hint}))
+			count := p.issueHintCount(shown)
+			hint, _ := m.paneHint(statusHintRoom(p.width, count))
+			view.Content = p.markManagedPane(view.Content, region, choice, m.render([]line{statusHints(hint, count, p.width)}))
 		}
 		if !m.terminalLent && !m.rail.state.StageKeys {
 			scope = p.displayedFocusTarget()
@@ -339,19 +339,26 @@ func (m *model) View() tea.View {
 		}
 		return m.panePaint(view)
 	}
+	m.status.record(painted.status)
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
 	if region, choice, active := m.paneFocus(); active {
 		m.markPaneFrame(painted, region, choice)
-		if hint, ok := m.paneHint(painted.width); ok && len(painted.lines) != 0 {
-			painted.lines[len(painted.lines)-1] = hint
+		if painted.footer.hints > painted.footer.status {
+			count := 0
+			if m.ownsStatusKeys() {
+				count = painted.status.issueCount
+			}
+			if hint, ok := m.paneHint(statusHintRoom(painted.width, count)); ok {
+				painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
+			}
 		}
-	} else if m.rail.state.StageKeys && len(painted.lines) != 0 && frame.canBegin(m.currentPaneBinding()) {
+	} else if m.rail.state.StageKeys && painted.footer.hints > painted.footer.status && frame.canBegin(m.currentPaneBinding()) {
 		hint := appendHint(nil, key{show: "ctrl+]", label: "panes"})
 		if hint.width()+len("  ctrl+] d detach") <= painted.width {
 			hint = appendHint(hint, key{show: "ctrl+] d", label: "detach"})
 		}
-		painted.lines[len(painted.lines)-1] = hint
+		painted.lines[painted.footer.hints] = hint
 	}
 	// A listing that moved under a still pointer underlines and fills nothing.
 	// A cell with an underline of its own keeps it. The others take the ink
@@ -380,7 +387,7 @@ func (m *model) View() tea.View {
 		m.paintedPointer = painted.at(mouse.X, mouse.Y)
 		return nil
 	}
-	return view
+	return m.panePaint(view)
 }
 
 // render is the painted lines as the terminal gets them.
@@ -404,15 +411,16 @@ func (m *model) render(lines []line) string {
 func (m *model) window(list paintedBrowser) paintedBrowser {
 	s := m.rail.state
 	left, top, width, _ := m.stage()
-	lines := make([]line, s.Rows)
-	framed := paintedBrowser{lines: lines, width: s.Columns, rowWidth: list.rowWidth}
+	lines := make([]line, len(list.lines))
+	framed := list
+	framed.lines, framed.width = lines, s.Columns
 	region, _, navigating := m.paneFocus()
 	var bar line
 	if top > 0 {
 		bar = m.tabBar(width, s.StageKeys && !navigating)
 	}
 	if left == 0 {
-		if len(lines) > 2 {
+		if len(bar) > 0 {
 			lines[0] = bar
 		}
 		return framed
@@ -429,12 +437,12 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	drawn := m.sideDrawn()
 	var side []line
 	if drawn {
-		side = m.sideLines()
+		side = m.sideLines(list.footer.body())
 	}
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.
 	quiet := s.StageKeys && m.ground.raise != nil && (!navigating || region != navBrowser)
-	for y := range lines[:max(0, s.Rows-compositor.FooterRows)] {
+	for y := range lines[:list.footer.body()] {
 		var l line
 		if y < len(list.lines) {
 			for _, part := range list.lines[y] {
@@ -456,6 +464,9 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 			}
 		}
 		lines[y] = l
+	}
+	if list.footer.caption >= 0 {
+		lines[list.footer.caption] = list.lines[list.footer.caption]
 	}
 	return framed
 }
@@ -769,32 +780,6 @@ func (m *model) tabBar(width int, keys bool) line {
 	return bar
 }
 
-func rule(caption, quota line, width int) line {
-	var result line
-	room := width - caption.width() - quota.width()
-	edge := 1
-	if room >= 10 {
-		edge = 2
-	}
-	end := strings.Repeat("─", edge)
-	if len(caption) > 0 {
-		result = append(result, span{text: end + " ", role: quietRole})
-		result = append(result, caption...)
-		result = append(result, span{text: " "})
-		room -= edge + 2
-	}
-	if len(quota) > 0 {
-		room -= edge + 2
-	}
-	result = append(result, span{text: strings.Repeat("─", max(0, room)), role: quietRole})
-	if len(quota) > 0 {
-		result = append(result, span{text: " "})
-		result = append(result, quota...)
-		result = append(result, span{text: " " + end, role: quietRole})
-	}
-	return result
-}
-
 func target(name, machine string, width int) string {
 	name, machine = displaytext.SingleLine(name), displaytext.SingleLine(machine)
 	if ansi.StringWidth(name+" on "+machine) <= width {
@@ -804,11 +789,13 @@ func target(name, machine string, width int) string {
 	return ansi.Truncate(name, width-4-ansi.StringWidth(machine), "…") + " on " + machine
 }
 
+func (m *model) inventoryUnobserved() bool {
+	return slices.ContainsFunc(m.inventoryLanes, func(lane *inventoryLane) bool { return !lane.settled })
+}
+
 func (m *model) emptyTable() string {
-	for _, lane := range m.inventoryLanes {
-		if !lane.settled {
-			return "checking inventory"
-		}
+	if m.inventoryUnobserved() {
+		return ""
 	}
 	if m.view.kind == viewNeedsInput {
 		return "no sessions currently need input in this view"

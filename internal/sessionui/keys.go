@@ -98,7 +98,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
-		action, back := p.lifecycle.key(message, m.statusWidth())
+		action, back := p.lifecycle.key(message, m.statusCanConfirm())
 		if back {
 			p.lifecycle = nil
 			return m.searchConversations(p.query)
@@ -231,7 +231,7 @@ func (m *model) keys() []key {
 		entries = []key{
 			{keys: []string{"y"}, show: "y", label: "send", rank: 1,
 				can: func(m *model) string {
-					if !m.statusPresentation().questionFits {
+					if !m.statusCanConfirm() {
 						return "enlarge to confirm"
 					}
 					return m.confirmRefusal()
@@ -499,8 +499,8 @@ func (m *model) refreshManually() tea.Cmd {
 	m.usageLane.trailing = true
 	m.quotaDetails.next = time.Time{}
 	inventory := m.refresh(true)
-	if m.fold.kind == foldNone && (len(m.savedBrowser.problems) > 0 || m.savedBrowser.pendingProblem != "") {
-		return tea.Batch(inventory, m.invalidateSavedCatalog(), m.readSavedReminders())
+	if m.fold.kind == foldNone && (m.catalogHasProblem() || m.savedBrowser.pendingProblem != "") {
+		return tea.Batch(inventory, m.refreshSavedCatalog(true), m.readSavedReminders())
 	}
 	return inventory
 }
