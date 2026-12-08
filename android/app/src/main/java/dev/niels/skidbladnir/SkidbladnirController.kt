@@ -28,6 +28,8 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import okio.utf8Size
 
+internal class ShellPagePreparation
+
 internal sealed interface SkidbladnirUiState {
     data object Booting : SkidbladnirUiState
 
@@ -60,8 +62,8 @@ internal sealed interface SkidbladnirUiState {
         val stop: TerminalStop? = null,
         val shellPending: Boolean = false,
         val shellLaunch: SourceShellLaunch? = null,
-        val stagedShellPage: SourceShellLaunch? = null,
-        val openedShellPage: SourceShellLaunch? = null,
+        val stagedShellPage: ShellPagePreparation? = null,
+        val openedShellPage: ShellPagePreparation? = null,
         val excerptDestination: TerminalDraftTarget? = null,
     ) : SkidbladnirUiState {
         val target: SessionTarget get() = attempt.target
@@ -1847,9 +1849,9 @@ internal class SkidbladnirController(
         shellLaunchKeys.getString(source.encodeLifecycleReference(), null)?.let(LifecycleOperationKey::parse)
             ?.let { SourceShellLaunch(source, it) }
 
-    fun discardShellPreparation(launch: SourceShellLaunch) {
+    fun discardShellPreparation(page: ShellPagePreparation) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.stagedShellPage == launch) state = current.copy(stagedShellPage = null)
+        if (current.stagedShellPage === page) state = current.copy(stagedShellPage = null)
     }
 
     private fun launchLocalTerminal(source: SkidbladnirUiState.Terminal, launch: SourceShellLaunch, observe: Boolean) {
@@ -1861,7 +1863,8 @@ internal class SkidbladnirController(
         val authority = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
         val mayRetry = machines.canMutate(handle) && authority != null && authority.enrollment == launch.source.address.enrollment &&
             authority.storeIncarnation == launch.key.storeIncarnation
-        state = source.copy(shellLaunch = launch, shellPending = true, stagedShellPage = launch)
+        val page = ShellPagePreparation()
+        state = source.copy(shellLaunch = launch, shellPending = true, stagedShellPage = page)
         app.launch {
             val result = try {
                 val pinned = observe || withContext(Dispatchers.IO) {
@@ -1899,7 +1902,7 @@ internal class SkidbladnirController(
                     enterTerminal(
                         handle, display.copy(lifecycleTargets = listOf(result.value)),
                         excerptDestination = current.excerptDestination,
-                        openedShellPage = current.stagedShellPage?.takeIf { it == launch },
+                        openedShellPage = current.stagedShellPage?.takeIf { it === page },
                     )
                     if (state === current) state = finished
                 }
@@ -2118,7 +2121,7 @@ internal class SkidbladnirController(
         session: TmuxSession,
         rawPane: RawPane? = session.terminalPane,
         excerptDestination: TerminalDraftTarget? = null,
-        openedShellPage: SourceShellLaunch? = null,
+        openedShellPage: ShellPagePreparation? = null,
     ) {
         val machine = machines[handle] ?: return
         session.openNotice?.let {

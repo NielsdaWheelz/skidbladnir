@@ -179,7 +179,7 @@ internal fun TerminalScreen(
                                 modifier = Modifier.fillMaxSize().alpha(if (selected) 1f else 0f),
                                 factory = { context ->
                                     LockedTerminalWebView(context, textSize.nominalSp) {
-                                        (pageKey as? SourceShellLaunch)?.let(controller::discardShellPreparation)
+                                        (pageKey as? ShellPagePreparation)?.let(controller::discardShellPreparation)
                                     }
                                 },
                                 update = { view ->
