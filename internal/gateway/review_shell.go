@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -95,7 +96,7 @@ func (g *Gateway) SendShellOffer(ctx context.Context, b api.OwnedBinding, offer 
 		return errors.New("reviewed command requires a first input claim")
 	}
 	err := g.sessions.RunReviewedShell(ctx, b, offer.Checkout, offer.Command, claim)
-	if errors.Is(err, tmux.ErrTargetChanged) || errors.Is(err, tmux.ErrUnavailable) {
+	if errors.Is(err, sessions.ErrTerminalTargetChanged) || errors.Is(err, tmux.ErrTargetChanged) || errors.Is(err, tmux.ErrUnavailable) {
 		return lifecycle.ErrReviewedInputRefused
 	}
 	return err

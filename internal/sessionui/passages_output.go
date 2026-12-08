@@ -184,8 +184,11 @@ func (p *passageView) runOutputShell(request api.ReviewShellRun) tea.Cmd {
 			return event
 		}
 		switch {
-		case r.Historical || r.Input == "unresolved":
+		case r.Historical || r.Input == "unresolved" || r.Input == "pending" && r.Birth != nil && (r.Birth.Phase == api.LaunchUnresolved || r.Birth.Phase == api.LaunchPartial):
 			note := "first command outcome unknown"
+			if r.Input == "pending" {
+				note = "shell birth unresolved · first command unspent"
+			}
 			if r.Historical {
 				note = "historical command receipt · " + r.Input
 			}

@@ -139,7 +139,7 @@ func (s ReviewedShellService) setInput(ctx context.Context, k api.OperationKey, 
 		won = n == 1
 		return err
 	})
-	return won, err
+	return won && err == nil, err
 }
 
 func (s ReviewedShellService) Put(ctx context.Context, owner string, k api.OperationKey, q api.ReviewedShell) (api.ReviewedShellReceipt, error) {
@@ -209,8 +209,13 @@ func (s ReviewedShellService) Put(ctx context.Context, owner string, k api.Opera
 		if sendErr == nil {
 			return r, errors.New("shell input returned without its guarded claim")
 		}
-		if !errors.Is(sendErr, errInputClaimed) {
+		switch {
+		case errors.Is(sendErr, errInputClaimed):
+		case errors.Is(sendErr, ErrReviewedInputRefused), errors.Is(sendErr, ErrShellOfferChanged):
 			reason = sendErr.Error()
+		default:
+			// The input remains held and unspent after a transient source read.
+			return r, sendErr
 		}
 	case launch.Phase == api.LaunchRefused || launch.Phase == api.LaunchCanceled || launch.Phase == api.LaunchEnded:
 		reason = "shell unavailable before first command"
