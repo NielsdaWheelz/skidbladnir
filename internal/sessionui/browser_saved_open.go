@@ -33,6 +33,9 @@ func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
 		p.problem = refusal
 		return nil
 	}
+	if s.row.NativePrior != nil {
+		return m.acceptSavedOpen(savedOpenRead{picker: p})
+	}
 	p.screen, p.problem = "open", ""
 	ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
 	search := &conversationSearch{cancel}
@@ -122,7 +125,9 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	i := m.peerIndex(r.scope.machine)
 	m.createRecall = readCreateRecall(m.createRecallPath())
 	mode := api.LaunchManaged
-	if r := m.createRecall; !p.target.row.Archived && r.Machine.Handle == p.target.scope.machine && r.Profile == p.target.scope.profile {
+	if r.row.NativePrior != nil {
+		mode = api.LaunchNative
+	} else if r := m.createRecall; !p.target.row.Archived && r.Machine.Handle == p.target.scope.machine && r.Profile == p.target.scope.profile {
 		mode = r.Interface
 	}
 	form := openCreateForm(m.createWorld(), createForm{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},

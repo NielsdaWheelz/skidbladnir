@@ -171,7 +171,14 @@ func (m *model) draftRequest() (fleetclient.Request, string, formField) {
 		if scope != selected.scope || row.CWD != request.CWD {
 			return fleetclient.Request{}, "saved conversation selection changed · choose again", formProfile
 		}
-		if request.NewWorktree {
+		if row.NativePrior != nil {
+			if request.Interface != api.LaunchNative || request.NewWorktree || request.Scratch || request.LiveParent != nil ||
+				request.Name != "" || !request.Group.IsUnassigned() {
+				return fleetclient.Request{}, "this native conversation reopens with its original settings", formInterface
+			}
+			request.ResumeFrom, request.Interactive = row.NativePrior.String(), true
+			request.Conversation = &row.Conversation
+		} else if request.NewWorktree {
 			if row.Archived {
 				return fleetclient.Request{}, "choose an active saved conversation to fork", formProfile
 			}
