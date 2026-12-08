@@ -136,6 +136,32 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
     }
 }
 
+
+internal sealed interface ReviewedShell {
+    data class Sent(val session: TmuxSession) : ReviewedShell
+    data class AwaitingBirth(val operation: LifecycleOperationKey, val phase: String, val reason: String?) : ReviewedShell
+}
+
+internal suspend fun GatewayClient.runReviewedShell(
+    credential: MachineCredential, authority: LifecycleAuthority, source: SessionLifetime, run: ReviewShellRun,
+): GatewayResult<ReviewedShell> {
+    if (source.machine != authority.host || credential.machine.handle != authority.host) {
+        return GatewayResult.Failure(gatewayApiFailure("MachineIdentityMismatch", "The shell host changed.", MutationDispatch.NotSent))
+    }
+    return call(credential, "POST", listOf("v1", "reviews", source.reviewHandle, "shell-blocks"),
+        productJson.encodeToString(ReviewShellRun.serializer(), run), 201, { raw ->
+            val target = productJson.decodeFromString<LifecycleLiveTarget>(raw)
+            require(target.address.host == authority.host && target.address.enrollment == authority.enrollment &&
+                target.binding is LifecycleBinding.Owned)
+            val terminal = requireNotNull(currentDisplay(LifecycleCurrentRow(target, "terminal", workspace = run.block.checkout)))
+            ReviewedShell.Sent(terminal.copy(lifecycleTargets = listOf(target)))
+        }, callTimeoutMillis = AGENT_CALL_TIMEOUT_MILLIS, alternateResponse = 202 to { raw ->
+            val receipt = productJson.decodeFromString<LifecycleLaunchReceipt>(raw)
+            require(receipt.target == null && receipt.phase in setOf("reserved", "dispatching", "canceled", "refused", "partial", "ended", "unresolved"))
+            ReviewedShell.AwaitingBirth(receipt.operation, receipt.phase, receipt.reason)
+        })
+}
+
 internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val incarnation: String, val mode: String)
 @Serializable internal data class LifecycleClosePlan(val id: String, val digest: String, val members: List<LifecycleCloseMember>)
 @Serializable internal data class LifecycleCloseMember(val name: String, val target: LifecycleLiveTarget)

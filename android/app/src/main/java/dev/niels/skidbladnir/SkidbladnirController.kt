@@ -45,7 +45,7 @@ internal sealed interface SkidbladnirUiState {
         val stop: TerminalStop? = null,
     ) : SkidbladnirUiState
 
-    data class Conversation(val target: SessionTarget, val shellPending: Boolean = false) : SkidbladnirUiState
+    data class Conversation(val target: SessionTarget, val shellRun: ReviewShellRun? = null) : SkidbladnirUiState
 
     data class Terminal(
         val machine: MachineState,
@@ -1734,29 +1734,41 @@ internal class SkidbladnirController(
         val source = state as? SkidbladnirUiState.Conversation ?: return
         val reader = reader(target)
         if (source.target.pane != target.pane || !reader.workCurrent || reader.latest?.epoch != run.epoch ||
-            reader.latest?.target != run.target || source.shellPending || !machines.canMutate(target.machineHandle)) return
+            reader.latest?.target != run.target || source.shellRun != null || !machines.canMutate(target.machineHandle)) return
+        val authority = machines[target.machineHandle]?.inventory?.lastSnapshot()?.lifecycleAuthority ?: return
         claimNavigation()
-        val pending = source.copy(shellPending = true)
+        val pending = source.copy(shellRun = run)
         state = pending
         machines.mutate(target.machineHandle, Reservation.Inventory, { credential ->
-            GatewayClient.call(credential, "POST", listOf("v1", "reviews", target.lifetime.reviewHandle, "shell-blocks"),
-                productJson.encodeToString(ReviewShellRun.serializer(), run), 201, { raw ->
-                    decodeCreatedSession(raw).also { session ->
-                        val pane = session.rawPanes.single()
-                        require(session.agent == null && session.connection == null &&
-                            pane.paneId == session.activePaneId && pane.generation.isNotBlank())
-                    }
-                })
+            GatewayClient.runReviewedShell(credential, authority, target.lifetime, run)
         }) { _, result ->
-            machines.refresh(target.machineHandle)
             val active = state as? SkidbladnirUiState.Conversation ?: return@mutate
-            if (active.target.lifetime != target.lifetime || !active.shellPending) return@mutate
-            state = active.copy(shellPending = false)
+            if (active.target.lifetime != target.lifetime || active.shellRun !== run) return@mutate
+            state = active.copy(shellRun = null)
             when (result) {
-                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(target.machineHandle, result.value), excerptDestination(target))
+                is GatewayResult.Success -> when (val outcome = result.value) {
+                    is ReviewedShell.Sent -> enterCreatedTerminal(SessionTarget(target.machineHandle, outcome.session), excerptDestination(target))
+                    is ReviewedShell.AwaitingBirth -> {
+                        val ended = outcome.phase in setOf("canceled", "refused", "ended")
+                        if (ended) machines.settle(target.machineHandle)
+                        val summary = outcome.reason?.takeIf(String::isNotBlank) ?: "Shell " + outcome.phase
+                        reader.notice = "$summary · command not sent · launch " + outcome.operation
+                    }
+                }
                 is GatewayResult.Failure -> {
-                    if (gatewayRefusedBeforeDispatch(result.failure)) machines.settle(target.machineHandle) else machines.fail(target.machineHandle, result.failure)
-                    notificationFailure(gatewayFailureMessage(result.failure))
+                    val failure = result.failure
+                    val key = (failure as? GatewayFailure.Api)?.actionId?.let(LifecycleOperationKey::parse)
+                    reader.notice = when {
+                        key != null -> gatewayFailureMessage(failure) + " · check launch $key"
+                        gatewayRefusedBeforeDispatch(failure) -> {
+                            machines.settle(target.machineHandle)
+                            gatewayFailureMessage(failure)
+                        }
+                        else -> {
+                            machines.fail(target.machineHandle, failure)
+                            "Could not confirm whether the command ran. Inspect Sessions before running it again."
+                        }
+                    }
                 }
             }
         }

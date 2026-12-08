@@ -60,6 +60,7 @@ internal sealed interface GatewayFailure {
         val httpStatus: Int? = null,
         val wireCode: String = code.name,
         val launchAttention: AgentLaunchAttention? = null,
+        val actionId: String? = null,
     ) : GatewayFailure
     data object Transport : GatewayFailure
 }
@@ -83,7 +84,9 @@ internal fun Response.readGatewayBody(limit: Int = MAXIMUM_HTTP_BODY_BYTES): Str
     return bytes.decodeToString(throwOnInvalidSequence = true)
 }
 
-@Serializable private class ErrorEnvelope(val code: String, val message: String, val dispatch: String? = null)
+@Serializable private class ErrorEnvelope(
+    val code: String, val message: String, val dispatch: String? = null, val actionId: String? = null,
+)
 
 /**
  * An untyped proxy status or a body that is not a gateway error envelope is a lost response.
@@ -101,7 +104,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String, linkedFileRe
             else -> return GatewayFailure.Transport
         }
         if (envelope.code.isEmpty() || (status in 502..504 && dispatch == null)) return GatewayFailure.Transport
-        gatewayApiFailure(envelope.code, envelope.message, dispatch, status)
+        gatewayApiFailure(envelope.code, envelope.message, dispatch, status).copy(actionId = envelope.actionId)
     } catch (_: IllegalArgumentException) { // includes SerializationException
         GatewayFailure.Transport
     }
@@ -450,6 +453,7 @@ internal object GatewayClient {
         conflictBody: Boolean = false, // a 409 carrying the operation's own result, as the managed editor answers a stale revision
         linkedFileRead: Boolean = false,
         lifecycleTarget: LifecycleLiveTarget? = null,
+        alternateResponse: Pair<Int, (String) -> Value>? = null,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
         val request = authorizedRequest(credential, segments, query)
             .apply { lifecycleTarget?.let { header(LIFECYCLE_TARGET_HEADER, it.encodeLifecycleReference()) } }
@@ -467,8 +471,11 @@ internal object GatewayClient {
                     response.use {
                         val ownBody = it.isSuccessful || conflictBody && it.code == 409
                         val text = it.readGatewayBody(if (ownBody) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES)
-                        if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) GatewayResult.Success(decode(text))
-                        else decodeGatewayHttpFailure(it.code, text, linkedFileRead).let { failure ->
+                        if (alternateResponse != null && it.code == alternateResponse.first) {
+                            GatewayResult.Success(alternateResponse.second(text))
+                        } else if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) {
+                            GatewayResult.Success(decode(text))
+                        } else decodeGatewayHttpFailure(it.code, text, linkedFileRead).let { failure ->
                             // The managed editor returns its authoritative state alongside the 409 envelope.
                             if (conflictBody && it.code == 409 &&
                                 (failure !is GatewayFailure.Api || failure.wireCode == "ReviewEditorConflict")) GatewayResult.Success(decode(text))
