@@ -54,9 +54,6 @@ func (m *model) bindCloseSelection(d *branchDialog) error {
 			if match && d.reader != nil {
 				match = d.reader.live != nil && *d.reader.live == target && (d.reader.latest.Epoch == "" || d.reader.latest.Epoch == b.Epoch)
 			}
-			if match && d.actor != (api.PeerForeground{}) {
-				match = sessionBrowserRow(row).key.actor == d.actor
-			}
 		} else if native, ok := fleetclient.RawTerminalForLive(target); ok {
 			if d.terminal != nil {
 				match = native.RefersTo(*d.terminal)

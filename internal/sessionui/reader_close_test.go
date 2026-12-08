@@ -114,7 +114,7 @@ func TestReaderShortcutKeepsTheVisitAndHistoryDistinct(t *testing.T) {
 
 func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 	m, row, root := closeFixture(t, "laptop")
-	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", api.PeerForeground{}, nil, nil)
+	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", nil, nil)
 	if d == nil || d.lifecycle.target != root {
 		t.Fatal("list close must bind the exact selected writer")
 	}
@@ -157,7 +157,7 @@ func checkedCloseMessage(d *branchDialog, result api.LifecycleCloseResult) exact
 
 func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 	m, row, live := closeFixture(t, "laptop")
-	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", api.PeerForeground{}, nil, nil)
+	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", nil, nil)
 	d.phase = closeSending
 	newer := m.status.begin()
 	m.status.finish(newer, statusReceipt{"copied"})
@@ -186,7 +186,7 @@ func TestCloseStatusScopeAndFit(t *testing.T) {
 	m, row, live := closeFixture(t, "macbook")
 	m.width, m.height, m.cursor = 24, 9, -1
 	open := func() *branchDialog {
-		return m.openCloseTarget(row.Session.Ref.Reference, "atlas", "macbook", api.PeerForeground{}, nil, nil)
+		return m.openCloseTarget(row.Session.Ref.Reference, "atlas", "macbook", nil, nil)
 	}
 	d := open()
 	if m.statusPresentation().questionFits {
@@ -208,7 +208,7 @@ func TestCloseStatusScopeAndFit(t *testing.T) {
 
 func TestPartialCloseRetainsOnlyUnconfirmedWriter(t *testing.T) {
 	m, row, root := closeFixture(t, "laptop")
-	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", api.PeerForeground{}, nil, nil)
+	d := m.openCloseTarget(row.Session.Ref.Reference, "atlas", "laptop", nil, nil)
 	inc := d.lifecycle.key.Incarnation
 	planKey := api.OperationKey{Incarnation: inc, ID: api.NewUUID()}
 	child := root
