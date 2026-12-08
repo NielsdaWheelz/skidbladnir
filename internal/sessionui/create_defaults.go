@@ -61,66 +61,6 @@ func (m *model) newThreadCWD() string {
 	return cwd
 }
 
-func (m *model) needsThreadDefaults() bool {
-	launch := m.form.launch
-	return launch.kind == fleetclient.LaunchAgent && m.form.retained == nil && m.form.agentLaunch == nil &&
-		(launch.mode == api.LaunchManaged || launch.mode == "" && launch.profile == "")
-}
-
-func (m *model) loadNewThreadDefaults() tea.Cmd {
-	if !m.needsThreadDefaults() {
-		m.form.defaults = nil
-		return nil
-	}
-	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.launch.profile}
-	m.form.defaults = v
-	client, ctx := m.client, m.ctx
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		q := url.Values{"cwd": {v.cwd}, "profile": {v.profile}}
-		msg := defaultsRead{owner: v}
-		msg.err = client.Review(ctx, v.host, http.MethodGet, "/v1/new-thread-defaults?"+q.Encode(), nil, &msg.page)
-		return msg
-	}
-}
-
-func (m *model) defaultsCurrent() *draftDefaults {
-	v := m.form.defaults
-	if v == nil || v.host != m.form.machine.Handle || v.profile != m.form.launch.profile || v.cwd != m.newThreadCWD() {
-		return nil
-	}
-	return v
-}
-
-func (m *model) refreshChangedDefaults() tea.Cmd {
-	if m.needsThreadDefaults() && m.defaultsCurrent() == nil {
-		return m.loadNewThreadDefaults()
-	}
-	return nil
-}
-
-func (m *model) resolvedDraftProfile() string {
-	if m.form.launch.kind != fleetclient.LaunchAgent {
-		return ""
-	}
-	if key := m.form.launch.profile; key != "" {
-		return key
-	}
-	if v := m.defaultsCurrent(); v != nil && v.page.Effective.Selection != nil {
-		return v.page.Effective.Selection.Profile
-	}
-	// A native-only machine has no managed new-thread preference.
-	if peer := m.draftPeer(); peer != nil && !slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool { return p.Supports(api.LaunchManaged) }) {
-		for _, p := range peer.Profiles {
-			if p.Supports(api.LaunchNative) {
-				return p.Key
-			}
-		}
-	}
-	return ""
-}
-
 func (m *model) newThreadProfileLabel(key string) string {
 	if peer := m.draftPeer(); peer != nil {
 		for _, profile := range peer.Profiles {
@@ -132,42 +72,10 @@ func (m *model) newThreadProfileLabel(key string) string {
 	return key
 }
 
-func (m *model) newThreadLabel() string {
-	v := m.defaultsCurrent()
-	if v == nil || v.page.DefaultsRevision == "" {
-		if v != nil && v.problem != "" {
-			return "ctrl-e to retry defaults"
-		}
-		return "reading new-thread defaults…"
-	}
-	s := v.page.Effective.Selection
-	if s == nil {
-		if v.page.Unavailable != "" {
-			return displaytext.SingleLine(v.page.Unavailable) + " · ctrl-e to edit"
-		}
-		return "choose an enrolled profile"
-	}
-	model, effort := s.Model, s.Effort
-	if options := m.form.options; options != nil {
-		if options.Profile != s.Profile || options.Account != s.Account {
-			return "profile account changed · ctrl-e to select again"
-		}
-		model, effort = options.Model, options.Effort
-	}
-	permission := v.page.Effective.Permission
-	policy := permission + " preference"
-	if m.form.parent != nil {
-		policy = "supervised preference"
-	}
-	if s.Provider == "Antigravity" {
-		policy = "agy sandbox and review policy"
-	}
-	return strings.Join([]string{cmp.Or(model, "provider model"), cmp.Or(effort, "provider effort"), policy}, " · ")
-}
-
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
-	v := m.defaultsCurrent()
-	if m.fold.kind != foldDraft || v == nil || r.owner != v {
+	v := m.form.defaults
+	if m.fold.kind != foldDraft || m.form.trust != nil || m.form.send != nil && m.form.send.open || v == nil || r.owner != v ||
+		v.host != m.form.machine.Handle || v.profile != m.form.launch.profile || v.cwd != m.newThreadCWD() {
 		return nil
 	}
 	if r.editor != nil {
@@ -187,20 +95,23 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 			return nil
 		}
 		if r.saved {
-			m.form.launch.profile = ""
-			m.form.options = nil
-			return m.loadNewThreadDefaults()
+			m.form.defaults = nil
+			m.receipt("new-thread defaults saved")
+			return nil
 		}
 		if r.forProfile == r.editor.profile {
 			r.editor.models = r.models
 		}
 		return nil
 	}
-	v.page = r.page
 	if r.err != nil {
-		v.problem = reviewError(r.err)
+		m.form.defaults = nil
+		m.fail(reviewError(r.err))
+		return nil
 	}
-	return nil
+	v.page, v.editor = r.page, &newThreadEditor{}
+	m.seedDefaultEditor()
+	return m.previewCompaction()
 }
 
 var defaultEditorOrder = []int{0, 1, 6, 2, 3, 4, 5, 7}
@@ -208,14 +119,13 @@ var defaultEditorOrder = []int{0, 1, 6, 2, 3, 4, 5, 7}
 var defaultScopes = []string{"this launch", "project default", "machine default"}
 
 func (m *model) openNewThreadEditor() tea.Cmd {
-	v := m.defaultsCurrent()
-	if v == nil || v.page.DefaultsRevision == "" {
-		return m.loadNewThreadDefaults()
+	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.launch.profile}
+	m.form.defaults = v
+	client, ctx := m.client, m.ctx
+	return func() tea.Msg {
+		page, err := readNewThreadDefaults(ctx, client, v.host, v.cwd, v.profile)
+		return defaultsRead{owner: v, page: page, err: err}
 	}
-	v.problem = ""
-	v.editor = &newThreadEditor{}
-	m.seedDefaultEditor()
-	return m.previewCompaction()
 }
 
 func (m *model) seedDefaultEditor() {
@@ -231,6 +141,10 @@ func (m *model) seedDefaultEditor() {
 	e.profile, e.account, e.model, e.effort, e.models = "", "", "", "", nil
 	if s := prefs.Selection; s != nil {
 		e.profile, e.account, e.model, e.effort = s.Profile, s.Account, s.Model, s.Effort
+	}
+	if e.scope == 0 && e.profile == "" {
+		p := m.draftProfile()
+		e.profile, e.account = p.Key, p.AccountScope
 	}
 	e.permission = prefs.Permission
 	e.suggestedPrompts = v.page.Environment.PromptSuggestionsEnabled != nil && *v.page.Environment.PromptSuggestionsEnabled
@@ -336,9 +250,8 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 		return nil
 	}
 	if e.scope == 0 {
-		m.form.launch.profile = e.profile
-		m.form.options = s
-		return m.loadNewThreadDefaults()
+		m.form.options, m.form.defaults = s, nil
+		return nil
 	}
 	cwd := v.cwd
 	if e.scope == 2 {
@@ -550,7 +463,7 @@ func (m *model) newThreadEditorKeys() []key {
 				w.open = false
 				w.check = false
 				v.problem = ""
-				if w.reselect {
+				if w.reselect && e.scope != 0 {
 					e.field = 1
 				}
 				return nil
@@ -571,7 +484,7 @@ func (m *model) newThreadEditorKeys() []key {
 		for {
 			order := defaultEditorOrder
 			e.field = order[(slices.Index(order, e.field)+len(order)+delta)%len(order)]
-			if (e.field != 4 || e.scope != 0 && m.editorProvider() != "Antigravity") && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
+			if (e.field != 1 || e.scope != 0) && (e.field != 4 || e.scope != 0 && m.editorProvider() != "Antigravity") && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
 				break
 			}
 		}
@@ -677,7 +590,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 				}
 			}
 		}
-		if i == 4 && (e.scope == 0 || m.editorProvider() == "Antigravity") || i == 5 && e.scope != 2 {
+		if i == 1 && e.scope == 0 || i == 4 && (e.scope == 0 || m.editorProvider() == "Antigravity") || i == 5 && e.scope != 2 {
 			continue
 		}
 		if i == 7 {

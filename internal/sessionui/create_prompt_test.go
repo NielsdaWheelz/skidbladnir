@@ -1,10 +1,14 @@
 package sessionui
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -14,13 +18,21 @@ func TestManagedAntigravityInitialDraftKeepsItsEnrolledDefaults(t *testing.T) {
 		AccountScope: strings.Repeat("a", 64), ManagedAccountScope: strings.Repeat("b", 64)}
 	selection := api.NewThreadSelection{Profile: profile.Key, Provider: profile.Provider, Account: profile.AccountScope}
 	revision := strings.Repeat("c", 64)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/new-thread-defaults" ||
+			r.URL.Query().Get("cwd") != "/project" || r.URL.Query().Get("profile") != profile.Key {
+			t.Error("unexpected defaults request", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(api.NewThreadDefaults{DefaultsRevision: revision, Effective: api.NewThreadPreferences{Selection: &selection}})
+	}))
+	t.Cleanup(server.Close)
+	client := fleetclient.New(t.TempDir(), fleet.Local{Machines: []fleet.Machine{{Name: host.Label, Machine: host.Handle, Origin: server.URL}}})
 	prompt := &createPrompt{text: "hello"}
-	m := model{width: 100, height: 28, cursor: -1, ctx: t.Context(), fold: fold{kind: foldDraft},
+	m := model{width: 100, height: 28, cursor: -1, client: client, ctx: t.Context(), fold: fold{kind: foldDraft},
 		peers: []fleetclient.Peer{{Label: host.Label, Machine: host.Handle, OK: true, Profiles: []api.Profile{profile}}},
 		form: createDraft{machine: host, directory: "/project", send: prompt,
 			launch: launchChoice{kind: fleetclient.LaunchAgent, mode: api.LaunchManaged, profile: profile.Key},
-			defaults: &draftDefaults{host: host.Handle, cwd: "/project", profile: profile.Key,
-				page: api.NewThreadDefaults{DefaultsRevision: revision, Effective: api.NewThreadPreferences{Selection: &selection}}},
 		}}
 	m.rail.state.Stage.Width, m.rail.state.Stage.Height = 80, 24
 	if scope, _ := m.retainedScope(); scope.account != profile.ManagedAccountScope {

@@ -1,12 +1,95 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
+	"net/http"
+	"net/url"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
+
+type createPreparation struct{ cancel context.CancelFunc }
+
+type createPrepared struct {
+	owner   *createPreparation
+	request fleetclient.Request
+	field   int
+	problem string
+}
+
+func readNewThreadDefaults(ctx context.Context, client *fleetclient.Client, host, cwd, profile string) (api.NewThreadDefaults, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	q := url.Values{"cwd": {cwd}, "profile": {profile}}
+	var page api.NewThreadDefaults
+	err := client.Review(ctx, host, http.MethodGet, "/v1/new-thread-defaults?"+q.Encode(), nil, &page)
+	return page, err
+}
+
+func prepareNewThread(ctx context.Context, client *fleetclient.Client, request fleetclient.Request) (fleetclient.Request, int, string) {
+	page, err := readNewThreadDefaults(ctx, client, request.MachineID.String(), request.CWD, request.Profile)
+	if err != nil {
+		problem := reviewError(err)
+		if problem == "choose an available project directory" {
+			return request, formDirectory, problem
+		}
+		return request, formProfile, problem
+	}
+	if !api.ValidSHA256(page.DefaultsRevision) || page.Effective.Selection == nil || page.Unavailable != "" {
+		return request, formProfile, cmp.Or(page.Unavailable, "new-thread selection unavailable")
+	}
+	if s := page.Effective.Selection; s.Profile != request.Profile || s.Account != request.ExpectedAccount {
+		return request, formProfile, "the selected profile account changed · choose it again"
+	}
+	request.DefaultsRevision = page.DefaultsRevision
+	return request, formProfile, ""
+}
+
+func (m *model) prepareCreate(request fleetclient.Request) tea.Cmd {
+	if request.Interface != api.LaunchManaged || m.form.retained != nil {
+		return m.dispatchCreate(request)
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	owner := &createPreparation{cancel: cancel}
+	m.form.preparing, m.form.defaults, m.busy = owner, nil, true
+	client := m.client
+	return func() tea.Msg {
+		defer cancel()
+		request, field, problem := prepareNewThread(ctx, client, request)
+		return createPrepared{owner, request, field, problem}
+	}
+}
+
+func (m *model) settleCreatePreparation(msg createPrepared) tea.Cmd {
+	if m.fold.kind != foldDraft || m.form.preparing != msg.owner {
+		return nil
+	}
+	m.form.preparing, m.busy = nil, false
+	if msg.problem != "" {
+		m.fail(msg.problem)
+		return m.focusForm(msg.field)
+	}
+	return m.dispatchCreate(msg.request)
+}
+
+func (m *model) dispatchCreate(request fleetclient.Request) tea.Cmd {
+	if request.Kind == fleetclient.LaunchAgent {
+		request.ID = newUUID()
+		if request.Interface == api.LaunchManaged && m.draftProfile().Provider == "Claude" {
+			if !api.ValidSHA256(request.ExpectedAccount) {
+				m.fail("the selected Claude account could not be verified")
+				return nil
+			}
+			return m.inspectCreateWorkspace(request, request.ExpectedAccount)
+		}
+		m.form.agentLaunch = &request
+	}
+	return m.execute(request, m.form.machine.Label)
+}
 
 // Submit once. The receipt and the inventory that reveals its target can
 // arrive independently, and both can outlive the submitting request.
