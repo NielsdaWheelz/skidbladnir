@@ -18,6 +18,7 @@ type PredecessorNode struct {
 
 // Decision is the durable digest of the fleet-wide set of frozen snapshots.
 type PredecessorPublication struct {
-	Snapshot PredecessorSnapshot `json:"snapshot"`
-	Decision string              `json:"decision,omitempty"`
+	SnapshotDigest string              `json:"snapshotSha256"`
+	Snapshot       PredecessorSnapshot `json:"snapshot"`
+	Decision       string              `json:"decision,omitempty"`
 }

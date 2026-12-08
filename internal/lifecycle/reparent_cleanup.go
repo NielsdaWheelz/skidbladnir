@@ -57,6 +57,9 @@ func (s *Store) SettleMovedExit(ctx context.Context, b api.ParentBinding, peers 
 		return proof, ErrFamilyChanged
 	}
 	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := checkRestoredPeer(ctx, tx, b.Child.Target.Address.Enrollment, b.Child.Incarnation); err != nil {
+			return err
+		}
 		if err := s.checkMutation(ctx, tx, b.Parent.Incarnation); err != nil {
 			return err
 		}

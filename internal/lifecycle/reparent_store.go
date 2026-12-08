@@ -93,7 +93,7 @@ func parentEndpointPhase(ctx context.Context, tx *sql.Tx, s *Store, p api.Parent
 func (s *Store) ReadParent(ctx context.Context, target api.LiveTarget) (b api.ParentBinding, err error) {
 	p := api.ParentEndpoint{Target: target, Incarnation: s.incarnation}
 	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
-		if err := s.checkMutation(ctx, tx, p.Incarnation); err != nil {
+		if err := s.checkGate(ctx, tx, p.Incarnation); err != nil {
 			return err
 		}
 		phase, err := parentEndpointPhase(ctx, tx, s, p)

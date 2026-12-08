@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
@@ -60,6 +61,28 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == restoreSweepPath && r.Method == http.MethodPost:
+		if member.Kind != "computer" {
+			writeError(w, errNotComputer)
+			return
+		}
+		var request api.RestoreSweep
+		if err := readBody(r, &request); err != nil {
+			writeError(w, err)
+			return
+		}
+		if s.options.SurveyRestore == nil {
+			writeError(w, invalidRequest())
+			return
+		}
+		p, err := s.options.SurveyRestore(r.Context(), member.DeviceID, request)
+		if err != nil {
+			writeError(w, &Error{Code: "RestoreBlocked", Message: err.Error(), Status: http.StatusConflict})
+			return
+		}
+		local, _ := s.Watch()
+		p.Roster = local.ComputerRoster()
+		writeJSON(w, http.StatusOK, p)
 	case r.URL.Path == predecessorFamilyPath && r.Method == http.MethodGet:
 		if member.Kind != "computer" {
 			writeError(w, errNotComputer)

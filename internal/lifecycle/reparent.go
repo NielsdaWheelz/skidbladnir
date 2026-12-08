@@ -41,6 +41,9 @@ func (s *Store) newGrant(ctx context.Context, k api.OperationKey, r api.Reparent
 		return err
 	}
 	return closeTx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := checkReparentParticipants(ctx, tx, r); err != nil {
+			return err
+		}
 		if err := s.checkMutation(ctx, tx, k.Incarnation); err != nil {
 			return err
 		}
@@ -65,6 +68,9 @@ func (s *Store) newGrant(ctx context.Context, k api.OperationKey, r api.Reparent
 
 func (s *Store) grantPhase(ctx context.Context, r api.ReparentReceipt, next, reason string) error {
 	return closeTx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := checkReparentParticipants(ctx, tx, r.Request); err != nil {
+			return err
+		}
 		if err := s.checkMutation(ctx, tx, r.Operation.Incarnation); err != nil {
 			return err
 		}

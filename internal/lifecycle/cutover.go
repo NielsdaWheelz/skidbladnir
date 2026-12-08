@@ -14,7 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-const cutoverSchema = `CREATE TABLE IF NOT EXISTS predecessor_cutover(singleton INTEGER PRIMARY KEY CHECK(singleton=1), snapshot BLOB NOT NULL, ledger BLOB NOT NULL, decision TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 0 CHECK(active IN(0,1))) STRICT;`
+const cutoverSchema = `CREATE TABLE IF NOT EXISTS predecessor_cutover(singleton INTEGER PRIMARY KEY CHECK(singleton=1), snapshot BLOB NOT NULL, ledger BLOB NOT NULL, decision TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 0 CHECK(active IN(0,1))) STRICT;` + restoreGuardSchema
 
 func upgradeCutover(ctx context.Context, tx *sql.Tx, host, enrollment string) error {
 	if _, err := tx.ExecContext(ctx, cutoverSchema); err != nil {
@@ -75,6 +75,7 @@ func (s *Store) PredecessorPublication(ctx context.Context) (p api.PredecessorPu
 	if err = s.db.QueryRowContext(ctx, "SELECT snapshot,decision,active FROM predecessor_cutover WHERE singleton=1").Scan(&raw, &p.Decision, &active); err != nil {
 		return
 	}
+	p.SnapshotDigest = closeDigest(raw)
 	if err = json.Unmarshal(raw, &p.Snapshot); err != nil {
 		return
 	}
@@ -95,21 +96,25 @@ func (s *Store) CompletePredecessor(ctx context.Context, peers map[string]api.Pr
 		return ErrFamilyPending
 	}
 	snapshots := map[string]api.PredecessorSnapshot{}
+	hashes := map[string]string{}
 	for host, enrollment := range own.Snapshot.Roster {
 		p, ok := peers[host]
 		q := p.Snapshot
 		c := q.Capabilities
-		if !ok || q.Fleet != own.Snapshot.Fleet || !maps.Equal(q.Roster, own.Snapshot.Roster) || c.Protocol != api.LifecycleProtocol || c.Host != host || c.Enrollment != enrollment || !api.ValidUUID(string(c.StoreIncarnation)) || !api.ValidUUID(q.Generation) || !api.ValidSHA256(q.Ledger) {
+		if !ok || !api.ValidSHA256(p.SnapshotDigest) || q.Fleet != own.Snapshot.Fleet || !maps.Equal(q.Roster, own.Snapshot.Roster) || c.Protocol != api.LifecycleProtocol || c.Host != host || c.Enrollment != enrollment || !api.ValidUUID(string(c.StoreIncarnation)) || !api.ValidUUID(q.Generation) || !api.ValidSHA256(q.Ledger) {
 			return fmt.Errorf("%s: incompatible predecessor snapshot", host)
 		}
 		snapshots[host] = q
+		hashes[host] = p.SnapshotDigest
 	}
 	supplied, _ := api.EncodeJSON(snapshots[s.host])
 	local, _ := api.EncodeJSON(own.Snapshot)
-	if !bytes.Equal(supplied, local) {
+	if hashes[s.host] != own.SnapshotDigest || !bytes.Equal(supplied, local) {
 		return ErrFamilyChanged
 	}
-	raw, e := api.EncodeJSON(snapshots)
+	// Each owner hashes its persisted bytes. Decoding a peer through a newer
+	// optional-field schema must not change the decision.
+	raw, e := api.EncodeJSON(hashes)
 	if e != nil {
 		return e
 	}
@@ -149,7 +154,7 @@ func (s *Store) CompletePredecessor(ctx context.Context, peers map[string]api.Pr
 		if _, e := tx.ExecContext(ctx, "UPDATE predecessor_cutover SET active=1 WHERE singleton=1 AND decision=?", decision); e != nil {
 			return e
 		}
-		r, e := tx.ExecContext(ctx, "UPDATE meta SET gated=0 WHERE singleton=1 AND incarnation=? AND restore_pending=0 AND EXISTS(SELECT 1 FROM predecessor_cutover WHERE active=1 AND decision=?)", s.incarnation, decision)
+		r, e := tx.ExecContext(ctx, "UPDATE meta SET gated=0 WHERE singleton=1 AND incarnation=? AND restore_pending=0 AND NOT EXISTS(SELECT 1 FROM restore_peer WHERE phase='held') AND EXISTS(SELECT 1 FROM predecessor_cutover WHERE active=1 AND decision=?)", s.incarnation, decision)
 		if e != nil {
 			return e
 		}

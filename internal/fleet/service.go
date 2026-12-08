@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"syscall"
@@ -27,6 +28,7 @@ import (
 var errRestart = errors.New("fleet identity changed; restarting skid")
 
 type Options struct {
+	SurveyRestore                                   func(context.Context, string, api.RestoreSweep) (api.RestoreSurvey, error)
 	FrozenFamily                                    func(context.Context) (api.PredecessorPublication, error)
 	PrepareLifecycle                                func(Local) error
 	Directory, ConfigPath, HandlePath, ObserverPath string
@@ -303,6 +305,15 @@ func (s *Service) commit(next document) error {
 	if bytes.Equal(data, s.data) {
 		return nil
 	}
+	// Reporter timestamps can move without changing authority. Any change to
+	// membership, accepted settings, invitations, parent grants or local
+	// credentials consumes the separately retained backup proof before publish.
+	if s.data != nil && (!reflect.DeepEqual(s.doc.Fleet, next.Fleet) || s.doc.LocalBearer != next.LocalBearer || !reflect.DeepEqual(s.doc.Applied.Settings, next.Applied.Settings) || !sameBackupAuthority(s.doc.Authority, next.Authority)) {
+		if err := privatefile.SpendBackupWitness(filepath.Join(filepath.Dir(s.options.HandlePath), "fleet-backup-witness")); err != nil {
+			s.stop(err)
+			return err
+		}
+	}
 	write := privatefile.WriteFile
 	if s.data == nil {
 		write = privatefile.WriteAuthority
@@ -398,4 +409,11 @@ func (s *Service) status() Status {
 		result.Applications = append(result.Applications, Application{m.DeviceID, names[m.Machine], report})
 	}
 	return result
+}
+
+func sameBackupAuthority(a, b *authority) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.DeepEqual(a.ParentSlot, b.ParentSlot) && reflect.DeepEqual(a.Invites, b.Invites)
 }

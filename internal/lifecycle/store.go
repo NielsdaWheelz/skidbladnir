@@ -34,12 +34,13 @@ var (
 )
 
 type Store struct {
-	db          *sql.DB
-	host        string
-	generation  string
-	enrollment  string
-	incarnation api.StoreIncarnation
-	executor    string
+	db            *sql.DB
+	host          string
+	generation    string
+	enrollment    string
+	incarnation   api.StoreIncarnation
+	executor      string
+	backupWitness string
 
 	reviewedSending sync.Map // live claim tokens between durable authorization and settlement
 
@@ -219,7 +220,7 @@ func (s *Store) Capabilities() api.HostCapabilities {
 
 // SetGate is called by the offline authority owner after verification.
 func (s *Store) SetGate(ctx context.Context, gated bool) error {
-	result, err := s.db.ExecContext(ctx, "UPDATE meta SET gated=? WHERE singleton=1 AND incarnation=? AND (? OR (restore_pending=0 AND NOT EXISTS(SELECT 1 FROM predecessor_cutover WHERE active=0)))", gated, s.incarnation, gated)
+	result, err := s.db.ExecContext(ctx, "UPDATE meta SET gated=? WHERE singleton=1 AND incarnation=? AND (? OR (restore_pending=0 AND NOT EXISTS(SELECT 1 FROM predecessor_cutover WHERE active=0) AND NOT EXISTS(SELECT 1 FROM restore_peer WHERE phase='held')))", gated, s.incarnation, gated)
 	if err != nil {
 		return err
 	}
@@ -230,13 +231,35 @@ func (s *Store) SetGate(ctx context.Context, gated bool) error {
 	return err
 }
 
+// ConfigureBackupWitness runs before the installed gateway admits any work.
+func (s *Store) ConfigureBackupWitness(path string) { s.backupWitness = path }
+
 func (s *Store) checkMutation(ctx context.Context, tx *sql.Tx, incarnation api.StoreIncarnation) error {
+	if e := s.checkGate(ctx, tx, incarnation); e != nil {
+		return e
+	}
+	return s.spendWitness()
+}
+
+// One Store serializes transactions on one SQLite connection. The offline
+// backup owner arms a new witness only while the gateway is stopped.
+func (s *Store) spendWitness() error {
+	if s.backupWitness == "" {
+		return nil
+	}
+	if e := privatefile.SpendBackupWitness(s.backupWitness); e != nil {
+		return e
+	}
+	s.backupWitness = ""
+	return nil
+}
+func (s *Store) checkGate(ctx context.Context, tx *sql.Tx, incarnation api.StoreIncarnation) error {
 	if incarnation != s.incarnation {
 		return ErrIncarnation
 	}
 	var current api.StoreIncarnation
 	var gated bool
-	if err := tx.QueryRowContext(ctx, "SELECT incarnation, (gated OR EXISTS(SELECT 1 FROM workspace_restore)) FROM meta WHERE singleton=1").Scan(&current, &gated); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT incarnation, (gated OR restore_pending OR EXISTS(SELECT 1 FROM workspace_restore) OR EXISTS(SELECT 1 FROM predecessor_cutover WHERE active=0) OR EXISTS(SELECT 1 FROM restore_peer WHERE phase='held')) FROM meta WHERE singleton=1").Scan(&current, &gated); err != nil {
 		return err
 	}
 	if current != incarnation {

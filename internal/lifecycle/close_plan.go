@@ -110,6 +110,11 @@ func (s *CloseService) Decide(ctx context.Context, a api.CloseAttempt, choice st
 		if err := s.Store.checkMutation(ctx, tx, a.Plan.Incarnation); err != nil {
 			return err
 		}
+		for _, m := range d.Plan.Members {
+			if err := checkRestoredPeer(ctx, tx, m.Target.Address.Enrollment, m.Incarnation); err != nil {
+				return err
+			}
+		}
 		res, err := tx.ExecContext(ctx, "UPDATE close_attempt SET decision=? WHERE plan_incarnation=? AND plan=? AND id=? AND decision='preparing'", choice, a.Plan.Incarnation, a.Plan.ID, a.ID)
 		if err != nil {
 			return err
@@ -212,6 +217,9 @@ func (s *CloseService) ParticipantStatus(ctx context.Context, q api.ClosePartici
 		return r, nil
 	}
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := checkRestoredPeer(ctx, tx, q.Attempt.Root.Enrollment, q.Attempt.Plan.Incarnation); err != nil {
+			return err
+		}
 		if err := s.Store.checkMutation(ctx, tx, q.Incarnation); err != nil {
 			return err
 		}
@@ -341,6 +349,9 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 	}()
 	var provider string
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := checkRestoredPeer(ctx, tx, q.Attempt.Root.Enrollment, q.Attempt.Plan.Incarnation); err != nil {
+			return err
+		}
 		if err := s.Store.checkMutation(ctx, tx, q.Incarnation); err != nil {
 			return err
 		}
@@ -429,6 +440,9 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 	effect := s.Runtime.CloseTarget(ctx, k, m.Target, m.Mode, provider)
 	ctx = context.WithoutCancel(ctx)
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := checkRestoredPeer(ctx, tx, q.Attempt.Root.Enrollment, q.Attempt.Plan.Incarnation); err != nil {
+			return err
+		}
 		if err := s.Store.checkMutation(ctx, tx, q.Incarnation); err != nil {
 			return err
 		}

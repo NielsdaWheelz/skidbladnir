@@ -2,10 +2,7 @@ package install
 
 import (
 	"context"
-
 	"fmt"
-
-	"slices"
 	"sort"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -14,7 +11,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func frozenFamily(ctx context.Context, old fleet.PredecessorAuthority, store *lifecycle.Store, generation string, targets map[api.SessionBinding]api.LiveTarget, ledger sessions.PredecessorFamily, manager *sessions.Manager) (api.PredecessorSnapshot, []string, error) {
+func frozenFamily(ctx context.Context, old fleet.PredecessorAuthority, store *lifecycle.Store, generation string, targets map[api.SessionBinding]api.LiveTarget, ledger sessions.PredecessorFamily, manager *sessions.Manager) (api.PredecessorSnapshot, error) {
 	snapshot := api.PredecessorSnapshot{Fleet: old.Local.FleetID, Capabilities: store.Capabilities(), Generation: generation, Ledger: ledger.SHA256}
 	remotes := map[string]bool{}
 	add := func(ref api.SessionRef) {
@@ -37,14 +34,14 @@ func frozenFamily(ctx context.Context, old fleet.PredecessorAuthority, store *li
 		} else if native, ok := t.BindingTarget(); ok {
 			ref = native.SessionRef(old.Local.Machine)
 		} else {
-			return snapshot, nil, lifecycle.ErrFamilyChanged
+			return snapshot, lifecycle.ErrFamilyChanged
 		}
 		node, err := manager.InspectBranch(ctx, ref.Address(), ref.IdentityToken)
 		if err != nil {
-			return snapshot, nil, err
+			return snapshot, err
 		}
 		if node.Pending || node.Target.SessionRef(old.Local.Machine) != ref {
-			return snapshot, nil, fmt.Errorf("unsettled predecessor family at %s", ref.Address())
+			return snapshot, fmt.Errorf("unsettled predecessor family at %s", ref.Address())
 		}
 		if node.Relationship.Parent != nil {
 			add(*node.Relationship.Parent)
@@ -57,13 +54,10 @@ func frozenFamily(ctx context.Context, old fleet.PredecessorAuthority, store *li
 	sort.Slice(snapshot.Nodes, func(i, j int) bool {
 		return snapshot.Nodes[i].Live.Address.Instance < snapshot.Nodes[j].Live.Address.Instance
 	})
-	hosts := make([]string, 0, len(remotes))
 	for h := range remotes {
 		if old.Local.Computer(h) == "" {
-			return snapshot, nil, fmt.Errorf("family peer %s is no longer enrolled", h)
+			return snapshot, fmt.Errorf("family peer %s is no longer enrolled", h)
 		}
-		hosts = append(hosts, h)
 	}
-	slices.Sort(hosts)
-	return snapshot, hosts, nil
+	return snapshot, nil
 }

@@ -13,12 +13,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-// StageFamily reads proofs before entering the transaction. The converter
-// holds the authority/workspace gates across these calls and publication.
-// In particular inspect must refer to the same qualified snapshot as resolve.
-func (s *Store) StageFamily(ctx context.Context, ledger sessions.PredecessorFamily, resolve func(api.SessionRef) (api.LiveTarget, error), inspect func(api.SessionRef) (api.BranchNode, error)) error {
-	return s.stageFamily(ctx, ledger, resolve, inspect, "", nil)
-}
 func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFamily, resolve func(api.SessionRef) (api.LiveTarget, error), inspect func(api.SessionRef) (api.BranchNode, error), decision string, snapshots map[string]api.PredecessorSnapshot) error {
 	if closeDigest(ledger.Bytes) != ledger.SHA256 || len(ledger.Bytes) == 0 {
 		return errors.New("predecessor family digest changed")

@@ -94,7 +94,7 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 	if err != nil {
 		return restartSettings{}, err
 	}
-	return restartSettings{config: sessions.Config{NewThreadMaxPermission: local.Settings.NewThreadMaxPermission, Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
+	return restartSettings{config: sessions.Config{NewThreadMaxPermission: local.Settings.NewThreadMaxPermission, Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, WorkerExecutable: filepath.Join(i.dirs.Data, "current", "managed", "bin", "skid-managed-worker"), LaunchRouter: filepath.Join(i.dirs.Data, "current", "providers", "skid-agent-launch"), ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
 }
 
 func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire, predecessor, prepareCheckpoint bool) (map[string]bool, error) {

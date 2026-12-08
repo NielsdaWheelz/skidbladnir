@@ -70,6 +70,9 @@ func serveStandalone(stdout io.Writer) (result error) {
 		}
 	}()
 	control, err := fleet.Open(fleet.Options{
+		SurveyRestore: func(ctx context.Context, enrollment string, r api.RestoreSweep) (api.RestoreSurvey, error) {
+			return lifecycleStore.SurveyRestore(ctx, enrollment, r)
+		},
 		FrozenFamily: func(ctx context.Context) (api.PredecessorPublication, error) {
 			p, _, err := lifecycleStore.PredecessorPublication(ctx)
 			return p, err
@@ -102,6 +105,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 			return fmt.Errorf("open published session lifecycle store: %w", err)
 		}
 	}
+	lifecycleStore.ConfigureBackupWitness(filepath.Join(config, "lifecycle-backup-witness"))
 	handle := control.Machine()
 	tmux, err := exec.LookPath("tmux")
 	if err != nil {

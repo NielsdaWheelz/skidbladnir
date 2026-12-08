@@ -128,6 +128,12 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return 0
 	case "connect", "join", "remove", "recover", "status", "apply":
 		return fleetCommand(arguments, stdin, stdout, stderr)
+	case "lifecycle-store":
+		if err := install.LifecycleStore(context.Background(), arguments[1:], stdout); err != nil {
+			fmt.Fprintln(stderr, "skid lifecycle-store:", err)
+			return exitFailure
+		}
+		return 0
 	case "install", "update", "uninstall":
 		if err := install.Run(context.Background(), arguments, stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "skid %s: %v\n", arguments[0], err)

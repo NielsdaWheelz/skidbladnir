@@ -20,17 +20,12 @@ func runPredecessorCutover(ctx context.Context, store *lifecycle.Store, control 
 	previous := ""
 	for {
 		own, active, err := store.PredecessorPublication(ctx)
-		if errors.Is(err, sql.ErrNoRows) || active || errors.Is(err, lifecycle.ErrIncarnation) {
+		if errors.Is(err, sql.ErrNoRows) || active {
 			return
 		}
 		if err == nil {
 			local, _ := control.Watch()
-			roster := map[string]string{}
-			for _, m := range local.Members {
-				if m.Kind == "computer" {
-					roster[m.Machine] = m.DeviceID
-				}
-			}
+			roster := local.ComputerRoster()
 			if local.FleetID != own.Snapshot.Fleet || !maps.Equal(roster, own.Snapshot.Roster) {
 				err = errors.New("frozen fleet enrollment differs from current membership")
 			} else {

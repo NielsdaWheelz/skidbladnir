@@ -42,6 +42,9 @@ func (s *CloseService) ReserveChild(ctx context.Context, a api.ChildAdmission) (
 		return d, ErrFamilyChanged
 	}
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := checkRestoredPeer(ctx, tx, a.DestinationEnrollment, a.Launch.Incarnation); err != nil {
+			return err
+		}
 		if err := s.Store.checkMutation(ctx, tx, a.ParentIncarnation); err != nil {
 			return err
 		}
@@ -107,6 +110,9 @@ func bindBirth(ctx context.Context, tx *sql.Tx, a api.ChildAdmission, phase stri
 	if !validAdmission(a) {
 		return ErrFamilyChanged
 	}
+	if err := checkRestoredPeer(ctx, tx, a.Parent.Address.Enrollment, a.ParentIncarnation); err != nil {
+		return err
+	}
 	if child != nil && (!child.Valid() || child.Address.Enrollment != a.DestinationEnrollment || child.Address.Host != a.DestinationHost) {
 		return ErrFamilyChanged
 	}
@@ -170,6 +176,9 @@ func (s *CloseService) CancelBirth(ctx context.Context, a api.ChildAdmission) (d
 		return d, ErrFamilyChanged
 	}
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := checkRestoredPeer(ctx, tx, a.Parent.Address.Enrollment, a.ParentIncarnation); err != nil {
+			return err
+		}
 		if err := s.Store.checkMutation(ctx, tx, a.Launch.Incarnation); err != nil {
 			return err
 		}
@@ -237,6 +246,9 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 		return d, ErrFamilyPending
 	}
 	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := checkRestoredPeer(ctx, tx, a.DestinationEnrollment, a.Launch.Incarnation); err != nil {
+			return err
+		}
 		if err := s.Store.checkMutation(ctx, tx, a.ParentIncarnation); err != nil {
 			return err
 		}
@@ -396,6 +408,9 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
 		}
 		if err == nil && !d.Historical && d.Admission == a && d.Phase == "retired" {
 			err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+				if err := checkRestoredPeer(ctx, tx, a.Parent.Address.Enrollment, a.ParentIncarnation); err != nil {
+					return err
+				}
 				if err := s.Store.checkMutation(ctx, tx, a.Launch.Incarnation); err != nil {
 					return err
 				}

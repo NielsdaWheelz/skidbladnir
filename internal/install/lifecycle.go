@@ -66,28 +66,9 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil {
 		return false, err
 	}
-	adoption := lifecycle.Adoption{Manifest: manifest, Qualification: writers}
-	for _, pane := range panes {
-		if pane.Blocker != "" {
-			return false, errors.New(pane.Blocker)
-		}
-		adoption.Instances = append(adoption.Instances, lifecycle.AdoptedInstance{
-			Binding: pane.Binding, Name: pane.Name, Group: pane.Group, Workspace: pane.Workspace, Profile: pane.Profile,
-			Conversation: pane.Conversation, NativeThread: pane.NativeThread,
-		})
-	}
-	for _, writer := range manifest.Writers {
-		proof := writers.Writers[writer.Generation]
-		if proof.Phase != "active" {
-			continue
-		}
-		if _, ok := proof.Binding.(api.ManagedBinding); !ok {
-			continue
-		}
-		conversation := writer.Conversation
-		adoption.Instances = append(adoption.Instances, lifecycle.AdoptedInstance{
-			Binding: proof.Binding, Name: conversation.Provider, Conversation: &conversation, NativeThread: proof.NativeThread,
-		})
+	adoption, err := runtimeAdoption(manifest, writers, panes)
+	if err != nil {
+		return false, err
 	}
 	family, err := sessions.ReadPredecessorFamily(i.dirs.State, config.Machine)
 	if err != nil {
@@ -125,16 +106,11 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil {
 		return false, err
 	}
-	snapshot, _, err := frozenFamily(ctx, old, store, generation, targets, family, manager)
+	snapshot, err := frozenFamily(ctx, old, store, generation, targets, family, manager)
 	if err != nil {
 		return false, err
 	}
-	snapshot.Roster = map[string]string{}
-	for _, m := range old.Local.Members {
-		if m.Kind == "computer" {
-			snapshot.Roster[m.Machine] = m.DeviceID
-		}
-	}
+	snapshot.Roster = old.Local.ComputerRoster()
 	if err := old.CheckParentGrants(ctx); err != nil {
 		return false, err
 	}
@@ -171,7 +147,11 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 		return false, errors.Join(err, errors.New("family evidence changed before publication"))
 	}
 	if len(snapshot.Roster) == 1 {
-		if err = store.CompletePredecessor(ctx, map[string]api.PredecessorPublication{old.Local.Machine: {Snapshot: snapshot}}); err != nil {
+		p, _, err := store.PredecessorPublication(ctx)
+		if err != nil {
+			return false, err
+		}
+		if err = store.CompletePredecessor(ctx, map[string]api.PredecessorPublication{old.Local.Machine: p}); err != nil {
 			return false, err
 		}
 	}
@@ -182,4 +162,32 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 		return false, err
 	}
 	return true, old.Publish(generation)
+}
+
+func runtimeAdoption(manifest sessions.LegacyLaunchManifest, writers sessions.LegacyLaunchQualification, panes []sessions.LegacyPaneProof) (lifecycle.Adoption, error) {
+	adoption := lifecycle.Adoption{Manifest: manifest, Qualification: writers}
+	for _, pane := range panes {
+		if pane.Blocker != "" {
+			return lifecycle.Adoption{}, errors.New(pane.Blocker)
+		}
+		adoption.Instances = append(adoption.Instances, lifecycle.AdoptedInstance{
+			Binding: pane.Binding, Name: pane.Name, Group: pane.Group, Workspace: pane.Workspace, Profile: pane.Profile,
+			Conversation: pane.Conversation, NativeThread: pane.NativeThread,
+		})
+	}
+	for _, writer := range manifest.Writers {
+		proof := writers.Writers[writer.Generation]
+		if proof.Phase != "active" {
+			continue
+		}
+		if _, ok := proof.Binding.(api.ManagedBinding); !ok {
+			continue
+		}
+		conversation := writer.Conversation
+		adoption.Instances = append(adoption.Instances, lifecycle.AdoptedInstance{
+			Binding: proof.Binding, Name: conversation.Provider, Conversation: &conversation, NativeThread: proof.NativeThread,
+		})
+	}
+
+	return adoption, nil
 }

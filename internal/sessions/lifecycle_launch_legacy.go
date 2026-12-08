@@ -21,6 +21,7 @@ type LegacyLaunchFile struct {
 }
 
 type LegacyLaunchBirth struct {
+	NativeAssignment bool
 	LegacyLaunchFile
 	ID, Fingerprint, Owner string
 	Profile, Workspace     string
@@ -96,6 +97,7 @@ func ReadLegacyLaunchManifest(checkpointPath string) (LegacyLaunchManifest, erro
 					b.Profile, b.Workspace = birth.Settings.Profile, birth.Settings.CWD
 				}
 				if a := birth.Assignment; a != nil {
+					b.NativeAssignment = true
 					b.Owner, b.Profile, b.Workspace = a.Caller, a.Profile, a.CWD
 				}
 				manifest.Births = append(manifest.Births, b)

@@ -90,6 +90,9 @@ func (m *Manager) QualifyLegacyPanes(ctx context.Context, writers LegacyLaunchQu
 	if err != nil {
 		return nil, err
 	}
+	if err = m.tmux.CheckPendingRawAnchors(ctx, server.Identity, owners); err != nil {
+		return nil, err
+	}
 	if err = m.tmux.CheckRawLaunchCensus(ctx, owners); err != nil {
 		return nil, err
 	}

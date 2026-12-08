@@ -24,6 +24,12 @@ func (s *Store) AcceptReparent(ctx context.Context, c api.ReparentParticipant, a
 		return ack, err
 	}
 	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := checkRestoredPeer(ctx, tx, r.Hub.Enrollment, r.Hub.StoreIncarnation); err != nil {
+			return err
+		}
+		if err := checkReparentParticipants(ctx, tx, r.Request); err != nil {
+			return err
+		}
 		if err := s.checkMutation(ctx, tx, p.Incarnation); err != nil {
 			return err
 		}
