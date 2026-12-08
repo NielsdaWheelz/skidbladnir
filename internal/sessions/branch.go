@@ -142,8 +142,11 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 	if request.Action == "inspect" {
 		return manager.InspectBranch(ctx, id, request.IdentityToken)
 	}
+	if manager.recovery.lifecycle != nil && request.Action != "edit-status" {
+		return nil, newSessionError(ErrorBranchUnresolved, "the predecessor branch ledger is read-only")
+	}
 	var grantFailure error
-	if request.Grant != nil && request.Action != "abort-edit" {
+	if request.Grant != nil && request.Action != "abort-edit" && request.Action != "edit-status" {
 		grantCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		active, err := verifyGrant(grantCtx, *request.Grant)
 		cancel()

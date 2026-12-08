@@ -128,6 +128,8 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 	lock, failure := manager.acquireRecoveryLock(false)
 	if failure == nil {
 		manager.recovery.lock = lock
+	}
+	if failure == nil && manager.recovery.lifecycle == nil {
 		if err := manager.ensureBranchFormat(ctx); err != nil {
 			if errors.Is(err, errBranchUpgrade) {
 				cancel()
@@ -147,7 +149,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 			savedAt := recipe.SavedAt.UTC() // the wire instant is UTC whatever offset the file spelled
 			manager.recovery.fact.SavedAt = &savedAt
 		}
-		if failure == nil {
+		if failure == nil && manager.recovery.lifecycle == nil {
 			failure = manager.confirmBranchStore()
 		}
 	}
@@ -447,7 +449,7 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseTimeout, operation: "capture"}, api.RecoveryDelayed)
 		return
 	}
-	if recipe != nil && gone && len(recipe.Sessions) == 0 && recipe.Source.Server != fresh.Source.Server {
+	if manager.recovery.lifecycle == nil && recipe != nil && gone && len(recipe.Sessions) == 0 && recipe.Source.Server != fresh.Source.Server {
 		// Consuming an empty workspace proves that none of its old session
 		// lifetimes can be reconstructed, including children registered remotely.
 		if err := manager.restoreBranches(ctx, *recipe, fresh.Source.Server, nil); err != nil {

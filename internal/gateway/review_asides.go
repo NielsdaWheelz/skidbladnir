@@ -36,6 +36,21 @@ func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("s")
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	if g.lifecycle != nil {
+		if r.Method != http.MethodGet {
+			w.(*trackedResponseWriter).dispatch = "not_sent"
+			writeError(w, errorLifecycleVersion)
+			return
+		}
+		// Existing receipts and worker readiness remain observable. Neither
+		// reconciliation of a predecessor birth nor its parent may run here.
+		child, _, err := g.reviews.AsideChild(id)
+		if err == nil && child.Child != nil {
+			child, err = g.observeAsideChild(ctx, child)
+		}
+		reviewResult(w, child, err)
+		return
+	}
 	var child api.ReviewAsideChild
 	var err error
 	if r.Method == http.MethodPut {

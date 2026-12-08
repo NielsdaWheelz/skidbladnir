@@ -13,6 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
@@ -39,6 +40,9 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	}
 	old, err := fleet.ReadPredecessorAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle"))
 	if err != nil {
+		return false, err
+	}
+	if err := errors.Join(old.CheckParentGrants(ctx), review.New(i.dirs.State, old.Local.Machine, "").CheckLifecycleAsideBirths()); err != nil {
 		return false, err
 	}
 	if config.Machine.String() != old.Local.Machine {

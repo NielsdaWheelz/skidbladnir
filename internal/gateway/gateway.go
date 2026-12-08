@@ -225,13 +225,6 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	// Fleet authenticates its own requests.
 	if path == "/v1/fleet" || strings.HasPrefix(path, "/v1/fleet/") || strings.HasPrefix(path, "/v1/local/") {
 		route = "/v1/fleet/{operation}"
-		if strings.HasPrefix(path, "/v1/fleet/parent-edit") && request.Method != http.MethodGet {
-			version := request.Header.Values(api.LifecycleProtocolHeader)
-			if len(version) != 1 || version[0] != api.LifecycleProtocol {
-				writeError(tracked, errorLifecycleVersion)
-				return
-			}
-		}
 		if strings.HasPrefix(path, "/v1/local/") {
 			route = "/v1/local/{operation}"
 		}

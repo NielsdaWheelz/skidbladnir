@@ -17,6 +17,9 @@ var errAntigravityAccountUnverified = errors.New("unattended antigravity require
 
 func reviewError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, review.ErrAsideBirthRetired):
+		w.(*trackedResponseWriter).dispatch = "not_sent"
+		writeError(w, errorLifecycleVersion)
 	case errors.Is(err, managedworker.ErrPassageProtocol):
 		writeError(w, errorPassageWorkerMismatch)
 	case errors.Is(err, managedworker.ErrSessionProtocol):
@@ -148,7 +151,9 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}", g.reviewAsideTurn)
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(
 		func(in api.ReviewAsideTurnRequest) string { return in.SessionProtocol },
-		g.reviews.ReserveAside,
+		func(h, s, a string, in api.ReviewAsideTurnRequest) (api.ReviewAsideTurn, error) {
+			return g.reviews.ReserveAside(h, s, a, in, g.lifecycle == nil)
+		},
 	))
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", putAsideTurn(
 		func(in api.ReviewAsideBinding) string { return in.SessionProtocol },

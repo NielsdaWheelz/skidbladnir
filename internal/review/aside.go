@@ -217,7 +217,9 @@ func validAsideCitations(context api.ReviewContextManifest, manifest *api.Review
 	return ValidateSegments(segments) == nil
 }
 
-func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnRequest) (out api.ReviewAsideTurn, err error) {
+var ErrAsideBirthRetired = errors.New("predecessor aside birth is read-only")
+
+func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnRequest, allowBirth bool) (out api.ReviewAsideTurn, err error) {
 	if !api.ValidUUID(id) || id == action || r.Context == nil || r.Context.ActionID != action ||
 		r.Mode != "direct" {
 		return out, ErrInvalid
@@ -233,6 +235,9 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 	err = s.editCollection(handle, &manifest.Destination.Supervisor, func(d *document, c *collection) error {
 		key := digest(r)
 		a := c.Asides[id]
+		if a == nil && !allowBirth {
+			return ErrAsideBirthRetired
+		}
 		if a != nil {
 			if t := a.turn(action); t != nil {
 				if t.RequestDigest != key {
