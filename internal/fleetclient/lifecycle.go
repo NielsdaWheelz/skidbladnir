@@ -283,9 +283,6 @@ func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, dest
 }
 
 func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, request Request) Result {
-	if request.ParentHandle != "" || request.Parent != nil && request.LiveParent == nil {
-		return Failed("SessionIdentityMismatch", "not_sent")
-	}
 	in, parent := request.AgentLaunch(), request.LiveParent
 	key, scoped := api.ParseOperationKey(request.ID)
 	if !scoped {

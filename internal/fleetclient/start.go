@@ -81,6 +81,9 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		}
 		return client.startDelegation(ctx, request, host)
 	}
+	if !request.validLaunchParent() {
+		return Failed("SessionIdentityMismatch", "not_sent")
+	}
 	caps, err := client.LifecycleCapabilities(ctx, host.Machine)
 	if err != nil {
 		return reviewFailure(err)

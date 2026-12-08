@@ -180,10 +180,17 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 	return body
 }
 
+func (request Request) validLaunchParent() bool {
+	return request.ParentHandle == "" && (request.Parent == nil || request.LiveParent != nil)
+}
+
 func (client *Client) managedStart(ctx context.Context, request Request) Result {
 	host, found := client.managedPeer(request)
 	if !found {
 		return Failed("machine_unknown", "not_sent")
+	}
+	if !request.validLaunchParent() {
+		return Failed("SessionIdentityMismatch", "not_sent")
 	}
 	caps, err := client.LifecycleCapabilities(ctx, host.Machine)
 	if err != nil {
