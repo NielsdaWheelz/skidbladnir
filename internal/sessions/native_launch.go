@@ -158,7 +158,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 			if err != nil {
 				return refuse("account_unavailable")
 			}
-			if conflict, err := m.activeAntigravityWriter(ctx, active, c.Thread); err != nil {
+			if conflict, err := m.activeAntigravityWriter(ctx, active, *c, activeOwner); err != nil {
 				return refuse("native_writer_unverified")
 			} else if conflict {
 				return refuse("conversation is open in managed; reopen its original session")
@@ -302,7 +302,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 
 // The active store carries an opaque home binding even when stock ACP provides
 // no account name. A native resume cannot create another writer for that visit.
-func (m *Manager) activeAntigravityWriter(ctx context.Context, account, thread string) (bool, error) {
+func (m *Manager) activeAntigravityWriter(ctx context.Context, account string, selected api.AgentConversation, activeOwner bool) (bool, error) {
 	writers, err := m.savedWriters()
 	if err != nil {
 		return false, err
@@ -312,18 +312,19 @@ func (m *Manager) activeAntigravityWriter(ctx context.Context, account, thread s
 		return false, err
 	}
 	for _, held := range writers {
-		if held.NativeGeneration != "" || !held.Conversation.MatchesAccount(agentruntime.ProviderAntigravity.String(), account) ||
+		if !held.Conversation.MatchesAccount(agentruntime.ProviderAntigravity.String(), account) ||
+			activeOwner && held.NativeGeneration != "" && held.Conversation == selected ||
 			m.previousWriterExited(held, boot) {
 			continue
 		}
-		if held.Conversation.Thread == thread {
+		if held.Conversation.Thread == selected.Thread {
 			return true, nil
 		}
 		_, native, err := m.conversationIDs(ctx, held.Conversation.Provider, account, "", held.Conversation.Thread, false)
 		if err != nil {
 			return false, err
 		}
-		if native == thread {
+		if native == selected.Thread {
 			return true, nil
 		}
 	}
