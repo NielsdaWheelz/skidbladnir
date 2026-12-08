@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 )
 
 // claudeComposer reads the composer surface (2.3): the input row
@@ -93,6 +94,9 @@ func claudeComposer(screen *claudeScreen, last int) (reading, bool) {
 		footer.classes&^claudeTolerated == 0 && (kind == claudeSlotNone || kind == claudeSlotOther) && !waiting
 
 	read := reading{activity: api.ActivityUnknown}
+	if ordinary && footer.kind == claudeFooterOrdinary && !footer.viewed {
+		read.selection = claudeSelection(screen, bottom, footer.mode)
+	}
 	var activity string
 	// The panel, the waiting row and a work pill are independent of the
 	// chevron and the slot, so they decide before any conflict.
@@ -161,6 +165,28 @@ func claudeComposer(screen *claudeScreen, last int) (reading, bool) {
 		}
 	}
 	return read, true
+}
+
+// Claude paints the enrolled command directly below the bottom rule and
+// before the mode row. Its right-hand path, quotas and indicator may clip.
+func claudeSelection(screen *claudeScreen, bottom, mode int) sessionselection.Selection {
+	if bottom+1 == mode {
+		return sessionselection.Selection{}
+	}
+	line := screen.lines[bottom+1]
+	if line.col != 2 {
+		return sessionselection.Selection{}
+	}
+	selection, suffix, ok := readSettingsSegment(cellText(line.cells[2:]))
+	if !ok || !strings.HasPrefix(suffix, settingsSeparator) {
+		return sessionselection.Selection{}
+	}
+	for _, other := range screen.lines[bottom+2 : mode] {
+		if other.presence != rowParsed || looksLikeSettingsSegment(other.plain) {
+			return sessionselection.Selection{}
+		}
+	}
+	return selection
 }
 
 // claudeMargin is the first row above the composer's top margin: past at most

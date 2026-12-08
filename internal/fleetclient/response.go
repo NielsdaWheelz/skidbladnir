@@ -11,6 +11,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
@@ -20,6 +21,7 @@ type Agent struct {
 	Provider      string `json:"provider"`
 	Profile       string `json:"profile,omitempty"`
 	Label         string `json:"-"` // the host's configured label for Profile
+
 }
 type ExecutionContext struct {
 	Kind    string            `json:"kind"`
@@ -51,6 +53,8 @@ type Session struct {
 	Connection       *api.Connection    `json:"connection,omitempty"`
 	Execution        *ExecutionContext  `json:"execution,omitempty"`
 	Group            group.Label        `json:"group,omitzero"`
+
+	Selection sessionselection.Selection `json:"-"`
 
 	ManagedCloseUnqualified bool `json:"managedCloseUnqualified,omitempty"`
 }
@@ -212,6 +216,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 			return Session{}, false
 		}
 		row.Agent = &Agent{Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
+		row.Selection = agent.Selection
 	}
 	return row, true
 }

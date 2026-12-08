@@ -9,12 +9,14 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	"github.com/charmbracelet/x/ansi"
 )
 
 const (
 	groupColumn = iota
 	profileColumn
+	selectionColumn
 	placeColumn
 	columnCount
 
@@ -313,7 +315,7 @@ func (m *model) fitColumns(room int) tableColumns {
 	target := min(m.extent.name, 40)
 	columns := tableColumns{width: [columnCount]int{
 		groupColumn: min(m.extent.group, 16), profileColumn: min(max(len("unknown"), m.extent.profile), 16),
-		placeColumn: 24,
+		selectionColumn: 20, placeColumn: 24,
 	}}
 	// While a tab exists, its column, a blank and a digit, follows the names.
 	// Its cells come out of their room before a lane is admitted.
@@ -357,8 +359,8 @@ func (m *model) fitColumns(room int) tableColumns {
 	return columns
 }
 
-func (m *model) rowCells(row fleetclient.Row) [placeColumn]string {
-	var cells [placeColumn]string
+func (m *model) rowCells(row fleetclient.Row) [selectionColumn]string {
+	var cells [selectionColumn]string
 	if !m.rowAttachable(row) {
 		return cells
 	}
@@ -374,6 +376,22 @@ func (m *model) rowCells(row fleetclient.Row) [placeColumn]string {
 		}
 	}
 	return cells
+}
+
+func fitSelection(selection sessionselection.Selection, width int) string {
+	model, effort := selection.Model(), selection.Effort()
+	if effort == "" {
+		return ansi.Truncate(model, width, "…")
+	}
+	const separator = " · "
+	room := width - ansi.StringWidth(separator) - ansi.StringWidth(effort)
+	if model != "" && room > 0 {
+		short := ansi.Truncate(model, room, "…")
+		if short != "" && (short != "…" || short == model) {
+			return short + separator + effort
+		}
+	}
+	return ansi.Truncate("effort "+effort, width, "…")
 }
 
 // place returns a host prefix only when the work runs off this machine. An
@@ -551,11 +569,17 @@ func (m *model) tableLines(f frame) []line {
 					continue
 				}
 				var text string
-				if column == placeColumn {
+				width := f.columns.width[column]
+				switch column {
+				case placeColumn:
 					host, directory := m.place(row)
-					text = fitPlace(host, directory, f.columns.width[column])
-				} else {
-					text = ansi.Truncate(cells[column], f.columns.width[column], "…")
+					text = fitPlace(host, directory, width)
+				case selectionColumn:
+					if row.Available && row.Session.Connection == nil {
+						text = fitSelection(row.Session.Selection, width)
+					}
+				default:
+					text = ansi.Truncate(cells[column], width, "…")
 				}
 				if text != "" {
 					finished = append(finished, span{text: strings.Repeat(" ", max(0, start-used))}, span{text: text, role: quietRole})
@@ -587,7 +611,13 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		return line{{text: ansi.Truncate(displaytext.SingleLine(entry.detail), room, "…"), role: quietRole}}
 	}
 	row := entry.owner
-	view := m.statusView(*row)
+	captionRow := *row
+	if native := captionRow.Session.TerminalStatus.Native; native != nil {
+		detail := *native
+		detail.Model, detail.Effort = "", ""
+		captionRow.Session.TerminalStatus.Native = &detail
+	}
+	view := m.statusView(captionRow)
 	name := displaytext.SingleLine(row.Session.Name)
 	caption := line{
 		{text: name},

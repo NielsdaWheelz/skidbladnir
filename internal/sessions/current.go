@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -34,11 +35,14 @@ type CurrentSource interface {
 }
 
 type CurrentService struct {
-	source CurrentSource
-	epoch  string
-	clock  func() time.Time
-	mu     sync.Mutex
-	pages  map[string]currentSnapshot
+	source            CurrentSource
+	epoch             string
+	clock             func() time.Time
+	mu                sync.Mutex
+	pages             map[string]currentSnapshot
+	durable, revision uint64
+	agents            map[api.SessionBinding]api.Agent
+	changed           chan struct{}
 }
 
 type currentSnapshot struct {
@@ -50,12 +54,43 @@ type currentSnapshot struct {
 }
 
 func NewCurrentService(source CurrentSource) *CurrentService {
-	return &CurrentService{source: source, epoch: api.NewUUID(), clock: time.Now, pages: make(map[string]currentSnapshot)}
+	return &CurrentService{source: source, epoch: api.NewUUID(), clock: time.Now,
+		pages: make(map[string]currentSnapshot), changed: make(chan struct{})}
 }
 
-func (s *CurrentService) Watch() (api.CurrentRevision, <-chan struct{}) {
-	revision, changed := s.source.WatchCurrent()
-	return api.CurrentRevision{Epoch: s.epoch, Revision: revision}, changed
+// PublishAgents replaces the host's runtime sample. The caller relinquishes
+// the map. Settings belong to the watch and its snapshots, never to the store.
+func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if maps.Equal(s.agents, agents) {
+		return
+	}
+	s.agents = agents
+	s.publish()
+}
+
+func (s *CurrentService) Watch() (api.CurrentRevision, <-chan struct{}, <-chan struct{}) {
+	durable, changed := s.source.WatchCurrent()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.advance(durable), changed, s.changed
+}
+
+// advance runs with mu held. ReadCurrent may see a commit before WatchCurrent
+// announces it, but a later caller cannot roll the publication back.
+func (s *CurrentService) advance(durable uint64) api.CurrentRevision {
+	if durable > s.durable {
+		s.durable = durable
+		s.publish()
+	}
+	return api.CurrentRevision{Epoch: s.epoch, Revision: s.revision}
+}
+
+func (s *CurrentService) publish() {
+	s.revision++
+	close(s.changed)
+	s.changed = make(chan struct{})
 }
 
 // Snapshot freezes a paginated revision. Once issued, an unexpired cursor
@@ -81,10 +116,19 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		}
 		return snapshot.page(key, i+1)
 	}
-	revision, rows, err := s.source.ReadCurrent(ctx)
+	durable, rows, err := s.source.ReadCurrent(ctx)
 	if err != nil {
 		return api.CurrentPage{}, err
 	}
+	announced, _ := s.source.WatchCurrent()
+	s.mu.Lock()
+	revision := s.advance(max(durable, announced))
+	if durable < s.durable {
+		s.mu.Unlock()
+		return api.CurrentPage{}, ErrCurrentCursorExpired
+	}
+	agents := s.agents
+	s.mu.Unlock()
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b api.CurrentRow) int {
 		return compareCurrentRow(a, string(b.Target.Address.Instance))
@@ -94,9 +138,16 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 			i > 0 && row.Target.Address.Instance == rows[i-1].Target.Address.Instance {
 			return api.CurrentPage{}, errors.New("invalid projected current row")
 		}
+		if agent, ok := agents[row.Target.Binding]; ok {
+			if _, managed := row.Target.Binding.(api.ManagedBinding); managed {
+				rows[i].ManagedAgent = &agent
+			} else {
+				rows[i].Display = currentNativeDisplay(row.Display, agent)
+			}
+		}
 	}
 	now := s.clock().UTC()
-	snapshot := currentSnapshot{enrollment: enrollment, current: api.CurrentRevision{Epoch: s.epoch, Revision: revision},
+	snapshot := currentSnapshot{enrollment: enrollment, current: revision,
 		observed: now, expires: now.Add(currentSnapshotLifetime), rows: rows}
 	key := api.NewUUID()
 	page, err := snapshot.page(key, 0)
@@ -117,6 +168,18 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 	}
 	s.pages[key] = snapshot
 	return page, nil
+}
+
+func currentNativeDisplay(display *api.Session, agent api.Agent) *api.Session {
+	if display == nil || display.Agent == nil || display.Connection != nil ||
+		display.Agent.PaneID != agent.PaneID || display.Agent.PID != agent.PID ||
+		display.Agent.StartIdentity != agent.StartIdentity || display.Agent.Provider != agent.Provider {
+		return display
+	}
+	enriched, foreground := *display, *display.Agent
+	foreground.Selection = agent.Selection
+	enriched.Agent = &foreground
+	return &enriched
 }
 
 func compareCurrentRow(row api.CurrentRow, id string) int {

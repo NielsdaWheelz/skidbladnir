@@ -236,6 +236,19 @@ func (row row) blank() bool {
 	return true
 }
 
+// fullRule reports a parsed horizontal rule that spans the pane.
+func (row row) fullRule(width int) bool {
+	if row.presence != rowParsed || len(row.cells) != width {
+		return false
+	}
+	for _, cell := range row.cells {
+		if cell.text != "─" {
+			return false
+		}
+	}
+	return true
+}
+
 // cellText joins the cells' graphemes; a continuation cell adds nothing.
 func cellText(cells []cell) string {
 	var text strings.Builder

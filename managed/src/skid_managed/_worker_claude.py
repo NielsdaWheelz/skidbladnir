@@ -61,6 +61,7 @@ from ._input_history import InputBindings, TimedInput
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._review_items import block as review_block
 from ._review_items import command_approval_heading, file_approval_heading
+from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
 from ._worker_qualification import (
     CLAUDE_ENDPOINT_KEY,
@@ -175,6 +176,7 @@ class ClaudeWorker:
         self.tasks = ClaudeWork()
         self.cut_children: dict[str, str] | None = None
         self.claude_controls = _claude_controls.ControlState(rewind_enabled=True)
+        self._inventory_read: asyncio.Task[dict[str, Any]] | None = None
         self.commands: dict[str, dict[str, Any]] = {}
         self.catalog_ready = False
         self.terminal_commands: set[str] = set()
@@ -692,6 +694,9 @@ class ClaudeWorker:
                     yield worker
                 finally:
                     receiver.cancel()
+                    if reading := worker._inventory_read:
+                        reading.cancel()
+                        await asyncio.gather(reading, return_exceptions=True)
         finally:
             await client.disconnect()
 
@@ -828,9 +833,41 @@ class ClaudeWorker:
         public.pop("inference_route", None)
         return {**public, "model_aliases": choices}
 
+    async def _read_settings(self) -> dict[str, Any]:
+        _, reply = await _claude_controls._request(self, "get_settings")
+        return reply
+
+    async def inventory_selection(self, budget_ms: int) -> Selection:
+        budget = min(100, budget_ms - 50)
+        state = self.claude_controls
+        if budget <= 0 or not self.connected or self.input_blocked() or state.selection_changes:
+            return {}
+        if self._inventory_read is not None and not self._inventory_read.done():
+            return {}
+
+        revision = state.selection_revision
+        task = asyncio.create_task(self._read_settings())
+        self._inventory_read = task
+        # The request remains in the SDK's demultiplexer until reply or failure.
+        # Inventory never uses the result of a read whose wait expired.
+        task.add_done_callback(lambda settled: None if settled.cancelled() else settled.exception())
+        done, _ = await asyncio.wait({task}, timeout=budget / 1000)
+        if (
+            not done or not self.connected or self.input_blocked()
+            or state.selection_changes or state.selection_revision != revision
+        ):
+            return {}
+        try:
+            applied = task.result().get("applied")
+        except (SdkUnavailable, ProtocolDefect, TimeoutError, OSError):
+            return {}
+        if not isinstance(applied, dict):
+            return {}
+        return selection(applied.get("model"), applied.get("effort"))
+
     async def _load_settings(self, *, pin_endpoint: bool = False) -> dict[str, Any]:
         query = self.client._query._send_control_request
-        effective = await query({"subtype": "get_settings"})
+        effective = await self._read_settings()
         settings = effective.get("effective")
         if (
             pin_endpoint
@@ -842,7 +879,7 @@ class ClaudeWorker:
             await query(
                 {"subtype": "apply_flag_settings", "settings": {"env": self._flag_environment}}
             )
-            effective = await query({"subtype": "get_settings"})
+            effective = await self._read_settings()
             settings = effective.get("effective")
         self.observe_settings(effective["applied"])
         self.claude_controls.permission_limits = _claude_controls.permission_limits(effective)

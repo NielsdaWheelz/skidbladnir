@@ -21,6 +21,7 @@ type CurrentRow struct {
 	Status           *TerminalStatus `json:"status,omitempty"`
 	ObservedAt       time.Time       `json:"observed_at"`
 	Display          *Session        `json:"display,omitempty"` // cached metadata, never an admission witness
+	ManagedAgent     *Agent          `json:"agent,omitempty"`   // observed writer, outside the durable display
 	Parent           *LiveTarget     `json:"parent,omitempty"`
 	ParentRevision   string          `json:"parentRevision,omitempty"`
 	ParentUnresolved bool            `json:"parentUnresolved,omitempty"`

@@ -178,34 +178,6 @@ func (manager *Manager) writeWriter(held agentWriter) error {
 	return privatefile.WriteFile(manager.writerPath(held.Conversation), data)
 }
 
-// ConfirmedWorker identifies a previously negotiated foreground worker while
-// its socket is unavailable. This is display evidence only. New effects still
-// require a live handshake and a verified conversation writer.
-func (manager *Manager) ConfirmedWorker(session Session, account string) bool {
-	agent, fg := session.Agent, session.foreground
-	if agent == nil || fg == nil {
-		return false
-	}
-	env, err := processinfo.ObserveForegroundEnvironment(fg.PID, *fg)
-	if err != nil || !api.ValidUUID(env["SKID_LAUNCH_ID"]) {
-		return false
-	}
-	conversation := api.AgentConversation{Provider: agent.Provider.String(), Account: account, Thread: env["SKID_RESUME_THREAD"]}
-	if conversation.Thread == "" {
-		birth, err := manager.readBirth(env["SKID_LAUNCH_ID"])
-		if err != nil || birth.Receipt.State != "created" || birth.Conversation == nil || !birth.Conversation.MatchesAccount(conversation.Provider, account) {
-			return false
-		}
-		conversation = *birth.Conversation
-	}
-	held, err := manager.readWriter(conversation)
-	if err != nil || held.LaunchID != env["SKID_LAUNCH_ID"] || held.Socket != agent.WorkerSocket || held.PID != fg.PID || held.Start != fg.StartIdentity {
-		return false
-	}
-	boot, err := processinfo.BootIdentity()
-	return err == nil && held.Boot == boot
-}
-
 // A young worker may finish before the first foreground sample. The worker
 // takes this lock and fsyncs its birth UUID before opening the provider. A
 // matching marker read while owning that same inode proves that worker exited.

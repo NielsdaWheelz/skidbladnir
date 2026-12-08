@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	"github.com/coder/websocket"
 )
@@ -199,9 +202,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	firstInput := lifecycle.NativeFirstInputService{Store: g.lifecycle, Runtime: g.sessions}
 	var previousError string
 	for ctx.Err() == nil {
-		sample, cancel := context.WithTimeout(ctx, time.Second)
-		err := g.reconcileLifecycleCurrent(sample)
-		cancel()
+		err := g.reconcileLifecycleCurrent(ctx)
 		err = errors.Join(err, firstInput.Reconcile(ctx))
 		if err != nil && ctx.Err() == nil {
 			if message := err.Error(); message != previousError {
@@ -219,25 +220,72 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	}
 }
 
-func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) error {
+func (g *Gateway) reconcileLifecycleCurrent(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, time.Second)
+	defer cancel()
 	revision, existing, err := g.lifecycle.ReadCurrent(ctx)
 	if err != nil {
+		g.current.PublishAgents(nil)
 		return err
 	}
+	agents := make(map[api.SessionBinding]api.Agent)
+	agy := make(map[api.SessionBinding]sessions.Session)
+	defer func() {
+		// A slow provider read cannot take time away from lifecycle reconciliation.
+		settings, stop := context.WithTimeout(parent, 200*time.Millisecond)
+		defer stop()
+		var probes sync.WaitGroup
+		var mu sync.Mutex
+		publish := func(binding api.SessionBinding, agent api.Agent) {
+			mu.Lock()
+			agents[binding] = agent
+			mu.Unlock()
+		}
+		for _, row := range existing {
+			if binding, managed := row.Target.Binding.(api.ManagedBinding); managed {
+				probes.Go(func() {
+					if agent := g.currentManagedAgent(settings, row.Target.Address.Instance, binding); agent != nil {
+						publish(binding, *agent)
+					}
+				})
+			}
+		}
+		for binding, session := range agy {
+			probes.Go(func() {
+				if selection := g.agents.ObserveAgySelection(settings, session); selection != (sessionselection.Selection{}) {
+					agent := apiSession(session, api.ScreenStatusProtocol).Agent
+					agent.Selection = selection
+					publish(binding, *agent)
+				}
+			})
+		}
+		probes.Wait()
+		g.current.PublishAgents(agents)
+	}()
 	inventory, sampleErr := g.sessions.ObserveCurrentNative(ctx)
 	authority := g.lifecycle.Capabilities()
 	var rows []api.CurrentRow
 	observed := make(map[api.SessionBinding]bool)
-	appendObserved := func(row api.CurrentRow) {
-		if _, valid := row.Target.BindingTarget(); valid {
+	appendObserved := func(row api.CurrentRow, session sessions.Session) {
+		if target, valid := row.Target.BindingTarget(); valid {
 			observed[row.Target.Binding] = true
+			if agent := row.Display.Agent; agent != nil && agent.PaneID == target.PaneID && row.Display.Connection == nil {
+				switch {
+				case session.Agent.Provider == agentruntime.ProviderAntigravity:
+					agy[row.Target.Binding] = session
+				case session.Selection != (sessionselection.Selection{}):
+					projection := *agent
+					projection.Selection = session.Selection
+					agents[row.Target.Binding] = projection
+				}
+			}
 			rows = append(rows, row)
 		} else {
 			g.logger.Debug("Current.InvalidNativeBinding", "session", row.Name)
 		}
 	}
 	for _, session := range inventory.Sessions {
-		session = g.agents.ObserveNativeStatus(ctx, session)
+		session = g.agents.ObserveNative(ctx, session)
 		display := apiSession(session, api.ScreenStatusProtocol)
 		row := api.CurrentRow{
 			Target: api.LiveTarget{Address: api.LiveAddress{Enrollment: authority.Enrollment, Host: authority.Host}},
@@ -247,7 +295,7 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) error {
 		if display.Open.Kind == "direct" && display.Open.Target != nil {
 			owned := api.NewOwnedBinding(*display.Open.Target, "")
 			row.Target.Binding = api.ImportedBinding{Server: owned.Server, Session: owned.Session, Pane: owned.Pane, Birth: display.Open.Target.Root}
-			appendObserved(row)
+			appendObserved(row, session)
 		}
 		for _, pane := range session.RawPanes {
 			if display.Open.Kind == "managed" && pane.PaneID == session.ActivePaneID {
@@ -255,7 +303,7 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) error {
 			}
 			native := row
 			native.Target.Binding = api.NewOwnedBinding(api.Target{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: pane.PaneID}, pane.Generation)
-			appendObserved(native)
+			appendObserved(native, session)
 		}
 	}
 	if sampleErr == nil {
@@ -279,6 +327,24 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) error {
 	return sampleErr
 }
 
+func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.InstanceID, binding api.ManagedBinding) *api.Agent {
+	conversation, err := g.lifecycle.Writer(ctx, instance)
+	if err != nil || conversation.Thread != binding.Conversation || conversation.Account != binding.Account.Scope() {
+		return nil
+	}
+	session, err := g.sessions.ResolveLifecycleManaged(ctx, conversation)
+	if err != nil {
+		return nil
+	}
+	observed, bound := g.agents.ObserveManaged(ctx, session, binding)
+	if !bound {
+		return nil
+	}
+	agent := observed.Agent
+	return &api.Agent{Provider: agent.Provider.String(), PID: int64(agent.PID), StartIdentity: string(agent.StartIdentity),
+		Profile: string(agent.Profile), Label: observed.AgentLabel, SessionProtocol: api.ManagedSessionProtocol, Selection: observed.Selection}
+}
+
 func (g *Gateway) watchLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -298,7 +364,7 @@ func (g *Gateway) watchLifecycleCurrent(w http.ResponseWriter, r *http.Request) 
 		if _, err := g.fleet.Authenticate(r); err != nil {
 			return
 		}
-		revision, changed := g.current.Watch()
+		revision, changed, sampleChanged := g.current.Watch()
 		_ = controller.SetWriteDeadline(time.Now().Add(terminalWriteTimeout))
 		if revision != sent {
 			if _, err := fmt.Fprintf(w, "event: revision\ndata: {\"epoch\":\"%s\",\"revision\":%d}\n\n", revision.Epoch, revision.Revision); err != nil {
@@ -315,6 +381,7 @@ func (g *Gateway) watchLifecycleCurrent(w http.ResponseWriter, r *http.Request) 
 		case <-ctx.Done():
 			return
 		case <-changed:
+		case <-sampleChanged:
 		case <-ping.C:
 		}
 	}

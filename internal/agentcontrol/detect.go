@@ -3,6 +3,7 @@ package agentcontrol
 import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 )
 
 // composer says whether guarded send may paste into the ordinary composer. Its
@@ -26,6 +27,7 @@ type reading struct {
 	interaction      api.Interaction
 	interactionCause unknownCause // given only when interaction is unknown
 	composer         composer
+	selection        sessionselection.Selection
 
 	notice api.Notice // the latest turn's abnormal end; zero is none
 
