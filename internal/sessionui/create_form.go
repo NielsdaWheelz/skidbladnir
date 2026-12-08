@@ -147,7 +147,7 @@ func (f createForm) supportsPlacement(w createWorld, place api.WorkspacePlacemen
 
 func (f createForm) pathScope(w createWorld) retainedScope {
 	p := f.profile(w)
-	if f.agent().mode == api.LaunchManaged && (p.Provider == "Codex" || p.Provider == "Claude") {
+	if p.ExtraDirectories[f.agent().mode].Allowed() {
 		return retainedScope{f.machine.Handle, p.Key, p.Provider, p.RetainedAccountScope()}
 	}
 	return retainedScope{}

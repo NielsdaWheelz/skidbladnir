@@ -243,7 +243,7 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 			v.chooseModel(cycleChoice(append([]string{""}, e.models...), e.model, dir))
 		}
 	case 4:
-		e.permission = cycleChoice(append([]string{""}, api.PermissionLabels[:]...), e.permission, dir)
+		e.permission = cycleChoice(append([]string{""}, m.editorProfile().Access[api.LaunchManaged].Levels()...), e.permission, dir)
 	case 5:
 		e.suggestedPrompts = !e.suggestedPrompts
 	}
@@ -394,20 +394,20 @@ func (v *draftDefaults) settleCompaction(r defaultsRead) {
 }
 
 func (m *model) editorClaudeProfile() bool {
-	return m.editorProvider() == "Claude"
+	return m.editorProfile().Provider == "Claude"
 }
 
-func (m *model) editorProvider() string {
+func (m *model) editorProfile() api.Profile {
 	e := m.form.defaults.editor
 	peer := m.draftPeer()
 	if peer != nil && peer.OK && api.ValidSHA256(e.account) {
 		for _, p := range peer.Profiles {
 			if p.Supports(api.LaunchManaged) && p.Key == e.profile && p.AccountScope == e.account {
-				return p.Provider
+				return p
 			}
 		}
 	}
-	return ""
+	return api.Profile{}
 }
 
 func (m *model) previewCompaction() tea.Cmd {
@@ -513,7 +513,7 @@ func (m *model) newThreadEditorKeys() []key {
 		for {
 			order := defaultEditorOrder
 			e.field = order[(slices.Index(order, e.field)+len(order)+delta)%len(order)]
-			if (e.field != 1 || e.scope != 0) && (e.field != 4 || e.scope != 0 && m.editorProvider() != "Antigravity") && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
+			if (e.field != 1 || e.scope != 0) && (e.field != 4 || e.scope != 0 && len(m.editorProfile().Access[api.LaunchManaged].Levels()) > 0) && (e.field != 5 || e.scope == 2) && (e.field != 6 || m.editorClaudeProfile() && v.page.SupportsClaudeCompactionWindow && (e.window == nil || !e.window.reselect)) {
 				break
 			}
 		}
@@ -596,8 +596,13 @@ func (m *model) newThreadEditorLines(width int) []line {
 	}
 	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, "new conversations", ""}
 	rows := []line{{{text: "new-thread settings", bold: true}}}
+	access := m.editorProfile().Access[api.LaunchManaged]
 	for _, i := range defaultEditorOrder {
 		label := labels[i]
+		if i == 4 && access.FixedPolicy() == api.AccessSandboxedReview {
+			rows = append(rows, sessionFormField(label, "sandboxed · tool review required", width, false, false, false))
+			continue
+		}
 		if i == 6 {
 			if !m.editorClaudeProfile() {
 				continue
@@ -619,7 +624,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 				}
 			}
 		}
-		if i == 1 && e.scope == 0 || i == 4 && (e.scope == 0 || m.editorProvider() == "Antigravity") || i == 5 && e.scope != 2 {
+		if i == 1 && e.scope == 0 || i == 4 && (e.scope == 0 || len(access.Levels()) == 0) || i == 5 && e.scope != 2 {
 			continue
 		}
 		if i == 7 {
