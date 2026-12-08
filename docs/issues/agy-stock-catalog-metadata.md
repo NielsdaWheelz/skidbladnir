@@ -1,0 +1,5 @@
+# qualify metadata for stock agy saved conversations
+
+skid's agy saved list reads skid records only. the pinned provider-runtime archive reader can verify a stock thread id, activity and parentage without reading conversation bodies. it supplies no workspace or title for agy. skid requires an absolute workspace on every saved row. the signed 1.5.26 archive fixtures proved thread identity and retained input, and kept no workspace or title evidence. the reopen waiver covers stock writer exclusion. listing verified stock-only rows is still required. [stock fixture](agy-stock-writer-exclusion.md) · [catalog contract](../agy-session-parity.md)
+
+resolve with a signed stock fixture and a metadata-only reader that binds the canonical home, native thread, workspace and stock title. list two distinct conversations with the same title, merge a verified skid/native alias once, and keep ambiguous or private rows hidden. confirm the reader does not expose transcript or search bodies, preserves an explicit skid rename, and leaves reopen unavailable where writer exclusion is unproved.
