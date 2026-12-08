@@ -119,15 +119,7 @@ func (screen *claudeScreen) clipped() reading {
 
 // ruleRow is a row of `─` exactly the pane width wide.
 func (screen *claudeScreen) ruleRow(line claudeLine) bool {
-	if len(line.cells) != screen.width {
-		return false
-	}
-	for _, cell := range line.cells {
-		if cell.text != "─" {
-			return false
-		}
-	}
-	return true
+	return line.row.fullRule(screen.width)
 }
 
 // banner is a full-width rule carrying a right-aligned label: a named,
