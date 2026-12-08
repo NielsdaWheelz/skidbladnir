@@ -4,16 +4,16 @@ the branch is an implementation checkpoint. the 400 ms release gate applies to m
 
 | checked path | observation |
 |---|---|
-| macbook native host journey | ten samples through authenticated start, first terminal output and exact close followed by row read. maxima 158.4 ms, 76.1 ms and 69.1 ms on the detached integration snapshot. |
+| macbook native host journey | thirty samples across zero, seven and 1,000 retired native writer records at `16fbfaac`. maxima 95.8 ms to an openable receipt, 54.3 ms to terminal bytes, and 49.6 ms to exact close plus indexed row read. |
 | macbook cli | ten ordinary shell starts and exact closes through the command dispatcher. maxima 86.9 ms for start and 42.9 ms for close. |
 | macbook desktop compositor | ten consecutive key-to-first-draw samples, median 69.1 ms and maximum 87.4 ms. exact input reached the selected pane. each run used one terminal websocket and zero predecessor inventory calls. |
 | macbook native close | ten authenticated samples through row removal, median 45.5 ms and maximum 54.9 ms. used live owned panes, raw processes and a seeded exact store binding. |
 | android | compiled kotlin transport passed seven loopback requests, including a lost close reply observed by the same key. physical rendering and touch-to-frame timing are pending. the handset was absent at the final device check. |
-| formal models | ten guarded configurations passed in a detached rehearsal. fifteen checked-in weakened configurations produced counterexamples. the design evidence also covers four generated weakenings. |
+| formal models | ten guarded configurations passed in a detached rehearsal. sixteen checked-in weakened configurations produced counterexamples. the design evidence also covers four generated weakenings. |
 
 ### implementation and model boundaries
 
-- reserve, arm and finish in the launch service persist immutable operation claims, one dispatch and the resulting receipt. tmux and the managed worker own the external birth. real isolated tmux distinguished a consumed permit from a revoked one.
+- reserve, arm and finish in the launch service persist immutable operations, one dispatch and the resulting receipt. an identical armed or settled request observes its receipt. an unarmed delegated request revalidates current admission. after restart a missing witness records unresolved with custody held. isolated tmux distinguished a consumed permit from a revoked one. the launch model's weakened recovery released the claim and violated the custody invariant.
 - close decisions read every exact prepare receipt. the participant and terminal owners apply the root decision and runtime guard. sqlite and tmux journeys covered precommit and postcommit partitions and stale generation. a permanent partition can hold a prepared fence shut.
 - the current snapshot, native admission and managed socket peer check bind publication and input to the selected route and epoch. the desktop fixture poisoned unrelated writer history. the managed socket fixture refused stale process and writer epochs.
 - predecessor publication, installer locks and restore rotation are the authority transitions. the private authority fixture reopens and checks that the restore gate holds. it exercises the store and fleet file boundary.
