@@ -78,6 +78,13 @@ func (s *CloseService) family(ctx context.Context, tx *sql.Tx, t api.LiveTarget)
 	if !s.local(t.Address) || !t.Valid() {
 		return api.CloseMember{}, ErrFamilyChanged
 	}
+	var moving bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM parent_participant WHERE instance=? AND phase IN ('prepared','applied'))", t.Address.Instance).Scan(&moving); err != nil {
+		return api.CloseMember{}, err
+	}
+	if moving {
+		return api.CloseMember{}, ErrFamilyPending
+	}
 	m := api.CloseMember{Target: t, Incarnation: s.Store.Incarnation(), Mode: closeMode(t), Children: []api.LiveTarget{}}
 	var binding []byte
 	var phase string
@@ -159,7 +166,7 @@ func (s *CloseService) preview(ctx context.Context, key api.OperationKey, root a
 
 func checkUnfenced(ctx context.Context, tx *sql.Tx, id api.InstanceID) error {
 	var fenced bool
-	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM participant WHERE instance=? AND phase IN ('prepared','dispatching','unresolved'))", id).Scan(&fenced)
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM participant WHERE instance=? AND phase IN ('prepared','dispatching','unresolved')) OR EXISTS(SELECT 1 FROM parent_participant WHERE instance=? AND phase IN ('prepared','applied'))", id, id).Scan(&fenced)
 	if err == nil && fenced {
 		return ErrFamilyPending
 	}

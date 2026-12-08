@@ -270,7 +270,7 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, e api.
 			return r, err
 		}
 		var historical bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?)", id).Scan(&historical); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL)", id, id).Scan(&historical); err != nil {
 			return r, err
 		}
 		if n > 0 || historical {

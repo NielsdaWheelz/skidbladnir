@@ -414,7 +414,7 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
-		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: func(m *model) tea.Cmd { m.openParent(); return nil }},
+		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: (*model).openParent},
 
 		{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "next needing input", group: "session", rank: 4,
 			can: queuedGuard(1), act: queuedMove(1)},

@@ -28,6 +28,7 @@ type lifecycleAdmissionCommand struct {
 }
 
 func (g *Gateway) registerLifecycleClose() {
+	g.registerReparent()
 	g.routes.HandleFunc("GET /v2/closes/{op}", g.lifecycleClose)
 	g.routes.HandleFunc("PUT /v2/closes/{op}", g.lifecycleClose)
 	g.routes.Handle("GET /v2/instances/{instance}/family", endpoint{HandlerFunc: g.lifecycleFamily, query: true})

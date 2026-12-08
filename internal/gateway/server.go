@@ -66,6 +66,14 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 			tick := time.NewTicker(5 * time.Second)
 			defer tick.Stop()
 			for {
+				if err := gateway.lifecycle.ReconcileMoved(ctx, gateway.peers); err != nil && ctx.Err() == nil {
+					gateway.logger.Warn("Parent.CleanupPending", "error", err)
+				}
+				if gateway.enrolledHub(gateway.lifecycle.Capabilities()) {
+					if r, err := gateway.lifecycle.ActiveReparent(ctx); err == nil && !r.Historical && gateway.ownsParent(r.Request) {
+						_, _ = gateway.lifecycle.RunReparent(ctx, r.Operation, r.Request, gateway)
+					}
+				}
 				if err := gateway.closes.Reconcile(ctx); err != nil && ctx.Err() == nil {
 					gateway.logger.Warn("Lifecycle.CloseReconciliationPending")
 				}

@@ -272,9 +272,19 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 }
 
 func settleLocalParent(ctx context.Context, tx *sql.Tx, child api.InstanceID) (bool, error) {
-	// Only a matching edge in this database proves the parent is local.
+	// Moved edges have their own immutable disposition at the child. Background
+	// settlement verifies the exact exit at the new parent, including loopback.
+	var movedPending bool
+	err := tx.QueryRowContext(ctx, "SELECT parent IS NOT NULL AND cleaned=0 FROM moved_parent WHERE child=?", child).Scan(&movedPending)
+	if err == nil {
+		return !movedPending, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	// Only a matching edge in this database proves the birth parent is local.
 	var key, parent string
-	err := tx.QueryRowContext(ctx, `SELECT e.admission,e.parent FROM edge e JOIN birth_admission b ON b.id=e.admission AND b.request=e.request WHERE b.child_instance=? AND b.phase='ended'
+	err = tx.QueryRowContext(ctx, `SELECT e.admission,e.parent FROM edge e JOIN birth_admission b ON b.id=e.admission AND b.request=e.request WHERE b.child_instance=? AND b.phase='ended'
         UNION ALL SELECT e.admission,e.parent FROM edge e JOIN predecessor_parent p ON p.edge_key=e.admission WHERE p.child=?`, child, child).Scan(&key, &parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -307,7 +317,7 @@ func settleLocalParent(ctx context.Context, tx *sql.Tx, child api.InstanceID) (b
 func (s *CloseService) parentCleanup(ctx context.Context, id api.InstanceID) (string, error) {
 	var pending bool
 	err := s.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM birth_admission WHERE child_instance=? AND phase='ended' AND parent_settled=0)
-		OR EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child=? AND NOT EXISTS(SELECT 1 FROM edge e WHERE e.admission=p.edge_key AND e.state='retired'))`, id, id).Scan(&pending)
+		OR EXISTS(SELECT 1 FROM predecessor_parent p WHERE p.child=? AND NOT EXISTS(SELECT 1 FROM edge e WHERE e.admission=p.edge_key AND e.state='retired')) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL AND cleaned=0)`, id, id, id).Scan(&pending)
 	if err != nil || pending {
 		return "pending", err
 	}

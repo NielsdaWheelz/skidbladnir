@@ -434,6 +434,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	// compositor before the write's result releases the browser.
 	case actionMsg:
 		command = tea.Batch(m.readRail(nil), m.onAction(message))
+	case parentReadMsg:
+		command = m.onParentRead(message)
+	case parentWriteMsg:
+		command = m.onParentWrite(message)
 	case exactCloseMsg:
 		command = m.onExactClose(message)
 	case branchClosedMsg:

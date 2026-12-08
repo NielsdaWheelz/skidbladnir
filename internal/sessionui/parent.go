@@ -10,6 +10,7 @@ import (
 )
 
 type parentEditor struct {
+	exact    *exactParentEditor
 	ref      fleetclient.Reference
 	expected api.Relationship
 	parent   *api.SessionRef
@@ -34,13 +35,28 @@ func (e *parentEditor) choosing() bool {
 	return !e.review && !e.locked()
 }
 
-func (m *model) openParent() {
+func (m *model) openParent() tea.Cmd {
 	row := m.selectedRow()
 	id := row.Session.Ref.SessionRef()
 	m.fold = fold{kind: foldParent, name: row.Session.Name, machine: row.Label}
 	editor := m.parkedParents[id]
 	delete(m.parkedParents, id)
 	m.parentEditor = editor
+	if i := m.peerIndex(row.Session.Ref.Machine); i >= 0 && (m.peers[i].LifecycleAuthority != nil || m.peers[i].Current != nil || len(row.Session.LiveTargets) > 0) {
+		if editor != nil && editor.exact != nil && editor.exact.request != nil {
+			return nil
+		}
+		p, err := m.exactParentRow(row)
+		if err != nil {
+			m.fold = fold{}
+			m.parentEditor = nil
+			m.inform(err.Error())
+			return nil
+		}
+		e := &parentEditor{ref: row.Session.Ref.Reference, exact: &exactParentEditor{child: p}}
+		m.parentEditor = e
+		return m.readParentEditor(e)
+	}
 	if editor == nil || editor.applied != nil && !editor.committed() {
 		m.parentEditor = &parentEditor{
 			ref: row.Session.Ref.Reference, parent: row.Session.Parent,
@@ -54,7 +70,7 @@ func (m *model) openParent() {
 	}
 	switch {
 	case editor == nil:
-		return
+		return nil
 	case editor.retry != nil:
 		m.inform("parent change unconfirmed; reconcile or leave for later")
 	case editor.committed():
@@ -62,13 +78,14 @@ func (m *model) openParent() {
 	default:
 		m.inform("previous parent change pending · ctrl-e review")
 	}
+	return nil
 }
 
 // A parked draft belongs to its exact subject; it must not block independent
 // edits, including local clears that do not need the hub slot.
 func (m *model) parkParentEditor() {
 	e := m.parentEditor
-	if e != nil && (e.retry != nil || e.pending != nil) {
+	if e != nil && (e.retry != nil || e.pending != nil || e.exact != nil && e.exact.request != nil) {
 		if m.parkedParents == nil {
 			m.parkedParents = make(map[api.SessionRef]*parentEditor)
 		}
@@ -135,10 +152,10 @@ func (m *model) parentRefusal() string {
 	if !row.Available {
 		return m.rowRefusal(*row, "save")
 	}
-	if row.Session.ParentUnresolved && e.retry == nil {
+	if e.exact == nil && row.Session.ParentUnresolved && e.retry == nil {
 		return "parent unresolved; save disabled"
 	}
-	if !(api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}).Equal(e.expected) && e.retry == nil {
+	if e.exact == nil && !(api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}).Equal(e.expected) && e.retry == nil {
 		return "parent changed; review again"
 	}
 	width := max(0, m.chrome().rowWidth-rowNameStart)
@@ -155,6 +172,9 @@ func (m *model) parentRefusal() string {
 }
 func (m *model) parentKeys() []key {
 	e := m.parentEditor
+	if w := e.exact; w != nil && (w.busy || w.request != nil || !w.expected.Child.Valid()) {
+		return m.parentReconcileKeys(e)
+	}
 	if e.settling {
 		return []key{
 			{keys: []string{"enter"}, show: "enter", label: "settle", rank: 1, can: func(m *model) string {
@@ -188,6 +208,9 @@ func (m *model) parentKeys() []key {
 		return entries
 	}
 	save := key{keys: []string{"ctrl+s"}, show: "ctrl-s", label: e.saveLabel(), rank: 1, can: (*model).parentRefusal, act: func(m *model) tea.Cmd {
+		if e.exact != nil {
+			return m.sendParentEditor(e, false)
+		}
 		edit := e.retry
 		if edit == nil {
 			// Earlier lost drafts keep the verdict for their own submission.
@@ -228,7 +251,11 @@ func (m *model) parentKeys() []key {
 				e.parent = parent
 			}
 			e.query = ""
-			if row := m.rowForReference(e.ref); row != nil {
+			if e.exact != nil {
+				if !m.pinParentChoice(e) {
+					return nil
+				}
+			} else if row := m.rowForReference(e.ref); row != nil {
 				current := api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}
 				if !current.Equal(e.expected) {
 					e.expected = current
@@ -338,6 +365,24 @@ func (e *parentEditor) saveFailure(request fleetclient.Request, failure fleetcli
 
 func (m *model) parentLines(width int) []line {
 	e := m.parentEditor
+	if w := e.exact; w != nil {
+		if w.request != nil {
+			subject := m.parentLabel(endpointRef(&w.request.Expected.Child))
+			dest := m.parentLabel(endpointRef(w.request.Next))
+			text := "move " + subject + " to " + dest
+			if w.cancelReview {
+				text = "cancel " + text + "?"
+			}
+			return []line{{{text: text}}, {{text: w.phase + " · " + w.key.String(), role: quietRole}}}
+		}
+		if w.busy {
+			return []line{{{text: "checking current parent…"}}}
+		}
+		if !w.expected.Child.Valid() {
+			return []line{{{text: "current parent unavailable"}}}
+		}
+	}
+
 	if e.settling {
 		id := e.pending.Edit.Child
 		subject := id.TmuxID + " on " + id.Machine

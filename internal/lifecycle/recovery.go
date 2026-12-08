@@ -22,7 +22,7 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 			return err
 		}
 		var pending bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance WHERE phase IN ('reserved','dispatching','unresolved') AND binding IS NULL)`).Scan(&pending); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance WHERE phase IN ('reserved','dispatching','unresolved') AND binding IS NULL) OR EXISTS(SELECT 1 FROM parent_participant WHERE phase IN ('prepared','applied'))`).Scan(&pending); err != nil {
 			return err
 		}
 		if pending {
@@ -73,7 +73,7 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 				var linked bool
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM edge WHERE parent=? AND state IN ('reserved','linked')) OR
                     EXISTS(SELECT 1 FROM birth_admission WHERE child_instance=? AND phase='opened') OR
-                    EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?) OR EXISTS(SELECT 1 FROM writer_claim WHERE instance=?)`, id, id, id, id).Scan(&linked); err != nil {
+                    EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL) OR EXISTS(SELECT 1 FROM writer_claim WHERE instance=?)`, id, id, id, id, id).Scan(&linked); err != nil {
 					return err
 				}
 				if linked {

@@ -84,8 +84,9 @@ func (s *Store) RecordObservedExit(ctx context.Context, target api.LiveTarget, p
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE instance SET phase='ended',exit_proof=?
 			WHERE id=? AND phase='active' AND binding=?
-			AND NOT EXISTS(SELECT 1 FROM participant WHERE instance=? AND phase IN ('prepared','dispatching','unresolved'))`,
-			proof, target.Address.Instance, binding, target.Address.Instance)
+			AND NOT EXISTS(SELECT 1 FROM participant WHERE instance=? AND phase IN ('prepared','dispatching','unresolved'))
+			AND NOT EXISTS(SELECT 1 FROM parent_participant WHERE instance=? AND phase IN ('prepared','applied'))`,
+			proof, target.Address.Instance, binding, target.Address.Instance, target.Address.Instance)
 		if err != nil {
 			return err
 		}
