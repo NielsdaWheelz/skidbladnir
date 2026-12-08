@@ -442,7 +442,13 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		return
 	}
 	if p.local.Dirty {
-		if editor.ID != p.local.ID || editor.Revision != p.local.Revision {
+		// The reader can save keystrokes before it has an editor revision.
+		// Only an empty, unoccupied first editor can supply their base.
+		if p.workCurrent && p.candidatePage() && !p.local.Conflict && p.local.ID == "" && p.local.Revision == 0 && len(p.local.Base) == 0 &&
+			api.ValidUUID(editor.ID) && editor.Revision > 0 && len(editor.Segments)+len(editor.ThreadReferences)+len(editor.RestoredFiles) == 0 &&
+			editor.Pending == "" && !editor.PendingClaimed && editor.UnknownAction == "" && editor.RecalledInput == nil {
+			p.local.ID, p.local.Revision = editor.ID, editor.Revision
+		} else if editor.ID != p.local.ID || editor.Revision != p.local.Revision {
 			p.local.Conflict = true
 			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
 		}
