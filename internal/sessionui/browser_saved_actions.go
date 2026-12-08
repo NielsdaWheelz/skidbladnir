@@ -103,10 +103,10 @@ func (m *model) savedBrowserKeys() []key {
 			choose = "row actions"
 		}
 		keys = append(keys, key{keys: []string{"space", " "}, show: "space", label: "preview", group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, true) }},
-			key{keys: []string{"enter"}, show: "enter", label: choose, group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }},
-			key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "visibility", group: "session", rank: 2, act: func(m *model) tea.Cmd { return m.savedVisibility(&row) }})
+			key{keys: []string{"enter"}, show: "enter", label: choose, group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.actSavedBrowser(row, false) }})
 		if full {
-			keys = append(keys, key{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "row actions", group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.openSavedActions(row) }})
+			keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "visibility", group: "session", rank: 2, act: func(m *model) tea.Cmd { return m.savedVisibility(&row) }},
+				key{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "row actions", group: "session", rank: 1, act: func(m *model) tea.Cmd { return m.openSavedActions(row) }})
 		}
 	case browserPending, browserSource:
 		label := row.title

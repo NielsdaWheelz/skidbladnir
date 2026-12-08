@@ -35,6 +35,7 @@ type browserRow struct {
 	target                         api.ReviewTarget
 	workID                         string
 	title, suffix, detail, section string
+	count                          string
 	depth                          int
 	hasChildren                    bool
 	attention                      browserRowKey

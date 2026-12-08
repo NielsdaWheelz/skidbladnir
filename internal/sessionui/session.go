@@ -281,7 +281,15 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, m.status.wake(m.statusForeground())
 	}
 	previousFold := m.fold.kind
+	placeBrowser := false
 	defer func() {
+		m.reconcileShelfRoom()
+		if placeBrowser {
+			m.reconcileQuotaProfile()
+			frame := m.viewport()
+			m.top = frame.top
+			next = tea.Batch(next, m.followSide(), m.refreshUsage(frame.bankedReads), m.prepareQuotaDetails())
+		}
 		if m.chat() != nil && previousFold != m.fold.kind && previousFold != foldBranch && m.fold.kind != foldBranch {
 			m.listKeys = m.fold.kind != foldNone
 		}
@@ -578,11 +586,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	if m.rail.client == nil {
 		return m, command
 	}
-	command = tea.Batch(command, m.sizeReader())
-	m.reconcileQuotaProfile()
-	frame := m.viewport()
-	m.top = frame.top
-	return m, tea.Batch(command, m.followSide(), m.refreshUsage(frame.bankedReads), m.prepareQuotaDetails())
+	placeBrowser = true
+	return m, tea.Batch(command, m.sizeReader())
 }
 
 func (m *model) onFleet() tea.Cmd {

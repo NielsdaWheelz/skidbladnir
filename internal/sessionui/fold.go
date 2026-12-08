@@ -50,6 +50,10 @@ func (f fold) metadata() bool {
 	return f.kind == foldRename || f.kind == foldGroup
 }
 
+func (f fold) inline() bool {
+	return f.lost == nil && (f.metadata() || f.kind == foldParent || f.kind == foldDraft && f.seeded)
+}
+
 // A lost opening never acquires the successor row, even if its subject returns.
 func (m *model) reconcileRowLoss(lostMachine string) {
 	if d := m.fold.branch; d != nil && d.source != (browserRowKey{}) {
@@ -97,7 +101,7 @@ func (f fold) capacity(body int) int {
 }
 
 func (m *model) foldRoom(f fold) string {
-	chrome := m.chrome()
+	chrome := m.chromeFor(f)
 	width := max(0, chrome.rowWidth-rowNameStart)
 	capacity := f.capacity(chrome.body)
 	subject := f.name + " on " + f.machine
@@ -281,7 +285,7 @@ func (m *model) formCondition() statusCondition {
 	return nil
 }
 
-func (m *model) foldLines(capacity, columns int) []line {
+func (m *model) foldLines(dialog fold, capacity, columns int) []line {
 	if capacity == 0 {
 		return nil
 	}
@@ -289,8 +293,8 @@ func (m *model) foldLines(capacity, columns int) []line {
 	var lines []line
 	background := m.ground.raise
 	switch {
-	case m.fold.lost != nil:
-		d := m.fold.lost
+	case dialog.lost != nil:
+		d := dialog.lost
 		lines = append(lines, line{{text: d.field + "  "}, {text: trimField(d.copyText(), max(0, width-len(d.field)-3), true), bold: true}})
 		for _, s := range wrapped(d.name+" on "+d.host+" is no longer listed · "+d.verdict(m), width) {
 			lines = append(lines, line{{text: s, role: quietRole}})
@@ -300,27 +304,27 @@ func (m *model) foldLines(capacity, columns int) []line {
 				lines = append(lines, line{{text: s, role: quietRole}})
 			}
 		}
-	case m.fold.kind == foldDetails:
+	case dialog.kind == foldDetails:
 		lines = m.historyWindow(capacity, width).appendTo(nil, m.detailOffset)
-	case m.fold.kind == foldUsageHistory:
-		v := m.fold.usageHistory
+	case dialog.kind == foldUsageHistory:
+		v := dialog.usageHistory
 		header, window := v.window(capacity, width)
 		lines = window.appendTo(header, v.offset)
 		for len(lines) < capacity {
 			lines = append(lines, nil)
 		}
-	case m.fold.kind == foldQuota:
+	case dialog.kind == foldQuota:
 		header, window := m.quotaWindow(capacity, width)
 		lines = window.appendTo(header, m.quotaDetails.offset)
-	case m.fold.kind == foldBranch, m.fold.kind == foldConfirm:
+	case dialog.kind == foldBranch, dialog.kind == foldConfirm:
 		return nil
-	case m.fold.kind == foldParent:
+	case dialog.kind == foldParent:
 		lines = m.parentLines(width)
-	case m.fold.metadata():
+	case dialog.metadata():
 		editor := m.metadata
 		draft := displaytext.SingleLine(m.metadataDraftDisplay())
 		editing := !m.busy && !editor.checking && !editor.saveFocused
-		if m.fold.kind == foldRename {
+		if dialog.kind == foldRename {
 			value := trimField(draft, width-6, editing)
 			lines = append(lines, line{{text: "name  ", role: quietRole}, {text: value, bold: editing}})
 		} else {
@@ -337,15 +341,15 @@ func (m *model) foldLines(capacity, columns int) []line {
 				lines = lines[1:]
 			}
 		}
-	case m.fold.kind == foldDraft:
+	case dialog.kind == foldDraft:
 		background = m.ground.forge
 		lines = m.createLines(capacity, width)
-	case m.fold.kind == foldConversations:
+	case dialog.kind == foldConversations:
 		background = m.ground.forge
 		lines = m.conversationLines(capacity, width)
-	case m.fold.kind == foldLiveActions:
+	case dialog.kind == foldLiveActions:
 		lines = m.liveActionLines(capacity)
-	case m.fold.kind == foldKeys:
+	case dialog.kind == foldKeys:
 		lines = m.keyMap(width, capacity)
 	}
 	lines = lines[:min(capacity, len(lines))]
@@ -361,7 +365,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 			continue
 		}
 		spine := line{{text: "▌", role: goldRole}, {text: strings.Repeat(" ", min(rowNameStart-1, columns-1))}}
-		if m.fold.savedConversationPicker() || m.fold.kind == foldUsageHistory {
+		if dialog.savedConversationPicker() || dialog.kind == foldUsageHistory {
 			spine[0] = span{text: " "}
 		}
 		lines[index] = append(spine, lines[index]...).filled(background, columns)

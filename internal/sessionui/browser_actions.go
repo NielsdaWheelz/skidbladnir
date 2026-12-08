@@ -23,6 +23,14 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 	if width < 2 {
 		return lineOut
 	}
+	if row.key == settledBrowserKey() {
+		label := line{{text: ansi.Truncate(row.title, width-1, "…"), role: quietRole, bold: true}}
+		if room := width - 2 - label.width(); row.count != "" && room > 0 {
+			label = append(label, span{text: " " + ansi.Truncate(row.count, room, "…"), role: quietRole})
+		}
+		label.mark(pointerTarget{kind: pointerAttach, browser: row.key})
+		return append(lineOut, label...)
+	}
 	if row.attention.id != "" {
 		marker := line{signSpan(api.SignRequest)}
 		marker.mark(pointerTarget{kind: pointerNeedsInput, browser: row.attention})
@@ -85,7 +93,11 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 			title = ansi.Truncate(displaytext.SingleLine(row.title), room, "…") + " " + suffix
 		}
 	}
-	label := line{{text: title, bold: selected}}
+	role := inkRole
+	if !selected && m.view.kind != viewResume && (row.saved != nil || row.key.kind == browserSource && row.key.id == "history") {
+		role = quietRole
+	}
+	label := line{{text: title, role: role, bold: selected}}
 	label.mark(pointerTarget{kind: pointerAttach, browser: row.key})
 	lineOut = append(lineOut, label...)
 	room := available - ansi.StringWidth(title) - 3
