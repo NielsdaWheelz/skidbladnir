@@ -640,6 +640,25 @@ func (p *passageView) flushEditor() tea.Cmd {
 	}
 }
 
+// An edit can lose its writer while the admitted close is awaiting proof.
+// Its journal still owns the draft and the original edit request.
+func (p *passageView) closingWriter(epoch string) bool {
+	if !p.visible() || p.live == nil || p.latest.Epoch != epoch {
+		return false
+	}
+	binding, ok := p.live.Binding.(api.ManagedBinding)
+	if !ok || binding.Epoch != epoch {
+		return false
+	}
+	if d := p.browser.closing; d != nil && d.lifecycle.target == *p.live {
+		return true
+	}
+	return slices.ContainsFunc(p.browser.unresolvedCloses, func(issue unresolvedClose) bool {
+		w := issue.dialog.lifecycle
+		return w.closing && w.target == *p.live
+	})
+}
+
 func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	if msg.view != p || p.local.Edit != msg.edit {
 		return nil
@@ -679,9 +698,10 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			p.persist()
 			return nil
 		}
-		p.fail("draft saved here · waiting for the session")
 		if msg.edit.StashID != "" {
 			p.fail("stash restore awaiting its original editor receipt · reopen the receiving conversation")
+		} else if !p.closingWriter(msg.edit.Request.Epoch) {
+			p.fail("draft saved here · waiting for the session")
 		}
 		return nil
 	}

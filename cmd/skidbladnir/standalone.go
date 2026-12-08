@@ -155,7 +155,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 	cutoverDone := make(chan struct{})
 	go func() { defer close(cutoverDone); runPredecessorCutover(cutoverCtx, lifecycleStore, control, logger) }()
 	defer func() { stopCutover(); <-cutoverDone }()
-	gatewayHandler := gateway.New(gateway.Config{Lifecycle: lifecycleStore, Agents: agents, Sessions: manager, Workdir: workingDirectories, Checkout: checkout.New(home, git), Pressure: monitor, Fleet: control, Notifications: observer, Logger: logger, Machine: handle, StateDir: state})
+	gatewayHandler := gateway.New(ctx, gateway.Config{Lifecycle: lifecycleStore, Agents: agents, Sessions: manager, Workdir: workingDirectories, Checkout: checkout.New(home, git), Pressure: monitor, Fleet: control, Notifications: observer, Logger: logger, Machine: handle, StateDir: state})
 	// Bind before workers start so their first local fleet request can connect.
 	listener, err := net.Listen("tcp", fleet.LocalAddress)
 	if err != nil {

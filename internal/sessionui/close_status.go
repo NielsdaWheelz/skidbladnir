@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
@@ -12,16 +13,26 @@ import (
 type unresolvedClose struct {
 	dialog  *branchDialog
 	summary string
+	members []string
 }
 
 func (m *model) closeIssues() []statusCondition {
 	var issues []statusCondition
 	for _, issue := range m.unresolvedCloses {
 		d := issue.dialog
-		issues = append(issues, statusIssue{
+		summary := issue.summary
+		if d.lifecycle.checkFailed {
+			summary = "check failed · " + summary
+		}
+		item := statusIssue{
 			kind: "close", machine: d.lifecycle.target.Address.Host, source: d.lifecycle.key.String(),
-			subject: d.request.Ref.Encode(), text: d.name + " · " + issue.summary + " · f3 checks close",
-		})
+			subject: d.request.Ref.Encode(), text: d.name + " · " + summary + " · f3 checks close",
+		}
+		if len(issue.members) > 1 {
+			issues = append(issues, statusCatalog{issue: item, detail: strings.Join(issue.members, " / ")})
+		} else {
+			issues = append(issues, item)
+		}
 	}
 	return issues
 }
@@ -45,7 +56,10 @@ func (m *model) leaveClose() {
 		return
 	}
 	m.fold = fold{}
-	if d.phase == closeAskOne || d.phase == closeAskAll {
+	if d.phase == closeLoading {
+		if d.cancel != nil {
+			d.cancel()
+		}
 		d.phase = closeSettled
 		m.status.finish(d.operation, nil)
 	}
@@ -82,11 +96,8 @@ func (m *model) leaveStatusQuestion() {
 func (m *model) actionStatus() statusForeground {
 	if d := m.fold.branch; d != nil && d.here(m) {
 		switch d.phase {
-		case closeAskOne:
-			return statusQuestion{text: "close " + d.name + " on " + d.label + "?", yes: "y", bodyFits: true, consequence: d.consequence()}
-		case closeAskAll:
-			_, fit, _ := d.body(m.branchSpace(d))
-			return statusQuestion{text: fmt.Sprintf("close all %d sessions?", len(d.lifecycle.members)), yes: "enter", bodyFits: fit, consequence: d.consequence()}
+		case closeLoading:
+			return statusWorking{"checking sessions under " + d.name + "…"}
 		case closeSending:
 			return statusWorking{"closing " + d.name + "…"}
 		}
@@ -135,15 +146,4 @@ func (m *model) actionStatus() statusForeground {
 		}
 	}
 	return nil
-}
-
-func (d *branchDialog) consequence() string {
-	work := "unfinished work may be lost"
-	if !isManagedClose(d.lifecycle.target) {
-		work = "current terminal work may be lost"
-	}
-	if d.codex || d.lifecycle.plan != nil {
-		return work + " · codex may stop another program"
-	}
-	return work
 }

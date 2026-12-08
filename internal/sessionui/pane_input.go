@@ -1,18 +1,23 @@
 package sessionui
 
 import (
-	"errors"
-
 	tea "charm.land/bubbletea/v2"
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 )
 
 type paneStageNavigation struct {
 	origin compositor.NavEvent
 	stroke *compositor.NavEvent
-	prefix bool
+}
+
+// The stage and rail own separate tty readers. Both must have yielded before
+// the rail can grant consent for a question about the stage.
+type paneClosePark struct {
+	event  compositor.NavEvent
+	dialog *branchDialog
+	ack    compositor.NavKey
 }
 
 func (m *model) paneModal() bool {
@@ -63,6 +68,12 @@ func (m *model) waitForPaneInput() tea.Cmd {
 }
 
 func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
+	if m.parkClose != nil {
+		switch message.(type) {
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.PasteMsg, tea.MouseMsg:
+			return nil, true
+		}
+	}
 	if o := m.navOpening; o != nil {
 		if d, ok := o.destination.(paneManagedOpening); ok {
 			var refusal string
@@ -93,14 +104,39 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 				m.revokePaneOpening()
 			}
 		}
-		if m.navRoute != nil {
-			m.navRoute.prefix = false
-		}
 	}
 	if m.standalone && m.chat() == nil {
 		return tea.Quit, true
 	}
+	switch message.(type) {
+	case tea.PasteMsg:
+		if origin, ok := m.shortcutOrigin.(navManaged); ok {
+			m.shortcutOrigin = nil
+			if !m.samePaneReader(origin) || m.listKeys || m.fold.kind != foldNone || m.rail.moving || m.navOpening != nil {
+				return nil, true
+			}
+			m.nav = nil
+			return nil, false
+		}
+		m.shortcutOrigin = nil
+	case tea.MouseMsg, tea.BlurMsg, tea.FocusMsg:
+		m.shortcutOrigin = nil
+	}
 	switch input := message.(type) {
+	case movementResult:
+		if park := m.parkClose; park != nil {
+			cmd := m.finishMovement(input)
+			if input.err != nil {
+				m.parkClose = nil
+				var restore tea.Cmd
+				if m.fold.branch == park.dialog {
+					restore = m.cancelBranch()
+				}
+				m.fail("could not park terminal · " + input.err.Error())
+				return tea.Batch(cmd, restore), true
+			}
+			return tea.Batch(cmd, m.settlePark()), true
+		}
 	case compositor.NavEvent:
 		return tea.Batch(m.waitForPaneInput(), m.receivePaneInput(input)), true
 	case tea.PasteMsg:
@@ -120,19 +156,34 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 			m.navOpening.ignored = true
 			return nil, true
 		}
-		if m.paneModal() {
+		if origin, ok := m.shortcutOrigin.(navManaged); ok {
+			m.shortcutOrigin = nil
+			if !m.samePaneReader(origin) || m.listKeys || m.rail.moving || m.fold.kind != foldNone || m.side.popup || m.status.inspection != nil || input.IsRepeat {
+				return nil, true
+			}
+			if m.nav == nil || m.nav.gesture(input.String()) == paneIdle {
+				return m.readerSuffix(origin, input.String()), true
+			}
+		}
+		if m.navOpening != nil || m.rail.moving {
 			return nil, false
 		}
-		if m.nav == nil {
-			return nil, m.chat() != nil && m.keysOwner() == keysTenant && m.chat().detachKey == nil && input.String() == "ctrl+]" &&
-				m.beginPaneNavigation(m.currentPaneBinding())
+		if m.nav == nil && m.chat() != nil && m.keysOwner() == keysTenant && m.fold.kind == foldNone && !m.side.popup && m.status.inspection == nil && input.String() == "ctrl+]" {
+			if !input.IsRepeat {
+				m.shortcutOrigin = m.currentPaneBinding()
+				m.beginPaneNavigation(m.shortcutOrigin)
+			}
+			return nil, true
+		}
+		if m.nav == nil || m.paneModal() {
+			return nil, false
 		}
 		if m.navRoute != nil {
 			updated := m.readRail(nil)
 			if m.rail.state.StageKeys || m.nav == nil {
 				return updated, true
 			}
-			m.navRoute.prefix = false
+			m.shortcutOrigin = nil
 			return tea.Batch(updated, m.movePaneSelection(m.nav.gesture(input.String()))), true
 		}
 		return m.movePaneSelection(m.nav.gesture(input.String())), true
@@ -143,9 +194,6 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		if input.Button != tea.MouseLeft || m.nav == nil || m.paneModal() {
 			return nil, false
 		}
-		if m.navRoute != nil {
-			m.navRoute.prefix = false
-		}
 		if m.chat() != nil && m.inStage(input.X, input.Y) {
 			_ = m.resumePane(m.nav.origin)
 		}
@@ -153,6 +201,47 @@ func (m *model) updatePaneInput(message tea.Msg) (tea.Cmd, bool) {
 		return nil, m.navOpening != nil && !m.admitPaneOpening()
 	}
 	return nil, false
+}
+
+func (m *model) readerSuffix(origin navManaged, key string) tea.Cmd {
+	p, drawer := origin.reader, origin.drawer
+	switch key {
+	case "d":
+		m.nav = nil
+		if drawer == nil {
+			return p.detach()
+		}
+		p.closeHostTerminal()
+	case "x":
+		m.nav = nil
+		var d *branchDialog
+		if drawer == nil {
+			d = p.closeViewedSession(nil)
+		} else if drawer.stage != nil || drawer.mode == "live" {
+			target := drawer.choice.target
+			d = p.closeViewedSession(&target)
+			if d != nil {
+				d.drawer = origin
+			}
+		} else {
+			p.fail("no live session to close")
+		}
+		return m.previewClose(d)
+	case "b":
+		if drawer == nil {
+			m.nav = nil
+			if p.previous != nil {
+				return p.back()
+			}
+			p.fail("no previous reader")
+		}
+	case "ctrl+]":
+		m.nav = nil
+		if drawer != nil && drawer.mode == "live" {
+			return p.terminalKey(tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl})
+		}
+	}
+	return nil
 }
 
 func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
@@ -168,6 +257,11 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 	case compositor.NavRetired:
 		return m.retirePaneSource(event)
 	case compositor.NavLost:
+		if park := m.parkClose; park != nil && park.event.SameWire(event) {
+			park.ack = compositor.NavLost
+			return m.settlePark()
+		}
+
 		if o := m.navOpening; o != nil && o.source.SameWire(event) && o.start != nil {
 			return m.retirePaneSource(o.source)
 		}
@@ -187,31 +281,30 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 			m.fail("early input ignored")
 		}
 		return nil
-	case compositor.NavClose:
-		v := m.nativeVisit()
-		if v != nil && v.id == event.Anchor.Visit && v.presented && m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() && m.nav == nil {
-			raw := &fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation, Live: v.live}
-			if d := m.openCloseTarget(v.ref, v.name, v.host, api.PeerForeground{}, raw, nil); d != nil {
-				d.native = v
-				d.onCancel = func() tea.Cmd { return m.resumeCloseVisit(d) }
-				m.blurred = false
-				return m.moveKeys(func() movementResult {
-					return movementResult{err: errors.Join(m.rail.client.Keys(v.id, false), event.Reply(compositor.NavResume))}
-				})
-			}
+	case compositor.NavParked, compositor.NavParkUncertain, compositor.NavParkEarlyConfirm:
+		if park := m.parkClose; park != nil && park.event.SameWire(event) && park.event.Anchor == event.Anchor && park.event.Stroke == event.Stroke {
+			park.ack = event.Key
+			return m.settlePark()
 		}
-		m.replyPane(event, compositor.NavResume)
 		return nil
+	case compositor.NavClose:
+		return m.parkNative(event)
 	case compositor.NavBegin:
 		v := m.nativeVisit()
+		m.shortcutOrigin = nil
 		switch {
 		case v == nil || v.id != event.Anchor.Visit:
 			m.replyPane(event, compositor.NavYield)
-		case m.beginPaneNavigation(navNative{v}):
-			m.navRoute = &paneStageNavigation{origin: event, prefix: true}
-			m.replyPane(event, compositor.NavStay)
-		default:
+		case m.currentPaneBinding() != (navNative{v}) || !m.rail.state.StageKeys || m.paneModal() || m.rail.moving || m.navOpening != nil:
 			m.replyPane(event, compositor.NavPrefix)
+		default:
+			m.nativePrefix, m.shortcutOrigin = event, navNative{v}
+			if m.beginPaneNavigation(m.shortcutOrigin) {
+				m.navRoute = &paneStageNavigation{origin: event}
+				m.replyPane(event, compositor.NavStay)
+			} else {
+				m.replyPane(event, compositor.NavPrefix)
+			}
 		}
 		return nil
 	}
@@ -227,12 +320,19 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 			m.replyPane(event, compositor.NavStay)
 		}
 	}()
-	first := route.prefix
-	route.prefix = false
+	first := m.shortcutOrigin != nil && m.currentPaneBinding() == m.shortcutOrigin
+	if event.Key != compositor.NavCloseKey {
+		m.shortcutOrigin = nil
+	}
 	switch event.Key {
 	case compositor.NavPrefixKey:
 		if first {
 			m.endPaneRoute(compositor.NavLiteral)
+		}
+		return nil
+	case compositor.NavCloseKey:
+		if first {
+			return m.parkNative(event)
 		}
 		return nil
 	case compositor.NavDetachKey:
@@ -250,6 +350,71 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		return nil
 	}
 	return m.movePaneSelection(m.nav.gesture(paneStageKey(event.Key)))
+}
+
+func (m *model) parkNative(event compositor.NavEvent) tea.Cmd {
+	v := m.nativeVisit()
+	origin, begin := m.shortcutOrigin, m.nativePrefix
+	m.shortcutOrigin = nil
+	if v != nil && origin == (navNative{v}) && m.currentPaneBinding() == origin && event.SameWire(begin) && event.Anchor == begin.Anchor &&
+		m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() {
+		raw := &fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation, Live: v.live}
+		if d := m.openCloseTarget(v.ref, v.name, v.host, raw, nil); d != nil {
+			m.nav, m.navRoute = nil, nil
+			m.parkClose = &paneClosePark{event: event, dialog: d}
+			d.native, d.onCancel = v, func() tea.Cmd { return m.resumeCloseVisit(d) }
+			client := m.rail.client
+			return m.moveKeys(func() movementResult {
+				if err := client.ParkClose(v.id); err != nil {
+					_ = event.Reply(compositor.NavResume)
+					return movementResult{err: err}
+				}
+				return movementResult{err: event.Reply(compositor.NavParkClose)}
+			})
+		}
+	}
+	if m.navRoute != nil && event.Key == compositor.NavCloseKey {
+		m.endPaneRoute(compositor.NavResume)
+	} else {
+		m.replyPane(event, compositor.NavResume)
+	}
+	return nil
+}
+
+func (m *model) settlePark() tea.Cmd {
+	park := m.parkClose
+	if park == nil || m.rail.moving || park.ack == 0 {
+		return nil
+	}
+	m.parkClose = nil
+	d := park.dialog
+	if m.fold.branch != d {
+		return m.resumeCloseVisit(d)
+	}
+	var refusal string
+	switch {
+	case park.ack == compositor.NavParkEarlyConfirm:
+		refusal = terminalclient.ErrEarlyConfirm.Error()
+	case park.ack == compositor.NavLost:
+		refusal = "terminal input connection ended"
+	case park.ack != compositor.NavParked:
+		refusal = "terminal input still pending"
+	case m.currentPaneBinding() != (navNative{d.native}):
+		refusal = "session changed"
+	case m.rail.state.StageKeys:
+		refusal = "terminal still owns the keys"
+	case !m.rail.state.Zoomed:
+		refusal = "review display is covered"
+	case !m.rail.state.Focused:
+		refusal = "window lost focus"
+	}
+	if refusal != "" {
+		cmd := m.cancelBranch()
+		m.fail(refusal)
+		return cmd
+	}
+	m.blurred = false
+	return m.previewClose(d)
 }
 
 func paneStageKey(key compositor.NavKey) string {

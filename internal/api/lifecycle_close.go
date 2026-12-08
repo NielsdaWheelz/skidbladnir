@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 
@@ -51,7 +53,7 @@ func (c *CloseCommand) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch tag.Kind {
-	case "leaf":
+	case "leaf", "preview":
 		var v struct {
 			Kind   string         `json:"kind" required:"true"`
 			Target LiveTarget     `json:"target" required:"true"`
@@ -60,6 +62,9 @@ func (c *CloseCommand) UnmarshalJSON(data []byte) error {
 		}
 		if err := strictjson.Decode(data, &v); err != nil {
 			return err
+		}
+		if v.Kind == "preview" && v.RunAs != CloseSelectedLogin {
+			return errors.New("preview requires explicit selected login")
 		}
 		*c = CloseCommand{Kind: v.Kind, Target: &v.Target, Mode: v.Mode, RunAs: v.RunAs}
 	case "confirm":
@@ -114,6 +119,18 @@ type ClosePlan struct {
 	Digest  string         `json:"digest"`
 	Members []CloseMember  `json:"members"` // parent first
 	RunAs   CloseAuthority `json:"runAs,omitempty"`
+}
+
+// ScopeDigest binds the displayed members, their exact lifetimes and edges, the
+// proposal ID, and the selected authority to the later confirmation.
+func (p ClosePlan) ScopeDigest() (string, error) {
+	p.Digest = ""
+	wire, err := EncodeJSON(p)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(wire)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 type CloseAttempt struct {

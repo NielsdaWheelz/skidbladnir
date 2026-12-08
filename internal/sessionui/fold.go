@@ -312,9 +312,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 	case m.fold.kind == foldQuota:
 		header, window := m.quotaWindow(capacity, width)
 		lines = window.appendTo(header, m.quotaDetails.offset)
-	case m.fold.kind == foldBranch:
-		lines = m.fold.branch.lines(capacity, width)
-	case m.fold.kind == foldConfirm:
+	case m.fold.kind == foldBranch, m.fold.kind == foldConfirm:
 		return nil
 	case m.fold.kind == foldParent:
 		lines = m.parentLines(width)

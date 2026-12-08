@@ -31,6 +31,10 @@ const (
 	NavBlur
 	NavWorkClick
 	NavClose
+	NavCloseKey
+	NavParked
+	NavParkUncertain
+	NavParkEarlyConfirm
 )
 
 type NavVerdict uint8
@@ -42,6 +46,7 @@ const (
 	NavLiteral
 	NavYield
 	NavDetach
+	NavParkClose
 )
 
 type NavAnchor struct {

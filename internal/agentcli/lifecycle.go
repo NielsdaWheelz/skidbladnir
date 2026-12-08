@@ -10,10 +10,12 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/muesli/cancelreader"
 )
@@ -39,6 +41,10 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 	selected := client.CurrentPeer(observation, command.live.Address.Host)
 	cancel()
 	name, host := raw.Reference.TmuxID, command.live.Address.Host
+	hosts := make(map[string]string)
+	for _, machine := range client.Machines() {
+		hosts[machine.Handle] = machine.Label
+	}
 	if selected.OK {
 		peer := selected.Value.(fleetclient.Peer)
 		for _, row := range peer.Sessions {
@@ -48,21 +54,92 @@ func enterNative(ctx context.Context, client *fleetclient.Client, command comman
 			}
 		}
 	}
+	hosts[command.live.Address.Host] = host
+	var prior *terminalclient.ReviewInput
 	for {
-		result := terminalclient.Run(ctx, client, raw, input, output)
+		result := terminalclient.RunAfterReview(ctx, client, raw, input, output, prior)
+		prior = result.ReviewInput
 		if result.NotificationErr != nil {
 			fmt.Fprintln(stderr, "notifications unavailable")
 		}
 		if result.RestoreErr == nil && errors.Is(result.Err, terminalclient.ErrCloseRequested) {
-			fmt.Fprintf(stderr, "close %s on %s? stops current terminal work. unfinished work may be lost. on affected codex builds another program may stop. type y to close: ", displaytext.SingleLine(name), displaytext.SingleLine(host))
-			answer, err := bufio.NewReader(io.LimitReader(input, 32)).ReadString('\n')
-			if err != nil {
-				return 0
+			key := api.OperationKey{Incarnation: command.closeIncarnation, ID: api.NewUUID()}
+			if !key.Valid() {
+				fmt.Fprintln(stderr, "close preview unavailable · session changed")
+				continue
 			}
-			if strings.TrimSpace(answer) == "y" {
-				return lifecycleCLIclose(ctx, client, command, input, output, stderr)
+			review := sessionui.ReviewTerminalClose(ctx, client, *command.live, key, name, hosts, input, output, result.ReviewInput)
+			if review.RestoreErr != nil {
+				fmt.Fprintln(stderr, "terminal restoration failed")
 			}
-			continue
+			if !review.Effect.Valid() {
+				if review.RestoreErr != nil {
+					return 1
+				}
+				if review.Err != nil && ctx.Err() == nil {
+					fmt.Fprintln(stderr, review.Err)
+				}
+				if ctx.Err() != nil {
+					return 1
+				}
+				continue
+			}
+			submissionFailure, refused := errors.AsType[*fleetclient.Failure](review.Err)
+			if review.Err == nil && review.RestoreErr == nil && review.Receipt.Closing() {
+				fmt.Fprintln(output, "waiting for close proof · ctrl-c stops watching")
+				selection := fleetclient.CloseSelection{Target: *command.live, Key: review.Effect, Plan: review.Plan}
+				poll := time.NewTicker(500 * time.Millisecond)
+				for review.Err == nil && review.Receipt.Closing() {
+					select {
+					case <-ctx.Done():
+						review.Err = ctx.Err()
+					case <-poll.C:
+						r, err := client.ObserveLifecycleClose(ctx, selection)
+						if err == nil {
+							review.Receipt = r
+						} else if ctx.Err() != nil || !fleetclient.RetryCloseObservation(err) {
+							review.Err = err
+						}
+					}
+				}
+				poll.Stop()
+			}
+			if review.Receipt.Result().Historical {
+				fmt.Fprintln(output, "historical close · current session unchanged")
+				return 1
+			}
+			proved := review.Receipt.Closed()
+			if proved {
+				fmt.Fprintln(output, "closed "+displaytext.SingleLine(name))
+				if review.Receipt.Result().ParentCleanup == "" {
+					if review.RestoreErr != nil {
+						return 1
+					}
+					return 0
+				}
+			}
+			if review.Err != nil {
+				fmt.Fprintln(stderr, review.Err)
+			}
+			for _, item := range sessionui.CloseReviewProgress(review, hosts) {
+				fmt.Fprintln(output, item)
+			}
+			if refused && submissionFailure.Dispatch == "not_sent" && review.RestoreErr == nil {
+				continue
+			}
+			if review.Err == nil && review.RestoreErr == nil && review.Receipt.NotSent() {
+				if review.Receipt.Result().Reason != "" {
+					fmt.Fprintln(stderr, "close refused · "+strings.ReplaceAll(review.Receipt.Result().Reason, "_", " "))
+				}
+				continue
+			}
+			reference, _ := api.EncodeLifecycleReference(*command.live)
+			message := "close unconfirmed"
+			if proved {
+				message = "parent link cleanup pending"
+			}
+			fmt.Fprintf(output, "%s · skid close %s --id %s --observe\n", message, reference, review.Effect)
+			return 1
 		}
 		if err := errors.Join(result.Err, result.RestoreErr); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -79,7 +156,7 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 		if key.Valid() {
 			op = key.String()
 		}
-		return lifecycleCLIreply(command, stdout, stderr, err == nil && receipt.Complete(), receipt.Result(), op, err)
+		return lifecycleCLIreply(command, stdout, stderr, err == nil && receipt.Complete(), receipt, op, err)
 	}
 	if !command.json {
 		fmt.Fprintln(stderr, "checking close")
@@ -177,22 +254,26 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 			reference, _ = api.EncodeLifecycleReference(*launch.Target)
 		}
 	}
-	if close, valid := value.(api.LifecycleCloseResult); valid && failure == nil {
-		message = string(close.Phase)
-		if close.Historical {
-			message = "historical close · " + message
-		}
-		reason := close.Reason
-		if close.Effect != nil {
-			reason = cmp.Or(close.Effect.Reason, reason)
-		}
-		if close.Effect != nil && close.Effect.Terminal == "outer_closed" {
-			message = "terminal closed · conversation exit unconfirmed"
-		} else if reason != "" {
-			message += " · " + strings.ReplaceAll(reason, "_", " ")
-		}
-		if close.ParentCleanup == "pending" {
-			message += " · parent cleanup pending"
+	if receipt, valid := value.(fleetclient.CloseReceipt); valid {
+		close := receipt.Result()
+		value = close
+		if failure == nil {
+			message = string(close.Phase)
+			if close.Historical {
+				message = "historical close · " + message
+			}
+			reason := close.Reason
+			if close.Effect != nil {
+				reason = cmp.Or(close.Effect.Reason, reason)
+			}
+			if slices.ContainsFunc(receipt.TerminalOnly(), func(t api.LiveTarget) bool { return t.Address == close.Root }) {
+				message = "terminal closed · conversation exit unconfirmed"
+			} else if reason != "" {
+				message += " · " + strings.ReplaceAll(reason, "_", " ")
+			}
+			if close.ParentCleanup == "pending" {
+				message += " · parent cleanup pending"
+			}
 		}
 	}
 	if command.json {

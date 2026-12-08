@@ -195,6 +195,7 @@ func stageOutcome(result terminalclient.Result) compositor.StageOutcome {
 		out.Kind = compositor.PostReadyDisconnect
 		out.Summary = result.Err.Error()
 	case errors.Is(result.Err, terminalclient.ErrClientEnded):
+		out.Kind = compositor.PostReadyDisconnect
 		out.Summary = "the host ended the terminal connection; work may continue"
 	case errors.As(result.Err, &failure):
 		out.Summary = fleetview.ErrorMessage(*failure, fleetclient.Request{})

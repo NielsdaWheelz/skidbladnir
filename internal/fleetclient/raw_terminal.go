@@ -39,7 +39,29 @@ func (target RawTerminalTarget) RefersTo(other RawTerminalTarget) bool {
 func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
 	ref := row.Ref.Reference
 	ref.PaneID = pane.PaneID
-	return RawTerminalTarget{Reference: ref, Generation: pane.Generation}
+	return row.BindRawTerminal(RawTerminalTarget{Reference: ref, Generation: pane.Generation})
+}
+
+// BindRawTerminal preserves the display reference when the inventory cannot
+// bind it to one current instance. Only a bound terminal can receive input.
+func (row Session) BindRawTerminal(target RawTerminalTarget) RawTerminalTarget {
+	selected := target.Live
+	target.Live = nil
+	var match RawTerminalTarget
+	for _, live := range row.LiveTargets {
+		raw, ok := RawTerminalForLive(live)
+		if !ok || !raw.RefersTo(target) {
+			continue
+		}
+		if match.Live != nil || selected != nil && *selected != live {
+			return target
+		}
+		match = raw
+	}
+	if match.Live != nil {
+		return match
+	}
+	return target
 }
 
 func (row Session) HasTerminal(target RawTerminalTarget) bool {

@@ -93,7 +93,7 @@ type endpoint struct {
 	notSent, query bool
 }
 
-func New(config Config) *Gateway {
+func New(host context.Context, config Config) *Gateway {
 	dirs, _ := appdir.All()
 	managedLibexec := filepath.Join(dirs.Data, "current", "managed", "libexec")
 	var incarnation api.StoreIncarnation
@@ -138,7 +138,7 @@ func New(config Config) *Gateway {
 	// Each pattern without its method is the route name in the request log.
 	gateway.routes = http.NewServeMux()
 	gateway.registerLifecycleRoutes()
-	gateway.registerLifecycleClose()
+	gateway.registerLifecycleClose(host)
 	// A session mutation's error answers were not dispatched unless the handler says unknown. PATCH
 	// rename is not one: its InternalError can follow a tmux naming effect.
 	mutation := func(pattern string, handler http.HandlerFunc) {

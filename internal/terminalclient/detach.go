@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/charmbracelet/x/ansi"
@@ -12,7 +13,6 @@ import (
 
 const (
 	ctrlBracket = 0x1d
-	ctrlB       = 0x02
 	pasteStart  = "\x1b[200~"
 	pasteEnd    = "\x1b[201~"
 	framingTime = 25 * time.Millisecond
@@ -26,6 +26,7 @@ const (
 	keyRelease
 	terminalData
 	focusOut
+	focusIn
 	bracketedPaste
 	pasteBody
 	mousePress
@@ -48,13 +49,12 @@ type inputToken struct {
 }
 
 type visitKeys struct {
-	framing    []byte
-	deadline   time.Time
-	pasting    bool
-	pasteMatch int
-	prefix     []byte
-	release    []byte
-	suppressUp bool
+	framing          []byte
+	deadline         time.Time
+	pasting          bool
+	pasteMatch       int
+	pasteStartMatch  int  // opener bytes already emitted after the escape timer
+	suppressedEscape bool // a command consumed the ambiguous first escape
 }
 
 func (k *visitKeys) flushFraming() []byte {
@@ -66,6 +66,9 @@ func (k *visitKeys) flushFraming() []byte {
 
 func (k *visitKeys) expired() inputToken {
 	wire := k.flushFraming()
+	if len(wire) > 0 && bytes.HasPrefix([]byte(pasteStart), wire) {
+		k.pasteStartMatch = len(wire)
+	}
 	if len(wire) == 1 && wire[0] == ansi.ESC {
 		return inputToken{keyPress, compositor.NavEscape, wire}
 	}
@@ -75,29 +78,18 @@ func (k *visitKeys) expired() inputToken {
 	return inputToken{terminalData, otherKey, wire}
 }
 
-func (k *visitKeys) expire() []byte {
-	out, _ := k.accept(nil, k.expired())
-	return out
+func (k *visitKeys) incomplete() bool {
+	return k.pasting || k.pasteStartMatch != 0 || len(k.framing) != 0
 }
 
-func (k *visitKeys) finish() []byte {
-	out := k.expire()
-	if len(k.prefix) != 0 {
-		out = append(append(bytes.Clone(k.prefix), k.release...), out...)
-		k.prefix, k.release = nil, nil
+// An incomplete event acquired by a different owner retains that owner even
+// when drawing the next frame took longer than the normal escape timeout.
+func (k *visitKeys) scanOwned(data []byte, stop func(inputToken) bool) []byte {
+	now := time.Now()
+	if len(k.framing) != 0 {
+		k.deadline = now.Add(framingTime)
 	}
-	return out
-}
-
-func (k *visitKeys) read(input []byte, now time.Time) (out []byte, detach bool) {
-	if len(k.framing) == 0 && !k.pasting && len(k.prefix) == 0 && bytes.IndexAny(input, "\x1b\x1d") < 0 {
-		return input, false
-	}
-	k.scan(input, now, func(token inputToken) bool {
-		out, detach = k.accept(out, token)
-		return detach
-	})
-	return out, detach
+	return k.scan(data, now, stop)
 }
 
 // scan yields whole tokens, leaving the unread part of a read with its owner.
@@ -105,7 +97,7 @@ func (k *visitKeys) scan(input []byte, now time.Time, stop func(inputToken) bool
 	var deadline time.Time
 	if len(k.framing) != 0 {
 		deadline = k.deadline
-		if now.Before(deadline) {
+		if deadline.IsZero() || now.Before(deadline) {
 			input = append(k.flushFraming(), input...)
 		} else {
 			deadline = time.Time{}
@@ -116,7 +108,38 @@ func (k *visitKeys) scan(input []byte, now time.Time, stop func(inputToken) bool
 	}
 	for len(input) != 0 {
 		var token inputToken
-		if k.pasting {
+		if k.pasteStartMatch != 0 {
+			// The ambiguous prefix already reached its owner on time. Recognize
+			// the rest without replaying it or interpreting paste as keys.
+			n := 0
+			for n < len(input) && k.pasteStartMatch < len(pasteStart) && input[n] == pasteStart[k.pasteStartMatch] {
+				n++
+				k.pasteStartMatch++
+			}
+			token = inputToken{terminalData, otherKey, input[:n]}
+			matched := k.pasteStartMatch
+			if matched == len(pasteStart) {
+				k.pasting, k.pasteStartMatch, token.kind = true, 0, bracketedPaste
+			} else if n < len(input) {
+				k.pasteStartMatch = 0
+			}
+			if k.suppressedEscape {
+				// Hold the possible continuation until we know whether the
+				// escape belonged to a paste or was an ordinary consumed key.
+				token.wire = nil
+				if k.pasting {
+					token.wire = []byte(pasteStart)
+				} else if k.pasteStartMatch == 0 {
+					token.wire = []byte(pasteStart[1:matched])
+				}
+				k.suppressedEscape = k.pasteStartMatch != 0
+			}
+			input = input[n:]
+			if stop(token) {
+				return input
+			}
+			continue
+		} else if k.pasting {
 			n := 0
 			for n < len(input) && k.pasting {
 				b := input[n]
@@ -138,7 +161,7 @@ func (k *visitKeys) scan(input []byte, now time.Time, stop func(inputToken) bool
 			token = nextInput(input)
 			if len(token.wire) == 0 {
 				k.framing = append(k.framing, input...)
-				k.deadline = framingDeadline(now, deadline)
+				k.deadline = framingDeadline(input, now, deadline)
 				return nil
 			}
 			if token.kind == bracketedPaste {
@@ -153,54 +176,16 @@ func (k *visitKeys) scan(input []byte, now time.Time, stop func(inputToken) bool
 	return nil
 }
 
-func framingDeadline(now, pending time.Time) time.Time {
+func framingDeadline(input []byte, now, pending time.Time) time.Time {
+	// UTF-8 has a definite width. Only an ambiguous escape needs a timer.
+	text := bytes.TrimPrefix(input, []byte{ansi.ESC})
+	if len(text) > 0 && text[0] >= utf8.RuneSelf && !utf8.FullRune(text) {
+		return time.Time{}
+	}
 	if !pending.IsZero() {
 		return pending
 	}
 	return now.Add(framingTime)
-}
-
-func (k *visitKeys) accept(out []byte, token inputToken) ([]byte, bool) {
-	switch token.kind {
-	case focusOut:
-		k.suppressUp = k.suppressUp || len(k.prefix) != 0 && len(k.release) == 0
-		k.prefix, k.release = nil, nil
-	case bracketedPaste:
-		out = append(append(out, k.prefix...), k.release...)
-		k.prefix, k.release = nil, nil
-	case keyPress:
-		if len(k.prefix) == 0 && token.key == escapePrefix {
-			k.prefix = bytes.Clone(token.wire)
-			k.suppressUp = false
-			return out, false
-		}
-		if len(k.prefix) != 0 {
-			switch token.key {
-			case detachSuffix:
-				return out, true
-			case escapePrefix:
-				// The second press represents the literal. Its later release
-				// follows it. The saved first press and release are consumed.
-			default:
-				out = append(append(out, k.prefix...), k.release...)
-			}
-			k.prefix, k.release = nil, nil
-		}
-	case keyRepeat, keyRelease:
-		if token.key == escapePrefix {
-			if len(k.prefix) != 0 {
-				if token.kind == keyRelease {
-					k.release = bytes.Clone(token.wire)
-				}
-				return out, false
-			}
-			if k.suppressUp {
-				k.suppressUp = token.kind != keyRelease
-				return out, false
-			}
-		}
-	}
-	return append(out, token.wire...), false
 }
 
 func nextInput(input []byte) inputToken {
@@ -209,10 +194,8 @@ func nextInput(input []byte) inputToken {
 		switch input[0] {
 		case ctrlBracket:
 			code = escapePrefix
-		case ctrlB:
-			code = closePrefix
 		case 'x':
-			code = closeSuffix
+			code = compositor.NavCloseKey
 		case 'd':
 			code = detachSuffix
 		case '\t':
@@ -220,7 +203,11 @@ func nextInput(input []byte) inputToken {
 		case '\r':
 			code = compositor.NavEnter
 		}
-		return inputToken{keyPress, code, input[:1]}
+		if !utf8.FullRune(input) {
+			return inputToken{}
+		}
+		_, width := utf8.DecodeRune(input)
+		return inputToken{keyPress, code, input[:width]}
 	}
 	if len(input) < 2 {
 		return inputToken{}
@@ -266,7 +253,11 @@ func nextInput(input []byte) inputToken {
 		if input[1] == ansi.ESC {
 			return inputToken{keyPress, compositor.NavEscape, input[:1]}
 		}
-		return inputToken{keyPress, otherKey, input[:2]}
+		if !utf8.FullRune(input[1:]) {
+			return inputToken{}
+		}
+		_, width := utf8.DecodeRune(input[1:])
+		return inputToken{keyPress, otherKey, input[:1+width]}
 	}
 }
 
@@ -287,7 +278,10 @@ func csiInput(wire []byte) inputToken {
 		b, _ := strconv.Atoi(string(button))
 		return inputToken{mouseKind(b, end == 'm'), compositor.NavWorkClick, wire}
 	}
-	if len(p) == 0 && end == 'I' || len(p) > 0 && (p[0] >= '<' && p[0] <= '?' || end == 'R' || end == 'c' || end == 'n' || end == 't' || end == 'y') {
+	if len(p) == 0 && end == 'I' {
+		return inputToken{focusIn, otherKey, wire}
+	}
+	if len(p) > 0 && (p[0] >= '<' && p[0] <= '?' || end == 'R' || end == 'c' || end == 'n' || end == 't' || end == 'y') {
 		return inputToken{terminalData, otherKey, wire}
 	}
 	if end == 'u' || end == '~' && bytes.HasPrefix(p, []byte("27;")) {
@@ -365,8 +359,6 @@ func classifyKey(code, mods int) key {
 	switch {
 	case code == ']' && mods == 5:
 		return escapePrefix
-	case code == 'b' && mods == 5:
-		return closePrefix
 	case code == 9 && mods == 2:
 		return compositor.NavBackTab
 	case mods != 1:
@@ -376,7 +368,7 @@ func classifyKey(code, mods int) key {
 	case 'd':
 		return detachSuffix
 	case 'x':
-		return closeSuffix
+		return compositor.NavCloseKey
 	case 9:
 		return compositor.NavTab
 	case 13:

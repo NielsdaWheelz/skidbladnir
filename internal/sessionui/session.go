@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -78,6 +79,8 @@ type model struct {
 	guest                 bool
 	busy                  bool
 	closing               *branchDialog // submitted proposal, independent of the fold on screen
+	closeInput            *branchDialog
+	inputTTY              *readerTerminal
 	width, height         int
 	status                windowStatus
 	unresolvedCloses      []unresolvedClose
@@ -122,7 +125,9 @@ type model struct {
 	navOutput             *paneOutput
 	tenant                tenant
 	managedViews          map[fleetclient.Reference]*passageView
-	detachFrom            *passageView
+	shortcutOrigin        navBinding
+	nativePrefix          compositor.NavEvent
+	parkClose             *paneClosePark
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
 	keepFullHistory       map[api.ReviewThreadRef]bool
@@ -159,9 +164,14 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		return err
 	}
 	browserContext, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
+	tty := &readerTerminal{input: input, output: output, fd: input.Fd(), reviewInput: new(terminalclient.ReviewInput)}
+	if err := tty.acquireInput(); err != nil {
+		cancel()
+		return err
+	}
 	m := &model{
 		ground: terminalGround(output),
-		ctx:    browserContext, client: client,
+		ctx:    browserContext, client: client, inputTTY: tty,
 		rail:   rail{client: compositorClient, state: state},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
 	}
@@ -182,13 +192,15 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	m.navOutput = &paneOutput{File: output}
-	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile)).Run()
+	tty.program = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(tty), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
+	_, err = tty.program.Run()
 	m.recapFocus.close()
 	cancel()
 	<-watchDone
 	m.rail.mutations.Wait()
+	tty.done.Wait()
 	m.closeReaders()
-	return errors.Join(err, m.rail.err)
+	return errors.Join(err, m.rail.err, tty.Close())
 }
 func (m *model) initRoster() {
 	for _, machine := range m.client.Machines() {
@@ -202,7 +214,7 @@ func (m *model) Init() tea.Cmd {
 		return tea.Batch(m.ground.probe(), m.chat().Init(), m.refresh(false), tick())
 	}
 	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(),
-		m.waitForCompositor(), m.waitForPaneInput(), m.waitForNotificationHint(), m.checkBrowserRelease(), m.checkOutstandingCloses())
+		m.waitForCompositor(), m.waitForPaneInput(), m.waitForNotificationHint(), m.checkBrowserRelease(), m.checkOutstandingCloses(false))
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -240,6 +252,24 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	switch review := message.(type) {
+	case closeReviewAccepted:
+		m.acceptCloseReview(review)
+		return m, nil
+	case closeReviewFinished:
+		return m, m.finishCloseReview(review)
+	}
+	if m.closeInput != nil {
+		switch message.(type) {
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg:
+			return m, nil
+		}
+	}
+
+	if k, ok := message.(tea.KeyPressMsg); ok && !k.IsRepeat && k.Code == 'y' && k.Mod&^(tea.ModCapsLock|tea.ModNumLock) == 0 && m.inputTTY != nil &&
+		m.parkClose == nil && m.fold.branch == nil {
+		m.inputTTY.reviewInput.WorkYHandled()
+	}
 	if _, mouse := message.(tea.MouseMsg); mouse && m.discardMouse {
 		m.discardMouse = false
 		return m, nil
@@ -252,7 +282,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	previousFold := m.fold.kind
 	defer func() {
-		if m.chat() != nil && previousFold != m.fold.kind {
+		if m.chat() != nil && previousFold != m.fold.kind && previousFold != foldBranch && m.fold.kind != foldBranch {
 			m.listKeys = m.fold.kind != foldNone
 		}
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
@@ -311,7 +341,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		switch press.String() {
 		case "f3":
 			if len(m.unresolvedCloses) != 0 {
-				return m, m.checkOutstandingCloses()
+				return m, m.checkOutstandingCloses(false)
 			}
 		case "f4":
 			if m.relaunch.available() {
@@ -415,8 +445,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			command = m.searchConversations(p.query)
 		}
 	case tickMsg:
+		proof := m.checkOutstandingCloses(true)
 		if m.rail.client == nil {
-			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
+			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), proof)
 		}
 		// The terminal never reports the pointer leaving: a hover ends once it
 		// has rested a whole tick.
@@ -424,7 +455,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease())
+		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease(), proof)
 	case browserBuild:
 		m.relaunch.installed = message
 	case revealMsg:

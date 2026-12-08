@@ -8,13 +8,15 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"golang.org/x/sync/singleflight"
 )
 
 // A slow managed leaf can outlive its caller. Only observe its original key.
 func (s *CloseService) reconcilePendingLeaves(ctx context.Context) error {
 	incarnation := s.store.Incarnation()
 	rows, err := s.store.db.QueryContext(ctx, `SELECT o.owner,o.id FROM operation o JOIN instance i ON i.id=o.instance
-		WHERE o.incarnation=? AND o.kind='close' AND o.executor=? AND o.phase IN ('closing','unresolved') AND i.kind='managed'`,
+		WHERE o.incarnation=? AND o.kind='close' AND o.executor=? AND o.phase IN ('closing','unresolved') AND i.kind='managed'
+		AND json_extract(CAST(o.request AS TEXT),'$.kind')='leaf'`,
 		incarnation, hostCloseExecutor)
 	if err != nil {
 		return err
@@ -41,8 +43,7 @@ func (s *CloseService) reconcilePendingLeaves(ctx context.Context) error {
 	return err
 }
 
-// Only the gateway's maintenance loop drives confirmed families. A fresh
-// service after restart discovers the same root decisions from the store.
+// A fresh service after restart discovers confirmed root decisions from the store.
 func (s *CloseService) reconcileFamilies(ctx context.Context) error {
 	rows, err := s.store.db.QueryContext(ctx, `SELECT owner,receipt FROM operation
 		WHERE incarnation=? AND kind='close' AND executor=? AND instance IS NULL
@@ -77,9 +78,16 @@ func (s *CloseService) reconcileFamilies(ctx context.Context) error {
 		return err
 	}
 	for _, r := range pending {
-		err = errors.Join(err, s.reconcileFamily(ctx, r.owner, r.attempt))
+		result := <-s.driveFamily(ctx, r.owner, r.attempt)
+		err = errors.Join(err, result.Err)
 	}
 	return err
+}
+
+func (s *CloseService) driveFamily(ctx context.Context, owner string, a api.CloseAttempt) <-chan singleflight.Result {
+	return s.families.DoChan(a.ID, func() (any, error) {
+		return nil, s.reconcileFamily(ctx, owner, a)
+	})
 }
 
 func (s *CloseService) putMember(ctx context.Context, a api.CloseAttempt, m api.CloseMember, action string) (r api.MemberReceipt, err error) {

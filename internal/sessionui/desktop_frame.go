@@ -24,6 +24,9 @@ func (p *stagePress) cancel() {
 }
 
 func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.MouseMsg) tea.Cmd {
+	if m.closeInput != nil || m.parkClose != nil {
+		return nil
+	}
 	m.chatMouse, m.discardMouse = nil, false
 	mouse := input.Mouse()
 	m.paintedPointer = chrome.at(mouse.X, mouse.Y)
@@ -71,6 +74,9 @@ func (m *model) framePointer(chrome paintedBrowser, stage stagePress, input tea.
 }
 
 func (m *model) diffPointer(pointer func(tea.MouseMsg) tea.Cmd, input tea.MouseMsg) tea.Cmd {
+	if m.closeInput != nil || m.parkClose != nil {
+		return nil
+	}
 	m.discardMouse = false
 	if press := m.chatPress; press != nil || m.chromePress {
 		switch input.(type) {

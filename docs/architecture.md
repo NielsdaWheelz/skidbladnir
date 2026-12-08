@@ -1775,13 +1775,11 @@ conversation, and its history owns the saved reading position and focus.
   ([notifications](#12-notifications)).
 - **Terminal WebSocket**: the client requires a 20–1024 × 5–512 TTY, sends `Resize`
   before anything else and waits at most 15 s for `Hello` or `Error`. binary frames
-  carry PTY bytes both ways. the client ignores `Presence`. the shell viewer consumes `ctrl+b d` and sends
-  `Detach` for just this connection. `skid enter` also accepts `ctrl-] d`.
-  doubling either prefix sends one literal prefix. any other second key
-  forwards both keys in their original encoding. bracketed pastes pass through.
-  the viewer accepts legacy keys and complete csi-u and xterm key encodings.
-  an encoded key split across reads passes through so a lone escape reaches
-  the program immediately.
+  carry PTY bytes both ways. the client ignores `Presence`. desktop visits use
+  `ctrl+] d` to send `Detach` for just this connection and `ctrl+] x` to give
+  the exact visit to [close review](session-shortcuts.md). only a doubled prefix
+  sends a literal prefix. unused suffixes are consumed. bracketed paste reaches
+  the guest unchanged. the decoder preserves framed legacy, csi-u and xterm input.
   `skid enter` resends `Resize` on SIGWINCH. browser visits resend it when
   the size settles and differs from the last send. SIGINT,
   SIGTERM and SIGHUP end the visit. Each write has 5 s and is never repeated.
@@ -2805,9 +2803,10 @@ question stays visible on the session without generating a new alert.
    browser entry, the phone's terminal page) reads its row while dialing and,
    after the first nonempty output, sends that row's episode and ready
    generation. The state read runs beside dialing and never delays output.
-   A detach before the first output posts nothing. In that case `skid enter`
-   also cancels its pending state read. A failed read or ack is secondary
-   (`skid enter` prints `notifications unavailable`, its exit unchanged).
+   a detach before the first output posts nothing. relinquishing the desktop
+   tty cancels unfinished notification work. a failed read or acknowledgement
+   after presentation is secondary. the visit reports `notifications unavailable`
+   without delaying detach or close review.
    Acknowledging on any device clears everywhere; a watched session alerts like
    any other.
 8. Reconcile, per client (`reconcile.go`): read the OS's delivered notices,
