@@ -95,6 +95,7 @@ func includeNativeSaved(ctx context.Context, profile agentruntime.Profile, in ap
 	for i, row := range page.Conversations {
 		index[row.Conversation.Thread] = i
 	}
+	var added []api.AgentConversationRow
 	for _, row := range rows {
 		if !validRetainedRow(row, profile.Provider, scope) {
 			return api.AgentConversationPage{}, ErrRetainedUnavailable
@@ -106,16 +107,31 @@ func includeNativeSaved(ctx context.Context, profile agentruntime.Profile, in ap
 			page.Conversations[i].NativePrior = row.NativePrior
 			continue
 		}
-		page.Conversations = append(page.Conversations, row)
+		added = append(added, row)
 	}
-	slices.SortStableFunc(page.Conversations, func(a, b api.AgentConversationRow) int {
+	compare := func(a, b api.AgentConversationRow) int {
 		x, _ := time.Parse(time.RFC3339Nano, a.UpdatedAt)
 		y, _ := time.Parse(time.RFC3339Nano, b.UpdatedAt)
 		if !x.Equal(y) {
 			return y.Compare(x)
 		}
 		return cmp.Compare(a.Conversation.Thread, b.Conversation.Thread)
-	})
+	}
+	if in.Shelf == "active" {
+		// Preserve the existing app order, including pinned conversations.
+		for _, row := range added {
+			at := slices.IndexFunc(page.Conversations, func(existing api.AgentConversationRow) bool {
+				return (existing.Pinned == nil || !*existing.Pinned) && compare(row, existing) < 0
+			})
+			if at < 0 {
+				at = len(page.Conversations)
+			}
+			page.Conversations = slices.Insert(page.Conversations, at, row)
+		}
+	} else {
+		page.Conversations = append(page.Conversations, added...)
+		slices.SortStableFunc(page.Conversations, compare)
+	}
 	page.Truncated = len(page.PartialReasons) == 0 && (page.Truncated || len(page.Conversations) > 60)
 	page.Conversations = page.Conversations[:min(60, len(page.Conversations))]
 	return page, nil
