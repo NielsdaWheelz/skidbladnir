@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -23,21 +24,23 @@ func (m *model) browserEntryLine(row browserRow, selected bool, width int) line 
 		return lineOut
 	}
 	if row.attention.id != "" {
-		marker := line{{text: "?", role: emberRole, bold: true}}
+		marker := line{signSpan(api.SignRequest)}
 		marker.mark(pointerTarget{kind: pointerNeedsInput, browser: row.attention})
 		lineOut = append(lineOut, marker...)
 	} else {
 		lineOut = append(lineOut, span{text: " "})
 	}
-	indent := min(max(0, width-6), row.depth*2+1)
-	lineOut = append(lineOut, span{text: strings.Repeat(" ", indent)})
-	if row.hasChildren {
-		arrow := line{{text: "▸ ", role: quietRole}}
-		if m.rowDisclosed(row) {
-			arrow[0].text = "▾ "
+	if width >= 3 {
+		indent := min(max(0, width-6), row.depth*2+1)
+		arrow := span{text: " "}
+		if row.hasChildren {
+			arrow = span{text: "▸", role: quietRole}
+			if m.rowDisclosed(row) {
+				arrow.text = "▾"
+			}
+			arrow.pointer = &pointerControl{target: pointerTarget{kind: pointerDisclose, browser: row.key}, cells: 1}
 		}
-		arrow.mark(pointerTarget{kind: pointerDisclose, browser: row.key})
-		lineOut = append(lineOut, arrow...)
+		lineOut = append(lineOut, span{text: strings.Repeat(" ", indent)}, arrow)
 	}
 	action := ""
 	if selected && row.saved != nil && m.view.kind == viewResume {

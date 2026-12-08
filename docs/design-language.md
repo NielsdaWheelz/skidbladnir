@@ -561,10 +561,11 @@ faded. the control under the pointer carries a single underline in its text's
 colour.
 the cursor's lip in column 1 is gold `▌` while the browser has the keys and
 quiet `▏` while the session has them. every fold line carries gold `▌`.
-root names and fold text begin in column 5. immediately before its name,
-a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
-reserve that cell. children indent two cells per level. space and the arrow
-reveal children inline. while any tab exists, a column of a blank and one
+every browser row reserves a lip, a sign or attention cell, one blank and a
+disclosure cell. names and fold text begin in column 5 at the root. children
+indent two cells per level. immediately before its name, a parent shows a
+muted `▸` when collapsed and `▾` when expanded. leaves reserve that cell.
+space and the arrow reveal children inline. while any tab exists, a column of a blank and one
 quiet digit follows the name lane, so a tabbed session's number lines up with
 the others. for duplicate sessions use the active number when applicable, otherwise the first. an untabbed row leaves the digit blank. the caption names an
 exceptional host or group and known direct children hidden by the current
