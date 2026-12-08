@@ -13,7 +13,7 @@ import (
 
 func validClose(c api.CloseCommand) bool {
 	switch c.Kind {
-	case "leaf":
+	case "leaf", "preview":
 		return c.Target != nil && c.Target.Valid() && validCloseMode(*c.Target, c.Mode) && c.Plan == "" && c.Digest == ""
 	case "confirm":
 		return c.Target == nil && c.Mode == "" && api.ValidUUID(c.Plan) && api.ValidSHA256(c.Digest)
@@ -121,7 +121,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		return r, err
 	}
 	var preview *api.CloseMember
-	var dispatch, replay bool
+	var dispatch, replay, confirmedPreview bool
 	defer func() {
 		if dispatch {
 			s.executing.CompareAndDelete(cmd.Target.Address.Instance, key)
@@ -149,7 +149,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			return err
 		}
 		if cmd.Kind == "confirm" {
-			r, err = s.confirm(ctx, tx, key, cmd)
+			r, confirmedPreview, err = s.confirm(ctx, tx, owner, key, cmd)
 			if err != nil {
 				return err
 			}
@@ -167,7 +167,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			r = api.LifecycleCloseResult{Phase: "refused", Reason: "target_changed"}
 		case err != nil:
 			return err
-		case len(node.Children) > 0:
+		case cmd.Kind == "preview" || len(node.Children) > 0:
 			node.Mode = cmd.Mode
 			preview = &node
 			r = api.LifecycleCloseResult{Phase: "closing", Reason: "checking_family"}
@@ -230,6 +230,18 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			return updateClose(ctx, tx, key, r)
 		})
 		return r, err
+	}
+	if confirmedPreview {
+		// The root already owns the operation. Wait briefly for its receipt;
+		// maintenance resumes unfinished work after a timeout or disconnect.
+		wait, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+		defer cancel()
+		select {
+		case <-s.driveFamily(s.host, owner, *r.Attempt):
+			return s.Get(ctx, owner, key)
+		case <-wait.Done():
+			return r, nil
+		}
 	}
 	if !dispatch {
 		if replay {

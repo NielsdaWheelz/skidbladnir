@@ -7,10 +7,10 @@ import (
 	"errors"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"golang.org/x/sync/singleflight"
 )
 
-// Only the gateway's maintenance loop drives confirmed families. A fresh
-// service after restart discovers the same root decisions from the store.
+// A fresh service after restart discovers confirmed root decisions from the store.
 func (s *CloseService) reconcileFamilies(ctx context.Context) error {
 	rows, err := s.store.db.QueryContext(ctx, `SELECT owner,receipt FROM operation
 		WHERE incarnation=? AND kind='close' AND executor=? AND instance IS NULL
@@ -45,9 +45,16 @@ func (s *CloseService) reconcileFamilies(ctx context.Context) error {
 		return err
 	}
 	for _, r := range pending {
-		err = errors.Join(err, s.reconcileFamily(ctx, r.owner, r.attempt))
+		result := <-s.driveFamily(ctx, r.owner, r.attempt)
+		err = errors.Join(err, result.Err)
 	}
 	return err
+}
+
+func (s *CloseService) driveFamily(ctx context.Context, owner string, a api.CloseAttempt) <-chan singleflight.Result {
+	return s.families.DoChan(a.ID, func() (any, error) {
+		return nil, s.reconcileFamily(ctx, owner, a)
+	})
 }
 
 func (s *CloseService) putMember(ctx context.Context, a api.CloseAttempt, m api.CloseMember, action string) (r api.MemberReceipt, err error) {

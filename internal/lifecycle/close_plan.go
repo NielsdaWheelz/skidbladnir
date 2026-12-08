@@ -10,25 +10,44 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-func readPlan(row *sql.Row) (p api.ClosePlan, err error) {
+func (s *CloseService) confirm(ctx context.Context, tx *sql.Tx, owner string, k api.OperationKey, c api.CloseCommand) (r api.LifecycleCloseResult, preview bool, err error) {
 	var data []byte
-	if err = row.Scan(&data); err == nil {
-		err = json.Unmarshal(data, &p)
-	}
-	return
-}
-
-func (s *CloseService) confirm(ctx context.Context, tx *sql.Tx, k api.OperationKey, c api.CloseCommand) (api.LifecycleCloseResult, error) {
-	p, err := readPlan(tx.QueryRowContext(ctx, "SELECT plan FROM close_plan WHERE incarnation=? AND id=?", k.Incarnation, c.Plan))
+	var proposer, proposalKind string
+	err = tx.QueryRowContext(ctx, `SELECT p.plan,o.owner,json_extract(CAST(o.request AS TEXT),'$.kind')
+		FROM close_plan p JOIN operation o ON o.incarnation=p.incarnation AND o.id=p.id
+		WHERE p.incarnation=? AND p.id=? AND o.kind='close' AND o.phase='needs_confirmation' AND o.executor=?`,
+		k.Incarnation, c.Plan, hostCloseExecutor).Scan(&data, &proposer, &proposalKind)
 	if err != nil {
-		return api.LifecycleCloseResult{}, err
+		return r, false, err
 	}
-	if len(p.Members) == 0 || p.Digest != c.Digest || p.RunAs != c.RunAs {
-		return api.LifecycleCloseResult{}, ErrFamilyChanged
+	if proposer != owner {
+		return r, false, ErrLaunchOwner
+	}
+	var p api.ClosePlan
+	if err := json.Unmarshal(data, &p); err != nil {
+		return r, false, err
+	}
+	if len(p.Members) == 0 || p.ID != c.Plan || p.Digest != c.Digest || p.RunAs != c.RunAs {
+		return r, false, ErrFamilyChanged
+	}
+	preview = proposalKind == "preview"
+	// Legacy leaf proposals allow fresh confirmation after abort. Reviewed
+	// previews are consumed once, even if preparation later rejects the scope.
+	result, err := tx.ExecContext(ctx, `INSERT INTO close_attempt(plan_incarnation,plan,id,decision)
+		SELECT ?,?,?,'preparing' WHERE NOT ? OR NOT EXISTS
+		(SELECT 1 FROM close_attempt WHERE plan_incarnation=? AND plan=?)`,
+		k.Incarnation, p.ID, k.ID, preview, k.Incarnation, p.ID)
+	if isUniqueConflict(err) {
+		return r, false, ErrCloseConflict
+	}
+	if err != nil {
+		return r, false, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return r, false, errors.Join(err, ErrCloseConflict)
 	}
 	a := api.CloseAttempt{Root: p.Members[0].Target.Address, Plan: api.OperationKey{ID: p.ID, Incarnation: k.Incarnation}, ID: k.ID, Digest: p.Digest}
-	_, err = tx.ExecContext(ctx, "INSERT INTO close_attempt(plan_incarnation,plan,id,decision) VALUES(?,?,?,'preparing')", k.Incarnation, p.ID, k.ID)
-	return api.LifecycleCloseResult{Phase: "closing", Attempt: &a}, err
+	return api.LifecycleCloseResult{Phase: api.CloseClosing, Attempt: &a}, preview, nil
 }
 
 func (s *CloseService) Decision(ctx context.Context, a api.CloseAttempt) (api.CloseDecision, error) {
@@ -131,13 +150,11 @@ func (s *CloseService) verifiedPlan(ctx context.Context, q api.CloseParticipant)
 	if d.Historical {
 		return d, m, ErrIncarnation
 	}
-	sum := d.Plan
-	sum.Digest = ""
-	raw, err := api.EncodeJSON(sum)
+	digest, err := d.Plan.ScopeDigest()
 	if err != nil {
 		return d, m, err
 	}
-	if closeDigest(raw) != q.Attempt.Digest {
+	if digest != q.Attempt.Digest {
 		return d, m, ErrCloseConflict
 	}
 	if d.Attempt != q.Attempt || d.Plan.ID != q.Attempt.Plan.ID || d.Plan.Digest != q.Attempt.Digest || len(d.Plan.Members) == 0 || d.Plan.Members[0].Target.Address != q.Attempt.Root {

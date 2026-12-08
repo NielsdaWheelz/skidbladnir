@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -37,14 +38,16 @@ type ClosePeers interface {
 }
 
 type CloseService struct {
-	executing sync.Map // exact instance -> authorized operation in this process
+	host      context.Context    // owns confirmed work after the submitting client leaves
+	families  singleflight.Group // foreground confirmation and recovery drive the same attempt
+	executing sync.Map           // exact instance -> authorized operation in this process
 	store     *Store
 	peers     ClosePeers
 	runtime   CloseRuntime
 }
 
-func NewCloseService(store *Store, runtime CloseRuntime, peers ClosePeers) *CloseService {
-	return &CloseService{store: store, runtime: runtime, peers: peers}
+func NewCloseService(host context.Context, store *Store, runtime CloseRuntime, peers ClosePeers) *CloseService {
+	return &CloseService{host: host, store: store, runtime: runtime, peers: peers}
 }
 
 func (s *CloseService) local(a api.LiveAddress) bool {
@@ -162,12 +165,9 @@ func (s *CloseService) preview(ctx context.Context, key api.OperationKey, root a
 			plan.Members = append(plan.Members, node)
 		}
 	}
-	b, err := api.EncodeJSON(plan)
-	if err != nil {
-		return plan, err
-	}
-	plan.Digest = closeDigest(b)
-	return plan, nil
+	var err error
+	plan.Digest, err = plan.ScopeDigest()
+	return plan, err
 }
 
 func checkUnfenced(ctx context.Context, tx *sql.Tx, id api.InstanceID) error {
