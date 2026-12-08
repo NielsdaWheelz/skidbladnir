@@ -332,10 +332,10 @@ func (manager *Manager) saveRetirement(attempt retirementAttempt) error {
 var errRetireRefused = errors.New("the native provider refused retirement")
 
 func (manager *Manager) driveRetirement(ctx context.Context, attempt retirementAttempt) error {
-	return manager.applyRetirement(ctx, attempt, manager.saveRetirement)
+	return manager.applyRetirement(ctx, attempt, false, manager.saveRetirement)
 }
 
-func (manager *Manager) applyRetirement(ctx context.Context, attempt retirementAttempt, persist func(retirementAttempt) error) error {
+func (manager *Manager) applyRetirement(ctx context.Context, attempt retirementAttempt, interactive bool, persist func(retirementAttempt) error) error {
 	w := attempt.Writer
 	if attempt.Receipt.State == "blocked" {
 		return errRetireRefused
@@ -355,11 +355,11 @@ func (manager *Manager) applyRetirement(ctx context.Context, attempt retirementA
 		if err != nil || string(data) != w.LaunchID+"\n" {
 			return errors.New("original retirement generation changed")
 		}
-		status, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status"})
+		status, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status", Interactive: interactive})
 		if err != nil || status.State != "ready" && status.State != "blocked" || status.Thread != attempt.Receipt.Thread || status.Epoch != attempt.Receipt.Epoch {
 			return errors.New("original retirement target is unavailable or changed")
 		}
-		event, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire", SessionProtocol: api.ManagedSessionProtocol, ID: attempt.Receipt.ID, Thread: attempt.Receipt.Thread, Epoch: attempt.Receipt.Epoch})
+		event, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire", SessionProtocol: api.ManagedSessionProtocol, ID: attempt.Receipt.ID, Thread: attempt.Receipt.Thread, Epoch: attempt.Receipt.Epoch, Interactive: interactive})
 		if err == nil && event.State == "blocked" && (event.ID == "" && event.Reason != "" && event.Reason != "target_changed" && event.Reason != "draining" ||
 			event.ID == attempt.Receipt.ID && event.Thread == attempt.Receipt.Thread && event.Epoch == attempt.Receipt.Epoch) {
 			attempt.Receipt.State = "blocked"

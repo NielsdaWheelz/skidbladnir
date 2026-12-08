@@ -956,7 +956,11 @@ class Worker:
         finally:
             self.queue_task = None
 
-    def _retirement_blocker(self, action: str = "", *, allow_sealed_results: bool = False) -> str:
+    def _retirement_blocker(
+        self, action: str = "", *, allow_sealed_results: bool = False, interactive: bool = False,
+    ) -> str:
+        if not action and self.interactive_only and not interactive:
+            return "account_unverified"
         if not action and "session.retire" not in self.qualified_operations:
             return "native_drain_unverified"
         if (
@@ -981,7 +985,7 @@ class Worker:
                     return "unacknowledged_result"
         return ""
 
-    async def _retire(self, ident: str, thread: str, epoch: str) -> dict[str, str]:
+    async def _retire(self, ident: str, thread: str, epoch: str, *, interactive: bool) -> dict[str, str]:
         if thread != self.provider.thread_id or epoch != self.editor.epoch:
             return {"state": "blocked", "reason": "target_changed"}
         attempts = self.inputs.data.setdefault("retirements", {})
@@ -991,7 +995,9 @@ class Worker:
             return previous
         if self.retiring:
             return {"state": "blocked", "reason": "draining"}
-        if reason := self._retirement_blocker(allow_sealed_results=True):
+        if reason := self._retirement_blocker(
+            allow_sealed_results=not self.interactive_only, interactive=interactive,
+        ):
             return {"state": "blocked", "reason": reason}
         receipt = {
             "id": ident,
@@ -3210,8 +3216,10 @@ class Worker:
                             auto=request.get("settlement_snapshot"),
                             blocked="this conversation has running delegated tasks" if request.get("archive_delegating") else "",
                         )
-                case {"op": "session-retire-status"} if request.keys() == {"op"}:
-                    reason = "draining" if self.retiring else self._retirement_blocker(allow_sealed_results=True)
+                case {"op": "session-retire-status"} if request.keys() - {"interactive"} == {"op"}:
+                    reason = "draining" if self.retiring else self._retirement_blocker(
+                        allow_sealed_results=not self.interactive_only, interactive=request.get("interactive") is True,
+                    )
                     response = {
                         "state": "blocked" if reason else "ready",
                         "thread": self.provider.thread_id,
@@ -3228,9 +3236,9 @@ class Worker:
                     protocol == _SESSION_PROTOCOL
                     and _valid_uuid(ident)
                     and _valid_uuid(epoch)
-                    and request.keys() == {"op", "session_protocol", "id", "thread", "epoch"}
+                    and request.keys() - {"interactive"} == {"op", "session_protocol", "id", "thread", "epoch"}
                 ):
-                    response = await self._retire(ident, thread, epoch)
+                    response = await self._retire(ident, thread, epoch, interactive=request.get("interactive") is True)
                     if response["state"] == "retired":
                         self.closed.set()
                 case {"op": "session-protocol"} if request.keys() == {"op"}:

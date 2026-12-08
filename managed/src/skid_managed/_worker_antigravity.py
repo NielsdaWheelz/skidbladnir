@@ -114,6 +114,7 @@ class AntigravityWorker:
         self.model = ""
         self.effort = ""
         self._version_two = False
+        self._session_close = False
         self._image_input = False
         self._ready = False
         self._config: list[dict[str, Any]] = []
@@ -146,6 +147,7 @@ class AntigravityWorker:
             "sandbox": "terminal",
             "approval_policy": self._permission,
             "image_input": self._image_input,
+            "session_close": self._session_close,
         }
 
     async def capture_settings(self) -> dict[str, object]:
@@ -224,7 +226,21 @@ class AntigravityWorker:
         return "accepted" if await self.delivery_position(action, expected, root) else None
 
     async def retire_if_idle(self) -> bool:
-        return not self.busy()
+        if not self.connected or not self._session_close or self.busy():
+            return False
+        profile = self._home / ".gemini"
+        saved = await asyncio.to_thread(begin_prompt, profile, self.thread_id)
+        if saved is None or saved.file_id is None or self.busy() or not self.connected:
+            return False
+        try:
+            async with asyncio.timeout(2):
+                _, receipt = await self._acp.request("session/close", {"sessionId": self.thread_id})
+        except AcpResponseError as error:
+            raise ProtocolDefect("Stock did not confirm the exact conversation close") from error
+        if receipt or saved != await asyncio.to_thread(begin_prompt, profile, self.thread_id):
+            raise ProtocolDefect("The closed conversation archive did not match")
+        await self._acp.finish()
+        return True
 
     async def open(self, expected_account: str | None, tier: str | None, model: str | None,
                    effort: str | None, resume: str | None) -> None:
@@ -242,11 +258,15 @@ class AntigravityWorker:
             raise LaunchRefused("provider_unavailable")
         self._version_two = isinstance(initialized.get("info"), dict)
         if self._version_two:
-            resume_supported = _object(initialized.get("capabilities")).get("session") is not None
+            capabilities = _object(initialized.get("capabilities"))
+            session = _object(capabilities.get("session"))
+            resume_supported = capabilities.get("session") is not None
         else:
             capabilities = _object(initialized.get("agentCapabilities"))
-            resume_supported = _object(capabilities.get("sessionCapabilities")).get("resume") is not None
+            session = _object(capabilities.get("sessionCapabilities"))
+            resume_supported = session.get("resume") is not None
             self._image_input = _object(capabilities.get("promptCapabilities")).get("image") is True
+        self._session_close = resume_supported and isinstance(session.get("close"), dict)
         if resume and not resume_supported:
             raise LaunchRefused("provider_unavailable")
 
@@ -579,13 +599,12 @@ async def open_antigravity(
         cli_data / MANAGED_SETTINGS_DIRECTORY / "settings.json"
         if expected_account is None else cli_data / "settings.json"
     )
-    cwd = cwd.resolve(strict=True)
-    permission = _check_policy(settings, cwd, grant)
+    workspace = cwd.resolve(strict=True)
+    permission = _check_policy(settings, workspace, grant)
     with executable.open("rb") as native:
         if hashlib.file_digest(native, "sha256").hexdigest() != executable_sha256:
             raise LaunchRefused("unqualified_executable")
-    # The CLI directory changes stock settings only. Login and history stay in
-    # the original app-data directory. This grants no authority to another path.
+    # Stock keeps login and history in app data. Only the settings are per visit.
     with TemporaryDirectory(dir=cli_data, prefix="skid-visit-") as directory:
         visit = Path(directory)
         (visit / "settings.json").write_text(json.dumps({
@@ -593,7 +612,7 @@ async def open_antigravity(
             "useG1Credits": False,
             "enableTerminalSandbox": True,
             "toolPermission": permission,
-            "trustedWorkspaces": [str(cwd)],
+            "trustedWorkspaces": [str(workspace)],
         }), encoding="utf-8")
         process = await ManagedProcess.spawn(
             (str(executable), "acp", "--stdio", "--sandbox", "--gemini-dir", str(home / ".gemini"),

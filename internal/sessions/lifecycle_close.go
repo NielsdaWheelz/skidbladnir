@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
@@ -16,6 +17,7 @@ import (
 // CloseTarget receives one durable dispatch authorization. It never retries an
 // ambiguous interrupt or tmux command. The writer provider comes from the
 // instance's indexed claim, because thread ids alone do not identify a writer.
+// Only the paired lifecycle close operation supplies interactive retirement.
 func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.LiveTarget, mode, provider string) api.CloseEffect {
 	if !key.Valid() || !t.Valid() {
 		return api.CloseEffect{Phase: "refused", Reason: "target_changed"}
@@ -111,13 +113,14 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if err != nil {
 			return api.CloseEffect{Phase: "refused", Reason: "writer_unverified"}
 		}
-		st, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status"})
+		interactive := provider == agentruntime.ProviderAntigravity.String()
+		st, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status", Interactive: interactive})
 		if err != nil || st.Thread != b.Conversation || st.Epoch != b.Epoch {
 			return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
 		}
 		if st.State == "blocked" {
 			switch st.Reason {
-			case "native_drain_unverified", "draining", "work_pending", "unsettled_input", "result_pending", "unacknowledged_result":
+			case "account_unverified", "native_drain_unverified", "draining", "work_pending", "unsettled_input", "result_pending", "unacknowledged_result":
 				return api.CloseEffect{Phase: "refused", Reason: st.Reason}
 			}
 		}
@@ -127,7 +130,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		// The provider journals this id before its effect. Reuse the exit
 		// verifier, including the native receipt plus the exact worker's death.
 		attempt := retirementAttempt{Writer: w, Receipt: retirementReceipt{ID: effectID, Thread: b.Conversation, Epoch: b.Epoch, State: "pending"}}
-		err = m.applyRetirement(ctx, attempt, func(retirementAttempt) error { return nil })
+		err = m.applyRetirement(ctx, attempt, interactive, func(retirementAttempt) error { return nil })
 		switch {
 		case errors.Is(err, errRetireRefused):
 			return api.CloseEffect{Phase: "refused", Reason: "provider_refused", Writer: "retirement_refused"}

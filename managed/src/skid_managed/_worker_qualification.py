@@ -121,8 +121,11 @@ class AntigravityQualification:
         operations = frozenset({"session.start", "resume"})
         if effective and effective.get("model_provider") == "oauth-personal":
             operations |= {"send", "request.answer"}
-            if self.account is None and effective.get("image_input") is True:
-                operations |= {attachment_grant("send", ANTIGRAVITY_IMAGE)}
+            if self.account is None:
+                if effective.get("image_input") is True:
+                    operations |= {attachment_grant("send", ANTIGRAVITY_IMAGE)}
+                if effective.get("session_close") is True:
+                    operations |= {"session.retire"}
         return operations
 
 
