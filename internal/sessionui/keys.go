@@ -73,18 +73,17 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		if value := change(query); value != query {
 			return m.searchConversations(value)
 		}
-	case m.fold.kind == foldDraft && m.form.defaults != nil && m.form.defaults.editor != nil:
-		m.editDefaultsText(change)
+	case m.fold.kind == foldDraft && m.form.defaults != nil:
+		if m.form.defaults.editor != nil {
+			m.editDefaultsText(change)
+		}
 	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
 		if edit == insertPaste && !m.form.send.waiting && m.form.send.field == "" {
 			return m.pasteInitialPrompt(text)
 		}
 		return m.editInitialPrompt(change)
-	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
-		draft := m.draftText()
-		if value := change(draft); value != draft {
-			return m.setDraftText(value)
-		}
+	case m.fold.kind == foldDraft && m.form.agentLaunch == "" && m.form.trust == nil:
+		return m.editForm(change, erase)
 	}
 	return nil
 }
@@ -254,8 +253,6 @@ func (m *model) keys() []key {
 		entries = m.draftKeys()
 	case m.fold.kind == foldConversations:
 		entries = m.conversationKeys()
-	case m.fold.kind == foldTerminal:
-		entries = m.terminalKeys()
 	case m.fold.kind == foldLiveActions:
 		entries = m.liveActionKeys()
 	case m.fold.kind == foldKeys:
@@ -296,7 +293,6 @@ func (m *model) keys() []key {
 // order is the key map's.
 func (m *model) tableKeys() []key {
 	defaultMachine := m.client.DefaultMachine()
-	draft := createDraft{machine: defaultMachine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: m.view.label.String()}
 	closeLabel := "close tab"
 	if m.rail.activeTab != 0 {
 		closeLabel += " " + strconv.Itoa(m.rail.activeTab)
@@ -354,29 +350,27 @@ func (m *model) tableKeys() []key {
 				return nil
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
-			can: func(m *model) string {
-				if m.parkedLaunch != nil {
-					return m.foldRoom(fold{kind: foldDraft})
-				}
-				if m.peerIndex(defaultMachine.Handle) < 0 {
-					return defaultMachine.Label + " is no longer listed; nothing was sent."
-				}
-				return m.foldRoom(fold{kind: foldDraft})
-			},
+			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
 			act: func(m *model) tea.Cmd {
 				if saved := m.parkedLaunch; saved != nil {
 					m.parkedLaunch = nil
-					return m.openDraft(*saved, formCreate, false)
+					return m.openDraft(*saved, false)
 				}
-				draft.launch = launchChoice{kind: fleetclient.LaunchAgent}
-				return m.openDraft(draft, formProfile, false)
+				m.createRecall = readCreateRecall(m.createRecallPath())
+				seed := createForm{machine: defaultMachine}
+				if r := m.createRecall; r.Profile != "" {
+					seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
+					seed.target = agentTarget{r.Profile, r.Interface}
+				}
+				form := openCreateForm(m.createWorld(), seed)
+				return m.openDraft(createDraft{createForm: form}, false)
 			}},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
-			can: func(m *model) string { return m.foldRoom(fold{kind: foldTerminal}) },
+			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
 			act: func(m *model) tea.Cmd {
-				m.form = draft
-				m.fold = fold{kind: foldTerminal}
-				return nil
+				m.createRecall = readCreateRecall(m.createRecallPath())
+				form := openCreateForm(m.createWorld(), createForm{machine: defaultMachine, target: terminalTarget{}, place: folder{path: "~"}, group: m.view.label, groupAccepted: true})
+				return m.openDraft(createDraft{createForm: form}, false)
 			}},
 		{keys: []string{"c"}, show: "c", label: "another like this…", group: "create", rank: 6,
 			can: func(m *model) string {
@@ -410,20 +404,11 @@ func (m *model) tableKeys() []key {
 			},
 			act: func(m *model) tea.Cmd {
 				row := m.selectedRow()
-				ref := row.Session.Ref.Reference
-				for _, target := range row.Session.LiveTargets {
-					if raw, native := fleetclient.RawTerminalForLive(target); native && raw.Reference.SessionEqual(ref) && raw.PaneID == ref.PaneID {
-						return m.execute(fleetclient.Request{Operation: "shell", Ref: ref, ShellSource: &target}, row.Session.Name+" on "+row.Label)
-					}
-				}
-				if target, ok := row.Session.ManagedLiveTarget(); ok {
-					return m.execute(fleetclient.Request{Operation: "shell", Ref: ref, ShellSource: &target}, row.Session.Name+" on "+row.Label)
-				}
-				return m.execute(fleetclient.Request{Operation: "shell", Ref: ref}, row.Session.Name+" on "+row.Label)
+				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label)
 			}},
 		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
-		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: (*model).openParent},
+		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: func(m *model) tea.Cmd { m.openParent(); return nil }},
 
 		{keys: []string{"tab"}, keepsResult: true, show: "tab", label: "next needing input", group: "session", rank: 4,
 			can: queuedGuard(1), act: queuedMove(1)},

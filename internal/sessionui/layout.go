@@ -230,10 +230,12 @@ func (m *model) frame() frame {
 	}
 	var caption line
 	switch {
-	case m.fold.kind == foldTerminal:
-		caption = line{{text: ansi.Truncate("new terminal on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.fold.kind == foldDraft && !m.fold.seeded:
-		caption = line{{text: ansi.Truncate("new session on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
+		label := "new session on "
+		if _, terminal := m.form.target.(terminalTarget); terminal {
+			label = "new terminal on "
+		}
+		caption = line{{text: ansi.Truncate(label+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.fold.savedConversationPicker():
 		label := "saved conversations"
 		if machine := m.fold.conversations.scope.machine; machine != "" {

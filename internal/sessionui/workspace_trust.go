@@ -147,9 +147,6 @@ func (m *model) inspectCreateWorkspace(request fleetclient.Request, account stri
 	m.form.trust, m.busy = attempt, true
 	ctx, client := m.ctx, m.client
 	profile := request.Profile
-	if profile == "" {
-		profile = m.resolvedDraftProfile()
-	}
 	trustID := request.ID
 	if key, ok := api.ParseOperationKey(trustID); ok {
 		trustID = key.ID
@@ -256,7 +253,7 @@ func (m *model) createTrustKeys() []key {
 					return m.checkNextDraftWorkspace()
 				}
 				m.form.trust = nil
-				return m.submitDraftLaunches([]fleetclient.Request{request}, "", nil, false)
+				return m.submitDraftLaunches([]fleetclient.Request{request}, "", nil, false, m.captureRecall(request))
 			}})
 	}
 	return keys

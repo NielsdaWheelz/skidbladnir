@@ -38,6 +38,14 @@ func (m *model) statusForeground() statusForeground {
 			return phase
 		}
 	}
+	if m.fold.kind == foldDraft {
+		if v := m.form.defaults; v != nil && v.editor == nil {
+			return statusWorking{"reading new-thread settings…"}
+		}
+		if p := m.form.send; p != nil && p.waiting && p.notice == "starting…" {
+			return statusWorking{p.notice}
+		}
+	}
 	if m.busy {
 		if m.pending.Operation == "start" && m.fold.kind == foldDraft {
 			return statusWorking{"starting…"}

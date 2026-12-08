@@ -11,15 +11,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 )
 
 type savedOpenRead struct {
 	search  *conversationSearch
 	picker  *conversationPicker
 	writer  *fleetclient.Row
-	request fleetclient.Request
-	trust   *workspaceApproval
 	problem string
 }
 
@@ -36,22 +33,14 @@ func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
 		p.problem = refusal
 		return nil
 	}
-	host, err := machine.Parse(s.scope.machine)
-	if err != nil {
-		p.problem = "invalid machine"
-		return nil
-	}
 	p.screen, p.problem = "open", ""
 	ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
 	search := &conversationSearch{cancel}
 	p.search = search
 	client := m.client
-	req := fleetclient.Request{Operation: "start", Kind: fleetclient.LaunchAgent, MachineID: host, ID: newUUID(),
-		Profile: s.scope.profile, CWD: s.row.CWD, ExpectedAccount: s.scope.account, Conversation: &s.row.Conversation,
-		SelectedRetained: true, RestoreArchive: s.row.Archived, Interactive: s.scope.provider == "Antigravity"}
 	return func() tea.Msg {
 		defer cancel()
-		msg := savedOpenRead{search: search, picker: p, request: req}
+		msg := savedOpenRead{search: search, picker: p}
 		var live struct {
 			Conversation api.AgentConversation
 			Pane         api.Target
@@ -96,9 +85,6 @@ func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
 			msg.problem = "writer check unavailable · " + reviewError(err)
 			return msg
 		}
-		if s.scope.provider == "Claude" {
-			msg.trust, msg.problem = inspectWorkspace(ctx, client, host, s.scope.profile, s.scope.account, s.row.CWD, req.ID, true, false)
-		}
 		return msg
 	}
 }
@@ -134,11 +120,15 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	}
 	r := *p.target
 	i := m.peerIndex(r.scope.machine)
-	m.form = createDraft{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},
-		launch: launchChoice{kind: fleetclient.LaunchAgent, profile: r.scope.profile}, directory: r.row.CWD, retained: &r}
-	m.field, m.fold = formInterface, fold{kind: foldDraft}
-	m.startCandidate()
-	return nil
+	m.createRecall = readCreateRecall(m.createRecallPath())
+	mode := api.LaunchManaged
+	if r := m.createRecall; !p.target.row.Archived && r.Machine.Handle == p.target.scope.machine && r.Profile == p.target.scope.profile {
+		mode = r.Interface
+	}
+	form := openCreateForm(m.createWorld(), createForm{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},
+		target: agentTarget{r.scope.profile, mode}, place: folder{path: r.row.CWD}})
+	form.focus = formInterface
+	return m.openDraft(createDraft{createForm: form, retained: &r}, false)
 }
 
 type savedLiveRead struct {

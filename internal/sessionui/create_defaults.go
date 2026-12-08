@@ -22,10 +22,6 @@ type reviewedLaunchOptions struct {
 	revision, host, cwd string
 }
 
-func (o *reviewedLaunchOptions) matches(host, cwd string, launch launchChoice) bool {
-	return o.host == host && o.cwd == cwd && o.Profile == launch.profile && o.Account == launch.account
-}
-
 type draftDefaults struct {
 	host, cwd, profile string
 	page               api.NewThreadDefaults
@@ -63,30 +59,10 @@ type defaultsRead struct {
 }
 
 func (m *model) newThreadCWD() string {
-	if m.form.scratch {
+	if m.form.isScratch() {
 		return ""
 	}
-	cwd, _, _ := parseDirectoryDraft(m.form.directory)
-	return cwd
-}
-
-func (m *model) openNewThreadEditor() tea.Cmd {
-	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.launch.profile,
-		editor: &newThreadEditor{waiting: true}}
-	m.form.defaults = v
-	client, ctx := m.client, m.ctx
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		q := url.Values{"cwd": {v.cwd}, "profile": {v.profile}}
-		msg := defaultsRead{owner: v}
-		msg.err = client.Review(ctx, v.host, http.MethodGet, "/v1/new-thread-defaults?"+q.Encode(), nil, &msg.page)
-		return msg
-	}
-}
-
-func (m *model) resolvedDraftProfile() string {
-	return m.form.launch.profile
+	return m.form.checkout().path
 }
 
 func (m *model) newThreadProfileLabel(key string) string {
@@ -102,7 +78,8 @@ func (m *model) newThreadProfileLabel(key string) string {
 
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 	v := m.form.defaults
-	if m.fold.kind != foldDraft || v == nil || r.owner != v || v.editor == nil {
+	if m.fold.kind != foldDraft || m.form.trust != nil || m.form.send != nil && m.form.send.open || v == nil || r.owner != v ||
+		v.host != m.form.machine.Handle || v.profile != m.form.agent().profile || v.cwd != m.newThreadCWD() {
 		return nil
 	}
 	if r.editor != nil {
@@ -122,33 +99,32 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 			return nil
 		}
 		if r.saved {
-			m.form.options = nil
-			return m.openNewThreadEditor()
+			m.form.defaults = nil
+			m.receipt("new-thread defaults saved")
+			return nil
 		}
 		if r.forProfile == r.editor.profile {
 			r.editor.models = r.models
 		}
 		return nil
 	}
-	v.editor.waiting = false
 	if r.err != nil {
-		v.problem = reviewError(r.err)
-		return nil
-	}
-	s := r.page.Effective.Selection
-	if v.host != m.form.machine.Handle || v.cwd != m.newThreadCWD() || v.profile != m.form.launch.profile {
 		m.form.defaults = nil
+		m.fail(reviewError(r.err))
 		return nil
 	}
 	if r.page.Unavailable != "" {
-		v.problem = displaytext.SingleLine(r.page.Unavailable)
+		m.form.defaults = nil
+		m.fail(displaytext.SingleLine(r.page.Unavailable))
 		return nil
 	}
-	if !api.ValidSHA256(r.page.DefaultsRevision) || s == nil || s.Profile != v.profile || s.Account != m.form.launch.account {
-		v.problem = "selected profile account changed · choose it again"
+	s := r.page.Effective.Selection
+	if !api.ValidSHA256(r.page.DefaultsRevision) || s == nil || s.Profile != v.profile || s.Account != m.draftProfile().AccountScope {
+		m.form.defaults = nil
+		m.fail("selected profile account changed · choose it again")
 		return nil
 	}
-	v.page = r.page
+	v.page, v.editor = r.page, &newThreadEditor{}
 	m.seedDefaultEditor()
 	return m.previewCompaction()
 }
@@ -156,6 +132,25 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 var defaultEditorOrder = []int{0, 1, 6, 2, 3, 4, 5, 7}
 
 var defaultScopes = []string{"this launch", "project default", "machine default"}
+
+func readNewThreadDefaults(ctx context.Context, client *fleetclient.Client, host, cwd, profile string) (api.NewThreadDefaults, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	q := url.Values{"cwd": {cwd}, "profile": {profile}}
+	var page api.NewThreadDefaults
+	err := client.Review(ctx, host, http.MethodGet, "/v1/new-thread-defaults?"+q.Encode(), nil, &page)
+	return page, err
+}
+
+func (m *model) openNewThreadEditor() tea.Cmd {
+	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.agent().profile}
+	m.form.defaults = v
+	client, ctx := m.client, m.ctx
+	return func() tea.Msg {
+		page, err := readNewThreadDefaults(ctx, client, v.host, v.cwd, v.profile)
+		return defaultsRead{owner: v, page: page, err: err}
+	}
+}
 
 func (m *model) seedDefaultEditor() {
 	v := m.form.defaults
@@ -170,6 +165,10 @@ func (m *model) seedDefaultEditor() {
 	e.profile, e.account, e.model, e.effort, e.models = "", "", "", "", nil
 	if s := prefs.Selection; s != nil {
 		e.profile, e.account, e.model, e.effort = s.Profile, s.Account, s.Model, s.Effort
+	}
+	if e.scope == 0 && e.profile == "" {
+		p := m.draftProfile()
+		e.profile, e.account = p.Key, p.AccountScope
 	}
 	e.permission = prefs.Permission
 	e.suggestedPrompts = v.page.Environment.PromptSuggestionsEnabled != nil && *v.page.Environment.PromptSuggestionsEnabled
@@ -212,7 +211,7 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 	switch e.field {
 	case 0:
 		scopes := []int{0, 1, 2}
-		if m.form.scratch {
+		if m.form.isScratch() {
 			scopes = []int{0, 2}
 		}
 		e.scope = cycleChoice(scopes, e.scope, dir)
@@ -275,8 +274,8 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 		return nil
 	}
 	if e.scope == 0 {
-		if s == nil || s.Profile != v.profile || s.Account != m.form.launch.account {
-			v.problem = "selected profile account changed · choose it again"
+		if s == nil || s.Profile != v.profile || s.Account != m.draftProfile().AccountScope {
+			v.problem = "choose the enrolled profile for this launch"
 			return nil
 		}
 		m.form.options = &reviewedLaunchOptions{NewThreadSelection: *s, revision: v.page.DefaultsRevision, host: v.host, cwd: v.cwd}
@@ -481,12 +480,6 @@ func (m *model) compactionWindow(save bool) tea.Cmd {
 func (m *model) newThreadEditorKeys() []key {
 	v := m.form.defaults
 	e := v.editor
-	if v.page.DefaultsRevision == "" {
-		return []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd {
-			m.form.defaults = nil
-			return nil
-		}}}
-	}
 	if e.waiting {
 		return nil
 	}
@@ -499,12 +492,8 @@ func (m *model) newThreadEditorKeys() []key {
 				w.open = false
 				w.check = false
 				v.problem = ""
-				if w.reselect {
-					if e.scope == 0 {
-						m.form.defaults = nil
-					} else {
-						e.field = 1
-					}
+				if w.reselect && e.scope != 0 {
+					e.field = 1
 				}
 				return nil
 			}},
@@ -542,7 +531,7 @@ func (m *model) newThreadEditorKeys() []key {
 		}
 	}
 	keys := []key{
-		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { m.form.defaults = nil; return nil }},
+		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.editor = nil; return nil }},
 		{keys: []string{"tab", "down"}, keepsResult: true, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
 		{keys: []string{"shift+tab", "up"}, keepsResult: true, act: func(*model) tea.Cmd { return step(-1) }},
 		apply,
@@ -584,9 +573,6 @@ func (m *model) newThreadEditorKeys() []key {
 func (m *model) newThreadEditorLines(width int) []line {
 	v := m.form.defaults
 	e := v.editor
-	if v.page.DefaultsRevision == "" {
-		return []line{{{text: cmp.Or(v.problem, "reading new-thread settings…")}}}
-	}
 	if w := e.window; w != nil && w.open {
 		value := cmp.Or(w.text, "use profile default")
 		if w.saved == nil && !w.check {
