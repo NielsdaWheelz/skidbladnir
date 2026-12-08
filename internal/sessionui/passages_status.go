@@ -97,7 +97,6 @@ func (p *passageView) statusConditions() []statusCondition {
 	if panel := p.bottomPanel(); panel != nil && panel.statusFailed {
 		add("controls", panel.status)
 	}
-	add("checkout", p.gitError)
 	if p.localUnavailable {
 		add("draft storage", "local draft storage unavailable")
 	}

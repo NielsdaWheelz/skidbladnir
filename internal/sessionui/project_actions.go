@@ -72,8 +72,11 @@ func (p *passageView) requestProjectAction(op string, row api.ProjectAction) tea
 			if inventory.OK {
 				for _, session := range inventory.Value.(fleetclient.Peer).Sessions {
 					for _, pane := range session.RawPanes {
-						if pane.Generation == view.Run.ID {
-							ev.created = &shellChoice{view.Run.Name + " · " + pane.PaneID, session.RawTerminal(pane)}
+						if pane.Generation != view.Run.ID {
+							continue
+						}
+						if target, ok := drawerTarget(session, pane); ok {
+							ev.created = &shellChoice{view.Run.Name + " · " + pane.PaneID, target}
 							return ev
 						}
 					}
@@ -198,7 +201,7 @@ func (p *passageView) paintProjectActions(line func(int, string), width int) {
 			}
 			line(4+i, prefix+label+" · "+values[i])
 		}
-		line(p.height-2, "tab field · space toggle · ctrl+s save · esc back")
+		p.keysPaint.words = "tab field · space toggle · ctrl+s save · esc back"
 		return
 	}
 	row, active := menu.choice()
@@ -234,8 +237,8 @@ func (p *passageView) paintProjectActions(line func(int, string), width int) {
 	}
 	line(p.height-3, "↑↓ choose · pgup/pgdn read command · n new")
 	if active {
-		line(p.height-2, "enter run · e edit · x remove · esc back")
+		p.keysPaint.words = "enter run · e edit · x remove · esc back"
 	} else {
-		line(p.height-2, "i import shown action · esc back")
+		p.keysPaint.words = "i import shown action · esc back"
 	}
 }

@@ -2,7 +2,7 @@
 
 ## product contract
 
-browser `x`, `y` stops and closes the selected conversation. inside a native or managed skid visit, `ctrl+b`, `x` opens the same confirmation. android close and plain unattended `skid close` call the same operation. cover every configured codex, claude and antigravity profile in both interfaces, including working sessions and pending approvals. detach leaves work running. shared provider membership never expands the target. only a separately confirmed family plan can authorize closing named descendants.
+browser `x`, `y` stops and closes the selected conversation. inside a native or managed skid visit, `ctrl+]`, `x` opens the same confirmation. android close and plain unattended `skid close` call the same operation. cover every configured codex, claude and antigravity profile in both interfaces, including working sessions and pending approvals. detach leaves work running. shared provider membership never expands the target. only a confirmed family plan can authorize closing named descendants.
 
 preserve saved history, persisted drafts, attachments and sealed results. unfinished work may be lost. external jobs may continue. on affected codex builds, warn in the existing confirmation and cli help that closing this session can also stop an unrelated program. the owner accepts that risk for explicit close. no force flag. never stop a shared daemon to close one conversation. native close acts on the selected terminal’s current foreground, which may differ from what was on screen at selection. archive, handoff, update and recovery retain their existing lossless rules.
 

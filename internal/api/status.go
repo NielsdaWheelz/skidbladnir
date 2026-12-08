@@ -107,6 +107,7 @@ type StatusSource string
 const (
 	SourceNative      StatusSource = "native"
 	SourceScreen      StatusSource = "screen"
+	SourceCodexPane   StatusSource = "codex_pane"
 	SourceTerminal    StatusSource = "terminal"
 	SourceUnavailable StatusSource = "unavailable"
 )
@@ -130,12 +131,16 @@ const (
 
 // Valid checks the closed public status contract before a client acts on it.
 func (status TerminalStatus) Valid() bool {
-	if status.Source == SourceScreen {
+	if status.Source == SourceScreen || status.Source == SourceCodexPane {
 		if status.Native != nil || status.Attention != (Attention{}) || status.Decision != (PendingDecision{}) {
 			return false
 		}
 		switch status.Activity {
-		case ActivityStarting, ActivityWorking, ActivityIdle, ActivityUnknown:
+		case ActivityStarting:
+			if status.Source == SourceCodexPane {
+				return false
+			}
+		case ActivityWorking, ActivityIdle, ActivityUnknown:
 		default:
 			return false
 		}
@@ -208,7 +213,7 @@ func (status TerminalStatus) Valid() bool {
 // ForProtocol preserves native screen facts for negotiated readers. Older
 // readers can represent only a fully identified turn state and interaction.
 func (status TerminalStatus) ForProtocol(protocol string) TerminalStatus {
-	if status.Source != SourceScreen || protocol == ScreenStatusProtocol {
+	if (status.Source != SourceScreen && status.Source != SourceCodexPane) || protocol == ScreenStatusProtocol {
 		return status
 	}
 	interaction := status.Interaction
@@ -300,7 +305,7 @@ func PresentStatus(status TerminalStatus, localAgent bool, open SessionOpen, now
 		view.Sign, view.Label = SignIdle, "idle"
 	case status.Activity == ActivityIdle && status.Interaction == InteractionUnknown:
 		view.Sign, view.Label, view.Detail = SignUnknown, "idle", "input state unknown"
-	case status.Source == SourceScreen && status.Interaction == InteractionNone:
+	case (status.Source == SourceScreen || status.Source == SourceCodexPane) && status.Interaction == InteractionNone:
 		view.Sign, view.Label = SignUnknown, "activity unknown"
 	default:
 		view.Sign, view.Label = SignUnknown, "status unknown"
@@ -311,6 +316,9 @@ func PresentStatus(status TerminalStatus, localAgent bool, open SessionOpen, now
 		} else {
 			view.Evidence = "inferred from terminal"
 		}
+	}
+	if localAgent && status.Source == SourceCodexPane {
+		view.Evidence = "native codex pane"
 	}
 	if status.Source == SourceNative {
 		view.Evidence = "native agy"

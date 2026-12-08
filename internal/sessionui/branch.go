@@ -8,7 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 )
 
 type closePhase uint8
@@ -30,9 +29,6 @@ type branchDialog struct {
 	terminal    *fleetclient.RawTerminalTarget
 	drawer      navManaged
 	native      *visit
-	input       *terminalclient.ReviewInput
-	released    bool
-	resumeLoan  func() tea.Cmd
 	cancel      context.CancelFunc
 	onCancel    func() tea.Cmd
 	reader      *passageView
@@ -70,7 +66,7 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, t
 }
 
 func (d *branchDialog) here(m *model) bool {
-	if m.fold.branch != d || m.blurred || d.reader != nil && d.reader != m.managed {
+	if m.fold.branch != d || m.blurred || d.reader != nil && d.reader != m.chat() {
 		return false
 	}
 	if d.drawer.reader != nil {
@@ -83,7 +79,7 @@ func (d *branchDialog) here(m *model) bool {
 		return true
 	}
 	row := m.selectedEntry()
-	return row != nil && row.key == d.source
+	return m.keysOwner() == keysList && row != nil && row.key == d.source
 }
 
 type closeReviewAccepted struct {
@@ -117,7 +113,7 @@ func (m *model) acceptCloseReview(review closeReviewAccepted) {
 	d.lifecycle.plan, d.lifecycle.key, d.phase = review.plan, review.key, closeSending
 	d.operation = m.status.beginEffect()
 	m.closing = d
-	if v := d.native; v != nil && m.rail.visit == v {
+	if v := d.native; v != nil && m.nativeVisit() == v {
 		m.rail.closing = &closingVisit{visit: v, proposal: d}
 	}
 }
@@ -139,17 +135,15 @@ func (m *model) previewClose(d *branchDialog) tea.Cmd {
 		m.fail(err.Error())
 		return m.cancelBranch()
 	}
-	if d.input == nil {
-		d.input = tty.reviewInput
-		d.input.LeaveWork()
-	}
+	input := tty.reviewInput
+	input.LeaveWork()
 	ctx, cancel := context.WithCancel(m.ctx)
 	d.cancel, m.closeInput = cancel, d
 	hosts := make(map[string]string, len(m.peers))
 	for _, peer := range m.peers {
 		hosts[peer.Machine] = peer.Label
 	}
-	client, target, key, name, input, released := m.client, d.lifecycle.target, d.lifecycle.key, d.name, d.input, d.released
+	client, target, key, name := m.client, d.lifecycle.target, d.lifecycle.key, d.name
 	var origin navBinding
 	if d.reader != nil || d.native != nil {
 		origin = m.currentPaneBinding()
@@ -158,10 +152,7 @@ func (m *model) previewClose(d *branchDialog) tea.Cmd {
 	m.navOutput.lendingFocus.Store(true)
 	tty.done.Go(func() {
 		defer cancel()
-		var err error
-		if !released {
-			err = tty.program.ReleaseTerminal()
-		}
+		err := tty.program.ReleaseTerminal()
 		m.navOutput.lendingFocus.Store(false)
 		result := CloseReviewResult{Err: err}
 		if err == nil {
@@ -187,17 +178,6 @@ func (m *model) finishCloseReview(msg closeReviewFinished) tea.Cmd {
 		return nil
 	}
 	m.closeInput, d.cancel = nil, nil
-	if d.resumeLoan != nil && m.fold.branch == d && !result.Effect.Valid() {
-		m.leaveClose()
-		if result.Err != nil && !errors.Is(result.Err, context.Canceled) {
-			m.fail(result.Err.Error())
-		}
-		if resume := d.resumeLoan(); resume != nil {
-			return resume
-		}
-	}
-
-	m.inputTTY.reviewInput = d.input
 	if err := errors.Join(m.inputTTY.restore(), result.RestoreErr); err != nil {
 		if result.Effect.Valid() {
 			state := "close receipt available"

@@ -156,13 +156,13 @@ commands
 var commandHelp = [...]struct{ name, text string }{
 	{"browser", `skid
   browses the fleet's sessions and opens their terminals inside a private
-  tmux 3.8 or later. stdin and stdout need ttys. an open terminal needs
+  tmux ` + tmux.PinnedVersion + `. stdin and stdout need ttys. an open terminal needs
   20–1024 columns and 5–512 rows; from 110 columns it sits beside a
   28-column list. from 162 columns the shown checkout has a right sidebar.
   ctrl+] selects work when other regions are visible. tab and shift+tab cycle
   through browser, work, sidebar and tabs. enter activates the marked item.
-  esc returns to the pane that yielded. ctrl+] then d detaches a native visit.
-  press ctrl+] twice in immediate succession to send one literal ctrl+].
+  esc returns to the pane that yielded. in a native terminal, press ctrl+] twice
+  to send one literal ctrl+].
   space expands a live row. enter opens the selected chat, task or terminal.
   expand settled for recent settlements. show more opens that group's agent history.
   shift+r opens saved agent history. f filters by lifecycle or closed only.
@@ -250,13 +250,11 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   in managed chat, ctrl+g opens commands. / also opens them when the prompt
   has no text or references, even with files attached. ctrl+c dismisses the
   foreground interaction or asks to stop the current turn.
-  ctrl+] then d detaches the whole visit and leaves the agent running.
-  ctrl+] selects work when the managed sidebar is visible. tab and shift+tab
-  cycle, enter activates the marked item, and esc resumes the reader.
-  ctrl+] then b returns to the previous reader.
-  in a native terminal, ctrl+] then d leaves the visit.
-  ctrl+] twice sends one literal ctrl+].
+  ctrl+right opens held selections in managed chat.
+  ctrl+] then b goes back from a quote or side chat.
+  ctrl+] then d detaches the visit and leaves the session running.
   ctrl+] then x asks to close the session and its descendants.
+  in a native terminal, ctrl+] twice sends one literal ctrl+].
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
@@ -1721,7 +1719,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			}
 			if _, managed := parsed.live.Binding.(api.ManagedBinding); managed && parsed.shellPane == "" {
 				view := fleetclient.ObservedLifecycleLaunch(*parsed.live, "", "", "")
-				if err := sessionui.RunManaged(ctx, client, view.Session.Ref.Reference, &view.Session, stdin.(*os.File), stdout.(*os.File)); err != nil {
+				if err := sessionui.RunManaged(ctx, client, view.Session, stdin.(*os.File), stdout.(*os.File)); err != nil {
 					fmt.Fprintln(stderr, err)
 					return 1
 				}
@@ -2234,7 +2232,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				if len(diagnostics.Rules) > 0 {
 					rules = strings.Join(diagnostics.Rules, ", ")
 				}
-				fmt.Fprintf(stdout, "status evidence\n  activity: %s\n  interaction: %s\n  reason: %s\n  rules: %s\n", status.Activity, status.Interaction, view.Reason, rules)
+				fmt.Fprintf(stdout, "status evidence\n  activity: %s\n  source: %s\n  interaction: %s\n  reason: %s\n  rules: %s\n", status.Activity, status.Source, status.Interaction, view.Reason, rules)
 			}
 		}
 	case "group":

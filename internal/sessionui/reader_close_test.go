@@ -34,7 +34,8 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 	m := &fixture
 	ref := row.Session.Ref.Reference
 	p := &passageView{browser: m, ref: ref, name: "visible", live: &target, width: 80, height: 24, ground: &m.ground, triage: &m.triage}
-	m.managed = p
+	m.standalone, p.height = true, m.height-2
+	m.tenant = p
 	// Reserve the tty owner. This test inspects the dialog handed to it.
 	m.closeInput = &branchDialog{}
 	prefix := tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl}
@@ -53,7 +54,7 @@ func TestCloseChordTargetsTheVisibleReader(t *testing.T) {
 		t.Fatal("preview lost the viewed conversation")
 	}
 	m.cancelBranch()
-	if m.fold.branch != nil || m.managed != p {
+	if m.fold.branch != nil || m.closing != nil || m.chat() != p {
 		t.Fatal("cancel must leave the original reader open")
 	}
 
@@ -80,7 +81,7 @@ func TestReaderShortcutKeepsTheVisitAndHistoryDistinct(t *testing.T) {
 	m := &model{}
 	p := &passageView{browser: m, previous: &passageHistory{reader: &passageView{}}}
 	p.leave = func() tea.Msg { return passageLeave{p} }
-	m.managed = p
+	m.tenant = p
 	prefix := tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl}
 	suffix := func(key rune) tea.Cmd {
 		t.Helper()
@@ -130,6 +131,9 @@ func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 		!strings.Contains(view.members[0], string(root.Address.Instance)) ||
 		!strings.Contains(view.members[1], string(child.Address.Instance)) {
 		t.Fatal("the question must disambiguate identical names")
+	}
+	if got := closeConsequence(plan); !strings.Contains(got, "unfinished work may be lost") || !strings.Contains(got, "another program may stop") {
+		t.Fatalf("the review lost the managed close consequences: %s", got)
 	}
 	m.cancelBranch()
 	if m.fold.branch != nil || m.closing != nil {

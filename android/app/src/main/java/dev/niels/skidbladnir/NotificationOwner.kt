@@ -12,6 +12,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,7 +76,7 @@ internal class NotificationOwner(private val context: Context) {
     private val requests = Channel<Unit>(Channel.CONFLATED)
     private val requested = AtomicLong()
     private val completed = MutableStateFlow(0L)
-    @Volatile private var credential: MachineCredential? = readCredential()
+    private val credential = MutableStateFlow(readCredential())
     @Volatile private var lastOk = false
     // Empty until the first read, so the dashboard does not flash "notifications unavailable" at start.
     private val current = MutableStateFlow(NotificationView(HubNotifications(emptyList()), NotificationHealth.SetupRequired))
@@ -97,6 +99,20 @@ internal class NotificationOwner(private val context: Context) {
         requests.trySend(Unit)
     }
 
+    fun watchForeground(span: CoroutineScope) {
+        span.launch(Dispatchers.IO) {
+            credential.collectLatest { captured ->
+                if (captured == null) return@collectLatest
+                while (true) {
+                    try {
+                        client.watch(captured).collect { refresh() }
+                    } catch (_: IOException) { /* re-open the foreground subscription */ }
+                    delay(2_000)
+                }
+            }
+        }
+    }
+
     suspend fun refreshAndPresent(): Boolean {
         val ticket = requested.incrementAndGet()
         requests.trySend(Unit)
@@ -108,10 +124,10 @@ internal class NotificationOwner(private val context: Context) {
         // The shade is read before the hub: a notice swiped during the read is still a same-episode copy, never an
         // absent one that would post again.
         val delivered = native.delivered()
-        val captured = credential
+        val captured = credential.value
         val state = captured?.let(client::state)
         // A fleet change during the read already queued the next sync.
-        if (captured != credential) return false
+        if (captured != credential.value) return false
         if (state != null && delivered != null) {
             for (effect in reconcileNotifications(state, delivered, alerted, native.allowed())) {
                 val slot = effect.notice.slot
@@ -145,7 +161,7 @@ internal class NotificationOwner(private val context: Context) {
 
     /** The controller calls this on every fleet mutation; the sync reads only this cached credential. */
     fun fleetChanged() {
-        credential = readCredential()
+        credential.value = readCredential()
         NotificationEnrollment.schedule(context, ExistingWorkPolicy.REPLACE)
         refresh()
     }
@@ -153,7 +169,7 @@ internal class NotificationOwner(private val context: Context) {
     /** Dismiss or click: the episode is handled for the owner on every device, and this process never posts it again. */
     suspend fun handled(slot: String, episode: Long) {
         alerted[slot] = episode
-        val credential = credential ?: return
+        val credential = credential.value ?: return
         if (client.handled(credential, slot, episode, 0)) refreshAndPresent()
     }
 
@@ -168,7 +184,7 @@ internal class NotificationOwner(private val context: Context) {
         scope.launch {
             val row = visit.await() ?: return@launch
             if (row.episode == 0L && row.readyGeneration == 0L) return@launch
-            val credential = credential ?: return@launch
+            val credential = credential.value ?: return@launch
             if (client.handled(credential, row.slot, row.episode, row.readyGeneration)) refresh()
         }
     }

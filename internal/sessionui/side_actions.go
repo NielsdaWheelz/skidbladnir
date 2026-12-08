@@ -27,6 +27,7 @@ type sideAction struct {
 	folder       string
 	branch       string
 	verb         string
+	delivery     string    // the persisted chat command's action id
 	reviewTarget string    // host identity observed when this create was offered
 	previous     time.Time // the last checkout receipt before the start
 	pending      bool      // a request to start has not answered yet
@@ -41,10 +42,16 @@ type sideActionMsg struct {
 	result fleetclient.Result
 }
 
-type sidePollMsg struct{ visit *visit }
+type sideResolveReady struct {
+	action    *sideAction
+	shown     shownKey
+	workspace string
+}
+
+type sidePollMsg struct{ shown shownKey }
 
 func (m *model) checkoutShortcutRefusal() string {
-	if m.rail.visit == nil {
+	if m.shown().ref.IsZero() {
 		return "no session shown"
 	}
 	return ""
@@ -52,7 +59,7 @@ func (m *model) checkoutShortcutRefusal() string {
 
 func (m *model) sideShortcut(key sideKey) tea.Cmd {
 	s := &m.side
-	current := m.rail.visit
+	current := m.shown()
 	if key == sideEditor {
 		switch {
 		case current.ref.Machine != m.client.Self():
@@ -67,7 +74,7 @@ func (m *model) sideShortcut(key sideKey) tea.Cmd {
 		m.fail(reason)
 		return nil
 	}
-	if s.report != nil && m.sideDrawn() {
+	if s.report != nil && s.report.shown == current && m.sideDrawn() {
 		return m.runSideKey(key, s.report)
 	}
 	s.key, s.lane.trailing = key, true
@@ -89,7 +96,7 @@ func (m *model) runSideKey(key sideKey, report *sideReport) tea.Cmd {
 			{repository.Upstream != nil && repository.Upstream.Behind > 0 && repository.OldCopies == 0, "behind"},
 		} {
 			if entry.show {
-				return m.openCheckoutReader(report.ref, report.Folder, entry.section, "")
+				return m.openCheckoutReader(report.shown.ref, report.Folder, entry.section, "")
 			}
 		}
 	}
@@ -211,7 +218,7 @@ func pullRequestLine(sign, label, status string, target pointerTarget) line {
 }
 
 func (r *sideReport) control(kind pointerKind, value string) pointerTarget {
-	return pointerTarget{kind: kind, ref: r.ref, folder: r.Folder, branch: sideBranch(r.Repository), value: value}
+	return pointerTarget{kind: kind, ref: r.shown.ref, shown: r.shown, folder: r.Folder, branch: sideBranch(r.Repository), value: value}
 }
 
 func sideBranch(repository *checkout.Repository) string {
@@ -226,7 +233,8 @@ func sideBranch(repository *checkout.Repository) string {
 
 func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	s := &m.side
-	if s.action != nil || s.report == nil || s.report.Running != nil || s.report.needsRefresh() {
+	if s.action != nil || s.report == nil || target.shown != m.shown() || s.report.shown != target.shown ||
+		s.report.Running != nil || s.report.needsRefresh() {
 		return nil
 	}
 	action := &sideAction{
@@ -240,6 +248,10 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	action.operation = m.status.begin()
 	client, ctx := m.client, m.ctx
 	if target.value == "resolve" {
+		workspace := ""
+		if p := m.chat(); p != nil {
+			workspace = p.latest.WorkspaceCWD
+		}
 		action.provider = "agent"
 		if row := m.rowForReference(target.ref); row != nil && row.Session.Agent != nil && row.Session.Agent.Provider != "" {
 			action.provider = row.Session.Agent.Provider
@@ -257,8 +269,11 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 					Code: "CheckoutChanged", Dispatch: "not_sent", Message: "checkout changed. click again.",
 				}}}
 			}
+			if !target.shown.native {
+				return sideResolveReady{action, target.shown, workspace}
+			}
 			result := client.Execute(ctx, fleetclient.Request{
-				Operation: "send", Ref: target.ref, Text: "resolve the merge conflicts in this checkout.",
+				Operation: "send", Ref: target.ref, Text: resolveCheckoutMessage,
 			})
 			return sideActionMsg{action, result}
 		}
@@ -268,9 +283,30 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	}
 }
 
+func (m *model) admitSideResolve(ready sideResolveReady) tea.Cmd {
+	if m.side.action != ready.action || m.shown() != ready.shown || m.side.shown != ready.shown {
+		return nil
+	}
+	p := m.chat()
+	if p == nil || p.latest.WorkspaceCWD != ready.workspace {
+		m.status.finish(ready.action.operation, statusFailure{listingChanged})
+		m.side.action = nil
+		m.side.owe()
+		return nil
+	}
+	command := p.resolveCheckoutConflicts(ready.action.operation)
+	if command == nil {
+		m.side.action = nil
+		m.side.owe()
+	} else {
+		ready.action.delivery = p.local.DeliveryID
+	}
+	return command
+}
+
 func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 	s, action := &m.side, message.action
-	if s.action != action {
+	if s.action != action || s.shown != m.shown() {
 		return nil
 	}
 	action.pending = false
@@ -295,12 +331,12 @@ func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 	}
 	// Only a read started after the start attempt can settle its outcome.
 	s.lane.fence()
-	s.lane.trailing = true
+	s.owe()
 	return nil
 }
 
 func (a *sideAction) matches(report *sideReport) bool {
-	return a.ref == report.ref && a.folder == report.Folder && a.branch == sideBranch(report.Repository) &&
+	return a.ref == report.shown.ref && a.folder == report.Folder && a.branch == sideBranch(report.Repository) &&
 		(a.verb != "pr" || a.reviewTarget == report.PullRequestTarget)
 }
 
@@ -313,7 +349,7 @@ func (m *model) reconcileSideAction(report *sideReport) {
 		s.action, a = nil, nil
 	}
 	if report.needsRefresh() {
-		s.lane.trailing = true
+		s.owe()
 		return
 	}
 	switch {
@@ -330,7 +366,7 @@ func (m *model) reconcileSideAction(report *sideReport) {
 			if verb == "message" {
 				verb = "commit"
 			}
-			a = &sideAction{ref: report.ref, folder: report.Folder, branch: sideBranch(report.Repository), verb: verb}
+			a = &sideAction{ref: report.shown.ref, folder: report.Folder, branch: sideBranch(report.Repository), verb: verb}
 			if verb == "pr" {
 				a.reviewTarget = report.PullRequestTarget
 			}
@@ -370,6 +406,6 @@ func (m *model) sidePoll() tea.Cmd {
 		return nil
 	}
 	s.polling = true
-	visit := s.visit
-	return tea.Tick(time.Second, func(time.Time) tea.Msg { return sidePollMsg{visit: visit} })
+	shown := s.shown
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return sidePollMsg{shown: shown} })
 }

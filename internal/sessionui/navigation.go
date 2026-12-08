@@ -297,8 +297,8 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 			m.writeTab(index+1, browserRowKey{})
 		}
 	}
-	if n := m.rail.unlistedReaderTab; n != 0 && m.managed != nil && m.tree[m.managed.ref.SessionRef()] != nil {
-		m.setTab(n, m.managed.tabTarget())
+	if n := m.rail.unlistedReaderTab; n != 0 && m.chat() != nil && m.tree[m.chat().ref.SessionRef()] != nil {
+		m.setTab(n, m.chat().tabTarget())
 		m.rail.unlistedReaderTab = 0
 	}
 	m.selectRemainingTab()

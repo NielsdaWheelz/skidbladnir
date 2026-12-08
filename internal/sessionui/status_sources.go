@@ -7,13 +7,8 @@ import (
 )
 
 func (m *model) statusWidth() int {
-	if m.managed != nil {
-		return m.managed.width
-	}
-	if m.rail.visit != nil {
-		return max(m.width, m.rail.state.Columns)
-	}
-	return m.width
+	width, _ := m.windowSize()
+	return width
 }
 
 func (m *model) statusForeground() statusForeground {
@@ -21,19 +16,20 @@ func (m *model) statusForeground() statusForeground {
 	if q, asking := action.(statusQuestion); asking {
 		return q
 	}
-	if notice := m.rail.state.Notice; notice != "" {
+	p := m.chat()
+	if p != nil && !p.fitsStage() {
+		return statusResize{attachSize}
+	}
+	if notice := m.rail.state.Notice; p == nil && notice != "" {
 		return statusResize{notice}
 	}
 	if action != nil {
 		return action
 	}
-	if tty := m.readerTTY; tty != nil && tty.loan != nil {
-		return statusWorking{tty.loan.progress}
-	}
 	if phase := m.paneForeground(); phase != nil {
 		return phase
 	}
-	if p := m.managed; p != nil {
+	if p != nil {
 		if phase := p.statusForeground(); phase != nil {
 			return phase
 		}
@@ -111,7 +107,11 @@ func (m *model) statusConditions() []statusCondition {
 	if m.notificationFailed {
 		conditions = append(conditions, statusIssue{kind: "read", source: "notifications", text: "notifications unavailable"})
 	}
-	if p := m.managed; p != nil {
+	if text := m.sideError(); text != "" {
+		ref := m.side.shown.ref
+		conditions = append(conditions, statusIssue{"read", ref.Machine, "checkout", ref.Encode(), text})
+	}
+	if p := m.chat(); p != nil {
 		return orderedStatus(append(conditions, p.statusConditions()...), statusFocus{p.ref.Machine, p.ref.Encode()})
 	}
 	var focused statusFocus
@@ -153,12 +153,8 @@ func (m *model) browserStatus() []statusCondition {
 			conditions = append(conditions, statusIssue{kind: "read", source: "quota", text: "reset details unavailable"})
 		}
 	}
-	if text := m.sideError(); text != "" {
-		ref := m.side.visit.ref
-		conditions = append(conditions, statusIssue{"read", ref.Machine, "checkout", ref.Encode(), text})
-	}
 	left, _, _, _ := m.stage()
-	if m.rail.visit == nil || left > 0 || !m.rail.state.Live {
+	if m.nativeVisit() == nil || left > 0 || !m.rail.state.Live {
 		if len(m.rows) == 0 && m.inventoryUnobserved() {
 			conditions = append(conditions, statusFirstLoad{"loading sessions…"})
 		}
@@ -173,8 +169,10 @@ func (m *model) browserStatus() []statusCondition {
 }
 
 func (m *model) ownsStatusKeys() bool {
-	return !m.terminalLent && !m.rail.state.StageKeys &&
-		(m.managed == nil || m.managed.terminalDrawer == nil || m.managed.terminalDrawer.mode != "live")
+	if p := m.chat(); p != nil {
+		return m.keysOwner() != keysTenant || p.terminalDrawer == nil || p.terminalDrawer.mode != "live"
+	}
+	return m.keysOwner() != keysTenant
 }
 
 func (m *model) statusPainted() bool {
@@ -189,7 +187,7 @@ func (m *model) statusAtFooter() statusForeground {
 	}
 	footer := m.footer()
 	q.bodyFits = q.bodyFits && footer.status >= 0 && footer.hints > footer.status
-	if m.managed == nil && m.rail.visit != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
+	if m.chat() == nil && m.nativeVisit() != nil && m.rail.state.Live && m.rail.state.Stage.Left == 0 {
 		q.bodyFits = q.bodyFits && m.fold.kind == foldConfirm
 	}
 	return q
@@ -198,7 +196,7 @@ func (m *model) statusAtFooter() statusForeground {
 func (m *model) statusCanConfirm() bool {
 	q, ok := m.statusAtFooter().(statusQuestion)
 	return ok && m.ownsStatusKeys() && !m.blurred && !m.rail.moving &&
-		(m.managed == nil || !m.managed.blurred) && q.fits(m.statusWidth()) &&
+		(m.chat() == nil || !m.chat().blurred) && q.fits(m.statusWidth()) &&
 		(m.navOutput == nil || q == m.status.question && m.statusPainted())
 }
 
@@ -209,5 +207,5 @@ type statusSurface struct {
 }
 
 func (m *model) statusSurface() statusSurface {
-	return statusSurface{m.managed, m.view, m.fold.kind}
+	return statusSurface{m.chat(), m.view, m.fold.kind}
 }

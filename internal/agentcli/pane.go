@@ -22,6 +22,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 func openFleet(config string) (string, *fleetclient.Client, error) {
@@ -41,9 +42,9 @@ func openFleet(config string) (string, *fleetclient.Client, error) {
 }
 
 func launchBrowser(ctx context.Context, config string, input, output *os.File, stderr io.Writer) int {
-	tmux, err := exec.LookPath("tmux")
+	tmuxPath, err := exec.LookPath("tmux")
 	if err != nil {
-		fmt.Fprintln(stderr, "skid browser: needs tmux 3.8 or later on PATH; skid list and enter work without it")
+		fmt.Fprintf(stderr, "skid browser: needs tmux %s on PATH. skid list and enter work without it\n", tmux.PinnedVersion)
 		return 1
 	}
 	command, err := exec.LookPath(os.Args[0])
@@ -56,7 +57,7 @@ func launchBrowser(ctx context.Context, config string, input, output *os.File, s
 	}
 	var next compositor.BrowserTransfer
 	for {
-		status, err := compositor.Launch(ctx, tmux, command, config, input, output, &next)
+		status, err := compositor.Launch(ctx, tmuxPath, command, config, input, output, &next)
 		if err != nil {
 			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				fmt.Fprintf(stderr, "skid browser: %v\n", err)

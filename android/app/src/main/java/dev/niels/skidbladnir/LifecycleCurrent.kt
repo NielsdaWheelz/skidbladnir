@@ -102,35 +102,44 @@ internal fun currentDisplay(row: LifecycleCurrentRow): TmuxSession? {
     })
 }
 
-internal fun GatewayClient.watchLifecycleCurrent(credential: MachineCredential) = callbackFlow {
-    val request = authorizedRequest(credential, listOf("v2", "current", "watch"))
-        .header("Accept", "text/event-stream").build()
-    val watch = http.newBuilder().readTimeout(45, TimeUnit.SECONDS).build().newCall(request)
+internal fun GatewayClient.watchLifecycleCurrent(credential: MachineCredential) =
+    watchGatewayEvents(credential, listOf("v2", "current", "watch"), 45) { event, lines ->
+        if (event != "event: revision") throw IOException("invalid current watch event")
+        val data = lines.readUtf8LineStrict(1024)
+        if (!data.startsWith("data: ") || lines.readUtf8LineStrict(1024).isNotEmpty()) throw IOException("invalid current watch data")
+        productJson.decodeFromString<LifecycleCurrentRevision>(data.substring(6))
+    }
+
+internal fun <T> GatewayClient.watchGatewayEvents(
+    credential: MachineCredential,
+    path: List<String>,
+    idleSeconds: Long,
+    readEvent: (String, okio.BufferedSource) -> T,
+) = callbackFlow {
+    val request = authorizedRequest(credential, path).header("Accept", "text/event-stream").build()
+    val watch = http.newBuilder().readTimeout(idleSeconds, TimeUnit.SECONDS).build().newCall(request)
     watch.enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) { close(e) }
 
         override fun onResponse(call: Call, response: Response) {
             try {
                 response.use {
-                    val body = it.body ?: throw IOException("current watch has no body")
+                    val body = it.body ?: throw IOException("event stream has no body")
                     val content = body.contentType()
                     if (!it.isSuccessful || content?.type != "text" || content?.subtype != "event-stream") {
-                        throw IOException("current watch unavailable")
+                        throw IOException("event stream unavailable")
                     }
                     val lines = body.source()
                     while (!call.isCanceled()) {
                         val event = lines.readUtf8LineStrict(1024)
                         if (event.isEmpty() || event.startsWith(":")) continue
-                        if (event != "event: revision") throw IOException("invalid current watch event")
-                        val data = lines.readUtf8LineStrict(1024)
-                        if (!data.startsWith("data: ") || lines.readUtf8LineStrict(1024).isNotEmpty()) throw IOException("invalid current watch data")
-                        if (trySend(productJson.decodeFromString<LifecycleCurrentRevision>(data.substring(6))).isClosed) return
+                        if (trySend(readEvent(event, lines)).isClosed) return
                     }
                 }
             } catch (e: IOException) {
                 close(e)
             } catch (e: IllegalArgumentException) {
-                close(IOException("invalid current watch revision", e))
+                close(IOException("invalid event stream", e))
             }
         }
     })

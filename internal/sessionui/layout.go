@@ -66,14 +66,10 @@ func statusHintRoom(width, count int) int {
 }
 
 func (m *model) footer() windowFooter {
-	if p := m.managed; p != nil {
-		return measureFooter(p.height, false)
+	if m.standalone {
+		return measureFooter(m.height, false)
 	}
-	return m.browserFooter()
-}
-
-func (m *model) browserFooter() windowFooter {
-	if s := m.rail.state; m.rail.visit != nil && s.Live {
+	if s := m.rail.state; m.hasStage() {
 		f := measureFooter(s.Rows, false)
 		if status := s.Stage.Top + s.Stage.Height; status < f.status {
 			f.caption, f.status = f.status, status
@@ -84,16 +80,15 @@ func (m *model) browserFooter() windowFooter {
 }
 
 func (m *model) inspectionSize() (int, int) {
-	if p := m.managed; p != nil {
-		return p.width, m.footer().body()
+	left, _, width, height := m.stage()
+	switch {
+	case m.chat() != nil:
+		return width, height
+	case m.hasStage():
+		return max(0, left-1), m.footer().body()
+	default:
+		return m.width, m.footer().body()
 	}
-	if s := m.rail.state; m.rail.visit != nil && s.Live {
-		if s.Stage.Left == 0 {
-			return 0, 0
-		}
-		return s.Stage.Left - 1, m.footer().body()
-	}
-	return m.width, m.footer().body()
 }
 
 type frame struct {
@@ -113,16 +108,16 @@ func (f frame) bandLimit() int { return (f.body - len(f.fold)) / 2 }
 
 // chrome assigns room before laying out any action or key hint.
 func (m *model) chrome() frame {
-	footer := m.browserFooter()
+	footer := m.footer()
 	f := frame{width: m.width, rowWidth: m.width, body: footer.body(), top: m.top, footer: footer}
 	if m.width >= 4 {
 		f.width -= 2
 		f.rowWidth--
 	}
-	f.strip = m.height >= 4 && m.width >= 6
-	f.blank = m.height >= 12 && f.strip
+	f.strip = f.body > 0 && m.height >= 4 && m.width >= 6
+	f.blank = f.body > 1 && m.height >= 12 && f.strip
 	// The table draws the tab bar under the strip; beside a visit it is the session's.
-	f.bar = m.height >= 5 && f.strip && m.rail.visit == nil && m.tabbed()
+	f.bar = f.body > 1 && m.height >= 5 && f.strip && !m.hasStage() && m.tabbed()
 	for _, drawn := range [...]bool{f.strip, f.bar, f.blank} {
 		if drawn {
 			f.body--
@@ -199,7 +194,7 @@ func (m *model) viewport() frame {
 func (m *model) frame() frame {
 	f := m.viewport()
 	nameRoom := f.rowWidth - rowNameStart
-	if m.rail.visit != nil {
+	if m.nativeVisit() != nil {
 		nameRoom-- // the last row cell names the session shown on the stage
 	}
 	f.columns = m.fitColumns(max(0, nameRoom))
@@ -520,7 +515,7 @@ func (m *model) tableLines(f frame) []line {
 		lip := span{text: " "}
 		if selected {
 			lip = span{text: "▌", role: goldRole}
-			if m.rail.state.StageKeys {
+			if m.keysOwner() == keysTenant {
 				lip = span{text: "▏", role: quietRole}
 			}
 		}
@@ -587,9 +582,9 @@ func (m *model) tableLines(f frame) []line {
 				}
 			}
 		}
-		if visit := m.rail.visit; visit != nil && !(selected && m.guest) && row.Session.Ref.SessionEqual(visit.ref) {
+		if shown := m.shown(); !shown.ref.IsZero() && !(selected && m.guest) && row.Session.Ref.SessionEqual(shown.ref) {
 			role := quietRole
-			if m.rail.state.StageKeys {
+			if m.keysOwner() == keysTenant {
 				role = goldRole
 			}
 			finished = append(finished, span{text: strings.Repeat(" ", max(0, f.rowWidth-1-finished.width()))}, span{text: "▐", role: role})

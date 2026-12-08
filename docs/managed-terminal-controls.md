@@ -27,11 +27,12 @@ in the browser, enter opens a live chat or shell in the current numbered tab. sh
 | ↑ / ↓ | move within a multiline draft first. at its first or last visual line, step through earlier inputs. down past the newest restores the original draft, selection, citations and attachments. recalling text alone never submits it. |
 | ctrl+r / ctrl+s | search earlier prompts / stash or restore the draft. move any unrelated conflict or delivery recovery to its own named action. |
 | ctrl+c | cancel the foremost active interaction. dismiss a local picker first. at the main prompt, interrupt the current turn when the provider offers that operation. preserve typed text. idle is a no-op. closing an approval card leaves it pending. a repeated keypress cannot send a second stop for the same turn. |
-| ctrl+b then d | detach the whole managed visit, even when following a quote or side chat. a browser visit returns to the browser. standalone enter returns to its caller. work and drafts survive. a mistyped chord cannot run a command or insert its suffix into a different view. offer **detach** in the command menu for an enclosing tmux that intercepts the prefix. |
-| ctrl+b then x | in managed chat, show the viewed session and its descendants and ask whether to close them. the same confirmation applies to a session with no children. |
+| ctrl+] then d | detach the whole managed visit, even when following a quote or side chat. a browser visit returns to the browser. standalone enter returns to its caller. work and drafts survive. a mistyped chord cannot run a command or insert its suffix into a different view. |
+| ctrl+] then x | in managed chat, show the viewed session and its descendants and ask whether to close them. the same confirmation applies to a session with no children. |
+| ctrl+] then b | return one reader link, if there is one. |
 | ctrl+f / ctrl+↑ | find in the whole retained conversation / focus messages for keyboard navigation, even during a turn |
 
-with a visible managed shelf or desktop tab strip, `ctrl+]` selects work. `tab` and `shift+tab` cycle visible regions. `enter` activates the selected item and `esc` returns to the reader. with work alone, `ctrl+]` follows the existing back or leave action.
+in the browser, `ctrl+]` selects work when another pane region is available. `tab` and `shift+tab` cycle visible regions. `enter` activates the selected item and `esc` returns to the reader. with work alone, `ctrl+]` follows the existing back or leave action.
 
 inside a native terminal visit, `ctrl+]` then `d` returns to the desktop list or standalone caller. press `ctrl+]` twice to send it to the foreground program. tab and close controls are in skid chrome. [native controls](native-terminal-controls.md)
 

@@ -44,23 +44,11 @@ type navPointer struct {
 	revision uint64
 }
 
-type navShelf struct {
-	target pointerTarget
-	reader *passageView
-}
-
-type navCitation struct {
-	reader *passageView
-	id     string
-}
-
 func (navNative) paneTarget()   {}
 func (navNative) paneBinding()  {}
 func (navManaged) paneTarget()  {}
 func (navManaged) paneBinding() {}
 func (navPointer) paneTarget()  {}
-func (navShelf) paneTarget()    {}
-func (navCitation) paneTarget() {}
 
 type navItem struct {
 	target    navTarget
@@ -181,10 +169,7 @@ func (s paneSelection) step(key paneGesture, frame navFrame) (paneSelection, pan
 }
 
 func (m *model) currentPaneBinding() navBinding {
-	if m.terminalLent {
-		return nil
-	}
-	if p := m.managed; p != nil {
+	if p := m.chat(); p != nil {
 		attached := navManaged{reader: p, live: p.live, epoch: p.latest.Epoch, focus: p.focus, actor: p.tabWriter, drawer: p.terminalDrawer, previous: p.previous}
 		if d := attached.drawer; d != nil {
 			attached.shell, attached.drawerMode = d.stage, d.mode
@@ -194,7 +179,7 @@ func (m *model) currentPaneBinding() navBinding {
 		}
 		return attached
 	}
-	if v := m.rail.visit; v != nil && v.presented && m.rail.state.Live && m.rail.state.Visit == v.id {
+	if v := m.nativeVisit(); v != nil && v.presented && m.rail.state.Live && m.rail.state.Visit == v.id {
 		return navNative{v}
 	}
 	return nil

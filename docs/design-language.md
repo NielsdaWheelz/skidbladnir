@@ -566,8 +566,7 @@ a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
 reserve that cell. children indent two cells per level. space and the arrow
 reveal children inline. while any tab exists, a column of a blank and one
 quiet digit follows the name lane, so a tabbed session's number lines up with
-the others. for duplicate sessions use the active number when applicable, otherwise the first. an untabbed row leaves the digit blank; the session tree in a
-managed reader's shelf draws its rows without the column. the caption names an
+the others. for duplicate sessions use the active number when applicable, otherwise the first. an untabbed row leaves the digit blank. the caption names an
 exceptional host or group and known direct children hidden by the current
 view. the parent editor reviews the chosen name and host, or `top-level`, with
 enough lines to distinguish choices in the rail. optional usage sits below
@@ -611,11 +610,16 @@ marks local work and sharers' names. pushed subjects and file codes are quiet.
 conflict codes and counts are bold ember. each sharer's sign keeps its rail
 colour. the uncommitted heading and file rows align signed additions in moss
 and deletions in ember, with quiet zeros. a deleted name is struck through.
-the wide managed shelf uses the same count columns. the editor folder and the
+terminals and chats use the same sidebar. the editor folder and the
 bottom action are underlined. the pointer underlines a control as in the list,
 and a press raises the pressed control until release or a drag off its row.
 the sidebar keeps its ink while the stage has the keys. under `NO_COLOR`
 position and signs carry the same layout.
+
+the chat's held selections sit below its family rows, with an exact count,
+up to five excerpts and an overflow line. a focused row keeps its mark in
+monochrome and survives after the other excerpts yield. without a sidebar,
+the focused selection panel uses the stage's right edge.
 
 press `ctrl-]` in a session to highlight the work pane when another usable
 region is visible. tab and shift+tab move the highlight through the visible

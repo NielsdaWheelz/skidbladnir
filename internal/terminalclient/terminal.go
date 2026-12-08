@@ -61,11 +61,6 @@ func RunAfterReview(ctx context.Context, client *fleetclient.Client, target flee
 	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true, review: prior})
 }
 
-// RunHandoff accepts input only after the first frame of a different terminal.
-func RunHandoff(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, prior *ReviewInput) Result {
-	return run(ctx, client, target, input, output, stageOptions{opening: true, reservePrefix: true, review: prior})
-}
-
 // RunStage reports stage presentation and a rejected resize to the compositor.
 func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, navigation *compositor.NavWire, opening bool, onPresent func() error, onResizeRejected func(bool) error) Result {
 	return run(ctx, client, target, input, output, stageOptions{navigation: navigation, opening: opening, onPresent: onPresent, onResizeRejected: onResizeRejected, reservePrefix: true})
@@ -92,8 +87,6 @@ type inputRead struct {
 	err  error
 }
 
-var errOpeningBlurred = errors.New("session opening canceled when focus left")
-
 // The tty reader classifies early input before the first frame. A paste or
 // escape sequence started early keeps that owner through its last byte.
 type inputGate struct {
@@ -101,7 +94,6 @@ type inputGate struct {
 	live    bool
 	ignored bool
 	keys    visitKeys
-	blur    func()
 }
 
 func (g *inputGate) read(body []byte) []byte {
@@ -114,10 +106,6 @@ func (g *inputGate) read(body []byte) []byte {
 		switch token.kind {
 		case keyPress, keyRepeat, bracketedPaste, mousePress:
 			g.ignored = true
-		case focusOut:
-			if !g.live && g.blur != nil {
-				g.blur()
-			}
 		}
 		return g.live && !g.keys.pasting
 	})
@@ -191,17 +179,6 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		}
 	}()
 	gate := inputGate{keys: stage.review.takeFraming()}
-	if stage.opening && stage.navigation == nil {
-		var revoke context.CancelCauseFunc
-		ctx, revoke = context.WithCancelCause(ctx)
-		defer revoke(nil)
-		gate.blur = func() { revoke(errOpeningBlurred) }
-		defer func() {
-			if errors.Is(context.Cause(ctx), errOpeningBlurred) {
-				result.Err = errOpeningBlurred
-			}
-		}()
-	}
 	reads := make(chan inputRead)
 	var join func() []byte
 	startReading := func() error {
@@ -456,10 +433,6 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 		// until the write succeeds, and a failed write ends the route.
 		if ctx.Err() != nil {
 			return errDetached
-		}
-		if stage.opening && stage.navigation == nil && stage.onPresent != nil {
-			// The guest's first frame now owns presentation modes.
-			body = append([]byte(ansi.ResetModeFocusEvent), body...)
 		}
 		if _, err := output.Write(body); err != nil {
 			return errors.New("terminal output unavailable")

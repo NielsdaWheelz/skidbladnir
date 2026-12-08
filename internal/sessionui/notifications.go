@@ -9,6 +9,20 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 )
 
+type notificationHint struct{}
+
+func (m *model) waitForNotificationHint() tea.Cmd {
+	ctx, hints := m.ctx, m.notificationHints
+	return func() tea.Msg {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-hints:
+			return notificationHint{}
+		}
+	}
+}
+
 func (m *model) refreshNotifications(manual bool) tea.Cmd {
 	if !m.observing() {
 		return nil

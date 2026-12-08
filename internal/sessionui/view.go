@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -53,13 +54,16 @@ const (
 	pointerFamilyReveal
 	pointerPassageBack
 	pointerPassageModel
+	pointerUsePrompt
+	pointerFigure
+	pointerSelection
 	pointerAttachPasted
-	pointerPassagePull
 	pointerTab
 	pointerCloseTab
 )
 
 type pointerTarget struct {
+	shown                  shownKey
 	kind                   pointerKind
 	browser                browserRowKey
 	tab                    int // 1–9 for a tab or its close button
@@ -207,12 +211,17 @@ type paintedBrowser struct {
 	lines           []line
 	width, rowWidth int
 	status          statusPresentation
+	selection       selectionPanel
 	footer          windowFooter
 }
 
 func (p paintedBrowser) at(x, y int) pointerHit {
 	if x < 0 || x >= p.width || y < 0 || y >= len(p.lines) {
 		return pointerHit{}
+	}
+	if p.selectionAt(x, y) {
+		panel := p.selection
+		return (paintedBrowser{lines: panel.rows, width: panel.width}).at(x-panel.x, y-panel.y)
 	}
 	left := 0
 	for index, part := range p.lines[y] {
@@ -228,16 +237,18 @@ func (p paintedBrowser) at(x, y int) pointerHit {
 }
 
 func (m *model) currentPointer(x, y int) pointerHit {
-	return m.paint().at(x, y)
+	painted := m.paint()
+	if p := m.chat(); p != nil {
+		painted.selection = m.narrowSelections(p)
+	}
+	return painted.at(x, y)
 }
 
 func (m *model) paint() paintedBrowser {
-	// Over a reader the browser draws only the tab bar, the window's first line.
-	if m.managed != nil {
-		painted := paintedBrowser{width: m.rail.state.Columns}
-		if m.readerBar() {
-			painted.lines = []line{m.tabBar(m.rail.state.Columns, true)}
-		}
+	if m.standalone {
+		footer := m.footer()
+		painted := paintedBrowser{lines: make([]line, max(0, m.height)), width: m.width, footer: footer, status: m.statusPresentation()}
+		m.paintFooter(&painted)
 		return painted
 	}
 	f := m.frame()
@@ -276,29 +287,40 @@ func (m *model) paint() paintedBrowser {
 	statusWidth := m.statusWidth()
 	bodyWidth, bodyHeight := m.inspectionSize()
 	shown := m.statusFrame(statusWidth, bodyWidth, bodyHeight)
-	if m.status.inspection != nil {
+	if m.status.inspection != nil && m.chat() == nil {
 		clear(lines[:f.footer.body()])
 		copy(lines[:f.footer.body()], shown.inspector)
 	}
 	painted := paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth, status: shown, footer: f.footer}
-	if m.rail.visit != nil && m.rail.state.Live {
+	if m.hasStage() {
 		painted = m.window(painted)
 	}
-	if f.footer.hints >= 0 {
+	m.paintFooter(&painted)
+	return painted
+}
+
+func (m *model) paintFooter(painted *paintedBrowser) {
+	f, shown := painted.footer, painted.status
+	if f.hints >= 0 {
 		count := 0
 		if m.ownsStatusKeys() {
 			count = shown.issueCount
 		}
-		hints := statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
-		if m.status.inspection != nil {
+		var hints line
+		if p := m.chat(); m.status.inspection != nil {
 			hints = shown.inspectionHints
 		} else if consequence := shown.question.consequence; consequence != "" {
-			hints = statusLine(consequence, quietRole, statusWidth)
+			hints = statusLine(consequence, quietRole, painted.width)
+		} else if p != nil && m.keysOwner() == keysTenant {
+			hints = p.keysLine(painted.width, count)
+		} else {
+			hints = statusHints(m.keyHints(statusHintRoom(painted.width, count)), count, painted.width)
 		}
-		painted.lines[f.footer.hints] = hints
+		painted.lines[f.hints] = hints
 	}
-	f.footer.paintStatus(shown.row, func(y int, row line) { painted.lines[y] = row })
-	return painted
+	if f.status != f.hints || f.hints >= 0 && len(painted.lines[f.hints]) == 0 {
+		f.paintStatus(shown.row, func(y int, row line) { painted.lines[y] = row })
+	}
 }
 
 func (m *model) View() tea.View {
@@ -309,44 +331,50 @@ func (m *model) View() tea.View {
 		}
 		defer func() { r.show(scope) }()
 	}
-	painted := m.paint()
-	if p := m.managed; p != nil {
-		shown := m.statusFrame(p.width, p.width, m.footer().body())
-		view := p.view(shown)
-		m.updatePaneFrame(m.paintPaneFrame(painted))
-		if region, choice, active := m.paneFocus(); active {
-			m.markPaneFrame(painted, region, choice)
-			count := p.issueHintCount(shown)
-			hint, _ := m.paneHint(statusHintRoom(p.width, count))
-			view.Content = p.markManagedPane(view.Content, region, choice, m.render([]line{statusHints(hint, count, p.width)}))
-		}
-		if !m.terminalLent && !m.rail.state.StageKeys {
-			scope = p.displayedFocusTarget()
-		}
-		if len(painted.lines) == 0 {
+	p := m.chat()
+	left, top, stageWidth, stageHeight := m.stage()
+	if p != nil {
+		if d := m.fold.branch; p.diff != nil && m.status.inspection == nil &&
+			(d == nil || d.reader != p) {
+			width, height := m.windowSize()
+			for diff := p.diff; diff != nil; diff = diff.parent {
+				diff.width, diff.height = width, height
+			}
+			shown := m.statusFrame(width, width, max(0, height-2))
+			m.status.record(shown)
+			p.paintCodeQuotes()
+			view := p.diff.render(p.diffHasWriter() && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability), shown)
+			view.ReportFocus = true
+			view.MouseMode = tea.MouseModeAllMotion
+			pointer := view.OnMouse
+			view.OnMouse = func(message tea.MouseMsg) tea.Cmd { return m.diffPointer(pointer, message) }
 			return m.panePaint(view)
 		}
-		// The bar over the reader underlines no tab: the reader asks for the
-		// pointer only while a button is held.
-		view.Content = m.render(painted.lines) + "\n" + view.Content
-		reader := view.OnMouse
-		view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
-			switch {
-			case m.barGesture(msg):
-				m.paintedPointer = painted.at(msg.Mouse().X, msg.Mouse().Y)
-			case reader != nil:
-				return reader(readerRow(msg))
-			}
-			return nil
+		if m.chatPaint.rows == nil {
+			m.chatPaint = p.paint(stageWidth, stageHeight)
 		}
-		return m.panePaint(view)
+		if m.keysOwner() == keysTenant {
+			scope = p.displayedFocusTarget()
+		}
+	}
+	painted := m.paint()
+	chat := m.chatPaint
+	if p != nil && m.status.inspection != nil {
+		chat = stagePaint{rows: make([]string, max(0, stageHeight))}
+		for i, row := range painted.status.inspector {
+			if i >= len(chat.rows) {
+				break
+			}
+			chat.rows[i] = m.renderLine(row)
+		}
 	}
 	m.status.record(painted.status)
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
+	paneHints := painted.footer.hints > painted.footer.status && painted.status.question.consequence == ""
 	if region, choice, active := m.paneFocus(); active {
 		m.markPaneFrame(painted, region, choice)
-		if painted.footer.hints > painted.footer.status {
+		if paneHints {
 			count := 0
 			if m.ownsStatusKeys() {
 				count = painted.status.issueCount
@@ -355,7 +383,7 @@ func (m *model) View() tea.View {
 				painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
 			}
 		}
-	} else if m.rail.state.StageKeys && painted.footer.hints > painted.footer.status && frame.canBegin(m.currentPaneBinding()) {
+	} else if p == nil && m.keysOwner() == keysTenant && paneHints && frame.canBegin(m.currentPaneBinding()) {
 		hint := appendHint(nil, key{show: "ctrl+]", label: "panes"})
 		if hint.width()+len("  ctrl+] d detach") <= painted.width {
 			hint = appendHint(hint, key{show: "ctrl+] d", label: "detach"})
@@ -367,8 +395,8 @@ func (m *model) View() tea.View {
 	// role's, which has no pigment, so no underline colour is written: Mosh
 	// misreads one. A press on the sidebar fills its control until release.
 	hit := painted.at(m.touch.x, m.touch.y)
-	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x)
-	if hit.target.kind != 0 && (fill || hit.target == m.touch.hovered) {
+	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x, m.touch.y)
+	if hit.target.kind != 0 && !painted.selectionAt(m.touch.x, m.touch.y) && (fill || hit.target == m.touch.hovered) {
 		l := painted.lines[m.touch.y]
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
 			if fill {
@@ -379,16 +407,22 @@ func (m *model) View() tea.View {
 			cells -= ansi.StringWidth(l[index].text)
 		}
 	}
-	view := tea.NewView(m.render(painted.lines))
-	view.AltScreen = true
-	view.ReportFocus = true
-	view.MouseMode = tea.MouseModeAllMotion
-	// Bubble Tea calls the last flushed view's handler before Update.
-	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
-		mouse := msg.Mouse()
-		m.paintedPointer = painted.at(mouse.X, mouse.Y)
-		return nil
+	var content string
+	if p == nil {
+		content = m.render(painted.lines)
+	} else {
+		painted.selection = m.narrowSelections(p)
+		content = m.stageContent(painted, chat)
 	}
+	view := tea.NewView(content)
+	view.AltScreen, view.ReportFocus, view.MouseMode = true, true, tea.MouseModeAllMotion
+	if chat.caret != nil && m.keysOwner() == keysTenant {
+		caret := *chat.caret
+		caret.X, caret.Y = caret.X+left, caret.Y+top
+		view.Cursor = &caret
+	}
+	stage := stagePress{shown: m.shown(), reader: p, left: left, top: top, width: stageWidth, height: stageHeight, pointer: chat.pointer}
+	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd { return m.framePointer(painted, stage, msg) }
 	return m.panePaint(view)
 }
 
@@ -419,7 +453,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	region, _, navigating := m.paneFocus()
 	var bar line
 	if top > 0 {
-		bar = m.tabBar(width, s.StageKeys && !navigating)
+		bar = m.tabBar(width, m.keysOwner() == keysTenant && !navigating)
 	}
 	if left == 0 {
 		if len(bar) > 0 {
@@ -431,7 +465,7 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	divider := span{text: "│"}
 	switch {
 	case m.ground.note == "":
-	case s.StageKeys && !navigating:
+	case m.keysOwner() == keysTenant && !navigating:
 		divider.role = goldRole
 	case m.ground.raise != nil:
 		divider.role = quietRole
@@ -439,11 +473,15 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 	drawn := m.sideDrawn()
 	var side []line
 	if drawn {
-		side = m.sideLines(list.footer.body())
+		section, focused := sideSection{}, -1
+		if p := m.chat(); p != nil {
+			section, focused = p.selections(m.keysOwner() == keysTenant && !m.paneModal() && p.terminalDrawer == nil, compositor.SideColumns)
+		}
+		side = m.sideLines(list.footer.body(), section, focused)
 	}
 	// Where the terminal's colours are known, the session's keys quiet the
 	// list's default ink as tmux quiets the session's.
-	quiet := s.StageKeys && m.ground.raise != nil && (!navigating || region != navBrowser)
+	quiet := m.keysOwner() == keysTenant && m.ground.raise != nil && (!navigating || region != navBrowser)
 	for y := range lines[:list.footer.body()] {
 		var l line
 		if y < len(list.lines) {
