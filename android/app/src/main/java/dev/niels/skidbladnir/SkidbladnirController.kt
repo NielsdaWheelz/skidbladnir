@@ -1898,14 +1898,23 @@ internal class SkidbladnirController(
                     notificationFailure("Shell launch pending (${recovery.phase})" + (recovery.reason?.let { " · $it" } ?: ""))
                 SourceShellRecovery.Unobserved ->
                     notificationFailure("No record of this shell launch yet. Check again to observe the original request.")
-                is SourceShellRecovery.Refused, is SourceShellRecovery.Ended, SourceShellRecovery.Historical -> {
+                is SourceShellRecovery.Refused -> {
                     shellLaunchKeys.edit().remove(localKey).apply()
-                    val message = when (recovery) {
-                        is SourceShellRecovery.Refused -> "Shell launch refused" + (recovery.reason?.let { " · $it" } ?: "")
-                        is SourceShellRecovery.Ended -> "The recovered shell has ended" + (recovery.reason?.let { " · $it" } ?: "")
-                        else -> "Historical shell launch. The original host authority changed."
+                    notificationFailure("Shell launch refused" + (recovery.reason?.let { " · $it" } ?: ""))
+                }
+                is SourceShellRecovery.Ended -> {
+                    shellLaunchKeys.edit().remove(localKey).apply()
+                    notificationFailure("The recovered shell has ended" + (recovery.reason?.let { " · $it" } ?: ""))
+                }
+                is SourceShellRecovery.Historical -> {
+                    if (recovery.phase in setOf("opened", "refused", "canceled", "ended")) {
+                        shellLaunchKeys.edit().remove(localKey).apply()
                     }
-                    notificationFailure(message)
+                    notificationFailure(if (recovery.phase == null) {
+                        "Historical shell launch. The original host enrollment changed."
+                    } else {
+                        "Historical shell launch (${recovery.phase})" + (recovery.reason?.let { " · $it" } ?: "")
+                    })
                 }
             }
         }

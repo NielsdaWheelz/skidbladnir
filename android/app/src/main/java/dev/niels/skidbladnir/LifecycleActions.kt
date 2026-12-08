@@ -21,9 +21,11 @@ import kotlinx.serialization.json.put
 )
 
 internal data class SourceShellLaunch(val source: LifecycleLiveTarget, val key: LifecycleOperationKey) {
+    fun matchesEnrollment(authority: LifecycleAuthority): Boolean =
+        authority.host == source.address.host && authority.enrollment == source.address.enrollment
+
     fun matchesAuthority(authority: LifecycleAuthority): Boolean =
-        authority.host == source.address.host && authority.enrollment == source.address.enrollment &&
-            authority.storeIncarnation == key.storeIncarnation
+        matchesEnrollment(authority) && authority.storeIncarnation == key.storeIncarnation
 
     fun needsDashboardRecovery(snapshot: SessionsResponse): Boolean {
         val authority = snapshot.lifecycleAuthority ?: return false
@@ -47,7 +49,7 @@ internal sealed interface SourceShellRecovery {
     data class Refused(val reason: String?) : SourceShellRecovery
     data class Ended(val reason: String?) : SourceShellRecovery
     data object Unobserved : SourceShellRecovery
-    data object Historical : SourceShellRecovery
+    data class Historical(val phase: String?, val reason: String? = null) : SourceShellRecovery
 }
 
 internal suspend fun GatewayClient.passageForkLaunch(
@@ -140,31 +142,34 @@ internal suspend fun GatewayClient.observeLostSourceShell(
     if (credential.machine.handle != launch.source.address.host || authority.host != credential.machine.handle) {
         return GatewayResult.Failure(gatewayApiFailure("MachineIdentityMismatch", "Original shell launch host changed"))
     }
-    if (!launch.matchesAuthority(authority)) return GatewayResult.Success(SourceShellRecovery.Historical)
-    when (val current = readParentAuthority(credential)) {
-        is GatewayResult.Failure -> return current
-        is GatewayResult.Success -> if (!launch.matchesAuthority(current.value)) {
-            return GatewayResult.Success(SourceShellRecovery.Historical)
-        }
+    if (!launch.matchesEnrollment(authority)) return GatewayResult.Success(SourceShellRecovery.Historical(null))
+    val current = when (val result = readParentAuthority(credential)) {
+        is GatewayResult.Failure -> return result
+        is GatewayResult.Success -> result.value
     }
+    if (!launch.matchesEnrollment(current)) return GatewayResult.Success(SourceShellRecovery.Historical(null))
+    val historical = !launch.matchesAuthority(current)
     val receipt = when (val result = call(credential, "GET", listOf("v2", "launches", launch.key.toString()), null, null,
         { sourceShellReceipt(it, launch) }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)) {
         is GatewayResult.Success -> result.value
         is GatewayResult.Failure -> {
             val failure = result.failure as? GatewayFailure.Api
             if (failure?.wireCode == "OperationUnobserved" && failure.httpStatus == 404) {
-                return GatewayResult.Success(SourceShellRecovery.Unobserved)
+                return GatewayResult.Success(
+                    if (historical) SourceShellRecovery.Historical("no record") else SourceShellRecovery.Unobserved,
+                )
             }
             return result
         }
     }
+    if (historical) return GatewayResult.Success(SourceShellRecovery.Historical(receipt.phase, receipt.reason))
     val recovery = when (receipt.phase) {
         "opened" -> {
             val target = receipt.target ?: return GatewayResult.Failure(GatewayFailure.Transport)
-            when (val current = readParentAuthority(credential)) {
-                is GatewayResult.Failure -> return current
-                is GatewayResult.Success -> if (!launch.matchesAuthority(current.value)) {
-                    return GatewayResult.Success(SourceShellRecovery.Historical)
+            when (val confirmed = readParentAuthority(credential)) {
+                is GatewayResult.Failure -> return confirmed
+                is GatewayResult.Success -> if (!launch.matchesAuthority(confirmed.value)) {
+                    return GatewayResult.Success(SourceShellRecovery.Historical(receipt.phase, receipt.reason))
                 }
             }
             SourceShellRecovery.Opened(target)
