@@ -2200,7 +2200,7 @@ internal class SkidbladnirController(
     private fun prepareClose(target: SessionTarget, terminalOnly: Boolean) {
         val machine = machines[target.machineHandle] ?: return
         val observed = machine.inventory.observedSession(target.session) ?: return
-        if (closeActions.pending || observed.openNotice != null) return
+        if (closeActions.pending || observed.openNotice != null || observed.managed && observed.managedCloseUnqualified) return
         if (!terminalOnly && (target.session.agent != null || observed.agent != null ||
                 observed.activePaneId != target.session.activePaneId)) return
         val close = CloseState(machine.machine, target, false, terminalOnly)

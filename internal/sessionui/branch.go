@@ -60,6 +60,10 @@ func (m *model) openClose() tea.Cmd {
 }
 
 func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, actor api.PeerForeground, terminal *fleetclient.RawTerminalTarget) *branchDialog {
+	if row := m.rowForReference(ref); row != nil && row.Session.ManagedCloseUnqualified {
+		m.fail(managedCloseUnqualified)
+		return nil
+	}
 	if m.closing != nil {
 		m.fail("a close is still pending")
 		return nil
@@ -71,6 +75,8 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 	m.fold = fold{kind: foldBranch, branch: d}
 	return d
 }
+
+const managedCloseUnqualified = "safe close is unavailable for this managed session"
 
 func (m *model) onPreview(msg branchPreviewMsg) tea.Cmd {
 	d := msg.dialog
