@@ -202,7 +202,7 @@ internal suspend fun GatewayClient.executeLifecycleClose(
             put("digest", plan.digest)
         }
     }.toString()
-    suspend fun request(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, 200, { raw ->
+    suspend fun request(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null, { raw ->
         productJson.decodeFromString<LifecycleCloseReceipt>(raw).also { receipt ->
             require(receipt.plan?.members?.firstOrNull()?.target.let { it == null || it == selection.target })
         }
