@@ -322,7 +322,7 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
         if (settled is GatewayResult.Failure) "parent registration unconfirmed · check launch $key" else null
     } else null
     val existing = receipt.phase == "refused" && receipt.reason == "writer_in_use"
-    if (receipt.phase == "opened" || existing) {
+    if (receipt.phase == "opened" || existing && draft.shareId == null) {
         val target = receipt.target ?: return unresolved()
         val name = draft.optionalTmuxName.ifBlank { (draft.launch as? LaunchChoice.Agent)?.profile?.encoded ?: "shell" }
         val row = LifecycleCurrentRow(target, name, group = draft.group?.text, workspace = draft.cwd)
@@ -332,7 +332,11 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
     }
     return when (receipt.phase) {
         "canceled", "refused", "ended" -> {
-            val message = receipt.reason?.let { if (it == "workspace_placement_unavailable") profileReadiness(it) else it }
+            val message = when (receipt.reason) {
+                "workspace_placement_unavailable" -> profileReadiness(receipt.reason)
+                "writer_in_use" -> "The conversation is already open. The shared draft stays in your inbox."
+                else -> receipt.reason
+            }
             val reason = receipt.effects?.refusal()?.takeUnless { it.launchAttention == null && message != null }
                 ?: gatewayApiFailure("InvalidRequest", message ?: "Launch " + receipt.phase, MutationDispatch.NotSent)
             GatewayResult.Failure(reason.copy(message = listOfNotNull(reason.message, warning).joinToString(" · ")))
