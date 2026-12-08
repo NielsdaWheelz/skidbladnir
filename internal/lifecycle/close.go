@@ -272,6 +272,15 @@ func (s *CloseService) dispatchClose(ctx context.Context, key api.OperationKey, 
 	return s.runtime.CloseTarget(run, key, target, mode, provider, api.CloseSelectedLogin)
 }
 
+func provedTerminalClose(e api.CloseEffect) bool {
+	return e.Phase == api.EffectUnresolved && e.Terminal == "outer_closed" && e.ExitProof != ""
+}
+
+func newCloseEvidence(prior *api.CloseEffect, next api.CloseEffect) bool {
+	return prior == nil || *prior != next && (!provedTerminalClose(*prior) ||
+		next.Phase == api.EffectClosed && next.Writer == "provider_released" && next.ExitProof != "")
+}
+
 func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provider string, e api.CloseEffect) (api.LifecycleCloseResult, error) {
 	id := target.Address.Instance
 	binding, err := api.EncodeSessionBinding(target.Binding)
@@ -279,7 +288,7 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provid
 		return api.LifecycleCloseResult{}, err
 	}
 	var exact, pendingInput bool
-	if err := tx.QueryRowContext(ctx, `SELECT binding IS ? AND phase IN ('closing','active'),
+	if err := tx.QueryRowContext(ctx, `SELECT binding IS ? AND phase IN ('closing','active','unresolved'),
 		EXISTS(SELECT 1 FROM native_first_input WHERE instance=i.id AND state='unresolved') FROM instance i WHERE id=?`, binding, id).
 		Scan(&exact, &pendingInput); err != nil {
 		return api.LifecycleCloseResult{}, err
@@ -347,6 +356,9 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provid
 				r.ParentCleanup = "pending"
 			}
 		}
+	case provedTerminalClose(e) && closeMode(target) == "terminal":
+		// Hide the ended terminal without asserting writer exit or advancing a family.
+		_, err = tx.ExecContext(ctx, "UPDATE instance SET phase='unresolved' WHERE id=? AND phase='closing'", id)
 	case e.Phase == "refused":
 		_, err = tx.ExecContext(ctx, "UPDATE instance SET phase='active' WHERE id=? AND phase='closing'", id)
 	}
@@ -420,7 +432,7 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 		if err != nil {
 			return err
 		}
-		if latest.Effect != nil && *latest.Effect == e || latest.Phase != "closing" && latest.Phase != "unresolved" {
+		if !newCloseEvidence(latest.Effect, e) || latest.Phase != "closing" && latest.Phase != "unresolved" {
 			prior = latest
 			return nil
 		}

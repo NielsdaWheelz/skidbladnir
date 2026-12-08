@@ -357,6 +357,7 @@ func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof
 	if !pin.Provider {
 		return api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed", ExitProof: proof}
 	}
+	partial := api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed", ExitProof: proof}
 	if pin.PID > 0 && pin.Start != "" {
 		wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
@@ -370,12 +371,12 @@ func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof
 			}
 			select {
 			case <-wait.Done():
-				return api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed"}
+				return partial
 			case <-tick.C:
 			}
 		}
 	}
-	return api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed"}
+	return partial
 }
 
 func (m *Manager) importedClose(ctx context.Context, t api.LiveTarget, mode string) (tmux.ImportedCloseTarget, error) {
