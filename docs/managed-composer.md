@@ -1,6 +1,6 @@
 # the managed composer
 
-design for the desktop chat's input area, based on `f72c422b`. the composer states what enter will do, to which model at which effort, beside the caret. it amends [desktop frame](desktop-frame.md) rule 8's example, the composer clauses of [design language §17](design-language.md#managed-conversation) and the model paragraph of [managed terminal controls §2](managed-terminal-controls.md). design only. nothing here is implemented.
+contract for the desktop chat's input area, designed against `f72c422b`. the composer states what enter will do, to which model at which effort, beside the caret. it amends [desktop frame](desktop-frame.md) rule 8, the composer clauses of [design language §17](design-language.md#managed-conversation) and the model paragraph of [managed terminal controls §2](managed-terminal-controls.md).
 
 **owner decisions (2026-12-08).** enter/tab verbs and the model label leave the keys row for the composer. the composer's fill is raise; forge stays on the active tab and the new-session fold. effort draws as signal bars and up raises it. the composer uses the terminal's real cursor: steady gold bar. a compaction offer that appears on a begun draft is kept, not applied. the account label stays in the heading alone. each typed command gets its own verb, in lane 1. the picker's state encoding is left alone. the seven behaviour changes below are accepted. no permanent test is added, the contract's table included.
 
@@ -104,7 +104,7 @@ first match wins. the order is `submit`'s today. typed commands are classified b
 | 10 | `composerProblem` | blocked |
 | 11 | command clear, usage or feedback | ready with clearNext, openUsage or openFeedback. blocked by that command's own refusals |
 | 12 | command goal or compact without its capability. fresh context armed without its capability, commands goal and compact exempt | blocked, recover `option+c` for fresh |
-| 13 | per key: the mode is verified by `supportsDelivery` | a key that fails has no effect. neither: blocked with the host's reason, direct's before queue's. a pending approval alone gives an empty reason |
+| 13 | per key: the mode is verified by `supportsDelivery` | a key that fails has no effect. neither: blocked with the host's reason, direct's before queue's. a pending approval alone gives an empty reason. fresh context uses queue admission even at idle |
 | 14 | recalled selection or thread references unusable | blocked |
 | 15 | attachments over the provider's limit. per key: the attachments fit the mode | blocked when over the limit or when neither key survives, recover `option+f attachments` |
 | 16 | files while the editor has an unsettled delivery | blocked |
@@ -161,7 +161,7 @@ paint, direction and seed change. the picker's state, `refreshModel`, `observeMo
 - **model row.** a strip; gold bold chevrons mark the pick. when it does not fit, start at the pick, as `create_paint.go` does. after claude's model step the row is the applied model alone.
 - **effort row.** one bar per offered level. level `i` of `n` takes glyph `⌈8i/n⌉` of `▁▂▃▄▅▆▇█`. bars up to the pick are gold, the rest quiet. the pick's label follows in bold. `was <effort>` sits right while the pick differs from the page. when effort cannot be chosen yet the row says so in quiet words.
 - **keys.** up moves one level toward the last offered, down toward the first. both clamp; neither wraps.
-- **seed.** codex opens on the page's effort when the chosen model offers it. claude keeps the offer's `Current`. enter applies only a pick that differs from the page.
+- **seed.** codex opens on the page's effort when the chosen model offers it. the provider publishes the current model's ordered levels separately, because the settings action omits the already-effective pair from its choices. claude keeps the offer's `Current`. enter applies only a pick that differs from the page.
 - **order.** the bars trust the order the provider lists. nothing sorts.
 
 ## layout and floor
@@ -207,14 +207,15 @@ red, green, refactor per lane, with dev-server's `scripts/rehearse-worktree` on 
 
 ## formal check
 
-[model](models/ComposerContract.tla) · [config](models/ComposerContract.cfg). tlc `2026.12.06` (tla2tools `v1.8.0`) exhausted **744,544 distinct states** at depth 21 with two offers and found no violation. `Consent` is the substantive invariant: enter compacts only under an offer current when this draft began, or chosen by key. `Choice` says an answer given by key holds for that offer until another appears; it restates the keyed-answer guard in `Arrive` and fails when that guard is removed (`Appear`). `Honest`, `Painted`, `Shape` and `OneFlight` hold by construction once paint and dispatch read one projection (`LegacyTab`).
+[model](models/ComposerContract.tla) · [config](models/ComposerContract.cfg). tlc `2026.12.06` (tla2tools `v1.8.0`) exhausted **743,808 distinct states** at depth 21 with two offers and found no violation on macbook. `Consent` says enter compacts only under an offer current when this draft began, or chosen by key. `Choice` says an answer given by key holds for that offer until another appears. `Honest` and `Painted` tie dispatch to the contract of an unchanged frame. `Shape` assigns each effect its own admissible state. `OneFlight` prevents a second delivery while one is outstanding.
 
 | config | change | breaks | states to failure |
 |---|---|---|---|
-| `ComposerContractNoLatch` | an appearing offer records nothing | `Consent` | 3: type, offer appears |
+| `ComposerContractNoLatch` | an appearing offer records nothing | `Consent` | type, then an offer appears |
 | `ComposerContractSeen` | only the first sight of an offer records | `Consent` | 5: offer on an empty draft, withdrawn, type, same offer returns |
 | `ComposerContractAppear` | every appearance records, ignoring a keyed answer | `Choice` | 5: offer, option+c, withdrawn, same offer returns |
 | `ComposerContractLegacyTab` | tab dispatches as today | `Honest` | 4: type, paint, tab queues though the frame named no tab |
+| `ComposerContractFreshDirect` | idle fresh context checks direct admission | `Shape` | arm fresh on a direct-only page and type |
 
 from `docs/models` run `java -cp tla2tools.jar tlc2.TLC -config ComposerContract.cfg ComposerContract.tla`.
 

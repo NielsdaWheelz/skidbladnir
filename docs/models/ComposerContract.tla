@@ -12,7 +12,8 @@ CONSTANTS Offers,    \* identities of idle-compaction offers
                      \*   "appear" every appearance is answered by the draft's state
                      \*   "seen"   only the first sight of an identity is
                      \*   "answer" every appearance is, unless a key already answered it
-          OneOwner   \* tab dispatches the painted contract
+          OneOwner,  \* tab dispatches the painted contract
+          FreshUsesQueue  \* a fresh context needs verified queue admission, even at idle
 
 VARIABLES turn,      \* "idle" | "running": the host's current root
           draft,     \* "empty" | "text"
@@ -35,7 +36,8 @@ None    == "none"
 Modes   == {"direct", "queue"}
 Effects == {"none", "send", "sendFresh", "steer", "queueFresh", "compactSend", "queue"}
 
-Direct   == IF fresh /\ turn = "running" THEN "queue" \in modes ELSE "direct" \in modes
+Direct   == IF fresh /\ (FreshUsesQueue \/ turn = "running")
+            THEN "queue" \in modes ELSE "direct" \in modes
 Unanswered == [item |-> None, keep |-> FALSE, chosen |-> FALSE]
 Unchosen   == [item |-> None, keep |-> FALSE]
 
@@ -147,6 +149,7 @@ Painted == clean => shown = Contract
 Shape == /\ Enter \in Effects \ {"queue"} /\ Tab \in {"none", "queue"}
          /\ (Enter = "steer" => turn = "running" /\ ~fresh)
          /\ (Enter = "queueFresh" => turn = "running" /\ fresh /\ "queue" \in modes)
+         /\ (Enter = "sendFresh" => fresh /\ "queue" \in modes)
          /\ (Enter \in {"send", "sendFresh", "compactSend"} => turn = "idle")
          /\ (Enter = "compactSend" => ~fresh /\ offer # None /\ ~Kept)
          /\ (Tab = "queue" => "queue" \in modes)
