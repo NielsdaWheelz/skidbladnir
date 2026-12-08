@@ -2578,10 +2578,9 @@ internal class SkidbladnirController(
                 receipt?.phase == "closed" -> showClose(pending, null)
                 receipt?.phase == "refused" || definite && close.operation == null -> {
                     showClose(pending, null)
-                    val message = receipt?.reason
+                    val message = receipt?.reason?.takeIf(String::isNotBlank)
                         ?: (result as? GatewayResult.Failure)?.let { gatewayFailureMessage(it.failure) }
-                        ?: "Close refused"
-                    closeActions.recordExact(close, listOf(message) + summaries)
+                    closeActions.recordExact(close, (listOfNotNull(message) + summaries).ifEmpty { listOf("Close refused") })
                 }
                 else -> {
                     showClose(pending, pending.copy(pending = false))
