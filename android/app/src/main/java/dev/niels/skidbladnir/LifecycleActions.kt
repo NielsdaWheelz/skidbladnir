@@ -20,7 +20,35 @@ import kotlinx.serialization.json.put
     val effects: AgentLaunchReceipt? = null,
 )
 
-internal data class SourceShellLaunch(val source: LifecycleLiveTarget, val key: LifecycleOperationKey)
+internal data class SourceShellLaunch(val source: LifecycleLiveTarget, val key: LifecycleOperationKey) {
+    fun matchesAuthority(authority: LifecycleAuthority): Boolean =
+        authority.host == source.address.host && authority.enrollment == source.address.enrollment &&
+            authority.storeIncarnation == key.storeIncarnation
+
+    fun needsDashboardRecovery(snapshot: SessionsResponse): Boolean {
+        val authority = snapshot.lifecycleAuthority ?: return false
+        return authority.host == source.address.host &&
+            (!matchesAuthority(authority) || snapshot.sessions.none { source in it.lifecycleTargets })
+    }
+
+    companion object {
+        fun restore(reference: String, stored: Any?): SourceShellLaunch? {
+            val key = (stored as? String)?.let(LifecycleOperationKey::parse) ?: return null
+            val source = decodeLifecycleReference(reference) as? LifecycleLiveTarget ?: return null
+            if (source.binding !is LifecycleBinding.Owned && source.binding !is LifecycleBinding.Imported) return null
+            return SourceShellLaunch(source, key)
+        }
+    }
+}
+
+internal sealed interface SourceShellRecovery {
+    data class Opened(val target: LifecycleLiveTarget) : SourceShellRecovery
+    data class Pending(val phase: String, val reason: String?) : SourceShellRecovery
+    data class Refused(val reason: String?) : SourceShellRecovery
+    data class Ended(val reason: String?) : SourceShellRecovery
+    data object Unobserved : SourceShellRecovery
+    data object Historical : SourceShellRecovery
+}
 
 internal suspend fun GatewayClient.passageForkLaunch(
     credential: MachineCredential, authority: LifecycleAuthority, fork: PassageFork, key: LifecycleOperationKey,
@@ -96,6 +124,59 @@ private suspend fun <Receipt> shellReceipt(
     }
 }
 
+private fun sourceShellReceipt(raw: String, launch: SourceShellLaunch): LifecycleLaunchReceipt =
+    productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
+        require(it.operation == launch.key)
+        val target = it.target
+        val source = launch.source.address
+        require(target == null || target.address.host == source.host && target.address.enrollment == source.enrollment &&
+            target.address != source && target.binding is LifecycleBinding.Owned)
+    }
+
+// Dashboard observes the existing operation only. A lost source cannot authorize replay.
+internal suspend fun GatewayClient.observeLostSourceShell(
+    credential: MachineCredential, authority: LifecycleAuthority, launch: SourceShellLaunch,
+): GatewayResult<SourceShellRecovery> {
+    if (credential.machine.handle != launch.source.address.host || authority.host != credential.machine.handle) {
+        return GatewayResult.Failure(gatewayApiFailure("MachineIdentityMismatch", "Original shell launch host changed"))
+    }
+    if (!launch.matchesAuthority(authority)) return GatewayResult.Success(SourceShellRecovery.Historical)
+    when (val current = readParentAuthority(credential)) {
+        is GatewayResult.Failure -> return current
+        is GatewayResult.Success -> if (!launch.matchesAuthority(current.value)) {
+            return GatewayResult.Success(SourceShellRecovery.Historical)
+        }
+    }
+    val receipt = when (val result = call(credential, "GET", listOf("v2", "launches", launch.key.toString()), null, null,
+        { sourceShellReceipt(it, launch) }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)) {
+        is GatewayResult.Success -> result.value
+        is GatewayResult.Failure -> {
+            val failure = result.failure as? GatewayFailure.Api
+            if (failure?.wireCode == "OperationUnobserved" && failure.httpStatus == 404) {
+                return GatewayResult.Success(SourceShellRecovery.Unobserved)
+            }
+            return result
+        }
+    }
+    val recovery = when (receipt.phase) {
+        "opened" -> {
+            val target = receipt.target ?: return GatewayResult.Failure(GatewayFailure.Transport)
+            when (val current = readParentAuthority(credential)) {
+                is GatewayResult.Failure -> return current
+                is GatewayResult.Success -> if (!launch.matchesAuthority(current.value)) {
+                    return GatewayResult.Success(SourceShellRecovery.Historical)
+                }
+            }
+            SourceShellRecovery.Opened(target)
+        }
+        "refused", "canceled" -> SourceShellRecovery.Refused(receipt.reason)
+        "ended" -> SourceShellRecovery.Ended(receipt.reason)
+        "reserved", "dispatching", "unresolved", "partial" -> SourceShellRecovery.Pending(receipt.phase, receipt.reason)
+        else -> return GatewayResult.Failure(GatewayFailure.Transport)
+    }
+    return GatewayResult.Success(recovery)
+}
+
 internal suspend fun GatewayClient.launchShellFrom(
     credential: MachineCredential, launch: SourceShellLaunch, observe: Boolean, retryUnobserved: Boolean,
 ): GatewayResult<LifecycleLiveTarget> {
@@ -108,15 +189,8 @@ internal suspend fun GatewayClient.launchShellFrom(
             put("source", productJson.encodeToJsonElement(LifecycleLiveTarget.serializer(), source))
         })
     }.toString()
-    suspend fun receipt(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null, { raw ->
-        productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
-            require(it.operation == key)
-            val target = it.target
-            require(target == null || target.address.host == source.address.host &&
-                target.address.enrollment == source.address.enrollment && target.address != source.address &&
-                target.binding is LifecycleBinding.Owned)
-        }
-    }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
+    suspend fun receipt(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null,
+        { sourceShellReceipt(it, launch) }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
     fun unresolved(message: String?) = GatewayResult.Failure(gatewayApiFailure("AgentLaunchUnresolved",
         listOfNotNull(message, "check shell launch $key").joinToString(" · "), MutationDispatch.Unknown))
     if (source.address.host != credential.machine.handle) return GatewayResult.Failure(gatewayApiFailure(

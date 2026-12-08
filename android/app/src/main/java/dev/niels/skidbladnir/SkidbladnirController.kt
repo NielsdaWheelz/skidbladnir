@@ -207,7 +207,8 @@ internal class SkidbladnirController(
     // A session can visit multiple panes. Keep each reader and private draft at its own address.
     private val readers = mutableMapOf<PaneRef, ConversationReader>()
     private val shellLaunchKeys = applicationContext.getSharedPreferences("source-shell-launches-v2", Context.MODE_PRIVATE)
-    private val checkingShellLaunches = mutableMapOf<LifecycleLiveTarget, SourceShellLaunch>()
+    private val checkingShellLaunches = mutableStateMapOf<LifecycleLiveTarget, SourceShellLaunch>()
+    private var dashboardShellOpen: SourceShellLaunch? = null
     private val drafts = mutableStateMapOf<PaneRef, SessionDrafts>()
     var savedComposer by mutableStateOf<Pair<SessionDrafts, Composer>?>(null)
     val savedComposers get() = drafts.values.filter { draft ->
@@ -1844,6 +1845,72 @@ internal class SkidbladnirController(
         }
     }
 
+    fun dashboardShellLaunches(): List<SourceShellLaunch> = shellLaunchKeys.all.mapNotNull { (reference, stored) ->
+        val launch = SourceShellLaunch.restore(reference, stored) ?: return@mapNotNull null
+        val snapshot = machines[launch.source.address.host]?.inventory?.lastSnapshot() ?: return@mapNotNull null
+        launch.takeIf { it.needsDashboardRecovery(snapshot) }
+    }.sortedBy { it.key.toString() }
+
+    fun checkingDashboardShell(launch: SourceShellLaunch): Boolean = launch.source in checkingShellLaunches
+
+    fun checkDashboardShell(launch: SourceShellLaunch) {
+        if (state !is SkidbladnirUiState.Dashboard || rememberedShellLaunch(launch.source) != launch) return
+        val host = launch.source.address.host
+        val machine = machines[host]?.takeIf { it.access == MachineAccess.Ready } ?: return
+        val fresh = machine.inventory as? InventoryState.Fresh ?: return
+        if (!launch.needsDashboardRecovery(fresh.snapshot)) return
+        val authority = fresh.snapshot.lifecycleAuthority ?: return
+        val credential = machines.credential(host) ?: return
+        if (checkingShellLaunches.putIfAbsent(launch.source, launch) != null) return
+        claimNavigation()
+        dashboardShellOpen = launch
+        app.launch {
+            val result = try {
+                GatewayClient.observeLostSourceShell(credential, authority, launch)
+            } finally {
+                checkingShellLaunches.remove(launch.source)
+            }
+            if (dashboardShellOpen != launch || state !is SkidbladnirUiState.Dashboard) return@launch
+            dashboardShellOpen = null
+            val latest = machines[host]
+            val currentAuthority = (latest?.inventory as? InventoryState.Fresh)?.snapshot?.lifecycleAuthority
+            if (latest?.access != MachineAccess.Ready || currentAuthority != authority ||
+                !sameAuthority(credential, machines.credential(host))
+            ) {
+                notificationFailure("Could not confirm shell launch under the original host authority.")
+                return@launch
+            }
+            val recovery = when (result) {
+                is GatewayResult.Success -> result.value
+                is GatewayResult.Failure -> {
+                    if (!machines.accessFailure(host, result.failure)) notificationFailure(gatewayFailureMessage(result.failure))
+                    return@launch
+                }
+            }
+            val localKey = launch.source.encodeLifecycleReference()
+            when (recovery) {
+                is SourceShellRecovery.Opened -> {
+                    val display = requireNotNull(currentDisplay(LifecycleCurrentRow(recovery.target, "terminal")))
+                    enterTerminal(host, display.copy(lifecycleTargets = listOf(recovery.target)))
+                    if (state is SkidbladnirUiState.Terminal) shellLaunchKeys.edit().remove(localKey).apply()
+                }
+                is SourceShellRecovery.Pending ->
+                    notificationFailure("Shell launch pending (${recovery.phase})" + (recovery.reason?.let { " · $it" } ?: ""))
+                SourceShellRecovery.Unobserved ->
+                    notificationFailure("No record of this shell launch yet. Check again to observe the original request.")
+                is SourceShellRecovery.Refused, is SourceShellRecovery.Ended, SourceShellRecovery.Historical -> {
+                    shellLaunchKeys.edit().remove(localKey).apply()
+                    val message = when (recovery) {
+                        is SourceShellRecovery.Refused -> "Shell launch refused" + (recovery.reason?.let { " · $it" } ?: "")
+                        is SourceShellRecovery.Ended -> "The recovered shell has ended" + (recovery.reason?.let { " · $it" } ?: "")
+                        else -> "Historical shell launch. The original host authority changed."
+                    }
+                    notificationFailure(message)
+                }
+            }
+        }
+    }
+
     private fun rememberedShellLaunch(source: LifecycleLiveTarget): SourceShellLaunch? =
         shellLaunchKeys.getString(source.encodeLifecycleReference(), null)?.let(LifecycleOperationKey::parse)
             ?.let { SourceShellLaunch(source, it) }
@@ -2012,6 +2079,7 @@ internal class SkidbladnirController(
 
     /** A newer local choice or notification owns navigation, including while the fleet starts. */
     fun claimNavigation() {
+        dashboardShellOpen = null
         composerEntry.cancelLink()
         val previous = sessionOpen
         sessionOpen = null

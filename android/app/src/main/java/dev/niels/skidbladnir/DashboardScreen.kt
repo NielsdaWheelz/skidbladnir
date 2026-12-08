@@ -137,6 +137,16 @@ internal fun DashboardScreen(
             )
 
             state.notice?.let { NoticePanel(tone = NoticeTone.Failure, body = it) }
+            for (launch in controller.dashboardShellLaunches()) {
+                val host = launch.source.address.host
+                val checking = controller.checkingDashboardShell(launch)
+                NoticePanel(tone = NoticeTone.Armed, body = "Saved shell launch · ${controller.machineLabel(host)}", actions = {
+                    TextButton(
+                        enabled = !checking && machines.any { it.machine.handle == host && it.canMutate },
+                        onClick = { controller.checkDashboardShell(launch) },
+                    ) { Text(if (checking) "Checking shell launch…" else "Check shell launch") }
+                })
+            }
             for (draft in controller.savedComposers) {
                 val target = draft.composerPage?.target ?: continue
                 val host = controller.machineLabel(draft.pane.lifetime.machine)
