@@ -1601,7 +1601,7 @@ internal class SkidbladnirController(
                 surface = ForgeSurface.Form,
             ),
         )
-        machines.mutate(handle, Reservation.Inventory, call = {
+        machines.mutate(handle, if (historicalShare) Reservation.None else Reservation.Inventory, call = {
             GatewayClient.executeLifecycleLaunch(it, authority, launchKey, submission, observe = forge.launchId != null, placement, parentCredential)
         }, beforeAccessLoss = { failure ->
             if (forge.launchId == null && gatewayRefusedBeforeDispatch(failure)) {
@@ -1612,7 +1612,7 @@ internal class SkidbladnirController(
                 }
             }
         }) { _, result ->
-            machines.refresh(handle)
+            if (!historicalShare) machines.refresh(handle)
             val active = (state as? SkidbladnirUiState.Dashboard)?.forge ?: return@mutate
             if (!active.pending || active.form !== forge.form) return@mutate
             when (result) {
