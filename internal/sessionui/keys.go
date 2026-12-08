@@ -410,7 +410,16 @@ func (m *model) tableKeys() []key {
 			},
 			act: func(m *model) tea.Cmd {
 				row := m.selectedRow()
-				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label)
+				ref := row.Session.Ref.Reference
+				for _, target := range row.Session.LiveTargets {
+					if raw, native := fleetclient.RawTerminalForLive(target); native && raw.Reference.SessionEqual(ref) && raw.PaneID == ref.PaneID {
+						return m.execute(fleetclient.Request{Operation: "shell", Ref: ref, ShellSource: &target}, row.Session.Name+" on "+row.Label)
+					}
+				}
+				if target, ok := row.Session.ManagedLiveTarget(); ok {
+					return m.execute(fleetclient.Request{Operation: "shell", Ref: ref, ShellSource: &target}, row.Session.Name+" on "+row.Label)
+				}
+				return m.execute(fleetclient.Request{Operation: "shell", Ref: ref}, row.Session.Name+" on "+row.Label)
 			}},
 		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
 		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},

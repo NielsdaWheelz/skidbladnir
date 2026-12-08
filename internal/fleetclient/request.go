@@ -81,6 +81,7 @@ type Request struct {
 	Machine          string
 	MachineID        machine.Handle // start by captured identity
 	LiveParent       *api.LiveTarget
+	ShellSource      *api.LiveTarget
 	Parent           *api.SessionRef // exact selection, independent of pane
 	ParentEdit       *api.ParentEdit
 	ParentGrant      *api.ParentGrant

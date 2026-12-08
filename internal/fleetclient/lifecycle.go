@@ -83,6 +83,25 @@ func (c *Client) GetLifecycleLaunch(ctx context.Context, caps api.HostCapabiliti
 	return reply, err
 }
 
+// ShellFrom issues one launch or reads the original launch when given its key.
+func (c *Client) ShellFrom(ctx context.Context, source api.LiveTarget, key api.OperationKey) (api.OperationKey, api.LifecycleLaunchReceipt, error) {
+	if key.Valid() {
+		caps := api.HostCapabilities{Host: source.Address.Host, Enrollment: source.Address.Enrollment}
+		receipt, err := c.GetLifecycleLaunch(ctx, caps, key)
+		return key, receipt, err
+	}
+	caps, err := c.LifecycleCapabilities(ctx, source.Address.Host)
+	if err != nil {
+		return key, api.LifecycleLaunchReceipt{}, err
+	}
+	if caps.Enrollment != source.Address.Enrollment {
+		return key, api.LifecycleLaunchReceipt{}, Failed("machine_enrollment_changed", "not_sent").Error
+	}
+	key = api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
+	receipt, err := c.PutLifecycleLaunch(ctx, caps, key, api.ShellFromCreate{Source: source})
+	return key, receipt, err
+}
+
 func matchingLifecycleLaunch(reply api.LifecycleLaunchReceipt, caps api.HostCapabilities, key api.OperationKey) bool {
 	if reply.Operation != key {
 		return false

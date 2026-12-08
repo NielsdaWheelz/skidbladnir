@@ -331,8 +331,9 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   launch id, grant with that same id, then separately start with that id.
   observe reads the original grant by id without granting consent.
 `},
-	{"shell", `skid shell HANDLE
-  new terminal here: creates a terminal on the session's machine, in its
+	{"shell", `skid shell REF [--json]
+skid shell REF --observe --id OPERATION_KEY [--json]
+  creates a terminal on the session's machine, in its
   current directory and group; refused for an ssh or mosh foreground.
 `},
 	{"group", `skid group HANDLE (--set LABEL | --clear)
@@ -1135,8 +1136,8 @@ func parse(args []string) (command, error) {
 		request.Parent = &exact
 	}
 	_, scopedID := api.ParseOperationKey(request.ID)
-	closeObservation := operation == "close" && request.Observe && scopedID && !request.TerminalOnly
-	if values.has("--id") && !closeObservation && (!api.ValidUUID(request.ID) && !(operation == "start" && scopedID) ||
+	liveObservation := (operation == "close" || operation == "shell") && request.Observe && scopedID && !request.TerminalOnly
+	if values.has("--id") && !liveObservation && (!api.ValidUUID(request.ID) && !(operation == "start" && scopedID) ||
 		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read" && operation != "pull-requests") {
 		return result, invalid
 	}
@@ -1318,10 +1319,11 @@ func parse(args []string) (command, error) {
 		request.ReplyTo = ref
 	}
 	argument := values["--ref"]
-	if argument == "" && (operation == "enter" || operation == "close") && strings.HasPrefix(request.Handle, "s2.") {
+	usesLiveTarget := operation == "enter" || operation == "close" || operation == "shell"
+	if argument == "" && usesLiveTarget && strings.HasPrefix(request.Handle, "s2.") {
 		argument, request.Handle = request.Handle, ""
 	}
-	if strings.HasPrefix(argument, "s2.") && (operation == "enter" || operation == "close") {
+	if strings.HasPrefix(argument, "s2.") && usesLiveTarget {
 		ref, err := api.DecodeLifecycleReference(argument)
 		target, ok := ref.(api.LiveTarget)
 		if err != nil || !ok || request.Machine != "" || request.Handle != "" {
@@ -1339,7 +1341,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 	}
-	if (operation == "enter" || operation == "close") && result.live == nil {
+	if usesLiveTarget && result.live == nil {
 		return result, errors.New("select the session again using its current reference")
 	}
 	if request.ResumeFrom != "" && operation != "start" {
@@ -1650,6 +1652,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	parsed.machines = client.Machines()
 	if parsed.live != nil {
 		stopStatus()
+		if parsed.request.Operation == "shell" {
+			return lifecycleCLIshell(ctx, client, parsed, stdout, stderr)
+		}
 		if parsed.request.Operation == "enter" {
 			if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok && parsed.shellPane == "" {
 				return enterRawTerminal(ctx, client, raw, stdin.(*os.File), stdout.(*os.File), stderr)

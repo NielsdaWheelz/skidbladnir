@@ -11,6 +11,21 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
+func lifecycleCLIshell(ctx context.Context, client *fleetclient.Client, command command, stdout, stderr io.Writer) int {
+	if !command.json {
+		fmt.Fprintln(stderr, "checking shell")
+	}
+	ctx, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+	defer cancel()
+	prior, _ := api.ParseOperationKey(command.request.ID)
+	key, receipt, err := client.ShellFrom(ctx, *command.live, prior)
+	operation := ""
+	if key.Valid() {
+		operation = key.String()
+	}
+	return lifecycleCLIreply(command, stdout, stderr, receipt.Phase == api.LaunchOpened, receipt, operation, err)
+}
+
 func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command command, stdin io.Reader, stdout, stderr io.Writer) int {
 	target := *command.live
 	if !command.json {
@@ -65,7 +80,9 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 		message = failure.Error()
 	}
 	if launch, valid := value.(api.LifecycleLaunchReceipt); valid {
-		message = launch.Reason
+		if failure == nil {
+			message = launch.Reason
+		}
 		if launch.Target != nil {
 			reference, _ = api.EncodeLifecycleReference(*launch.Target)
 		}

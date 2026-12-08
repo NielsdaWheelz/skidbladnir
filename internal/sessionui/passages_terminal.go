@@ -247,10 +247,11 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 			if d.row < len(d.choices) {
 				return p.visitShell(d.choices[d.row])
 			}
+			source := p.live
 			d.mode = "loading"
 			return func() tea.Msg {
 				event := passageTerminalEvent{view: p, drawer: d}
-				res := p.client.Execute(d.ctx, fleetclient.Request{Operation: "shell", Ref: p.ref})
+				res := p.client.Execute(d.ctx, fleetclient.Request{Operation: "shell", Ref: p.ref, ShellSource: source})
 				if !res.OK {
 					event.err = res.Error
 					return event

@@ -180,6 +180,26 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			return client.startManaged(ctx, request)
 		}
 		return client.startTerminal(ctx, request)
+	case "shell":
+		if request.ShellSource == nil {
+			return Failed("SessionIdentityMismatch", "not_sent")
+		}
+		key, receipt, err := client.ShellFrom(ctx, *request.ShellSource, api.OperationKey{})
+		if receipt.Phase == api.LaunchOpened && err == nil {
+			return success(ObservedLifecycleLaunch(*receipt.Target, "", "", ""))
+		}
+		result := reviewFailure(err)
+		if err == nil {
+			result = Failed("launch_unresolved", "unknown")
+			if receipt.Phase == api.LaunchRefused || receipt.Phase == api.LaunchCanceled {
+				result = Failed("launch_refused", "not_sent")
+			}
+			result.Error.Message = receipt.Reason
+		}
+		if key.Valid() {
+			result.Error.ActionID = key.String()
+		}
+		return result
 	case "close":
 		plan, failure := client.previewClose(ctx, request)
 		if failure != nil {
@@ -278,7 +298,6 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		body["group"] = request.Group.String()
 	case operation == "rename":
 		body["expectedNaming"], body["naming"] = request.ExpectedNaming, request.Naming
-	case operation == "shell":
 	default: // operations on the exact selected pane
 		body["paneId"] = ref.PaneID
 		if ref.Root != "" {
@@ -744,7 +763,6 @@ var routes = map[string]wireRoute{
 	"terminal_close":       {http.MethodDelete, "/v1/sessions/{id}", true, http.StatusNoContent},
 	"rename":               {http.MethodPatch, "/v1/sessions/{id}", true, http.StatusNoContent},
 	"group":                {http.MethodPut, "/v1/sessions/{id}/group", true, http.StatusNoContent},
-	"shell":                {http.MethodPost, "/v1/sessions/{id}/shell", true, http.StatusCreated},
 	"start":                {http.MethodPost, "/v1/sessions", true, http.StatusCreated},
 }
 
@@ -897,7 +915,7 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 		}
 		failure.ReviewEditor = &editor
 	}
-	if target := envelope.Target; target != nil && (operation == "start" || operation == "shell") {
+	if target := envelope.Target; target != nil && operation == "start" {
 		ref := Reference{Machine: machine, ConversationID: target.ConversationID, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 		if !ref.valid() {
 			return nil
