@@ -619,7 +619,10 @@ internal fun CloseConfirmation(
                     state.pending -> "$verb in progress…"
                     state.operation != null -> "closure unconfirmed · check the original close"
                     !actionAdmissible -> "${state.machine.label.text} inventory is not fresh. cancel and check again."
-                    else -> closeConsequence(state.plan != null || state.target.session.agent?.provider == AgentProvider.Codex)
+                    else -> closeConsequence(
+                        codex = state.plan != null || state.target.session.agent?.provider == AgentProvider.Codex,
+                        native = state.exact.target.binding !is LifecycleBinding.Managed,
+                    )
                 })
                 if (state.plan != null && state.plan.members.size > 1) {
                     state.planLabels.forEach { name -> Text(name, fontFamily = NidavellirType.Data) }

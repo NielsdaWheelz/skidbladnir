@@ -6,10 +6,12 @@ One confirmed parent and child, each on its own host. Both displayed occupant
 generations are 1. A second birth under the parent is outside that consent.
 Unadmitted or undelivered control messages stutter. A runtime guard refusal
 records a definite pre-effect result. "applied" awaits a durable close receipt.
+Exact terminal exit can hide that generation's row without proving provider
+exit. The writer remains held and the family waits for full proof.
 Consent and the decision survive the root restart. The client has no
 execution step after consent. No clocks or delivery fairness.
 *)
-CONSTANT RequireAllPrepared
+CONSTANTS RequireAllPrepared, AdvanceOnTerminalOnly
 P == "parent"
 C == "child"
 Hosts == {P, C}
@@ -20,7 +22,8 @@ vars == <<consent, attempt, committed, host, admission, birth>>
 Init ==
     /\ consent = "unconfirmed" /\ attempt = 1 /\ committed = FALSE
     /\ host = [h \in Hosts |-> [fence |-> 0, cancelledOld |-> FALSE,
-            phase |-> "ready", live |-> 1, killed |-> 0]]
+            phase |-> "ready", live |-> 1, killed |-> 0,
+            row |-> TRUE, writerHeld |-> TRUE, providerProof |-> FALSE]]
     /\ admission = "open" /\ birth = "unseen"
 
 Confirm ==
@@ -78,6 +81,7 @@ Commit ==
 Dispatch(h) ==
     /\ committed /\ host[h].fence = attempt /\ host[h].phase = "ready"
     /\ h = C \/ host[C].phase = "closed"
+          \/ (AdvanceOnTerminalOnly /\ host[C].phase = "terminal_only")
     /\ host' = [host EXCEPT ![h].phase = "intent"]
     /\ UNCHANGED <<consent, attempt, committed, admission, birth>>
 
@@ -98,9 +102,23 @@ RefuseChanged(h) ==
     /\ host' = [host EXCEPT ![h].phase = "refused"]
     /\ UNCHANGED <<consent, attempt, committed, admission, birth>>
 
-RecordReply(h) ==
+RecordTerminalOnly(h) ==
     /\ host[h].phase \in {"applied", "unknown", "absent"} /\ host[h].killed = 1
-    /\ host' = [host EXCEPT ![h].phase = "closed"]
+    /\ ~host[h].providerProof
+    /\ host' = [host EXCEPT ![h].phase = "terminal_only", ![h].row = FALSE]
+    /\ UNCHANGED <<consent, attempt, committed, admission, birth>>
+
+ObserveProviderExit(h) ==
+    /\ host[h].phase \in {"applied", "unknown", "absent", "terminal_only"}
+    /\ host[h].killed = 1 /\ ~host[h].providerProof
+    /\ host' = [host EXCEPT ![h].providerProof = TRUE]
+    /\ UNCHANGED <<consent, attempt, committed, admission, birth>>
+
+RecordReply(h) ==
+    /\ host[h].phase \in {"applied", "unknown", "absent", "terminal_only"}
+    /\ host[h].providerProof
+    /\ host' = [host EXCEPT ![h].phase = "closed", ![h].row = FALSE,
+                            ![h].writerHeld = FALSE]
     /\ UNCHANGED <<consent, attempt, committed, admission, birth>>
 
 Crash(h) ==
@@ -136,6 +154,7 @@ Next ==
     \/ \E h \in Hosts :
         (\E i \in 1..attempt : Prepare(h, i)) \/ AbortOld(h) \/ Dispatch(h)
         \/ Kill(h) \/ RefuseChanged(h) \/ RecordReply(h) \/ Crash(h) \/ ObserveAbsence(h)
+        \/ RecordTerminalOnly(h) \/ ObserveProviderExit(h)
         \/ ExternalLoss(h) \/ Replace(h) \/ RestoreOld(h)
 
 Spec == Init /\ [][Next]_vars
@@ -149,7 +168,12 @@ Cancellation == /\ admission = "cancelled" => birth = "aborted"
                 /\ \A h \in Hosts : host[h].cancelledOld => host[h].fence # 1
 ExactReceipt == \A h \in Hosts :
     /\ host[h].killed \in {0, 1}
-    /\ host[h].phase = "closed" => host[h].killed = 1
+    /\ host[h].phase = "closed" => host[h].killed = 1 /\ host[h].providerProof
     /\ host[h].phase = "refused" => host[h].killed = 0 /\ host[h].live # 1
+TerminalOnlyHidesRow == \A h \in Hosts :
+    host[h].phase = "terminal_only" => host[h].killed = 1 /\ ~host[h].row
+WriterHeldUntilClosed == \A h \in Hosts :
+    /\ host[h].writerHeld <=> host[h].phase # "closed"
+    /\ host[h].phase = "closed" => ~host[h].row
 NoResurrection == \A h \in Hosts : host[h].killed = 1 => host[h].live # 1
 =============================================================================

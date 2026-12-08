@@ -353,6 +353,7 @@ skid close REF --id OPERATION_KEY --observe
   stops and closes the selected session. saved history stays. unfinished work
   may be lost and external jobs may continue. closing on affected codex builds
   can also stop an unrelated program. --terminal-only closes without an interrupt.
+  native close acts on the selected terminal's current foreground.
   closing named descendants needs a separate interactive confirmation.
   --observe reads the original receipt. use the exact reference from skid list.
 `},

@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import json
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -108,7 +109,7 @@ def session_client(
     prompt_suggestions: bool | None = None,
 ):
     """Use the pinned SDK transport with Skid's native control handlers."""
-    from claude_agent_sdk import ClaudeSDKClient
+    from claude_agent_sdk import ClaudeSDKClient, ClaudeSDKError
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
     class SessionTransport(SubprocessCLITransport):
@@ -208,12 +209,15 @@ def session_client(
     transport = SessionTransport("", native)
 
     class SessionClient(ClaudeSDKClient):
-        async def close_selected_process(self) -> bool:
+        async def close_selected_process(self, *, interrupt: bool) -> bool:
             process = transport._process
             if process is None:
                 return False
             try:
                 async with asyncio.timeout(2):
+                    if interrupt:
+                        with suppress(ClaudeSDKError):
+                            await self.interrupt()
                     await transport.end_input()
                     await process.wait()
             except TimeoutError:

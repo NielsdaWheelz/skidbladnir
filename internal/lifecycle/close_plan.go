@@ -220,7 +220,7 @@ func (s *CloseService) finishMember(ctx context.Context, q api.CloseParticipant,
 		if err != nil {
 			return err
 		}
-		if current.Phase == "closed" || current.Phase == "refused" || current.Effect != nil && *current.Effect == effect {
+		if current.Phase == "closed" || current.Phase == "refused" || !newCloseEvidence(current.Effect, effect) {
 			r = current
 			return nil
 		}

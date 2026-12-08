@@ -175,7 +175,7 @@ func (m *model) finishCloseReview(msg closeReviewFinished) tea.Cmd {
 	if err := errors.Join(m.inputTTY.restore(), result.RestoreErr); err != nil {
 		if result.Effect.Valid() {
 			state := "close receipt available"
-			if ProvedCloseReview(result) {
+			if result.Receipt.Closed() {
 				state = "close proved"
 			}
 			fmt.Fprintf(m.inputTTY.output, "\r\n%s · check %s\r\n", state, result.Effect)
@@ -193,7 +193,7 @@ func (m *model) finishCloseReview(msg closeReviewFinished) tea.Cmd {
 		}
 		return cmd
 	}
-	return m.onExactClose(exactCloseMsg{dialog: d, result: result.Receipt, err: result.Err})
+	return m.onExactClose(exactCloseMsg{dialog: d, receipt: result.Receipt, err: result.Err})
 }
 
 func (m *model) branchKeys() []key {

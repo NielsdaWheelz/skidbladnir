@@ -5,10 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -165,89 +163,6 @@ func (c *Client) LifecycleParentStatus(ctx context.Context, a api.ChildAdmission
 
 func parentAdmissionPath(a api.ChildAdmission) string {
 	return "/v2/instances/" + string(a.Parent.Address.Instance) + "/admissions/" + a.ID
-}
-
-// ProvedClose admits only a positive exact-target result from the effect owner.
-func ProvedClose(effect *api.CloseEffect, requireWriter bool) bool {
-	return effect != nil && effect.Phase == api.EffectClosed && effect.ExitProof != "" &&
-		(effect.Writer == "provider_released" || !requireWriter && effect.Terminal == "closed")
-}
-
-// PreviewClose cannot dispatch an effect. Only its exact, rooted plan is safe
-// to present for confirmation, including when several members share a name.
-func (c *Client) PreviewClose(ctx context.Context, target api.LiveTarget, key api.OperationKey, mode string, runAs api.CloseAuthority) (*api.ClosePlan, error) {
-	r, err := c.LifecycleClose(ctx, target.Address, key, api.CloseCommand{Kind: "preview", Target: &target, Mode: mode, RunAs: runAs})
-	if err != nil {
-		return nil, err
-	}
-	if r.Phase == api.CloseRefused && r.Reason != "" {
-		return nil, fmt.Errorf("close preview unavailable · %s", strings.ReplaceAll(r.Reason, "_", " "))
-	}
-	p := r.Plan
-	changed := errors.New("close preview changed · review again")
-	if r.Historical || r.Phase != api.CloseNeedsConfirmation || p == nil || p.ID != key.ID || p.RunAs != runAs || len(p.Members) == 0 || p.Members[0].Incarnation != key.Incarnation || p.Members[0].Mode != mode {
-		return nil, changed
-	}
-	digest, err := p.ScopeDigest()
-	if err != nil || p.Digest != digest {
-		return nil, changed
-	}
-	expected := []api.LiveTarget{target}
-	seen := map[api.LiveAddress]bool{target.Address: true}
-	for i, m := range p.Members {
-		if i >= len(expected) || m.Target != expected[i] || m.Revision < 0 || !api.ValidUUID(string(m.Incarnation)) {
-			return nil, changed
-		}
-		if _, managed := m.Target.Binding.(api.ManagedBinding); managed {
-			if m.Mode != "managed" {
-				return nil, changed
-			}
-		} else if mode == "terminal" && m.Mode != "terminal" || mode != "terminal" && m.Mode != "interrupt" {
-			return nil, changed
-		}
-		for _, child := range m.Children {
-			if seen[child.Address] {
-				return nil, changed
-			}
-			seen[child.Address] = true
-			expected = append(expected, child)
-		}
-	}
-	if len(expected) != len(p.Members) {
-		return nil, changed
-	}
-	return p, nil
-}
-
-func (c *Client) LifecycleClose(ctx context.Context, dest api.LiveAddress, key api.OperationKey, command api.CloseCommand) (api.LifecycleCloseResult, error) {
-	r, err := lifecycleJSON[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodPut,
-		"/v2/closes/"+key.String(), command)
-	if err == nil && r.Root == dest {
-		return r, nil
-	}
-	if err == nil {
-		err = Failed("close_receipt_target_changed", "unknown").Error
-	}
-	if failure, ok := errors.AsType[*Failure](err); ok {
-		// A conflict may point at an existing successful operation with a
-		// different command. Its receipt cannot accept this submission.
-		if failure.Dispatch == "not_sent" || failure.fromGateway && (failure.Code == "LifecycleConflict" || failure.Code == "OperationNotOwned") {
-			return r, err
-		}
-	}
-	checked, observeErr := c.ObserveLifecycleClose(ctx, dest, key)
-	if observeErr != nil {
-		return checked, errors.Join(err, observeErr)
-	}
-	return checked, nil
-}
-
-func (c *Client) ObserveLifecycleClose(ctx context.Context, dest api.LiveAddress, key api.OperationKey) (api.LifecycleCloseResult, error) {
-	r, err := lifecycleCall[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodGet, "/v2/closes/"+key.String(), nil)
-	if err == nil && r.Root != dest {
-		return api.LifecycleCloseResult{}, errors.New("this operation belongs to another session")
-	}
-	return r, err
 }
 
 // PutCloseParticipant carries a host-owned branch decision to one participant.
