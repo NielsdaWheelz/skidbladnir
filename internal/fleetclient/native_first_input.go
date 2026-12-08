@@ -67,6 +67,7 @@ func (c *Client) sendNativeFirstInput(ctx context.Context, birth ManagedLaunch, 
 			value.Prompt = "unknown"
 			return success(value)
 		}
+		value.FirstInput = &receipt
 		switch receipt.State {
 		case api.NativeInputAccepted:
 			value.Prompt = "accepted"
@@ -78,6 +79,11 @@ func (c *Client) sendNativeFirstInput(ctx context.Context, birth ManagedLaunch, 
 		case api.NativeInputUnresolved:
 			// Archive proof can arrive later. From now on observe only.
 			body, value.Prompt = nil, "unknown"
+			if receipt.Reason != "" {
+				value.Failure = Failed("native_first_input_unresolved", "unknown").Error
+				value.Failure.Message = receipt.Reason
+				return success(value)
+			}
 		case api.NativeInputWaiting:
 			// Readiness may be retried with the original bytes before contact.
 		default:

@@ -2130,6 +2130,10 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				fmt.Fprintln(stderr, "initial input readiness was not observed within the remaining launch budget")
 			case "launch_refused", "native_first_input_refused":
 				fmt.Fprintln(stderr, displaytext.SingleLine(cmp.Or(failure.Message, value.LaunchReason, "the host refused the request")))
+			case "native_first_input_unresolved":
+				if failure.Message != "" {
+					fmt.Fprintln(stderr, displaytext.SingleLine(failure.Message))
+				}
 			case "launch_unresolved":
 				if value.NativeArchiveRestored {
 					fmt.Fprintln(stderr, failure.Message)
