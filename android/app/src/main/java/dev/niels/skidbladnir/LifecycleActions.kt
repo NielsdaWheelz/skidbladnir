@@ -22,6 +22,32 @@ import kotlinx.serialization.json.put
 
 internal data class SourceShellLaunch(val source: LifecycleLiveTarget, val key: LifecycleOperationKey)
 
+private suspend fun <Receipt> shellReceipt(
+    command: String, observe: Boolean, retryUnobserved: Boolean,
+    resumePending: (Receipt) -> Boolean = { false },
+    request: suspend (String?) -> GatewayResult<Receipt>,
+): GatewayResult<Receipt> {
+    fun unconfirmed(failure: GatewayFailure) = GatewayResult.Failure(gatewayApiFailure(
+        "ShellOperationUnconfirmed", gatewayFailureMessage(failure), MutationDispatch.Unknown))
+    suspend fun replay(): GatewayResult<Receipt> = when (val retried = request(command)) {
+        is GatewayResult.Success -> retried
+        is GatewayResult.Failure -> unconfirmed(retried.failure)
+    }
+    val result = request(command.takeUnless { observe })
+    if (observe && retryUnobserved && result is GatewayResult.Success && resumePending(result.value)) return replay()
+    val failure = (result as? GatewayResult.Failure)?.failure ?: return result
+    return when {
+        observe && retryUnobserved && failure is GatewayFailure.Api &&
+            failure.wireCode == "OperationUnobserved" && failure.httpStatus == 404 -> replay()
+        !observe && !gatewayRefusedBeforeDispatch(failure) -> when (val checked = request(null)) {
+            is GatewayResult.Success -> checked
+            is GatewayResult.Failure -> unconfirmed(checked.failure)
+        }
+        observe -> unconfirmed(failure)
+        else -> result
+    }
+}
+
 internal suspend fun GatewayClient.launchShellFrom(
     credential: MachineCredential, launch: SourceShellLaunch, observe: Boolean, retryUnobserved: Boolean,
 ): GatewayResult<LifecycleLiveTarget> {
@@ -47,21 +73,11 @@ internal suspend fun GatewayClient.launchShellFrom(
         listOfNotNull(message, "check shell launch $key").joinToString(" · "), MutationDispatch.Unknown))
     if (source.address.host != credential.machine.handle) return GatewayResult.Failure(gatewayApiFailure(
         "MachineIdentityMismatch", "Shell launch host changed", MutationDispatch.NotSent))
-    var result = if (observe) receipt(null) else receipt(command)
-    if (observe && retryUnobserved && (result as? GatewayResult.Failure)?.failure.let {
-            it is GatewayFailure.Api && it.wireCode == "OperationUnobserved" && it.httpStatus == 404
-        }
-    ) {
-        // A missing receipt can race the original PUT. Reuse its exact key and command.
-        result = receipt(command)
-        if (result is GatewayResult.Failure && gatewayRefusedBeforeDispatch(result.failure)) return result
-    } else if (!observe && result is GatewayResult.Failure) {
-        if (gatewayRefusedBeforeDispatch(result.failure)) return result
-        result = receipt(null)
-    }
+    val result = shellReceipt(command, observe, retryUnobserved, request = ::receipt)
     val launchReceipt = when (result) {
         is GatewayResult.Success -> result.value
-        is GatewayResult.Failure -> return unresolved(gatewayFailureMessage(result.failure))
+        is GatewayResult.Failure -> return if (gatewayRefusedBeforeDispatch(result.failure)) result
+            else unresolved(gatewayFailureMessage(result.failure))
     }
     return when (launchReceipt.phase) {
         "opened" -> launchReceipt.target?.let { GatewayResult.Success(it) } ?: unresolved("Shell launch has no open target")
@@ -192,27 +208,45 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
 
 internal sealed interface ReviewedShell {
     data class Sent(val session: TmuxSession) : ReviewedShell
-    data class AwaitingBirth(val operation: LifecycleOperationKey, val phase: String, val reason: String?) : ReviewedShell
+    data class Status(val input: String, val birth: String?, val reason: String?, val historical: Boolean,
+        val terminal: TmuxSession? = null, val paused: Boolean = false) : ReviewedShell
 }
 
+@Serializable private data class ReviewedShellReceipt(
+    val operation: LifecycleOperationKey, val birth: LifecycleLaunchReceipt? = null,
+    val input: String, val reason: String? = null, val historical: Boolean = false, val paused: Boolean = false,
+)
+
 internal suspend fun GatewayClient.runReviewedShell(
-    credential: MachineCredential, authority: LifecycleAuthority, source: SessionLifetime, run: ReviewShellRun,
+    credential: MachineCredential, source: LifecycleLiveTarget, run: ReviewShellRun,
+    key: LifecycleOperationKey, observe: Boolean, retryUnobserved: Boolean,
 ): GatewayResult<ReviewedShell> {
-    if (source.machine != authority.host || credential.machine.handle != authority.host) {
+    if (source.address.host != credential.machine.handle || source.binding !is LifecycleBinding.Managed) {
         return GatewayResult.Failure(gatewayApiFailure("MachineIdentityMismatch", "The shell host changed.", MutationDispatch.NotSent))
     }
-    return call(credential, "POST", listOf("v1", "reviews", source.reviewHandle, "shell-blocks"),
-        productJson.encodeToString(ReviewShellRun.serializer(), run), 201, { raw ->
-            val target = productJson.decodeFromString<LifecycleLiveTarget>(raw)
-            require(target.address.host == authority.host && target.address.enrollment == authority.enrollment &&
-                target.binding is LifecycleBinding.Owned)
-            val terminal = requireNotNull(currentDisplay(LifecycleCurrentRow(target, "terminal", workspace = run.block.checkout)))
-            ReviewedShell.Sent(terminal.copy(lifecycleTargets = listOf(target)))
-        }, callTimeoutMillis = AGENT_CALL_TIMEOUT_MILLIS, alternateResponse = 202 to { raw ->
-            val receipt = productJson.decodeFromString<LifecycleLaunchReceipt>(raw)
-            require(receipt.target == null && receipt.phase in setOf("reserved", "dispatching", "canceled", "refused", "partial", "ended", "unresolved"))
-            ReviewedShell.AwaitingBirth(receipt.operation, receipt.phase, receipt.reason)
-        })
+    val route = listOf("v2", "review-shells", key.toString())
+    val command = buildJsonObject {
+        put("source", productJson.encodeToJsonElement(LifecycleLiveTarget.serializer(), source))
+        put("run", productJson.encodeToJsonElement(ReviewShellRun.serializer(), run))
+    }.toString()
+    suspend fun receipt(body: String?): GatewayResult<ReviewedShell> =
+        call(credential, if (body == null) "GET" else "PUT", route, body, 200, { raw ->
+            val receipt = productJson.decodeFromString<ReviewedShellReceipt>(raw)
+            require(receipt.operation == key && receipt.input in setOf("pending", "sending", "sent", "refused", "unresolved"))
+            val birth = receipt.birth
+            val target = birth?.target
+            require(birth == null || birth.operation.storeIncarnation == key.storeIncarnation)
+            require(target == null || target.address.host == source.address.host &&
+                target.address.enrollment == source.address.enrollment && target.binding is LifecycleBinding.Owned)
+            val terminal = if (!receipt.historical && !receipt.paused && birth?.phase == "opened") {
+                require(target != null)
+                currentDisplay(LifecycleCurrentRow(target, "terminal", workspace = run.block.checkout))?.copy(lifecycleTargets = listOf(target))
+            } else null
+            if (receipt.input == "sent" && terminal != null) ReviewedShell.Sent(terminal)
+            else ReviewedShell.Status(receipt.input, birth?.phase, receipt.reason ?: birth?.reason, receipt.historical, terminal, receipt.paused)
+        }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
+    return shellReceipt(command, observe, retryUnobserved,
+        resumePending = { it is ReviewedShell.Status && !it.historical && !it.paused && it.input == "pending" }, request = ::receipt)
 }
 
 internal data class LifecycleCloseSelection(val target: LifecycleLiveTarget, val incarnation: String, val mode: String)

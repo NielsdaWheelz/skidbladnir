@@ -21,6 +21,9 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import okio.utf8Size
@@ -284,13 +287,22 @@ internal class SkidbladnirController(
         val lifetime = address.lifetime(parent.machineHandle)
         val childPane = PaneRef(lifetime, address.paneId)
         if (lifetime == parent.lifetime || !childPane.matches(ready)) throw ReviewCallFailure(null, "Side chat target changed · check again")
-        val childReader = reader(childPane)
+        val session = if (receipt.operation == null) awaitSession(lifetime) else {
+            val live = receipt.live ?: throw ReviewCallFailure(null, "Side chat binding unavailable · check again")
+            val binding = live.binding as? LifecycleBinding.Managed
+            val original = parent.lifecycleTarget()
+            if (live.lifecycleLifetime() != lifetime || binding?.conversation != thread || binding.account != account ||
+                binding.epoch != receipt.readyEpoch || live.address.enrollment != original?.address?.enrollment) {
+                throw ReviewCallFailure(null, "Side chat binding changed · check again")
+            }
+            currentDisplay(LifecycleCurrentRow(live, "side chat"))?.copy(lifecycleTargets = listOf(live))
+        }
+        if (session?.managed != true) throw ReviewCallFailure(null, "Side chat target unavailable · check again")
+        val childReader = reader(SessionTarget(parent.machineHandle, session))
         childReader.poll(ReviewConversation(provider, account, thread), fullPage = true)
         val page = childReader.latest
-        val session = awaitSession(lifetime)
         if (!childReader.workCurrent || page?.target != ready || page.epoch != receipt.readyEpoch ||
-            page.environmentId != source.environmentId || session?.managed != true ||
-            conversationTarget?.pane != parent.pane) {
+            page.environmentId != source.environmentId || conversationTarget?.pane != parent.pane) {
             throw ReviewCallFailure(null, "Side chat target unavailable · check again")
         }
         val parentDraft = drafts(parent)
@@ -298,7 +310,9 @@ internal class SkidbladnirController(
         if (conversationTarget?.pane != parent.pane) return
         parentDraft.finishSideChat(receipt)
         if (conversationTarget?.pane == parent.pane) {
-            openTerminal(SessionTarget(parent.machineHandle, session))
+            claimNavigation()
+            enterTerminal(parent.machineHandle, session)
+            if (receipt.operation == null) notificationFailure("Older side chat opened for review · unsent question remains in your draft")
         }
     }
 
@@ -1753,43 +1767,67 @@ internal class SkidbladnirController(
     fun runOutputCommand(target: SessionTarget, run: ReviewShellRun) {
         val source = state as? SkidbladnirUiState.Conversation ?: return
         val reader = reader(target)
+        val handle = target.machineHandle
         if (source.target.pane != target.pane || !reader.workCurrent || reader.latest?.epoch != run.epoch ||
-            reader.latest?.target != run.target || source.shellRun != null || !machines.canMutate(target.machineHandle)) return
-        val authority = machines[target.machineHandle]?.inventory?.lastSnapshot()?.lifecycleAuthority ?: return
+            reader.latest?.target != run.target || source.shellRun != null || !machines.canMutate(handle)) return
+        val exact = source.target.lifecycleTarget() ?: return
+        val writer = exact.binding as? LifecycleBinding.Managed ?: return
+        if (writer.epoch != run.epoch || writer.account != run.target.word("account") || writer.conversation != run.target.word("thread")) return
+        val authority = machines[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority ?: return
+        if (authority.host != handle || exact.address.enrollment != authority.enrollment) return
+        fun ordered(element: JsonElement): JsonElement = when (element) {
+            is JsonObject -> JsonObject(element.toSortedMap().mapValues { ordered(it.value) })
+            is JsonArray -> JsonArray(element.map(::ordered))
+            else -> element
+        }
+        val canonical = run.copy(target = ordered(run.target) as JsonObject)
+        val fingerprint = sha256((exact.encodeLifecycleReference() + "\n" +
+            productJson.encodeToString(ReviewShellRun.serializer(), canonical)).encodeToByteArray())
+        val localKey = "review/$fingerprint"
+        val original = shellLaunchKeys.getString(localKey, null)?.let(LifecycleOperationKey::parse)
+        val key = original ?: LifecycleOperationKey(authority.storeIncarnation, reviewId())
+        val retryUnobserved = authority.storeIncarnation == key.storeIncarnation
         claimNavigation()
-        val pending = source.copy(shellRun = run)
-        state = pending
-        machines.mutate(target.machineHandle, Reservation.Inventory, { credential ->
-            GatewayClient.runReviewedShell(credential, authority, target.lifetime, run)
+        state = source.copy(shellRun = run)
+        machines.mutate(handle, Reservation.None, { credential ->
+            val pinned = original != null || withContext(Dispatchers.IO) {
+                shellLaunchKeys.edit().putString(localKey, key.toString()).commit()
+            }
+            if (pinned) GatewayClient.runReviewedShell(credential, exact, canonical, key, original != null, retryUnobserved)
+            else GatewayResult.Failure(gatewayApiFailure("ShellLaunchKeyUnavailable", "Could not save the shell command key", MutationDispatch.NotSent))
         }) { _, result ->
+            val outcome = (result as? GatewayResult.Success)?.value
+            val failure = (result as? GatewayResult.Failure)?.failure
+            if (outcome is ReviewedShell.Sent || outcome is ReviewedShell.Status && !outcome.historical && !outcome.paused && outcome.input in setOf("refused", "sent") ||
+                original == null && failure != null && gatewayRefusedBeforeDispatch(failure)
+            ) shellLaunchKeys.edit().remove(localKey).apply()
             val active = state as? SkidbladnirUiState.Conversation ?: return@mutate
             if (active.target.lifetime != target.lifetime || active.shellRun !== run) return@mutate
             state = active.copy(shellRun = null)
-            when (result) {
-                is GatewayResult.Success -> when (val outcome = result.value) {
-                    is ReviewedShell.Sent -> enterCreatedTerminal(SessionTarget(target.machineHandle, outcome.session), excerptDestination(target))
-                    is ReviewedShell.AwaitingBirth -> {
-                        val ended = outcome.phase in setOf("canceled", "refused", "ended")
-                        if (ended) machines.settle(target.machineHandle)
-                        val summary = outcome.reason?.takeIf(String::isNotBlank) ?: "Shell " + outcome.phase
-                        reader.notice = "$summary · command not sent · launch " + outcome.operation
-                    }
+            reader.notice = when (outcome) {
+                is ReviewedShell.Sent -> {
+                    enterTerminal(handle, outcome.session, excerptDestination = excerptDestination(target))
+                    null
                 }
-                is GatewayResult.Failure -> {
-                    val failure = result.failure
-                    val key = (failure as? GatewayFailure.Api)?.actionId?.let(LifecycleOperationKey::parse)
-                    reader.notice = when {
-                        key != null -> gatewayFailureMessage(failure) + " · check launch $key"
-                        gatewayRefusedBeforeDispatch(failure) -> {
-                            machines.settle(target.machineHandle)
-                            gatewayFailureMessage(failure)
-                        }
-                        else -> {
-                            machines.fail(target.machineHandle, failure)
-                            "Could not confirm whether the command ran. Inspect Sessions before running it again."
-                        }
+                is ReviewedShell.Status -> {
+                    val summary = outcome.reason ?: "Command ${outcome.input}"
+                    val birth = outcome.birth?.let { "shell $it" }
+                    val check = when {
+                        outcome.historical -> "historical command receipt"
+                        outcome.paused -> "host updating · check this command again"
+                        outcome.input == "unresolved" -> "command outcome unknown · inspect before running again"
+                        outcome.input in setOf("pending", "sending") -> "select the same output action to check"
+                        else -> null
                     }
+                    val message = listOfNotNull(summary, birth, check, key.toString()).joinToString(" · ")
+                    if (outcome.terminal != null && outcome.input in setOf("refused", "unresolved")) {
+                        enterTerminal(handle, outcome.terminal, excerptDestination = excerptDestination(target))
+                        notificationFailure(message)
+                    }
+                    message
                 }
+                null -> listOfNotNull(failure?.let(::gatewayFailureMessage),
+                    "select the same output action to check $key".takeUnless { failure != null && gatewayRefusedBeforeDispatch(failure) }).joinToString(" · ")
             }
         }
     }
@@ -1923,6 +1961,16 @@ internal class SkidbladnirController(
         val session = machine.inventory.observedSession(target.session) ?: return
         claimNavigation()
         enterTerminal(target.machineHandle, session)
+    }
+
+    fun openAsideChild(target: SessionTarget): Boolean {
+        val exact = target.session.managedLiveTarget
+        val machine = machines[target.machineHandle] ?: return false
+        val session = if (exact == null) machine.inventory.observedSession(target.session) ?: return false else target.session
+        if (machine.access != MachineAccess.Ready || exact != null && exact.address.host != target.machineHandle) return false
+        claimNavigation()
+        enterTerminal(target.machineHandle, session)
+        return true
     }
 
     /** A newer local choice or notification owns navigation, including while the fleet starts. */

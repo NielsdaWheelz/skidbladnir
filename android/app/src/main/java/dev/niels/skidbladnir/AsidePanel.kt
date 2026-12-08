@@ -214,7 +214,9 @@ import kotlinx.coroutines.launch
                 }
                 q.status?.let { status ->
                     Text(status, color = Gold)
-                    q.child?.let { child -> TextButton(onClick = { controller.openTerminal(child); onDismiss() }) { Text("Open ${child.session.tmuxName}") } }
+                    q.child?.let { child -> TextButton(onClick = {
+                        if (controller.openAsideChild(child)) onDismiss() else q.status = "Child machine unavailable · check again"
+                    }) { Text("Open ${child.session.tmuxName}") } }
                 }
             }
         }
