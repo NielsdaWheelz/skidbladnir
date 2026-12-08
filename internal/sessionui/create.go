@@ -27,6 +27,7 @@ type createDraft struct {
 	trustOffset int
 	inspection  fleetclient.Ref
 	refusal     string
+	recall      *recallLaunch
 }
 
 type directoryDraftList struct {
@@ -47,7 +48,7 @@ func (paths directoryDraftList) selected() []string {
 }
 
 func (m *model) createWorld() createWorld {
-	return createWorld{m.peers, m.view.label}
+	return createWorld{m.peers, m.view.label, m.createRecall.Directories}
 }
 
 func (m *model) draftPeer() *fleetclient.Peer { return m.createWorld().peer(m.form.machine.Handle) }
@@ -92,6 +93,7 @@ func (m *model) openDraft(form createDraft, seeded bool) tea.Cmd {
 }
 
 func (m *model) seededDraft() tea.Cmd {
+	m.createRecall = readCreateRecall(m.createRecallPath())
 	row := m.selectedRow()
 	session := row.Session
 	form := createForm{machine: fleetclient.Machine{Label: row.Label, Handle: row.Machine},
@@ -236,6 +238,7 @@ func (m *model) submitForm() tea.Cmd {
 	if request.Interface == api.LaunchManaged && m.form.send.hasDraft() {
 		return m.startInitialPrompt(request, false)
 	}
+	m.form.recall = m.captureRecall(request)
 	return m.prepareCreate(request)
 }
 

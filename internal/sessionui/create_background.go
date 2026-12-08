@@ -45,6 +45,7 @@ type launchProgress struct {
 }
 
 type desktopLaunch struct {
+	recall  *recallLaunch
 	draft   launchDraft
 	rows    []launchProgress
 	running []bool
@@ -52,6 +53,7 @@ type desktopLaunch struct {
 }
 
 type launchDraftSaved struct {
+	recall     *recallLaunch
 	draft      launchDraft
 	background bool
 	err        error
@@ -79,7 +81,7 @@ func writeLaunchJSON(path string, value any) error {
 	return privatefile.WriteFile(path, data)
 }
 
-func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt string, files []*fleetclient.ReviewAttachmentFile, background bool) tea.Cmd {
+func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt string, files []*fleetclient.ReviewAttachmentFile, background bool, recall *recallLaunch) tea.Cmd {
 	if m.busy || len(requests) == 0 {
 		return nil
 	}
@@ -146,7 +148,7 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 				}
 			}
 		}
-		return launchDraftSaved{draft, background, err}
+		return launchDraftSaved{recall, draft, background, err}
 	}
 }
 
@@ -197,13 +199,13 @@ func (m *model) recoverDraftLaunches() tea.Cmd {
 	}
 }
 
-func (m *model) addDraftLaunch(d launchDraft, open bool) tea.Cmd {
+func (m *model) addDraftLaunch(d launchDraft, open bool, recall *recallLaunch) tea.Cmd {
 	for _, run := range m.launches {
 		if run.draft.ID == d.ID {
 			return nil
 		}
 	}
-	run := &desktopLaunch{draft: d, rows: make([]launchProgress, len(d.Choices)), running: make([]bool, len(d.Choices)), open: open}
+	run := &desktopLaunch{recall: recall, draft: d, rows: make([]launchProgress, len(d.Choices)), running: make([]bool, len(d.Choices)), open: open}
 	m.launches = append(m.launches, run)
 	return m.advanceDraftLaunch(run)
 }
@@ -416,7 +418,7 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		var cmds []tea.Cmd
 		for _, d := range v.drafts {
-			cmds = append(cmds, m.addDraftLaunch(d, false))
+			cmds = append(cmds, m.addDraftLaunch(d, false, nil))
 		}
 		return tea.Batch(cmds...), true
 	case launchDraftSaved:
@@ -429,13 +431,17 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		m.advanceSubmittedDraft(v.background)
-		return m.addDraftLaunch(v.draft, !v.background), true
+		return m.addDraftLaunch(v.draft, !v.background, v.recall), true
 	case launchUpdated:
 		for _, run := range m.launches {
 			if run.draft.ID != v.id {
 				continue
 			}
 			run.rows[v.index], run.running[v.index] = v.row, false
+			if !v.row.Ref.IsZero() {
+				m.rememberSession(run.recall)
+				run.recall = nil
+			}
 			if !run.draft.Complete && !slices.ContainsFunc(run.rows, func(r launchProgress) bool { return r.State != "sent" && r.State != "created" }) {
 				// Every receipt already owns its target's input. Release the
 				// desktop's file copies and prompt, leaving a small summary.

@@ -92,8 +92,9 @@ type createForm struct {
 }
 
 type createWorld struct {
-	peers     []fleetclient.Peer
-	viewGroup group.Label
+	peers       []fleetclient.Peer
+	viewGroup   group.Label
+	directories map[string]string
 }
 
 func (w createWorld) peer(handle string) *fleetclient.Peer {
@@ -177,6 +178,9 @@ func preferredInterface(p api.Profile, current api.LaunchMode) api.LaunchMode {
 }
 
 func preferredDirectory(w createWorld, handle string) string {
+	if path := w.directories[handle]; path != "" {
+		return path
+	}
 	if paths := knownFolders(w.peer(handle)); len(paths) > 0 {
 		return paths[0]
 	}
@@ -376,6 +380,9 @@ func (f createForm) candidates(w createWorld) []formCandidate {
 			}
 			paths = append(paths[:min(4, len(paths))], "~")
 		} else {
+			if path := w.directories[f.machine.Handle]; path != "" && !slices.Contains(paths, path) {
+				paths = append(paths, path)
+			}
 			for i := range terms {
 				terms[i] = strings.ToLower(terms[i])
 			}

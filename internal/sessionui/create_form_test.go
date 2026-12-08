@@ -26,7 +26,7 @@ func TestCreateFormWalk(t *testing.T) {
 		w := createWorld{peers: []fleetclient.Peer{
 			{Machine: a, Label: "macbook", OK: true, Profiles: []api.Profile{codex, claude}, Sessions: []fleetclient.Session{session}},
 			{Machine: b, Label: "desktop", OK: true, Profiles: []api.Profile{claude}},
-		}}
+		}, directories: map[string]string{a: "/a/foobar"}}
 		f := openCreateForm(w, createForm{machine: fleetclient.Machine{Handle: a, Label: "macbook"}})
 		values := func(f createForm) [formFieldCount]any {
 			return [formFieldCount]any{f.machine, f.agent().profile, f.agent().mode, f.place, f.group, f.parent, f.name, f.activePaths().pending}
