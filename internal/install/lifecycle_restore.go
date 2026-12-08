@@ -250,7 +250,7 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 				return fmt.Errorf("restore peer %s unavailable before publication: %w", h, e)
 			}
 			if p.Capabilities != w.Capabilities || p.Family != w.Family || p.Blocker != "" || !maps.Equal(p.Roster, roster) {
-				return fmt.Errorf("restore peer %s changed since backup (%s); authority retained", h, p.Blocker)
+				return fmt.Errorf("restore peer %s changed since backup (%s); publication held", h, p.Blocker)
 			}
 		}
 		if s != nil {
@@ -354,9 +354,10 @@ func restoreLifecycle(ctx context.Context, d appdir.Directories, local fleet.Loc
 			if p.Capabilities != w.Capabilities || !maps.Equal(p.Roster, roster) || p.Family != w.Family || p.Blocker != "" {
 				return fmt.Errorf("restore peer %s changed or has unsatisfied custody: %s", h, p.Blocker)
 			}
+			// Even a surviving hold from this incarnation belongs to an older
+			// attempt. Its delayed release must not clear the new hold.
 			proposed[h] = p.Epoch + 1
 			if p.Held && p.Recovery == s.Incarnation() {
-				proposed[h] = p.Epoch
 				epochs[h] = p.Epoch
 			}
 		}
