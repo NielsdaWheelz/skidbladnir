@@ -785,6 +785,11 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			// A related launch without the parent's verified mode grant keeps native policy.
 			newPermission = "Supervised"
 		}
+		if capNewThreadPermission(newPermission, manager.settings.Load().newThreadMaxPermission) != newPermission {
+			birth.Receipt.State, birth.Receipt.Reason = "refused", "new_thread_policy_changed"
+			birth.Receipt.Message = "the host tightened access · review new-thread settings"
+			return birth.Receipt, manager.writeBirth(birth)
+		}
 	}
 	selectionID := id
 	if permit.TrustOperation != "" {

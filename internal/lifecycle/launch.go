@@ -89,7 +89,7 @@ func selectCreate(command api.CreateCommand) (launchSelection, error) {
 		}
 		s.options, s.saved, s.admission = c.Options, &c.Saved, c.Placement
 	case api.ExactResumeCreate:
-		if !c.Prior.Valid() {
+		if !c.Prior.Valid() || c.RunAs != nil && !c.RunAs.UsesSelectedLogin() {
 			return s, ErrLaunchCommand
 		}
 		s.original, s.saved = c.Prior, &c.Expected

@@ -1641,7 +1641,6 @@ internal class SkidbladnirController(
                         if (share != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
-                            form = if (failure.wireCode == "new_thread_defaults_changed") it.form.copy(scopedDefaults = null) else it.form,
                             failure = ForgeFailure.Definite(failure), surface = ForgeSurface.Form) }
                     } else {
                         updateForge { it.copy(pending = false,

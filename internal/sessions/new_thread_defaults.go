@@ -43,13 +43,7 @@ func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults,
 		return page, err
 	}
 	page.SupportsClaudeCompactionWindow = true
-	ceiling := api.PermissionLabel(runtime.newThreadMaxPermission)
-	if runtime.newThreadMaxPermission == "supervised" {
-		ceiling = "Supervised"
-	}
-	if ceiling != "" && slices.Index(api.PermissionLabels[:], page.Effective.Permission) > slices.Index(api.PermissionLabels[:], ceiling) {
-		page.Effective.Permission = ceiling
-	}
+	page.Effective.Permission = capNewThreadPermission(page.Effective.Permission, runtime.newThreadMaxPermission)
 	data, err := json.Marshal(struct {
 		Project      string
 		Effective    api.NewThreadPreferences
@@ -60,6 +54,17 @@ func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults,
 	}
 	page.DefaultsRevision = fmt.Sprintf("%x", sha256.Sum256(data))
 	return page, nil
+}
+
+func capNewThreadPermission(permission, maximum string) string {
+	ceiling := api.PermissionLabel(maximum)
+	if maximum == "supervised" {
+		ceiling = "Supervised"
+	}
+	if ceiling != "" && slices.Index(api.PermissionLabels[:], permission) > slices.Index(api.PermissionLabels[:], ceiling) {
+		return ceiling
+	}
+	return permission
 }
 
 func (m *Manager) SetNewThreadDefaults(ctx context.Context, cwd string, prefs api.NewThreadPreferences) error {
