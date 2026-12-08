@@ -1873,8 +1873,8 @@ internal class SkidbladnirController(
             if (dashboardShellOpen != launch || state !is SkidbladnirUiState.Dashboard) return@launch
             dashboardShellOpen = null
             val latest = machines[host]
-            val currentAuthority = (latest?.inventory as? InventoryState.Fresh)?.snapshot?.lifecycleAuthority
-            if (latest?.access != MachineAccess.Ready || currentAuthority != authority ||
+            val currentAuthority = latest?.inventory?.lastSnapshot()?.lifecycleAuthority
+            if (latest?.access != MachineAccess.Ready || currentAuthority != null && currentAuthority != authority ||
                 !sameAuthority(credential, machines.credential(host))
             ) {
                 notificationFailure("Could not confirm shell launch under the original host authority.")
@@ -1887,28 +1887,31 @@ internal class SkidbladnirController(
                     return@launch
                 }
             }
-            val localKey = launch.source.encodeLifecycleReference()
             when (recovery) {
                 is SourceShellRecovery.Opened -> {
-                    val display = requireNotNull(currentDisplay(LifecycleCurrentRow(recovery.target, "terminal")))
+                    val display = currentDisplay(LifecycleCurrentRow(recovery.target, "terminal"))
+                    if (display == null) {
+                        notificationFailure("Could not display the recovered shell.")
+                        return@launch
+                    }
                     enterTerminal(host, display.copy(lifecycleTargets = listOf(recovery.target)))
-                    if (state is SkidbladnirUiState.Terminal) shellLaunchKeys.edit().remove(localKey).apply()
+                    if (state is SkidbladnirUiState.Terminal) forgetShellLaunch(launch)
                 }
                 is SourceShellRecovery.Pending ->
                     notificationFailure("Shell launch pending (${recovery.phase})" + (recovery.reason?.let { " · $it" } ?: ""))
                 SourceShellRecovery.Unobserved ->
-                    notificationFailure("No record of this shell launch yet. Check again to observe the original request.")
+                    notificationFailure("No record of this shell launch yet. Checking reads the original key without retrying the launch.")
                 is SourceShellRecovery.Refused -> {
-                    shellLaunchKeys.edit().remove(localKey).apply()
+                    forgetShellLaunch(launch)
                     notificationFailure("Shell launch refused" + (recovery.reason?.let { " · $it" } ?: ""))
                 }
                 is SourceShellRecovery.Ended -> {
-                    shellLaunchKeys.edit().remove(localKey).apply()
+                    forgetShellLaunch(launch)
                     notificationFailure("The recovered shell has ended" + (recovery.reason?.let { " · $it" } ?: ""))
                 }
                 is SourceShellRecovery.Historical -> {
                     if (recovery.phase in setOf("opened", "refused", "canceled", "ended")) {
-                        shellLaunchKeys.edit().remove(localKey).apply()
+                        forgetShellLaunch(launch)
                     }
                     notificationFailure(if (recovery.phase == null) {
                         "Historical shell launch. The original host enrollment changed."
@@ -1923,6 +1926,12 @@ internal class SkidbladnirController(
     private fun rememberedShellLaunch(source: LifecycleLiveTarget): SourceShellLaunch? =
         shellLaunchKeys.getString(source.encodeLifecycleReference(), null)?.let(LifecycleOperationKey::parse)
             ?.let { SourceShellLaunch(source, it) }
+
+    private fun forgetShellLaunch(launch: SourceShellLaunch) {
+        if (rememberedShellLaunch(launch.source) == launch) {
+            shellLaunchKeys.edit().remove(launch.source.encodeLifecycleReference()).apply()
+        }
+    }
 
     fun discardShellPreparation(page: ShellPagePreparation) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
@@ -1963,7 +1972,7 @@ internal class SkidbladnirController(
             val failure = (result as? GatewayResult.Failure)?.failure
             val refusedOrEnded = failure != null && gatewayRefusedBeforeDispatch(failure) ||
                 (failure as? GatewayFailure.Api)?.wireCode == "ShellLaunchEnded"
-            if (refusedOrEnded) shellLaunchKeys.edit().remove(localKey).apply()
+            if (refusedOrEnded) forgetShellLaunch(launch)
             val current = state as? SkidbladnirUiState.Terminal
             val finished = current?.takeIf { it.shellLaunch == launch }?.copy(
                 shellPending = false, shellLaunch = launch.takeUnless { refusedOrEnded }, stagedShellPage = null,
@@ -1989,7 +1998,7 @@ internal class SkidbladnirController(
                         openedShellPage = current.stagedShellPage?.takeIf { it === page },
                     )
                     if (state === current) state = finished
-                    else if (state is SkidbladnirUiState.Terminal) shellLaunchKeys.edit().remove(localKey).apply()
+                    else if (state is SkidbladnirUiState.Terminal) forgetShellLaunch(launch)
                 }
                 is GatewayResult.Failure -> {
                     state = finished

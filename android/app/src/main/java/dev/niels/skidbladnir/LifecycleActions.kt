@@ -166,13 +166,24 @@ internal suspend fun GatewayClient.observeLostSourceShell(
     val recovery = when (receipt.phase) {
         "opened" -> {
             val target = receipt.target ?: return GatewayResult.Failure(GatewayFailure.Transport)
+            val instance = call(credential, "GET", listOf("v2", "instances", target.address.instance), null, 200, {
+                productJson.decodeFromString<LifecycleLiveTarget>(it).also { currentTarget -> require(currentTarget == target) }
+            }, AGENT_CALL_TIMEOUT_MILLIS)
+            val confirmedTarget = when (instance) {
+                is GatewayResult.Success -> SourceShellRecovery.Opened(instance.value)
+                is GatewayResult.Failure -> {
+                    val failure = instance.failure as? GatewayFailure.Api
+                    if (failure?.wireCode != "InstanceEnded" || failure.httpStatus != 410) return instance
+                    SourceShellRecovery.Ended(failure.message)
+                }
+            }
             when (val confirmed = readParentAuthority(credential)) {
                 is GatewayResult.Failure -> return confirmed
                 is GatewayResult.Success -> if (!launch.matchesAuthority(confirmed.value)) {
                     return GatewayResult.Success(SourceShellRecovery.Historical(receipt.phase, receipt.reason))
                 }
             }
-            SourceShellRecovery.Opened(target)
+            confirmedTarget
         }
         "refused", "canceled" -> SourceShellRecovery.Refused(receipt.reason)
         "ended" -> SourceShellRecovery.Ended(receipt.reason)
