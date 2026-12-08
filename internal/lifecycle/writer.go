@@ -19,7 +19,9 @@ func (s *Store) Writer(ctx context.Context, id api.InstanceID) (api.ReviewConver
 }
 
 // RequireRetiredAppWriter fences fresh saved-history changes against current
-// or unresolved writer custody. The caller holds the host's launch mutex.
+// or unresolved writer custody. The caller holds the host's launch mutex;
+// a later reservation must recheck the saved visit under that same mutex
+// before any writer can be born.
 func (s *Store) RequireRetiredAppWriter(ctx context.Context, conversation string) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

@@ -380,7 +380,6 @@ class Worker:
         self.restart_target = ""
         self.review_changed: dict[str, asyncio.Event] = {}
         self.closed = asyncio.Event()
-        self.parked_archive_inputs: set[str] = set()
         self.retiring: str | None = None
         self.view = self.session.review_view
         self.compaction_changed = asyncio.Event()
@@ -639,8 +638,8 @@ class Worker:
         self, action: str, state: str, *, root: str = "", item: str = "", reason: str = ""
     ) -> None:
         entry = self.inputs.entries[action]
-        if action in self.parked_archive_inputs or (
-            entry["state"] == "interrupted" and entry.get("reason") in ("cancelled_before_dispatch_by_archive", "cancelled_before_dispatch_by_delete")
+        if entry["state"] == "interrupted" and entry.get("reason") in (
+            "cancelled_before_dispatch_by_archive", "cancelled_before_dispatch_by_delete"
         ):
             return
 
@@ -3649,8 +3648,6 @@ class Worker:
                         await self._observe_binding(action)
                         self._track_result(action)
                         response = self.inputs.receipt(entry)
-                        if action in self.parked_archive_inputs and not entry.get("accepted_item"):
-                            response["reason"] = "parent_archive_pending"
                 case {
                     "op": "feedback-save",
                     "session_protocol": protocol,

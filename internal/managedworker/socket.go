@@ -30,9 +30,6 @@ type Request struct {
 	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
-	SettlementSnapshot       *api.SettlementSnapshot     `json:"settlement_snapshot,omitempty"`
-	ArchiveDelegating        bool                        `json:"archive_delegating,omitempty"`
-	ArchiveSides             []ArchiveSide               `json:"archive_sides,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`
 	Interactive              bool                        `json:"interactive,omitempty"`

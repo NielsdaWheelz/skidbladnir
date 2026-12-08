@@ -21,6 +21,13 @@ func (m *Manager) SetAppHistoryWriterGuard(check func(context.Context, string) e
 	m.appHistoryCustody = check
 }
 
+func (m *Manager) requireRetiredAppWriter(ctx context.Context, thread string) error {
+	if m.appHistoryCustody == nil {
+		return ErrRetainedUnavailable
+	}
+	return m.appHistoryCustody(ctx, thread)
+}
+
 func (m *Manager) lifecycleCatalog(ctx context.Context, target map[string]any, out any) error {
 	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "lifecycle": target})
 	if err != nil {
@@ -105,8 +112,8 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 		return api.AppLifecycleReceipt{}, os.ErrNotExist
 	}
 	retires := request.Operation == "archive" || request.Operation == "delete" || request.Operation == "settle"
-	if retires && m.appHistoryCustody != nil {
-		if err := m.appHistoryCustody(ctx, thread); err != nil {
+	if retires {
+		if err := m.requireRetiredAppWriter(ctx, thread); err != nil {
 			return out, err
 		}
 	}
@@ -175,12 +182,10 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 			}
 			target := api.AgentConversation{Provider: bound.Provider, Account: bound.Account, Thread: child}
 			side := managedworker.ArchiveSide{Delegating: delegating[child], Thread: child, Native: bound.Native, Account: bound.Account}
-			if m.appHistoryCustody != nil {
-				if err := m.appHistoryCustody(ctx, child); errors.Is(err, ErrAppLifecycleWriterLive) {
-					side.Blocked = err.Error()
-				} else if err != nil {
-					return out, err
-				}
+			if err := m.requireRetiredAppWriter(ctx, child); errors.Is(err, ErrAppLifecycleWriterLive) {
+				side.Blocked = err.Error()
+			} else if err != nil {
+				return out, err
 			}
 			if present && side.Blocked == "" {
 				live, err := m.liveConversation(ctx, target, nil, "")
@@ -212,7 +217,7 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 	if writer != nil {
 		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request})
 		if err != nil {
-			// A writer may have stopped after durably recording settlement and before its reply.
+			// A writer can lose its reply after durably recording the change.
 			var prior api.AppLifecycleReceipt
 			if m.lifecycleCatalog(ctx, map[string]any{"thread": thread, "id": id}, &prior) == nil && prior.ID == id && prior.Thread == thread {
 				return prior, nil
