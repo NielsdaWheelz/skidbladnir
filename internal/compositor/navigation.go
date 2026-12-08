@@ -30,6 +30,7 @@ const (
 	NavOther
 	NavBlur
 	NavWorkClick
+	NavClose
 )
 
 type NavVerdict uint8

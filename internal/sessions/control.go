@@ -12,13 +12,9 @@ import (
 
 // The terminal target sentinels are tmux's own; consumers keep these names.
 var (
-	ErrTerminalTargetChanged        = tmuxclient.ErrTargetChanged
-	ErrTerminalUnavailable          = tmuxclient.ErrUnavailable
-	ErrTerminalWriteUnknown         = tmuxclient.ErrWriteUnknown
-	ErrSessionDeleteUnknown         = errors.New("session deletion is unknown")
-	ErrManagedCloseUnconfirmed      = errors.New("could not confirm the native stop. the terminal remains open; inspect current work before closing again.")
-	ErrManagedWriterExitUnconfirmed = errors.New("the terminal closed, but the local agent has not confirmed exit. check the saved conversation before reopening.")
-	ErrManagedCloseBlocked          = errors.New("the session cannot close safely. check current work and recent results.")
+	ErrTerminalTargetChanged = tmuxclient.ErrTargetChanged
+	ErrTerminalUnavailable   = tmuxclient.ErrUnavailable
+	ErrTerminalWriteUnknown  = tmuxclient.ErrWriteUnknown
 )
 
 type TerminalTarget struct {
@@ -221,26 +217,6 @@ func (manager *Manager) writableTerminal(ctx context.Context, target TerminalTar
 		return Session{}, ErrTerminalUnavailable
 	}
 	return session, nil
-}
-
-// Recheck before reserving close and again before the irreversible effect.
-func (manager *Manager) closeSurface(ctx context.Context, id, token string) (Session, error) {
-	server, row, err := manager.resolve(ctx, id, token)
-	if err != nil {
-		return Session{}, err
-	}
-	raw, err := manager.tmux.ReadRawPanes(ctx, server)
-	if err != nil {
-		return Session{}, err
-	}
-	current := enrichOwnedSession(server, row, manager.settings.Load(), raw[id])
-	if current.directPID != 0 && !row.SinglePane {
-		return Session{}, newSessionError(ErrorTerminalCloseRequiresSinglePane, "this session contains other panes or windows. close them individually in tmux.")
-	}
-	if current.Open().Kind == "external" {
-		return Session{}, newSessionError(ErrorLaunchOptionsInvalid, "external terminal is observation only")
-	}
-	return current, nil
 }
 
 func sameForeground(left, right Session) bool {

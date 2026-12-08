@@ -27,7 +27,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
-	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"golang.org/x/term"
 )
@@ -349,15 +348,13 @@ skid shell REF --observe --id OPERATION_KEY [--json]
   sets or clears the session's group.
 `},
 	{"close", `skid close REF [--terminal-only] [--use-selected-login]
-skid close REF --id OPERATION_KEY [--observe]
-  closes managed agent sessions and keeps their saved history. already-started
-  external work may continue. ordinary terminals receive an interrupt first;
-  a parent with descendants requires interactive confirmation. for that branch,
-  --json or redirected input/output previews the targets. a single leaf closes.
-  --terminal-only closes without interrupting. closure may leave shared or
-  remote work running. use --use-selected-login for a paired owner agy close.
-  --id continues a previously confirmed branch. --observe only reads a receipt.
-  a preview key has no confirmation and can only be observed.
+skid close REF --id OPERATION_KEY --observe
+  stops and closes the selected session. saved history stays. unfinished work
+  may be lost and external jobs may continue. closing on affected codex builds
+  can also stop an unrelated program. --terminal-only closes without an interrupt.
+  native close acts on the selected terminal's current foreground.
+  closing named descendants needs a separate interactive confirmation.
+  --observe reads the original receipt. use the exact reference from skid list.
 `},
 	{"read", `skid read HANDLE [--max-bytes N]
   bounded rendered terminal text, at most N bytes (1-32768, default 16384).
@@ -567,6 +564,7 @@ func Help(command string) HelpText {
 
 type command struct {
 	live                  *api.LiveTarget
+	closeIncarnation      api.StoreIncarnation
 	request               fleetclient.Request
 	config                string
 	json, stdin, delegate bool
@@ -1373,8 +1371,15 @@ func parse(args []string) (command, error) {
 	argument := values["--ref"]
 	requiresLiveTarget := operation == "enter" || operation == "close" || operation == "shell"
 	acceptsLiveTarget := requiresLiveTarget || slices.Contains([]string{"info", "read", "wait", "send", "text", "keys", "stop", "side-chat"}, operation)
-	if argument == "" && acceptsLiveTarget && strings.HasPrefix(request.Handle, "s2.") {
+	if argument == "" && acceptsLiveTarget && (strings.HasPrefix(request.Handle, "s2.") || strings.HasPrefix(request.Handle, "s2c.")) {
 		argument, request.Handle = request.Handle, ""
+	}
+	if payload, scoped := strings.CutPrefix(argument, "s2c."); scoped && acceptsLiveTarget {
+		incarnation, ref, ok := strings.Cut(payload, ".")
+		if !ok || !api.ValidUUID(incarnation) || !strings.HasPrefix(ref, "s2.") {
+			return result, invalid
+		}
+		result.closeIncarnation, argument = api.StoreIncarnation(incarnation), ref
 	}
 	if strings.HasPrefix(argument, "s2.") && acceptsLiveTarget {
 		ref, err := api.DecodeLifecycleReference(argument)
@@ -1710,16 +1715,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		if parsed.request.Operation == "enter" {
 			if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok && parsed.shellPane == "" {
-				fmt.Fprintln(stderr, "connecting to terminal · ctrl+] then d leaves")
-				result := terminalclient.Run(ctx, client, raw, stdin.(*os.File), stdout.(*os.File))
-				if result.NotificationErr != nil {
-					fmt.Fprintln(stderr, "notifications unavailable")
-				}
-				if err := errors.Join(result.Err, result.RestoreErr); err != nil {
-					fmt.Fprintln(stderr, err)
-					return 1
-				}
-				return 0
+				fmt.Fprintln(stderr, "connecting to terminal · ctrl+] then d leaves · ctrl+b then x reviews close")
+				return enterNative(ctx, client, parsed, raw, stdin.(*os.File), stdout.(*os.File), stderr)
 			}
 			if _, managed := parsed.live.Binding.(api.ManagedBinding); managed && parsed.shellPane == "" {
 				view := fleetclient.ObservedLifecycleLaunch(*parsed.live, "", "", "")
@@ -2062,8 +2059,8 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				}
 				// The cli keeps no notification store, so no row is ready.
 				handle := row.TerminalHandle
-				if len(row.LiveTargets) == 1 {
-					handle, _ = api.EncodeLifecycleReference(row.LiveTargets[0])
+				if row.CloseRef != "" {
+					handle = row.CloseRef
 				}
 				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, handle, provider, fleetview.ProjectStatus(row, true, false, time.Now()).State, fleetview.GroupHeading(label), current.CWD)
 			}

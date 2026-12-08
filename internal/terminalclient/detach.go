@@ -12,6 +12,7 @@ import (
 
 const (
 	ctrlBracket = 0x1d
+	ctrlB       = 0x02
 	pasteStart  = "\x1b[200~"
 	pasteEnd    = "\x1b[201~"
 	framingTime = 25 * time.Millisecond
@@ -208,6 +209,10 @@ func nextInput(input []byte) inputToken {
 		switch input[0] {
 		case ctrlBracket:
 			code = escapePrefix
+		case ctrlB:
+			code = closePrefix
+		case 'x':
+			code = closeSuffix
 		case 'd':
 			code = detachSuffix
 		case '\t':
@@ -360,6 +365,8 @@ func classifyKey(code, mods int) key {
 	switch {
 	case code == ']' && mods == 5:
 		return escapePrefix
+	case code == 'b' && mods == 5:
+		return closePrefix
 	case code == 9 && mods == 2:
 		return compositor.NavBackTab
 	case mods != 1:
@@ -368,6 +375,8 @@ func classifyKey(code, mods int) key {
 	switch code {
 	case 'd':
 		return detachSuffix
+	case 'x':
+		return closeSuffix
 	case 9:
 		return compositor.NavTab
 	case 13:

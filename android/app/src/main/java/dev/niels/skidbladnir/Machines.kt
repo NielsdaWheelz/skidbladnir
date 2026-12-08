@@ -346,17 +346,24 @@ internal class Machines(
     }
 
     /** A closed lifetime leaves the snapshot before the read that confirms it. */
-    fun forget(target: SessionLifetime) = update(target.machine) { machine ->
-        val snapshot = machine.inventory.lastSnapshot() ?: return@update machine
-        val trimmed = snapshot.copy(
-            sessions = snapshot.sessions.filterNot { it.lifetime(target.machine) == target },
-        )
-        machine.copy(remoteContexts = machine.remoteContexts - target.identityToken, inventory = when (val inventory = machine.inventory) {
-            is InventoryState.Fresh -> InventoryState.Fresh(trimmed)
-            is InventoryState.Superseded -> InventoryState.Superseded(trimmed, inventory.requiredMutationFence)
-            is InventoryState.Stale -> InventoryState.Stale(trimmed, inventory.cause)
-            InventoryState.Reading, is InventoryState.Unreachable -> inventory
-        })
+    fun forget(target: LifecycleLiveTarget) {
+        val host = target.address.host
+        lanes[host].closeFence++
+        polls[host]?.contexts?.cancel()
+        update(host) { machine ->
+            val snapshot = machine.inventory.lastSnapshot() ?: return@update machine
+            val trimmed = snapshot.copy(sessions = snapshot.sessions.mapNotNull { row ->
+                if (target !in row.lifecycleTargets) row
+                else row.lifecycleTargets.filterNot { it == target }.takeIf { it.isNotEmpty() }
+                    ?.let { row.copy(lifecycleTargets = it) }
+            })
+            machine.copy(remoteContexts = machine.remoteContexts - target.lifecycleLifetime().identityToken, inventory = when (val inventory = machine.inventory) {
+                is InventoryState.Fresh -> InventoryState.Fresh(trimmed)
+                is InventoryState.Superseded -> InventoryState.Superseded(trimmed, inventory.requiredMutationFence)
+                is InventoryState.Stale -> InventoryState.Stale(trimmed, inventory.cause)
+                InventoryState.Reading, is InventoryState.Unreachable -> inventory
+            })
+        }
     }
 
     private fun startPoll(credential: MachineCredential) {
@@ -420,6 +427,7 @@ internal class Machines(
         val lane = lanes[handle]
         while (true) {
             val subscription = poll.currentSubscription
+            val closeFence = lane.closeFence
             val (fence, result) = lane.mutex.withLock { lane.completed to GatewayClient.readLifecycleCurrent(poll.credential) }
             currentCoroutineContext().ensureActive()
             // Access belongs to the live credential even if this inventory predates a close.
@@ -429,7 +437,7 @@ internal class Machines(
             }
             currentCoroutineContext().ensureActive()
             if (subscription != poll.currentSubscription) return GatewayResult.Failure(GatewayFailure.Transport)
-            if (fence < lane.closeFence) continue
+            if (closeFence != lane.closeFence) continue
             val newest = poll.currentRevision
             if (result is GatewayResult.Success && newest != null) {
                 val version = result.value.lifecycleRevision ?: return GatewayResult.Failure(GatewayFailure.Transport)

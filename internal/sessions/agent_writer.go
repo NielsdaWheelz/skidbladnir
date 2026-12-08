@@ -28,8 +28,7 @@ import (
 // happens to open the same thread. A surviving native daemon keeps the worker's
 // generation lock even after its foreground process exits.
 type agentWriter struct {
-	displayTitle        string // observed alongside the live writer, never persisted
-	retirementQualified *bool  // optional in workers from earlier releases
+	displayTitle string // observed alongside the live writer, never persisted
 
 	NativeThread     string                    `json:"nativeThread,omitempty"` // provider thread observed on this exact native process
 	Journal          *managedJournal           `json:"journal,omitempty"`
@@ -618,14 +617,16 @@ func (manager *Manager) inspectConversation(ctx context.Context, c api.AgentConv
 			if bootErr != nil || !manager.previousWriterExited(held, boot) {
 				return nil, errWriterUnavailable
 			}
-			// A close can have retired its worker before settling the branch.
-			// Both launch modes must leave its generation available for replay.
-			branches, err := manager.readBranches()
-			if err != nil {
-				return nil, err
-			}
-			if claims := branches.claims(c.Thread); claims.Unresolved || claims.Fence != nil {
-				return nil, branchUnresolved()
+			// The lifecycle store owns writer claims. Only predecessor launches
+			// consult this file fence.
+			if manager.recovery.lifecycle == nil {
+				branches, err := manager.readBranches()
+				if err != nil {
+					return nil, err
+				}
+				if claims := branches.claims(c.Thread); claims.Unresolved || claims.Fence != nil {
+					return nil, branchUnresolved()
+				}
 			}
 		}
 	}

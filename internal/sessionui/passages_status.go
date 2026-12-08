@@ -28,16 +28,16 @@ func (p *passageView) statusForeground() statusForeground {
 		switch d.mode {
 		case "listener-confirm":
 			s := d.servers[d.row]
-			return statusQuestion{fmt.Sprintf("stop %s (pid %d)?", s.Command, s.PID), "y", p.height >= readerRows}
+			return statusQuestion{text: fmt.Sprintf("stop %s (pid %d)?", s.Command, s.PID), yes: "y", bodyFits: p.height >= readerRows}
 		case "listener-wait":
 			return statusWorking{"checking terminal listeners…"}
 		}
 	}
 	if s := p.stashPicker; s != nil && s.confirmation != "" {
 		if s.confirmation == "review" {
-			return statusQuestion{"restore this stash here?", "enter", p.height >= 10}
+			return statusQuestion{text: "restore this stash here?", yes: "enter", bodyFits: p.height >= 10}
 		}
-		return statusQuestion{fmt.Sprintf("delete stash %d?", s.row+1), "enter", p.height >= readerRows}
+		return statusQuestion{text: fmt.Sprintf("delete stash %d?", s.row+1), yes: "enter", bodyFits: p.height >= readerRows}
 	}
 	if p.diff != nil {
 		return p.diff.statusForeground()

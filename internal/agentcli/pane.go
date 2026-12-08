@@ -55,22 +55,28 @@ func launchBrowser(ctx context.Context, config string, input, output *os.File, s
 		fmt.Fprintf(stderr, "skid browser: command path unavailable: %v\n", err)
 		return 1
 	}
-	status, err := compositor.Launch(ctx, tmuxPath, command, config, input, output)
-	if err != nil {
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			fmt.Fprintf(stderr, "skid browser: %v\n", err)
+	var next compositor.BrowserTransfer
+	for {
+		status, err := compositor.Launch(ctx, tmuxPath, command, config, input, output, &next)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				fmt.Fprintf(stderr, "skid browser: %v\n", err)
+			}
+			return 1
 		}
-		return 1
+		if status != 0 {
+			fmt.Fprintln(stderr, "session browser ended with an error")
+			return 1
+		}
+		if next.Executable == "" {
+			return 0
+		}
+		command = next.Executable
 	}
-	if status != 0 {
-		fmt.Fprintln(stderr, "session browser ended with an error")
-		return 1
-	}
-	return 0
 }
 
 // RunPane dispatches the compositor's private commands before public parsing.
-func RunPane(ctx context.Context, pane string, args []string, input *os.File, stdout io.Writer) int {
+func RunPane(ctx context.Context, pane string, args []string, input *os.File, stdout io.Writer, release sessionui.BrowserRelease) int {
 	output := terminalFile(stdout)
 	if output == nil || terminalFile(input) == nil {
 		return 2
@@ -142,7 +148,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 		_ = client.Apply(applyCtx) // cached direct access stays available; skid status reports pending configuration.
 	}()
 	defer func() { cancelApply(); <-applied }()
-	if sessionui.Run(ctx, client, input, output, comp) != nil {
+	if sessionui.Run(ctx, client, input, output, comp, release) != nil {
 		return 1
 	}
 	return 0

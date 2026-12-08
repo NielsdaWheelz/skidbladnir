@@ -14,13 +14,9 @@ internal fun terminalStopMessage(result: TerminalWriteResult): String = when (re
 internal const val TERMINAL_INPUT_UNKNOWN = "could not confirm terminal input. inspect the terminal before trying again."
 internal const val TERMINAL_SHARED_WORK = "work shared elsewhere or running remotely may continue."
 internal const val TERMINAL_STOP_ACTION = "send interrupt"
-internal const val TERMINAL_CLOSE_ACTION = "interrupt and close terminal"
-internal const val TERMINAL_ONLY_CLOSE_ACTION = "close terminal only"
-internal const val MANAGED_CLOSE_ACTION = "close managed session"
+internal const val CLOSE_SESSION_ACTION = "close session"
 
-internal fun closeConfirmationBody(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean): String {
-    if (target.session.managed) return "Close the idle writer for ${target.session.tmuxName} on ${label.text}. Its saved conversation remains available."
-    val effect = if (terminalOnly) "close this entire session without sending an interrupt."
-    else "send one interrupt to the selected pane. close the session only after the write is confirmed and the same pane is still selected."
-    return "${target.session.tmuxName} on ${label.text}: $effect $TERMINAL_SHARED_WORK"
-}
+internal fun closeConsequence(codex: Boolean, native: Boolean): String =
+    (if (native) "stops current terminal work. " else "") +
+        "saved history stays. unfinished work may be lost. $TERMINAL_SHARED_WORK" +
+        if (codex) " affected codex builds can also stop an unrelated program." else ""

@@ -1,8 +1,12 @@
 package sessionui
 
 import (
+	"errors"
+
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
 type paneStageNavigation struct {
@@ -182,6 +186,21 @@ func (m *model) receivePaneInput(event compositor.NavEvent) tea.Cmd {
 		} else if initial {
 			m.fail("early input ignored")
 		}
+		return nil
+	case compositor.NavClose:
+		v := m.nativeVisit()
+		if v != nil && v.id == event.Anchor.Visit && v.presented && m.rail.state.StageKeys && !m.rail.moving && !m.paneModal() && m.nav == nil {
+			raw := &fleetclient.RawTerminalTarget{Reference: v.ref, Generation: v.generation, Live: v.live}
+			if d := m.openCloseTarget(v.ref, v.name, v.host, api.PeerForeground{}, raw, nil); d != nil {
+				d.native = v
+				d.onCancel = func() tea.Cmd { return m.resumeCloseVisit(d) }
+				m.blurred = false
+				return m.moveKeys(func() movementResult {
+					return movementResult{err: errors.Join(m.rail.client.Keys(v.id, false), event.Reply(compositor.NavResume))}
+				})
+			}
+		}
+		m.replyPane(event, compositor.NavResume)
 		return nil
 	case compositor.NavBegin:
 		v := m.nativeVisit()

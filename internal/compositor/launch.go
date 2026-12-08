@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -43,9 +45,28 @@ func terminalConfig() string {
 	).Replace(compositorConfig)
 }
 
+// BrowserTransfer is private to the two successive local browser processes.
+type BrowserTransfer struct {
+	Executable string
+	Resume     json.RawMessage
+}
+
+func (c *Client) Resume() []byte {
+	data, _ := os.ReadFile(filepath.Join(c.directory, "resume"))
+	return data
+}
+
+func (c *Client) Relaunch(executable string, resume []byte) error {
+	data, err := json.Marshal(BrowserTransfer{executable, resume})
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteFile(filepath.Join(c.directory, "relaunch"), data)
+}
+
 // Launch runs the browser as pane %0 of a new private tmux attached to this
 // terminal and returns the browser's exit status.
-func Launch(ctx context.Context, tmuxPath, command, config string, input, output *os.File) (status int, result error) {
+func Launch(ctx context.Context, tmuxPath, command, config string, input, output *os.File, next *BrowserTransfer) (status int, result error) {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
 	defer stop()
 
@@ -77,6 +98,14 @@ func Launch(ctx context.Context, tmuxPath, command, config string, input, output
 			return
 		}
 	}()
+	if next != nil {
+		if len(next.Resume) != 0 {
+			if err := WriteHandoff(filepath.Join(directory, "resume"), next.Resume); err != nil {
+				return 1, err
+			}
+		}
+		*next = BrowserTransfer{}
+	}
 	socket := filepath.Join(directory, "tmux")
 	conf := filepath.Join(directory, "conf")
 	if err := os.WriteFile(conf, []byte(terminalConfig()), 0o600); err != nil {
@@ -113,6 +142,13 @@ func Launch(ctx context.Context, tmuxPath, command, config string, input, output
 		return 1, canceled
 	}
 	if err == nil {
+		if next != nil {
+			if raw, readErr := os.ReadFile(filepath.Join(directory, "relaunch")); readErr == nil {
+				if decodeErr := json.Unmarshal(raw, next); decodeErr != nil || !filepath.IsAbs(next.Executable) {
+					return 1, errors.New("browser relaunch receipt invalid")
+				}
+			}
+		}
 		return 0, nil
 	}
 	if startup, readErr := os.ReadFile(filepath.Join(directory, "startup-error")); readErr == nil {

@@ -242,8 +242,15 @@ internal fun SkidbladnirApp(
                 TextButton(onClick = controller::detachToSessions) {
                     Text("Sessions · ${state.target.session.tmuxName}")
                 }
+                TextButton(onClick = { controller.requestClose(state.target) }, enabled = controller.canOpenClose(state.target)) {
+                    Text(CLOSE_SESSION_ACTION)
+                }
+                state.close?.let { close ->
+                    CloseConfirmation(close, close.operation != null || controller.canOpenClose(close.target),
+                        controller::dismissClose, controller::confirmClose)
+                }
                 ConversationScreen(state.target, controller, onAttachmentPick, onTranscriptPick,
-                    covered = controller.inspectingClose != null)
+                    covered = controller.inspectingClose != null || state.close != null)
             }
         }
         is SkidbladnirUiState.Terminal -> TerminalScreen(

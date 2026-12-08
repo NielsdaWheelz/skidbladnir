@@ -165,74 +165,13 @@ func parentAdmissionPath(a api.ChildAdmission) string {
 	return "/v2/instances/" + string(a.Parent.Address.Instance) + "/admissions/" + a.ID
 }
 
-func (c *Client) LifecycleClose(ctx context.Context, dest api.LiveAddress, key api.OperationKey, command api.CloseCommand) (api.LifecycleCloseResult, error) {
-	return lifecycleJSON[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodPut,
-		"/v2/closes/"+key.String(), command)
-}
-
-func (c *Client) ObserveLifecycleClose(ctx context.Context, dest api.LiveAddress, key api.OperationKey) (api.LifecycleCloseResult, error) {
-	r, err := lifecycleCall[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodGet, "/v2/closes/"+key.String(), nil)
-	if err == nil && r.Root != dest {
-		return api.LifecycleCloseResult{}, errors.New("this operation belongs to another session")
-	}
-	return r, err
-}
-
-func (c *Client) RunLifecyclePlan(ctx context.Context, attempt api.CloseAttempt) (api.LifecycleCloseResult, error) {
-	decision, err := c.Decision(ctx, attempt)
-	if err != nil {
-		return api.LifecycleCloseResult{}, err
-	}
-	if decision.Historical || decision.Attempt != attempt || decision.Plan.Digest != attempt.Digest {
-		return api.LifecycleCloseResult{}, errors.New("close plan changed · review again")
-	}
-	members := decision.Plan.Members
-	if decision.Decision == "preparing" {
-		prepareErr := error(nil)
-		for _, member := range members {
-			_, prepareErr = c.lifecycleParticipant(ctx, attempt, member, "prepare")
-			if prepareErr != nil {
-				break
-			}
-		}
-		choice := "commit"
-		if prepareErr != nil {
-			choice = "abort"
-		}
-		decision, err = lifecycleJSON[api.CloseDecision](ctx, c, attempt.Root.Host, attempt.Root.Enrollment, http.MethodPut,
-			"/v2/plans/"+attempt.Plan.String()+"/attempts/"+attempt.ID+"/decision", struct {
-				Attempt  api.CloseAttempt `json:"attempt"`
-				Decision string           `json:"decision"`
-			}{attempt, choice})
-		if err != nil {
-			return api.LifecycleCloseResult{}, errors.Join(prepareErr, err)
-		}
-	}
-	switch decision.Decision {
-	case "abort":
-		for _, member := range members {
-			_, _ = c.lifecycleParticipant(ctx, attempt, member, "abort")
-		}
-	case "commit":
-		// Participants independently verify direct child receipts. Independent
-		// siblings can finish and ancestors can record a confirmed refusal.
-		for i := len(members) - 1; i >= 0; i-- {
-			_, _ = c.lifecycleParticipant(ctx, attempt, members[i], "execute")
-		}
-	default:
-		return api.LifecycleCloseResult{}, errors.New("close decision remains pending")
-	}
-	return c.ObserveLifecycleClose(ctx, attempt.Root, api.OperationKey{Incarnation: attempt.Plan.Incarnation, ID: attempt.ID})
-}
-
-func (c *Client) lifecycleParticipant(ctx context.Context, attempt api.CloseAttempt, member api.CloseMember, action string) (api.MemberReceipt, error) {
-	dest := member.Target.Address
-	participant := api.CloseParticipant{Attempt: attempt, Instance: dest.Instance, Incarnation: member.Incarnation}
-	return lifecycleJSON[api.MemberReceipt](ctx, c, dest.Host, dest.Enrollment, http.MethodPut, participantPath(participant),
+// PutCloseParticipant carries a host-owned branch decision to one participant.
+func (c *Client) PutCloseParticipant(ctx context.Context, dest api.LiveAddress, member api.CloseParticipant, action string) (api.MemberReceipt, error) {
+	return lifecycleJSON[api.MemberReceipt](ctx, c, dest.Host, dest.Enrollment, http.MethodPut, participantPath(member),
 		struct {
 			Participant api.CloseParticipant `json:"participant"`
 			Action      string               `json:"action"`
-		}{participant, action})
+		}{member, action})
 }
 
 func (c *Client) LifecycleHost(label, handle string) (string, bool) {

@@ -4,7 +4,6 @@
 package fleetview
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -168,58 +167,6 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 	default:
 		return failure.Code + " (" + failure.Dispatch + ")"
 	}
-}
-
-// ClosePreview describes the effects confirmed for the exact branch, in dispatch order.
-func ClosePreview(targets []fleetclient.CloseTarget, terminalOnly bool) (question, effect string, rows []string) {
-	agents := 0
-	machines := map[string]bool{}
-	for _, target := range targets {
-		if target.Managed.PID != 0 {
-			agents++
-		}
-		machines[target.Ref.Machine] = true
-	}
-	mixed := agents > 0 && agents < len(targets)
-	action, suffix := "interrupt and close", ""
-	effect = "send one interrupt to each selected pane, then close its session after confirmed delivery. shared or remote work may continue."
-	switch {
-	case terminalOnly:
-		action, suffix = "close", " without interrupting"
-		effect = "the listed sessions close leaves first. shared or remote work may continue."
-	case mixed:
-		action = "close"
-		effect = "local agents stop with saved history. ordinary terminals receive an interrupt first. already-started external work may continue."
-	case agents > 0:
-		action = "close agent session"
-		effect = "the local agent stops and saved history is kept. already-started external work may continue."
-	}
-	for _, target := range targets {
-		label := displaytext.SingleLine(target.Name) + " on " + displaytext.SingleLine(target.Label)
-		if mixed {
-			if target.Managed.PID != 0 {
-				label += " · close agent session"
-			} else {
-				label += " · interrupt and close terminal"
-			}
-		}
-		rows = append(rows, label)
-	}
-	root := targets[len(targets)-1]
-	name := displaytext.SingleLine(root.Name)
-	if len(targets) == 1 {
-		question = action + " " + name + " on " + displaytext.SingleLine(root.Label) + suffix + "?"
-		return
-	}
-	descendants, hosts := "descendant", "machine"
-	if len(targets) > 2 {
-		descendants = "descendants"
-	}
-	if len(machines) > 1 {
-		hosts = "machines"
-	}
-	question = fmt.Sprintf("%s %s and %d %s on %d %s%s?", action, name, len(targets)-1, descendants, len(machines), hosts, suffix)
-	return
 }
 
 func WriteText(operation string, receipt api.WriteResult) string {

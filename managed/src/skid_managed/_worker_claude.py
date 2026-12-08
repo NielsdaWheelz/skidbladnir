@@ -1552,6 +1552,10 @@ class ClaudeWorker:
         # background-task snapshots provide no atomic drain or handoff receipt.
         return False
 
+    async def close_selected(self) -> bool:
+        # EOF alone can wait for the active turn or its pending approval.
+        return await self.client.close_selected_process(interrupt=self.busy())
+
     async def delivery_position(
         self, action: str, expected: ComposedInput | None = None, root_hint: str = ""
     ) -> tuple[str, str] | None:

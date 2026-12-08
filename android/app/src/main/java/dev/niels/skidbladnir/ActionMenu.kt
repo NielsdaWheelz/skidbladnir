@@ -85,14 +85,8 @@ internal fun SessionControlRows(
     key(session.activePaneId) {
         if (session.agent == null) ActionRow(TERMINAL_STOP_ACTION, dismiss, canInterrupt) { controller.stopTerminal(target) }
         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Bone.copy(alpha = 0.12f))
-        val canClose = canInterrupt && !controller.closeActions.pending
-        if (session.managed && session.managedCloseUnqualified) {
-            ActionRow("safe close unavailable", dismiss, enabled = false) {}
-        } else {
-            ActionRow(if (session.managed) MANAGED_CLOSE_ACTION else TERMINAL_ONLY_CLOSE_ACTION, dismiss, canClose, destructive = true) { controller.requestTerminalClose(target) }
-        }
-        if (session.agent == null) {
-            ActionRow(TERMINAL_CLOSE_ACTION, dismiss, canClose, destructive = true) { controller.requestClose(target) }
+        ActionRow(CLOSE_SESSION_ACTION, dismiss, canInterrupt && !controller.closeActions.pending, destructive = true) {
+            controller.requestClose(target)
         }
     }
 }

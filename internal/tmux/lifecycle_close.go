@@ -107,12 +107,6 @@ func (c Client) ResolveImportedClose(ctx context.Context, pane PaneTarget, inter
 	return ImportedCloseTarget{pane, conditions, interrupt}, nil
 }
 
-func (c Client) CheckImportedClose(ctx context.Context, t ImportedCloseTarget) bool {
-	guard := andFormatConditions(append(sessionLifetimeConditions(t.pane.SessionID, t.pane.Server), t.conditions...))
-	value, err := c.Output(ctx, "check-imported-close", "if-shell", "-F", "-t", t.pane.SessionID, guard, commandText("display-message", "-p", "-l", "1"), commandText("display-message", "-p", "-l", "0"))
-	return err == nil && value == "1"
-}
-
 // Recheck the serial immediately before each effect. tmux's after-set-option
 // and after-send-keys hooks may respawn a pane between steps of one command list.
 func (c Client) CloseImportedSession(ctx context.Context, t ImportedCloseTarget, key api.OperationKey, instance string) (interrupt, terminal string) {

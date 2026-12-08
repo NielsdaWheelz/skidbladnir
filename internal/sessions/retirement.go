@@ -28,6 +28,7 @@ type RetirementEntry struct {
 	PaneID, Profile, Provider, Account, Thread, Epoch, State, Reason string
 	Executable, DetachedSocket                                       string
 	Detached, Managed, Compatible, Native, ForegroundUnknown         bool
+	NativeCloseOwned                                                 bool
 	writer                                                           agentWriter
 	autoWindow                                                       string
 }
@@ -79,6 +80,11 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 			row.NativeProcess = after
 			row.Profile, row.Provider = string(agent.Profile), agent.Provider.String()
 			row.Reason = "close the native agent when its work is settled"
+			// Only the pane root cannot be replaced by an unrelated shell job.
+			if row.NativeCloseOwned = after.PID == process.PID(pane.PID); row.NativeCloseOwned && agent.Provider == agentruntime.ProviderCodex {
+				args, err := process.ObserveForegroundArguments(process.PID(pane.PID), after)
+				row.NativeCloseOwned = err == nil && len(args) > 1 && args[1] == "--no-daemon"
+			}
 		default:
 			row.Profile, row.Provider = string(agent.Profile), agent.Provider.String()
 			row.Managed = true

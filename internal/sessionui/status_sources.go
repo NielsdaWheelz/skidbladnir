@@ -71,6 +71,13 @@ func (m *model) statusFrame(width, bodyWidth, bodyHeight int) statusPresentation
 
 func (m *model) statusConditions() []statusCondition {
 	conditions := m.closeIssues()
+	if t := m.relaunch.selected; t != nil && !m.browserNavigated {
+		conditions = append(conditions, statusFirstLoad{text: "waiting to reconnect to the previous session…"})
+	}
+	if upgrade := m.relaunch; upgrade.available() {
+		conditions = append(conditions, statusIssue{kind: "browser", source: "release",
+			text: "browser " + upgrade.current.Running + " · installed " + upgrade.installed.version + " · f4 relaunch · f5 stay"})
+	}
 	for _, issue := range m.uncertainInterrupts {
 		conditions = append(conditions, issue)
 	}

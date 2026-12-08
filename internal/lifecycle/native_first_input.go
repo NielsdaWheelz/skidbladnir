@@ -42,6 +42,14 @@ type NativeFirstInputService struct {
 
 var errNativeInputClaimed = errors.New("native first input already claimed")
 
+func settleEndedFirstInput(ctx context.Context, tx *sql.Tx, id api.InstanceID) error {
+	_, err := tx.ExecContext(ctx, `UPDATE native_first_input SET
+		state=CASE WHEN state='waiting' THEN 'refused' ELSE state END,
+		reason=CASE WHEN state='waiting' THEN 'session_closed_before_input' ELSE reason END,
+		released=1 WHERE instance=? AND state IN ('waiting','accepted')`, id)
+	return err
+}
+
 func (s NativeFirstInputService) Put(ctx context.Context, owner string, key api.OperationKey, target api.LiveTarget, text string) (api.NativeFirstInputReceipt, error) {
 	bound, ok := target.Binding.(api.OwnedBinding)
 	if !ok || !key.Valid() || !target.Valid() || owner == "" || target.Address != (api.LiveAddress{Host: s.Store.host, Enrollment: s.Store.enrollment, Instance: target.Address.Instance}) || !api.ValidTerminalText(text) {
@@ -225,7 +233,23 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 			return r, nil
 		}
 		thread, proof := s.Runtime.ObserveNativeFirstInput(ctx, target, origin, r.ConversationID, r.SHA256)
+		binding, err := api.EncodeSessionBinding(target.Binding)
+		if err != nil {
+			return r, err
+		}
 		if thread == "" || thread == r.ConversationID && proof == agynative.FirstInputPending {
+			var phase string
+			var same bool
+			err = s.Store.db.QueryRowContext(ctx, "SELECT binding IS ?,phase FROM instance WHERE id=?", binding, target.Address.Instance).Scan(&same, &phase)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !same {
+				return r, ErrBinding
+			}
+			if err != nil {
+				return r, err
+			}
+			if phase == "ended" {
+				r.Reason = "delivery_unconfirmed_after_close"
+			}
 			return r, nil
 		}
 		r.ConversationID = thread
@@ -238,10 +262,6 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 			}
 		case agynative.FirstInputConflict:
 			r.Reason = "stock_archive_mismatch"
-		}
-		binding, err := api.EncodeSessionBinding(target.Binding)
-		if err != nil {
-			return r, err
 		}
 		result := closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 			if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
@@ -256,14 +276,30 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 			if err != nil || n != 1 || r.State != api.NativeInputAccepted {
 				return err
 			}
+			var phase string
 			var sameBinding, conflict bool
-			err = tx.QueryRowContext(ctx, `SELECT phase='active' AND binding IS ?,EXISTS(SELECT 1 FROM writer_claim
+			err = tx.QueryRowContext(ctx, `SELECT phase,binding IS ?,EXISTS(SELECT 1 FROM writer_claim
 				WHERE provider='antigravity' AND account=? AND native_thread=? AND instance!=?) FROM instance WHERE id=?`,
-				binding, savedScope, thread, target.Address.Instance, target.Address.Instance).Scan(&sameBinding, &conflict)
+				binding, savedScope, thread, target.Address.Instance, target.Address.Instance).Scan(&phase, &sameBinding, &conflict)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrBinding
+			}
 			if err != nil {
 				return err
 			}
+			if sameBinding && (phase == "closing" || phase == "unresolved") {
+				return ErrPendingBinding
+			}
 			if !sameBinding {
+				return ErrBinding
+			}
+			if phase == "ended" {
+				// The archive proves input acceptance even after exit. It
+				// cannot create a new live claim on an ended generation.
+				_, err := tx.ExecContext(ctx, "UPDATE native_first_input SET released=1 WHERE incarnation=? AND id=?", key.Incarnation, key.ID)
+				return err
+			}
+			if phase != "active" {
 				return ErrBinding
 			}
 			if conflict {
@@ -281,6 +317,10 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 			}
 			return err
 		})
+		if errors.Is(result, ErrPendingBinding) {
+			r.State = api.NativeInputUnresolved
+			return r, nil
+		}
 		if errors.Is(result, ErrBinding) || errors.Is(result, ErrWriterClaim) || isUniqueConflict(result) {
 			reason := "native_writer_conflict"
 			if errors.Is(result, ErrBinding) {
@@ -292,8 +332,8 @@ func (s NativeFirstInputService) Get(ctx context.Context, owner string, key api.
 		if result != nil {
 			return r, result
 		}
-		if err := s.Store.db.QueryRowContext(ctx, `SELECT state,thread,saved_scope,reason FROM native_first_input WHERE incarnation=? AND id=?`, key.Incarnation, key.ID).
-			Scan(&r.State, &r.ConversationID, &savedScope, &r.Reason); err != nil {
+		if err := s.Store.db.QueryRowContext(ctx, `SELECT state,thread,saved_scope,reason,released FROM native_first_input WHERE incarnation=? AND id=?`, key.Incarnation, key.ID).
+			Scan(&r.State, &r.ConversationID, &savedScope, &r.Reason, &released); err != nil {
 			return r, err
 		}
 	}

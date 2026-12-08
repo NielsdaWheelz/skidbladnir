@@ -2,8 +2,10 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -11,17 +13,22 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // CloseTarget receives one durable dispatch authorization. It never retries an
 // ambiguous interrupt or tmux command. The writer provider comes from the
 // instance's indexed claim, because thread ids alone do not identify a writer.
-// Interactive retirement requires the explicit owner intent in the close operation.
+// Explicit close may lose unfinished work. Lossless retirement is separate.
 func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.LiveTarget, mode, provider string, runAs api.CloseAuthority) api.CloseEffect {
 	if !key.Valid() || !t.Valid() {
 		return api.CloseEffect{Phase: "refused", Reason: "target_changed"}
+	}
+	if runAs != api.CloseSelectedLogin {
+		return api.CloseEffect{Phase: "refused", Reason: "close_not_authorized"}
 	}
 	effectID := api.WorkflowID("lifecycle-close", key.String()+"/"+string(t.Address.Instance))
 	effectKey := api.OperationKey{Incarnation: key.Incarnation, ID: effectID}
@@ -46,12 +53,9 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
-		if birth.Receipt.FirstInputID != "" {
-			if birth.FirstInputRoot == nil || birth.Receipt.Target == nil || *birth.Receipt.Target != target {
-				return api.CloseEffect{Phase: "refused", Reason: "target_changed", Terminal: "not_sent"}
-			}
-			// This birth owns a native writer. A pane exit cannot prove stock saved it.
-			return api.CloseEffect{Phase: "refused", Reason: "native_drain_unverified", Terminal: "not_sent"}
+		pin := m.nativeClosePin(birth, target, owner.ShellPID, provider)
+		if err := m.saveNativeClosePin(effectID, pin); err != nil {
+			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
 		}
 		armed, err := m.tmux.ArmOwnedClose(ctx, server, target.TmuxID, b.Pane, b.Generation, owner.OuterPID, effectKey, string(t.Address.Instance))
 		if err != nil || !armed {
@@ -80,7 +84,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if !m.waitRawExit(ctx, b.Generation) {
 			return api.CloseEffect{Phase: "unresolved", Reason: "raw_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed"}
 		}
-		return api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed", ExitProof: server.SessionToken(target.TmuxID) + "/" + b.Pane + "/" + b.Generation}
+		return nativeCloseEffect(ctx, pin, interrupt, server.SessionToken(target.TmuxID)+"/"+b.Pane+"/"+b.Generation)
 	case api.ImportedBinding:
 		bound, err := m.importedClose(ctx, t, mode)
 		if err != nil {
@@ -90,11 +94,18 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 			}
 			return api.CloseEffect{Phase: "refused", Reason: reason, Terminal: "not_sent"}
 		}
+		target, _ := t.BindingTarget()
+		rootPID, _, _ := strings.Cut(b.Birth, ".")
+		pid, _ := strconv.Atoi(rootPID)
+		pin := m.nativeClosePin(agentBirth{}, target, pid, provider)
+		if err := m.saveNativeClosePin(effectID, pin); err != nil {
+			return api.CloseEffect{Phase: "refused", Reason: "terminal_unverified", Terminal: "not_sent"}
+		}
 		interrupt, terminal := m.tmux.CloseImportedSession(ctx, bound, effectKey, string(t.Address.Instance))
 		outcome := api.CloseEffect{Phase: "unresolved", Interrupt: interrupt, Terminal: terminal}
 		switch {
 		case terminal == "closed":
-			return importedCloseEvidence(b, mode)
+			return nativeCloseEffect(ctx, pin, interrupt, "tmux_session_closed/"+b.Session+"/"+b.Pane+"/"+b.Birth)
 		case terminal == "unknown":
 			outcome.Reason = "terminal_reply_lost"
 		case interrupt == "unknown":
@@ -112,44 +123,11 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if mode != "managed" {
 			break
 		}
-		provider = registeredProvider(provider)
-		if provider == "" {
-			return api.CloseEffect{Phase: "refused", Reason: "writer_unverified"}
-		}
-		conversation := api.AgentConversation{Provider: provider, Account: b.Account.Scope(), Thread: b.Conversation}
-		w, err := m.readWriter(conversation)
-		if err != nil || w.Target == nil || w.Target.ConversationID != b.Conversation {
+		w, ok := m.selectedCloseWriter(b, provider)
+		if !ok {
 			return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
 		}
-		w, err = m.detachedWriter(ctx, w, w.LaunchID)
-		if err != nil {
-			return api.CloseEffect{Phase: "refused", Reason: "writer_unverified"}
-		}
-		interactive := provider == agentruntime.ProviderAntigravity.String() && runAs == api.CloseSelectedLogin
-		st, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status", Interactive: interactive})
-		if err != nil || st.Thread != b.Conversation || st.Epoch != b.Epoch {
-			return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
-		}
-		if st.State == "blocked" {
-			switch st.Reason {
-			case "account_unverified", "native_drain_unverified", "draining", "work_pending", "unsettled_input", "result_pending", "unacknowledged_result":
-				return api.CloseEffect{Phase: "refused", Reason: st.Reason}
-			}
-		}
-		if st.State != "ready" {
-			return api.CloseEffect{Phase: "refused", Reason: "writer_unverified"}
-		}
-		// The provider journals this id before its effect. Reuse the exit
-		// verifier, including the native receipt plus the exact worker's death.
-		attempt := retirementAttempt{Writer: w, Receipt: retirementReceipt{ID: effectID, Thread: b.Conversation, Epoch: b.Epoch, State: "pending"}}
-		err = m.applyRetirement(ctx, attempt, interactive, func(retirementAttempt) error { return nil })
-		switch {
-		case errors.Is(err, errRetireRefused):
-			return api.CloseEffect{Phase: "refused", Reason: "provider_refused", Writer: "retirement_refused"}
-		case err != nil:
-			return api.CloseEffect{Phase: "unresolved", Reason: "writer_exit_unconfirmed", Writer: "unknown"}
-		}
-		return api.CloseEffect{Phase: "closed", Writer: "retired_and_exited", ExitProof: effectID + "/" + w.Boot + "/" + strconv.Itoa(int(w.PID)) + "/" + string(w.Start)}
+		return m.selectedWorkerClose(ctx, w, b, effectID, false)
 	}
 	return api.CloseEffect{Phase: "refused", Reason: "mode_changed"}
 }
@@ -190,11 +168,7 @@ func (m *Manager) ObserveCloseTarget(ctx context.Context, key api.OperationKey, 
 			}
 			return e, true
 		}
-		e := api.CloseEffect{Phase: "closed", Terminal: "closed", ExitProof: b.Session + "/" + b.Pane + "/" + b.Generation}
-		if mode == "interrupt" {
-			e.Interrupt = "written"
-		}
-		return e, true
+		return nativeCloseEffect(ctx, m.readNativeClosePin(effectID), closeInterrupt(mode), b.Session+"/"+b.Pane+"/"+b.Generation), true
 	case api.ImportedBinding:
 		native, ok := t.BindingTarget()
 		if !ok {
@@ -208,7 +182,7 @@ func (m *Manager) ObserveCloseTarget(ctx context.Context, key api.OperationKey, 
 		value, _ := m.tmux.ReadCloseMarker(ctx, server, effectID, instance)
 		switch value {
 		case "closed":
-			return importedCloseEvidence(b, mode), true
+			return nativeCloseEffect(ctx, m.readNativeClosePin(effectID), closeInterrupt(mode), "tmux_session_closed/"+b.Session+"/"+b.Pane+"/"+b.Birth), true
 		case "", "revoked":
 			if m.tmux.RevokeUnarmedClose(ctx, server, effectID, instance) {
 				return api.CloseEffect{Phase: "refused", Reason: "close_revoked_before_effect", Terminal: "not_sent"}, true
@@ -227,30 +201,81 @@ func (m *Manager) ObserveCloseTarget(ctx context.Context, key api.OperationKey, 
 			return api.CloseEffect{Phase: "unresolved", Reason: "terminal_reply_lost", Interrupt: "written", Terminal: "unknown"}, true
 		}
 	case api.ManagedBinding:
-		provider = registeredProvider(provider)
-		if provider == "" {
-			return api.CloseEffect{}, false
-		}
-		w, err := m.readWriter(api.AgentConversation{Provider: provider, Account: b.Account.Scope(), Thread: b.Conversation})
-		if err != nil || w.PID <= 0 || w.Start == "" {
-			return api.CloseEffect{}, false
-		}
-		a := retirementAttempt{Writer: w, Receipt: retirementReceipt{ID: effectID, Thread: b.Conversation, Epoch: b.Epoch, State: "pending"}}
-		state, err := m.retirementObservation(a)
-		if err != nil {
-			return api.CloseEffect{}, false
-		}
-		switch state {
-		case "blocked":
-			return api.CloseEffect{Phase: "refused", Reason: "provider_refused", Writer: "retirement_refused"}, true
-		case "retired":
-			if !m.previousWriterExited(w, w.Boot) {
-				return api.CloseEffect{Phase: "unresolved", Reason: "writer_exit_unconfirmed", Writer: "retired_exit_unconfirmed"}, true
-			}
-			return api.CloseEffect{Phase: "closed", Writer: "retired_and_exited", ExitProof: effectID + "/" + w.Boot + "/" + strconv.Itoa(int(w.PID)) + "/" + string(w.Start)}, true
+		w, ok := m.selectedCloseWriter(b, provider)
+		if ok {
+			return m.selectedWorkerClose(ctx, w, b, effectID, true), true
 		}
 	}
 	return api.CloseEffect{}, false
+}
+
+func (m *Manager) selectedCloseWriter(b api.ManagedBinding, provider string) (agentWriter, bool) {
+	provider = registeredProvider(provider)
+	w, err := m.readWriter(api.AgentConversation{Provider: provider, Account: b.Account.Scope(), Thread: b.Conversation})
+	return w, provider != "" && err == nil && w.Target != nil && w.Target.ConversationID == b.Conversation &&
+		w.PID > 0 && w.Start != "" && w.Socket != ""
+}
+
+func (m *Manager) selectedWorkerClose(ctx context.Context, w agentWriter, b api.ManagedBinding, id string, observe bool) api.CloseEffect {
+	unresolved := api.CloseEffect{Phase: "unresolved", Reason: "writer_exit_unconfirmed", Writer: "unknown"}
+	path := filepath.Join(managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), "managed-"+filepath.Base(w.Socket)+".close-"+id+".json")
+	read := func() (managedworker.CloseReceipt, error) {
+		var receipt managedworker.CloseReceipt
+		data, err := privatefile.Read(path, 4096)
+		if err == nil {
+			err = strictjson.Decode(data, &receipt)
+		}
+		return receipt, err
+	}
+	receipt, err := read()
+	pending := false
+	if errors.Is(err, os.ErrNotExist) {
+		request := func(ctx context.Context, op string) (managedworker.Response, error) {
+			return managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{
+				Op: op, SessionProtocol: api.ManagedSessionProtocol, ID: id, Thread: b.Conversation, Epoch: b.Epoch,
+			})
+		}
+		var event managedworker.Response
+		var callErr error
+		if observe {
+			event, callErr = request(ctx, "session-close-observe")
+		} else {
+			// Reserve part of the dispatch wait for a same-key observation.
+			// Neither socket timeout ends the work already accepted by the worker.
+			wait, cancel := context.WithTimeout(ctx, 4*time.Second)
+			event, callErr = request(wait, "session-close-selected")
+			timedOut := errors.Is(wait.Err(), context.DeadlineExceeded)
+			cancel()
+			if callErr == nil && event.State == "refused" && event.Reason == "target_changed" {
+				return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
+			}
+			if timedOut && ctx.Err() == nil {
+				event, callErr = request(ctx, "session-close-observe")
+			}
+		}
+		pending = callErr == nil && event.State == string(managedworker.ClosePending) &&
+			event.ID == id && event.Thread == b.Conversation && event.Epoch == b.Epoch
+		receipt, err = read()
+	}
+	if pending && errors.Is(err, os.ErrNotExist) {
+		return api.CloseEffect{Phase: api.EffectPending}
+	}
+	if err != nil || receipt.ID != id || receipt.Thread != b.Conversation || receipt.Epoch != b.Epoch {
+		return unresolved
+	}
+	switch receipt.State {
+	case managedworker.CloseRefused:
+		if receipt.Reason != "" {
+			return api.CloseEffect{Phase: "refused", Reason: receipt.Reason}
+		}
+	case managedworker.CloseClosed:
+		wait, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+		defer cancel()
+		if m.waitForWriterExit(wait, w, w.Boot) {
+			return api.CloseEffect{Phase: "closed", Writer: "provider_released", ExitProof: id + "/" + w.LaunchID + "/" + b.Epoch}
+		}
+	}
+	return unresolved
 }
 
 func (m *Manager) waitRawExit(ctx context.Context, generation string) bool {
@@ -270,6 +295,107 @@ func (m *Manager) waitRawExit(ctx context.Context, generation string) bool {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+}
+
+type nativeClosePin struct {
+	Provider bool
+	PID      processinfo.PID
+	Start    processinfo.StartIdentity
+}
+
+// The terminal guard authorizes the effect. This pin can only improve what
+// we report afterward. An opaque or replaced foreground proves no exit.
+func (m *Manager) nativeClosePin(birth agentBirth, target api.Target, root int, provider string) nativeClosePin {
+	pin := nativeClosePin{Provider: true}
+	foreground, err := processinfo.ObserveForeground(processinfo.PID(root))
+	if err != nil {
+		return pin
+	}
+	a, isAgent := agentruntime.Classify(foreground)
+	if birth.FirstInputRoot != nil || birth.Conversation != nil {
+		if birth.Receipt.Target == nil || *birth.Receipt.Target != target {
+			return pin
+		}
+		if first := birth.FirstInputRoot; first != nil &&
+			(first.PID != foreground.PID || first.Start != foreground.StartIdentity) {
+			return pin
+		}
+		if birth.Conversation != nil {
+			w, err := m.readWriter(*birth.Conversation)
+			if err != nil || w.NativeGeneration != birth.Receipt.LaunchID || w.Target == nil || *w.Target != target ||
+				w.PID != foreground.PID || w.Start != foreground.StartIdentity {
+				return pin
+			}
+		}
+		if !isAgent || a.Provider.String() != birth.Provider {
+			return pin
+		}
+	}
+	if !isAgent && provider == "" && birth.Provider == "" &&
+		processinfo.InteractiveRootShell(processinfo.PID(root), foreground, m.settings.Load().shellPath) {
+		return nativeClosePin{}
+	}
+	if isAgent && provider != "" && a.Provider.String() != registeredProvider(provider) {
+		return pin
+	}
+	if isAgent && a.Provider == agentruntime.ProviderCodex {
+		// Stock can otherwise attach to a process shared by other threads.
+		args, err := processinfo.ObserveForegroundArguments(processinfo.PID(root), foreground)
+		if err != nil || len(args) < 2 || args[1] != "--no-daemon" {
+			return pin
+		}
+	}
+	if isAgent && foreground.PID == processinfo.PID(root) {
+		pin.PID, pin.Start = foreground.PID, foreground.StartIdentity
+	}
+	return pin
+}
+
+func (m *Manager) nativeClosePinPath(id string) string {
+	return filepath.Join(managedworker.ResultDirectory(filepath.Dir(m.recovery.path)), "native-close-"+id+".json")
+}
+
+func (m *Manager) saveNativeClosePin(id string, pin nativeClosePin) error {
+	data, err := json.Marshal(pin)
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteFile(m.nativeClosePinPath(id), data)
+}
+
+func (m *Manager) readNativeClosePin(id string) nativeClosePin {
+	var pin nativeClosePin
+	data, err := privatefile.Read(m.nativeClosePinPath(id), 4096)
+	if err != nil || strictjson.Decode(data, &pin) != nil {
+		return nativeClosePin{Provider: true}
+	}
+	return pin
+}
+
+func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof string) api.CloseEffect {
+	if !pin.Provider {
+		return api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed", ExitProof: proof}
+	}
+	partial := api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed", ExitProof: proof}
+	if pin.PID > 0 && pin.Start != "" {
+		wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			live, err := processinfo.Observe(pin.PID)
+			if errors.Is(err, processinfo.ErrProcessAbsent) || err == nil && live.StartIdentity != pin.Start {
+				return api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed",
+					Writer: "provider_released", ExitProof: proof + "/" + strconv.Itoa(int(pin.PID)) + "/" + string(pin.Start)}
+			}
+			select {
+			case <-wait.Done():
+				return partial
+			case <-tick.C:
+			}
+		}
+	}
+	return partial
 }
 
 func (m *Manager) importedClose(ctx context.Context, t api.LiveTarget, mode string) (tmux.ImportedCloseTarget, error) {
@@ -292,17 +418,9 @@ func (m *Manager) importedClose(ctx context.Context, t api.LiveTarget, mode stri
 	return m.tmux.ResolveImportedClose(ctx, tmux.PaneTarget{Server: server, SessionID: native.TmuxID, PaneID: native.PaneID, Root: native.Root, ProcessID: pid}, mode == "interrupt")
 }
 
-func (m *Manager) CanCloseImported(ctx context.Context, t api.LiveTarget, mode string) bool {
-	bound, err := m.importedClose(ctx, t, mode)
-	return err == nil && m.tmux.CheckImportedClose(ctx, bound)
-}
-
-// The terminal is the registered surface. The synchronous kill proves exit of
-// that exact session and pane. Descendant jobs can survive losing their pty.
-func importedCloseEvidence(b api.ImportedBinding, mode string) api.CloseEffect {
-	e := api.CloseEffect{Phase: "closed", Terminal: "closed", ExitProof: "tmux_session_closed/" + b.Session + "/" + b.Pane + "/" + b.Birth}
+func closeInterrupt(mode string) string {
 	if mode == "interrupt" {
-		e.Interrupt = "written"
+		return "written"
 	}
-	return e
+	return ""
 }

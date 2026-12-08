@@ -1,12 +1,12 @@
-"""Own one Codex daemon until its worker closes the pipe, then drain it."""
+"""Own one private Codex app-server until its worker closes the pipe, then drain it."""
 
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
 import tempfile
-import threading
 from pathlib import Path
 
 
@@ -26,15 +26,15 @@ def main() -> int:
             if fds:
                 os.close(fds[0])
 
-            def drain_on_close() -> None:
-                os.read(0, 1)
-                child.send_signal(signal.SIGHUP)
-
-            threading.Thread(target=drain_on_close, daemon=True).start()
             try:
                 os.write(1, (json.dumps([child.pid, str(path)]) + "\n").encode())
             except BrokenPipeError:
                 pass  # The closed input pipe also requests the native drain.
+            while child.poll() is None:
+                readable, _, _ = select.select([0], [], [], 0.2)
+                if readable:
+                    child.send_signal(signal.SIGHUP)
+                    break
             return child.wait()
 
 

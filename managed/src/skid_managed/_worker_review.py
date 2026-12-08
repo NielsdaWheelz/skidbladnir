@@ -942,6 +942,7 @@ class ReviewInputs:
         if (
             state in ("accepted", "steered", "queued", "applied", "unknown")
             and self.editor["revision"] == pending["revision"]
+            and self.data.get("closing", {}).get("state") not in ("pending", "unresolved")
         ):
             self.editor.update(revision=self.editor["revision"] + 1, segments=[], caret=0)
             self.editor.pop("threadReferences", None)

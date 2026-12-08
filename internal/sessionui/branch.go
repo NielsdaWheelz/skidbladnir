@@ -1,16 +1,11 @@
 package sessionui
 
 import (
-	"cmp"
 	"fmt"
-	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 )
 
 type closePhase uint8
@@ -32,15 +27,11 @@ type branchDialog struct {
 	name, label string
 	actor       api.PeerForeground
 	terminal    *fleetclient.RawTerminalTarget
-	plan        *fleetclient.ClosePlan
+	native      *visit
+	codex       bool
 	offset      int
 	onCancel    func() tea.Cmd
 	reader      *passageView
-}
-
-type branchClosedMsg struct {
-	dialog *branchDialog
-	report fleetclient.CloseReport
 }
 
 func (m *model) openClose() tea.Cmd {
@@ -49,17 +40,13 @@ func (m *model) openClose() tea.Cmd {
 	if row.key.id != "" && row.key.ref.Generation == "" {
 		terminal = &fleetclient.RawTerminalTarget{Reference: row.key.ref, Generation: row.key.id}
 	}
-	if d := m.openCloseTarget(row.key.ref, row.owner.Session.Name, row.owner.Label, row.key.actor, terminal); d != nil {
+	if d := m.openCloseTarget(row.key.ref, row.owner.Session.Name, row.owner.Label, row.key.actor, terminal, nil); d != nil {
 		d.source = row.key
 	}
 	return nil
 }
 
-func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, actor api.PeerForeground, terminal *fleetclient.RawTerminalTarget) *branchDialog {
-	if row := m.rowForReference(ref); row != nil && row.Session.ManagedCloseUnqualified {
-		m.fail(managedCloseUnqualified)
-		return nil
-	}
+func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, actor api.PeerForeground, terminal *fleetclient.RawTerminalTarget, reader *passageView) *branchDialog {
 	if m.closing != nil {
 		m.fail("a close is still pending")
 		return nil
@@ -67,19 +54,20 @@ func (m *model) openCloseTarget(ref fleetclient.Reference, name, label string, a
 	if m.busy || m.fold.branch != nil {
 		return nil
 	}
-	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, actor: actor, terminal: terminal, reader: m.chat()}
+	d := &branchDialog{operation: m.status.begin(), request: fleetclient.Request{Operation: "close", Ref: ref}, name: name, label: label, actor: actor, terminal: terminal, reader: reader}
 	if err := m.bindCloseSelection(d); err != nil {
 		m.fail(err.Error())
 		return nil
+	}
+	if row := m.rowForReference(ref); row != nil {
+		d.codex = row.Session.Agent != nil && row.Session.Agent.Provider == "Codex"
 	}
 	m.fold = fold{kind: foldBranch, branch: d}
 	return d
 }
 
-const managedCloseUnqualified = "safe close is unavailable for this managed session"
-
 func (d *branchDialog) here(m *model) bool {
-	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != m.chat() {
+	if m.fold.branch != d || m.blurred || !m.ownsStatusKeys() || d.reader != nil && d.reader != m.chat() {
 		return false
 	}
 	if d.source == (browserRowKey{}) {
@@ -95,22 +83,8 @@ func (d *branchDialog) body(capacity, width int) (lines []line, namedTarget bool
 	if d.phase != closeAskAll || capacity < 1 || width < 1 {
 		return
 	}
-	var names []string
-	if d.lifecycle != nil && d.lifecycle.plan != nil {
-		for i, target := range d.plan.Targets {
-			member := d.lifecycle.plan.Members[len(d.lifecycle.plan.Members)-1-i]
-			effect := "close terminal"
-			switch member.Mode {
-			case "interrupt":
-				effect = "interrupt and close terminal"
-			case "managed":
-				effect = "retire writer"
-			}
-			names = append(names, displaytext.SingleLine(target.Name)+" on "+displaytext.SingleLine(target.Label)+" · "+effect)
-		}
-	} else {
-		_, _, names = fleetview.ClosePreview(d.plan.Targets, d.plan.TerminalOnly)
-	}
+	names := d.lifecycle.members
+
 	var rows []string
 	var ends []int
 	for _, name := range names {
@@ -162,6 +136,7 @@ func (m *model) branchSpace(d *branchDialog) (capacity, width int) {
 func (m *model) branchKeys() []key {
 	d := m.fold.branch
 	keys := []key{
+		{keys: []string{"x"}, keep: true, act: func(*model) tea.Cmd { return nil }},
 		{keys: []string{"n", "esc", "q"}, show: "n", label: "cancel", keep: true, act: (*model).cancelBranch},
 		{keys: []string{"up", "k"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
 		{keys: []string{"down", "j"}, keepsResult: true, act: func(m *model) tea.Cmd { m.scrollBranch(1); return nil }},
@@ -194,176 +169,4 @@ func (m *model) cancelBranch() tea.Cmd {
 		return d.onCancel()
 	}
 	return nil
-}
-
-func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
-	d := msg.dialog
-	if d.phase != closeSending {
-		return nil
-	}
-	d.phase = closeSettled
-	if m.closing == d {
-		m.closing = nil
-		if m.fold.branch == d {
-			m.busy = false
-		}
-	}
-	if m.fold.branch == d {
-		m.fold = fold{}
-	}
-	var result statusResult
-	if !msg.report.Complete() {
-		result = statusFailure{closeFailure(msg.report, d.request, d.name)}
-	}
-	var writerIssue *fleetclient.CloseOutcome
-	if f := msg.report.Failure; f != nil && (f.Code == "ManagedWriterExitUnconfirmed" || f.Code == "ManagedCloseUnconfirmed") {
-		// ConfirmClose leaves unattempted targets marked skipped.
-		for i := len(msg.report.Targets) - 1; i >= 0; i-- {
-			if msg.report.Targets[i].Attempt == "" {
-				writerIssue = &msg.report.Targets[i]
-				break
-			}
-		}
-	}
-	for i := range msg.report.Targets {
-		t := &msg.report.Targets[i]
-		if t.Terminal == "closed" && t != writerIssue {
-			// A correlated success for the same exact actor also resolves a
-			// previous ambiguous attempt, including a native writer exit.
-			m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(issue unresolvedClose) bool {
-				return !issue.operation.Valid() && issue.attempt < d.operation && issue.target.Ref == t.Ref && issue.target.Managed == t.Managed && (issue.raw == nil || d.terminal != nil && *issue.raw == *d.terminal)
-			})
-		}
-		summary := ""
-		switch {
-		case t.Terminal == "outer_closed":
-			summary = "outer terminal closed"
-		case t.Terminal == "observed_ended":
-			summary = "session ended"
-		case t.Terminal == "not_sent" && t.Interrupt == "written":
-			summary = "interrupt sent"
-		case t.Terminal == "not_sent" && t.Interrupt == "unknown":
-			summary = "interrupt unconfirmed"
-		}
-		if t.Terminal == "unknown" || t == writerIssue || summary != "" {
-			if len(msg.report.Targets) > 1 {
-				batch := closeFailure(msg.report, d.request, d.name)
-				if summary != "" {
-					batch += " · " + summary
-				}
-				summary = batch
-			}
-			result = nil // reconciliation owns uncertainty
-			exit := t == writerIssue && msg.report.Failure.Code == "ManagedWriterExitUnconfirmed"
-			issue := unresolvedClose{attempt: d.operation, target: t.CloseTarget, writerExit: exit, summary: summary}
-			if d.lifecycle != nil {
-				issue.operation = d.lifecycle.key
-			}
-			if t.Ref.SessionEqual(d.request.Ref) {
-				issue.raw = d.terminal
-			}
-			m.unresolvedCloses = append(m.unresolvedCloses, issue)
-		}
-	}
-	m.status.finish(d.operation, result)
-	m.settleClosingVisit(d, msg.report)
-	// A confirmed closure supersedes reads already in flight even across a fleet rejoin.
-	affected := map[int]bool{}
-	if len(msg.report.Targets) == 0 {
-		if index := m.peerIndex(d.request.Ref.Machine); index >= 0 {
-			affected[index] = true
-		}
-	}
-	for _, result := range msg.report.Targets {
-		index := m.peerIndex(result.Ref.Machine)
-		if index < 0 {
-			continue
-		}
-		affected[index] = true
-		if result.Terminal == "closed" {
-			peer := &m.peers[index]
-			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(s fleetclient.Session) bool {
-				if d.lifecycle != nil {
-					return len(s.LiveTargets) > 0 && !slices.ContainsFunc(s.LiveTargets, func(t api.LiveTarget) bool { return !slices.Contains(d.lifecycle.confirmed, t) })
-				}
-				row := peer.Row(s)
-				return s.Ref.Reference == result.Ref && sessionBrowserRow(&row).key.actor == result.Managed && (d.terminal == nil || !result.Ref.SessionEqual(d.request.Ref) || s.HasTerminal(*d.terminal))
-			})
-		}
-	}
-	m.rebuild()
-	var reads []tea.Cmd
-	if p := d.reader; p != nil && p == m.chat() {
-		if slices.ContainsFunc(msg.report.Targets, func(t fleetclient.CloseOutcome) bool {
-			if d.lifecycle != nil {
-				return p.live != nil && slices.Contains(d.lifecycle.confirmed, *p.live)
-			}
-			return t.Terminal == "closed" && t.Ref.SessionEqual(p.ref) && t.Managed == p.tabWriter
-		}) {
-			reads = append(reads, p.detach())
-		}
-	}
-	if d.lifecycle != nil {
-		return tea.Batch(reads...)
-	}
-	for index := range affected {
-		reads = append(reads, m.refreshMutation(index))
-	}
-	return tea.Batch(reads...)
-}
-
-func closeFailure(report fleetclient.CloseReport, request fleetclient.Request, name string) string {
-	var parts []string
-	closed, interruptedUnknown := 0, false
-	for _, target := range report.Targets {
-		if target.Terminal == "closed" {
-			closed++
-			if target.WillInterrupt(report.TerminalOnly) && target.Interrupt != "written" {
-				interruptedUnknown = true
-			}
-		}
-	}
-	if closed > 0 && closed < len(report.Targets) {
-		return fmt.Sprintf("%d of %d sessions closed", closed, len(report.Targets))
-	} else if closed == 1 && (report.Failure == nil || report.Failure.Code != "ManagedWriterExitUnconfirmed") {
-		parts = append(parts, "session closed")
-	} else if closed > 1 {
-		parts = append(parts, fmt.Sprintf("%d sessions closed", closed))
-	}
-	if interruptedUnknown {
-		parts = append(parts, "interrupt unconfirmed")
-	}
-	if f := report.Failure; f != nil {
-		switch f.Code {
-		case "unavailable", "inventory_incomplete", "machine_unknown":
-			reason := "machine unavailable"
-			if f.Dispatch == "unknown" {
-				return "close unconfirmed for " + name
-			}
-			parts = append(parts, reason)
-		case "BranchChanged", "SessionIdentityMismatch", "TerminalTargetChanged":
-			parts = append(parts, "session changed")
-		case "ManagedCloseBlocked":
-			parts = append(parts, cmp.Or(f.Message, "agent isn’t ready to stop"))
-		case "BranchPending", "BranchUnresolved":
-			parts = append(parts, "couldn’t verify which sessions would close")
-		default:
-			parts = append(parts, fleetview.ErrorMessage(*f, request))
-		}
-	} else if len(report.Targets) != closed {
-		parts = append(parts, "close unconfirmed for "+name)
-	}
-	if report.CleanupFailure != nil {
-		parts = append(parts, "parent link cleanup unconfirmed")
-	}
-	if len(report.FenceFailures) != 0 {
-		parts = append(parts, "close lock release unconfirmed")
-	}
-	if len(parts) == 0 {
-		return "close unconfirmed for " + name
-	}
-	if closed == 0 {
-		parts = append([]string{"could not close " + name}, parts...)
-	}
-	return strings.Join(parts, " · ")
 }

@@ -37,6 +37,9 @@ type clientEnded struct{ frame terminal.ErrorFrame }
 func (err clientEnded) Error() string { return err.frame.Message }
 func (err clientEnded) Unwrap() error { return ErrClientEnded }
 
+// ErrCloseRequested gives the direct caller the tty for a local confirmation.
+var ErrCloseRequested = errors.New("close requested")
+
 // Result keeps optional notification failures separate from terminal ownership.
 type Result struct {
 	Err               error
@@ -48,7 +51,7 @@ type Result struct {
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
 func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
-	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true})
+	return run(ctx, client, target, input, output, stageOptions{reservePrefix: true, closeDirect: true})
 }
 
 // RunStage reports stage presentation and a rejected resize to the compositor.
@@ -65,6 +68,7 @@ type stageOptions struct {
 	navigation       *compositor.NavWire
 	opening          bool
 	reservePrefix    bool
+	closeDirect      bool
 	onReady          func() error
 	onPresent        func() error
 	onResizeRejected func(bool) error
@@ -406,10 +410,14 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 		if openingFrame != nil {
 			incomingOutput = nil
 		}
-		if keys.deadline.IsZero() {
+		deadline := keys.deadline
+		if !route.closeBy.IsZero() && (deadline.IsZero() || route.closeBy.Before(deadline)) {
+			deadline = route.closeBy
+		}
+		if deadline.IsZero() {
 			frameTimeout = nil
 		} else {
-			framing.Reset(time.Until(keys.deadline))
+			framing.Reset(time.Until(deadline))
 			frameTimeout = framing.C
 		}
 		select {
@@ -507,8 +515,11 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 			if inputClosed && !errors.Is(event.err, io.EOF) {
 				inputErr = errors.New("terminal input unavailable")
 			}
-			if stage.navigation != nil {
+			if stage.navigation != nil || stage.closeDirect {
 				leaving, err := route.read(&keys, event.body, false, forward)
+				if inputClosed && err == nil && route.pending == nil {
+					err = forward(append(route.flushClose(nil), keys.finish()...))
+				}
 				if leaving || err != nil || inputClosed && route.pending == nil {
 					return detach(errors.Join(inputErr, err))
 				}
@@ -528,7 +539,7 @@ func stream(ctx context.Context, connection *websocket.Conn, output *os.File, co
 				return detach(inputErr)
 			}
 		case <-frameTimeout:
-			if stage.navigation != nil {
+			if stage.navigation != nil || stage.closeDirect {
 				leaving, err := route.read(&keys, nil, true, forward)
 				if leaving || err != nil {
 					return detach(err)

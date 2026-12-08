@@ -1,11 +1,15 @@
 package sessionui
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -16,12 +20,14 @@ type lifecycleCloseDialog struct {
 	key       api.OperationKey
 	plan      *api.ClosePlan
 	confirmed []api.LiveTarget
+	members   []string
 }
 
 type exactCloseMsg struct {
-	dialog *branchDialog
-	result api.LifecycleCloseResult
-	err    error
+	dialog      *branchDialog
+	receipt     fleetclient.CloseReceipt
+	err         error
+	observation bool
 }
 
 func (m *model) bindCloseSelection(d *branchDialog) error {
@@ -76,14 +82,13 @@ func (m *model) bindCloseSelection(d *branchDialog) error {
 func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
 	work := d.lifecycle
 	target, key, plan := work.target, work.key, work.plan
-	command := api.CloseCommand{Kind: "leaf", Target: &target, Mode: "interrupt", RunAs: api.CloseSelectedLogin}
-	if _, ok := target.Binding.(api.ManagedBinding); ok {
-		command.Mode = "managed"
+	mode := "interrupt"
+	if isManagedClose(target) {
+		mode = "managed"
 	}
 	if plan != nil {
 		key.ID = api.NewUUID()
 		work.key = key
-		command = api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest, RunAs: api.CloseSelectedLogin}
 	}
 	d.phase = closeSending
 	if v := m.nativeVisit(); v != nil && v.live != nil && *v.live == target {
@@ -91,146 +96,162 @@ func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
 	}
 	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
-		r, err := client.LifecycleClose(ctx, target.Address, key, command)
-		if err != nil {
-			original := err
-			r, err = client.ObserveLifecycleClose(ctx, target.Address, key)
-			if err != nil {
-				err = errors.Join(original, err)
-			}
-		}
-		if err == nil && plan != nil && r.Attempt != nil && r.Phase != "closed" {
-			a := *r.Attempt
-			if a.Root != target.Address || a.Plan != (api.OperationKey{Incarnation: key.Incarnation, ID: plan.ID}) || a.ID != key.ID || a.Digest != plan.Digest {
-				err = errors.New("close plan changed · review again")
-			} else {
-				r, err = client.RunLifecyclePlan(ctx, a)
-			}
-		}
-		return exactCloseMsg{d, r, err}
+		receipt, err := client.LifecycleClose(ctx, fleetclient.CloseSelection{Target: target, Key: key, Plan: plan}, mode, api.CloseSelectedLogin)
+		return exactCloseMsg{dialog: d, receipt: receipt, err: err}
 	}
-}
-
-func (m *model) presentCloseMember(d *branchDialog, t api.LiveTarget, name string) fleetclient.CloseTarget {
-	ref := fleetclient.Reference{Machine: t.Address.Host}
-	if native, ok := fleetclient.RawTerminalForLive(t); ok {
-		ref = native.Reference
-	} else if b, ok := t.Binding.(api.ManagedBinding); ok {
-		ref.ConversationID = b.Conversation
-	}
-	reported := fleetclient.CloseTarget{Ref: ref, Name: name, Label: t.Address.Host}
-	if reported.Name == "" {
-		reported.Name = string(t.Address.Instance)
-	}
-	if i := m.peerIndex(t.Address.Host); i >= 0 {
-		reported.Label = m.peers[i].Label
-		for _, s := range m.peers[i].Sessions {
-			if slices.Contains(s.LiveTargets, t) {
-				row := m.peers[i].Row(s)
-				reported.Managed = sessionBrowserRow(&row).key.actor
-				reported.Ref = s.Ref.Reference
-				if name == "" {
-					reported.Name = s.Name
-				}
-				break
-			}
-		}
-	}
-	if t == d.lifecycle.target {
-		reported.Ref, reported.Name, reported.Label, reported.Managed = d.request.Ref, d.name, d.label, d.actor
-	}
-	return reported
 }
 
 func (m *model) onExactClose(msg exactCloseMsg) tea.Cmd {
-	d, r := msg.dialog, msg.result
+	d, r := msg.dialog, msg.receipt.Result()
 	if d.phase != closeSending {
 		return nil
 	}
-	if r.Phase == "needs_confirmation" && msg.err == nil {
-		if r.Plan == nil || len(r.Plan.Members) < 2 || r.Plan.Members[0].Target != d.lifecycle.target || r.Plan.ID != d.lifecycle.key.ID {
-			msg.err = errors.New("close plan changed · reopen")
-		} else {
-			d.lifecycle.plan = r.Plan
-			d.plan = &fleetclient.ClosePlan{}
-			for i := len(r.Plan.Members) - 1; i >= 0; i-- {
-				member := r.Plan.Members[i]
-				d.plan.Targets = append(d.plan.Targets, m.presentCloseMember(d, member.Target, member.Name))
+	w := d.lifecycle
+	if r.Historical {
+		m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(prior unresolvedClose) bool { return prior.dialog == d })
+		m.finishClose(d, closeSettled, statusFailure{"historical close · current session unchanged"}, nil)
+		return m.resumeCloseVisit(d)
+	}
+	if msg.err == nil && r.Plan != nil && d.here(m) {
+		w.plan = r.Plan
+		for _, member := range slices.Backward(r.Plan.Members) {
+			host := member.Target.Address.Host
+			if i := m.peerIndex(host); i >= 0 {
+				host = cmp.Or(m.peers[i].Label, host)
 			}
-			m.settleClosingVisit(d, fleetclient.CloseReport{})
-			if m.closing == d {
-				m.closing = nil
-			}
-			if m.fold.branch == d {
-				m.busy = false
-			}
-			m.status.finish(d.operation, nil)
-			if d.here(m) {
-				d.phase = closeAskAll
-			} else {
-				d.phase = closeSettled
-				if m.fold.branch == d {
-					m.fold = fold{}
-				}
-			}
-			return nil
+			w.members = append(w.members, displaytext.SingleLine(cmp.Or(member.Name, string(member.Target.Address.Instance)))+" on "+displaytext.SingleLine(host))
+		}
+		m.finishClose(d, closeAskAll, nil, nil)
+		return nil
+	}
+	for _, target := range msg.receipt.Ended() {
+		if !slices.Contains(w.confirmed, target) {
+			w.confirmed = append(w.confirmed, target)
 		}
 	}
-	report := fleetclient.CloseReport{TerminalOnly: true} // v2 receipts already account for the exact requested interrupt
-	add := func(t api.LiveTarget, name string, e *api.CloseEffect) {
-		o := fleetclient.CloseOutcome{CloseTarget: m.presentCloseMember(d, t, name)}
-		if e != nil {
-			o.Terminal, o.Interrupt = e.Terminal, e.Interrupt
-			if e.Phase == "closed" {
-				o.Terminal = "closed"
-				d.lifecycle.confirmed = append(d.lifecycle.confirmed, t)
-			}
+	terminalOnly := msg.receipt.TerminalOnly()
+	retired := append(terminalOnly, w.confirmed...)
+	failure, refused := errors.AsType[*fleetclient.Failure](msg.err)
+	notSent := !msg.observation && refused && failure.Dispatch == "not_sent"
+	outstanding := r.Phase == api.CloseClosing || r.Phase == api.CloseUnresolved || msg.err != nil && !notSent || r.ParentCleanup == "pending"
+	m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(prior unresolvedClose) bool { return prior.dialog == d })
+	if outstanding {
+		message := "close unconfirmed"
+		switch {
+		case slices.Contains(terminalOnly, w.target):
+			message = "terminal closed · conversation exit unconfirmed"
+		case r.Phase == api.CloseClosing:
+			message = "close in progress"
+		case r.Phase == api.CloseClosed && msg.err == nil:
+			message = "closed · parent link cleanup pending"
 		}
-		if o.Terminal == "" && (r.Phase == "refused" || e != nil && e.Phase == "refused") {
-			o.Terminal = "not_sent"
+		if w.plan != nil {
+			message = fmt.Sprintf("%d of %d sessions closed · %s", len(w.confirmed), len(w.plan.Members), message)
 		}
-		if o.Terminal == "" {
-			o.Terminal = "unknown"
-		}
-		report.Targets = append(report.Targets, o)
+		m.unresolvedCloses = append(m.unresolvedCloses, unresolvedClose{d, message})
 	}
-	if d.lifecycle.plan == nil {
-		add(d.lifecycle.target, d.name, r.Effect)
-	} else {
-		for _, member := range d.lifecycle.plan.Members {
-			var effect *api.CloseEffect
-			for _, receipt := range r.Members {
-				if receipt.Participant.Instance == member.Target.Address.Instance && receipt.Participant.Incarnation == member.Incarnation {
-					effect = receipt.Effect
-					break
-				}
-			}
-			add(member.Target, member.Name, effect)
-		}
-	}
-	if msg.err != nil || r.Phase != "closed" {
+	var notice statusResult
+	if !outstanding && (r.Phase == api.CloseRefused || notSent) {
 		reason := r.Reason
-		if r.Effect != nil && r.Effect.Reason != "" {
-			reason = r.Effect.Reason
+		if notSent {
+			reason = failure.Error()
 		}
-		switch reason {
-		case "writer_exit_unconfirmed":
-			report.Failure = fleetclient.Failed("ManagedWriterExitUnconfirmed", "unknown").Error
-		case "native_drain_unverified":
-			report.Failure = fleetclient.Failed("ManagedCloseBlocked", "not_sent").Error
-			report.Failure.Message = "provider retirement unverified"
-		case "draining", "work_pending", "unsettled_input", "result_pending", "unacknowledged_result", "writer_unverified", "provider_refused":
-			report.Failure = fleetclient.Failed("ManagedCloseBlocked", "not_sent").Error
-		case "target_changed", "terminal_changed", "close_revoked_before_effect", "close_unarmed", "imported_close_guard_unavailable":
-			report.Failure = fleetclient.Failed("TerminalTargetChanged", "not_sent").Error
-		case "pending_family":
-			report.Failure = fleetclient.Failed("BranchPending", "not_sent").Error
-		default:
-			report.Failure = fleetclient.Failed("unavailable", "unknown").Error
+		if r.Effect != nil {
+			reason = cmp.Or(r.Effect.Reason, reason)
+		}
+		notice = statusFailure{"could not close " + d.name + " · " + strings.ReplaceAll(cmp.Or(reason, "refused"), "_", " ")}
+	}
+	m.finishClose(d, closeSettled, notice, retired)
+	for i := range m.peers {
+		peer := &m.peers[i]
+		if !slices.ContainsFunc(retired, func(t api.LiveTarget) bool { return t.Address.Host == peer.Machine }) {
+			continue
+		}
+		if i < len(m.inventoryLanes) {
+			m.fenceInventory(i)
+		}
+		rows := peer.Sessions[:0]
+		for _, row := range peer.Sessions {
+			if updated, keep := row.WithoutClosedTargets(retired); keep {
+				rows = append(rows, updated)
+			}
+		}
+		peer.Sessions = rows
+	}
+	if len(retired) != 0 {
+		for _, t := range retired {
+			if raw, ok := fleetclient.RawTerminalForLive(t); ok {
+				for i, tab := range m.rail.tabs {
+					if tab == rawTabKey(raw) {
+						m.writeTab(i+1, browserRowKey{})
+					}
+				}
+			}
+		}
+		if target := m.relaunch.selected; target != nil && slices.Contains(retired, *target) {
+			m.relaunch.selected = nil
+		}
+		if p := m.chat(); p != nil && p.live != nil && slices.Contains(w.confirmed, *p.live) {
+			m.hideReader()
+			if m.standalone {
+				return tea.Quit
+			}
+		}
+		m.rebuild()
+	}
+	if v := m.nativeVisit(); v != nil && v.live != nil && slices.Contains(terminalOnly, *v.live) {
+		// Keep a returning attachment or its delayed disconnect associated
+		// with the receipt, even when the original tab was already gone.
+		m.rail.closing = &closingVisit{visit: v, proposal: d, closed: true}
+		if err := m.rail.client.Table(v.id); err != nil {
+			m.fail("terminal closed · could not return to browser")
+		}
+		if m.rail.moving {
+			return nil // the in-flight local handoff owns the next compositor read
+		}
+		return m.readRail(nil)
+	}
+	return m.resumeCloseVisit(d)
+}
+
+func (m *model) resumeCloseVisit(d *branchDialog) tea.Cmd {
+	if v := d.native; v != nil && m.nativeVisit() == v && !m.rail.state.StageKeys && !m.rail.moving && !slices.Contains(d.lifecycle.confirmed, d.lifecycle.target) {
+		d.native = nil
+		return m.returnStageKeys(v.id)
+	}
+	return nil
+}
+
+func isManagedClose(target api.LiveTarget) bool {
+	_, ok := target.Binding.(api.ManagedBinding)
+	return ok
+}
+
+func (m *model) finishClose(d *branchDialog, phase closePhase, notice statusResult, retired []api.LiveTarget) {
+	d.phase = phase
+	if m.closing == d {
+		m.closing = nil
+		if m.fold.branch == d {
+			m.busy = false
 		}
 	}
-	if r.ParentCleanup == "pending" {
-		report.CleanupFailure = fleetclient.Failed("unavailable", "unknown").Error
+	if phase == closeSettled && m.fold.branch == d {
+		m.fold = fold{}
 	}
-	return m.onBranchClosed(branchClosedMsg{d, report})
+	m.status.finish(d.operation, notice)
+	m.settleClosingVisit(d, retired)
+}
+
+func (m *model) checkClose(d *branchDialog) tea.Cmd {
+	if d.phase == closeSending {
+		return nil
+	}
+	d.phase = closeSending
+	w := d.lifecycle
+	ctx, client := m.ctx, m.client
+	selection := fleetclient.CloseSelection{Target: w.target, Key: w.key, Plan: w.plan}
+	return func() tea.Msg {
+		receipt, err := client.ObserveLifecycleClose(ctx, selection)
+		return exactCloseMsg{dialog: d, receipt: receipt, err: err, observation: true}
+	}
 }

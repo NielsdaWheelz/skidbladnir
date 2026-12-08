@@ -436,7 +436,7 @@ internal sealed interface LifecycleCloseAuthority {
 ) {
     init {
         require(LifecycleOperationKey.parse("$id.$id") != null && digest.matches(Regex("[0-9a-f]{64}")) && members.isNotEmpty())
-        require(members.map { it.target.address }.toSet().size == members.size)
+        require(members.map { it.target.address.instance }.toSet().size == members.size)
         val seen = mutableSetOf<LifecycleLiveTarget>()
         for (member in members.asReversed()) {
             require(seen.containsAll(member.children.orEmpty()))
@@ -450,16 +450,37 @@ internal sealed interface LifecycleCloseAuthority {
 ) {
     init { LifecycleOperationKey(incarnation, incarnation) }
 }
-@Serializable internal data class LifecycleCloseEffect(
-    val terminal: String? = null, val exitProof: String? = null, val interrupt: String? = null,
-    val writer: String? = null, val reason: String? = null,
-) {
-    fun describe(): String = listOfNotNull(terminal?.let { "terminal: " + it.replace('_', ' ') },
-        interrupt?.let { "interrupt: " + it.replace('_', ' ') }, writer?.let { "writer: " + it.replace('_', ' ') },
-        if (reason == "native_drain_unverified") "provider retirement unverified" else reason?.replace('_', ' ')).joinToString(" · ")
+@Serializable internal enum class LifecycleCloseEffectPhase {
+    @SerialName("closed") Closed,
+    @SerialName("refused") Refused,
+    @SerialName("unresolved") Unresolved,
 }
+
+@Serializable internal data class LifecycleCloseEffect(
+    val phase: LifecycleCloseEffectPhase, val terminal: String? = null, val exitProof: String? = null,
+    val interrupt: String? = null, val writer: String? = null, val reason: String? = null,
+) {
+    fun describe(): String = when (terminal) {
+        "outer_closed" -> if (exitProof.isNullOrEmpty()) "terminal exit unconfirmed" else "terminal closed · conversation exit unconfirmed"
+        else -> listOfNotNull(terminal?.let { "terminal: " + it.replace('_', ' ') },
+            interrupt?.let { "interrupt: " + it.replace('_', ' ') }, writer?.let { "writer: " + it.replace('_', ' ') },
+            reason?.replace('_', ' ')).joinToString(" · ")
+    }
+}
+@Serializable internal enum class LifecycleClosePhase(val effectPhase: LifecycleCloseEffectPhase? = null) {
+    @SerialName("needs_confirmation") NeedsConfirmation,
+    @SerialName("closing") Closing,
+    @SerialName("closed") Closed(LifecycleCloseEffectPhase.Closed),
+    @SerialName("refused") Refused(LifecycleCloseEffectPhase.Refused),
+    @SerialName("unresolved") Unresolved(LifecycleCloseEffectPhase.Unresolved),
+}
+
+@Serializable internal data class LifecycleCloseAttempt(
+    val root: LifecycleLiveAddress, val plan: LifecycleOperationKey, val id: String, val digest: String,
+)
+
 @Serializable internal data class LifecycleCloseReceipt(
-    val phase: String,
+    val phase: LifecycleClosePhase,
     val root: LifecycleLiveAddress,
     val historical: Boolean = false,
     val reason: String? = null,
@@ -469,18 +490,105 @@ internal sealed interface LifecycleCloseAuthority {
     val members: List<LifecycleCloseMemberReceipt> = emptyList(),
     val parentCleanup: String? = null,
 )
+@Serializable internal enum class LifecycleCloseMemberPhase(val effectPhase: LifecycleCloseEffectPhase? = null) {
+    @SerialName("prepared") Prepared,
+    @SerialName("dispatching") Dispatching,
+    @SerialName("unavailable") Unavailable,
+    @SerialName("aborted") Aborted,
+    @SerialName("observed_ended") ObservedEnded,
+    @SerialName("partial") Partial,
+    @SerialName("closed") Closed(LifecycleCloseEffectPhase.Closed),
+    @SerialName("refused") Refused(LifecycleCloseEffectPhase.Refused),
+    @SerialName("unresolved") Unresolved(LifecycleCloseEffectPhase.Unresolved),
+}
+
 @Serializable internal data class LifecycleCloseMemberReceipt(
-    val participant: LifecycleParticipant, val phase: String, val effect: LifecycleCloseEffect? = null,
+    val participant: LifecycleParticipant, val phase: LifecycleCloseMemberPhase, val effect: LifecycleCloseEffect? = null,
     val historical: Boolean = false,
 )
 @Serializable internal data class LifecycleParticipant(
     val attempt: LifecycleCloseAttempt, val instance: String, val incarnation: String,
 )
 
+internal class CheckedLifecycleClose private constructor(
+    val receipt: LifecycleCloseReceipt,
+    val ended: Set<LifecycleLiveTarget> = emptySet(),
+    val terminalOnly: Set<LifecycleLiveTarget> = emptySet(),
+    val members: Map<LifecycleLiveTarget, LifecycleCloseMemberReceipt> = emptyMap(),
+) {
+    companion object {
+        fun check(
+            receipt: LifecycleCloseReceipt, selection: LifecycleCloseSelection, key: LifecycleOperationKey,
+            plan: LifecycleClosePlan?,
+        ): CheckedLifecycleClose {
+            val target = selection.target
+            require(receipt.root == target.address)
+            if (receipt.historical) return CheckedLifecycleClose(receipt)
+            require(receipt.parentCleanup == null || receipt.parentCleanup == "pending")
+            if (receipt.phase == LifecycleClosePhase.NeedsConfirmation) {
+                val offered = requireNotNull(receipt.plan)
+                require(plan == null && offered.id == key.id && offered.members.size > 1 &&
+                    offered.members.first().target == target && offered.members.first().incarnation == key.storeIncarnation &&
+                    offered.runAs == LifecycleCloseAuthority.SelectedLogin() &&
+                    receipt.attempt == null && receipt.effect == null && receipt.members.isEmpty())
+                return CheckedLifecycleClose(receipt)
+            }
+            require(receipt.plan == null)
+            val attempt = receipt.attempt
+            if (attempt == null) {
+                require(plan == null && receipt.members.isEmpty())
+                checkEffect(receipt.effect, receipt.phase.effectPhase, target)
+                return CheckedLifecycleClose(receipt,
+                    ended = if (receipt.phase == LifecycleClosePhase.Closed) setOf(target) else emptySet(),
+                    terminalOnly = if (terminalExit(receipt.effect, target)) setOf(target) else emptySet(),
+                )
+            }
+            require(plan != null && plan.members.size > 1 && plan.members.first().target == target &&
+                plan.members.first().incarnation == key.storeIncarnation && receipt.effect == null &&
+                attempt.root == target.address && attempt.id == key.id &&
+                attempt.plan == LifecycleOperationKey(key.storeIncarnation, plan.id) && attempt.digest == plan.digest)
+
+            val expected = plan.members.associateBy { LifecycleParticipant(attempt, it.target.address.instance, it.incarnation) }.toMutableMap()
+            require(expected.size == plan.members.size)
+            val members = mutableMapOf<LifecycleLiveTarget, LifecycleCloseMemberReceipt>()
+            val ended = mutableSetOf<LifecycleLiveTarget>()
+            val terminalOnly = mutableSetOf<LifecycleLiveTarget>()
+            for (member in receipt.members) {
+                val original = requireNotNull(expected.remove(member.participant)).target
+                members[original] = member
+                if (member.historical) continue
+                checkEffect(member.effect, member.phase.effectPhase, original)
+                if (member.phase == LifecycleCloseMemberPhase.Closed) ended += original
+                if (terminalExit(member.effect, original)) terminalOnly += original
+            }
+            if (receipt.phase == LifecycleClosePhase.Closed) require(ended.size == plan.members.size)
+            if (receipt.phase == LifecycleClosePhase.Refused) require(receipt.members.isEmpty())
+            return CheckedLifecycleClose(receipt, ended, terminalOnly, members)
+        }
+
+        private fun terminalExit(effect: LifecycleCloseEffect?, target: LifecycleLiveTarget): Boolean =
+            target.binding !is LifecycleBinding.Managed && effect?.phase == LifecycleCloseEffectPhase.Unresolved &&
+                effect.terminal == "outer_closed" && !effect.exitProof.isNullOrEmpty()
+
+        private fun checkEffect(effect: LifecycleCloseEffect?, phase: LifecycleCloseEffectPhase?, target: LifecycleLiveTarget) {
+            when (phase) {
+                LifecycleCloseEffectPhase.Closed -> require(effect?.phase == LifecycleCloseEffectPhase.Closed && !effect.exitProof.isNullOrEmpty() &&
+                    (effect.writer == "provider_released" || target.binding !is LifecycleBinding.Managed && effect.terminal == "closed"))
+                LifecycleCloseEffectPhase.Refused -> require(effect == null || effect.phase == LifecycleCloseEffectPhase.Refused &&
+                    effect.exitProof.isNullOrEmpty() && (effect.interrupt.isNullOrEmpty() || effect.interrupt == "not_sent") &&
+                    (effect.terminal.isNullOrEmpty() || effect.terminal == "not_sent") &&
+                    (effect.writer.isNullOrEmpty() || effect.writer == "retirement_refused"))
+                LifecycleCloseEffectPhase.Unresolved -> require(effect == null || effect.phase == LifecycleCloseEffectPhase.Unresolved)
+                null -> require(effect == null)
+            }
+        }
+    }
+}
+
 internal suspend fun GatewayClient.executeLifecycleClose(
     credential: MachineCredential, selection: LifecycleCloseSelection, key: LifecycleOperationKey,
     plan: LifecycleClosePlan?, observe: Boolean,
-): GatewayResult<LifecycleCloseReceipt> {
+): GatewayResult<CheckedLifecycleClose> {
     val route = listOf("v2", "closes", key.toString())
     val authority = LifecycleCloseAuthority.SelectedLogin()
     if (!observe && plan != null && plan.runAs != authority) {
@@ -499,10 +607,7 @@ internal suspend fun GatewayClient.executeLifecycleClose(
         }
     }.toString()
     suspend fun request(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null, { raw ->
-        productJson.decodeFromString<LifecycleCloseReceipt>(raw).also { receipt ->
-            require(receipt.root == selection.target.address)
-            require(receipt.plan?.members?.firstOrNull()?.target.let { it == null || it == selection.target })
-        }
+        CheckedLifecycleClose.check(productJson.decodeFromString<LifecycleCloseReceipt>(raw), selection, key, plan)
     }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
     val result = request(command)
     if (observe || result !is GatewayResult.Failure || gatewayRefusedBeforeDispatch(result.failure)) return result
@@ -517,7 +622,7 @@ internal suspend fun GatewayClient.executeLifecycleClose(
 internal data class CreatedChild(val session: TmuxSession?, val warning: String? = null, val refusal: GatewayFailure.Api? = null)
 internal data class CloseDetail(
     val id: Long, val root: SessionLifetime, val name: String, val host: String,
-    val terminalOnly: Boolean, val summary: List<String>,
+    val summary: List<String>,
 ) {
     val label get() = "$name on $host"
 }
@@ -525,6 +630,7 @@ internal data class CloseDetail(
 internal class CloseActions {
     val lanes = MachineLanes()
     val details = mutableStateListOf<CloseDetail>()
+    val outstanding = mutableMapOf<LifecycleLiveTarget, CloseState>()
     var pending by mutableStateOf(false)
         private set
     private var nextId = 0L
@@ -542,6 +648,6 @@ internal class CloseActions {
         val previous = details.firstOrNull()
         if (previous?.root == close.target.lifetime && previous.summary == lines) return
         details.add(0, CloseDetail(++nextId, close.target.lifetime, close.target.session.tmuxName,
-            close.machine.label.text, close.terminalOnly, lines))
+            close.machine.label.text, lines))
     }
 }

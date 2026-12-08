@@ -10,7 +10,7 @@ import shlex
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -1027,6 +1027,17 @@ class CodexWorker:
         if drained:
             await asyncio.shield(self._reader)
         return drained
+
+    async def close_selected(self) -> bool:
+        # Managed launches always have one dedicated app-server. Interrupt
+        # only its selected turn, then wait for the owning parent to reap it.
+        if root := self.root_id:
+            with suppress(CodexAppServerResponseError, AgentRuntimeError, AgentRuntimeDefect, OSError, TimeoutError):
+                async with asyncio.timeout(0.1):
+                    await self.client.request("turn/interrupt", {"threadId": self.thread.id, "turnId": root})
+        if not await self.client.drain_managed():
+            raise ProtocolDefect("The owned Codex app-server exit was not confirmed")
+        return True
 
     async def run(
         self, text: Input, admitted: Callable[..., None], action: str | None = None

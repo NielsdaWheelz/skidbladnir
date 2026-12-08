@@ -309,6 +309,8 @@ func (m *model) paintFooter(painted *paintedBrowser) {
 		var hints line
 		if p := m.chat(); m.status.inspection != nil {
 			hints = shown.inspectionHints
+		} else if consequence := shown.question.consequence; consequence != "" {
+			hints = statusLine(consequence, quietRole, painted.width)
 		} else if p != nil && m.keysOwner() == keysTenant {
 			hints = p.keysLine(painted.width, count)
 		} else {
@@ -332,7 +334,8 @@ func (m *model) View() tea.View {
 	p := m.chat()
 	left, top, stageWidth, stageHeight := m.stage()
 	if p != nil {
-		if d := m.fold.branch; p.diff != nil && m.status.inspection == nil && (d == nil || d.reader != p || d.phase != closeAskAll) {
+		if d := m.fold.branch; p.diff != nil && m.status.inspection == nil &&
+			(d == nil || d.reader != p || d.phase != closeAskOne && d.phase != closeAskAll) {
 			width, height := m.windowSize()
 			for diff := p.diff; diff != nil; diff = diff.parent {
 				diff.width, diff.height = width, height
@@ -368,9 +371,10 @@ func (m *model) View() tea.View {
 	m.status.record(painted.status)
 	frame := m.paintPaneFrame(painted)
 	m.updatePaneFrame(frame)
+	paneHints := painted.footer.hints > painted.footer.status && painted.status.question.consequence == ""
 	if region, choice, active := m.paneFocus(); active {
 		m.markPaneFrame(painted, region, choice)
-		if painted.footer.hints > painted.footer.status {
+		if paneHints {
 			count := 0
 			if m.ownsStatusKeys() {
 				count = painted.status.issueCount
@@ -379,7 +383,7 @@ func (m *model) View() tea.View {
 				painted.lines[painted.footer.hints] = statusHints(hint, count, painted.width)
 			}
 		}
-	} else if p == nil && m.keysOwner() == keysTenant && painted.footer.hints > painted.footer.status && frame.canBegin(m.currentPaneBinding()) {
+	} else if p == nil && m.keysOwner() == keysTenant && paneHints && frame.canBegin(m.currentPaneBinding()) {
 		hint := appendHint(nil, key{show: "ctrl+]", label: "panes"})
 		if hint.width()+len("  ctrl+] d detach") <= painted.width {
 			hint = appendHint(hint, key{show: "ctrl+] d", label: "detach"})

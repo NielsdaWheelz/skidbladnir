@@ -346,6 +346,7 @@ class Provider(Protocol):
     async def prepare_restart(self) -> None: ...
     async def refresh_restart_catalog(self, executable: Path) -> None: ...
     async def retire_if_idle(self) -> bool: ...
+    async def close_selected(self) -> bool: ...
     async def result_for_turn(self, root: str, /) -> Outcome: ...
     async def delivery_position(
         self, action: str, expected: ComposedInput | None = None, root_hint: str = "", /
@@ -359,6 +360,17 @@ class Provider(Protocol):
     def available_actions(self) -> list[dict[str, Any]]: ...
     def commands_catalog(self) -> list[dict[str, str]]: ...
     def qualification_settings(self) -> dict[str, object]: ...
+
+
+type CloseState = Literal["pending", "closed", "refused", "unresolved"]
+
+
+class CloseReceipt(TypedDict):
+    id: str
+    thread: str
+    epoch: str
+    state: CloseState
+    reason: str
 
 
 class Worker:
@@ -397,6 +409,7 @@ class Worker:
         self.binding_reads: dict[str, asyncio.Task[None]] = {}
         self.queue_task: asyncio.Task[None] | None = None
         self.session_changes: asyncio.Queue[tuple[str, str, asyncio.Future[None]]] = asyncio.Queue(1)
+        self.rebinding = False
         self.parked = False
         self.queue_held_for_restart = False
         self.restart_target = ""
@@ -524,6 +537,8 @@ class Worker:
         return {key: value for key in fields if isinstance(value := effective.get(key), str)}
 
     async def change_session(self, kind: str, action: str) -> None:
+        if self.retiring:
+            raise UnsupportedCapability("The session is already closing", reason="draining")
         ready = asyncio.get_running_loop().create_future()
         self.retiring = action
         try:
@@ -550,6 +565,7 @@ class Worker:
         self.compaction_changed.set()
         provider.permits = lambda op: (
             self.provider is provider
+            and self.inputs.data.get("closing", {}).get("state") not in ("pending", "closed", "unresolved")
             and (
                 not self.retiring
                 or op == "message.edit" and self.inputs.editing_prompt
@@ -579,6 +595,9 @@ class Worker:
             native_thread=provider.thread_id,
             keep_upload=lambda upload, files, parked: _prompt_edit.keep_editor_upload(self, upload, files, parked),
         )
+        # A settled close belongs to the exited worker epoch, not to a reopened
+        # visit that reads the same saved draft and input ledger.
+        self.inputs.data.pop("closing", None)
         self.editor = self.inputs
         self.session.review_epoch = self.editor.epoch
         if self.conversation.switch and self.conversation.history:
@@ -1049,6 +1068,59 @@ class Worker:
         if receipt["state"] == "blocked":
             self.retiring = None
         return receipt
+
+    async def _close_selected(
+        self, ident: str, thread: str, epoch: str, *, observe: bool,
+    ) -> CloseReceipt:
+        def receipt(state: CloseState, reason: str = "") -> CloseReceipt:
+            return CloseReceipt(
+                id=ident, thread=self.conversation.public, epoch=epoch, state=state, reason=reason
+            )
+
+        if thread != self.conversation.public or epoch != self.editor.epoch:
+            return receipt("refused", "target_changed")
+        path = self.results / f"managed-{self.socket_name}.close-{ident}.json"
+        try:
+            return json.loads(path.read_bytes())
+        except FileNotFoundError:
+            pass
+        if (active := self.inputs.data.get("closing")) and active.get("id") == ident:
+            return active
+        # The worker event loop, under its generation lease, writes one vote
+        # before yielding. An observation can revoke a queued but unseen PUT.
+        if observe or self.retiring or self.rebinding or self.closed.is_set():
+            reason = "close_revoked_before_effect" if observe else "provider_rebinding" if self.rebinding else "draining"
+            result = receipt("refused", reason)
+            replace_file(path, json.dumps(result).encode())
+            return result
+        self.inputs.data["closing"] = receipt("pending")
+        self.inputs.save()
+        self.retiring = ident
+        try:
+            # Parked is published only after the owned provider context has exited.
+            closed = self.parked or await self.provider.close_selected()
+            if closed:
+                for action, entry in self.inputs.entries.items():
+                    if entry["state"] not in ("claimed", "queued"):
+                        continue
+                    sent = any(entry.get(field) for field in (
+                        "accepted_item", "start_dispatched", "steer_root", "goal_dispatched",
+                    ))
+                    if sent or not entry.get("input_mode"):
+                        self.inputs.settle(action, "unknown", reason="close_interrupted_delivery")
+                    else:
+                        self.inputs.settle(action, "refused", reason="cancelled_before_dispatch_by_close")
+        except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError, TimeoutError):
+            result = receipt("unresolved", "writer_exit_unconfirmed")
+        else:
+            result = receipt("closed") if closed else receipt("refused", "provider_refused")
+        replace_file(path, json.dumps(result).encode())
+        self.inputs.data["closing"] = result
+        if result["state"] == "refused":
+            self.retiring = None
+        elif result["state"] == "closed":
+            self.closed.set()
+        return result
 
     def _prepare_prompt_files(self, action: str) -> bool:
         entry = self.inputs.entries[action]
@@ -1596,12 +1668,6 @@ class Worker:
             and _prompt_suggestions.enabled(self.results, self.conversation.public)
         )
         return {
-            "close_after_stop": True,
-            "retirement_qualified": "session.retire" in verified,
-            **({"prepared_close": self.retiring} if self.parked and self.retiring and (
-                self.inputs.entries.get(self.retiring, {}).get("state") == "applied"
-                and self.inputs.entries[self.retiring].get("operation") == "session.restart"
-            ) else {}),
             **status,
             "thread": self.provider.thread_id,
             "display_title": self.provider.session_title or self.conversation.row.get("initialTitle") or "",
@@ -1720,13 +1786,9 @@ class Worker:
                 self.inputs.settle(action, "refused", reason="target_changed")
             else:
                 try:
-                    closing = request["op"] == "session-close"
-                    await self.change_session("close" if closing else "park", action)
-                    if closing:
-                        # A local keystroke cannot reopen a parked provider during confirmed closure.
-                        self.retiring = action
+                    await self.change_session("park", action)
                     entry["native_id"] = self.provider.thread_id
-                    self.inputs.settle(action, "applied", reason="local agent stopped" if closing else "Your next message restarts the agent in this conversation.")
+                    self.inputs.settle(action, "applied", reason="Your next message restarts the agent in this conversation.")
                 except IncompleteNativeAction as error:
                     entry["native_id"] = error.native_id
                     self.inputs.settle(action, "failed", reason=error.code)
@@ -3174,12 +3236,13 @@ class Worker:
             # Only conversation scope is translated. Turn, item and request IDs
             # remain the provider's exact identifiers in both directions.
             app, native = self.conversation.public, self.provider.thread_id
-            if request.get("thread") == app:
-                request["thread"] = native
-            elif app != native and request.get("thread") == native:
-                writer.write(b'{"state":"changed"}\n')
-                await writer.drain()
-                return
+            if request.get("op") not in ("session-close-selected", "session-close-observe"):
+                if request.get("thread") == app:
+                    request["thread"] = native
+                elif app != native and request.get("thread") == native:
+                    writer.write(b'{"state":"changed"}\n')
+                    await writer.drain()
+                    return
             if request.get("target_id") == app:
                 request["target_id"] = native
             selection = request.get("seek")
@@ -3280,6 +3343,19 @@ class Worker:
                         "epoch": self.editor.epoch,
                         **({"reason": reason} if reason else {}),
                     }
+                case {
+                    "op": ("session-close-selected" | "session-close-observe") as operation,
+                    "session_protocol": protocol,
+                    "id": str(ident),
+                    "thread": str(thread),
+                    "epoch": str(epoch),
+                } if (
+                    protocol == _SESSION_PROTOCOL and _valid_uuid(ident) and _valid_uuid(epoch)
+                    and request.keys() == {"op", "session_protocol", "id", "thread", "epoch"}
+                ):
+                    response = dict(await self._close_selected(
+                        ident, thread, epoch, observe=operation == "session-close-observe",
+                    ))
                 case {
                     "op": "session-retire",
                     "session_protocol": protocol,
@@ -3657,7 +3733,7 @@ class Worker:
                                 ),
                             }
                 case {
-                    "op": ("review-action" | "session-close") as action_op,
+                    "op": "review-action",
                     "session_protocol": protocol,
                     "action_id": str(action),
                     "digest": str(digest),
@@ -3671,7 +3747,6 @@ class Worker:
                     and _valid_digest(digest)
                     and thread
                     and operation
-                    and (action_op != "session-close" or operation == "session.restart")
                     and isinstance(request.get("target_id", ""), str)
                     and ("verified_thread_references" not in request or operation == "queue.edit" and isinstance(request["verified_thread_references"], list))
                     and ("verified_checkout" not in request or operation == "message.edit" and isinstance(request["verified_checkout"], str))
@@ -3887,6 +3962,26 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     state = options.results / f"managed-{options.socket.name}.json"
     retired = options.results / f"managed-{options.socket.name}.retired.json"
     saved_state = json.loads(state.read_bytes()) if state.exists() else {}
+    closing = saved_state.get("closing", {})
+    if closing.get("state") in ("pending", "unresolved"):
+        # A completed proof can survive a crash before the worker copied it
+        # back to the input journal. Repair only under this socket's lease.
+        ident = closing.get("id", "")
+        if not _valid_uuid(ident):
+            raise LaunchRefused("retirement_unconfirmed")
+        path = options.results / f"managed-{options.socket.name}.close-{ident}.json"
+        try:
+            proof = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            raise LaunchRefused("retirement_unconfirmed") from None
+        if (
+            not isinstance(proof, dict)
+            or proof.get("state") not in ("closed", "refused")
+            or any(proof.get(field) != closing.get(field) for field in ("id", "thread", "epoch"))
+        ):
+            raise LaunchRefused("retirement_unconfirmed")
+        saved_state["closing"] = proof
+        replace_file(state, json.dumps(saved_state).encode())
     if (
         retired.exists()
         and json.loads(retired.read_bytes())["state"] in ("draining", "unknown")
@@ -4345,18 +4440,22 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 finally:
                     request.cancel()
                     await asyncio.gather(request, return_exceptions=True)
+                if worker.retiring:
+                    ready.set_exception(UnsupportedCapability("The session is closing", reason="session_closing"))
+                    continue
+                worker.rebinding = True
                 try:
                     if not worker.parked:
-                        if kind in ("park", "roots", "close") and provider.review_workspace != str(cwd):
+                        if kind in ("park", "roots") and provider.review_workspace != str(cwd):
                             raise UnsupportedCapability("The selected workspace changed", reason="workspace_changed")
                         await provider.capture_settings()
                         selection = worker.reopen_settings(provider)
-                        if kind in ("park", "roots", "close"):
+                        if kind in ("park", "roots"):
                             if kind == "roots" and provider.busy():
                                 raise UnsupportedCapability("The active turn still owns this workspace", reason="workspace_in_use")
                             await provider.prepare_restart()
                             # Let the original input seal its result before closing its receiver.
-                            if kind in ("park", "close") and (turn := worker.turn):
+                            if kind == "park" and (turn := worker.turn):
                                 async with asyncio.timeout(8):
                                     await asyncio.shield(turn)
                             resume = provider.thread_id
@@ -4364,11 +4463,10 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         await native.aclose()
                         if kind == "roots":
                             worker.parked = True
-                    if kind in ("park", "close"):
+                    if kind == "park":
                         worker.parked = True
                         worker.queue_held_for_restart = bool(worker.inputs.queued())
-                        if kind == "park":
-                            await provider.refresh_restart_catalog(executable)
+                        await provider.refresh_restart_catalog(executable)
                         ready.set_result(None)
                         continue
                     fresh = kind == "fresh"
@@ -4429,13 +4527,15 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         ready.set_exception(UnsupportedCapability(
                             "Agent stopped, but its extensions could not be discovered",
                             reason="agent_stopped_catalog_unavailable"))
-                    elif kind in ("park", "close") and provider.connected:
+                    elif kind == "park" and provider.connected:
                         ready.set_exception(error)
                     else:
                         if kind == "fresh":
                             worker._record(action, "refused", reason="fresh_context_unavailable")
                         ready.set_exception(ProtocolDefect("Session replacement unconfirmed"))
                         raise
+                finally:
+                    worker.rebinding = False
         finally:
             worker.closed.set()
             await asyncio.gather(service, return_exceptions=True)

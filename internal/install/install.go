@@ -54,6 +54,30 @@ func readManifest(path string) (releaseManifest, error) {
 	return manifest, err
 }
 
+// NewerBrowser identifies the installed executable and version from one release directory.
+func NewerBrowser(running string) (version, executable string) {
+	if !versionPattern.MatchString(running) {
+		return "", ""
+	}
+	dirs, err := appdir.All()
+	if err != nil {
+		return "", ""
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Join(dirs.Data, "current"))
+	if err != nil {
+		return "", ""
+	}
+	manifest, err := readManifest(filepath.Join(dir, "release.json"))
+	if err != nil || !versionBefore(running, manifest.Version) {
+		return "", ""
+	}
+	executable = filepath.Join(dir, "skidbladnir")
+	if info, err := os.Stat(executable); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return "", ""
+	}
+	return manifest.Version, executable
+}
+
 var help = map[string]string{
 	"install": `usage: skid install [--version vX.Y.Z] [--source-sha SHA] [--archive PATH --signature PATH] [--restart-terminals]
        skid install --check-terminals
@@ -549,6 +573,13 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 		reopenGateway = false
+	}
+	if installed.Version != "" && !lifecycleMigration && !predecessor {
+		// Keep the old intake stopped once close receipt conversion is possible.
+		// Reopening it after a later installation error would admit old keys.
+		if err = i.migrateCloseReceipts(ctx, restartConfig.config); err != nil {
+			return &ActionRequired{err}
+		}
 	}
 	retainStage, err = replaceDirectory(payload, final, filepath.Join(stage, "replaced"))
 	if err != nil {

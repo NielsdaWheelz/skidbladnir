@@ -52,6 +52,7 @@ type searchMsg struct {
 type revealMsg struct{ generation int }
 
 type model struct {
+	relaunch              browserRelaunch
 	listKeys              bool
 	chatPaint             stagePaint
 	chatMouse             tea.MouseMsg
@@ -152,7 +153,7 @@ type model struct {
 }
 
 // Run browses until quit, cancels its reads and joins any compositor mutation.
-func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File, compositorClient *compositor.Client) error {
+func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File, compositorClient *compositor.Client, release BrowserRelease) error {
 	state, err := compositorClient.State()
 	if err != nil {
 		return err
@@ -164,6 +165,8 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		rail:   rail{client: compositorClient, state: state},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
 	}
+	m.relaunch = browserRelaunch{current: release}
+	m.restoreBrowser(compositorClient.Resume())
 	m.recapFocus = startDesktopReviewFocus(browserContext, client)
 	hints, watchDone := make(chan struct{}, 1), make(chan struct{})
 	m.notificationHints = hints
@@ -198,7 +201,8 @@ func (m *model) Init() tea.Cmd {
 	if m.standalone {
 		return tea.Batch(m.ground.probe(), m.chat().Init(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput(), m.waitForNotificationHint())
+	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(),
+		m.waitForCompositor(), m.waitForPaneInput(), m.waitForNotificationHint(), m.checkBrowserRelease(), m.checkOutstandingCloses())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -303,6 +307,24 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			}
 		}
 	}
+	if press, ok := message.(tea.KeyPressMsg); ok && m.ownsStatusKeys() && m.status.inspection == nil {
+		switch press.String() {
+		case "f3":
+			if len(m.unresolvedCloses) != 0 {
+				return m, m.checkOutstandingCloses()
+			}
+		case "f4":
+			if m.relaunch.available() {
+				return m, m.relaunchBrowser()
+			}
+		case "f5":
+			if m.relaunch.available() {
+				m.relaunch.dismissed = m.relaunch.installed.version
+				return m, nil
+			}
+		}
+	}
+
 	var reply tea.Cmd
 	var handled bool
 	switch r := message.(type) {
@@ -402,7 +424,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
+		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick(), m.checkBrowserRelease())
+	case browserBuild:
+		m.relaunch.installed = message
 	case revealMsg:
 		if message.generation == m.revealGeneration && !m.reveal.IsZero() {
 			if m.now.Sub(m.reveal) < revealFrames*revealFrame {
@@ -475,8 +499,6 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	// compositor before the write's result releases the browser.
 	case actionMsg:
 		command = tea.Batch(m.readRail(nil), m.onAction(message))
-	case branchClosedMsg:
-		command = tea.Batch(m.readRail(nil), m.onBranchClosed(message))
 	case parentReadMsg:
 		command = m.onParentRead(message)
 	case parentWriteMsg:

@@ -1,0 +1,7 @@
+# a refused close can strand an accepted native first input
+
+at `8af510ab`, stock agy can persist a reserved first message before skid records the writer claim. in that interval, close checks for an existing claim and temporarily marks the instance closing. the input verifier requires an active instance. it can mark the unchanged binding `target_unverified`. close then recognizes the owned first-input birth, refuses before effect and restores the instance to active. subsequent observation skips the input receipt once it carries that reason. [input reconciliation](../../internal/lifecycle/native_first_input.go) · [close admission](../../internal/lifecycle/close.go) · [runtime refusal](../../internal/sessions/lifecycle_close.go)
+
+the december 8 macbook model `FirstInputClose` reproduces this ordering. recognizing pending first-input ownership at admission, or keeping verification retryable during the temporary fence, preserved acceptance in the bounded model. a concrete stock-worker reproduction remains open.
+
+resolve by pausing between stock persistence and claim publication, asking to close, and observing the original first-input receipt after refusal. verify that the writer remains live, the receipt becomes accepted, the claim is unique and the original message appears once. a replaced binding must still be refused. macbook evidence is under `~/.local/state/dev-server/evidence/skid-close-design-qDFTzvN8/verified`.

@@ -198,7 +198,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if current && !m.standalone && !m.blurred {
 		browser = tea.Batch(m.refreshBrowserWork(m.peers[index].Machine), m.refreshSavedBrowser())
 	}
-	return tea.Batch(trailing, m.readContext(index), browser)
+	return tea.Batch(trailing, m.readContext(index), browser, m.resumeBrowserAt(m.peers[index]))
 }
 
 func (m *model) rebuildFromPeers() {
