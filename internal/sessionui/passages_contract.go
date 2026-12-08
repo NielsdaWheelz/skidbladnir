@@ -205,7 +205,7 @@ func (p *passageView) composerContract() sendContract {
 		case p.local.Conflict:
 			c := contractBlocked{scope: scope, reason: "draft changed elsewhere"}
 			if p.canReapplyEditor() {
-				c.recover = "ctrl+g then restore-edit"
+				c.reason += " · choose restore-edit in commands"
 			}
 			return c
 		case p.latest.Editor != nil && p.latest.Editor.PendingClaimed:

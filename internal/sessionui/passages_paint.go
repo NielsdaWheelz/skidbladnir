@@ -845,7 +845,7 @@ func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, str
 	if lip != 0 {
 		pigment := p.ground.pigments[ink]
 		if p.ground.raise != nil {
-			pigment = mix(color.NRGBAModel.Convert(pigment).(color.NRGBA), color.NRGBAModel.Convert(p.ground.raise).(color.NRGBA), 40)
+			pigment = mix(color.NRGBAModel.Convert(p.ground.raise).(color.NRGBA), color.NRGBAModel.Convert(pigment).(color.NRGBA), 40)
 		}
 		stage(p.composerY, p.ground.renderLine(line{{text: strings.Repeat("▔", p.textW), role: ink, foreground: pigment, background: p.ground.raise}}))
 	}
