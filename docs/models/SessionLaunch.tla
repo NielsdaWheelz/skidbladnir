@@ -27,6 +27,7 @@ Complete(i) == i = "a"
 \* The resume fixture can attest current provider custody independently of
 \* historical acceptance. The edited-resume fixture has no such witness.
 CustodyAvailable(i) == args[i] = "resume"
+AwaitingProof(i) == phase[i] \in {"dispatching", "unresolved"}
 
 Init ==
     /\ idOf \in [Clients -> Ids]
@@ -91,10 +92,19 @@ Crash ==
     /\ ticket' = [i \in Ids |-> None]
     /\ UNCHANGED <<choices, args, phase, claim, target, effects, live, reply, recovery>>
 
+\* Restart can establish that the gateway no longer knows the result. It
+\* does not settle the external permit or transfer writer custody.
+MarkUnresolved(i) ==
+    LET k == Key(i, args[i]) IN
+    /\ phase[i] = "dispatching" /\ ticket[i] = None /\ claim[k] = i
+    /\ phase' = [phase EXCEPT ![i] = "unresolved"]
+    /\ claim' = IF Weak = "dropUnknownClaim" THEN [claim EXCEPT ![k] = None] ELSE claim
+    /\ UNCHANGED <<choices, args, target, ticket, effects, live, reply, recovery>>
+
 \* Observing a matching provider/thread and incarnation is distinct from
 \* spawning. This positive witness is available even after a reply was lost.
 Confirm(i) ==
-    /\ phase[i] = "dispatching" /\ live[i] = 1 /\ i \in providerCustody
+    /\ AwaitingProof(i) /\ live[i] = 1 /\ i \in providerCustody
     /\ claim[Key(i, args[i])] = i
     /\ phase' = [phase EXCEPT ![i] = "created"]
     /\ target' = [target EXCEPT ![i] = i]
@@ -118,7 +128,7 @@ ProveExit(i) ==
     /\ claim[k] = i /\ effects[i] > 0 /\ live[i] = 0
     /\ ticket[i] # "armed" /\ i \notin external /\ i \notin providerCustody
     /\ claim' = [claim EXCEPT ![k] = None]
-    /\ phase' = [phase EXCEPT ![i] = IF @ = "dispatching" THEN "ended-unconfirmed" ELSE @]
+    /\ phase' = [phase EXCEPT ![i] = IF AwaitingProof(i) THEN "ended-unconfirmed" ELSE @]
     /\ UNCHANGED <<choices, args, target, ticket, effects, live, reply, recovery>>
 
 \* A positive external fence excludes every delayed executor for this launch.
@@ -126,7 +136,7 @@ ProveExit(i) ==
 \* receipt is durable and scoped to the exact generation. Timeouts cannot
 \* execute this action. A transport without a fence can stutter indefinitely.
 FenceExecutor(i) ==
-    /\ phase[i] = "dispatching" /\ i \notin fenced
+    /\ AwaitingProof(i) /\ i \notin fenced
     /\ external' = external \ {i} /\ fenced' = fenced \cup {i}
     /\ ticket' = [ticket EXCEPT ![i] = None]
     /\ UNCHANGED <<choices, args, phase, claim, target, effects, live, reply, canceled, providerCustody>>
@@ -136,7 +146,7 @@ FenceExecutor(i) ==
 \* Receipt plus claim release is one transaction. Never re-arm this launch id.
 ProveNoBirth(i) ==
     LET k == Key(i, args[i]) IN
-    /\ phase[i] = "dispatching" /\ claim[k] = i
+    /\ AwaitingProof(i) /\ claim[k] = i
     /\ (i \in fenced \/ Weak = "unfencedAbsence")
     /\ ((Complete(i) /\ effects[i] = 0) \/ (Weak = "liveOnly" /\ live[i] = 0))
     /\ phase' = [phase EXCEPT ![i] = "not-born"]
@@ -148,7 +158,7 @@ ProveNoBirth(i) ==
 \* This releases the writer claim without ever certifying that nothing started.
 ProveQuiescent(i) ==
     LET k == Key(i, args[i]) IN
-    /\ phase[i] = "dispatching" /\ claim[k] = i /\ i \in fenced /\ ~Complete(i)
+    /\ AwaitingProof(i) /\ claim[k] = i /\ i \in fenced /\ ~Complete(i)
     /\ CustodyAvailable(i) /\ live[i] = 0
     /\ (i \notin providerCustody \/ Weak = "localExit")
     /\ phase' = [phase EXCEPT ![i] = "quiesced-unknown"]
@@ -190,7 +200,7 @@ Retry(c) ==
 
 Next == Crash \/ CancelAdmission
     \/ (\E c \in Clients : Reserve(c) \/ Reattach(c) \/ Observe(c) \/ LoseReply(c) \/ Retry(c))
-    \/ (\E i \in Ids : Arm(i) \/ Handoff(i) \/ Spawn(i) \/ Confirm(i) \/ Exit(i) \/ ProveExit(i)
+    \/ (\E i \in Ids : Arm(i) \/ Handoff(i) \/ Spawn(i) \/ MarkUnresolved(i) \/ Confirm(i) \/ Exit(i) \/ ProveExit(i)
                     \/ ReleaseProvider(i) \/ FenceExecutor(i) \/ ProveNoBirth(i) \/ ProveQuiescent(i))
 Spec == Init /\ [][Next]_vars
 
@@ -205,14 +215,14 @@ ReplyIdentity == \A c \in Clients : reply[c] # None =>
 NeverBorn == \A i \in Ids : phase[i] = "not-born" => effects[i] = 0
 ValidAbsence == \A i \in Ids : phase[i] = "not-born" => Complete(i) /\ i \in fenced
 RecoveryClaim == \A i \in Ids :
-    /\ (phase[i] = "dispatching" => claim[Key(i, args[i])] = i)
+    /\ (AwaitingProof(i) => claim[Key(i, args[i])] = i)
     /\ (phase[i] \in {"not-born", "quiesced-unknown"} => claim[Key(i, args[i])] # i)
     /\ (phase[i] = "quiesced-unknown" => i \in fenced /\ CustodyAvailable(i))
 CanceledNeverBorn == canceled => effects["a"] = 0 /\ phase["a"] # "reattached"
 \* Enabledness checks availability once *all* evidence is present, without
 \* promising the environment can eventually obtain the evidence.
 CanSettle == \A i \in Ids :
-    (phase[i] = "dispatching" /\ Complete(i) /\ i \in fenced /\ effects[i] = 0)
+    (AwaitingProof(i) /\ Complete(i) /\ i \in fenced /\ effects[i] = 0)
         => ENABLED ProveNoBirth(i)
 ArgsStable == [][\A i \in Ids : args[i] # None => args'[i] = args[i]]_vars
 =============================================================================
