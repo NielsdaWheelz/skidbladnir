@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 // Each value is an exact predecessor instance. An empty id means that the
 // checkpoint's session was durably ended and must be omitted.
-func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sources map[string][]string) (map[string]api.InstanceID, error) {
+func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sources map[string]sessions.WorkspacePaneSource) (map[string]api.InstanceID, error) {
 	source := make(map[string]api.InstanceID, len(sources))
 	if !api.ValidUUID(operation) || len(sources) == 0 {
 		return nil, ErrFamilyChanged
@@ -29,12 +31,28 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 		if pending {
 			return ErrFamilyPending
 		}
-		for pane, tokens := range sources {
-			candidates, err := api.EncodeJSON(tokens)
-			if err != nil {
-				return err
+		for pane, saved := range sources {
+			tokens := saved.Sessions
+			if len(tokens) == 0 {
+				return ErrFamilyChanged
 			}
-			rows, err := tx.QueryContext(ctx, `SELECT id,phase,exit_proof,json_extract(CAST(binding AS TEXT),'$.value.session') FROM instance WHERE pane_id=? AND json_extract(CAST(binding AS TEXT),'$.value.session') IN(SELECT value FROM json_each(?))`, pane, string(candidates))
+			tokenServer := func(token string) string {
+				n := strings.LastIndexByte(token, '.')
+				if n < 1 {
+					return ""
+				}
+				return token[:n]
+			}
+			server := tokenServer(tokens[0])
+			if server == "" {
+				return ErrFamilyChanged
+			}
+			for _, token := range tokens {
+				if tokenServer(token) != server {
+					return ErrFamilyChanged
+				}
+			}
+			rows, err := tx.QueryContext(ctx, `SELECT id,phase,exit_proof,kind,json_extract(CAST(binding AS TEXT),'$.value.session') FROM instance WHERE pane_id=? AND server_lifetime=?`, pane, server)
 			if err != nil {
 				return err
 			}
@@ -43,11 +61,15 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 			var id api.InstanceID
 			for rows.Next() {
 				var current api.InstanceID
-				var phase string
+				var phase, kind string
 				var proof sql.NullString
-				if err := rows.Scan(&current, &phase, &proof, &token); err != nil {
+				if err := rows.Scan(&current, &phase, &proof, &kind, &token); err != nil {
 					rows.Close()
 					return err
+				}
+				if (kind == "owned") != saved.Owned {
+					rows.Close()
+					return fmt.Errorf("checkpoint pane %s changed custody kind: %w", pane, ErrFamilyPending)
 				}
 				if found {
 					rows.Close()
@@ -76,12 +98,17 @@ func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sou
 				var linked bool
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM edge WHERE parent=? AND state IN ('reserved','linked')) OR
                     EXISTS(SELECT 1 FROM birth_admission WHERE child_instance=? AND phase='opened') OR
-                    EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL) OR EXISTS(SELECT 1 FROM writer_claim WHERE instance=?)`, id, id, id, id, id).Scan(&linked); err != nil {
+                    EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL) OR EXISTS(SELECT 1 FROM writer_claim WHERE instance=?) OR EXISTS(SELECT 1 FROM instance WHERE id=? AND profile!='')`, id, id, id, id, id, id).Scan(&linked); err != nil {
 					return err
 				}
 				if linked {
 					return fmt.Errorf("checkpoint instance %s still owns a family or writer claim: %w", id, ErrFamilyPending)
 				}
+			}
+			// A moved window retains its physical pane. If its registering
+			// session no longer links it, preserve the pane under a saved link.
+			if !slices.Contains(tokens, token) {
+				token = slices.Min(tokens)
 			}
 			source[token+"/"+pane] = id
 		}
