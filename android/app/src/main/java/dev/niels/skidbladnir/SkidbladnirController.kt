@@ -1560,7 +1560,7 @@ internal class SkidbladnirController(
             }
         } ?: LifecycleOperationKey(authority.storeIncarnation, shownTrust?.selection?.launchId ?: reviewId())
         val launchId = forge.launchId ?: launchKey.toString()
-        val historicalShare = launchId != launchKey.toString()
+        val historicalShare = share != null && launchKey.storeIncarnation != authority.storeIncarnation
         val parentChoice = draft.parent
         val parentState = parentChoice?.let { machines[it.lifetime.machine] }
         val parentAuthority = parentState?.inventory?.lastSnapshot()?.lifecycleAuthority
