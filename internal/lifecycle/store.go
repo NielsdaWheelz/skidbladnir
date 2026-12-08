@@ -41,6 +41,8 @@ type Store struct {
 	incarnation api.StoreIncarnation
 	executor    string
 
+	reviewedSending sync.Map // live claim tokens between durable authorization and settlement
+
 	viewMu       sync.Mutex
 	viewRevision uint64
 	viewChanged  chan struct{}
@@ -73,7 +75,7 @@ func Create(ctx context.Context, directory, host, enrollment, generation string)
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema); err != nil {
+	if _, err := tx.ExecContext(ctx, hostSchema+closeSchema+reparentSchema+cutoverSchema+reviewedShellSchema); err != nil {
 		return nil, err
 	}
 	incarnation := api.StoreIncarnation(api.NewUUID())
@@ -124,7 +126,7 @@ func Open(ctx context.Context, directory, host, enrollment, generation string) (
 		return nil, errors.New("published lifecycle database does not match installed authority")
 	}
 	if err := closeTx(ctx, db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, reparentSchema); err != nil {
+		if _, err := tx.ExecContext(ctx, reparentSchema+reviewedShellSchema); err != nil {
 			return err
 		}
 		return upgradeCutover(ctx, tx, host, enrollment)

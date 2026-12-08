@@ -103,9 +103,6 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		read = pull.Operation == ""
 	}
 	route := wireRoute{method: method, path: path, write: !read, status: http.StatusOK}
-	if _, run := in.(api.ReviewShellRun); run {
-		route.status = http.StatusCreated
-	}
 	if out == nil {
 		route.status = http.StatusNoContent
 	}

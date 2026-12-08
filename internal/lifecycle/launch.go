@@ -233,7 +233,16 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	if _, aside := command.(api.AsideCreate); aside {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
-	return s.put(ctx, owner, assignmentCaller, key, command, admit, nil)
+	return s.put(ctx, owner, assignmentCaller, key, command, admit, nil, nil)
+}
+
+// Only reviewed commands reserve a shell's first input. The same offer is
+// checked before reservation and at the serialized tmux birth.
+func (s LaunchService) PutReviewedShell(ctx context.Context, owner string, key api.OperationKey, cwd string, check func(context.Context) error) (api.LifecycleLaunchReceipt, error) {
+	if check == nil {
+		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+	}
+	return s.put(ctx, owner, "", key, api.ShellCreate{CWD: cwd}, check, nil, check)
 }
 
 type AsideFork struct {
@@ -248,14 +257,14 @@ func (s LaunchService) PutAside(ctx context.Context, key api.OperationKey, comma
 	if command.Launch.SideChatFrom != nil && !command.Launch.Setup.EmptyFork && fork == nil {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
-	return s.put(ctx, asideLaunchOwner, "", key, command, nil, fork)
+	return s.put(ctx, asideLaunchOwner, "", key, command, nil, fork, nil)
 }
 
 func (s LaunchService) GetAside(ctx context.Context, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
 	return s.Get(ctx, asideLaunchOwner, key)
 }
 
-func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand, admit func(context.Context) error, fork func(context.Context) AsideFork) (api.LifecycleLaunchReceipt, error) {
+func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand, admit func(context.Context) error, fork func(context.Context) AsideFork, beforeBirth func(context.Context) error) (api.LifecycleLaunchReceipt, error) {
 	if !key.Valid() || owner == "" {
 		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
 	}
@@ -292,7 +301,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	}
 	if admit != nil {
 		if err := admit(ctx); err != nil {
-			if found && errors.Is(err, ErrLaunchCommand) {
+			if found && (errors.Is(err, ErrLaunchCommand) || errors.Is(err, ErrShellOfferChanged)) {
 				return s.refuseReservation(ctx, key, record, selected.admission, err.Error())
 			}
 			return api.LifecycleLaunchReceipt{}, err
@@ -413,7 +422,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	}
 	effect, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
-	return s.dispatch(effect, key, record.instance, selected, permit, fork)
+	return s.dispatch(effect, key, record.instance, selected, permit, fork, beforeBirth)
 }
 
 const selectReusableWriter = `SELECT i.id,i.binding FROM writer_claim w JOIN instance i ON i.id=w.instance
@@ -560,13 +569,13 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 	return
 }
 
-func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, instance api.InstanceID, selected launchSelection, permit sessions.LifecycleLaunchPermit, fork func(context.Context) AsideFork) (api.LifecycleLaunchReceipt, error) {
+func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, instance api.InstanceID, selected launchSelection, permit sessions.LifecycleLaunchPermit, fork func(context.Context) AsideFork, beforeBirth func(context.Context) error) (api.LifecycleLaunchReceipt, error) {
 	var effect sessions.LifecycleAgentResult
 	var display launchDisplay
 	var effectErr error
 	if shell := selected.shell; shell != nil {
 		created, err := s.Runtime.CreateLifecycleTerminal(ctx, permit, sessions.TerminalInput{
-			CWD: shell.CWD, OptionalTmuxName: shell.Name, Group: selected.label,
+			CWD: shell.CWD, OptionalTmuxName: shell.Name, Group: selected.label, BeforeBirth: beforeBirth,
 		})
 		effectErr = err
 		if err != nil {

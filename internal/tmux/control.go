@@ -60,7 +60,7 @@ func (target PaneTarget) condition() string {
 		conditions = append(conditions, "#{==:"+editorFormat+","+formatLiteral(target.ScreenStamp)+"}")
 	}
 	if target.InputHeld {
-		conditions = append(conditions, "#{pane_input_off}")
+		conditions = append(conditions, "#{pane_input_off}", "#{==:#{pane_in_mode},0}", "#{==:#{synchronize-panes},0}")
 	}
 	if target.ProcessID > 0 {
 		conditions = append(conditions, "#{==:#{pane_pid},"+strconv.Itoa(target.ProcessID)+"}")

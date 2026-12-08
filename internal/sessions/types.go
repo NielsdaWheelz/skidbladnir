@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"context"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -27,6 +28,8 @@ type Config struct {
 }
 
 type TerminalInput struct {
+	// Reviewed shells validate their offer immediately before birth and reserve first input.
+	BeforeBirth                                 func(context.Context) error `json:"-"`
 	NativeProfile, ExpectedAccount              string
 	Model, Effort                               *string
 	CWD, OptionalTmuxName, Admission, Objective string

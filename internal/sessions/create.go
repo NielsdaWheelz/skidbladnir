@@ -237,6 +237,11 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	var output string
 	var accepted bool
 	if input.launchPermit != nil {
+		if input.BeforeBirth != nil {
+			if err := input.BeforeBirth(ctx); err != nil {
+				return ObservedSession{}, err
+			}
+		}
 		output, accepted, err = manager.tmux.CreateLaunchSession(ctx, cwd, sourceID, launchSource, server, string(input.launchPermit.Incarnation), generation, name, commandArgs)
 	} else {
 		output, accepted, err = manager.tmux.CreateSession(ctx, cwd, sourceID, server, commandArgs)

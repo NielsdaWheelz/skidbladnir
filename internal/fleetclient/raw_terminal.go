@@ -101,16 +101,36 @@ func (client *Client) ShellGrid(ctx context.Context, target RawTerminalTarget) (
 	return grid, err
 }
 
-// RunShellBlock opens only the raw pane returned for this explicit run. A lost reply is ambiguous.
-func (client *Client) RunShellBlock(ctx context.Context, in api.ReviewShellRun) (RawTerminalTarget, error) {
-	var result api.LiveTarget
-	ref := in.Target.Session
-	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/reviews/"+ref.Handle()+"/shell-blocks", in, &result); err != nil {
-		return RawTerminalTarget{}, err
+func (client *Client) ReviewedShell(ctx context.Context, source api.LiveAddress, key api.OperationKey, command *api.ReviewedShell) (api.ReviewedShellReceipt, error) {
+	method := http.MethodGet
+	var body []byte
+	if command != nil {
+		if command.Source.Address != source {
+			return api.ReviewedShellReceipt{}, errors.New("reviewed shell source changed")
+		}
+		var err error
+		body, err = api.EncodeJSON(command)
+		if err != nil {
+			return api.ReviewedShellReceipt{}, err
+		}
+		method = http.MethodPut
 	}
-	target, ok := RawTerminalForLive(result)
-	if !ok || result.Address.Host != ref.Machine {
-		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
+	r, err := lifecycleCall[api.ReviewedShellReceipt](ctx, client, source.Host, source.Enrollment, method, "/v2/review-shells/"+key.String(), body)
+	if err != nil {
+		return r, err
 	}
-	return target, nil
+	valid := r.Operation == key && slices.Contains([]string{"pending", "sending", "sent", "refused", "unresolved"}, r.Input)
+	if b := r.Birth; b != nil {
+		valid = valid && b.Operation.Valid() && b.Operation.Incarnation == key.Incarnation
+		if target := b.Target; target != nil {
+			_, owned := target.Binding.(api.OwnedBinding)
+			valid = valid && owned && target.Valid() && target.Address.Host == source.Host && target.Address.Enrollment == source.Enrollment
+		} else if b.Phase == api.LaunchOpened {
+			valid = false
+		}
+	}
+	if !valid || !r.Historical && r.Input == "sent" && (r.Birth == nil || r.Birth.Target == nil) {
+		return r, Failed("protocol_error", wireRoute{write: command != nil}.dispatch()).Error
+	}
+	return r, nil
 }

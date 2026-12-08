@@ -127,7 +127,12 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("POST "+api.ReviewInputHistoryPath, g.reviewInputHistory)
 	handle("POST "+api.ReviewWorkspacePath, g.reviewWorkspace)
 	handle("POST "+api.ReviewFeedbackPath, g.reviewFeedback)
-	handle("POST /v1/reviews/{r}/shell-blocks", g.runReviewShell)
+	handle("POST /v1/reviews/{r}/shell-blocks", func(w http.ResponseWriter, _ *http.Request) {
+		w.(*trackedResponseWriter).dispatch = "not_sent"
+		writeError(w, errorLifecycleVersion)
+	})
+	g.routes.HandleFunc("GET /v2/review-shells/{op}", g.reviewedShell)
+	g.routes.HandleFunc("PUT /v2/review-shells/{op}", g.reviewedShell)
 	handle("PUT /v1/sessions/{session}/managed/editor/{editId}", g.reviewEditor)
 	handle("POST /v1/sessions/{session}/managed/editor/{editId}/receipt", g.reviewEditor)
 	handle("DELETE /v1/sessions/{session}/managed/pending/{id}", g.cancelManagedPending)

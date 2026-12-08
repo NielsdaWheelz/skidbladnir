@@ -112,10 +112,14 @@ func (manager *Manager) RunCreatedShell(ctx context.Context, created ObservedSes
 	}
 	pane := row.RawPanes[0]
 	target := api.Target{TmuxID: row.TmuxID, IdentityToken: row.IdentityToken, PaneID: pane.PaneID}
-	return manager.RunBoundShell(ctx, api.NewOwnedBinding(target, pane.Generation), cwd, command, validate)
+	return manager.runBoundShell(ctx, api.NewOwnedBinding(target, pane.Generation), cwd, command, validate, false)
 }
 
-func (manager *Manager) RunBoundShell(ctx context.Context, binding api.OwnedBinding, cwd, command string, validate func() error) error {
+func (manager *Manager) RunReviewedShell(ctx context.Context, binding api.OwnedBinding, cwd, command string, validate func() error) error {
+	return manager.runBoundShell(ctx, binding, cwd, command, validate, true)
+}
+
+func (manager *Manager) runBoundShell(ctx context.Context, binding api.OwnedBinding, cwd, command string, validate func() error, held bool) error {
 	address, ok := (api.LiveTarget{Binding: binding}).BindingTarget()
 	if !ok {
 		return ErrTerminalTargetChanged
@@ -128,7 +132,7 @@ func (manager *Manager) RunBoundShell(ctx context.Context, binding api.OwnedBind
 	if owner.CWD != cwd {
 		return ErrTerminalTargetChanged
 	}
-	return manager.tmux.RunShellCommand(ctx, *owner, command, func() error {
+	check := func() error {
 		current, err := manager.rawOwner(ctx, target, binding.Generation)
 		if err != nil {
 			return err
@@ -137,5 +141,9 @@ func (manager *Manager) RunBoundShell(ctx context.Context, binding api.OwnedBind
 			return ErrTerminalTargetChanged
 		}
 		return validate()
-	})
+	}
+	if held {
+		return manager.tmux.PasteFirstInput(ctx, *owner, owner.ShellPID, cwd, command, check)
+	}
+	return manager.tmux.RunShellCommand(ctx, *owner, command, check)
 }

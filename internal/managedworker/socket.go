@@ -215,6 +215,11 @@ func (v WorkView) PublicWork() []api.ReviewWork {
 // only this request, never the worker or its turn.
 func Call(ctx context.Context, path string, request Request) (Response, error) {
 	var result Response
+	err := call(ctx, path, request, &result, responseLimit(request))
+	return result, err
+}
+
+func responseLimit(request Request) int64 {
 	limit := int64(4096)
 	switch request.Op {
 	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history":
@@ -222,8 +227,7 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	case "mcp-app", "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references", "prompt-offer", "shell-block":
 		limit = api.ReviewResponseLimit
 	}
-	err := call(ctx, path, request, &result, limit)
-	return result, err
+	return limit
 }
 
 type EditorEdit struct {
@@ -515,7 +519,7 @@ func CallWriter(ctx context.Context, path string, pid process.PID, start process
 		return response, process.ErrForegroundMismatch
 	}
 	expected := process.Observation{PID: pid, StartIdentity: start}
-	err := exchange(ctx, path, request, &response, 4096, &expected)
+	err := exchange(ctx, path, request, &response, responseLimit(request), &expected)
 	return response, err
 }
 

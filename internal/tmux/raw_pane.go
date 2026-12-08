@@ -250,17 +250,18 @@ func (client Client) PasteRawTerminal(ctx context.Context, owner RawOwner, comma
 	return client.rawServer().Paste(ctx, target, command, revalidate)
 }
 
-// PasteAssignment sends only to the admitted stock process. Its pane runs
-// through exec, so a terminated agent leaves no login shell to receive input.
-func (client Client) PasteAssignment(ctx context.Context, owner RawOwner, pid int, brief string, verify func() error) error {
+// PasteFirstInput consumes a birth-time input hold in the same tmux queue as
+// paste and submit. A reviewed shell also pins its checkout.
+func (client Client) PasteFirstInput(ctx context.Context, owner RawOwner, pid int, directory, text string, verify func() error) error {
 	if owner.ShellPID != pid {
 		return ErrTargetChanged
 	}
 	target := owner.shellTarget()
 	target.ProcessID = pid
 	target.InputHeld = true
+	target.Directory = directory
 	raw := client.rawServer()
-	return raw.withPasteBuffer(ctx, target, brief, func(paste string) error {
+	return raw.withPasteBuffer(ctx, target, text, func(paste string) error {
 		if err := verify(); err != nil {
 			return err
 		}
