@@ -234,7 +234,8 @@ class ManagedProcess:
                 await self._terminate_group()
             else:
                 termination = "exited"
-                await self._terminate_remaining_group()
+                if not require_empty_group:
+                    await self._terminate_remaining_group()
             await self._settle(tasks)
             stderr = await self._collect_stderr()
             returncode = await self._await_reap()
@@ -293,6 +294,8 @@ class ManagedProcess:
         return bytes(self._stderr_output)
 
     async def _collect_stderr(self) -> bytes:
+        if self._stderr_task.cancelled():
+            return bytes(self._stderr_output)
         try:
             async with asyncio.timeout(self._limits.termination_grace_seconds):
                 return await self._stderr_task

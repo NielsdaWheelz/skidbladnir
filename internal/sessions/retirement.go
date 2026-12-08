@@ -355,10 +355,8 @@ func (manager *Manager) applyRetirement(ctx context.Context, attempt retirementA
 		if err != nil || string(data) != w.LaunchID+"\n" {
 			return errors.New("original retirement generation changed")
 		}
-		status, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire-status", Interactive: interactive})
-		if err != nil || status.State != "ready" && status.State != "blocked" || status.Thread != attempt.Receipt.Thread || status.Epoch != attempt.Receipt.Epoch {
-			return errors.New("original retirement target is unavailable or changed")
-		}
+		// The exact worker checks thread, epoch, authority and pending work
+		// in the same operation that journals before contacting the provider.
 		event, err := managedworker.CallWriter(ctx, w.Socket, w.PID, w.Start, managedworker.Request{Op: "session-retire", SessionProtocol: api.ManagedSessionProtocol, ID: attempt.Receipt.ID, Thread: attempt.Receipt.Thread, Epoch: attempt.Receipt.Epoch, Interactive: interactive})
 		if err == nil && event.State == "blocked" && (event.ID == "" && event.Reason != "" && event.Reason != "target_changed" && event.Reason != "draining" ||
 			event.ID == attempt.Receipt.ID && event.Thread == attempt.Receipt.Thread && event.Epoch == attempt.Receipt.Epoch) {
