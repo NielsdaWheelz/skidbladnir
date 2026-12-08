@@ -87,9 +87,8 @@ func (m *Manager) SetNewThreadDefaults(ctx context.Context, cwd string, prefs ap
 	return m.newThreadStore().Set(project, prefs)
 }
 
-// Resolve only after the original request digest and its birth have been checked.
-// Replays, exact reopen, handoffs, provider forks and delegated permission grants
-// each already have a selection with a different lifetime.
+// Resolve a new selection before arming the recorded launch. Resumes and
+// delegation have their own selection lifetimes.
 func (m *Manager) resolveNewThread(request *api.AgentLaunchRequest) (permission string, remember *api.NewThreadSelection, err error) {
 	project := request.CWD
 	if request.Scratch {

@@ -1535,7 +1535,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if !parsed.json && terminalFile(stdout) != nil {
 		switch parsed.request.Operation {
 		case "start":
-			parsed.request.Interactive = !parsed.delegate && parsed.request.ParentHandle == "" &&
+			parsed.request.Interactive = !parsed.delegate && parsed.request.ParentHandle == "" && parsed.request.ExpectedAccount == "" &&
 				(parsed.request.Interface == api.LaunchManaged || parsed.request.ResumeFrom != "")
 		case "send", "answer":
 			parsed.request.Interactive = true

@@ -17,9 +17,18 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
-// Persist the permit in the same transaction that arms dispatch. A managed
-// permit needs only its generation. A terminal permit pins the effect server.
+// Persist the selected effects in the same transaction that arms dispatch.
+type newThreadLaunch struct {
+	Profile    string                  `json:"profile"`
+	Account    string                  `json:"enrollmentScope"`
+	Model      *string                 `json:"model,omitempty"`
+	Effort     *string                 `json:"effort,omitempty"`
+	Permission string                  `json:"permission"`
+	Remember   *api.NewThreadSelection `json:"remember,omitempty"`
+}
+
 type LifecycleLaunchPermit struct {
+	NewThread        *newThreadLaunch       `json:"newThread,omitempty"`
 	Background       bool                   `json:"background,omitempty"`
 	TrustOperation   string                 `json:"trustOperation,omitempty"`
 	AssignmentCaller string                 `json:"assignmentCaller,omitempty"`
@@ -225,8 +234,9 @@ func (m *Manager) resolveLaunchConversation(ctx context.Context, mode api.Launch
 
 // Exact reopen inherits its original interface. Resolve it before arming to
 // choose the right effect owner, then recheck the immutable receipt at dispatch.
-func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.StoreIncarnation, generation string, request api.AgentLaunchRequest) (LifecycleLaunchPermit, error) {
-	if !api.ValidUUID(generation) || !request.ValidInterface() || request.Assignment != nil && !request.ValidAssignment(generation) {
+func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.StoreIncarnation, generation string, request api.AgentLaunchRequest, background bool) (LifecycleLaunchPermit, error) {
+	if !api.ValidUUID(generation) || !request.ValidInterface() || background && request.Interactive ||
+		request.Assignment != nil && !request.ValidAssignment(generation) {
 		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
 	}
 	var prior agentBirth
@@ -242,7 +252,7 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 		}
 		mode, request.CWD = prior.Receipt.Interface, prior.Settings.CWD
 	}
-	p := LifecycleLaunchPermit{Generation: generation}
+	p := LifecycleLaunchPermit{Generation: generation, Background: background}
 	if c := request.Conversation; c != nil {
 		p.Conversation, p.NativeThread, err = m.resolveLaunchConversation(ctx, mode, *c, request.CWD, !request.RestoreArchive)
 		if err != nil {
@@ -256,17 +266,21 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 	}
 	if mode == api.LaunchNative {
 		terminal, err := m.PrepareLifecycleTerminal(ctx, incarnation, generation)
-		terminal.Conversation, terminal.NativeThread = p.Conversation, p.NativeThread
+		terminal.Conversation, terminal.NativeThread, terminal.Background = p.Conversation, p.NativeThread, background
 		return terminal, err
 	}
 	if mode != api.LaunchManaged {
 		return LifecycleLaunchPermit{}, ErrAgentLaunchProtocol
 	}
 	if p.Conversation == nil {
-		accountPinned := request.ExpectedAccount != "" && request.DefaultsRevision == ""
-		if request.ForkFrom == nil && request.DelegationModes == nil {
-			if _, _, err := m.resolveNewThread(&request); err != nil {
+		if !background && request.ForkFrom == nil && request.DelegationModes == nil {
+			permission, remember, err := m.resolveNewThread(&request)
+			if err != nil {
 				return p, err
+			}
+			p.NewThread = &newThreadLaunch{
+				Profile: request.Profile, Account: request.ExpectedAccount, Model: request.Model, Effort: request.Effort,
+				Permission: permission, Remember: remember,
 			}
 		}
 		profile, ok := m.Profile(agentruntime.ProfileKey(request.Profile))
@@ -274,7 +288,7 @@ func (m *Manager) PrepareLifecycleAgent(ctx context.Context, incarnation api.Sto
 			return p, errors.New("selected profile unavailable")
 		}
 		scope := agentruntime.AccountScope
-		if request.Interactive && profile.Provider == agentruntime.ProviderAntigravity && !accountPinned {
+		if request.Interactive && profile.Provider == agentruntime.ProviderAntigravity {
 			scope = agentruntime.ActiveAntigravityScope
 		}
 		account, err := scope(profile)

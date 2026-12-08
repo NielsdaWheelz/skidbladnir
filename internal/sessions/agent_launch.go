@@ -767,18 +767,19 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 	}
 	var newPermission string
-	accountPinned := request.ExpectedAccount != "" && request.DefaultsRevision == "" && request.Conversation == nil
 	modelSet, effortSet := request.Model != nil, request.Effort != nil
 	var remember *api.NewThreadSelection
 	if ordinary && request.Conversation == nil && request.ForkFrom == nil && request.DelegationModes == nil {
-		newPermission, remember, err = manager.resolveNewThread(&request)
+		if permit.NewThread == nil {
+			return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
+		}
+		selection := permit.NewThread
+		request.Profile, request.ExpectedAccount = selection.Profile, selection.Account
+		request.Model, request.Effort = selection.Model, selection.Effort
+		newPermission, remember = selection.Permission, selection.Remember
 		if request.Parent != nil {
 			// A related launch without the parent's verified mode grant keeps native policy.
 			newPermission = "Supervised"
-		}
-		if err != nil {
-			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
-			return birth.Receipt, manager.writeBirth(birth)
 		}
 	}
 	selectionID := id
@@ -838,7 +839,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	cwd, profile, err := manager.validateCreate(input)
 	input.Worker.AutomaticTitle = ordinary && (profile.Provider == agentruntime.ProviderCodex || profile.Provider == agentruntime.ProviderClaude) && input.OptionalTmuxName == "" &&
 		request.Conversation == nil && request.ForkFrom == nil && request.DelegationModes == nil
-	activeAntigravity := request.Interactive && profile.Provider == agentruntime.ProviderAntigravity && !accountPinned
+	activeAntigravity := request.Interactive && profile.Provider == agentruntime.ProviderAntigravity
 	if err == nil {
 		birth.Provider = profile.Provider.String()
 		birth.Account, err = agentruntime.AccountScope(profile)
