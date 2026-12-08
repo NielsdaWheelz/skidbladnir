@@ -1908,6 +1908,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			}
 			if value.FirstInput != nil {
 				fmt.Fprintf(output, "input %s: %s\n", value.FirstInput.InputID, value.FirstInput.State)
+				if value.FirstInput.Saved != nil {
+					fmt.Fprintln(output, "saved conversation:", value.FirstInput.Saved.Conversation.Thread)
+				}
 				if value.FirstInput.Reason != "" {
 					fmt.Fprintln(output, displaytext.SingleLine(value.FirstInput.Reason))
 				}
@@ -2100,6 +2103,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 		if value.InputID != "" {
 			fmt.Fprintln(stdout, "input id:", value.InputID)
+		}
+		if value.FirstInput != nil && value.FirstInput.Saved != nil {
+			fmt.Fprintln(stdout, "saved conversation:", value.FirstInput.Saved.Conversation.Thread)
 		}
 		if value.Handle != "" {
 			fmt.Fprintf(stdout, "target: %s on %s\n", value.Handle, value.Label)

@@ -38,12 +38,19 @@ func (c *Client) nativeFirstInput(ctx context.Context, live api.LiveTarget, key 
 		receipt.State == api.NativeInputAccepted && (!api.ValidUUID(receipt.ConversationID) || receipt.SHA256 == "") {
 		return receipt, Failed("protocol_error", route.dispatch()).Error
 	}
+	saved := receipt.Saved
 	switch receipt.State {
-	case api.NativeInputAccepted, api.NativeInputRefused, api.NativeInputUnresolved, api.NativeInputWaiting:
-		return receipt, nil
-	default:
-		return receipt, Failed("protocol_error", route.dispatch()).Error
+	case api.NativeInputAccepted:
+		if saved != nil && saved.Valid() && saved.Host == live.Address.Host && saved.Enrollment == live.Address.Enrollment &&
+			saved.Conversation.Provider == "Antigravity" && api.ValidSHA256(saved.Conversation.Account) && saved.Conversation.Thread == receipt.ConversationID {
+			return receipt, nil
+		}
+	case api.NativeInputRefused, api.NativeInputUnresolved, api.NativeInputWaiting:
+		if saved == nil {
+			return receipt, nil
+		}
 	}
+	return receipt, Failed("protocol_error", route.dispatch()).Error
 }
 
 func (c *Client) sendNativeFirstInput(ctx context.Context, birth ManagedLaunch, value StartResult, body []byte, digest string, included bool) Result {
