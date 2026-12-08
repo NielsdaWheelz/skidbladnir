@@ -1939,10 +1939,11 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
     }
 
-    suspend fun claimFork(shown: PassageFork): PaneRef {
+    suspend fun claimFork(shown: PassageFork): LifecycleLiveTarget {
         if (shown != fork) throw ReviewCallFailure(null, "Conversation result changed.")
-        return shown.claim(api, pane.lifetime.machine) {
-            persist { copy(fork = shown.copy(opening = true)) }
+        return shown.claim(api, pane.lifetime.machine) { pinned ->
+            if (shown != fork) throw ReviewCallFailure(null, "Conversation result changed.")
+            persist { copy(fork = pinned) }
         }
     }
 

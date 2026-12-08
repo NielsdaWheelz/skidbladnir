@@ -234,12 +234,21 @@ internal class SkidbladnirController(
     }
 
     suspend fun openClaimedFork(source: SessionTarget, fork: PassageFork) {
-        val pane = drafts(source).claimFork(fork)
-        reader(pane).poll(fork.expectedConversation())
+        val live = drafts(source).claimFork(fork)
+        val binding = live.binding as? LifecycleBinding.Managed ?: throw ReviewCallFailure(null, "Fork launch returned a different surface")
+        val expected = fork.conversation.copy(thread = binding.conversation)
+        val session = currentDisplay(LifecycleCurrentRow(live, "conversation"))
+            ?.copy(lifecycleTargets = listOf(live)) ?: throw ReviewCallFailure(null, "Fork target unavailable")
+        val target = SessionTarget(live.address.host, session)
+        val reader = reader(target)
+        reader.poll(expected, fullPage = true)
+        val page = reader.latest
+        if (!reader.workCurrent || page?.conversation != expected || page.epoch != binding.epoch || page.target?.word("profile") != fork.profile) {
+            throw ReviewCallFailure(null, "Fork writer could not be verified · select the conversation from current sessions")
+        }
         if (conversationTarget?.pane != source.pane) return
-        val life = pane.lifetime
         claimNavigation()
-        openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId, life.conversationId), managed = true)
+        enterTerminal(target.machineHandle, target.session)
     }
 
     suspend fun switchProvider(parent: SessionTarget, profile: ProfileChoice?) {

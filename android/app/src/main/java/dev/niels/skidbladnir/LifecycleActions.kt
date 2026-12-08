@@ -22,6 +22,54 @@ import kotlinx.serialization.json.put
 
 internal data class SourceShellLaunch(val source: LifecycleLiveTarget, val key: LifecycleOperationKey)
 
+internal suspend fun GatewayClient.passageForkLaunch(
+    credential: MachineCredential, authority: LifecycleAuthority, fork: PassageFork, key: LifecycleOperationKey,
+    directory: String?, observe: Boolean, retryUnobserved: Boolean,
+): GatewayResult<LifecycleLiveTarget> {
+    val route = listOf("v2", "launches", key.toString())
+    suspend fun read(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null, { raw ->
+        productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
+            require(it.operation == key)
+            it.target?.let { target ->
+                val binding = target.binding
+                require(binding is LifecycleBinding.Managed && target.address.host == authority.host && target.address.enrollment == authority.enrollment &&
+                    binding.account == fork.conversation.account && (fork.conversation.thread.isEmpty() || binding.conversation == fork.conversation.thread))
+            }
+        }
+    }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
+    val result = if (directory == null) read(null) else {
+        val expected = fork.expectedConversation()
+        val command = buildJsonObject {
+            put("kind", if (expected == null) "agent" else "resume")
+            put("value", buildJsonObject {
+                if (expected != null) put("saved", productJson.encodeToJsonElement(LifecycleSavedAddress.serializer(),
+                    LifecycleSavedAddress(authority.enrollment, authority.host, expected)))
+                put("options", buildJsonObject {
+                    put("launchProtocol", AGENT_LAUNCH_PROTOCOL)
+                    put("interface", LaunchMode.Managed.wire)
+                    put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
+                    put("profile", fork.profile)
+                    put("cwd", directory)
+                    put("expectedAccount", fork.conversation.account)
+                    if (fork.restoreArchive) put("restoreArchive", true)
+                })
+            })
+        }.toString()
+        shellReceipt(command, observe, retryUnobserved, request = ::read)
+    }
+    return when (result) {
+        is GatewayResult.Failure -> result
+        is GatewayResult.Success -> {
+            val receipt = result.value
+            if (receipt.phase == "opened" && receipt.target != null) GatewayResult.Success(receipt.target)
+            else GatewayResult.Failure(gatewayApiFailure("PassageForkUnavailable", listOfNotNull(
+                receipt.reason ?: "Conversation launch ${receipt.phase}",
+                "open again to check $key".takeIf { receipt.phase in setOf("reserved", "dispatching", "unresolved", "partial") },
+            ).joinToString(" · ")))
+        }
+    }
+}
+
 private suspend fun <Receipt> shellReceipt(
     command: String, observe: Boolean, retryUnobserved: Boolean,
     resumePending: (Receipt) -> Boolean = { false },
