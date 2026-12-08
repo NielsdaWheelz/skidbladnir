@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,7 +43,9 @@ type NativeSavedQuery struct {
 	AfterThread string
 }
 
-func (manager *Manager) AgentConversations(ctx context.Context, request api.AgentConversationsRequest) (api.AgentConversationPage, error) {
+type NativeSavedReader func(context.Context, NativeSavedQuery) ([]api.AgentConversationRow, error)
+
+func (manager *Manager) AgentConversations(ctx context.Context, request api.AgentConversationsRequest, native NativeSavedReader) (api.AgentConversationPage, error) {
 	profile, found := manager.Profile(agentruntime.ProfileKey(request.Profile))
 	if !found || profile.Provider == "" {
 		return api.AgentConversationPage{}, ErrRetainedUnavailable
@@ -59,9 +62,63 @@ func (manager *Manager) AgentConversations(ctx context.Context, request api.Agen
 		request.CWD = cwd
 	}
 	if request.View == api.ConversationHistory {
-		return manager.historyPage(ctx, profile, request)
+		return manager.historyPage(ctx, profile, request, native)
 	}
-	return manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf, request.Move)
+	page, err := manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf, request.Move)
+	if err != nil {
+		return page, err
+	}
+	return includeNativeSaved(ctx, profile, request, time.Time{}, "", page, native)
+}
+
+// Join app-owned native starts into the same history order and page boundary.
+// A provider row may name the same conversation through its recorded alias.
+func includeNativeSaved(ctx context.Context, profile agentruntime.Profile, in api.AgentConversationsRequest, after time.Time, afterThread string, page api.AgentConversationPage, native NativeSavedReader) (api.AgentConversationPage, error) {
+	if profile.Provider != agentruntime.ProviderAntigravity || native == nil || in.Move != nil ||
+		in.Shelf != "" && in.Shelf != "active" && in.Shelf != "recent" {
+		return page, nil
+	}
+	account := profile
+	if profile.AuthHome != "" {
+		account.Home = profile.AuthHome
+	}
+	scope, err := retainedAccountScope(account)
+	if err != nil {
+		return api.AgentConversationPage{}, err
+	}
+	rows, err := native(ctx, NativeSavedQuery{Profile: in.Profile, Account: scope, CWD: in.CWD,
+		Query: in.Query, ClosedOnly: in.ClosedOnly, After: after, AfterThread: afterThread})
+	if err != nil || len(rows) == 0 {
+		return page, err
+	}
+	index := make(map[string]int, len(page.Conversations))
+	for i, row := range page.Conversations {
+		index[row.Conversation.Thread] = i
+	}
+	for _, row := range rows {
+		if !validRetainedRow(row, profile.Provider, scope) {
+			return api.AgentConversationPage{}, ErrRetainedUnavailable
+		}
+		if i, exists := index[row.Conversation.Thread]; exists {
+			if page.Conversations[i].CWD != row.CWD {
+				return api.AgentConversationPage{}, ErrRetainedUnavailable
+			}
+			page.Conversations[i].NativePrior = row.NativePrior
+			continue
+		}
+		page.Conversations = append(page.Conversations, row)
+	}
+	slices.SortStableFunc(page.Conversations, func(a, b api.AgentConversationRow) int {
+		x, _ := time.Parse(time.RFC3339Nano, a.UpdatedAt)
+		y, _ := time.Parse(time.RFC3339Nano, b.UpdatedAt)
+		if !x.Equal(y) {
+			return y.Compare(x)
+		}
+		return cmp.Compare(a.Conversation.Thread, b.Conversation.Thread)
+	})
+	page.Truncated = len(page.PartialReasons) == 0 && (page.Truncated || len(page.Conversations) > 60)
+	page.Conversations = page.Conversations[:min(60, len(page.Conversations))]
+	return page, nil
 }
 
 // The router checks the enrolled profile/executable pair. The read then runs
@@ -122,6 +179,7 @@ func retainedAccountScope(profile agentruntime.Profile) (string, error) {
 
 func validRetainedRow(row api.AgentConversationRow, provider agentruntime.Provider, scope string) bool {
 	if !row.Conversation.MatchesAccount(provider.String(), scope) || !api.ValidUUID(row.Conversation.Thread) ||
+		row.NativePrior != nil && (provider != agentruntime.ProviderAntigravity || !row.NativePrior.Valid()) ||
 		!validWorkspacePath(row.CWD) || !validPinOperation(row, provider) ||
 		row.Archived && provider != agentruntime.ProviderCodex && (row.Lifecycle == nil || row.Lifecycle.State != "archived") ||
 		row.NativeArchived && (!row.Archived || provider != agentruntime.ProviderCodex) || row.DeleteArchived && !row.NativeArchived ||
