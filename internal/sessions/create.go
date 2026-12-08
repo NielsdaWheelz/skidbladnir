@@ -77,6 +77,7 @@ func (manager *Manager) create(ctx context.Context, input createInput, shell *Sh
 func (manager *Manager) createLocked(ctx context.Context, input createInput, shell *ShellInput, confirmed *tmuxclient.ServerIdentity) (_ ObservedSession, resultErr error) {
 	var sourceServer tmuxclient.ServerIdentity
 	var sourceID string
+	var launchSource *tmuxclient.LaunchSource
 	if shell != nil {
 		server, row, err := manager.resolve(ctx, shell.TmuxID, shell.IdentityToken)
 		if err != nil {
@@ -91,6 +92,17 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 			return ObservedSession{}, err
 		}
 		sourceID, sourceServer = shell.TmuxID, server
+		input.CWD, input.Group = row.CWD, group.DecodeMetadata(row.LocalSession.Group)
+	}
+	if permit := input.launchPermit; permit != nil && permit.Source != nil {
+		if shell != nil || input.Parent != nil {
+			return ObservedSession{}, ErrTerminalTargetChanged
+		}
+		selected, row, err := manager.shellLaunchSource(ctx, *permit.Source, permit.Server)
+		if err != nil {
+			return ObservedSession{}, err
+		}
+		launchSource = &selected
 		input.CWD, input.Group = row.CWD, group.DecodeMetadata(row.LocalSession.Group)
 	}
 	var branches branchStore
@@ -209,7 +221,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	var output string
 	var accepted bool
 	if input.launchPermit != nil {
-		output, accepted, err = manager.tmux.CreateLaunchSession(ctx, cwd, sourceID, server, generation, name, commandArgs)
+		output, accepted, err = manager.tmux.CreateLaunchSession(ctx, cwd, sourceID, launchSource, server, generation, name, commandArgs)
 	} else {
 		output, accepted, err = manager.tmux.CreateSession(ctx, cwd, sourceID, server, commandArgs)
 	}

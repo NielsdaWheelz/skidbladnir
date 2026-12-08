@@ -3,10 +3,29 @@ package tmux
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
+
+type LaunchSource struct {
+	target PaneTarget
+	window string
+	serial string
+}
+
+// PinLaunchSource joins the sampled process birth to the tmux pane generation.
+func (client Client) PinLaunchSource(ctx context.Context, target PaneTarget) (LaunchSource, error) {
+	window, serial, err := client.paneSpawn(ctx, target)
+	if err != nil {
+		return LaunchSource{}, err
+	}
+	if serial == "" {
+		return LaunchSource{}, ErrAttachmentCapabilityMissing
+	}
+	return LaunchSource{target: target, window: window, serial: serial}, nil
+}
 
 // This server option survives the pane and the requesting client. Its lifetime
 // is exactly the stamped tmux server. No observation on a successor is proof.
@@ -20,19 +39,28 @@ func launchOption(server ServerIdentity, generation string) (string, error) {
 // CreateLaunchSession consumes the permit before even a failing new-session.
 // A lost client reply is recoverable through the session/pane witness written
 // in the same queue. A consumed permit without a witness stays uncertain.
-func (client Client) CreateLaunchSession(ctx context.Context, directory, source string, server ServerIdentity, generation, name string, args []string) (string, bool, error) {
+func (client Client) CreateLaunchSession(ctx context.Context, directory, parent string, source *LaunchSource, server ServerIdentity, generation, name string, args []string) (string, bool, error) {
 	slot, err := launchOption(server, generation)
 	if err != nil {
 		return "", false, err
 	}
 	conditions := serverLifetimeConditions(server)
-	if source != "" {
-		conditions = append(conditions, sessionIDCondition(source))
+	target := parent
+	if parent != "" {
+		conditions = append(conditions, sessionIDCondition(parent))
+	}
+	if source != nil {
+		pane := source.target
+		target = pane.SessionID + ":" + source.window + "." + pane.PaneID
+		conditions = append(conditions, sessionIDCondition(pane.SessionID),
+			"#{==:#{pane_id},"+pane.PaneID+"}",
+			"#{==:#{pane_pid},"+strconv.Itoa(pane.ProcessID)+"}",
+			"#{==:#{pane_spawn_serial},"+source.serial+"}")
 	}
 	conditions = append(conditions, "#{==:#{"+slot+"},}")
 	commands := append([]string{"-s", slot, "consumed", ";", "new-session"}, args...)
 	commands = append(commands, ";", "set-option", "-sF", "-t", "="+name+":", slot, "#{session_id}|#{pane_id}")
-	return client.create(ctx, directory, source, andFormatConditions(conditions), "set-option", commands)
+	return client.create(ctx, directory, target, andFormatConditions(conditions), "set-option", commands)
 }
 
 // RevokeLaunch returns true only if this exact server has sealed an unused

@@ -15,6 +15,10 @@ type ShellCreate struct {
 	Placement *ChildAdmission `json:"child,omitempty"`
 }
 
+type ShellFromCreate struct {
+	Source LiveTarget `json:"source" required:"true"`
+}
+
 type AgentCreate struct {
 	Options   AgentLaunchRequest `json:"options" required:"true"`
 	Placement *ChildAdmission    `json:"child,omitempty"`
@@ -33,6 +37,7 @@ type ExactResumeCreate struct {
 }
 
 func (ShellCreate) createCommand()       {}
+func (ShellFromCreate) createCommand()   {}
 func (AgentCreate) createCommand()       {}
 func (ResumeCreate) createCommand()      {}
 func (ExactResumeCreate) createCommand() {}
@@ -45,6 +50,10 @@ func DecodeCreateCommand(data []byte) (CreateCommand, error) {
 	switch tagged.Kind {
 	case "shell":
 		var command ShellCreate
+		err := strictjson.Decode(tagged.Value, &command)
+		return command, err
+	case "shell_from":
+		var command ShellFromCreate
 		err := strictjson.Decode(tagged.Value, &command)
 		return command, err
 	case "agent":
@@ -68,6 +77,8 @@ func EncodeCreateCommand(command CreateCommand) ([]byte, error) {
 	switch c := NormalizeCreateCommand(command).(type) {
 	case ShellCreate:
 		return encodeLifecycleVariant("shell", c)
+	case ShellFromCreate:
+		return encodeLifecycleVariant("shell_from", c)
 	case AgentCreate:
 		return encodeLifecycleVariant("agent", c)
 	case ResumeCreate:

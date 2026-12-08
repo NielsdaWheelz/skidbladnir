@@ -27,6 +27,7 @@ type LifecycleLaunchPermit struct {
 	Conversation     *api.AgentConversation `json:"conversation,omitempty"`
 	NativeThread     string                 `json:"nativeThread,omitempty"`
 	Admission        *api.ChildAdmission    `json:"admission,omitempty"`
+	Source           *api.LiveTarget        `json:"source,omitempty"`
 	Server           tmux.ServerIdentity    `json:"server"`
 }
 

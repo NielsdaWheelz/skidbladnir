@@ -41,6 +41,7 @@ type LaunchService struct {
 
 type launchSelection struct {
 	shell     *api.ShellCreate
+	source    *api.LiveTarget
 	options   api.AgentLaunchRequest
 	saved     *api.SavedAddress
 	admission *api.ChildAdmission
@@ -53,6 +54,11 @@ func selectCreate(command api.CreateCommand) (launchSelection, error) {
 	switch c := command.(type) {
 	case api.ShellCreate:
 		s.shell, s.admission = &c, c.Placement
+	case api.ShellFromCreate:
+		if _, ok := c.Source.BindingTarget(); !ok || !c.Source.Valid() {
+			return s, ErrLaunchCommand
+		}
+		s.shell, s.source = &api.ShellCreate{}, &c.Source
 	case api.AgentCreate:
 		s.options, s.admission = c.Options, c.Placement
 	case api.ResumeCreate:
@@ -306,12 +312,16 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 		return s.refuseReservation(ctx, key, record, selected.admission, "the selected provider account changed")
 	}
 	permit.Admission = selected.admission
+	permit.Source = selected.source
 	permit.TrustOperation = key.ID
 	permit.Background = owner == backgroundLaunchOwner
 	if selected.options.Assignment != nil {
 		permit.AssignmentCaller = assignmentCaller
 	}
 	won, err := s.arm(ctx, key, record.instance, permit, selected.admission)
+	if selected.source != nil && (errors.Is(err, ErrBinding) || errors.Is(err, ErrFamilyPending)) {
+		return s.refuseReservation(ctx, key, record, nil, "the source terminal changed or is closing")
+	}
 	if errors.Is(err, ErrWriterClaim) {
 		if selected.saved != nil && selected.admission == nil && (selected.original == (api.OperationKey{}) || predecessor != "") {
 			receipt, err := s.reuseWriter(ctx, key, record, permit, selected.options, predecessor)
@@ -413,6 +423,26 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 			return err
 		}
+		if source := permit.Source; source != nil {
+			want, err := api.EncodeSessionBinding(source.Binding)
+			if err != nil {
+				return err
+			}
+			if source.Address.Host != s.Store.host || source.Address.Enrollment != s.Store.enrollment {
+				return ErrBinding
+			}
+			var current []byte
+			err = tx.QueryRowContext(ctx, "SELECT binding FROM instance WHERE id=? AND phase='active'", source.Address.Instance).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !bytes.Equal(want, current) {
+				return ErrBinding
+			}
+			if err != nil {
+				return err
+			}
+			if err := checkUnfenced(ctx, tx, source.Address.Instance); err != nil {
+				return err
+			}
+		}
 		updated, err := tx.ExecContext(ctx, `UPDATE operation SET permit=?,executor=?,phase='dispatching',revision=revision+1
 			WHERE incarnation=? AND id=? AND kind='launch' AND phase='reserved'`, encoded, s.Store.executor, key.Incarnation, key.ID)
 		if err != nil {
@@ -465,10 +495,15 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 			CWD: shell.CWD, OptionalTmuxName: shell.Name, Group: selected.label,
 		})
 		effectErr = err
+		if err != nil {
+			// Only a positive revocation can turn this into a pre-effect refusal.
+			effect.Receipt.State = "refused"
+			effect.Receipt.Reason = err.Error()
+		}
 		open, target := created.Session.Open(), created.Target()
 		if err == nil && target != nil && open.Kind == "terminal" && open.Generation == permit.Generation && open.PaneID == target.PaneID {
 			effect.Binding = api.NewOwnedBinding(*target, open.Generation)
-			display = launchDisplay{name: created.Session.TmuxName, workspace: created.Session.CWD, group: selected.label.String()}
+			display = launchDisplay{name: created.Session.TmuxName, workspace: created.Session.CWD, group: created.Session.Group.String()}
 		}
 	} else {
 		effect, effectErr = s.Runtime.CreateLifecycleAgent(ctx, permit, selected.options, selected.label)
@@ -511,8 +546,12 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 	if err != nil {
 		return api.LifecycleLaunchReceipt{}, err
 	}
+	selected, err := selectCreate(command)
+	if err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
 	var effect sessions.LifecycleAgentResult
-	_, shell := command.(api.ShellCreate)
+	shell := selected.shell != nil
 	if shell {
 		var binding api.OwnedBinding
 		binding, err = s.Runtime.ObserveLifecycleTerminal(ctx, permit)
@@ -546,10 +585,6 @@ func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record
 				return launchReceipt(key, record)
 			}
 		}
-	}
-	selected, selectErr := selectCreate(command)
-	if selectErr != nil {
-		return api.LifecycleLaunchReceipt{}, selectErr
 	}
 	display := launchDisplay{name: selected.options.Profile, group: selected.label.String(), workspace: selected.options.CWD}
 	if c := selected.shell; c != nil {
