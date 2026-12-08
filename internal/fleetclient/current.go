@@ -1,0 +1,218 @@
+package fleetclient
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+)
+
+// CurrentRoute distinguishes a new enrollment or pinned origin from an old
+// watch even when the user-visible machine label and handle stayed the same.
+func (client *Client) CurrentRoute(handle string) string {
+	client.mu.RLock()
+	defer client.mu.RUnlock()
+	index, ok := client.firstByMachine[handle]
+	if !ok {
+		return ""
+	}
+	return client.quotaLocal.Computer(handle) + "\x00" + client.peers[index].Origin
+}
+
+type CurrentWatch struct {
+	body io.ReadCloser
+	scan *bufio.Scanner
+}
+
+func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*CurrentWatch, error) {
+	target, ok := client.peerByMachine(machine)
+	if !ok {
+		return nil, Failed("machine_unknown", "not_sent").Error
+	}
+	const path = "/v2/current/watch"
+	response, failure := client.openResponse(ctx, target, "current-watch", wireRoute{method: http.MethodGet, path: path, status: http.StatusOK}, nil, "text/event-stream")
+	if failure != nil {
+		return nil, failure
+	}
+	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if err != nil || response.StatusCode != http.StatusOK || media != "text/event-stream" {
+		defer response.Body.Close()
+		if body, err := io.ReadAll(io.LimitReader(response.Body, MaximumControlBytes)); err == nil {
+			if failure := decodeFailure("current-watch", body, "not_sent", machine); failure != nil {
+				return nil, failure
+			}
+		}
+		return nil, Failed("protocol_error", "not_sent").Error
+	}
+	scan := bufio.NewScanner(response.Body)
+	scan.Buffer(make([]byte, 256), 1024)
+	return &CurrentWatch{body: response.Body, scan: scan}, nil
+}
+
+func (w *CurrentWatch) Close() error { return w.body.Close() }
+
+func (w *CurrentWatch) Next() (revision api.CurrentRevision, err error) {
+	for w.scan.Scan() {
+		line := w.scan.Text()
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if line != "event: revision" || !w.scan.Scan() {
+			break
+		}
+		data, ok := strings.CutPrefix(w.scan.Text(), "data: ")
+		if !ok || json.Unmarshal([]byte(data), &revision) != nil || !api.ValidUUID(revision.Epoch) || !w.scan.Scan() || w.scan.Text() != "" {
+			break
+		}
+		return revision, nil
+	}
+	return revision, errors.Join(io.ErrUnexpectedEOF, w.scan.Err())
+}
+
+// CurrentPeer opens one enrolled host's bounded current snapshot. Pages from
+// a different host, enrollment, epoch or revision never reach the UI.
+func (client *Client) CurrentPeer(ctx context.Context, machine string) Result {
+	target, ok := client.peerByMachine(machine)
+	if !ok {
+		return Failed("machine_unknown", "not_sent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	client.mu.RLock()
+	enrollment := client.quotaLocal.Computer(machine)
+	client.mu.RUnlock()
+	for attempt := 0; attempt < 2; attempt++ {
+		peer, failure := client.readCurrentPeer(ctx, target, enrollment)
+		if failure == nil {
+			return success(peer)
+		}
+		if failure.Code != "CurrentSnapshotExpired" || attempt != 0 {
+			return Result{Error: failure}
+		}
+	}
+	return Failed("unavailable", "not_sent")
+}
+
+func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollment string) (Peer, *Failure) {
+	peer := Peer{Machine: target.Machine, Label: target.Label, OK: true}
+	var authority api.HostCapabilities
+	var revision api.CurrentRevision
+	var last api.InstanceID
+	var cursor string
+	bySession := make(map[api.SessionRef]int)
+	for {
+		path := "/v2/current"
+		if cursor != "" {
+			path += "?cursor=" + url.QueryEscape(cursor)
+		}
+		body, failure := client.exchange(ctx, target, "current", wireRoute{method: http.MethodGet, path: path, status: http.StatusOK}, nil, api.CurrentPageBytes)
+		if failure != nil {
+			return Peer{}, failure
+		}
+		var page api.CurrentPage
+		if json.Unmarshal(body, &page) != nil || page.Rows == nil || len(page.Rows) > api.CurrentPageRows || page.ObservedAt.IsZero() {
+			return Peer{}, Failed("protocol_error", "not_sent").Error
+		}
+		if cursor == "" {
+			if page.Authority == nil || page.Authority.Protocol != api.LifecycleProtocol || page.Authority.Host != target.Machine ||
+				!api.ValidEnrollment(page.Authority.Enrollment) || enrollment != "" && page.Authority.Enrollment != enrollment ||
+				!api.ValidUUID(string(page.Authority.StoreIncarnation)) || !api.ValidUUID(page.Epoch) {
+				return Peer{}, Failed("MachineIdentityMismatch", "not_sent").Error
+			}
+			authority, revision, peer.Profiles, peer.ObservedAt = *page.Authority, page.CurrentRevision, page.Profiles, page.ObservedAt
+		} else if page.CurrentRevision != revision || !peer.ObservedAt.Equal(page.ObservedAt) {
+			return Peer{}, Failed("protocol_error", "not_sent").Error
+		}
+		for _, row := range page.Rows {
+			addr := row.Target.Address
+			if addr.Host != authority.Host || addr.Enrollment != authority.Enrollment || addr.Instance <= last {
+				return Peer{}, Failed("protocol_error", "not_sent").Error
+			}
+			last = addr.Instance
+			session, ok := currentSession(row)
+			if !ok {
+				return Peer{}, Failed("protocol_error", "not_sent").Error
+			}
+			key := session.Ref.SessionRef()
+			if i, found := bySession[key]; found {
+				peer.Sessions[i].LiveTargets = append(peer.Sessions[i].LiveTargets, row.Target)
+			} else {
+				bySession[key] = len(peer.Sessions)
+				session.LiveTargets = []api.LiveTarget{row.Target}
+				peer.Sessions = append(peer.Sessions, session)
+			}
+		}
+		if page.Next == "" {
+			break
+		}
+		if len(page.Rows) == 0 || page.Next == cursor || time.Now().After(page.ExpiresAt) {
+			return Peer{}, Failed("CurrentSnapshotExpired", "not_sent").Error
+		}
+		cursor = page.Next
+	}
+	slices.SortFunc(peer.Sessions, CompareSessions)
+	peer.Current, peer.LifecycleAuthority, peer.ReceivedAt = &revision, &authority, time.Now()
+	return peer, nil
+}
+
+func currentSession(row api.CurrentRow) (Session, bool) {
+	if row.Display != nil {
+		session, ok := clientSession(*row.Display, row.Target.Address.Host)
+		if !ok {
+			return Session{}, false
+		}
+		if native, ok := RawTerminalForLive(row.Target); ok {
+			return session, session.HasTerminal(native)
+		}
+		managed, ok := row.Target.Binding.(api.ManagedBinding)
+		return session, ok && session.Ref.ConversationID == managed.Conversation
+	}
+	label, err := group.Parse(row.Group)
+	if err != nil {
+		return Session{}, false
+	}
+	status := api.UnknownStatus(api.ReasonNativeUnobserved)
+	if row.Status != nil && row.Status.Valid() {
+		status = *row.Status
+	}
+	session := Session{Name: row.Name, NameMode: string(api.NameAutomatic), CWD: row.Workspace, Group: label, TerminalStatus: status}
+	if native, ok := RawTerminalForLive(row.Target); ok {
+		session.Ref, session.ActivePaneID = Ref{native.Reference}, native.PaneID
+		if native.Root != "" {
+			target := native.Reference.Target()
+			session.Open = api.SessionOpen{Kind: "direct", Target: &target}
+		} else {
+			session.Open = api.SessionOpen{Kind: "terminal", PaneID: native.PaneID, Generation: native.Generation}
+			session.RawPanes = []api.RawPane{{PaneID: native.PaneID, Generation: native.Generation, CWD: row.Workspace}}
+		}
+	} else if managed, ok := row.Target.Binding.(api.ManagedBinding); ok {
+		session.Ref = Ref{Reference{Machine: row.Target.Address.Host, ConversationID: managed.Conversation}}
+		target := session.Ref.Reference.Target()
+		session.Open = api.SessionOpen{Kind: "managed", Target: &target}
+	} else {
+		return Session{}, false
+	}
+	session.TerminalHandle = session.Ref.Handle()
+	return session, true
+}
+
+// ManagedLiveTarget identifies an application conversation already admitted by
+// the current registry. A reader still needs its worker's epoch and peer proof.
+func (row Session) ManagedLiveTarget() (api.LiveTarget, bool) {
+	for _, target := range row.LiveTargets {
+		if binding, managed := target.Binding.(api.ManagedBinding); managed && binding.Conversation == row.Ref.ConversationID {
+			return target, true
+		}
+	}
+	return api.LiveTarget{}, false
+}

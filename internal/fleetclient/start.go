@@ -2,7 +2,6 @@ package fleetclient
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -10,108 +9,62 @@ import (
 
 // start owns one bounded create/readiness/input composition. It never retries a write.
 func (client *Client) startTerminal(ctx context.Context, request Request) Result {
-	var selected peer
-	var found bool
-	if id := request.MachineID.String(); id != "" {
-		selected, found = client.peerByMachine(id)
-	} else {
-		selected, found = client.peerByLabel(request.Machine)
-	}
+	host, found := client.LifecycleHost(request.Machine, request.MachineID.String())
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	value := StartResult{Label: selected.Label, Machine: selected.Machine, Creation: "not_sent", Prompt: "not_requested"}
-	finish := func() Result {
-		result := success(value)
-		if _, err := result.Encode("start"); err != nil {
-			value.Terminal = nil
-			value.Failure = Failed("output_limit", "unknown").Error
-			result = success(value)
+	if request.LiveParent == nil && (request.Parent != nil || request.ParentHandle != "") {
+		return Failed("SessionIdentityMismatch", "not_sent")
+	}
+	caps, err := client.LifecycleCapabilities(ctx, host)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
+	command := api.ShellCreate{CWD: request.CWD, Name: request.Name, Group: request.Group.String()}
+	if command.CWD == "" {
+		command.CWD = "~"
+	}
+	if request.LiveParent != nil {
+		a, err := client.lifecycleReserveChild(ctx, *request.LiveParent, caps, key)
+		if err != nil {
+			return reviewFailure(err)
 		}
-		return result
+		command.Placement = &a
 	}
-	cwd := request.CWD
-	if cwd == "" {
-		cwd = "~"
+	receipt, err := client.PutLifecycleLaunch(ctx, caps, key, command)
+	result := StartResult{Machine: host, LaunchID: key.String(), Creation: "unknown", Prompt: "not_requested"}
+	if err != nil {
+		result.Failure = reviewFailure(err).Error
+		return success(result)
 	}
-	parent := request.Parent
-	if request.ParentHandle != "" {
-		resolved, failure := client.resolve(ctx, Request{Operation: "parent", Handle: request.ParentHandle})
-		if failure != nil {
-			value.Failure = failure
-			return finish()
-		}
-		exact := resolved.ref.SessionRef()
-		parent = &exact
+	if receipt.Phase == api.LaunchRefused || receipt.Phase == api.LaunchCanceled {
+		result.Creation, result.LaunchReason = "refused", receipt.Reason
+		result.Failure = Failed("launch_refused", "not_sent").Error
+	} else if receipt.Phase == api.LaunchOpened {
+		observed := ObservedLifecycleLaunch(*receipt.Target, request.Name, request.CWD, request.Group.String())
+		result.Creation, result.Target, result.Terminal = "created", observed.Session.Ref, &observed
+		result.Handle, _ = api.EncodeLifecycleReference(*receipt.Target)
 	}
-	admission := ""
-	protocol := 0
-	if parent != nil {
-		value.Failure = client.checkBranchWriter(ctx, parent.Machine)
-		if value.Failure == nil && parent.Machine != selected.Machine {
-			value.Failure = client.checkBranchWriter(ctx, selected.Machine)
-		}
-		if value.Failure != nil {
-			return finish()
-		}
-		protocol = api.BranchProtocol
-		admission = NewBranchID()
-	}
-	body, _ := json.Marshal(struct {
-		Profile         string          `json:"profile,omitempty"`
-		ExpectedAccount string          `json:"expectedAccount,omitempty"`
-		Model           *string         `json:"model,omitempty"`
-		Effort          *string         `json:"effort,omitempty"`
-		Kind            LaunchKind      `json:"kind"`
-		CWD             string          `json:"cwd"`
-		Name            string          `json:"optionalTmuxName,omitempty"`
-		Group           string          `json:"group,omitempty"`
-		Parent          *api.SessionRef `json:"parent,omitempty"`
-		Admission       string          `json:"admission,omitempty"`
-		Protocol        int             `json:"protocol,omitempty"`
-	}{request.Profile, request.ExpectedAccount, request.Model, request.Effort, LaunchTerminal, cwd, request.Name, request.Group.String(), parent, admission, protocol})
-	if len(body) > MaximumInputBytes {
-		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
-		return finish()
-	}
-	if parent != nil {
-		reservation := client.branch(ctx, *parent, api.BranchRequest{Action: "reserve", ID: admission, Machine: selected.Machine})
-		if !reservation.OK {
-			value.Failure = reservation.Error
-			if reservation.Error.Dispatch == "unknown" {
-				value.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, nil)
-			}
-			return finish()
+	if command.Placement != nil {
+		if _, err := client.FinishChild(ctx, *command.Placement); err != nil {
+			result.AdmissionFailure = reviewFailure(err).Error
 		}
 	}
-	created := client.callMachine(ctx, value.Machine, "start", "", body)
-	if !created.OK {
-		failure := *created.Error
-		value.Target, failure.Target = failure.Target, Ref{}
-		value.Failure = &failure
-		if !value.Target.IsZero() {
-			value.Creation = "created"
-			value.Handle = value.Target.Handle()
-		} else if failure.Dispatch == "unknown" {
-			value.Creation = "unknown"
+	return success(result)
+}
+
+func ObservedLifecycleLaunch(target api.LiveTarget, name, workspace, group string) ObservedSession {
+	if name == "" {
+		name = "terminal"
+		if _, managed := target.Binding.(api.ManagedBinding); managed {
+			name = "conversation"
 		}
-		if parent != nil && value.Creation != "unknown" {
-			var child *api.SessionRef
-			if value.Creation == "created" {
-				exact := value.Target.SessionRef()
-				child = &exact
-			}
-			value.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, child)
-		}
-		return finish()
 	}
-	observed := created.Value.(ObservedSession)
-	value.Creation, value.Target, value.Handle, value.Terminal = "created", observed.Session.Ref, observed.Session.TerminalHandle, &observed
-	if parent != nil {
-		child := value.Target.SessionRef()
-		value.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, &child)
-	}
-	return finish()
+	now := time.Now()
+	row, _ := currentSession(api.CurrentRow{Target: target, Name: name, Workspace: workspace, Group: group, ObservedAt: now})
+	row.LiveTargets = []api.LiveTarget{target}
+	return ObservedSession{Machine: target.Address.Host, ObservedAt: now.UTC().Format(time.RFC3339Nano), Session: row}
 }
 
 func (client *Client) startManaged(ctx context.Context, request Request) Result {

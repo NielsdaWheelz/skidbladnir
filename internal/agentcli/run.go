@@ -549,6 +549,7 @@ func Help(command string) HelpText {
 }
 
 type command struct {
+	live                  *api.LiveTarget
 	request               fleetclient.Request
 	config                string
 	json, stdin, delegate bool
@@ -1311,17 +1312,30 @@ func parse(args []string) (command, error) {
 		}
 		request.ReplyTo = ref
 	}
-	if argument := values["--ref"]; argument != "" {
+	argument := values["--ref"]
+	if argument == "" && (operation == "enter" || operation == "close") && strings.HasPrefix(request.Handle, "s2.") {
+		argument, request.Handle = request.Handle, ""
+	}
+	if strings.HasPrefix(argument, "s2.") && (operation == "enter" || operation == "close") {
+		ref, err := api.DecodeLifecycleReference(argument)
+		target, ok := ref.(api.LiveTarget)
+		if err != nil || !ok || request.Machine != "" || request.Handle != "" {
+			return result, invalid
+		}
+		result.live = &target
+	} else if argument != "" {
 		ref, err := fleetclient.DecodeReference(argument)
 		if err != nil || operation == "list" || operation == "start" || operation == "result" || operation == "ack" || request.Machine != "" {
 			return result, invalid
 		}
 		request.Ref = ref
 	} else if operation != "list" && operation != "start" && operation != "reply" && operation != "result" && operation != "ack" && operation != "reference-read" && operation != "history" {
-		// t- plus 16 lowercase hex; an empty operand is no handle.
 		if !api.ValidSessionHandle(request.Handle) {
 			return result, invalid
 		}
+	}
+	if (operation == "enter" || operation == "close") && result.live == nil {
+		return result, errors.New("select the session again using its current reference")
 	}
 	if request.ResumeFrom != "" && operation != "start" {
 		return result, invalid
@@ -1616,6 +1630,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		stopStatus = delayedStatus(stderr, "reading saved chats…")
 	case op == "start" && (parsed.request.Conversation != nil || parsed.request.ResumeFrom != ""):
 		stopStatus = delayedStatus(stderr, "opening saved chat…")
+	case op == "start":
+		stopStatus = delayedStatus(stderr, "starting on selected host…")
 	}
 	report := func(result fleetclient.Result) int {
 		stopStatus()
@@ -1630,6 +1646,25 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return launchBrowser(ctx, config, stdin.(*os.File), stdout.(*os.File), stderr)
 	}
 	parsed.machines = client.Machines()
+	if parsed.live != nil {
+		stopStatus()
+		if parsed.request.Operation == "enter" {
+			if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok && parsed.shellPane == "" {
+				return enterRawTerminal(ctx, client, raw, stdin.(*os.File), stdout.(*os.File), stderr)
+			}
+			if _, managed := parsed.live.Binding.(api.ManagedBinding); managed && parsed.shellPane == "" {
+				view := fleetclient.ObservedLifecycleLaunch(*parsed.live, "", "", "")
+				if err := sessionui.RunManaged(ctx, client, view.Session.Ref.Reference, &view.Session, stdin.(*os.File), stdout.(*os.File)); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				return 0
+			}
+			fmt.Fprintln(stderr, "select the exact pane from the browser")
+			return 1
+		}
+		return lifecycleCLIclose(ctx, client, parsed, stdin, stdout, stderr)
+	}
 	if parsed.request.Operation == "worktree-remove" {
 		return report(parsed.worktreeRemoval(ctx, client))
 	}
@@ -1653,80 +1688,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.request.Operation == "diff" {
 		return runDiff(ctx, client, parsed, stdout, stderr, report)
 	}
-	if parsed.request.Operation == "enter" {
-		ref, failure := client.ResolveTerminal(ctx, parsed.request)
-		if failure != nil {
-			return report(fleetclient.Result{Error: failure})
-		}
-		inventory := client.InventoryMachine(ctx, ref.Machine)
-		input, output := stdin.(*os.File), stdout.(*os.File)
-		if !inventory.OK {
-			if !parsed.request.Ref.IsZero() && parsed.shellPane == "" && inventory.Error != nil && inventory.Error.Code == "unavailable" {
-				if err := sessionui.RunManaged(ctx, client, ref, nil, input, output); err != nil {
-					fmt.Fprintln(stderr, err)
-					return 1
-				}
-				return 0
-			}
-			return report(inventory)
-		}
-		sessions := inventory.Value.(fleetclient.Peer).Sessions
-		index := slices.IndexFunc(sessions, func(row fleetclient.Session) bool { return row.Ref.SessionEqual(ref) })
-		if index < 0 {
-			return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
-		}
-		row := sessions[index]
-		if parsed.shellPane == "" && row.Ref.Reference == ref && row.Open.Kind == "managed" {
-			if err := sessionui.RunManaged(ctx, client, ref, &row, input, output); err != nil {
-				fmt.Fprintln(stderr, err)
-				return 1
-			}
-			return 0
-		}
-		if row.Open.Kind == "direct" {
-			if parsed.shellPane != "" || row.Ref.Reference != ref {
-				return report(fleetclient.Failed("TerminalTargetChanged", "not_sent"))
-			}
-			return enterRawTerminal(ctx, client, fleetclient.RawTerminalTarget{Reference: ref}, input, output, stderr)
-		}
-		if row.Open.Kind == "unsupported" {
-			fmt.Fprintln(stderr, "unsupported session")
-			return 1
-		}
-		if row.Open.Kind == "external" {
-			fmt.Fprintln(stderr, "external terminal · open on its host")
-			return 1
-		}
-		panes := row.RawPanes
-		paneID := parsed.shellPane
-		if paneID == "" && row.Open.Kind == "terminal" {
-			paneID = row.Open.PaneID
-			panes = slices.DeleteFunc(slices.Clone(panes), func(p api.RawPane) bool { return p.Generation != row.Open.Generation })
-		}
-		if !parsed.request.Ref.IsZero() {
-			paneID = ref.PaneID
-		}
-		if paneID != "" {
-			panes = slices.DeleteFunc(slices.Clone(panes), func(pane api.RawPane) bool { return pane.PaneID != paneID })
-		}
-		if len(panes) == 0 {
-			fmt.Fprintln(stderr, "no skid-owned shell pane is available for this selection. use ssh or mosh for unmanaged shells.")
-			return 1
-		}
-		selected := 1
-		if len(panes) > 1 {
-			fmt.Fprintln(stderr, "choose a shell pane")
-			for i, pane := range panes {
-				fmt.Fprintf(stderr, "%d  %d:%d  %s  %s\n", i+1, pane.WindowIndex, pane.PaneIndex,
-					displaytext.SingleLine(pane.Command), displaytext.SingleLine(pane.CWD))
-			}
-			if _, err := fmt.Fscanln(input, &selected); err != nil || selected < 1 || selected > len(panes) {
-				fmt.Fprintln(stderr, "no shell pane selected.")
-				return 1
-			}
-		}
-		return enterRawTerminal(ctx, client, row.RawTerminal(panes[selected-1]), input, output, stderr)
-	}
 	if parsed.delegate {
 		source, err := delegateParent(ctx, client)
 		if err != nil {
@@ -1736,12 +1697,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		parsed.request.Parent = &ref
 		parsed.request.PeerSource = source
 		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && (parsed.request.Text != "" || parsed.request.Observe)
-	}
-	if parsed.request.Operation == "close" && !parsed.json {
-		input, output := terminalFile(stdin), terminalFile(stdout)
-		if input != nil && output != nil {
-			return interactiveClose(ctx, client, parsed, input, output, stderr)
-		}
 	}
 	if parsed.request.ID == "" {
 		preparePeer(ctx, &parsed.request, client)
@@ -1998,7 +1953,11 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 					}
 				}
 				// The cli keeps no notification store, so no row is ready.
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, row.TerminalHandle, provider, fleetview.ProjectStatus(row, true, false, time.Now()).State, fleetview.GroupHeading(label), current.CWD)
+				handle := row.TerminalHandle
+				if len(row.LiveTargets) == 1 {
+					handle, _ = api.EncodeLifecycleReference(row.LiveTargets[0])
+				}
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, handle, provider, fleetview.ProjectStatus(row, true, false, time.Now()).State, fleetview.GroupHeading(label), current.CWD)
 			}
 		}
 		if list.Partial {

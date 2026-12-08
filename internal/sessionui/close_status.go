@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
 // Retain the attempt and its exact target after the originating reader closes.
 type unresolvedClose struct {
+	operation  api.OperationKey
 	attempt    statusOperation
 	raw        *fleetclient.RawTerminalTarget
 	target     fleetclient.CloseTarget
@@ -25,6 +27,10 @@ func (m *model) closeIssues() []statusCondition {
 			kind, message = "writer-exit", "writer exit unconfirmed for "+t.Name
 		}
 		source := fmt.Sprintf("session/%s/%d/%s", t.Managed.Provider, t.Managed.PID, t.Managed.StartIdentity)
+		if issue.operation.Valid() {
+			message += " · check " + issue.operation.String()
+			source = issue.operation.String()
+		}
 		if issue.raw != nil {
 			source += "/" + issue.raw.Encode()
 		}
@@ -41,7 +47,7 @@ func (m *model) reconcileCloses(peer fleetclient.Peer) {
 	}
 	m.unresolvedCloses = slices.DeleteFunc(m.unresolvedCloses, func(issue unresolvedClose) bool {
 		t := issue.target
-		if t.Ref.Machine != peer.Machine || issue.writerExit {
+		if t.Ref.Machine != peer.Machine || issue.writerExit || issue.operation.Valid() {
 			return false
 		}
 		// A live target can still disappear after this inventory. A replacement

@@ -74,7 +74,13 @@ func createAgent(ctx context.Context, client *fleetclient.Client, request fleetc
 			out.Failure = fleetclient.Failed("native_target_unverified", "not_sent").Error
 			return finish()
 		}
-		out.Terminal = observeCreatedSession(ctx, client, birth.Ref.Reference, birth.Interface)
+		if birth.Live != nil {
+			observed := fleetclient.ObservedLifecycleLaunch(*birth.Live, request.Name, request.CWD, request.Group.String())
+			observed.Label = label
+			out.Terminal = &observed
+		} else {
+			out.Terminal = observeCreatedSession(ctx, client, birth.Ref.Reference, birth.Interface)
+		}
 		if out.Terminal == nil {
 			out.Failure = fleetclient.Failed("launch_open_pending", "not_sent").Error
 		}

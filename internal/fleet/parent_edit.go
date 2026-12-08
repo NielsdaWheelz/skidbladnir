@@ -108,8 +108,8 @@ func CheckPredecessorAdmissions(directory string) error {
 		return err
 	}
 	if err == nil {
-		if d.Machine == "" || d.Fleet.State.Hub == "" || d.Fleet.State.FleetID == "" ||
-			(d.Authority != nil) != (d.Machine == d.Fleet.State.Hub) {
+		if d.Machine.ID == "" || d.Fleet.State.Hub == "" || d.Fleet.State.FleetID == "" ||
+			(d.Authority != nil) != (d.Machine.ID == d.Fleet.State.Hub) {
 			return errParentJournal
 		}
 		if d.Authority == nil {

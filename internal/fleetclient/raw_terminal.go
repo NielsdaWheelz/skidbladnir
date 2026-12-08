@@ -15,7 +15,25 @@ import (
 // process. Session control references continue to identify a pane separately.
 type RawTerminalTarget struct {
 	Reference
-	Generation string `json:"generation,omitempty"`
+	Generation string          `json:"generation,omitempty"`
+	Live       *api.LiveTarget `json:"live,omitempty"`
+}
+
+func RawTerminalForLive(target api.LiveTarget) (RawTerminalTarget, bool) {
+	bound, ok := target.BindingTarget()
+	if !ok || !target.Valid() {
+		return RawTerminalTarget{}, false
+	}
+	raw := RawTerminalTarget{Reference: ReferenceFromTarget(target.Address.Host, bound), Live: &target}
+	if owned, ok := target.Binding.(api.OwnedBinding); ok {
+		raw.Generation = owned.Generation
+	}
+	return raw, true
+}
+
+func (target RawTerminalTarget) RefersTo(other RawTerminalTarget) bool {
+	return target.Reference.SessionEqual(other.Reference) && target.PaneID == other.PaneID &&
+		target.Root == other.Root && target.Generation == other.Generation
 }
 
 func (row Session) RawTerminal(pane api.RawPane) RawTerminalTarget {
@@ -52,6 +70,10 @@ func (client *Client) PreviewTerminalClose(ctx context.Context, target RawTermin
 }
 
 func (target RawTerminalTarget) valid() bool {
+	if target.Live != nil {
+		exact, ok := RawTerminalForLive(*target.Live)
+		return ok && target.Reference == exact.Reference && target.Generation == exact.Generation
+	}
 	return target.Reference.valid() && (target.Root != "" && target.Generation == "" || target.Root == "" && api.ValidUUID(target.Generation))
 }
 
@@ -81,17 +103,13 @@ func (client *Client) ShellGrid(ctx context.Context, target RawTerminalTarget) (
 
 // RunShellBlock opens only the raw pane returned for this explicit run. A lost reply is ambiguous.
 func (client *Client) RunShellBlock(ctx context.Context, in api.ReviewShellRun) (RawTerminalTarget, error) {
-	var result api.ObservedSession
+	var result api.LiveTarget
 	ref := in.Target.Session
 	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/reviews/"+ref.Handle()+"/shell-blocks", in, &result); err != nil {
 		return RawTerminalTarget{}, err
 	}
-	row, ok := clientSession(result.Session, ref.Machine)
-	if !ok || result.Session.Agent != nil || row.Connection != nil || len(row.RawPanes) != 1 || row.RawPanes[0].PaneID != row.ActivePaneID {
-		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
-	}
-	target := row.RawTerminal(row.RawPanes[0])
-	if !target.valid() {
+	target, ok := RawTerminalForLive(result)
+	if !ok || result.Address.Host != ref.Machine {
 		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
 	}
 	return target, nil

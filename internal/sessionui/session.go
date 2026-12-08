@@ -305,7 +305,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	}
 	if m.readerTTY != nil {
 		switch message.(type) {
-		case fleetMsg, inventoryMsg, notificationMsg, tickMsg,
+		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
 		default:
 			return m, nil
@@ -424,6 +424,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		}
 	case inventoryMsg:
 		command = m.acceptInventory(message)
+	case currentWatchMsg:
+		command = m.acceptCurrentWatch(message)
 	case contextMsg:
 		command = m.acceptContext(message)
 	case notificationMsg:
@@ -432,6 +434,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	// compositor before the write's result releases the browser.
 	case actionMsg:
 		command = tea.Batch(m.readRail(nil), m.onAction(message))
+	case exactCloseMsg:
+		command = m.onExactClose(message)
 	case branchClosedMsg:
 		command = tea.Batch(m.readRail(nil), m.onBranchClosed(message))
 	case branchPreviewMsg:

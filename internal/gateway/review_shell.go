@@ -9,7 +9,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 // An explicit click creates one ordinary terminal. Re-read the completed source
@@ -49,21 +48,30 @@ func (g *Gateway) runReviewShell(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, err)
 		return
 	}
-	at := time.Now()
-	created, err := g.sessions.CreateTerminal(ctx, sessions.TerminalInput{CWD: b.Checkout})
+	key := api.OperationKey{Incarnation: g.lifecycle.Incarnation(), ID: api.NewUUID()}
+	launch, err := g.launches.Put(ctx, g.lifecycleOwner(r), "", key, api.ShellCreate{CWD: b.Checkout})
 	if err != nil {
-		g.completeCreation(w, r, created, err, at)
+		writeLifecycleError(w, err)
 		return
 	}
-	if err := g.sessions.RunCreatedShell(ctx, created, b.Checkout, b.Command, validate); err != nil {
+	if launch.Target == nil {
+		writeJSON(w, http.StatusAccepted, launch, nil)
+		return
+	}
+	binding, ok := launch.Target.Binding.(api.OwnedBinding)
+	if !ok {
+		writeError(w, errorInternal)
+		return
+	}
+	if err := g.sessions.RunBoundShell(ctx, binding, b.Checkout, b.Command, validate); err != nil {
 		failure := terminalFailure(err)
 		if errors.Is(err, review.ErrStale) {
 			failure = errorTerminalTargetChanged
 		}
-		failure.Target = created.Target()
-		failure.Message = "The shell was created. " + failure.Message
+		failure.ActionID = key.String()
+		failure.Message = "the shell was created. " + failure.Message
 		writeError(w, failure)
 		return
 	}
-	g.completeCreation(w, r, created, nil, at)
+	writeJSON(w, http.StatusCreated, *launch.Target, nil)
 }

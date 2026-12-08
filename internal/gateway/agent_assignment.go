@@ -17,38 +17,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-// The claiming member is part of the claim. A managed parent's task must name
-// this exact input, brief, grant and corpus before its gateway may claim it.
-func (g *Gateway) putAssignment(w http.ResponseWriter, r *http.Request, id string, input api.AgentLaunchRequest) {
-	member, err := g.fleet.Authenticate(r)
-	if err != nil {
-		writeError(w, errorUnauthenticated)
-		return
-	}
-	if !input.ValidAssignment(id) {
-		writeError(w, errorInvalidRequest)
-		return
-	}
-	receipt, found, err := g.sessions.AssignmentReplay(r.Context(), id, input, member.DeviceID)
-	if !found {
-		if parent := input.Assignment.Parent; parent != nil && !g.delegatedAssignment(r.Context(), member.Machine, input) {
-			reviewError(w, review.ErrStale)
-			return
-		}
-		receipt, err = g.sessions.LaunchAssignment(r.Context(), id, input, member.DeviceID)
-	}
-	switch {
-	case errors.Is(err, sessions.ErrAgentLaunchConflict):
-		writeError(w, apiError{api.Error{Code: "AgentLaunchConflict", Message: err.Error()}, http.StatusConflict})
-	case err != nil:
-		failure := errorInternal
-		failure.Dispatch = "unknown" // the claim may already be recorded; repeat its id
-		writeError(w, failure)
-	default:
-		writeAgentLaunch(w, receipt)
-	}
-}
-
 func (g *Gateway) delegatedAssignment(ctx context.Context, caller string, in api.AgentLaunchRequest) bool {
 	a := in.Assignment
 	if caller != a.Parent.Session.Machine {

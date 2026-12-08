@@ -188,7 +188,10 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	var session sessions.Session
 	var actor api.ReviewTarget
 	var err error
-	if in.Target.ConversationID != "" {
+	bound, exact := r.Context().Value(lifecycleManagedPageKey{}).(lifecycleManagedPage)
+	if exact {
+		session, actor = bound.session, bound.actor
+	} else if in.Target.ConversationID != "" {
 		session, actor, err = g.conversationActor(ctx, in.Target.ConversationID)
 		if errors.Is(err, managedworker.ErrSessionProtocol) {
 			writeError(w, errorManagedSessionProtocol)
@@ -243,7 +246,15 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		reviewResult(w, api.ReviewPromptOffer{Target: actor, Epoch: in.Epoch, Prompt: *in.Prompt, EditFromHere: selected.PromptEdit}, nil)
 		return
 	}
-	view, automationWork, questions, err := g.conversationQuestionPage(ctx, session.Agent.WorkerSocket, actor, in)
+	first := exact && in.Kind == "conversation" && in.Latest && in.Since == "" && in.WorkID == "" && in.Detail == nil && !in.UsageLimits
+	var view managedworker.View
+	var automationWork []api.ReviewWork
+	var questions messageQuestions
+	if first {
+		view, err = managedworker.ReadWriterView(ctx, session.Agent.WorkerSocket, actor, in)
+	} else {
+		view, automationWork, questions, err = g.conversationQuestionPage(ctx, session.Agent.WorkerSocket, actor, in)
+	}
 	switch {
 	case errors.Is(err, managedworker.ErrReviewUpstreamOffline):
 		writeError(w, errorReviewSourceOffline)
@@ -322,7 +333,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	if in.Detail == nil && in.WorkID == "" && in.Kind != "edits" {
 		out.Target = &actor
-		if in.Latest {
+		if in.Latest && !first {
 			out.WorktreeHandoff = g.sessions.WorktreeHandoffOrigin(actor, session.Agent.WorkerSocket)
 		}
 		if in.Latest && len(view.ReadRevision) <= 256 && !strings.ContainsFunc(view.ReadRevision, unicode.IsControl) {
@@ -333,7 +344,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			out.EnvironmentID = view.EnvironmentID
 			out.Capabilities = append(out.Capabilities, api.ReviewSideChatCapability, api.ReviewThreadReferencesCapability)
 		}
-		if view.SessionProtocol == api.ManagedSessionProtocol || managedworker.CheckSessionProtocol(ctx, session.Agent.WorkerSocket) == nil {
+		if view.SessionProtocol == api.ManagedSessionProtocol || !exact && managedworker.CheckSessionProtocol(ctx, session.Agent.WorkerSocket) == nil {
 			out.Capabilities = append(out.Capabilities, api.ManagedSessionProtocol)
 			out.AvailableActions = view.AvailableActions
 			out.Lifecycle = view.Lifecycle
@@ -349,7 +360,10 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 					out.Capabilities = append(out.Capabilities, api.ReviewFeedbackLogsCapability)
 				}
 			}
-			composition, _ := managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch)
+			var composition managedworker.ReviewComposition
+			if !first {
+				composition, _ = managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch)
+			}
 			if composition.LinkedFile == api.ReviewLinkedFileCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewLinkedFileCapability)
 			}
@@ -393,7 +407,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		out.Interaction, out.PendingInteractions = view.PublicInteractions()
 		out.PendingInteractions = questions.pending(out.PendingInteractions)
 		out.Work = append(view.PublicWork(), automationWork...)
-		if view.SessionProtocol == api.ManagedSessionProtocol {
+		if view.SessionProtocol == api.ManagedSessionProtocol && !first {
 			socket := session.Agent.WorkerSocket
 			if in.Latest || out.Editor != nil && out.Editor.RecalledInput != nil {
 				proofs, _ := managedworker.RecalledInputs(g.stateDir, socket)
@@ -412,10 +426,17 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			return
 		}
 	}
-	current, closing, err := g.reviewDestination(ctx, in.Target)
-	if err != nil || current.Agent == nil || *current.Agent != *session.Agent || closing != before {
-		writeError(w, errorTerminalTargetChanged)
-		return
+	if exact {
+		if target, err := g.lifecycle.Target(ctx, bound.target.Address.Instance); err != nil || target != bound.target {
+			writeError(w, errorTerminalTargetChanged)
+			return
+		}
+	} else {
+		current, closing, err := g.reviewDestination(ctx, in.Target)
+		if err != nil || current.Agent == nil || *current.Agent != *session.Agent || closing != before {
+			writeError(w, errorTerminalTargetChanged)
+			return
+		}
 	}
 	if q := in.LinkedFile; q != nil {
 		// ReadView already verified the exact epoch, app thread and immutable native item detail.

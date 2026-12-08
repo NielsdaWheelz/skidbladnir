@@ -171,7 +171,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 	if err != nil {
 		return Result{Err: errors.New("cannot acquire cancellable terminal input")}
 	}
-	gate := inputGate{live: stage.navigation == nil && !stage.opening}
+	gate := inputGate{}
 	if stage.opening && stage.navigation == nil {
 		var revoke context.CancelCauseFunc
 		ctx, revoke = context.WithCancelCause(ctx)
@@ -211,7 +211,8 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		reader.Close()
 		result.EarlyInputIgnored = gate.ignored
 	}()
-	connection, failure := client.OpenTerminal(ctx, target)
+	initial := terminal.Resize{Columns: columns, Rows: rows}
+	connection, failure := client.OpenTerminal(ctx, target, initial)
 	if failure != nil {
 		return Result{Err: failure}
 	}
@@ -228,7 +229,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 		}
 		return nil
 	}
-	result.Err = stream(ctx, connection, output, columns, rows, resized, reads, &gate, stage)
+	result.Err = stream(ctx, connection, output, columns, rows, target.Live == nil || initial.Columns != columns || initial.Rows != rows, resized, reads, &gate, stage)
 	return result
 }
 
@@ -262,12 +263,14 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 
 // stream cancels and joins both readers before returning ownership of stdin.
 // It reports presentation after the first nonempty output is written.
-func stream(ctx context.Context, connection *websocket.Conn, output *os.File, columns, rows int, resized <-chan os.Signal, reads <-chan inputRead, gate *inputGate, stage stageOptions) error {
+func stream(ctx context.Context, connection *websocket.Conn, output *os.File, columns, rows int, sendInitialResize bool, resized <-chan os.Signal, reads <-chan inputRead, gate *inputGate, stage stageOptions) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	connection.SetReadLimit(terminal.MaximumFrameBytes)
-	if err := write(ctx, connection, websocket.MessageText, terminal.EncodeResize(columns, rows)); err != nil {
-		return err
+	if sendInitialResize {
+		if err := write(ctx, connection, websocket.MessageText, terminal.EncodeResize(columns, rows)); err != nil {
+			return err
+		}
 	}
 	helloContext, cancelHello := context.WithTimeout(ctx, fleetclient.Timeout)
 	kind, body, err := connection.Read(helloContext)

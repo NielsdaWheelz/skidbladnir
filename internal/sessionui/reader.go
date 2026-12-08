@@ -71,8 +71,23 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 		old.cancel()
 		delete(m.managedViews, ref)
 	}
-	p := m.reader(ref, s.Name, s.CWD, s.Agent.Profile)
-	p.tabWriter = writer
+	profile := ""
+	if s.Agent != nil {
+		profile = s.Agent.Profile
+	} else if old := m.managedViews[ref]; old != nil {
+		profile = old.profile
+	}
+	p := m.reader(ref, s.Name, s.CWD, profile)
+	if target, bound := s.ManagedLiveTarget(); bound {
+		if p.live == nil || *p.live != target {
+			p.live = &target
+			p.tabWriter = writer
+			p.latestReading, p.workCurrent = false, false
+			p.windowGeneration++
+		}
+	} else {
+		p.tabWriter = writer
+	}
 	return p
 }
 
@@ -242,6 +257,11 @@ func readerRow(message tea.MouseMsg) tea.MouseMsg {
 	panic("invalid mouse message")
 }
 
+func canVisitManagedSession(s fleetclient.Session) bool {
+	_, bound := s.ManagedLiveTarget()
+	return bound || managedSession(s)
+}
+
 func managedSession(s fleetclient.Session) bool {
 	return s.Open.Kind == "managed" && s.Agent != nil
 }
@@ -405,6 +425,10 @@ func (m *model) visitReaderFamily(p *passageView, target pointerTarget) tea.Cmd 
 func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	p := m.managed
 	switch event := message.(type) {
+	case exactCloseMsg:
+		if event.dialog.reader != nil {
+			return m.onExactClose(event), true
+		}
 	case branchPreviewMsg:
 		if event.dialog.reader != nil {
 			return m.onPreview(event), true
@@ -586,7 +610,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 		owner = p
 	case passageRead:
-		if event.view.ctx.Err() != nil || event.originEpoch != event.view.readEpoch() {
+		if event.view.ctx.Err() != nil || event.originEpoch != event.view.readEpoch() || event.live != event.view.live {
 			return nil, true
 		}
 		if event.currentVisit {
@@ -603,18 +627,24 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			m.cancelReaderOpen()
 			row := m.rowForReference(event.view.ref)
 			var failure string
+			var sameBinding bool
+			if row != nil && event.live != nil {
+				current, live := row.Session.ManagedLiveTarget()
+				sameBinding = live && current == *event.live
+			}
 			switch {
 			case event.err != nil:
 				failure = reviewError(event.err)
-			case row == nil && !open.created || row != nil && (row.Session.Ref.Reference != event.view.ref || !managedSession(row.Session) ||
-				event.view.tabWriter != (api.PeerForeground{}) && sessionBrowserRow(row).key.actor != event.view.tabWriter):
+			case row == nil && !open.created || row != nil && (row.Session.Ref.Reference != event.view.ref || !canVisitManagedSession(row.Session) ||
+				event.live != nil && !sameBinding ||
+				event.live == nil && event.view.tabWriter != (api.PeerForeground{}) && sessionBrowserRow(row).key.actor != event.view.tabWriter):
 				failure = listingChanged
 			case event.page.Conversation == nil:
 				failure = "no conversation page was returned"
 			case !event.currentVisit && event.view.latest.Conversation != nil && *event.view.latest.Conversation != *event.page.Conversation:
 				failure = "the selected conversation changed"
 			case event.page.Target == nil || event.page.Target.Session != event.view.ref.SessionRef() || event.page.Target.PaneID != event.view.ref.PaneID ||
-				(!event.currentVisit && event.page.Target.Profile != event.view.profile) || row != nil && !boundSavedWriter(row.Session, event.page.Target):
+				event.live == nil && (!event.currentVisit && event.page.Target.Profile != event.view.profile || row != nil && !boundSavedWriter(row.Session, event.page.Target)):
 				failure = "the selected writer could not be verified"
 			}
 			if failure != "" {
@@ -623,6 +653,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 				return m.restoreVisit(open.previous, open.stageKeys), true
 			}
 			event.view.tabWriter = event.page.Target.Foreground
+			if event.live != nil {
+				event.view.profile = event.page.Target.Profile
+			}
 			// latestReading remains set during showReader: it reuses this read.
 			show := m.showReader(open)
 			_, accept := event.view.Update(event)

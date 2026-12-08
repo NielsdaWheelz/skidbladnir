@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
 	"sync"
 	"time"
 
@@ -15,16 +14,15 @@ import (
 )
 
 const (
-	sessionIdentityHeader        = "Skidbladnir-Session-Identity"
-	terminalPresenceInterval     = 2 * time.Second
-	terminalObservationTimeout   = 3 * time.Second
-	terminalLivenessInterval     = 10 * time.Second
-	terminalLivenessTimeout      = 5 * time.Second
-	terminalInitialResizeTimeout = 5 * time.Second
-	terminalStartupTimeout       = 5 * time.Second
-	terminalWriteTimeout         = 5 * time.Second
-	terminalShutdownTimeout      = 8 * time.Second
-	terminalPTYReadBufferBytes   = 32 * 1024
+	sessionIdentityHeader      = "Skidbladnir-Session-Identity"
+	terminalPresenceInterval   = 2 * time.Second
+	terminalObservationTimeout = 3 * time.Second
+	terminalLivenessInterval   = 10 * time.Second
+	terminalLivenessTimeout    = 5 * time.Second
+	terminalStartupTimeout     = 5 * time.Second
+	terminalWriteTimeout       = 5 * time.Second
+	terminalShutdownTimeout    = 8 * time.Second
+	terminalPTYReadBufferBytes = 32 * 1024
 )
 
 // liveConnection is one terminal or notification stream. cancel ends it; done closes after its cleanup,
@@ -34,59 +32,6 @@ type liveConnection struct {
 	cancel                             context.CancelFunc
 	done                               chan struct{}
 	cleanupErr                         error
-}
-
-func (gateway *Gateway) openTerminal(writer http.ResponseWriter, request *http.Request) {
-	id := request.PathValue("tmuxId")
-	identityValues := request.Header.Values(sessionIdentityHeader)
-	if len(identityValues) != 1 || identityValues[0] == "" {
-		writeError(writer, errorInvalidRequest)
-		return
-	}
-	identityToken := identityValues[0]
-	protocols := request.Header.Values("Sec-WebSocket-Protocol")
-	if len(protocols) != 1 || protocols[0] != terminal.PaneProtocol && protocols[0] != terminal.TouchProtocol {
-		writeError(writer, errorInvalidRequest)
-		return
-	}
-	panes := request.Header.Values(terminal.PaneHeader)
-	binding := terminal.ReadBinding(request.Header)
-	if len(panes) != 1 || !tmux.ValidID(panes[0], '%') || binding == nil {
-		writeError(writer, errorInvalidRequest)
-		return
-	}
-	resolve, cancelResolve := context.WithTimeout(request.Context(), terminalStartupTimeout)
-	visit, err := gateway.sessions.AdmitTerminal(resolve, id, identityToken, panes[0], binding)
-	cancelResolve()
-	if err != nil {
-		writeError(writer, terminalFailure(err))
-		return
-	}
-	writer.Header().Set(terminal.PaneHeader, panes[0])
-	terminal.SetBinding(writer.Header(), binding)
-	connection, err := websocket.Accept(writer, request, &websocket.AcceptOptions{
-		Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled,
-	})
-	if err != nil {
-		writer.(*trackedResponseWriter).errorCode = errorInvalidRequest.Code
-		return
-	}
-	connection.SetReadLimit(-1)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	live := gateway.register(request.Context().Value(deviceContextKey{}).(string), id, identityToken, cancel)
-	if live == nil {
-		writeTerminalErrorAndClose(request.Context(), connection, terminal.ErrorReconnectRequired)
-		return
-	}
-	var cleanupErr error
-	defer func() { gateway.unregister(live, cleanupErr) }()
-	initial, ok := readInitialResize(ctx, connection)
-	if !ok {
-		return
-	}
-	cleanupErr = gateway.runTerminal(ctx, connection, visit, initial, protocols[0] == terminal.TouchProtocol)
 }
 
 // runTerminal attaches the pty, writes Hello, then pumps until ctx ends or a worker ends the connection,
@@ -113,12 +58,7 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 		workers.Wait()
 	}()
 
-	attachedClients, err := attachment.AttachedClients(startup)
-	if err != nil {
-		writeTerminalErrorAndClose(runtime, connection, terminal.ErrorReconnectRequired)
-		return nil
-	}
-	if connection.Write(startup, websocket.MessageText, terminal.EncodeHello(attachedClients)) != nil {
+	if connection.Write(startup, websocket.MessageText, terminal.EncodeHello(0)) != nil {
 		return nil
 	}
 	cancelStartup()
@@ -143,7 +83,7 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 	go func() { defer workers.Done(); endings <- pumpInput(runtime, admission, connection, attachment) }()
 	go func() {
 		defer workers.Done()
-		endings <- watchPresence(runtime, attachment, attachedClients, send)
+		endings <- watchPresence(runtime, attachment, send)
 	}()
 	go func() { defer workers.Done(); endings <- pingPeer(runtime, connection) }()
 	var code terminal.ErrorCode
@@ -242,30 +182,26 @@ func pumpInput(ctx, admission context.Context, connection *websocket.Conn, attac
 func watchPresence(
 	ctx context.Context,
 	attachment *tmux.Attachment,
-	previous int,
 	send func(websocket.MessageType, []byte) bool,
 ) terminal.ErrorCode {
 	ticker := time.NewTicker(terminalPresenceInterval)
 	defer ticker.Stop()
+	previous := -1
 	for {
+		observation, cancel := context.WithTimeout(ctx, terminalObservationTimeout)
+		observed, err := attachment.AttachedClients(observation)
+		cancel()
+		if err == nil && observed != previous {
+			if !send(websocket.MessageText, terminal.EncodePresence(observed)) {
+				return ""
+			}
+			previous = observed
+		}
 		select {
 		case <-ctx.Done():
 			return ""
 		case <-ticker.C:
 		}
-		observation, cancel := context.WithTimeout(ctx, terminalObservationTimeout)
-		observed, err := attachment.AttachedClients(observation)
-		cancel()
-		if err != nil {
-			return terminal.ErrorReconnectRequired
-		}
-		if observed == previous {
-			continue
-		}
-		if !send(websocket.MessageText, terminal.EncodePresence(observed)) {
-			return ""
-		}
-		previous = observed
 	}
 }
 
@@ -307,51 +243,6 @@ func readMessage(ctx context.Context, connection *websocket.Conn) (websocket.Mes
 // readInitialResize reads the mandatory first frame, which decides the pty size, before any terminal
 // resource exists. A timer, not a deadline ctx, bounds the wait: a ctx ending under the read would make
 // the library close the connection beneath the refusal frame owed to the peer.
-func readInitialResize(ctx context.Context, connection *websocket.Conn) (terminal.Resize, bool) {
-	type firstFrame struct {
-		kind      websocket.MessageType
-		payload   []byte
-		oversized bool
-		err       error
-	}
-	frames := make(chan firstFrame, 1)
-	go func() {
-		kind, payload, oversized, err := readMessage(ctx, connection)
-		frames <- firstFrame{kind: kind, payload: payload, oversized: oversized, err: err}
-	}()
-	budget := time.NewTimer(terminalInitialResizeTimeout)
-	defer budget.Stop()
-	var first firstFrame
-	select {
-	case <-budget.C:
-		writeTerminalErrorAndClose(ctx, connection, terminal.ErrorInvalidRequest)
-		return terminal.Resize{}, false
-	case first = <-frames:
-	}
-	if first.err != nil {
-		_ = connection.CloseNow()
-		return terminal.Resize{}, false
-	}
-	if first.oversized {
-		writeTerminalErrorAndClose(ctx, connection, terminal.ErrorRequestTooLarge)
-		return terminal.Resize{}, false
-	}
-	if first.kind != websocket.MessageText {
-		writeTerminalErrorAndClose(ctx, connection, terminal.ErrorInvalidRequest)
-		return terminal.Resize{}, false
-	}
-	frame, err := terminal.ParseClientText(first.payload)
-	if err != nil {
-		writeTerminalErrorAndClose(ctx, connection, terminal.ErrorInvalidRequest)
-		return terminal.Resize{}, false
-	}
-	resize, ok := frame.(terminal.Resize)
-	if !ok {
-		_ = connection.CloseNow()
-	}
-	return resize, ok
-}
-
 func writeTerminalErrorAndClose(parent context.Context, connection *websocket.Conn, code terminal.ErrorCode) {
 	ctx, cancel := context.WithTimeout(parent, terminalWriteTimeout)
 	_ = connection.Write(ctx, websocket.MessageText, terminal.EncodeError(code))
@@ -379,39 +270,6 @@ func terminalCodeForSessionError(err error) terminal.ErrorCode {
 	default:
 		return terminal.ErrorInternal
 	}
-}
-
-// closeSession ends the session's live connections, waits for their cleanup for at most six seconds while
-// keeping the last two seconds of ctx's deadline for deletion, then deletes the session only if its lifetime
-// still matches identityToken. Cleanup failure is logged and never vetoes deletion.
-func (gateway *Gateway) closeSession(ctx context.Context, input sessions.KillInput) (closeErr error) {
-	defer func() {
-		if !errors.Is(closeErr, sessions.ErrSessionDeleteUnknown) {
-			gateway.finishClose(ctx, input.IdentityToken, input.CloseID, closeErr == nil || errors.Is(closeErr, sessions.ErrManagedWriterExitUnconfirmed))
-		}
-	}()
-	startedAt := time.Now()
-	deadline, _ := ctx.Deadline()
-	cleanupDeadline := startedAt.Add(6 * time.Second)
-	if reserve := deadline.Add(-2 * time.Second); reserve.Before(cleanupDeadline) {
-		cleanupDeadline = reserve
-	}
-	cleanup, cancelCleanup := context.WithDeadline(ctx, cleanupDeadline)
-	err := gateway.endConnections(cleanup, func(connection *liveConnection) bool {
-		return connection.sessionID == input.TmuxID && connection.identityToken == input.IdentityToken
-	})
-	cancelCleanup()
-	if err != nil {
-		gateway.logger.Info("Terminal.CleanupFailed")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := gateway.sessions.Kill(ctx, input); err != nil {
-		return err
-	}
-	gateway.logger.Info("Session.Killed", "skidbladnir.duration.ms", time.Since(startedAt).Milliseconds(), "skidbladnir.session.tmux_id", input.TmuxID)
-	return nil
 }
 
 // register records a live connection; nil means the device is closed or the gateway is closing.

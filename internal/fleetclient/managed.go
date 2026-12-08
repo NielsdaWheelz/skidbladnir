@@ -28,6 +28,8 @@ import (
 func newActionID() string { return api.NewUUID() }
 
 type ManagedLaunch struct {
+	Operation api.OperationKey `json:"operation,omitzero"`
+	Live      *api.LiveTarget  `json:"live,omitempty"`
 	api.AgentLaunchReceipt
 	Machine          string   `json:"machine"`
 	Handle           string   `json:"handle,omitempty"`
@@ -183,6 +185,9 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 		}
 		exact := resolved.ref.SessionRef()
 		request.Parent = &exact
+	}
+	if request.Assignment == nil && request.Parent == nil && request.ParentHandle == "" && !request.Delegate {
+		return client.launchIndependent(ctx, host, request.ID, request.AgentLaunch(), request.Observe)
 	}
 	return client.launchSelected(ctx, host, request.ID, request.AgentLaunch(), request.Observe)
 }

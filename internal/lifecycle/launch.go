@@ -1,0 +1,575 @@
+package lifecycle
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+)
+
+var (
+	ErrLaunchCommand  = errors.New("invalid launch command")
+	ErrLaunchConflict = errors.New("the operation already has different arguments")
+	ErrLaunchOwner    = errors.New("the operation belongs to another caller")
+	ErrWriterClaim    = errors.New("a writer already holds this conversation; check the previous launch")
+)
+
+type LaunchRuntime interface {
+	PrepareLifecycleTerminal(context.Context, string) (sessions.LifecycleLaunchPermit, error)
+	CreateLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit, sessions.TerminalInput) (sessions.ObservedSession, error)
+	ObserveLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit) (api.OwnedBinding, error)
+	PrepareLifecycleAgent(context.Context, string, api.AgentLaunchRequest) (sessions.LifecycleLaunchPermit, error)
+	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
+	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
+	RevokeLifecycleLaunch(context.Context, sessions.LifecycleLaunchPermit) (bool, error)
+}
+
+type LaunchService struct {
+	Store       *Store
+	Runtime     LaunchRuntime
+	ParentProof func(context.Context, api.ChildAdmission) (api.ChildDisposition, error)
+}
+
+type launchSelection struct {
+	shell     *api.ShellCreate
+	options   api.AgentLaunchRequest
+	saved     *api.SavedAddress
+	admission *api.ChildAdmission
+	original  api.OperationKey
+	label     group.Label
+}
+
+func (service LaunchService) selection(command api.CreateCommand) (launchSelection, error) {
+	var s launchSelection
+	switch c := command.(type) {
+	case api.ShellCreate:
+		s.shell, s.admission = &c, c.Placement
+	case api.AgentCreate:
+		s.options, s.admission = c.Options, c.Placement
+	case api.ResumeCreate:
+		s.options, s.saved, s.admission = c.Options, &c.Saved, c.Placement
+	case api.ExactResumeCreate:
+		if !c.Prior.Valid() {
+			return s, ErrLaunchCommand
+		}
+		s.original, s.saved = c.Prior, &c.Expected
+		s.options = api.AgentLaunchRequest{Interactive: c.Interactive}
+	default:
+		return s, ErrLaunchCommand
+	}
+	if s.options.Parent != nil || s.options.Admission != "" || s.options.Conversation != nil || s.options.ResumeFrom != "" {
+		return s, ErrLaunchCommand
+	}
+	if s.saved != nil {
+		if !s.saved.Valid() || s.saved.Host != service.Store.host || s.saved.Enrollment != service.Store.enrollment || s.options.ForkFrom != nil {
+			return s, ErrLaunchCommand
+		}
+		s.options.Conversation = &s.saved.Conversation
+	}
+	var label string
+	if s.shell != nil {
+		label = s.shell.Group
+	} else if s.options.Group != nil {
+		label = *s.options.Group
+	}
+	var err error
+	s.label, err = group.Parse(label)
+	if err != nil {
+		return s, ErrLaunchCommand
+	}
+	if s.shell == nil && s.original == (api.OperationKey{}) && !s.options.ValidInterface() {
+		return s, ErrLaunchCommand
+	}
+	return s, nil
+}
+
+type launchRecord struct {
+	owner       string
+	instance    api.InstanceID
+	generation  sql.NullString
+	phase       api.LaunchPhase
+	request     []byte
+	fingerprint []byte
+	receipt     []byte
+	permit      []byte
+	executor    sql.NullString
+}
+
+const selectLaunch = `SELECT o.owner,o.instance,i.runtime_birth,o.phase,o.request,o.fingerprint,o.receipt,o.permit,o.executor
+	FROM operation o LEFT JOIN instance i ON i.id=o.instance WHERE o.incarnation=? AND o.id=? AND o.kind='launch'`
+
+func readLaunch(row *sql.Row) (launchRecord, error) {
+	var record launchRecord
+	var instance sql.NullString
+	err := row.Scan(&record.owner, &instance, &record.generation, &record.phase, &record.request, &record.fingerprint, &record.receipt, &record.permit, &record.executor)
+	record.instance = api.InstanceID(instance.String)
+	return record, err
+}
+
+func launchReceipt(key api.OperationKey, record launchRecord) (api.LifecycleLaunchReceipt, error) {
+	if record.receipt == nil {
+		return api.LifecycleLaunchReceipt{Operation: key, Phase: record.phase}, nil
+	}
+	var receipt api.LifecycleLaunchReceipt
+	err := json.Unmarshal(record.receipt, &receipt)
+	return receipt, err
+}
+
+func (s LaunchService) reserve(ctx context.Context, owner string, key api.OperationKey, request []byte, selectLaunchOptions launchSelection) (r launchRecord, err error) {
+	digest := sha256.Sum256(request)
+	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+			return err
+		}
+		var err error
+		r, err = readLaunch(tx.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
+		switch {
+		case err == nil:
+			if r.owner != owner {
+				return ErrLaunchOwner
+			}
+			if !bytes.Equal(r.fingerprint, digest[:]) {
+				return ErrLaunchConflict
+			}
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		r = launchRecord{owner: owner, instance: api.InstanceID(api.NewUUID()), phase: api.LaunchReserved, request: request}
+		r.generation = sql.NullString{String: string(r.instance), Valid: true}
+		if selectLaunchOptions.options.DelegationModes != nil {
+			r.generation.String = key.ID
+		}
+		if assignment := selectLaunchOptions.options.Assignment; assignment != nil {
+			r.generation.String = api.AssignmentLaunchID(assignment.InputID)
+			var historical bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM operation WHERE kind='launch' AND incarnation!=? AND id=?)",
+				key.Incarnation, r.generation.String).Scan(&historical); err != nil {
+				return err
+			}
+			if historical {
+				return ErrLaunchConflict
+			}
+		}
+		if a := selectLaunchOptions.admission; a != nil {
+			d, readErr := readDisposition(tx.QueryRowContext(ctx, "SELECT request,phase,child FROM birth_admission WHERE id=?", a.ID), *a)
+			if readErr == nil && d.Phase == "canceled" {
+				r.phase = api.LaunchCanceled
+				r.receipt, err = api.EncodeJSON(api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchCanceled, Admission: a.ID})
+				if err != nil {
+					return err
+				}
+			} else if err := bindBirth(ctx, tx, *a, "reserved", nil); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO instance(id,phase,runtime_birth) VALUES(?,?,?)", r.instance, r.phase, r.generation.String); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO operation(incarnation,id,owner,kind,request,fingerprint,phase,instance,receipt)
+			VALUES(?,?,?,'launch',?,?,?,?,?)`, key.Incarnation, key.ID, owner, request, digest[:], r.phase, r.instance, r.receipt)
+		return err
+	})
+	return
+}
+
+func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, key api.OperationKey, command api.CreateCommand) (api.LifecycleLaunchReceipt, error) {
+	if !key.Valid() || owner == "" {
+		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+	}
+	command = api.NormalizeCreateCommand(command)
+	selected, err := s.selection(command)
+	if err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	request, err := api.EncodeCreateCommand(command)
+	if err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	record, err := readLaunch(s.Store.db.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
+	switch {
+	case err == nil:
+		digest := sha256.Sum256(request)
+		if record.owner != owner {
+			return api.LifecycleLaunchReceipt{}, ErrLaunchOwner
+		}
+		if !bytes.Equal(record.fingerprint, digest[:]) {
+			return api.LifecycleLaunchReceipt{}, ErrLaunchConflict
+		}
+		if record.phase != api.LaunchReserved || key.Incarnation != s.Store.incarnation {
+			return s.observe(ctx, key, record)
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if a := selected.admission; a != nil {
+			if a.Launch != key || a.DestinationHost != s.Store.host || a.DestinationEnrollment != s.Store.enrollment || s.ParentProof == nil {
+				return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+			}
+			d, readErr := readDisposition(s.Store.db.QueryRowContext(ctx, "SELECT request,phase,child FROM birth_admission WHERE id=?", a.ID), *a)
+			if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+				return api.LifecycleLaunchReceipt{}, readErr
+			}
+			if d.Phase != "canceled" {
+				proof, err := s.ParentProof(ctx, *a)
+				if err != nil {
+					return api.LifecycleLaunchReceipt{}, err
+				}
+				if proof.Historical || proof.Admission != *a || proof.Phase != "reserved" {
+					return api.LifecycleLaunchReceipt{}, ErrFamilyChanged
+				}
+			}
+		}
+		record, err = s.reserve(ctx, owner, key, request, selected)
+		if err != nil {
+			return api.LifecycleLaunchReceipt{}, err
+		}
+	default:
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	if record.phase != api.LaunchReserved {
+		return s.observe(ctx, key, record)
+	}
+	var permit sessions.LifecycleLaunchPermit
+	if selected.shell != nil {
+		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, record.generation.String)
+	} else {
+		if selected.original != (api.OperationKey{}) {
+			previous, readErr := readLaunch(s.Store.db.QueryRowContext(ctx, selectLaunch, selected.original.Incarnation, selected.original.ID))
+			if readErr != nil || previous.owner != owner || previous.instance == record.instance ||
+				previous.phase != api.LaunchOpened && previous.phase != api.LaunchEnded && previous.phase != api.LaunchUnresolved {
+				return s.refuseReservation(ctx, key, record, selected.admission, "the exact predecessor launch is unavailable")
+			}
+			selected.options.ResumeFrom = previous.generation.String
+			if selected.options.ResumeFrom == "" {
+				selected.options.ResumeFrom = string(previous.instance)
+			}
+			selected.options.LaunchProtocol = api.AgentLaunchProtocol
+			selected.options.SessionProtocol = api.ManagedSessionProtocol
+		}
+		permit, err = s.Runtime.PrepareLifecycleAgent(ctx, record.generation.String, selected.options)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return launchReceipt(key, record)
+		}
+		return s.refuseReservation(ctx, key, record, selected.admission, err.Error())
+	}
+	if !record.generation.Valid || permit.Generation != record.generation.String {
+		return s.refuseReservation(ctx, key, record, selected.admission, "the launch permit changed")
+	}
+	if selected.saved != nil && (permit.Conversation == nil || !permit.Conversation.MatchesAccount(selected.saved.Conversation.Provider, selected.saved.Conversation.Account)) {
+		return s.refuseReservation(ctx, key, record, selected.admission, "the selected provider account changed")
+	}
+	permit.Admission = selected.admission
+	permit.TrustOperation = key.ID
+	if selected.options.Assignment != nil {
+		permit.AssignmentCaller = assignmentCaller
+	}
+	won, err := s.arm(ctx, key, record.instance, permit, selected.admission)
+	if errors.Is(err, ErrWriterClaim) {
+		return s.refuseReservation(ctx, key, record, selected.admission, ErrWriterClaim.Error())
+	}
+	if err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	if !won {
+		return s.Get(ctx, owner, key)
+	}
+	effect, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+	defer cancel()
+	return s.dispatch(effect, key, record.instance, selected, permit)
+}
+
+func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission) (won bool, result error) {
+	encoded, err := api.EncodeJSON(permit)
+	if err != nil {
+		return false, err
+	}
+	result = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+			return err
+		}
+		updated, err := tx.ExecContext(ctx, `UPDATE operation SET permit=?,executor=?,phase='dispatching',revision=revision+1
+			WHERE incarnation=? AND id=? AND kind='launch' AND phase='reserved'`, encoded, s.Store.executor, key.Incarnation, key.ID)
+		if err != nil {
+			return err
+		}
+		count, err := updated.RowsAffected()
+		if err != nil || count != 1 {
+			return err
+		}
+		if c := permit.Conversation; c != nil {
+			claim, err := tx.ExecContext(ctx, `INSERT INTO writer_claim(provider,account,conversation,native_thread,instance)
+				VALUES(?,?,?,NULLIF(?,''),?)`,
+				strings.ToLower(c.Provider), c.Account, c.Thread, permit.NativeThread, id)
+			if err != nil {
+				if isUniqueConflict(err) {
+					return ErrWriterClaim
+				}
+				return err
+			}
+			count, err = claim.RowsAffected()
+			if err != nil || count != 1 {
+				return errors.Join(err, ErrWriterClaim)
+			}
+		}
+		if admission != nil {
+			if err := bindBirth(ctx, tx, *admission, "dispatching", nil); err != nil {
+				return err
+			}
+		}
+		instance, err := tx.ExecContext(ctx, "UPDATE instance SET phase='dispatching' WHERE id=? AND runtime_birth=? AND phase='reserved'", id, permit.Generation)
+		if err != nil {
+			return err
+		}
+		count, err = instance.RowsAffected()
+		if err != nil || count != 1 {
+			return errors.Join(err, ErrBinding)
+		}
+		won = true
+		return nil
+	})
+	return
+}
+
+func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, instance api.InstanceID, selected launchSelection, permit sessions.LifecycleLaunchPermit) (api.LifecycleLaunchReceipt, error) {
+	var effect sessions.LifecycleAgentResult
+	var display launchDisplay
+	var effectErr error
+	if shell := selected.shell; shell != nil {
+		created, err := s.Runtime.CreateLifecycleTerminal(ctx, permit, sessions.TerminalInput{
+			CWD: shell.CWD, OptionalTmuxName: shell.Name, Group: selected.label,
+		})
+		effectErr = err
+		open, target := created.Session.Open(), created.Target()
+		if err == nil && target != nil && open.Kind == "terminal" && open.Generation == permit.Generation && open.PaneID == target.PaneID {
+			effect.Binding = api.NewOwnedBinding(*target, open.Generation)
+			display = launchDisplay{name: created.Session.TmuxName, workspace: created.Session.CWD, group: selected.label.String()}
+		}
+	} else {
+		effect, effectErr = s.Runtime.CreateLifecycleAgent(ctx, permit, selected.options, selected.label)
+		display.group = selected.label.String()
+		display.workspace = selected.options.CWD
+		display.name = selected.options.Profile
+	}
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return s.finishLaunch(finish, key, instance, permit, effect, effectErr, display)
+}
+
+func (s LaunchService) Get(ctx context.Context, owner string, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {
+	if !key.Valid() || owner == "" {
+		return api.LifecycleLaunchReceipt{}, ErrLaunchCommand
+	}
+	record, err := readLaunch(s.Store.db.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
+	if err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	if owner != record.owner {
+		return api.LifecycleLaunchReceipt{}, ErrLaunchOwner
+	}
+	return s.observe(ctx, key, record)
+}
+
+func (s LaunchService) observe(ctx context.Context, key api.OperationKey, record launchRecord) (api.LifecycleLaunchReceipt, error) {
+	if key.Incarnation != s.Store.incarnation || record.phase != api.LaunchDispatching && record.phase != api.LaunchUnresolved && record.phase != api.LaunchPartial {
+		return launchReceipt(key, record)
+	}
+	var permit sessions.LifecycleLaunchPermit
+	if err := json.Unmarshal(record.permit, &permit); err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	command, err := api.DecodeCreateCommand(record.request)
+	if err != nil {
+		return api.LifecycleLaunchReceipt{}, err
+	}
+	var effect sessions.LifecycleAgentResult
+	if _, shell := command.(api.ShellCreate); shell {
+		var binding api.OwnedBinding
+		binding, err = s.Runtime.ObserveLifecycleTerminal(ctx, permit)
+		if err == nil {
+			effect.Binding = binding
+		}
+	} else {
+		effect, err = s.Runtime.ObserveLifecycleAgent(ctx, permit)
+	}
+	if effect.Binding == nil && effect.Receipt.State != "refused" && effect.Receipt.Terminal == nil && !effect.Receipt.NativeArchiveRestored {
+		if record.executor.Valid && record.executor.String != s.Store.executor {
+			revoked, revokeErr := s.Runtime.RevokeLifecycleLaunch(ctx, permit)
+			if revokeErr == nil && revoked {
+				if _, shell := command.(api.ShellCreate); shell {
+					effect.Receipt.State = "refused"
+					effect.Receipt.Reason = "the previous executor stopped before launch"
+				}
+			}
+		}
+		if effect.Receipt.State != "refused" {
+			return launchReceipt(key, record)
+		}
+	}
+	selected, selectErr := s.selection(command)
+	if selectErr != nil {
+		return api.LifecycleLaunchReceipt{}, selectErr
+	}
+	display := launchDisplay{name: selected.options.Profile, group: selected.label.String(), workspace: selected.options.CWD}
+	if c := selected.shell; c != nil {
+		display.name, display.workspace = c.Name, c.CWD
+	}
+	return s.finishLaunch(ctx, key, record.instance, permit, effect, err, display)
+}
+
+type launchDisplay struct {
+	name, group, workspace string
+}
+
+func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit, effect sessions.LifecycleAgentResult, effectErr error, display launchDisplay) (receipt api.LifecycleLaunchReceipt, result error) {
+	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchUnresolved, Reason: "outcome unknown · check launch", Custody: "held"}
+	if effect.Receipt.LaunchID != "" {
+		receipt.Effects = &effect.Receipt
+	}
+	phase := "unresolved"
+	if effect.Binding != nil && effectErr == nil {
+		target := api.LiveTarget{Address: api.LiveAddress{
+			Enrollment: s.Store.enrollment, Host: s.Store.host, Instance: instance,
+		}, Binding: effect.Binding}
+		if !target.Valid() {
+			return receipt, ErrBinding
+		}
+		receipt.Target, receipt.Phase, receipt.Reason, receipt.Custody = &target, api.LaunchOpened, "", ""
+		phase = "active"
+	} else if effect.Receipt.Terminal != nil || effect.Receipt.NativeArchiveRestored {
+		receipt.Phase = api.LaunchPartial
+	} else if effect.Receipt.State == "refused" {
+		revoked, err := s.Runtime.RevokeLifecycleLaunch(ctx, permit)
+		if err == nil && revoked {
+			receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchRefused, effect.Receipt.Reason, ""
+			phase = "refused"
+		}
+	}
+	result = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		prior, err := readLaunch(tx.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
+		if err != nil {
+			return err
+		}
+		if prior.phase != api.LaunchDispatching && prior.phase != api.LaunchPartial && prior.phase != api.LaunchUnresolved {
+			receipt, err = launchReceipt(key, prior)
+			return err
+		}
+		if key.Incarnation != s.Store.incarnation || prior.generation.String != permit.Generation || prior.instance != instance {
+			return ErrIncarnation
+		}
+		if prior.phase == api.LaunchPartial && receipt.Phase == api.LaunchUnresolved {
+			receipt, err = launchReceipt(key, prior)
+			return err
+		}
+		var binding []byte
+		if receipt.Target != nil {
+			binding, err = api.EncodeSessionBinding(receipt.Target.Binding)
+			if err != nil {
+				return err
+			}
+			if effect.Receipt.State == "reattached" {
+				var existing api.InstanceID
+				err = tx.QueryRowContext(ctx, "SELECT id FROM instance WHERE binding=? AND phase='active'", binding).Scan(&existing)
+				if err != nil {
+					receipt.Target, binding = nil, nil
+					receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchUnresolved, "the existing writer could not be verified in this host store", "held"
+					phase = "unresolved"
+				} else {
+					receipt.Target.Address.Instance = existing
+					phase, binding = "canceled", nil
+				}
+			}
+		}
+		if phase == "active" && effect.Conversation != nil {
+			c := effect.Conversation
+			_, err := tx.ExecContext(ctx, `INSERT INTO writer_claim(provider,account,conversation,native_thread,instance)
+				VALUES(?,?,?,NULLIF(?,''),?) ON CONFLICT(instance) DO UPDATE SET
+				provider=excluded.provider, account=excluded.account, conversation=excluded.conversation, native_thread=excluded.native_thread`,
+				strings.ToLower(c.Provider), c.Account, c.Thread, effect.NativeThread, instance)
+			if err != nil && !isUniqueConflict(err) {
+				return err
+			}
+			if err != nil {
+				receipt.Target, binding = nil, nil
+				receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchUnresolved, "another writer owns this provider thread · check launch", "held"
+				phase = "unresolved"
+			}
+		}
+		if phase == "refused" || phase == "canceled" {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM writer_claim WHERE instance=?", instance); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE instance SET phase=?,binding=?,name=?,group_name=?,workspace=?,observed_at=? WHERE id=?`,
+			phase, binding, display.name, display.group, display.workspace, time.Now().UnixMilli(), instance); err != nil {
+			return err
+		}
+		if a := permit.Admission; a != nil {
+			disposition := string(receipt.Phase)
+			if receipt.Phase == api.LaunchPartial {
+				disposition = "unresolved"
+			}
+			if err := bindBirth(ctx, tx, *a, disposition, receipt.Target); err != nil {
+				return err
+			}
+		}
+		encoded, err := api.EncodeJSON(receipt)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE operation SET phase=?,revision=revision+1,receipt=? WHERE incarnation=? AND id=?`,
+			receipt.Phase, encoded, key.Incarnation, key.ID)
+		return err
+	})
+	if result == nil {
+		s.Store.publishCurrent(ctx)
+	}
+	return
+}
+
+func (s LaunchService) refuseReservation(ctx context.Context, key api.OperationKey, record launchRecord, admission *api.ChildAdmission, reason string) (receipt api.LifecycleLaunchReceipt, result error) {
+	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchRefused, Reason: reason}
+	result = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		current, err := readLaunch(tx.QueryRowContext(ctx, selectLaunch, key.Incarnation, key.ID))
+		if err != nil {
+			return err
+		}
+		if current.phase != api.LaunchReserved {
+			receipt, err = launchReceipt(key, current)
+			return err
+		}
+		if current.instance != record.instance {
+			return ErrBinding
+		}
+		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
+			return err
+		}
+		if admission != nil {
+			if err := bindBirth(ctx, tx, *admission, "refused", nil); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM writer_claim WHERE instance=?", record.instance); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE instance SET phase='refused' WHERE id=? AND phase='reserved'", record.instance); err != nil {
+			return err
+		}
+		body, err := api.EncodeJSON(receipt)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE operation SET phase='refused',revision=revision+1,receipt=?
+			WHERE incarnation=? AND id=? AND kind='launch' AND phase='reserved'`, body, key.Incarnation, key.ID)
+		return err
+	})
+	return
+}

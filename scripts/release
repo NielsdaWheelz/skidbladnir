@@ -84,13 +84,13 @@ for platform in linux-amd64 darwin-arm64; do
   install -d -m 0755 "$root/providers"
   "$repo_dir/scripts/build-host-binary" "$source_dir" "$tag" "$sha" "$platform" ./cmd/skidbladnir "$root/skidbladnir"
   jq -n --arg platform "$platform" --arg sha "$sha" --arg version "$tag" \
-    '{platform:$platform,sourceSha:$sha,version:$version}' >"$root/release-v2.json"
-  chmod 0644 "$root/release-v2.json"
+    '{platform:$platform,sourceSha:$sha,version:$version}' >"$root/release-v3.json"
+  chmod 0644 "$root/release-v3.json"
   install -m 0644 "$source_dir/deployment/providers/shell-init" \
     "$source_dir/deployment/providers/terminal-context-init" "$root/providers"
   install -m 0755 "$source_dir/deployment/providers/skid-agent-launch" "$root/providers"
   "$source_dir/scripts/build-managed-worker" "$source_dir" "$platform" "$root/managed"
-  members=(skidbladnir release-v2.json providers managed third-party-notices.txt)
+  members=(skidbladnir release-v3.json providers managed third-party-notices.txt)
   binaries=("$root/skidbladnir")
   if [[ "$platform" == darwin-arm64 ]]; then
     codesign --force --sign "$SKIDBLADNIR_MAC_SIGNING_IDENTITY" --timestamp=none --options runtime \

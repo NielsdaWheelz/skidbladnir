@@ -53,7 +53,11 @@ func inspectRestartSelection(ctx context.Context) (restartSelection, error) {
 func (i *installer) restartConfiguration() (restartSettings, error) {
 	local, err := fleet.ReadLocal(i.dirs.State)
 	if err != nil {
-		return restartSettings{}, fmt.Errorf("installed settings cannot be read for terminal restart: %w", err)
+		old, oldErr := fleet.ReadPredecessorAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle"))
+		if oldErr != nil {
+			return restartSettings{}, fmt.Errorf("installed settings cannot be read for terminal restart: %w", errors.Join(err, oldErr))
+		}
+		local = old.Local
 	}
 	handle, err := machine.Parse(local.Machine)
 	if err != nil {

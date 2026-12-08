@@ -25,6 +25,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/gateway"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/logging"
 	"github.com/NielsdaWheelz/skidbladnir/internal/notifier"
 	"github.com/NielsdaWheelz/skidbladnir/internal/pressure"
@@ -61,7 +62,27 @@ func serveStandalone(stdout io.Writer) (result error) {
 		origin = "" // local access needs no tailnet login
 	}
 	observerPath := filepath.Join(state, "notification-observer-v2.json")
+	var lifecycleStore *lifecycle.Store
+	defer func() {
+		if lifecycleStore != nil {
+			result = errors.Join(result, lifecycleStore.Close())
+		}
+	}()
 	control, err := fleet.Open(fleet.Options{
+		PrepareLifecycle: func(local fleet.Local) error {
+			store, err := lifecycle.Bootstrap(ctx, state, local.Machine, local.DeviceID, local.LifecycleGeneration)
+			if err != nil {
+				return err
+			}
+			lifecycleStore = store
+			if err := store.Verify(ctx); err != nil {
+				return err
+			}
+			if err := store.SetGate(ctx, false); err != nil {
+				return err
+			}
+			return store.Seal(ctx, state)
+		},
 		Directory: state, ConfigPath: filepath.Join(config, "config.yaml"), HandlePath: filepath.Join(config, "machine-handle"), ObserverPath: observerPath,
 		Name: name, Origin: origin, Home: home, LoginShell: loginShell(ctx, home), Version: releaseVersion,
 	})
@@ -70,6 +91,12 @@ func serveStandalone(stdout io.Writer) (result error) {
 	}
 	defer func() { result = errors.Join(result, control.Close()) }()
 	local, changed := control.Watch()
+	if lifecycleStore == nil {
+		lifecycleStore, err = lifecycle.Open(ctx, state, local.Machine, local.DeviceID, local.LifecycleGeneration)
+		if err != nil {
+			return fmt.Errorf("open published session lifecycle store: %w", err)
+		}
+	}
 	handle := control.Machine()
 	tmux, err := exec.LookPath("tmux")
 	if err != nil {
@@ -104,6 +131,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
+	manager.SetLifecycleRecovery(lifecycleStore)
 	agents := agentcontrol.New(manager)
 	client := fleetclient.New(state, local)
 	credentials := filepath.Join(config, "android-push-credentials.json")
@@ -114,7 +142,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 		observer = notifier.New(notifier.Config{FleetID: local.FleetID, Client: client, StatePath: observerPath, Push: local.Push, Sender: sender, Members: local.Members, Logger: logger})
 	}
 	monitor := pressure.NewMonitor()
-	gatewayHandler := gateway.New(gateway.Config{Agents: agents, Sessions: manager, Workdir: workingDirectories, Checkout: checkout.New(home, git), Pressure: monitor, Fleet: control, Notifications: observer, Logger: logger, Machine: handle, StateDir: state})
+	gatewayHandler := gateway.New(gateway.Config{Lifecycle: lifecycleStore, Agents: agents, Sessions: manager, Workdir: workingDirectories, Checkout: checkout.New(home, git), Pressure: monitor, Fleet: control, Notifications: observer, Logger: logger, Machine: handle, StateDir: state})
 	// Bind before workers start so their first local fleet request can connect.
 	listener, err := net.Listen("tcp", fleet.LocalAddress)
 	if err != nil {
