@@ -198,15 +198,11 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.Automatic != "" || len(req.OutputSchema) != 0 {
+	if req.Automatic != "" || len(req.OutputSchema) != 0 || req.Composer && req.PeerOrigin != nil {
 		writeError(w, errorInvalidRequest)
 		return
 	}
 	device, _ := r.Context().Value(deviceContextKey{}).(string)
-	kind, _ := r.Context().Value(deviceKindContextKey{}).(string)
-	if kind == "phone" || kind == "computer" {
-		req.Author = &api.ReviewActor{Kind: "author", Device: kind}
-	}
 	if _, err := g.submitManagedDelivery(r.Context(), h, id, device, req); err != nil {
 		reviewError(w, err)
 		return

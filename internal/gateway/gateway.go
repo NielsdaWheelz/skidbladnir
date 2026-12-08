@@ -336,13 +336,13 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	ctx := context.WithValue(request.Context(), deviceContextKey{}, member.DeviceID)
-	ctx = context.WithValue(ctx, deviceKindContextKey{}, member.Kind)
+	ctx = context.WithValue(ctx, deviceMemberContextKey{}, member)
 	gateway.routes.ServeHTTP(tracked, request.WithContext(ctx))
 }
 
 // deviceContextKey carries the authenticated member's DeviceID to routed handlers.
 type deviceContextKey struct{}
-type deviceKindContextKey struct{}
+type deviceMemberContextKey struct{}
 
 func (gateway *Gateway) authenticate(writer *trackedResponseWriter, request *http.Request) (fleet.Member, bool) {
 	member, err := gateway.fleet.Authenticate(request)

@@ -123,7 +123,7 @@ func (p *passageView) messageQuestionKey(key tea.KeyPressMsg) tea.Cmd {
 			p.saveQuestion(d)
 		}
 	case "enter", "tab", "alt+d":
-		answer := api.ReviewInteractionAnswer{SessionProtocol: api.ManagedSessionProtocol,
+		answer := api.ReviewInteractionAnswer{SessionProtocol: api.ManagedSessionProtocol, Composer: true,
 			Target: p.answerTarget, Epoch: p.answerEpoch, ActionID: newUUID(), ResponseMode: "message", Decision: "dismiss"}
 		attempt := passageAnswerAttempt{InteractionID: q.ID, WorkID: q.WorkID, Label: q.Fields[0].Question, Answer: answer}
 		if key.String() == "alt+d" {

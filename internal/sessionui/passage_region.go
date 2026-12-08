@@ -1134,7 +1134,7 @@ func voiceFigure(step *api.ReviewStep) string {
 	var words []string
 	if step != nil {
 		if step.Actor != nil {
-			if step.Actor.Kind == "owner" {
+			if step.Actor.Kind == api.ReviewOwner {
 				words = append(words, "you")
 			} else if step.Actor.Name != "" {
 				words = append(words, displaytext.SingleLine(step.Actor.Name))
@@ -1417,7 +1417,7 @@ func (p *passageView) paintRegion(height int, ownsKeys bool, place func(int, int
 		var bg color.Color
 		full := line{{text: lip, role: goldRole}, {text: " "}}
 		mark := span{text: "  "}
-		own := row.strip && block.Step != nil && block.Step.Actor != nil && block.Step.Actor.Kind == "owner"
+		own := row.strip && block.Step != nil && block.Step.Actor != nil && block.Step.Actor.Kind == api.ReviewOwner
 		if row.strip {
 			bg = p.ground.raise
 			if row.at.offset == 0 {

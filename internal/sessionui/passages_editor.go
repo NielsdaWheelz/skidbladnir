@@ -948,6 +948,7 @@ func (p *passageView) dispatchComposer(c contractReady, chosen effect, mode stri
 }
 
 func (p *passageView) sendDelivery(id string, req *api.ReviewDeliveryRequest, operation statusOperation) tea.Cmd {
+	req.Composer = true
 	p.local.DeliveryID, p.local.Delivery = id, req
 	if !p.persist() {
 		p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil

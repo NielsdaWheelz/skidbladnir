@@ -41,6 +41,7 @@ func (s *Store) validQuestionCaller(group string, in api.ReviewInteractionAnswer
 func questionAnswerDigest(in api.ReviewInteractionAnswer) string {
 	in.Target = questionScope(in.Target)
 	in.Epoch = ""
+	in.Composer = false
 	return digest(in)
 }
 

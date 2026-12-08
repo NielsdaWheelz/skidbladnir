@@ -2944,10 +2944,13 @@ class Worker:
         def live_rows() -> list[dict[str, Any]]:
             if not self.provider.connected:
                 return []
-            return [
+            rows = [
                 in_conversation({**row, "source": dict(row.get("source", {}))}, thread)
                 for row in self.provider.live_blocks()
             ]
+            if history := self.conversation.history:
+                return [history.display(row) if row.get("role") == "prompt" else row for row in rows]
+            return rows
 
         def controls_revision(controls: dict[str, Any]) -> str:
             # Lifecycle stamps each read, including two reads of the same state.

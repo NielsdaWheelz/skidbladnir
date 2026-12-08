@@ -461,7 +461,10 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
 			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: input.Attachments,
 			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
-			Interactive: input.Interactive,
+			Interactive: input.Interactive, Composer: request.Composer,
+		}
+		if source := request.PeerSource; source.Foreground != nil {
+			body.PeerOrigin = &api.ReviewPeerOrigin{Session: source.SessionRef(), PaneID: source.PaneID, Foreground: *source.Foreground}
 		}
 		if input.Payload != "" {
 			if len(input.PullRequests) > 0 {

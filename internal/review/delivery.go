@@ -330,6 +330,8 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 		}
 	}
 	delivery := api.ReviewDelivery{WorkflowSource: req.WorkflowSource, ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
+	// A retry proves the original words, not its own account of their source.
+	req.Composer, req.PeerOrigin = false, nil
 	return reservation{RequestDigest: digest(req), Delivery: delivery}, nil
 }
 

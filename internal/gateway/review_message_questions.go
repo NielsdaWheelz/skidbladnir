@@ -177,7 +177,7 @@ func (g *Gateway) reserveMessageQuestion(ctx context.Context, group string, in a
 				return review.QuestionDecision{}, err
 			}
 		}
-		request = &api.ReviewDeliveryRequest{MessageQuestionID: group, SessionProtocol: api.ManagedSessionProtocol, Epoch: controls.Epoch, Target: target, Session: &target.Session, Mode: mode, ObservedRoot: root, Scope: "note", Segments: []api.ReviewSegment{{Text: &brief}}, Attachments: files}
+		request = &api.ReviewDeliveryRequest{Author: composerActor(ctx, in.Composer), MessageQuestionID: group, SessionProtocol: api.ManagedSessionProtocol, Epoch: controls.Epoch, Target: target, Session: &target.Session, Mode: mode, ObservedRoot: root, Scope: "note", Segments: []api.ReviewSegment{{Text: &brief}}, Attachments: files}
 	}
 	return g.reviews.ReserveMessageQuestion(target.Session.Handle(), in.ActionID, in, group, request)
 }

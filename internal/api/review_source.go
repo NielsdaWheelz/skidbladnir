@@ -274,10 +274,20 @@ type ReviewDuration struct {
 	Source ReviewTimeSource `json:"source"`
 }
 
+type ReviewActorKind string
+
+const (
+	ReviewOwner   ReviewActorKind = "owner"
+	ReviewAuthor  ReviewActorKind = "author"
+	ReviewAgent   ReviewActorKind = "agent"
+	ReviewChild   ReviewActorKind = "child"
+	ReviewHarness ReviewActorKind = "harness"
+)
+
 type ReviewActor struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name,omitempty"`
-	Device string `json:"device,omitempty"`
+	Kind   ReviewActorKind `json:"kind"`
+	Name   string          `json:"name,omitempty"`
+	Device string          `json:"device,omitempty"`
 }
 
 type ReviewCount struct {
