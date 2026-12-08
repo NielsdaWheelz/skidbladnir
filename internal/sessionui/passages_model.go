@@ -262,12 +262,12 @@ func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 	case "up", "down":
 		if len(efforts) > 0 && (codex || k.model == k.base) {
 			i := slices.Index(efforts, k.effort)
-			if i >= 0 {
-				if code == "up" {
-					i++
-				} else {
-					i--
-				}
+			if code == "down" {
+				i--
+			} else if i < 0 {
+				i = len(efforts) - 1
+			} else {
+				i++
 			}
 			k.effort = efforts[min(len(efforts)-1, max(0, i))]
 		}

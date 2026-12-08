@@ -18,7 +18,9 @@ func (p *passageView) returnCompaction(command draftCommand) (api.ReviewThreadRe
 
 func (p *passageView) keepsHistory(thread api.ReviewThreadRef, item string) bool {
 	answer := p.browser.compactionAnswers[thread]
-	return answer.item == item && answer.keep
+	// Another view can advance the shared answer before this view refreshes.
+	// A different item cannot authorize compaction of the draft on this page.
+	return answer.item != item || answer.keep || !answer.chosen && p.keepOnCompactionAppearance
 }
 
 func (p *passageView) observeCompaction(previous *api.ReviewResumeCompaction) {
@@ -28,15 +30,16 @@ func (p *passageView) observeCompaction(previous *api.ReviewResumeCompaction) {
 		return
 	}
 	thread := api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread}
-	if answer := p.browser.compactionAnswers[thread]; answer.item == offer.Item && answer.chosen {
-		return
-	}
 	begun := len(p.local.Draft)+len(p.local.FollowUp)+len(p.local.Note)+len(p.local.MainAttachments)+len(p.local.NoteAttachments) != 0 ||
 		p.historyCycle != nil && len(p.historyCycle.draft) != 0
 	if editor := p.latest.Editor; editor != nil {
 		begun = begun || len(editor.Segments)+len(editor.RestoredFiles) != 0
 	}
-	p.recordCompaction(thread, compactionAnswer{item: offer.Item, keep: begun})
+	p.keepOnCompactionAppearance = begun
+	answer := p.browser.compactionAnswers[thread]
+	if answer.item != offer.Item || !answer.chosen && !answer.keep && begun {
+		p.recordCompaction(thread, compactionAnswer{item: offer.Item, keep: begun})
+	}
 }
 
 func (p *passageView) answerCompaction(keep bool) {

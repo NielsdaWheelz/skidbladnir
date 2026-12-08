@@ -420,15 +420,16 @@ func (p *passageView) layoutComposer(width, height int, stop func(int, int)) ([]
 		row, column = nil, 0
 	}
 	record := func() {
-		x, y := column, len(rows)
-		if x == width {
-			x, y = 0, y+1
+		// A full row has no insertion cell. Start the next row before
+		// recording, even when the next grapheme is a hard line break.
+		if column >= width {
+			newLine()
 		}
 		if stop != nil {
-			stop(y, x)
+			stop(len(rows), column)
 		}
 		if at == *caret {
-			cell = tea.Position{X: x, Y: y}
+			cell = tea.Position{X: column, Y: len(rows)}
 		}
 	}
 	write := func(value string, cells int, cite *api.ReviewCitation, quote *api.ReviewComment) {
@@ -481,11 +482,7 @@ func (p *passageView) layoutComposer(width, height int, stop func(int, int)) ([]
 		}
 	}
 	record()
-	full := column == width
 	newLine()
-	if full {
-		newLine()
-	}
 	if stop != nil {
 		return nil, cell
 	}
@@ -590,8 +587,6 @@ func (p *passageView) paintHeading(place func(int, int, int, string)) {
 		identity = short
 	}
 	width := p.textW - (x - p.startX)
-	if width >= 2 {
-	}
 	place(x, 0, width, p.ground.renderLine(frameLine(left, identity, width)))
 }
 
@@ -707,7 +702,7 @@ func (p *passageView) address(contract sendContract, typing bool, y int) (line, 
 		}
 		leftWidth += phrase.width()
 	}
-	selection := sessionselection.New(displaytext.SingleLine(p.latest.Model), displaytext.SingleLine(p.latest.Effort))
+	selection := sessionselection.New(p.latest.Model, p.latest.Effort)
 	limit := min(32, width/2)
 	fit := func(room int) string {
 		label := fitSelection(selection, max(0, min(limit, room)))

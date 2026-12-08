@@ -254,6 +254,10 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 	return passageEditRange{start, end, passageJoin(right[start:afterEnd])}
 }
 
+func (p *passageView) canReapplyEditor() bool {
+	return p.workCurrent && p.parkedEpoch == "" && p.local.Conflict && p.latest.Editor != nil
+}
+
 func (p *passageView) reapplyEditor() tea.Cmd {
 	current := p.latest.Editor
 	local := &p.local
@@ -1185,13 +1189,14 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (p *passageView) canStartFreshDraft() bool {
+	editor, local := p.latest.Editor, &p.local
+	return p.workCurrent && !p.note && local.WaitUnknown && local.WaitRevision != 0 && local.Delivery == nil &&
+		editor != nil && !editor.PendingClaimed && editor.Revision == local.WaitRevision && editor.ID == local.ID
+}
+
 func (p *passageView) freshDraft() tea.Cmd {
-	editor := p.latest.Editor
-	local := &p.local
-	if p.note || !local.WaitUnknown || local.WaitRevision == 0 || local.Delivery != nil ||
-		editor == nil || editor.PendingClaimed || editor.Revision != local.WaitRevision || editor.ID != local.ID {
-		return nil
-	}
+	editor, local := p.latest.Editor, &p.local
 	local.WaitUnknown, local.WaitRevision = false, 0
 	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
 	local.MainThreads = nil

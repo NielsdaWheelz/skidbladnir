@@ -129,7 +129,7 @@ func (p *passageView) commands() []passageCommand {
 	if side := p.local.SideChat; side != nil {
 		check("check-side", "check side chat", side.ID, func() tea.Cmd { return p.checkSideChat(false) })
 	}
-	add("restore-edit", "reapply conflicting edit", p.parkedEpoch == "" && p.local.Conflict && p.latest.Editor != nil, p.reapplyEditor)
+	add("restore-edit", "reapply conflicting edit", p.canReapplyEditor(), p.reapplyEditor)
 	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
 	add("detach", "detach", true, p.detach)
 	if main {
@@ -377,10 +377,13 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, p.retryPending()
 		}
 	case "alt+u":
-		if p.local.WaitUnknown {
+		if p.canStartFreshDraft() {
 			return true, p.freshDraft()
 		}
 	case "alt+c":
+		if p.focus != passageEditor {
+			return false, nil
+		}
 		var action toggle
 		switch c := p.composerContract().(type) {
 		case contractEmpty:

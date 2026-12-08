@@ -95,7 +95,7 @@ first match wins. the order is `submit`'s today. typed commands are classified b
 | 1 | child scope | child. enter calls `submitChild`, which the child form names. tab does nothing |
 | 2 | `sending`, or a provider switch | inFlight |
 | 3 | a delivery is recorded locally | ready, enter checkDelivery |
-| 4 | in main scope an editor conflict, wait revision or claimed pending edit | inFlight |
+| 4 | in main scope an editor conflict, unknown revision, wait revision or claimed pending edit | conflicts and unknown outcomes are blocked, with the verified recovery when available. a known settlement or a send waiting for the editor is inFlight |
 | 5 | the page is not current | detached |
 | 6 | no text and no files | empty. `next` is rows 7–17 read with command none and no files; blocked reads as none |
 | 7 | not a candidate page | blocked |
@@ -133,8 +133,8 @@ claude can hold a steer for its next turn. the designer states that in the steer
 
 **compaction answer.** offers come from claude, only while idle. `keepFullHistory` becomes `map[api.ReviewThreadRef]compactionAnswer{item string; keep, chosen bool}`.
 
-- **kept** means the answer's item is the offer's item and `keep` is set. `compactBeforeSend` returns the item unless kept.
-- **appearance.** at the one accept site (`passage_region.go:186`), after `readLocal`: the new page carries an offer, and this view's previous page carried none or another item. a reconnect and a return to the conversation both count. if the answer has that item and `chosen`, leave it. otherwise record `{item, keep: a main or note draft holds text or files, chosen: false}`.
+- **kept.** a keyed answer applies only to its exact item. without one, either the shared answer or the view's own appearance can keep history. when the shared item has advanced beyond the view's offer, keep history.
+- **appearance.** after the accepted page and the editor's draft have both been adopted, note if the new offer differs from this view's previous offer. a reconnect and a return both count. the view latches whether a main or note draft holds text or files. leave a keyed answer for this item alone. an automatic answer for the same item can only move from compact to keep.
 - **option+c** records `{item, keep: !kept, chosen: true}`.
 
 the appearance test reads the page's `ResumeCompaction`, never `returnCompaction`, whose result varies with the draft.
@@ -161,6 +161,7 @@ paint, direction and seed change. the picker's state, `refreshModel`, `observeMo
 - **model row.** a strip; gold bold chevrons mark the pick. when it does not fit, start at the pick, as `create_paint.go` does. after claude's model step the row is the applied model alone.
 - **effort row.** one bar per offered level. level `i` of `n` takes glyph `⌈8i/n⌉` of `▁▂▃▄▅▆▇█`. bars up to the pick are gold, the rest quiet. the pick's label follows in bold. `was <effort>` sits right while the pick differs from the page. when effort cannot be chosen yet the row says so in quiet words.
 - **keys.** up moves one level toward the last offered, down toward the first. both clamp; neither wraps.
+- **no reported pick.** all bars stay quiet until the user picks. with no selected level, up starts at the highest offered and down at the lowest.
 - **seed.** codex opens on the page's effort when the chosen model offers it. the provider publishes the current model's ordered levels separately, because the settings action omits the already-effective pair from its choices. claude keeps the offer's `Current`. enter applies only a pick that differs from the page.
 - **order.** the bars trust the order the provider lists. nothing sorts.
 
@@ -197,7 +198,7 @@ red, green, refactor per lane, with dev-server's `scripts/rehearse-worktree` on 
 2. **J2 answer.** claude. hold a session idle past its compaction window. an empty draft reads `next send compacts first`; its first character reads `enter compact and send`. with text already in the draft the offer reads `enter send · option+c compact first`, and enter sends uncompacted. option+c holds across a page that drops and restores the same offer.
 3. **J3 no rewrap.** type three wrapped rows, start a turn from a second client. every draft glyph keeps its cell. only rail, lip and verb change.
 4. **J4 selection.** change effort on each signed provider. the address row equals provider truth and the session list after the next page. cover model only and neither.
-5. **J5 cursor.** the pane's cursor equals the caret cell after typing, newline, a wrap at the last column, left, history recall, selection, a draft scrolled past its rows and a shown suggestion. it hides while parked. the terminal's style returns after detach. the owner dictates one sentence in ghostty and it lands at the caret.
+5. **J5 cursor.** the pane's cursor equals the caret cell after typing, newline, a wrap at the last column, left, history recall, selection, a draft scrolled past its rows and a shown suggestion. it hides while parked. the terminal's style returns after detach. the owner waived the physical ghostty dictation check on 2026-12-08.
 6. **J6 frames.** the designer's table at each size and path. compare stripped words. cross 23/24 rows and 109/110/161/162 columns.
 7. **J7 floor.** at every width the keys row has no enter or tab verb and no model, and the address row has no floor binding.
 8. **J8 picker.** the draft stays visible, over an answer panel too. it opens on the current effort on both providers. up raises and clamps, and the last bar is the provider's highest level. zero actions before enter and on an unchanged pick. claude's two steps, a lost receipt checked by `r`, esc returning the cursor to the same caret.
@@ -221,6 +222,8 @@ from `docs/models` run `java -cp tla2tools.jar tlc2.TLC -config ComposerContract
 
 the model abstracts typing during a delivery, note and child scopes, attachments, typed commands and the picker. real bytes, cursor placement, provider truth and timing are live obligations.
 
+[two-view model](models/ComposerCompactionViews.tla) · [config](models/ComposerCompactionViews.cfg). tlc exhausted **2,460 states** at depth 12 on macbook. [shared answer alone](models/ComposerCompactionViewsSharedOnly.cfg) violates consent. a second view can advance and then restore an item while the first still holds text begun before it appeared. the local appearance latch covers that gap without keeping a history of offers.
+
 ## changes accepted
 
 the owner accepted each on 2026-12-08.
@@ -240,7 +243,7 @@ the owner accepted each on 2026-12-08.
 - the page and the session list read effort through two worker paths. J4 checks they agree at rest.
 - the answer is decided when the page is accepted. a key typed in the same frame as an appearing offer can begin a draft under a verb not yet painted. the verb is on screen from that frame on.
 - a begun draft sends the full history under an offer the person never answered: a larger turn, nothing lost. this includes a draft begun under `enter compact and send` when a reconnect drops and restores the offer: the verb becomes `enter send`.
-- two views of one conversation share one answer.
+- two views of one conversation share a keyed answer. a view can keep automatically if another view has moved the shared answer on. this may retain extra history, but cannot compact a begun draft.
 - skid overrides the terminal's cursor shape and colour while the composer has the keys. other text fields keep a painted caret. see [painted carets](issues/painted-carets.md).
 - the open picker takes two more rows from the transcript.
 - after the cut nothing guards the contract's seventeen rows against regression but review and the model. the model covers the answer and the single projection, not the rows.

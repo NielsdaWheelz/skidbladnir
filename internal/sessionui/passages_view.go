@@ -184,6 +184,7 @@ type passageView struct {
 	editing                          bool
 	sending                          bool
 	queueReadInFlight                bool
+	keepOnCompactionAppearance       bool
 	sendAfterEdit                    *passageSendIntent
 	deliveryArm                      freshContextArm
 	attachmentPicker                 *passageAttachmentPicker

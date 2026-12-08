@@ -97,9 +97,13 @@ func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
 	return cmd
 }
 
+func (p *passageView) freshDelivery(command draftCommand) bool {
+	return command != commandGoal && command != commandCompact && p.freshArm().id != ""
+}
+
 func (p *passageView) supportsDelivery(mode string) bool {
 	command, _ := p.draftCommand(p.composerDraft())
-	ok, _ := p.deliveryMode(mode, command, p.freshArm().id != "" && command != commandGoal && command != commandCompact)
+	ok, _ := p.deliveryMode(mode, command, p.freshDelivery(command))
 	return ok
 }
 
