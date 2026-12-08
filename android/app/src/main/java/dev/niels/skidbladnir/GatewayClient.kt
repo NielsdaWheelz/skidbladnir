@@ -166,7 +166,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
     return productJson.encodeToString(AgentLaunchRequest(
         mode = choice.mode.wire, sessionProtocol = if (choice.mode == LaunchMode.Managed) MANAGED_SESSION_PROTOCOL else "",
         profile = choice.profile.encoded, cwd = draft.cwd,
-        model = draft.options?.model, effort = draft.options?.effort, defaultsRevision = draft.scopedDefaults?.report?.defaultsRevision,
+        model = draft.options?.selection?.model, effort = draft.options?.selection?.effort, defaultsRevision = draft.options?.revision,
         optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, objective = draft.objective.ifEmpty { null },
         group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
         conversation = selected?.conversation?.takeIf { fork == null }, forkFrom = fork?.conversation,

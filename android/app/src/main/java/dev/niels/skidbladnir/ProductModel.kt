@@ -50,7 +50,7 @@ internal data class ForgeDraft(
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
-    val options: ThreadSelection? = null,
+    val options: ReviewedThreadSelection? = null,
     val shareId: String? = null,
 )
 
@@ -85,7 +85,7 @@ internal data class ForgeForm(
     val additionalDirectoryText: String = "",
     val trustAdditionalDirs: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
-    val options: ThreadSelection? = null,
+    val options: ReviewedThreadSelection? = null,
     val shareId: String? = null,
 ) {
     val defaults: NewThreadDefaults?
@@ -139,7 +139,7 @@ internal data class ForgeForm(
             groupLabelOf(chosen.text), parent, retained, newWorktree, scratch = scratch, additionalDirectories = extraDirectories,
             trustAdditionalDirs = trustAdditionalDirs,
             scopedDefaults = scopedDefaults?.takeIf { defaults != null && retained == null },
-            expectedAccount = (selected as? LaunchChoice.Terminal)?.expectedAccount ?: (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
+            expectedAccount = (selected as? LaunchChoice.Terminal)?.expectedAccount ?: (options?.selection?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
             options = options.takeIf { retained == null }, shareId = shareId)
     }
 }

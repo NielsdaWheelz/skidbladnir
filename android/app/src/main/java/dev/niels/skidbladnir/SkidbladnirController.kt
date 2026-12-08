@@ -1193,11 +1193,12 @@ internal class SkidbladnirController(
 
     private fun activeForge() = (state as? SkidbladnirUiState.Dashboard)?.forge
 
-    fun setNewThreadSelection(selection: ThreadSelection?) {
+    fun setNewThreadSelection(selection: ThreadSelection?, revision: String) {
         updateForgeDraft { form ->
             val choice = form.launch as? LaunchChoice.Agent
-            if (choice == null || selection != null && selection.profile != choice.profile.encoded) form
-            else form.copy(options = selection)
+            if (choice == null || form.defaults?.defaultsRevision != revision ||
+                selection != null && selection.profile != choice.profile.encoded) form
+            else form.copy(options = selection?.let { ReviewedThreadSelection(it, revision) })
         }
     }
 

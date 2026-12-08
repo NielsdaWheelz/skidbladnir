@@ -36,6 +36,8 @@ import kotlinx.serialization.json.put
     fun matches(choice: ProfileChoice) = choice.key.encoded == profile && choice.provider?.name == provider && choice.accountScope == account
 }
 
+internal data class ReviewedThreadSelection(val selection: ThreadSelection, val revision: String)
+
 @Serializable internal data class ThreadPreference(val selection: ThreadSelection? = null, val permission: String = "")
 @Serializable internal data class NewThreadDefaults(
     val effective: ThreadPreference, val environment: ThreadPreference, val project: ThreadPreference,
@@ -88,8 +90,8 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     val active = effective.selection
     if (active != null) {
         val label = profiles.firstOrNull(active::matches)?.label ?: active.profile
-        val model = (form.options?.model ?: active.model).ifEmpty { "Provider model" }
-        val effort = (form.options?.effort ?: active.effort).ifEmpty { "provider effort" }
+        val model = (form.options?.selection?.model ?: active.model).ifEmpty { "Provider model" }
+        val effort = (form.options?.selection?.effort ?: active.effort).ifEmpty { "provider effort" }
         val source = when {
             form.options != null -> "This launch"
             report.source == "project" -> "Project default"
@@ -111,12 +113,12 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
     val preference = when (scope) {
         "This project" -> report.project
         "This machine" -> report.environment
-        else -> effective.copy(selection = active?.copy(model = form.options?.model ?: active.model, effort = form.options?.effort ?: active.effort))
+        else -> effective.copy(selection = active?.copy(model = form.options?.selection?.model ?: active.model, effort = form.options?.selection?.effort ?: active.effort))
     }
     key(scope, preference, handle, cwd) {
         PreferenceEditor(scope, preference, profiles.filter { scope != "This launch" || it.key == explicitProfile }, handle, controller, enabled, active, report.modelEfforts, report.supportsClaudeCompactionWindow) { selection, permission ->
             if (scope == "This launch") {
-                controller.setNewThreadSelection(selection)
+                controller.setNewThreadSelection(selection, report.defaultsRevision)
             } else {
                 val body = buildJsonObject {
                     put("cwd", if (scope == "This project") cwd else "")
