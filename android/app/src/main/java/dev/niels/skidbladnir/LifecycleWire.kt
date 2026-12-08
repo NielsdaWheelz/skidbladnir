@@ -169,7 +169,14 @@ internal fun decodeLifecycleReference(encoded: String): LifecycleReference? = tr
 @Serializable internal data class LifecycleCurrentRow(
     val target: LifecycleLiveTarget, val name: String, val display: TmuxSession? = null,
     val group: String? = null, val workspace: String? = null,
-)
+    val parent: LifecycleLiveTarget? = null, val parentRevision: String? = null, val parentUnresolved: Boolean = false,
+) {
+    init {
+        require(parentRevision == null || parentRevision.isNotBlank())
+        require(parent == null || parentRevision != null && parent.address != target.address)
+        require(!parentUnresolved || parentRevision == null)
+    }
+}
 
 @Serializable internal data class LifecycleCurrentPage(
     val epoch: String,

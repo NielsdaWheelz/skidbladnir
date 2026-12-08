@@ -49,8 +49,16 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
             val session = currentDisplay(row) ?: return GatewayResult.Failure(GatewayFailure.Transport)
             last = address.instance
             val key = session.lifetime(host)
-            val existing = sessions[key] ?: session
-            sessions[key] = existing.copy(lifecycleTargets = existing.lifecycleTargets + row.target)
+            val existing = sessions[key]
+            sessions[key] = if (existing == null) {
+                session.copy(lifecycleTargets = listOf(row.target))
+            } else {
+                val targets = existing.lifecycleTargets + row.target
+                if (existing.parent != session.parent || existing.parentRevision != session.parentRevision ||
+                    existing.parentUnresolved || session.parentUnresolved
+                ) existing.copy(lifecycleTargets = targets, reportedParent = null, parentRevision = null, parentUnresolved = true)
+                else existing.copy(lifecycleTargets = targets)
+            }
         }
         if (page.next == null) return GatewayResult.Success(SessionsResponse(
             MachineSummary(host, branchProtocol = 2), initial.observedAt, null, initial.profiles, sessions.values.toList(),
@@ -65,6 +73,9 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
 
 internal fun currentDisplay(row: LifecycleCurrentRow): TmuxSession? {
     val binding = row.target.binding
+    fun withFamily(display: TmuxSession) = if (row.parentRevision == null && !row.parentUnresolved) display else display.copy(
+        reportedParent = row.parent?.lifecycleLifetime(), parentRevision = row.parentRevision, parentUnresolved = row.parentUnresolved,
+    )
     row.display?.let { display ->
         val matches = when (binding) {
             is LifecycleBinding.Owned -> display.identityToken == binding.session &&
@@ -73,12 +84,12 @@ internal fun currentDisplay(row: LifecycleCurrentRow): TmuxSession? {
                 display.open.target?.root == binding.birth
             is LifecycleBinding.Managed -> display.conversationId == binding.conversation
         }
-        return display.takeIf { matches }
+        return display.takeIf { matches }?.let(::withFamily)
     }
     val unavailable = StatusPresentation(SessionSign.Unknown, false, "checking status")
     val shell = TmuxSession(tmuxName = row.name, nameMode = NameMode.Automatic, character = CharacterSummary("", ""),
         group = row.group?.let(::groupLabelOf), cwd = row.workspace, status = unavailable, open = SessionOpen("unsupported"))
-    return when (binding) {
+    return withFamily(when (binding) {
         is LifecycleBinding.Owned -> shell.copy(tmuxId = "$" + binding.session.substringAfterLast('.'), identityToken = binding.session,
             activePaneId = binding.pane, open = SessionOpen("terminal", paneId = binding.pane, generation = binding.generation),
             rawPanes = listOf(RawPane(binding.pane, binding.generation, "", 0, 0, "", "")))
@@ -88,7 +99,7 @@ internal fun currentDisplay(row: LifecycleCurrentRow): TmuxSession? {
                 open = SessionOpen("direct", BranchTarget(id, binding.session, binding.pane, binding.birth)))
         }
         is LifecycleBinding.Managed -> shell.copy(open = SessionOpen("managed", BranchTarget(conversationId = binding.conversation)))
-    }
+    })
 }
 
 internal fun GatewayClient.watchLifecycleCurrent(credential: MachineCredential) = callbackFlow {
