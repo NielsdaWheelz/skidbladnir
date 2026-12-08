@@ -91,9 +91,12 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	caps := authority.HostCapabilities
 	request = request.withLaunchEnrollment(authority)
 	request.ID = (api.OperationKey{Incarnation: caps.StoreIncarnation, ID: newActionID()}).String()
+	if request.Interface == api.LaunchNative && request.Interactive && request.Text != "" {
+		request.FirstInputID = api.WorkflowID("native first input", request.ID)
+	}
 	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: request.ID, Creation: "not_sent", Prompt: "not_requested"}
 	if request.Text != "" {
-		value.Prompt = "not_sent"
+		value.Prompt, value.InputID = "not_sent", request.FirstInputID
 	}
 	text, included, failure := client.withReplyAddress(ctx, request)
 	if failure != nil {
@@ -157,6 +160,9 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		opened := ObservedLifecycleLaunch(*birth.Live, request.Name, request.CWD, request.Group.String())
 		opened.Label = host.Label
 		value.Terminal = &opened
+	}
+	if request.FirstInputID != "" {
+		return client.sendNativeFirstInput(ctx, birth, value, text, included)
 	}
 	if request.Text == "" && value.Terminal != nil {
 		return success(value)

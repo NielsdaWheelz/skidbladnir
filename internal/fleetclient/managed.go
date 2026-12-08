@@ -31,11 +31,12 @@ type ManagedLaunch struct {
 	Operation api.OperationKey `json:"operation,omitzero"`
 	Live      *api.LiveTarget  `json:"live,omitempty"`
 	api.AgentLaunchReceipt
-	Machine          string   `json:"machine"`
-	Handle           string   `json:"handle,omitempty"`
-	Ref              Ref      `json:"ref,omitzero"`
-	InspectionRef    Ref      `json:"inspectionRef,omitzero"`
-	AdmissionFailure *Failure `json:"admissionFailure,omitempty"`
+	Machine          string                       `json:"machine"`
+	Handle           string                       `json:"handle,omitempty"`
+	Ref              Ref                          `json:"ref,omitzero"`
+	InspectionRef    Ref                          `json:"inspectionRef,omitzero"`
+	FirstInput       *api.NativeFirstInputReceipt `json:"firstInput,omitempty"`
+	AdmissionFailure *Failure                     `json:"admissionFailure,omitempty"`
 }
 
 func (birth ManagedLaunch) Refusal() *Failure {
@@ -145,7 +146,7 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		LaunchProtocol: api.AgentLaunchProtocol, Interface: request.Interface, Profile: request.Profile, CWD: cwd,
 		Model: request.Model, Effort: request.Effort, Parent: request.Parent, DelegationModes: request.DelegationModes, DelegatedWorktree: request.DelegatedWorktree,
 		Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
-		SelectedRetained: request.SelectedRetained,
+		SelectedRetained: request.SelectedRetained, FirstInputID: request.FirstInputID,
 		ExpectedAccount:  request.ExpectedAccount,
 		EnrollmentScope:  request.EnrollmentScope,
 		DefaultsRevision: request.DefaultsRevision,

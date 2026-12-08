@@ -143,7 +143,8 @@ func lifecycleOptions(r AgentLaunchRequest) (lifecycleAgentOptions, error) {
 		WorktreeRepositories: r.WorktreeRepositories, WorktreeBranch: r.WorktreeBranch, WorktreeBaseRef: r.WorktreeBaseRef,
 		AdditionalDirectories: r.AdditionalDirectories, TrustAdditionalDirs: r.TrustAdditionalDirs, Assignment: r.Assignment, FirstInputID: r.FirstInputID,
 	}
-	if !r.ValidInterface() || r.Parent != nil || r.Admission != "" || r.Conversation != nil || r.ResumeFrom != "" {
+	if !r.ValidInterface() || r.Parent != nil || r.Admission != "" || r.Conversation != nil || r.ResumeFrom != "" ||
+		r.Profile == "" && (r.RunAs != nil || r.ExpectedAccount != "" || r.EnrollmentScope != "") {
 		return o, errLaunchSelection
 	}
 	switch r.Interface {

@@ -47,6 +47,7 @@ type Request struct {
 	TrustVerb        string
 	TrustLaunchID    string
 	ID               string
+	FirstInputID     string
 	LaunchEnrollment string
 	AnswerActionID   string
 	Epoch            string

@@ -62,7 +62,7 @@ func (c *Client) launchHostCapabilities(ctx context.Context, host string) (api.L
 		return caps, err
 	}
 	_, exact := c.lifecyclePeer(host, caps.Enrollment)
-	if caps.Host != host || caps.Protocol != api.LifecycleProtocol || !exact || !api.ValidUUID(string(caps.StoreIncarnation)) {
+	if caps.Host != host || caps.Protocol != api.LifecycleProtocol || !api.ValidEnrollment(caps.Enrollment) || !exact || !api.ValidUUID(string(caps.StoreIncarnation)) {
 		return caps, errors.New("host capabilities changed · select the machine again")
 	}
 	return caps, nil
@@ -298,7 +298,20 @@ func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, reques
 		if err == nil && parent != nil && (receipt.Placement == nil || receipt.Placement.Parent != *parent) {
 			return Failed("SessionIdentityMismatch", "not_sent")
 		}
-		return c.presentLifecycleLaunch(ctx, caps, key, in, receipt, err)
+		result := c.presentLifecycleLaunch(ctx, caps, key, in, receipt, err)
+		if result.OK && receipt.Phase == api.LaunchOpened && receipt.Effects != nil && api.ValidUUID(receipt.Effects.FirstInputID) {
+			value := result.Value.(ManagedLaunch)
+			if value.Live == nil {
+				return Failed("SessionIdentityMismatch", "not_sent")
+			}
+			input, failure := c.nativeFirstInput(ctx, *value.Live,
+				api.OperationKey{Incarnation: key.Incarnation, ID: receipt.Effects.FirstInputID}, nil)
+			if failure == nil {
+				value.FirstInput = &input
+			}
+			return success(value)
+		}
+		return result
 	}
 	var placement *api.ChildAdmission
 	if parent != nil {

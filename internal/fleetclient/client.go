@@ -797,7 +797,11 @@ func (route wireRoute) dispatch() string {
 // exchange performs one authenticated request to the selected machine. Its caller
 // owns the successful document. Dispatch uncertainty belongs here at the transport.
 func (client *Client) exchange(ctx context.Context, target peer, operation string, route wireRoute, body []byte, limit int) ([]byte, *Failure) {
-	response, failure := client.openResponse(ctx, target, operation, route, body, "application/json")
+	return client.exchangeBound(ctx, target, operation, route, body, limit, "")
+}
+
+func (client *Client) exchangeBound(ctx context.Context, target peer, operation string, route wireRoute, body []byte, limit int, binding string) ([]byte, *Failure) {
+	response, failure := client.openBoundResponse(ctx, target, operation, route, body, "application/json", binding)
 	if failure != nil {
 		return nil, failure
 	}
@@ -994,6 +998,9 @@ func (result Result) ExitCode(operation string) int {
 		}
 		return 0
 	case ManagedLaunch:
+		if value.FirstInputID != "" && (value.FirstInput == nil || value.FirstInput.State != api.NativeInputAccepted) {
+			return 1
+		}
 		if (value.State != "created" && value.State != "reattached") || value.AdmissionFailure != nil {
 			return 1
 		}

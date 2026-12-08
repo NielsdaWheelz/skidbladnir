@@ -291,6 +291,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   --trust-additional-dirs consents to these Claude directories for this launch only.
   --expected-account pins a managed start to the inspected account id.
   --use-selected-login explicitly uses the current login for an owner start.
+  for a native agy first message, use --interface native --profile PROFILE --use-selected-login --stdin.
   for an owner send or answer, pass --use-selected-login to use that login.
   --restore-archive selects an archived conversation by --conversation.
   supply its saved directory with --cwd.
@@ -1195,7 +1196,9 @@ func parse(args []string) (command, error) {
 	request.ResumeFrom = values["--resume-from"]
 	if values.has("--use-selected-login") {
 		ownerStart := operation == "start" && request.ExpectedAccount == "" && !result.delegate &&
-			!values.has("--parent-ref") && !values.has("--fork-from") && (values["--interface"] == string(api.LaunchManaged) || request.ResumeFrom != "")
+			!values.has("--parent-ref") && !values.has("--fork-from") && (values["--interface"] == string(api.LaunchManaged) ||
+			request.ResumeFrom != "" || values["--interface"] == string(api.LaunchNative) && result.stdin &&
+			request.Profile != "" && !values.has("--conversation") && request.ID == "")
 		if !ownerStart && operation != "send" && operation != "answer" || request.Observe {
 			return result, invalid
 		}
@@ -1903,6 +1906,14 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			} else if value.Reason != "" {
 				fmt.Fprintln(output, value.Reason)
 			}
+			if value.FirstInput != nil {
+				fmt.Fprintf(output, "input %s: %s\n", value.FirstInput.InputID, value.FirstInput.State)
+				if value.FirstInput.Reason != "" {
+					fmt.Fprintln(output, displaytext.SingleLine(value.FirstInput.Reason))
+				}
+			} else if value.FirstInputID != "" {
+				fmt.Fprintf(output, "input %s: receipt unavailable\n", value.FirstInputID)
+			}
 			if value.AdmissionFailure != nil {
 				fmt.Fprintln(stderr, value.AdmissionFailure.Code)
 			}
@@ -2117,7 +2128,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			switch failure.Code {
 			case "readiness_timeout":
 				fmt.Fprintln(stderr, "initial input readiness was not observed within the remaining launch budget")
-			case "launch_refused":
+			case "launch_refused", "native_first_input_refused":
 				fmt.Fprintln(stderr, cmp.Or(failure.Message, value.LaunchReason))
 			case "launch_unresolved":
 				if value.NativeArchiveRestored {
@@ -2145,6 +2156,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 		if value.Prompt == "unknown" {
 			fmt.Fprintln(stderr, "never replay the uncertain prompt")
+			if value.InputID != "" && value.LaunchID != "" {
+				fmt.Fprintf(stderr, "observe with: skid start --machine-id %s --id %s --observe\n", value.Machine, value.LaunchID)
+			}
 		}
 	case "info", "shell":
 		if page, scoped := result.Value.(api.ReviewPage); scoped {
