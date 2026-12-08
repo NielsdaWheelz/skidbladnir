@@ -96,6 +96,10 @@ func idle(status api.TerminalStatus) bool {
 	return status.Activity == api.ActivityIdle && status.Interaction == api.InteractionNone && status.Notice == ""
 }
 
+func terminalSource(source api.StatusSource) bool {
+	return source == api.SourceTerminal || source == api.SourceScreen || source == api.SourceCodexPane
+}
+
 func (c cause) text() string {
 	if c.Kind == "ready" {
 		return "ready"
@@ -127,7 +131,7 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 	clickTarget := nativeOpenRef(session)
 	foreground := fleetclient.NotificationForeground(session)
 	status := session.TerminalStatus
-	terminal := status.Source == api.SourceTerminal || status.Source == api.SourceScreen
+	terminal := terminalSource(status.Source)
 	// A session can leave the root and return between two inventory reads.
 	// Only a replacement foreground within this same clear can end its baseline.
 	sameRevision := present && previous.ParentRevision == session.Revision
@@ -210,7 +214,7 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 // project renders one session's verdict from its record and latest evidence.
 func project(rec record, s seen) attention.Session {
 	row := attention.Session{Slot: s.slot, Ref: s.ref, Delivery: attention.Clear}
-	terminal := s.qualified && rec.Foreground != nil && (s.status.Source == api.SourceTerminal || s.status.Source == api.SourceScreen)
+	terminal := s.qualified && rec.Foreground != nil && terminalSource(s.status.Source)
 	pending := terminal && rec.Phase == ready && idle(s.status) && rec.ReadyGeneration > rec.AckedReadyGeneration
 	if pending {
 		row.ReadyGeneration, row.Foreground, row.OpenRef = rec.ReadyGeneration, rec.Foreground, rec.NativeOpenRef

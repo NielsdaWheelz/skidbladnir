@@ -132,7 +132,7 @@ func (i *installer) waitTerminal(ctx context.Context) error {
 				options, optionErr := client.Output(ready, "terminal-service-readiness", "display-message", "-p", "#{version}|#{exit-empty}|#{exit-unattached}")
 				if optionErr == nil {
 					version, flags, valid := strings.Cut(options, "|")
-					if !valid || version != pinnedTmuxVersion {
+					if !valid || version != tmux.PinnedVersion {
 						return errors.New("the terminal service is running the outgoing tmux. finish the quiet-window activation")
 					}
 					if flags != "0|0" {
@@ -204,8 +204,6 @@ func (i *installer) runtimeChanged(ctx context.Context, payload string, s servic
 	return true, nil
 }
 
-const pinnedTmuxVersion = "3.8-skid1"
-
 func (i *installer) retireEmptyTerminals(ctx context.Context, outgoing string) error {
 	old, err := tmux.New(outgoing, "")
 	if err != nil {
@@ -219,7 +217,7 @@ func (i *installer) retireEmptyTerminals(ctx context.Context, outgoing string) e
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(version)) != "tmux "+pinnedTmuxVersion {
+	if strings.TrimSpace(string(version)) != "tmux "+tmux.PinnedVersion {
 		return errors.New("activate the staged tmux at the terminal service launch path")
 	}
 	oldFile, err := os.Stat(outgoing)
@@ -240,7 +238,7 @@ func (i *installer) retireEmptyTerminals(ctx context.Context, outgoing string) e
 	if err = i.checkCheckpoint(observed, present); err != nil {
 		return err
 	}
-	retirement, err := old.PrepareEmptyRetirement(ctx, pinnedTmuxVersion)
+	retirement, err := old.PrepareEmptyRetirement(ctx, tmux.PinnedVersion)
 	if err != nil {
 		return err
 	}

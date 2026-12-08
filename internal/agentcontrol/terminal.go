@@ -31,7 +31,7 @@ func (service *Service) TerminalSend(ctx context.Context, target sessions.Termin
 	if err != nil {
 		return api.WriteResult{}, err
 	}
-	read := readProvider(a.Provider, parseScreen(frame))
+	read := readProvider(a.Provider, frame)
 	switch {
 	case read.interaction != api.InteractionNone && read.interaction != api.InteractionUnknown:
 		return api.WriteResult{}, &TerminalInputBlockedError{"dialog"}

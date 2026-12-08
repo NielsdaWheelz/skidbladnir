@@ -113,7 +113,7 @@ func (service *Service) readNative(ctx context.Context, session sessions.Session
 	if err != nil {
 		return reading{}, api.UnknownStatus(api.ReasonProcessFailed)
 	}
-	read := readProvider(session.Agent.Provider, parseScreen(frame))
+	read := readProvider(session.Agent.Provider, frame)
 	return read, read.status()
 }
 

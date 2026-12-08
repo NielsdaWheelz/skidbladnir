@@ -129,6 +129,7 @@ type model struct {
 	side                  side
 	inventoryLanes        []*inventoryLane
 	notificationLane      lane
+	notificationHints     <-chan struct{}
 	usageLane             lane
 	sessionLineage
 	extent        columnExtent
@@ -164,12 +165,24 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
 	}
 	m.recapFocus = startDesktopReviewFocus(browserContext, client)
+	hints, watchDone := make(chan struct{}, 1), make(chan struct{})
+	m.notificationHints = hints
+	go func() {
+		defer close(watchDone)
+		client.WatchNotificationEvents(browserContext, func() {
+			select {
+			case hints <- struct{}{}:
+			default:
+			}
+		})
+	}()
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	m.navOutput = &paneOutput{File: output}
 	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile)).Run()
 	m.recapFocus.close()
 	cancel()
+	<-watchDone
 	m.rail.mutations.Wait()
 	m.closeReaders()
 	return errors.Join(err, m.rail.err)
@@ -185,7 +198,7 @@ func (m *model) Init() tea.Cmd {
 	if m.standalone {
 		return tea.Batch(m.ground.probe(), m.chat().Init(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput())
+	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput(), m.waitForNotificationHint())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -456,6 +469,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.acceptContext(message)
 	case notificationMsg:
 		command = m.acceptNotifications(message)
+	case notificationHint:
+		command = tea.Batch(m.refreshNotifications(true), m.waitForNotificationHint())
 	// Keys that left while a write was in flight close nothing: read the
 	// compositor before the write's result releases the browser.
 	case actionMsg:

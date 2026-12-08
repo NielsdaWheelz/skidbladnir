@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -189,31 +188,14 @@ func (app *app) sync(ctx context.Context) {
 	}{health}, nil)
 }
 
-// stream holds the hub's notification event stream open, so a changed state
-// syncs within one round trip. It reconnects after 1 s, doubling to 30 s and
-// resetting after a stream that lasted 30 s, and stops with ctx.
 func (app *app) stream(ctx context.Context, client *fleetclient.Client) {
-	const maximumDelay = 30 * time.Second
-	backoff := time.Second
-	for {
-		started := time.Now()
-		_ = client.NotificationEvents(ctx, func() {
-			app.hinted.Add(1)
-			select {
-			case app.hints <- struct{}{}:
-			default:
-			}
-		})
-		if time.Since(started) >= maximumDelay {
-			backoff = time.Second
-		}
+	client.WatchNotificationEvents(ctx, func() {
+		app.hinted.Add(1)
 		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
+		case app.hints <- struct{}{}:
+		default:
 		}
-		backoff = min(2*backoff, maximumDelay)
-	}
+	})
 }
 
 func acknowledge(ctx context.Context, client *fleetclient.Client, click attention.Handled) {
