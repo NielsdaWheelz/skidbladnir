@@ -268,6 +268,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, m.acceptBrowserCheckout(r)
 	}
 	if cmd, ok := m.updateSavedBrowser(message); ok {
+		if m.managed == nil {
+			m.top = m.viewport().top
+		}
 		return m, cmd
 	}
 	if r, ok := message.(linkedFileRead); ok {

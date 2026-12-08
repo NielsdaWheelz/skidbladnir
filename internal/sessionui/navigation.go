@@ -165,7 +165,13 @@ func (m *model) selectGuest(index int, row *fleetclient.Row) bool {
 	if m.guest {
 		m.rows = slices.Delete(m.rows, m.cursor, m.cursor+1)
 	}
-	m.cursor, m.guest = min(max(0, index), len(m.rows)), true
+	index = min(max(0, index), len(m.rows))
+	if end := slices.IndexFunc(m.rows[:index], func(r browserRow) bool {
+		return r.key.kind == browserPending || r.key == settledBrowserKey()
+	}); end >= 0 {
+		index = end
+	}
+	m.cursor, m.guest = index, true
 	m.rows = slices.Insert(m.rows, m.cursor, sessionBrowserRow(row))
 	return true
 }
@@ -318,6 +324,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	if m.view.kind == viewResume {
 		m.rows = m.savedBrowserRows()
 		m.rows = append(m.browserDraftRows(api.SessionRef{}), m.rows...)
+		m.rows = m.appendPendingRows(m.rows)
 		m.extent = m.measureExtent()
 		return
 	}
@@ -416,10 +423,10 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		appendBranch(root, 0, root.heading)
 	}
 	m.rows = append(m.browserDraftRows(api.SessionRef{}), m.rows...)
-	for _, r := range m.savedBrowserRows() {
-		if m.view.kind != viewNeedsInput || r.key.kind == browserPending {
-			m.rows = append(m.rows, r)
-		}
+	m.rows = m.appendPendingRows(m.rows)
+	saved := m.savedBrowserRows()
+	if m.view.kind != viewNeedsInput {
+		m.rows = append(m.rows, saved...)
 	}
 	m.extent = m.measureExtent()
 }
@@ -429,7 +436,7 @@ func (m *model) toggleDisclosure() tea.Cmd {
 	if row == nil || !row.hasChildren {
 		return nil
 	}
-	if row.key.kind == browserSource && row.key.id == "settled" {
+	if row.key == settledBrowserKey() {
 		m.savedBrowser.settledExpanded = !m.savedBrowser.settledExpanded
 		m.rebuild()
 		if m.savedBrowser.settledExpanded {
