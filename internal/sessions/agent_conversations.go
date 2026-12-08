@@ -31,6 +31,17 @@ var (
 	errRetainedChanged          = errors.New("the saved conversation changed or is unavailable. choose it again")
 )
 
+// NativeSavedQuery bounds the catalog's read of the host's own native starts.
+type NativeSavedQuery struct {
+	Profile     string
+	Account     string
+	CWD         string
+	Query       string
+	ClosedOnly  bool
+	After       time.Time
+	AfterThread string
+}
+
 func (manager *Manager) AgentConversations(ctx context.Context, request api.AgentConversationsRequest) (api.AgentConversationPage, error) {
 	profile, found := manager.Profile(agentruntime.ProfileKey(request.Profile))
 	if !found || profile.Provider == "" {
