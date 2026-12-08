@@ -228,10 +228,24 @@ func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 				return !issue.operation.Valid() && issue.attempt < d.operation && issue.target.Ref == t.Ref && issue.target.Managed == t.Managed && (issue.raw == nil || d.terminal != nil && *issue.raw == *d.terminal)
 			})
 		}
-		if t.Terminal == "unknown" || t == writerIssue {
-			summary := ""
+		summary := ""
+		switch {
+		case t.Terminal == "outer_closed":
+			summary = "outer terminal closed"
+		case t.Terminal == "observed_ended":
+			summary = "session ended"
+		case t.Terminal == "not_sent" && t.Interrupt == "written":
+			summary = "interrupt sent"
+		case t.Terminal == "not_sent" && t.Interrupt == "unknown":
+			summary = "interrupt unconfirmed"
+		}
+		if t.Terminal == "unknown" || t == writerIssue || summary != "" {
 			if len(msg.report.Targets) > 1 {
-				summary = closeFailure(msg.report, d.request, d.name)
+				batch := closeFailure(msg.report, d.request, d.name)
+				if summary != "" {
+					batch += " · " + summary
+				}
+				summary = batch
 			}
 			result = nil // reconciliation owns uncertainty
 			exit := t == writerIssue && msg.report.Failure.Code == "ManagedWriterExitUnconfirmed"
