@@ -16,3 +16,7 @@ type NativeFirstInputReceipt struct {
 	ConversationID string                `json:"conversationId,omitempty"`
 	Reason         string                `json:"reason,omitempty"`
 }
+
+func ValidNativeFirstInputText(text string) bool {
+	return ValidTerminalText(text) && NativeBriefRefusal(text) == ""
+}
