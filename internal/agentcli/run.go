@@ -1658,28 +1658,23 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runDiff(ctx, client, parsed, stdout, stderr, report)
 	}
 	if parsed.request.Operation == "enter" {
-		ref, failure := client.ResolveTerminal(ctx, parsed.request)
-		if failure != nil {
-			return report(fleetclient.Result{Error: failure})
-		}
-		inventory := client.InventoryMachine(ctx, ref.Machine)
+		observed, failure := client.ObserveEntry(ctx, parsed.request)
 		input, output := stdin.(*os.File), stdout.(*os.File)
-		if !inventory.OK {
-			if !parsed.request.Ref.IsZero() && parsed.shellPane == "" && inventory.Error != nil && inventory.Error.Code == "unavailable" {
+		ref := parsed.request.Ref
+		if failure != nil {
+			if !ref.IsZero() && parsed.shellPane == "" && failure.Code == "unavailable" {
 				if err := sessionui.RunManaged(ctx, client, ref, nil, input, output); err != nil {
 					fmt.Fprintln(stderr, err)
 					return 1
 				}
 				return 0
 			}
-			return report(inventory)
+			return report(fleetclient.Result{Error: failure})
 		}
-		sessions := inventory.Value.(fleetclient.Peer).Sessions
-		index := slices.IndexFunc(sessions, func(row fleetclient.Session) bool { return row.Ref.SessionEqual(ref) })
-		if index < 0 {
-			return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
+		row := observed.Session
+		if ref.IsZero() {
+			ref = row.Ref.Reference
 		}
-		row := sessions[index]
 		if parsed.shellPane == "" && row.Ref.Reference == ref && row.Open.Kind == "managed" {
 			if err := sessionui.RunManaged(ctx, client, ref, &row, input, output); err != nil {
 				fmt.Fprintln(stderr, err)

@@ -561,6 +561,18 @@ func (client *Client) info(ctx context.Context, resolved resolved, request Reque
 	return success(observed)
 }
 
+// ObserveEntry uses the row that resolved a handle, or asks the owner for
+// the captured reference when discovery was unnecessary.
+func (client *Client) ObserveEntry(ctx context.Context, request Request) (ObservedSession, *Failure) {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	if !request.Ref.IsZero() {
+		return client.ObserveSession(ctx, request.Ref)
+	}
+	resolved, failure := client.resolve(ctx, request)
+	return resolved.observed, failure
+}
+
 // ResolveTerminal resolves a handle once; an exact captured reference needs no inventory.
 func (client *Client) ResolveTerminal(ctx context.Context, request Request) (Reference, *Failure) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
