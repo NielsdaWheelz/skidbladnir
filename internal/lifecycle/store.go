@@ -23,7 +23,7 @@ import (
 	sqlitelib "modernc.org/sqlite/lib"
 )
 
-const Format = 2
+const Format = 3
 
 var (
 	ErrIncarnation    = errors.New("store incarnation changed; check the original operation or select the session again")

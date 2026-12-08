@@ -2,7 +2,7 @@ package lifecycle
 
 const hostSchema = `
 CREATE TABLE meta (
- singleton INTEGER PRIMARY KEY CHECK(singleton=1), format INTEGER NOT NULL CHECK(format=2),
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), format INTEGER NOT NULL CHECK(format=3),
  host TEXT NOT NULL, generation TEXT NOT NULL, incarnation TEXT NOT NULL,
  gated INTEGER NOT NULL CHECK(gated IN (0,1)), restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1)), view_revision INTEGER NOT NULL DEFAULT 0
 ) STRICT;
@@ -14,7 +14,10 @@ CREATE TABLE instance (
  server_lifetime TEXT GENERATED ALWAYS AS (json_extract(CAST(binding AS TEXT),'$.value.server')),
  pane_id TEXT GENERATED ALWAYS AS (json_extract(CAST(binding AS TEXT),'$.value.pane')),
  conversation TEXT GENERATED ALWAYS AS (json_extract(CAST(binding AS TEXT),'$.value.conversation')),
- account TEXT GENERATED ALWAYS AS (json_extract(CAST(binding AS TEXT),'$.value.account')),
+ account TEXT GENERATED ALWAYS AS (CASE json_extract(CAST(binding AS TEXT),'$.value.account.kind')
+  WHEN 'subscriber' THEN json_extract(CAST(binding AS TEXT),'$.value.account.value.scope')
+  WHEN 'ownerHome' THEN json_extract(CAST(binding AS TEXT),'$.value.account.value.homeScope')
+ END),
  writer_epoch TEXT GENERATED ALWAYS AS (json_extract(CAST(binding AS TEXT),'$.value.epoch')),
  profile TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', group_name TEXT NOT NULL DEFAULT '',
  workspace TEXT NOT NULL DEFAULT '', status BLOB, display BLOB, observed_at INTEGER NOT NULL DEFAULT 0,
