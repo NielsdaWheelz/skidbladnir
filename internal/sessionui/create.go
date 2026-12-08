@@ -661,7 +661,7 @@ func (m *model) draftKeys() []key {
 				act: func(m *model) tea.Cmd {
 					for _, run := range m.launches {
 						if run.draft.ID == m.form.agentLaunch {
-							return m.advanceDraftLaunch(run)
+							return m.settleForegroundLaunch(run)
 						}
 					}
 					return nil
