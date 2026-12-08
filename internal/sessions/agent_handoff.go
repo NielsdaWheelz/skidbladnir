@@ -17,16 +17,17 @@ import (
 )
 
 type conversationHandoff struct {
-	ID             string                 `json:"id"`
-	Environment    string                 `json:"environment"`
-	Phase          string                 `json:"phase"`
-	Reason         string                 `json:"reason,omitempty"`
-	Source         ConversationDescriptor `json:"source"`
-	Destination    ConversationDescriptor `json:"destination"`
-	Request        api.AgentSwitchRequest `json:"request"`
-	Owner          agentWriter            `json:"owner"`
-	SourceEditorID string                 `json:"sourceEditorId,omitempty"`
-	Target         *api.Target            `json:"target,omitempty"`
+	ID              string                 `json:"id"`
+	Environment     string                 `json:"environment"`
+	Phase           string                 `json:"phase"`
+	Reason          string                 `json:"reason,omitempty"`
+	Source          ConversationDescriptor `json:"source"`
+	Destination     ConversationDescriptor `json:"destination"`
+	Request         api.AgentSwitchRequest `json:"request"`
+	Owner           agentWriter            `json:"owner"`
+	CheckoutCleanup string                 `json:"checkoutCleanup,omitempty"`
+	SourceEditorID  string                 `json:"sourceEditorId,omitempty"`
+	Target          *api.Target            `json:"target,omitempty"`
 }
 
 func (m *Manager) handoffDirectory() string {
@@ -182,7 +183,11 @@ func (m *Manager) CheckPredecessorHandoffs() error {
 			return fmt.Errorf("handoff %s: %w", id, err)
 		}
 		switch h.Phase {
-		case "committed", "blocked", "failed":
+		case "committed":
+		case "blocked", "failed":
+			if h.Request.Worktree != nil && h.Destination.CWD != h.Source.CWD && h.CheckoutCleanup != "retained" && h.CheckoutCleanup != "removed" {
+				return fmt.Errorf("handoff %s has an unsettled checkout at %q", id, h.Destination.CWD)
+			}
 		default:
 			return fmt.Errorf("handoff %s for conversation %s is unsettled (%s)", id, h.Source.Thread, h.Phase)
 		}

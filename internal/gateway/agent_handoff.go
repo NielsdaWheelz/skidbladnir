@@ -8,17 +8,10 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-const agentSwitchRoute = "/v1/agent-sessions/{launchId}/switch"
-const handoffUnavailable = "provider retirement is unverified · source session remains open"
-
-func (g *Gateway) agentSwitch(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("launchId")
+func (g *Gateway) observeHandoff(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
 	if !api.ValidUUID(id) {
 		writeError(w, errorInvalidRequest)
-		return
-	}
-	if r.Method == http.MethodPut {
-		writeError(w, apiError{api.Error{Code: "AgentSwitchRefused", Message: handoffUnavailable}, http.StatusConflict})
 		return
 	}
 	out, err := g.sessions.ObserveSwitch(id)

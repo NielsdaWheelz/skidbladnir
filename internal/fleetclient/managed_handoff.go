@@ -12,7 +12,7 @@ func (client *Client) switchProvider(ctx context.Context, ref Reference, request
 	if !api.ValidUUID(request.ID) {
 		return Failed("invalid_input", "not_sent")
 	}
-	path := "/v1/agent-sessions/" + request.ID + "/switch"
+	path := "/v2/handoffs/" + request.ID
 	var out api.AgentSwitchReceipt
 	err := client.Review(ctx, ref.Machine, http.MethodGet, path, nil, &out)
 	if err != nil {

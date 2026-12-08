@@ -117,6 +117,15 @@ func New(config Config) *Gateway {
 		live:             make(map[*liveConnection]struct{}),
 		closedDevices:    make(map[string]bool),
 	}
+	if config.Sessions != nil && config.Lifecycle != nil {
+		config.Sessions.SetAppHistoryWriterGuard(func(ctx context.Context, thread string) error {
+			err := config.Lifecycle.RequireRetiredAppWriter(ctx, thread)
+			if errors.Is(err, lifecycle.ErrWriterClaim) {
+				return sessions.ErrAppLifecycleWriterLive
+			}
+			return err
+		})
+	}
 	gateway.workflows = automation.NewWorkflows(config.StateDir, managedLibexec, gateway.workflowAgent)
 	if config.Fleet != nil {
 		local, _ := config.Fleet.Watch()
@@ -140,8 +149,6 @@ func New(config Config) *Gateway {
 	mutation("PUT "+api.AgentDelegationsPath+"{id}/interrupt", gateway.interruptDelegatedInput)
 	mutation("PUT /v1/agent-sessions/{launchId}/stops/{stopId}", gateway.putAssignmentStop)
 	gateway.routes.Handle("GET /v1/agent-assignments/{input}/attention", endpoint{HandlerFunc: gateway.assignmentAttention, query: true})
-	mutation("PUT "+agentSwitchRoute, gateway.agentSwitch)
-	gateway.routes.HandleFunc("GET "+agentSwitchRoute, gateway.agentSwitch)
 	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
 	gateway.routes.HandleFunc("GET /v1/workflow-hooks", gateway.workflowHooks)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/archived-draft", gateway.archivedDraft)
@@ -292,8 +299,6 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		tracked.requestLimit = api.QuestionAnswerWireLimit
 	case "/v1/review-input/{a}", api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
 		tracked.requestLimit = api.PromptWireLimit
-	case agentSwitchRoute:
-		tracked.requestLimit = api.WorktreeContinuationWireLimit
 	}
 	if request.ContentLength > tracked.requestLimit {
 		writeError(tracked, errorRequestTooLarge)

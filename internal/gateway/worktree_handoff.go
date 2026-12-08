@@ -115,7 +115,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		move.AllowProjectCommands = out.Request.Worktree.AllowProjectCommands
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		return settle("refused", handoffUnavailable)
+		return settle("refused", "moving a live conversation requires verified provider retirement · the source remains open")
 	}
 	if err != nil {
 		return err

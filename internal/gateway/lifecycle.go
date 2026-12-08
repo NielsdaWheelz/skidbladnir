@@ -25,10 +25,12 @@ func (g *Gateway) registerLifecycleRoutes() {
 		"GET /v1/sessions", "POST /v1/sessions", "DELETE /v1/sessions/{tmuxId}", "POST /v1/sessions/{tmuxId}/shell",
 		"POST /v1/sessions/{tmuxId}/branch", "GET /v1/sessions/{tmuxId}/terminal", "POST /v1/sessions/{tmuxId}/terminal/close",
 		"PUT /v1/agent-sessions/{launchId}", "GET /v1/agent-sessions/{launchId}",
+		"PUT /v1/agent-sessions/{launchId}/switch", "GET /v1/agent-sessions/{launchId}/switch",
 	} {
 		g.routes.Handle(route, retired)
 	}
 	g.routes.HandleFunc("GET /v2/capabilities", g.lifecycleCapabilities)
+	g.routes.HandleFunc("GET /v2/handoffs/{id}", g.observeHandoff)
 	g.routes.HandleFunc("GET /v2/instances/{instance}", g.lifecycleInstance)
 	g.routes.HandleFunc("GET /v2/instances/{instance}/terminal", g.openLifecycleTerminal)
 	g.routes.HandleFunc("POST /v2/instances/{instance}/review-pages", g.openLifecycleManagedView)
