@@ -1569,7 +1569,7 @@ internal class SkidbladnirController(
             draft.retained == null && profile?.accountScope != null -> draft.copy(expectedAccount = profile.accountScope)
             draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
             else -> draft
-        }
+        }.copy(enrollmentScope = profile?.accountScope)
         if (share != null && forge.launchId == null) {
             val pin = ComposerShareForge(launchId, handle, submission.cwd, checkNotNull(profile).key,
                 checkNotNull(profile.provider), checkNotNull(profile.retainedAccountScope), draft.parent?.lifetime,

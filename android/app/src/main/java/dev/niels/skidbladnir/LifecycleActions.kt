@@ -7,9 +7,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 @Serializable private data class LifecycleLaunchReceipt(
@@ -68,21 +66,15 @@ internal suspend fun GatewayClient.passageForkLaunch(
         }
     }, AGENT_CALL_TIMEOUT_MILLIS, maximumResponseBytes = 1 shl 20)
     val result = if (directory == null) read(null) else {
+        val enrollment = authority.launchProfiles[fork.profile]
+            ?: return GatewayResult.Failure(gatewayApiFailure("PassageForkUnavailable", "Choose an available enrolled profile."))
         val expected = fork.expectedConversation()
         val command = buildJsonObject {
             put("kind", if (expected == null) "agent" else "resume")
             put("value", buildJsonObject {
                 if (expected != null) put("saved", productJson.encodeToJsonElement(LifecycleSavedAddress.serializer(),
                     LifecycleSavedAddress(authority.enrollment, authority.host, expected)))
-                put("options", buildJsonObject {
-                    put("launchProtocol", AGENT_LAUNCH_PROTOCOL)
-                    put("interface", LaunchMode.Managed.wire)
-                    put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
-                    put("profile", fork.profile)
-                    put("cwd", directory)
-                    put("expectedAccount", fork.conversation.account)
-                    if (fork.restoreArchive) put("restoreArchive", true)
-                })
+                put("options", encodePassageAgentOptions(fork, directory, enrollment))
             })
         }.toString()
         shellReceipt(command, observe, retryUnobserved, request = ::read)
@@ -271,8 +263,9 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
                 if (draft.optionalTmuxName.isNotBlank()) put("name", draft.optionalTmuxName)
                 draft.group?.let { put("group", it.text) }
             } else {
-                val options = productJson.parseToJsonElement(encodeAgentLaunchRequest(draft, null)).jsonObject
-                put("options", JsonObject(options - setOf("parent", "admission", "conversation")))
+                val options = encodeForgeAgentOptions(draft)
+                    ?: return failure("Choose an available enrolled profile.")
+                put("options", options)
                 if (resume) {
                     put("saved", productJson.encodeToJsonElement(LifecycleSavedAddress.serializer(),
                         LifecycleSavedAddress(authority.enrollment, authority.host, selected.conversation)))

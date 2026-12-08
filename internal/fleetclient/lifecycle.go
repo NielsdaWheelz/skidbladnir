@@ -52,7 +52,12 @@ func lifecycleJSON[T any](ctx context.Context, c *Client, host, enrollment, meth
 }
 
 func (c *Client) LifecycleCapabilities(ctx context.Context, host string) (api.HostCapabilities, error) {
-	caps, err := lifecycleCall[api.HostCapabilities](ctx, c, host, "", http.MethodGet, "/v2/capabilities", nil)
+	caps, err := c.launchHostCapabilities(ctx, host)
+	return caps.HostCapabilities, err
+}
+
+func (c *Client) launchHostCapabilities(ctx context.Context, host string) (api.LaunchHostCapabilities, error) {
+	caps, err := lifecycleCall[api.LaunchHostCapabilities](ctx, c, host, "", http.MethodGet, "/v2/capabilities", nil)
 	if err != nil {
 		return caps, err
 	}
@@ -339,6 +344,12 @@ func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, 
 			}
 			cmd = api.ExactResumeCreate{Prior: prior, Expected: chosen, RunAs: in.RunAs}
 		} else {
+			if in.RunAs.UsesSelectedLogin() {
+				if in.ExpectedAccount != "" && in.ExpectedAccount != chosen.Conversation.Account {
+					return Failed("account_changed", "not_sent")
+				}
+				in.ExpectedAccount = ""
+			}
 			cmd = api.ResumeCreate{Saved: chosen, Options: in, Placement: placement}
 		}
 	}

@@ -84,10 +84,12 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	if !request.validLaunchParent() {
 		return Failed("SessionIdentityMismatch", "not_sent")
 	}
-	caps, err := client.LifecycleCapabilities(ctx, host.Machine)
+	authority, err := client.launchHostCapabilities(ctx, host.Machine)
 	if err != nil {
 		return reviewFailure(err)
 	}
+	caps := authority.HostCapabilities
+	request = request.withLaunchEnrollment(authority)
 	request.ID = (api.OperationKey{Incarnation: caps.StoreIncarnation, ID: newActionID()}).String()
 	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: request.ID, Creation: "not_sent", Prompt: "not_requested"}
 	if request.Text != "" {

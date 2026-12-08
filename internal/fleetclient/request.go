@@ -62,6 +62,7 @@ type Request struct {
 	Scratch          bool
 	NewWorktree      bool
 	ResumeFrom       string
+	EnrollmentScope  api.EnrollmentScope
 	ExpectedAccount  string
 	HistoryScope     string
 	UsageLimits      bool

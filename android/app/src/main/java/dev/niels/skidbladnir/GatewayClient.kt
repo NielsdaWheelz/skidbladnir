@@ -17,6 +17,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -130,25 +131,42 @@ private sealed interface LaunchAuthority {
     data class Exact(val value: Subscriber) : LaunchAuthority
 }
 
-@Serializable private data class AgentLaunchRequest(
-    @kotlinx.serialization.Required val launchProtocol: String = AGENT_LAUNCH_PROTOCOL,
-    @kotlinx.serialization.SerialName("interface") val mode: String,
-    val sessionProtocol: String,
-    val profile: String? = null,
-    val cwd: String,
+@Serializable
+private data class SelectedEnrollment(val profileKey: String, val enrollmentScope: String)
+
+@Serializable
+private data class LaunchProfile(@Required val kind: String = "selected", val value: SelectedEnrollment)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+private sealed interface LaunchDefaults {
+    @Serializable data object Empty
+    @Serializable data class Revision(val revision: String)
+
+    @Serializable @SerialName("inherit")
+    data class Inherit(@Required val value: Empty = Empty) : LaunchDefaults
+
+    @Serializable @SerialName("reviewed")
+    data class Reviewed(val value: Revision) : LaunchDefaults
+}
+
+@Serializable private data class AgentLaunchSelection(
+    val profile: LaunchProfile,
+    val defaults: LaunchDefaults,
+    val runAs: LaunchAuthority,
     val model: String? = null,
     val effort: String? = null,
-    val defaultsRevision: String? = null,
+)
+
+@Serializable private data class AgentLaunchOptions(
+    @SerialName("interface") val mode: String,
+    val cwd: String,
+    val selection: AgentLaunchSelection,
     val optionalTmuxName: String? = null,
     val objective: String? = null,
     val group: String? = null,
-    val parent: SessionLifetime? = null,
-    val admission: String? = null,
-    val conversation: ReviewConversation? = null,
     val forkFrom: ReviewConversation? = null,
-    val expectedAccount: String? = null,
-    val enrollmentScope: String? = null,
-    val runAs: LaunchAuthority? = null,
     val restoreArchive: Boolean = false,
     val newWorktree: Boolean = false,
     val scratch: Boolean = false,
@@ -157,33 +175,48 @@ private sealed interface LaunchAuthority {
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
 )
-internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): String {
+
+internal fun encodeForgeAgentOptions(draft: ForgeDraft): JsonElement? {
     val choice = draft.launch as LaunchChoice.Agent
-    val selected = draft.retained
-    val fork = selected?.takeIf { draft.newWorktree }
+    val enrollment = draft.enrollmentScope ?: return null
+    val retained = draft.retained
+    val fork = retained?.takeIf { draft.newWorktree }
     val owner = choice.mode == LaunchMode.Managed && draft.parent == null && fork == null
-    val freshOwner = owner && selected == null
-    return productJson.encodeToString(AgentLaunchRequest(
-        mode = choice.mode.wire, sessionProtocol = if (choice.mode == LaunchMode.Managed) MANAGED_SESSION_PROTOCOL else "",
-        profile = choice.profile.encoded, cwd = draft.cwd,
-        model = draft.options?.selection?.model, effort = draft.options?.selection?.effort, defaultsRevision = draft.options?.revision,
+    val authority = if (owner) LaunchAuthority.SelectedLogin() else {
+        val account = draft.expectedAccount ?: retained?.conversation?.account ?: return null
+        LaunchAuthority.Exact(LaunchAuthority.Subscriber(account))
+    }
+    return productJson.encodeToJsonElement(AgentLaunchOptions(
+        mode = if (choice.mode == LaunchMode.Managed) "skid" else "native",
+        cwd = draft.cwd,
+        selection = AgentLaunchSelection(
+            profile = LaunchProfile(value = SelectedEnrollment(choice.profile.encoded, enrollment)),
+            defaults = draft.options?.let { LaunchDefaults.Reviewed(LaunchDefaults.Revision(it.revision)) } ?: LaunchDefaults.Inherit(),
+            runAs = authority,
+            model = draft.options?.selection?.model,
+            effort = draft.options?.selection?.effort,
+        ),
         optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, objective = draft.objective.ifEmpty { null },
-        group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
-        conversation = selected?.conversation?.takeIf { fork == null }, forkFrom = fork?.conversation,
-        expectedAccount = if (freshOwner) null else draft.expectedAccount ?: selected?.conversation?.account,
-        enrollmentScope = if (freshOwner) draft.expectedAccount else null,
-        runAs = when {
-            owner -> LaunchAuthority.SelectedLogin()
-            else -> (draft.expectedAccount ?: selected?.conversation?.account)?.let {
-                LaunchAuthority.Exact(LaunchAuthority.Subscriber(it))
-            }
-        },
+        group = draft.group?.text, forkFrom = fork?.conversation,
         worktreeRepositories = draft.additionalDirectories.takeIf { draft.newWorktree && it.isNotEmpty() },
         additionalDirectories = if (draft.newWorktree) emptyList() else draft.additionalDirectories,
         trustAdditionalDirs = !draft.newWorktree && draft.trustAdditionalDirs,
-        restoreArchive = selected?.archived == true, selectedRetained = selected != null && fork == null, newWorktree = draft.newWorktree, scratch = draft.scratch,
+        restoreArchive = retained?.archived == true, selectedRetained = retained != null && fork == null,
+        newWorktree = draft.newWorktree, scratch = draft.scratch,
     ))
 }
+
+internal fun encodePassageAgentOptions(fork: PassageFork, cwd: String, enrollment: String): JsonElement =
+    productJson.encodeToJsonElement(AgentLaunchOptions(
+        mode = "skid",
+        cwd = cwd,
+        selection = AgentLaunchSelection(
+            profile = LaunchProfile(value = SelectedEnrollment(fork.profile, enrollment)),
+            defaults = LaunchDefaults.Inherit(),
+            runAs = LaunchAuthority.Exact(LaunchAuthority.Subscriber(fork.conversation.account)),
+        ),
+        restoreArchive = fork.restoreArchive,
+    ))
 @Serializable private data class WorkspaceTrustInspect(val profile: String, val cwd: String, val launchId: String, val scratch: Boolean = false)
 
 @Serializable private data class AgentConversationsRequest(val profile: String, val cwd: String?, val query: String?, val shelf: String, val move: ConversationMove? = null)
@@ -225,7 +258,6 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         return listOfNotNull(label, reason.replace('_', ' '), reset).joinToString(" · ")
     }
 }
-internal const val AGENT_LAUNCH_PROTOCOL = "agent-launch/2"
 
 @Serializable private data class DirectoryListingRequest(val directory: String)
 @Serializable private data class WireSessionNaming(val mode: NameMode, val name: String? = null)

@@ -289,8 +289,18 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 		if err != nil || birth.Settings == nil || !birth.matchesConversation(w.Conversation) {
 			return unresolved("agy writer has no verified account requirement")
 		}
+		profile, ok := m.Profile(agentruntime.ProfileKey(birth.Settings.Profile))
+		if !ok || profile.Provider != provider {
+			return unresolved("agy writer account enrollment is unavailable")
+		}
 		if birth.Settings.ActiveAntigravity {
-			account = api.BoundOwnerHome(w.Conversation.Account)
+			scope, err := agentruntime.ActiveAntigravityScope(profile)
+			if err != nil || scope != w.Conversation.Account {
+				return unresolved("agy writer login home changed")
+			}
+			account = api.BoundOwnerHome(scope)
+		} else if agentruntime.ConfiguredAccountScope(profile) != w.Conversation.Account {
+			return unresolved("agy writer subscriber requirement is unverified")
 		}
 	}
 	return LegacyLaunchProof{Phase: "active", Conversation: w.Conversation, Socket: w.Socket, Generation: w.LaunchID, Boot: w.Boot, PID: w.PID, Start: w.Start, Binding: api.ManagedBinding{Conversation: w.Conversation.Thread, Account: account, Epoch: live.Epoch}, NativeThread: native, Evidence: "matching boot, pid/start, peer, journal generation, account, thread and epoch"}

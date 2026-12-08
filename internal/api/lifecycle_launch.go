@@ -68,13 +68,22 @@ func DecodeCreateCommand(data []byte) (CreateCommand, error) {
 		err := strictjson.Decode(tagged.Value, &command)
 		return command, err
 	case "agent":
-		var command AgentCreate
-		err := strictjson.Decode(tagged.Value, &command)
-		return command, err
+		var wire lifecycleAgentCreate
+		if err := strictjson.Decode(tagged.Value, &wire); err != nil {
+			return nil, err
+		}
+		options, err := wire.Options.request()
+		return AgentCreate{Options: options, Placement: wire.Placement}, err
 	case "resume":
-		var command ResumeCreate
-		err := strictjson.Decode(tagged.Value, &command)
-		return command, err
+		var wire lifecycleResumeCreate
+		if err := strictjson.Decode(tagged.Value, &wire); err != nil {
+			return nil, err
+		}
+		options, err := wire.Options.request()
+		if options.Profile == "" {
+			return nil, errLaunchSelection
+		}
+		return ResumeCreate{Saved: wire.Saved, Options: options, Placement: wire.Placement}, err
 	case "resume_exact":
 		var command ExactResumeCreate
 		err := strictjson.Decode(tagged.Value, &command)
@@ -93,9 +102,20 @@ func EncodeCreateCommand(command CreateCommand) ([]byte, error) {
 	case AsideCreate:
 		return encodeLifecycleVariant("aside", c)
 	case AgentCreate:
-		return encodeLifecycleVariant("agent", c)
+		options, err := lifecycleOptions(c.Options)
+		if err != nil {
+			return nil, err
+		}
+		return encodeLifecycleVariant("agent", lifecycleAgentCreate{Options: options, Placement: c.Placement})
 	case ResumeCreate:
-		return encodeLifecycleVariant("resume", c)
+		if c.Options.Profile == "" {
+			return nil, errLaunchSelection
+		}
+		options, err := lifecycleOptions(c.Options)
+		if err != nil {
+			return nil, err
+		}
+		return encodeLifecycleVariant("resume", lifecycleResumeCreate{Saved: c.Saved, Options: options, Placement: c.Placement})
 	case ExactResumeCreate:
 		return encodeLifecycleVariant("resume_exact", c)
 	default:

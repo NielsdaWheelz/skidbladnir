@@ -38,6 +38,11 @@ type HostCapabilities struct {
 	StoreIncarnation StoreIncarnation `json:"storeIncarnation" required:"true"`
 }
 
+type LaunchHostCapabilities struct {
+	HostCapabilities
+	LaunchProfiles map[string]EnrollmentScope `json:"launchProfiles,omitempty"`
+}
+
 type LiveAddress struct {
 	Enrollment string     `json:"enrollment" required:"true"`
 	Host       string     `json:"host" required:"true"`

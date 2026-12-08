@@ -133,8 +133,7 @@ func (r AgentLaunchRequest) ValidInterface() bool {
 	if r.RunAs != nil && !r.RunAs.UsesSelectedLogin() && (!ValidSHA256(string(r.RunAs.account)) || string(r.RunAs.account) != r.ExpectedAccount) {
 		return false
 	}
-	if r.EnrollmentScope != "" && (!r.RunAs.UsesSelectedLogin() || !ValidSHA256(string(r.EnrollmentScope)) ||
-		r.Conversation != nil || r.ResumeFrom != "") {
+	if r.EnrollmentScope != "" && (r.Profile == "" || !ValidSHA256(string(r.EnrollmentScope)) || r.ResumeFrom != "") {
 		return false
 	}
 	if r.RunAs.UsesSelectedLogin() && r.Conversation == nil && r.ExpectedAccount != "" {

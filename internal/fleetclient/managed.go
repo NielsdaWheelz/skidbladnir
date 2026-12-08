@@ -135,7 +135,7 @@ func reviewFailure(err error) Result {
 // AgentLaunch describes the exact wire selection for an identified managed birth.
 func (request Request) AgentLaunch() api.AgentLaunchRequest {
 	if request.Assignment != nil {
-		return api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative, Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, Assignment: request.Assignment}
+		return api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, Interface: api.LaunchNative, Profile: request.Profile, CWD: request.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: request.ExpectedAccount, EnrollmentScope: request.EnrollmentScope, Assignment: request.Assignment}
 	}
 	cwd := request.CWD
 	if cwd == "" && request.ResumeFrom == "" && !request.Scratch {
@@ -147,6 +147,7 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
 		SelectedRetained: request.SelectedRetained,
 		ExpectedAccount:  request.ExpectedAccount,
+		EnrollmentScope:  request.EnrollmentScope,
 		DefaultsRevision: request.DefaultsRevision,
 		ResumeFrom:       request.ResumeFrom,
 
@@ -154,10 +155,13 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		AdditionalDirectories: request.AdditionalDirectories,
 		TrustAdditionalDirs:   request.TrustAdditionalDirs,
 	}
-	if request.Interactive && request.Parent == nil && !request.Delegate && request.ForkFrom == nil {
+	if (request.Profile != "" || request.ResumeFrom != "") && request.Interactive && request.Parent == nil && !request.Delegate && request.ForkFrom == nil {
 		body.RunAs = api.UseSelectedLogin()
 		if request.Conversation == nil && request.ResumeFrom == "" {
-			body.EnrollmentScope, body.ExpectedAccount = api.EnrollmentScope(request.ExpectedAccount), ""
+			if body.EnrollmentScope == "" {
+				body.EnrollmentScope = api.EnrollmentScope(request.ExpectedAccount)
+			}
+			body.ExpectedAccount = ""
 		}
 	} else if request.ExpectedAccount != "" {
 		body.RunAs = api.PinSubscriber(request.ExpectedAccount)
@@ -192,11 +196,30 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 	if !request.validLaunchParent() {
 		return Failed("SessionIdentityMismatch", "not_sent")
 	}
-	caps, err := client.LifecycleCapabilities(ctx, host.Machine)
+	caps, err := client.launchHostCapabilities(ctx, host.Machine)
 	if err != nil {
 		return reviewFailure(err)
 	}
-	return client.launchAt(ctx, caps, request)
+	return client.launchAt(ctx, caps.HostCapabilities, request.withLaunchEnrollment(caps))
+}
+
+// An explicit client selection wins. An ordinary CLI choice can take the
+// enrollment from the authority read already needed for its operation id.
+func (request Request) withLaunchEnrollment(caps api.LaunchHostCapabilities) Request {
+	if request.Profile == "" || request.Observe || request.ResumeFrom != "" {
+		return request
+	}
+	if request.EnrollmentScope == "" {
+		if request.ExpectedAccount != "" && request.Conversation == nil {
+			request.EnrollmentScope = api.EnrollmentScope(request.ExpectedAccount)
+		} else {
+			request.EnrollmentScope = caps.LaunchProfiles[request.Profile]
+		}
+	}
+	if request.ExpectedAccount == "" && !request.Interactive {
+		request.ExpectedAccount = string(request.EnrollmentScope)
+	}
+	return request
 }
 
 // CheckAgentLaunch verifies the execution host before a caller claims a parent

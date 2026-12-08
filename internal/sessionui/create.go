@@ -413,6 +413,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 			request.Conversation = &row.Conversation
 		}
 		request.Profile = scope.profile
+		request.EnrollmentScope = api.EnrollmentScope(profile.AccountScope)
 		request.ExpectedAccount = row.Conversation.Account
 		request.RestoreArchive = row.Archived
 	}

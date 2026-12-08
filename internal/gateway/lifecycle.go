@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -49,7 +50,14 @@ func (g *Gateway) lifecycleCapabilities(w http.ResponseWriter, _ *http.Request) 
 		writeError(w, errorLifecycleVersion)
 		return
 	}
-	writeJSON(w, http.StatusOK, g.lifecycle.Capabilities(), nil)
+	caps := api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities()}
+	caps.LaunchProfiles = make(map[string]api.EnrollmentScope)
+	for _, profile := range g.sessions.Profiles() {
+		if profile.Provider != "" {
+			caps.LaunchProfiles[string(profile.Key)] = api.EnrollmentScope(agentruntime.ConfiguredAccountScope(profile))
+		}
+	}
+	writeJSON(w, http.StatusOK, caps, nil)
 }
 
 func (g *Gateway) lifecycleInstance(w http.ResponseWriter, r *http.Request) {

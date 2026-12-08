@@ -47,6 +47,7 @@ internal data class ForgeDraft(
     val newWorktree: Boolean = false,
     val scratch: Boolean = false,
     val expectedAccount: String? = null,
+    val enrollmentScope: String? = null,
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
