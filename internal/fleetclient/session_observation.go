@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 )
 
 // ObserveSession reads the selection on its owning host.
@@ -26,7 +27,8 @@ func (client *Client) ObserveSession(ctx context.Context, ref Reference) (Observ
 	if failure != nil {
 		// Stock gateways answer unrecognized routes with InvalidRequest.
 		// Keep exact read-only selection working while peers are updated.
-		if failure.HTTPStatus == http.StatusBadRequest && failure.Code == "InvalidRequest" ||
+		status, message := auth.AdmissionInvalid.Response()
+		if failure.fromGateway && failure.HTTPStatus == status && failure.Code == string(auth.AdmissionInvalid) && failure.Message == message ||
 			failure.HTTPStatus == http.StatusNotFound && !failure.fromGateway {
 			list := client.InventoryMachine(ctx, ref.Machine)
 			if !list.OK {

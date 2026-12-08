@@ -7,20 +7,23 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 func (gateway *Gateway) observeSession(w http.ResponseWriter, r *http.Request) {
-	in, ok := decodeJSON[api.SessionObservationRequest](w, r)
+	body, ok := readJSONBody(w, r)
 	if !ok {
 		return
 	}
+	var in api.SessionObservationRequest
+	err := strictjson.Decode(body, &in)
 	target := in.Target
-	if !sessions.ValidSessionRef(target.SessionRef(gateway.machine.String())) ||
+	if err != nil || !sessions.ValidSessionRef(target.SessionRef(gateway.machine.String())) ||
 		target.ConversationID != "" && (target.PaneID != "" || target.Root != "" || in.Generation != "") ||
 		target.ConversationID == "" && !tmux.ValidID(target.PaneID, '%') ||
 		in.Generation != "" && (!api.ValidUUID(in.Generation) || target.Root != "") {
-		writeError(w, errorInvalidRequest)
+		writeError(w, apiError{api.Error{Code: "SessionObservationInvalid", Message: "Select an exact session to observe."}, http.StatusBadRequest})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

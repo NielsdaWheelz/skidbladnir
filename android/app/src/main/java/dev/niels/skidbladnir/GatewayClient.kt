@@ -70,7 +70,8 @@ internal fun gatewayFailureMessage(failure: GatewayFailure): String = when (fail
 }
 
 internal fun GatewayFailure.missingSessionObservation(): Boolean =
-    this is GatewayFailure.Api && code == ApiErrorCode.InvalidRequest && (httpStatus == 400 || httpStatus == 404)
+    this is GatewayFailure.Api && code == ApiErrorCode.InvalidRequest &&
+        (httpStatus == 400 && message == "The request is not valid." || httpStatus == 404)
 
 internal fun gatewayRefusedBeforeDispatch(failure: GatewayFailure): Boolean =
     failure is GatewayFailure.Api && failure.dispatch == MutationDispatch.NotSent
@@ -373,7 +374,10 @@ internal object GatewayClient {
 
     suspend fun checkAgentLaunch(credential: MachineCredential, mode: LaunchMode): GatewayResult<AgentLaunchSupport> {
         val result = call(credential, "GET", listOf("v1", "passage-protocol"), null, 200,
-            { productJson.decodeFromString<AgentLaunchSupport>(it).also { support -> require(support.gateway.isNotBlank()) } })
+            { productJson.decodeFromString<AgentLaunchSupport>(it).also { support ->
+                require(support.gateway.isNotBlank())
+                support.profiles?.requireValidIdentities()
+            } })
         val label = credential.machine.label.text
         when (result) {
             is GatewayResult.Success -> {

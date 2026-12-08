@@ -212,10 +212,12 @@ func (client *Client) CheckAgentLaunch(ctx context.Context, machine, profile str
 			return api.Profile{}, inventory.Error
 		}
 		profiles = inventory.Value.(Peer).Profiles
+	} else if !normalizeProfiles(profiles) {
+		return api.Profile{}, Failed("protocol_error", "not_sent").Error
 	}
 	for _, p := range profiles {
 		if p.Key == profile {
-			if knownProfileProvider(p.Provider) && (mode == api.LaunchNative || p.Provider != "") && p.Supports(mode) {
+			if p.Supports(mode) {
 				return p, nil
 			}
 			if reason := p.Unavailable[mode]; mode.Valid() && knownProfileProvider(p.Provider) && profileKeyPattern.MatchString(reason) {

@@ -1915,7 +1915,7 @@ internal class SkidbladnirController(
                             }
                             open.decision?.let { decision ->
                                 val reader = reader(SessionTarget(handle, session))
-                                val prompt = reader.noticeRequest(session.agent!!.provider, decision)
+                                val prompt = session.agent?.let { reader.noticeRequest(it.provider, decision) }
                                 if (sessionOpen !== open) return@observe
                                 if (prompt == null) {
                                     notificationFailure("This request is no longer pending.")

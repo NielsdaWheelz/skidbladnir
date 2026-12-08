@@ -305,11 +305,15 @@ private fun TmuxSession.validInventoryAddress(): Boolean {
 
 internal fun decodeSessionsResponse(encoded: String): SessionsResponse {
     val inventory = productJson.decodeFromString<SessionsResponse>(encoded)
-    val keys = HashSet<ProfileKey>(inventory.profiles.size)
-    require(inventory.profiles.all { profileKey.matches(it.key.encoded) && it.label.isNotBlank() && keys.add(it.key) }) { "invalid profile identity" }
+    inventory.profiles.requireValidIdentities()
     val ids = HashSet<String>(inventory.sessions.size)
     require(inventory.sessions.all { it.validInventoryAddress() && ids.add(it.conversationId ?: it.tmuxId) }) { "invalid session address" }
     return inventory
+}
+
+internal fun List<ProfileChoice>.requireValidIdentities() {
+    val keys = HashSet<ProfileKey>(size)
+    require(all { profileKey.matches(it.key.encoded) && it.label.isNotBlank() && keys.add(it.key) }) { "invalid profile identity" }
 }
 
 internal fun decodeCreatedSession(encoded: String): TmuxSession =
