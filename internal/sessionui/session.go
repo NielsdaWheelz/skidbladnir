@@ -438,6 +438,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, m.acceptDraftPrompt(r)
 	}
 	if cmd, handled := m.updateDraftLaunch(message); handled {
+		if v := m.launchVisit; v != nil && v.recall && m.shellReceipts != nil {
+			cmd = tea.Batch(cmd, m.openVisitDraft(v))
+		}
 		return m, cmd
 	}
 	if command, handled := m.updateReader(message); handled {

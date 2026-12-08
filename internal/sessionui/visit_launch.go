@@ -25,6 +25,7 @@ type visitLaunch struct {
 	status           string
 	ignored, revoked bool
 	sample           bool
+	recall           bool
 }
 
 type launchSetup struct {
@@ -116,14 +117,26 @@ func (m *model) requestLaunch(origin navBinding, target api.LiveTarget, clone, d
 
 func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 	if v.seed == nil {
-		return tea.Batch(m.openNewDraft(), m.paintLaunchKeys(v))
+		if m.shellReceipts == nil {
+			v.recall, v.status = true, "checking saved launches…"
+			return m.paintLaunchKeys(v)
+		}
+		v.recall, v.status = false, ""
+		return m.showVisitDraft(v, m.openNewDraft())
 	}
 	if _, native := fleetclient.RawTerminalForLive(v.target); !native {
-		return tea.Batch(m.openSeededDraft(*v.seed, v.seed.checkout().path), m.paintLaunchKeys(v))
+		return m.showVisitDraft(v, m.openSeededDraft(*v.seed, v.seed.checkout().path))
 	}
 	v.status = "checking session setup…"
 	v.sample = true
 	return m.paintLaunchKeys(v)
+}
+
+func (m *model) showVisitDraft(v *visitLaunch, cmd tea.Cmd) tea.Cmd {
+	if m.fold.kind == foldNone {
+		return m.leaveVisitLaunch("")
+	}
+	return tea.Batch(cmd, m.paintLaunchKeys(v))
 }
 
 func (m *model) paintLaunchKeys(v *visitLaunch) tea.Cmd {
@@ -229,7 +242,7 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		if !m.launchOriginCurrent(v) {
 			return m.leaveVisitLaunch("session changed"), true
 		}
-		return tea.Batch(m.openSeededDraft(*v.seed, msg.result.CWD), m.paintLaunchKeys(v)), true
+		return m.showVisitDraft(v, m.openSeededDraft(*v.seed, msg.result.CWD)), true
 	case launchKeys:
 		if msg.visit != v || msg.paint != v.paint {
 			return nil, true
@@ -302,7 +315,7 @@ func (m *model) visitLaunchView() tea.View {
 		rows[len(rows)-2] = statusLine("early input ignored", quietRole, width)
 	}
 	view := tea.NewView(m.render(rows))
-	view.ReportFocus = true
+	view.AltScreen, view.ReportFocus = true, true
 	if v.paint != 0 {
 		view.WindowTitle = paneFrameTitle + strconv.FormatUint(v.paint, 10)
 	}

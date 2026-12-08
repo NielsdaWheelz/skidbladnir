@@ -34,7 +34,7 @@ func (client *Client) StartPreparedTerminal(ctx context.Context, caps api.HostCa
 	host, found := client.LifecycleHost(request.Machine, request.MachineID.String())
 	if !scoped || !found || caps.Host != host || key.Incarnation != caps.StoreIncarnation ||
 		caps.Protocol != api.LifecycleProtocol || !api.ValidEnrollment(caps.Enrollment) ||
-		request.Observe || request.LiveParent == nil && (request.Parent != nil || request.ParentHandle != "") {
+		request.Kind != LaunchTerminal || request.Observe || request.LiveParent == nil && (request.Parent != nil || request.ParentHandle != "") {
 		return Failed("SessionIdentityMismatch", "not_sent")
 	}
 	command := api.ShellCreate{CWD: request.CWD, Name: request.Name, Group: request.Group.String()}

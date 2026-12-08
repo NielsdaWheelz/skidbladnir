@@ -190,7 +190,8 @@ func (m *model) launchSeed(target api.LiveTarget, drawer bool) (createForm, stri
 	}
 	seed.target = a
 	p := seed.profile(m.createWorld())
-	if p.Key == "" || !p.Supports(a.mode) || !api.ValidSHA256(p.AccountScope) {
+	if p.Key == "" || !p.Supports(a.mode) || p.Provider != "" && !api.ValidSHA256(p.AccountScope) ||
+		session.Agent != nil && session.Agent.Provider != p.Provider {
 		return createForm{}, unavailable
 	}
 	if !a.matchesCopiedAccount(p) {
