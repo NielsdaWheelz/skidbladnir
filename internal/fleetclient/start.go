@@ -80,7 +80,11 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 		}
 		return client.startDelegation(ctx, request, host)
 	}
-	request.ID = newActionID()
+	caps, err := client.LifecycleCapabilities(ctx, host.Machine)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	request.ID = (api.OperationKey{Incarnation: caps.StoreIncarnation, ID: newActionID()}).String()
 	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: request.ID, Creation: "not_sent", Prompt: "not_requested"}
 	if request.Text != "" {
 		value.Prompt = "not_sent"

@@ -285,20 +285,7 @@ func (c *Client) launchIndependent(ctx context.Context, host peer, id string, in
 	}
 	key, scoped := api.ParseOperationKey(id)
 	if !scoped {
-		if !api.ValidUUID(id) {
-			return Failed("invalid_launch_id", "not_sent")
-		}
-		token := host.Machine + "\x00" + id
-		if observe {
-			saved, known := c.launchOperations.Load(token)
-			if !known {
-				return Failed("select_original_operation", "not_sent")
-			}
-			key = saved.(api.OperationKey)
-		} else {
-			saved, _ := c.launchOperations.LoadOrStore(token, api.OperationKey{Incarnation: caps.StoreIncarnation, ID: id})
-			key = saved.(api.OperationKey)
-		}
+		return Failed("select_original_operation", "not_sent")
 	}
 	if observe {
 		receipt, err := c.GetLifecycleLaunch(ctx, caps, key)

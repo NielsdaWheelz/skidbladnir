@@ -259,17 +259,17 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   choose a pane when the session has several.
   use ssh or mosh for unmanaged shells.
 `},
-	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
-skid start (--machine LABEL | --machine-id HANDLE) --id UUID|OPERATION_KEY --resume-from OPERATION_KEY --conversation JSON
+	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --interface native|managed [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id OPERATION_KEY | --stdin]
+skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --resume-from OPERATION_KEY --conversation JSON
 skid start (--machine LABEL | --machine-id HANDLE) --id OPERATION_KEY --observe [--parent-ref REF]
-skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE]
+skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent-ref REF]
   creates one session on the selected computer. --machine takes a literal
   fleet name. --machine-id takes an enrolled machine handle (mh- followed by
   32 lowercase hex digits). it keeps the destination across a rename.
   --delegate --stdin starts a task in the calling managed turn, inheriting
   its permission and interaction modes. completion returns to that conversation.
-  --delegate without a task groups sessions. --parent HANDLE selects one
-  exact fleet session. a child retains its own status without human alerts.
+  --delegate without a task groups sessions. --parent-ref selects one exact
+  live session. a child retains its own status without human alerts.
   agent launches require agent-launch/1. managed launches also require the matching worker. start observes the original launch
   id until the provider confirms birth or the launch budget expires.
   --observe with --id and the machine reads that launch's receipt.
@@ -279,7 +279,8 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   the JSON provider, account and thread of an existing conversation.
   --resume-from takes the original receipt's operation key
   (store-incarnation.uuid) and reuses its profile, account and launch settings.
-  --observe uses the same full key across client restarts.
+  read the store incarnation with skid capabilities and choose a fresh uuid
+  for a new operation. --observe uses the same full key across client restarts.
   for older receipts without a scoped key, select the saved conversation.
   reopening Claude requires current trust for every saved additional directory.
   --scratch opens a private, empty working folder on the selected machine.
@@ -297,8 +298,8 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   omitted options preserve its configured command; provider acceptance is separate.
   start --stdin waits for the captured worker, then reserves one prompt under
   a separate input id. the receipt reports creation and prompt disposition.
-skid start --machine-id HANDLE --profile PROFILE --expected-account ID [--cwd '~'] --assignment-id UUID --stdin
-skid start --machine-id HANDLE --assignment-id UUID --observe
+skid start --machine-id HANDLE --profile PROFILE --expected-account ID [--cwd '~'] --assignment-id UUID --id OPERATION_KEY --stdin
+skid start --machine-id HANDLE --assignment-id UUID --id OPERATION_KEY --observe
   send one whole research assignment. stdin includes a brief, a grant such
   as {"permission":"Supervised","interaction":"default"}, billing "included",
   ownConversationTaskControl true, and files. each file supplies one name,
@@ -769,9 +770,9 @@ func parse(args []string) (command, error) {
 		allowed := []string{"--config", "--json", "--machine-id", "--assignment-id"}
 		switch {
 		case request.Operation == "start" && request.Observe:
-			allowed = append(allowed, "--observe")
+			allowed = append(allowed, "--observe", "--id")
 		case request.Operation == "start":
-			allowed = append(allowed, "--profile", "--expected-account", "--cwd", "--model", "--effort", "--stdin")
+			allowed = append(allowed, "--profile", "--expected-account", "--cwd", "--model", "--effort", "--stdin", "--id")
 		case request.Operation == "stop":
 			allowed = append(allowed, "--id")
 		default:
@@ -792,7 +793,15 @@ func parse(args []string) (command, error) {
 		if request.Operation == "stop" {
 			request.StopID = request.ID
 		}
-		request.ID, request.Kind = api.AssignmentLaunchID(input), fleetclient.LaunchAgent
+		if request.Operation == "start" {
+			key, scoped := api.ParseOperationKey(request.ID)
+			if !scoped || key.ID != api.AssignmentLaunchID(input) {
+				return result, errors.New("assignment start or observation needs its original scoped operation key")
+			}
+		} else {
+			request.ID = api.AssignmentLaunchID(input)
+		}
+		request.Kind = fleetclient.LaunchAgent
 		request.Assignment = &api.NativeAssignment{InputID: input}
 		return result, nil
 	}
@@ -1159,6 +1168,12 @@ func parse(args []string) (command, error) {
 	}
 	if operation == "side-chat" && !request.Observe && !scopedID {
 		return result, errors.New("side chat requires the original scoped operation key")
+	}
+	if operation == "start" && request.ID != "" && !result.delegate && !scopedID {
+		return result, errors.New("start requires a scoped operation key")
+	}
+	if operation == "start" && request.ParentHandle != "" {
+		return result, errors.New("select an exact live parent with --parent-ref")
 	}
 	if request.ID != "" && (operation == "send" || operation == "action") {
 		if len(result.attachments) == 0 && result.stdin == request.Observe || values.has("--reply-to") {
@@ -1750,6 +1765,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		parsed.request.Parent = &ref
 		parsed.request.PeerSource = source
 		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && (parsed.request.Text != "" || parsed.request.Observe)
+		if !parsed.request.Delegate {
+			target, err := liveDelegateParent(ctx, client, source)
+			if err != nil {
+				return report(fleetclient.Failed("ParentUnavailable", "not_sent"))
+			}
+			parsed.request.Parent, parsed.request.LiveParent = nil, &target
+		}
 	}
 	if parsed.request.ID == "" {
 		preparePeer(ctx, &parsed.request, client)

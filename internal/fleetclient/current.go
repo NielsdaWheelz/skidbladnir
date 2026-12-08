@@ -104,7 +104,7 @@ func (client *Client) CurrentPeer(ctx context.Context, machine string) Result {
 }
 
 func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollment string) (Peer, *Failure) {
-	peer := Peer{Machine: target.Machine, Label: target.Label, OK: true}
+	peer := Peer{Machine: target.Machine, Label: target.Label, OK: true, Sessions: []Session{}}
 	var authority api.HostCapabilities
 	var revision api.CurrentRevision
 	var last api.InstanceID
@@ -130,6 +130,9 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 				return Peer{}, Failed("MachineIdentityMismatch", "not_sent").Error
 			}
 			authority, revision, peer.Profiles, peer.ObservedAt = *page.Authority, page.CurrentRevision, page.Profiles, page.ObservedAt
+			if peer.Profiles == nil {
+				peer.Profiles = []api.Profile{}
+			}
 		} else if page.CurrentRevision != revision || !peer.ObservedAt.Equal(page.ObservedAt) {
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}

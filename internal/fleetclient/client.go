@@ -78,7 +78,6 @@ func success(value any) Result {
 }
 
 type Client struct {
-	launchOperations sync.Map // name of one caller operation -> the pinned store incarnation
 	// LegacyStatus selects v0.38 status for existing CLI JSON consumers.
 	// Set it before using the client.
 	LegacyStatus   bool

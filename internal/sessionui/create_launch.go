@@ -14,6 +14,19 @@ func createAgent(ctx context.Context, client *fleetclient.Client, request fleetc
 	out := fleetclient.StartResult{Label: label, Machine: request.MachineID.String(), LaunchID: request.ID,
 		Creation: "not_sent", Prompt: "not_requested"}
 	finish := func() fleetclient.Result { return fleetclient.Result{OK: true, Value: out} }
+	if _, scoped := api.ParseOperationKey(request.ID); !scoped {
+		if request.Observe {
+			out.Failure = fleetclient.Failed("select_original_operation", "not_sent").Error
+			return finish()
+		}
+		caps, err := client.LifecycleCapabilities(ctx, out.Machine)
+		if err != nil {
+			out.Failure = fleetclient.Failed("host_scope_unavailable", "not_sent").Error
+			return finish()
+		}
+		request.ID = (api.OperationKey{Incarnation: caps.StoreIncarnation, ID: request.ID}).String()
+		out.LaunchID = request.ID
+	}
 	result := client.Execute(ctx, request)
 	unresolved := func(result fleetclient.Result) bool {
 		if !result.OK {
