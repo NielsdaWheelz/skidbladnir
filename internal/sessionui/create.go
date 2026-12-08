@@ -52,7 +52,7 @@ type createDraft struct {
 	scratch                bool
 	newWorktree            bool
 	retained               *retainedSelection
-	agentLaunch            *fleetclient.Request
+	agentLaunch            string
 	trust                  *createTrust
 	trustOffset            int
 	inspection             fleetclient.Ref
@@ -655,12 +655,17 @@ func (m *model) draftKeys() []key {
 	if p := m.form.send; p != nil && p.open {
 		return m.initialPromptKeys()
 	}
-	if retained := m.form.agentLaunch; retained != nil {
-		request := *retained
-		request.Observe = true
+	if m.form.agentLaunch != "" {
 		return []key{
 			{keys: []string{"enter"}, show: "enter", label: "check launch", rank: 1,
-				act: func(m *model) tea.Cmd { return m.execute(request, m.form.machine.Label) }},
+				act: func(m *model) tea.Cmd {
+					for _, run := range m.launches {
+						if run.draft.ID == m.form.agentLaunch {
+							return m.advanceDraftLaunch(run)
+						}
+					}
+					return nil
+				}},
 			{keys: []string{"esc"}, show: "esc", label: "park launch", keep: true,
 				act: func(m *model) tea.Cmd {
 					return m.parkCreateDraft("launch parked · N checks the same launch")
@@ -813,7 +818,7 @@ func (m *model) draftKeys() []key {
 						}
 						return m.inspectCreateWorkspace(request, account)
 					}
-					m.form.agentLaunch = &request
+					return m.submitDraftLaunches([]fleetclient.Request{request}, "", nil, false)
 				}
 				return m.execute(request, m.form.machine.Label)
 			}})

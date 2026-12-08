@@ -255,8 +255,8 @@ func (m *model) createTrustKeys() []key {
 					m.form.trust = nil
 					return m.checkNextDraftWorkspace()
 				}
-				m.form.agentLaunch, m.form.trust = &request, nil
-				return m.execute(request, m.form.machine.Label)
+				m.form.trust = nil
+				return m.submitDraftLaunches([]fleetclient.Request{request}, "", nil, false)
 			}})
 	}
 	return keys

@@ -604,7 +604,7 @@ func (m *model) draftLines(capacity, width int) []line {
 	if m.form.launch.mode == api.LaunchManaged && m.form.send.hasDraft() {
 		button = "create and send"
 	}
-	if m.form.agentLaunch != nil {
+	if m.form.agentLaunch != "" {
 		button = "check launch"
 	}
 	if m.field == formCreate {

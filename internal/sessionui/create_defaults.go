@@ -63,7 +63,7 @@ func (m *model) newThreadCWD() string {
 
 func (m *model) needsThreadDefaults() bool {
 	launch := m.form.launch
-	return launch.kind == fleetclient.LaunchAgent && m.form.retained == nil && m.form.agentLaunch == nil &&
+	return launch.kind == fleetclient.LaunchAgent && m.form.retained == nil && m.form.agentLaunch == "" &&
 		(launch.mode == api.LaunchManaged || launch.mode == "" && launch.profile == "")
 }
 

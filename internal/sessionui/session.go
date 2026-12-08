@@ -219,9 +219,6 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 	}
 	ctx, client, operation := m.ctx, m.client, m.status.operation
 	return func() tea.Msg {
-		if request.Operation == "start" && request.ID != "" {
-			return actionMsg{operation: operation, owner: owner, machine: machine, subject: subject, result: createAgent(ctx, client, request, subject)}
-		}
 		return actionMsg{operation: operation, owner: owner, machine: machine, subject: subject, result: client.Execute(ctx, request)}
 	}
 }
@@ -539,11 +536,6 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	}
 	if operation == "start" && result.OK {
 		created := result.Value.(fleetclient.StartResult)
-		if m.form.agentLaunch != nil && m.form.agentLaunch.ID == created.LaunchID &&
-			(created.Failure == nil || created.Creation == "not_sent") {
-			m.form.agentLaunch = nil
-			m.form.inspection = created.InspectionRef
-		}
 		if created.Failure != nil {
 			failure := *created.Failure
 			failure.Target = created.Target
