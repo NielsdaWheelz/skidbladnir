@@ -346,6 +346,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	}
 	var permit sessions.LifecycleLaunchPermit
 	var predecessor api.InstanceID
+	var nativeOriginal bool
 	if selected.shell != nil {
 		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, key.Incarnation, record.generation.String)
 		permit.Background = owner == backgroundLaunchOwner
@@ -362,11 +363,22 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	} else {
 		if selected.original != (api.OperationKey{}) {
 			previous, readErr := readLaunch(s.Store.db.QueryRowContext(ctx, selectLaunch, selected.original.Incarnation, selected.original.ID))
-			if readErr != nil || (previous.owner != owner && owner != backgroundLaunchOwner) || previous.instance == record.instance ||
+			if readErr != nil || previous.instance == record.instance ||
 				previous.phase != api.LaunchOpened && previous.phase != api.LaunchEnded && previous.phase != api.LaunchUnresolved {
 				return s.refuseReservation(ctx, key, record, selected.admission, "the exact predecessor launch is unavailable")
 			}
-			predecessor = previous.instance
+			if selected.options.RunAs.UsesSelectedLogin() && api.ValidEnrollment(owner) && api.ValidEnrollment(previous.owner) {
+				nativeOriginal, err = s.Store.isExactNativeSaved(ctx, selected.original, *selected.saved)
+				if err != nil {
+					return api.LifecycleLaunchReceipt{}, err
+				}
+			}
+			if !nativeOriginal {
+				if previous.owner != owner && owner != backgroundLaunchOwner {
+					return s.refuseReservation(ctx, key, record, selected.admission, "the exact predecessor launch is unavailable")
+				}
+				predecessor = previous.instance
+			}
 			selected.options.ResumeFrom = previous.generation.String
 			if selected.options.ResumeFrom == "" {
 				durable, err := launchReceipt(selected.original, previous)
@@ -407,7 +419,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 		return s.refuseReservation(ctx, key, record, selected.admission, "the source session changed or is closing")
 	}
 	if errors.Is(err, ErrWriterClaim) {
-		if selected.saved != nil && selected.admission == nil && (selected.original == (api.OperationKey{}) || predecessor != "") {
+		if selected.saved != nil && selected.admission == nil && (selected.original == (api.OperationKey{}) || predecessor != "" || nativeOriginal) {
 			receipt, err := s.reuseWriter(ctx, key, record, permit, selected.options, predecessor)
 			if !errors.Is(err, ErrWriterClaim) && !errors.Is(err, ErrFamilyPending) {
 				return receipt, err
