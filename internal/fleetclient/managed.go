@@ -154,7 +154,7 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		AdditionalDirectories: request.AdditionalDirectories,
 		TrustAdditionalDirs:   request.TrustAdditionalDirs,
 	}
-	if request.Interactive && request.Parent == nil && !request.Delegate {
+	if request.Interactive && request.Parent == nil && !request.Delegate && request.ForkFrom == nil {
 		body.RunAs = api.UseSelectedLogin()
 		if request.Conversation == nil && request.ResumeFrom == "" {
 			body.EnrollmentScope, body.ExpectedAccount = api.EnrollmentScope(request.ExpectedAccount), ""

@@ -139,7 +139,7 @@ func (r AgentLaunchRequest) ValidInterface() bool {
 	if r.RunAs.UsesSelectedLogin() && r.Conversation == nil && r.ExpectedAccount != "" {
 		return false
 	}
-	if r.RunAs.UsesSelectedLogin() && (r.Parent != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
+	if r.RunAs.UsesSelectedLogin() && (r.Parent != nil || r.ForkFrom != nil || r.Assignment != nil || r.DelegationModes != nil || r.DelegatedWorktree != nil ||
 		r.Interface != LaunchManaged && r.ResumeFrom == "") {
 		return false
 	}

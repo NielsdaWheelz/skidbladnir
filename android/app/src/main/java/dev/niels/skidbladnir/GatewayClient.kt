@@ -161,7 +161,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
     val choice = draft.launch as LaunchChoice.Agent
     val selected = draft.retained
     val fork = selected?.takeIf { draft.newWorktree }
-    val owner = choice.mode == LaunchMode.Managed && draft.parent == null
+    val owner = choice.mode == LaunchMode.Managed && draft.parent == null && fork == null
     val freshOwner = owner && selected == null
     return productJson.encodeToString(AgentLaunchRequest(
         mode = choice.mode.wire, sessionProtocol = if (choice.mode == LaunchMode.Managed) MANAGED_SESSION_PROTOCOL else "",

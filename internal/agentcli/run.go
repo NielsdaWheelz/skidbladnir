@@ -1195,7 +1195,7 @@ func parse(args []string) (command, error) {
 	request.ResumeFrom = values["--resume-from"]
 	if values.has("--use-selected-login") {
 		ownerStart := operation == "start" && request.ExpectedAccount == "" && !result.delegate &&
-			!values.has("--parent-ref") && (request.Interface == api.LaunchManaged || request.ResumeFrom != "")
+			!values.has("--parent-ref") && !values.has("--fork-from") && (request.Interface == api.LaunchManaged || request.ResumeFrom != "")
 		if !ownerStart && operation != "send" && operation != "answer" || request.Observe {
 			return result, invalid
 		}
