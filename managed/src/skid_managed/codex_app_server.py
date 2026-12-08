@@ -157,14 +157,12 @@ class ManagedCodexEndpoint(CodexUnixEndpoint):
     native_pid: int
     draining: asyncio.Event = field(default_factory=asyncio.Event, compare=False)
 
-    async def drain(self, *, explicit: bool = False) -> bool:
+    async def drain(self) -> bool:
         if not self.draining.is_set():
             if self.owner.returncode is not None:
                 return False
             self.draining.set()
             assert self.owner.stdin is not None
-            if explicit:
-                self.owner.stdin.write(b"x")
             self.owner.stdin.close()
         return await asyncio.shield(self.owner.wait()) == 0
 
@@ -634,13 +632,13 @@ class CodexAppServerClient:
             await asyncio.shield(self._close_task)
             raise
 
-    async def drain_managed(self, *, explicit: bool = False) -> bool:
+    async def drain_managed(self) -> bool:
         endpoint = self.config.endpoint
         if not isinstance(endpoint, ManagedCodexEndpoint):
             return False
         # On socket transports a single SIGHUP closes native turn admission and
         # waits for permits and running turns. Preserve the connection for approvals.
-        return await endpoint.drain(explicit=explicit)
+        return await endpoint.drain()
 
     @property
     def draining(self) -> bool:

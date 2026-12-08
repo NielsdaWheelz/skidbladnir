@@ -156,6 +156,8 @@ type CloseParticipant struct {
 type CloseEffectPhase string
 
 const (
+	// EffectPending is runtime evidence. The receipt exposes it as CloseClosing or MemberDispatching.
+	EffectPending    CloseEffectPhase = "pending"
 	EffectClosed     CloseEffectPhase = "closed"
 	EffectRefused    CloseEffectPhase = "refused"
 	EffectUnresolved CloseEffectPhase = "unresolved"

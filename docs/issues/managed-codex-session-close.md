@@ -1,8 +1,8 @@
 # codex can stop an unrelated process during shutdown
 
-the owner deferred the upstream fix and shutdown qualification beyond the prototype release. skid keeps its refusal before any operation that requires an unverified shutdown.
+the owner deferred the upstream fix and accepts the collateral risk for explicit selected close. the selected-close candidate still refuses operations that require a verified lossless retirement. it interrupts only the selected turn and asks its dedicated app-server to drain. it never stops a shared daemon. the dedicated owner waits for the actual child rather than forcing a kill after a fixed interval.
 
-on macbook with signed codex 0.174.0, skid returns `native_drain_unverified` before closing a managed codex session. codex retains a shutdown handle after a tool command finishes. the upstream report documents an unrelated process killed after macos reused the original process number. [pinned process owner](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/utils/pty/src/process.rs) · [upstream defect](https://github.com/openai/codex/issues/64711)
+the predecessor returned `native_drain_unverified` before closing a managed codex session on macbook with signed codex 0.174.0. codex retains a shutdown handle after a tool command finishes. the upstream report documents an unrelated process killed after macos reused the original process number. [pinned process owner](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/utils/pty/src/process.rs) · [upstream defect](https://github.com/openai/codex/issues/64711)
 
 an isolated one-profile grant proved ten no-turn sessions could close and leave their exact indexed rows in 315–344 ms. the grant was removed. the test protected the installed account and ran against a private gateway and private workers. see `~/.local/state/dev-server/evidence/skid-lifecycle-completion/retire-probe-exact` and `retire-red-medium`.
 

@@ -5,10 +5,43 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"golang.org/x/sync/singleflight"
 )
+
+// A slow managed leaf can outlive its caller. Only observe its original key.
+func (s *CloseService) reconcilePendingLeaves(ctx context.Context) error {
+	incarnation := s.store.Incarnation()
+	rows, err := s.store.db.QueryContext(ctx, `SELECT o.owner,o.id FROM operation o JOIN instance i ON i.id=o.instance
+		WHERE o.incarnation=? AND o.kind='close' AND o.executor=? AND o.phase IN ('closing','unresolved') AND i.kind='managed'
+		AND json_extract(CAST(o.request AS TEXT),'$.kind')='leaf'`,
+		incarnation, hostCloseExecutor)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type leaf struct{ owner, id string }
+	var pending []leaf
+	for rows.Next() {
+		var close leaf
+		if err := rows.Scan(&close.owner, &close.id); err != nil {
+			return err
+		}
+		pending = append(pending, close)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, close := range pending {
+		wait, cancel := context.WithTimeout(ctx, time.Second)
+		_, observeErr := s.Get(wait, close.owner, api.OperationKey{Incarnation: incarnation, ID: close.id})
+		cancel()
+		err = errors.Join(err, observeErr)
+	}
+	return err
+}
 
 // A fresh service after restart discovers confirmed root decisions from the store.
 func (s *CloseService) reconcileFamilies(ctx context.Context) error {
