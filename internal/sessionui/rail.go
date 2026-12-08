@@ -56,12 +56,12 @@ type closingVisit struct {
 	disconnect string
 }
 
-func (m *model) settleClosingVisit(proposal *branchDialog) {
+func (m *model) settleClosingVisit(proposal *branchDialog, retired []api.LiveTarget) {
 	match := m.rail.closing
 	if match == nil || match.proposal != proposal {
 		return
 	}
-	match.closed = match.visit.live != nil && slices.Contains(proposal.lifecycle.confirmed, *match.visit.live)
+	match.closed = match.visit.live != nil && slices.Contains(retired, *match.visit.live)
 	if match.disconnect != "" && !match.closed && m.status.operation == proposal.operation {
 		m.showVisitFailure(match.disconnect)
 	}

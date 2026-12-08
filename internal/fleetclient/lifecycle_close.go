@@ -16,15 +16,16 @@ type CloseSelection struct {
 	RecoverPlan bool           // An observer with only a key may read the root's plan.
 }
 
-// CloseReceipt is the checked client view. Only its proved targets may leave
-// the live view. Historical or terminal-only effects prove no conversation exit.
+// CloseReceipt keeps proved terminal exit separate from conversation exit.
 type CloseReceipt struct {
-	result api.LifecycleCloseResult
-	ended  []api.LiveTarget
+	result       api.LifecycleCloseResult
+	ended        []api.LiveTarget
+	terminalOnly []api.LiveTarget
 }
 
 func (r CloseReceipt) Result() api.LifecycleCloseResult { return r.result }
 func (r CloseReceipt) Ended() []api.LiveTarget          { return slices.Clone(r.ended) }
+func (r CloseReceipt) TerminalOnly() []api.LiveTarget   { return slices.Clone(r.terminalOnly) }
 func (r CloseReceipt) Complete() bool {
 	return r.result.Phase == api.CloseClosed && len(r.ended) != 0 && r.result.ParentCleanup == ""
 }
@@ -64,6 +65,11 @@ func validCloseEffect(e *api.CloseEffect, phase api.CloseEffectPhase, target api
 	return e == nil || phase == api.EffectUnresolved && e.Phase == phase
 }
 
+func terminalOnlyClose(e *api.CloseEffect, target api.LiveTarget) bool {
+	_, native := target.BindingTarget()
+	return native && e != nil && e.Phase == api.EffectUnresolved && e.Terminal == "outer_closed" && e.ExitProof != ""
+}
+
 func (s CloseSelection) CheckReceipt(r api.LifecycleCloseResult) (CloseReceipt, error) {
 	bad := Failed("invalid_close_receipt", "unknown").Error
 	if !s.Key.Valid() || !s.Target.Valid() || r.Root != s.Target.Address {
@@ -96,6 +102,8 @@ func (s CloseSelection) CheckReceipt(r api.LifecycleCloseResult) (CloseReceipt, 
 		}
 		if r.Phase == api.CloseClosed {
 			checked.ended = []api.LiveTarget{s.Target}
+		} else if r.Phase == api.CloseUnresolved && terminalOnlyClose(r.Effect, s.Target) {
+			checked.terminalOnly = []api.LiveTarget{s.Target}
 		}
 		return checked, nil
 	}
@@ -127,6 +135,8 @@ func (s CloseSelection) CheckReceipt(r api.LifecycleCloseResult) (CloseReceipt, 
 		}
 		if m.Phase == api.MemberClosed {
 			checked.ended = append(checked.ended, target)
+		} else if m.Phase == api.MemberUnresolved && terminalOnlyClose(m.Effect, target) {
+			checked.terminalOnly = append(checked.terminalOnly, target)
 		}
 	}
 	if r.Phase == api.CloseClosed && len(checked.ended) != len(s.Plan.Members) ||

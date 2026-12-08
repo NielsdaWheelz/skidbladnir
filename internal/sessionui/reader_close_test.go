@@ -152,12 +152,12 @@ func TestCloseReceiptOutlivesItsReader(t *testing.T) {
 	d.phase = closeSending
 	newer := m.status.begin()
 	m.status.finish(newer, statusReceipt{"copied"})
-	partial := &api.CloseEffect{Phase: "unresolved", Terminal: "outer_closed", Reason: "conversation_exit_unconfirmed"}
+	partial := &api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed"}
 	msg := closeFixtureReceipt(d, api.LifecycleCloseResult{Root: live.Address, Phase: "unresolved", Effect: partial})
 	m.onExactClose(msg)
 	m.onExactClose(msg)
 	if m.status.result() != (statusReceipt{"copied"}) || len(m.closeIssues()) != 1 ||
-		!strings.Contains(m.closeIssues()[0].(statusIssue).text, "terminal closed · conversation exit unconfirmed") {
+		!strings.Contains(m.closeIssues()[0].(statusIssue).text, "close unconfirmed") {
 		t.Fatal("an old or repeated receipt overwrote the current result or duplicated an issue")
 	}
 	m.status.begin()
