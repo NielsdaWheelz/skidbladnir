@@ -13,9 +13,17 @@ func QualifiedFirstInput(ctx context.Context, digest string) bool {
 	return err == nil && string(answer) == digest+"\n"
 }
 
+type FirstInputProof uint8
+
+const (
+	FirstInputPending FirstInputProof = iota
+	FirstInputAccepted
+	FirstInputConflict
+)
+
 // VerifyFirstInput observes stock's persisted root. A terminal write alone
 // never authorizes clearing the draft, even when its reply was successful.
-func VerifyFirstInput(ctx context.Context, home, thread, digest string) bool {
+func VerifyFirstInput(ctx context.Context, home, thread, digest string) FirstInputProof {
 	request, err := json.Marshal(struct {
 		Kind   string `json:"kind"`
 		Home   string `json:"home"`
@@ -23,14 +31,11 @@ func VerifyFirstInput(ctx context.Context, home, thread, digest string) bool {
 		SHA256 string `json:"briefSha256"`
 	}{"first-input", home, thread, digest})
 	if err != nil {
-		return false
+		return FirstInputPending
 	}
 	command := exec.CommandContext(ctx, "provider-runtime-agy-assignment")
 	command.Stdin = bytes.NewReader(request)
 	data, err := command.Output()
-	if err != nil {
-		return false
-	}
 	var response struct {
 		OK     bool
 		Result struct {
@@ -38,11 +43,19 @@ func VerifyFirstInput(ctx context.Context, home, thread, digest string) bool {
 			SHA256         string
 			StepIndex      *int
 		}
+		Error struct{ Code string }
 	}
-	if json.Unmarshal(data, &response) != nil || !response.OK || response.Result.StepIndex == nil {
-		return false
+	if json.Unmarshal(data, &response) != nil {
+		return FirstInputPending
 	}
-	return response.Result.ConversationID == thread && response.Result.SHA256 == digest && *response.Result.StepIndex == 0
+	if err == nil && response.OK && response.Result.StepIndex != nil && *response.Result.StepIndex == 0 &&
+		response.Result.ConversationID == thread && response.Result.SHA256 == digest {
+		return FirstInputAccepted
+	}
+	if response.Error.Code == "source_conflict" || response.Error.Code == "unsupported" {
+		return FirstInputConflict
+	}
+	return FirstInputPending
 }
 
 func (s Sample) StarterSubscriber() string {

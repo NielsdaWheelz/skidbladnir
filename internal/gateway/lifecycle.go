@@ -35,6 +35,8 @@ func (g *Gateway) registerLifecycleRoutes() {
 	g.routes.HandleFunc("GET /v2/instances/{instance}", g.lifecycleInstance)
 	g.routes.HandleFunc("GET /v2/instances/{instance}/terminal", g.openLifecycleTerminal)
 	g.routes.HandleFunc("POST /v2/instances/{instance}/review-pages", g.openLifecycleManagedView)
+	g.routes.HandleFunc("PUT /v2/instances/{instance}/native-first-inputs/{op}", g.nativeFirstInput)
+	g.routes.HandleFunc("GET /v2/instances/{instance}/native-first-inputs/{op}", g.nativeFirstInput)
 	g.routes.Handle("GET /v2/current", endpoint{HandlerFunc: g.readLifecycleCurrent, query: true})
 	g.routes.HandleFunc("GET /v2/current/watch", g.watchLifecycleCurrent)
 	g.routes.HandleFunc("PUT /v2/launches/{op}", g.lifecycleLaunch)

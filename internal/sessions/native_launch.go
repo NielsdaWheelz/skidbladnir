@@ -111,13 +111,14 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 		r.Profile, r.CWD, r.Model, r.Effort = original.Profile, original.CWD, original.Model, original.Effort
 	}
 	ti := TerminalInput{CWD: r.CWD, NativeProfile: r.Profile, ExpectedAccount: r.ExpectedAccount, Model: r.Model, Effort: r.Effort, Parent: r.Parent, Admission: r.Admission, Group: label}
+	ti.nativeFirstInput = r.FirstInputID != ""
 	if r.OptionalTmuxName != nil {
 		ti.OptionalTmuxName = *r.OptionalTmuxName
 	}
 	if r.Objective != nil {
 		ti.Objective = *r.Objective
 	}
-	input := createInput{TerminalInput: ti, nativeGeneration: id, launchPermit: permit}
+	input := createInput{TerminalInput: ti, nativeGeneration: id, launchPermit: permit, holdInput: ti.nativeFirstInput}
 	cwd, profile, err := m.validateCreate(input)
 	if err != nil {
 		return refuse(err.Error())
@@ -136,6 +137,11 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	command, err := m.nativeCommand(ctx, profile, ti)
 	if err != nil {
 		return refuse(err.Error())
+	}
+	if ti.nativeFirstInput {
+		// A shell child can be replaced without changing tmux's pane PID.
+		// This birth makes stock the root that the held input queue guards.
+		command = "exec " + command
 	}
 	var claim agentWriter
 	if c := r.Conversation; c != nil {
@@ -256,6 +262,7 @@ func (m *Manager) launchNative(ctx context.Context, r api.AgentLaunchRequest, b 
 	if claim.LaunchID != "" && profile.Provider == agentruntime.ProviderCodex {
 		command = "SKIDBLADNIR_CODEX_ROUTE_FILE=" + quoteLaunchArgument(m.birthPath(id)+".native-route") + " " + command
 	}
+	b.Receipt.FirstInputID = r.FirstInputID
 	if err := m.writeBirth(b); err != nil {
 		return b.Receipt, err
 	}
@@ -448,6 +455,19 @@ func (m *Manager) observeNativeBirth(ctx context.Context, b agentBirth, permit *
 		}
 	}
 	done := b
+	if b.Receipt.FirstInputID != "" {
+		if owner == nil {
+			owner, err = m.rawOwner(ctx, TerminalTargetFrom(*target), id)
+			if err != nil {
+				return b.Receipt
+			}
+		}
+		root, err := processinfo.Observe(processinfo.PID(owner.ShellPID))
+		if err != nil {
+			return b.Receipt
+		}
+		done.FirstInputRoot = &nativeFirstInputRoot{PID: root.PID, Start: root.StartIdentity}
+	}
 	done.Receipt.State, done.Receipt.Target = "created", target
 	done.Receipt.Open = &api.SessionOpen{Kind: "terminal", PaneID: target.PaneID, Generation: id}
 	if b.Conversation != nil && b.Provider == agentruntime.ProviderCodex.String() {

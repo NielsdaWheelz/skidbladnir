@@ -29,6 +29,7 @@ const (
 const soleSessionPane = "#{&&:#{==:#{session_windows},1},#{==:#{window_panes},1}}"
 
 type PaneTarget struct {
+	releaseInput     bool   // exact idempotent release may start from either input state
 	StoreIncarnation string // exact host authority required by a lifecycle effect
 	ScreenStamp      string // exact screen generation and input state observed before guarded send
 	Root             string // selected ordinary process, including its start time
@@ -192,6 +193,8 @@ func (client Client) write(ctx context.Context, target PaneTarget, branch string
 		// send-keys honors tmux copy mode and broadcasts when panes are synchronized.
 		// A pane control may only deliver these bytes to the selected running program.
 		condition = andFormatConditions([]string{condition, "#{==:#{pane_in_mode},0}", "#{==:#{pane_input_off},0}", "#{==:#{synchronize-panes},0}"})
+	} else if target.Generation != "" && !target.InputHeld && !target.releaseInput {
+		condition = andFormatConditions([]string{condition, "#{==:#{pane_input_off},0}"})
 	}
 	var output strings.Builder
 	command := client.command(ctx, nil, "if-shell", "-F", "-t", target.SessionID, condition, branch+" ; display-message -p -l '"+inputWrittenMarker+"'", target.refusal(inputUnavailableMarker))
