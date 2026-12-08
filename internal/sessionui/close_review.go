@@ -164,23 +164,28 @@ func reviewTerminalClose(ctx context.Context, client *fleetclient.Client, target
 		if err != nil {
 			return err
 		}
-		var lines []string
-		for _, text := range append([]string{view.title, closeConsequence}, view.members...) {
-			lines = append(lines, wrapped(text, max(1, columns-1))...)
+		width := max(1, columns-1)
+		lines := wrappedParagraphs([]string{view.title, closeConsequence}, width)
+		members := wrappedParagraphs(view.members, width)
+		hints := keyHintRows(width, "y close", "n cancel")
+		if len(lines)+len(members)+len(hints) > rows {
+			hints = keyHintRows(width, "y close", "n cancel", "↑↓ scroll")
 		}
-		page = max(1, rows-2)
-		offset = min(max(0, offset), max(0, len(lines)-page))
-		end := min(len(lines), offset+page)
-		hints := "y close · n cancel"
-		if (end < len(lines) || offset > 0) && columns >= 32 {
-			hints += " · ↑↓ scroll"
+		page = rows - len(lines) - len(hints)
+		if page > 0 {
+			offset = min(max(0, offset), max(0, len(members)-page))
+			lines = append(lines, members[offset:min(len(members), offset+page)]...)
+			lines = append(lines, hints...)
+		} else {
+			lines = wrapped("enlarge to review · n cancel", width)
+			lines = lines[:min(len(lines), max(0, rows))]
 		}
-		frame := ansi.CursorHomePosition + ansi.EraseEntireScreen + strings.Join(lines[offset:end], "\r\n") + "\r\n" + hints
+		frame := ansi.CursorHomePosition + ansi.EraseEntireScreen + strings.Join(lines, "\r\n")
 		n, err := io.WriteString(out, frame)
 		if err == nil && n != len(frame) {
 			err = io.ErrShortWrite
 		}
-		if err == nil && focused {
+		if err == nil && focused && page > 0 {
 			setGrant(question)
 		}
 		return err

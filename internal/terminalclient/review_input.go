@@ -287,7 +287,7 @@ func (r *ReviewInput) Read(ctx context.Context, tty *os.File, painted <-chan uin
 		if n == 0 {
 			// A lone escape inherited from work may still begin a paste.
 			if readHere && !r.blurred && r.fragment == r.question && bytes.Equal(r.keys.framing, []byte{0x1b}) && !time.Now().Before(r.keys.deadline) {
-				r.keys.flushFraming()
+				r.keys.expired()
 				emit(ReviewStroke{Question: r.fragment, Key: "esc"})
 			}
 			continue

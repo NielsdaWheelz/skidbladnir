@@ -49,10 +49,12 @@ type inputToken struct {
 }
 
 type visitKeys struct {
-	framing    []byte
-	deadline   time.Time
-	pasting    bool
-	pasteMatch int
+	framing          []byte
+	deadline         time.Time
+	pasting          bool
+	pasteMatch       int
+	pasteStartMatch  int  // opener bytes already emitted after the escape timer
+	suppressedEscape bool // a command consumed the ambiguous first escape
 }
 
 func (k *visitKeys) flushFraming() []byte {
@@ -64,6 +66,9 @@ func (k *visitKeys) flushFraming() []byte {
 
 func (k *visitKeys) expired() inputToken {
 	wire := k.flushFraming()
+	if len(wire) > 0 && bytes.HasPrefix([]byte(pasteStart), wire) {
+		k.pasteStartMatch = len(wire)
+	}
 	if len(wire) == 1 && wire[0] == ansi.ESC {
 		return inputToken{keyPress, compositor.NavEscape, wire}
 	}
@@ -73,7 +78,9 @@ func (k *visitKeys) expired() inputToken {
 	return inputToken{terminalData, otherKey, wire}
 }
 
-func (k *visitKeys) incomplete() bool { return k.pasting || len(k.framing) != 0 }
+func (k *visitKeys) incomplete() bool {
+	return k.pasting || k.pasteStartMatch != 0 || len(k.framing) != 0
+}
 
 // An incomplete event acquired by a different owner retains that owner even
 // when drawing the next frame took longer than the normal escape timeout.
@@ -101,7 +108,38 @@ func (k *visitKeys) scan(input []byte, now time.Time, stop func(inputToken) bool
 	}
 	for len(input) != 0 {
 		var token inputToken
-		if k.pasting {
+		if k.pasteStartMatch != 0 {
+			// The ambiguous prefix already reached its owner on time. Recognize
+			// the rest without replaying it or interpreting paste as keys.
+			n := 0
+			for n < len(input) && k.pasteStartMatch < len(pasteStart) && input[n] == pasteStart[k.pasteStartMatch] {
+				n++
+				k.pasteStartMatch++
+			}
+			token = inputToken{terminalData, otherKey, input[:n]}
+			matched := k.pasteStartMatch
+			if matched == len(pasteStart) {
+				k.pasting, k.pasteStartMatch, token.kind = true, 0, bracketedPaste
+			} else if n < len(input) {
+				k.pasteStartMatch = 0
+			}
+			if k.suppressedEscape {
+				// Hold the possible continuation until we know whether the
+				// escape belonged to a paste or was an ordinary consumed key.
+				token.wire = nil
+				if k.pasting {
+					token.wire = []byte(pasteStart)
+				} else if k.pasteStartMatch == 0 {
+					token.wire = []byte(pasteStart[1:matched])
+				}
+				k.suppressedEscape = k.pasteStartMatch != 0
+			}
+			input = input[n:]
+			if stop(token) {
+				return input
+			}
+			continue
+		} else if k.pasting {
 			n := 0
 			for n < len(input) && k.pasting {
 				b := input[n]

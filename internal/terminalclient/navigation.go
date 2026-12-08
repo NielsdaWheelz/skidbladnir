@@ -164,6 +164,8 @@ func (s *stageNavigation) read(keys *visitKeys, data []byte, expired bool, forwa
 		}
 		if s.paired(token, send) {
 			out = append(out, token.wire...)
+		} else if token.key == compositor.NavEscape && keys.pasteStartMatch == 1 {
+			keys.suppressedEscape = true
 		}
 		if command != 0 {
 			if err = forward(out); err == nil {
