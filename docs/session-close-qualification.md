@@ -20,3 +20,11 @@ run tlc on each module and its cfg. for negative runs, use `SessionCloseWeak.cfg
 4. keep clients paused until all hosts advertise `lifecycle/4` and the relevant workers advertise `managed-session/4`. update the desktop binary, phone and unattended clients. verify an obsolete client cannot mutate. resume after same-host and cross-host fixture closes pass. do not record an unknown historical effect as a success to get through the window.
 
 if a host still has an old shared writer without scoped provider exit, keep the window gated on that host. the exact blocker belongs in its release evidence, not a parallel close path.
+
+## qualification status
+
+held for release. macbook passed the go suite, android build and lint, and the managed unit and socket journeys on the corrected candidate. the follow-up reran the managed suite after removing two redundant durable writes. the scoped cli probe counted one put and an exact-key get only after a dropped reply. the restart and receipt races passed with independent stores and deterministic provider fixtures. these are not a physical android run, installed-build relaunch, or a full cross-host fleet rehearsal.
+
+stock managed codex closed the selected session with a live sibling, but missed the strict warm budget in every measured trial. opaque native ownership is still open. other aliases, stock pending approvals, exact reopen, handset controls and maintenance activation still require live evidence. the temporary probes are retained until those gates pass. [latency](issues/session-close-warm-budget.md) · [native ownership](issues/native-session-close-ownership.md)
+
+the replaced desktop translation shrank from 292 to 137 physical lines on the broader equivalent scope. the host slice grew from 2,429 to 2,552 and moved family orchestration off both clients. the selected-close implementation is net negative overall, but misses the fivefold reduction. the wire has explicit state tags with proof checks at the clients. it is not a complete set of sealed variants in every language.
