@@ -27,7 +27,7 @@ func (c *Client) DraftInputTarget(ctx context.Context, ref Reference, choice api
 	}
 	target := page.Target
 	if target == nil || !managedTargetMatches(ref, *target) || target.Thread != binding.Conversation ||
-		target.Account != binding.Account || choice.Profile != "" && target.Profile != choice.Profile ||
+		target.Account != binding.Account.Scope() || choice.Profile != "" && target.Profile != choice.Profile ||
 		choice.ExpectedAccount != "" && target.Account != choice.ExpectedAccount &&
 			(!choice.RunAs.UsesSelectedLogin() || target.Foreground.Provider != "Antigravity") {
 		return api.ReviewTarget{}, "", Failed("ReviewStale", "not_sent").Error

@@ -137,7 +137,7 @@ func (p *passageView) runOutputShell(request api.ReviewShellRun) tea.Cmd {
 	}
 	caps := *p.browser.peers[peer].LifecycleAuthority
 	b, managed := source.Binding.(api.ManagedBinding)
-	if !source.Valid() || !managed || b.Epoch != request.Epoch || b.Conversation != request.Target.Thread || b.Account != request.Target.Account || caps.Host != source.Address.Host || caps.Enrollment != source.Address.Enrollment {
+	if !source.Valid() || !managed || b.Epoch != request.Epoch || b.Conversation != request.Target.Thread || b.Account.Scope() != request.Target.Account || caps.Host != source.Address.Host || caps.Enrollment != source.Address.Enrollment {
 		p.fail("command source changed · reopen the live conversation")
 		return nil
 	}

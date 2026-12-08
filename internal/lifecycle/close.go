@@ -315,7 +315,7 @@ func closeProvider(ctx context.Context, tx *sql.Tx, t api.LiveTarget) (string, e
 		return "", nil
 	}
 	var provider string
-	err := tx.QueryRowContext(ctx, "SELECT provider FROM writer_claim WHERE instance=? AND account=? AND conversation=?", t.Address.Instance, b.Account, b.Conversation).Scan(&provider)
+	err := tx.QueryRowContext(ctx, "SELECT provider FROM writer_claim WHERE instance=? AND account=? AND conversation=?", t.Address.Instance, b.Account.Scope(), b.Conversation).Scan(&provider)
 	return provider, err
 }
 
@@ -336,7 +336,7 @@ func (s *CloseService) observeEffect(ctx context.Context, key api.OperationKey, 
 	}
 	var provider string
 	if b, ok := target.Binding.(api.ManagedBinding); ok {
-		err := s.Store.db.QueryRowContext(ctx, "SELECT provider FROM writer_claim WHERE instance=? AND account=? AND conversation=?", target.Address.Instance, b.Account, b.Conversation).Scan(&provider)
+		err := s.Store.db.QueryRowContext(ctx, "SELECT provider FROM writer_claim WHERE instance=? AND account=? AND conversation=?", target.Address.Instance, b.Account.Scope(), b.Conversation).Scan(&provider)
 		if err != nil {
 			return api.CloseEffect{}, false
 		}

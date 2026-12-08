@@ -78,7 +78,7 @@ func (m *Manager) MatchLifecycleWriter(ctx context.Context, p LifecycleLaunchPer
 	var open api.SessionOpen
 	switch b := binding.(type) {
 	case api.ManagedBinding:
-		if mode != api.LaunchManaged || w.Socket == "" || b.Conversation != c.Thread || b.Account != c.Account {
+		if mode != api.LaunchManaged || w.Socket == "" || b.Conversation != c.Thread || b.Account.Scope() != c.Account {
 			return receipt, errWriterUnavailable
 		}
 		open = api.SessionOpen{Kind: "managed", Target: w.Target}

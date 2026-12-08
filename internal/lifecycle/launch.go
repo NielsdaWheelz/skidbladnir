@@ -353,7 +353,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 			if binding, managed := selected.source.Binding.(api.ManagedBinding); managed {
 				var writer api.ReviewConversation
 				writer, err = s.Store.Writer(ctx, selected.source.Address.Instance)
-				if err == nil && (writer.Account != binding.Account || writer.Thread != binding.Conversation) {
+				if err == nil && (writer.Account != binding.Account.Scope() || writer.Thread != binding.Conversation) {
 					err = ErrBinding
 				}
 				permit.SourceProvider = writer.Provider

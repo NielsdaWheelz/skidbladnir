@@ -104,7 +104,7 @@ func (m *Manager) CloseTarget(ctx context.Context, key api.OperationKey, t api.L
 		if provider == "" {
 			return api.CloseEffect{Phase: "refused", Reason: "writer_unverified"}
 		}
-		conversation := api.AgentConversation{Provider: provider, Account: b.Account, Thread: b.Conversation}
+		conversation := api.AgentConversation{Provider: provider, Account: b.Account.Scope(), Thread: b.Conversation}
 		w, err := m.readWriter(conversation)
 		if err != nil || w.Target == nil || w.Target.ConversationID != b.Conversation {
 			return api.CloseEffect{Phase: "refused", Reason: "writer_changed"}
@@ -219,7 +219,7 @@ func (m *Manager) ObserveCloseTarget(ctx context.Context, key api.OperationKey, 
 		if provider == "" {
 			return api.CloseEffect{}, false
 		}
-		w, err := m.readWriter(api.AgentConversation{Provider: provider, Account: b.Account, Thread: b.Conversation})
+		w, err := m.readWriter(api.AgentConversation{Provider: provider, Account: b.Account.Scope(), Thread: b.Conversation})
 		if err != nil || w.PID <= 0 || w.Start == "" {
 			return api.CloseEffect{}, false
 		}

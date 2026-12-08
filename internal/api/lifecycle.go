@@ -92,9 +92,9 @@ type ImportedBinding struct {
 }
 
 type ManagedBinding struct {
-	Conversation string `json:"conversation" required:"true"`
-	Account      string `json:"account" required:"true"`
-	Epoch        string `json:"epoch" required:"true"`
+	Conversation string         `json:"conversation" required:"true"`
+	Account      AccountBinding `json:"account" required:"true"`
+	Epoch        string         `json:"epoch" required:"true"`
 }
 
 func (OwnedBinding) sessionBinding()    {}
@@ -140,7 +140,7 @@ func validBinding(binding SessionBinding) bool {
 		pid, birth, ok := strings.Cut(b.Birth, ".")
 		return ok && validNativeBinding(b.Server, b.Session, b.Pane) && digits(pid) && digits(birth) && pid[0] != '0' && birth[0] != '0'
 	case ManagedBinding:
-		return ValidUUID(b.Conversation) && validLifecycleField(b.Account) && ValidUUID(b.Epoch)
+		return ValidUUID(b.Conversation) && b.Account.valid() && ValidUUID(b.Epoch)
 	default:
 		return false
 	}

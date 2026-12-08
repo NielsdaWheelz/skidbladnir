@@ -77,7 +77,7 @@ func (g *Gateway) putReviewAside(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			source, err := g.lifecycle.ManageTarget(ctx, from.Target.Thread)
-			expected := api.ManagedBinding{Conversation: from.Target.Thread, Account: from.Target.Account, Epoch: from.Epoch}
+			expected := api.ManagedBinding{Conversation: from.Target.Thread, Account: api.BoundSubscriber(from.Target.Account), Epoch: from.Epoch}
 			if err != nil || source.Binding != expected || lifecycleSessionRef(source) != setup.Supervisor {
 				reviewError(w, review.ErrStale)
 				return

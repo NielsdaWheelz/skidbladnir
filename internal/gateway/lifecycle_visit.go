@@ -139,7 +139,7 @@ func (g *Gateway) openLifecycleManagedView(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	conversation, err := g.lifecycle.Writer(r.Context(), target.Address.Instance)
-	if err != nil || conversation.Thread != binding.Conversation || conversation.Account != binding.Account ||
+	if err != nil || conversation.Thread != binding.Conversation || conversation.Account != binding.Account.Scope() ||
 		input.Conversation != nil && (!input.Conversation.MatchesAccount(conversation.Provider, conversation.Account) ||
 			input.Conversation.Thread != conversation.Thread) {
 		reviewError(w, review.ErrStale)
@@ -151,7 +151,7 @@ func (g *Gateway) openLifecycleManagedView(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	actor, err := g.agents.ReviewTarget(g.machine.String(), session)
-	if err != nil || actor.Account != binding.Account || actor.Thread != binding.Conversation {
+	if err != nil || actor.Account != binding.Account.Scope() || actor.Thread != binding.Conversation {
 		reviewError(w, review.ErrStale)
 		return
 	}

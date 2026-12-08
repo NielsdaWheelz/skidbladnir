@@ -283,7 +283,17 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 	if e != nil || string(after) != string(marker) || aliasErr != nil || last != native {
 		return unresolved("writer journal changed during adoption")
 	}
-	return LegacyLaunchProof{Phase: "active", Conversation: w.Conversation, Socket: w.Socket, Generation: w.LaunchID, Boot: w.Boot, PID: w.PID, Start: w.Start, Binding: api.ManagedBinding{Conversation: w.Conversation.Thread, Account: w.Conversation.Account, Epoch: live.Epoch}, NativeThread: native, Evidence: "matching boot, pid/start, peer, journal generation, account, thread and epoch"}
+	account := api.BoundSubscriber(w.Conversation.Account)
+	if provider == agentruntime.ProviderAntigravity {
+		birth, err := m.readBirth(w.birthID())
+		if err != nil || birth.Settings == nil || !birth.matchesConversation(w.Conversation) {
+			return unresolved("agy writer has no verified account requirement")
+		}
+		if birth.Settings.ActiveAntigravity {
+			account = api.BoundOwnerHome(w.Conversation.Account)
+		}
+	}
+	return LegacyLaunchProof{Phase: "active", Conversation: w.Conversation, Socket: w.Socket, Generation: w.LaunchID, Boot: w.Boot, PID: w.PID, Start: w.Start, Binding: api.ManagedBinding{Conversation: w.Conversation.Thread, Account: account, Epoch: live.Epoch}, NativeThread: native, Evidence: "matching boot, pid/start, peer, journal generation, account, thread and epoch"}
 }
 
 func (m *Manager) legacyWorkerNativeThread(w agentWriter) (string, error) {

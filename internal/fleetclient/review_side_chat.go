@@ -148,7 +148,7 @@ func sideChatResult(ref Reference, request Request, child api.ReviewAsideChild, 
 			return failure
 		}
 		if live := child.Live; live != nil {
-			if live.Address.Host != ref.Machine || live.Binding != (api.ManagedBinding{Conversation: ready.Thread, Account: ready.Account, Epoch: child.ReadyEpoch}) {
+			if live.Address.Host != ref.Machine || live.Binding != (api.ManagedBinding{Conversation: ready.Thread, Account: api.BoundSubscriber(ready.Account), Epoch: child.ReadyEpoch}) {
 				return failure
 			}
 			var err error

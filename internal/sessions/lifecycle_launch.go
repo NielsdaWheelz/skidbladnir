@@ -437,7 +437,7 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 		return result, errWriterUnavailable
 	}
 	birth, err := m.readBirth(permit.Generation)
-	if err != nil || birth.Conversation == nil || birth.Conversation.Thread != receipt.Target.ConversationID {
+	if err != nil || birth.Settings == nil || birth.Conversation == nil || birth.Conversation.Thread != receipt.Target.ConversationID {
 		return result, errWriterUnavailable
 	}
 	expected := permit.Generation
@@ -472,7 +472,11 @@ func (m *Manager) lifecycleAgentResult(ctx context.Context, permit LifecycleLaun
 		permit.Conversation == nil || *permit.Conversation != held.Conversation || (permit.NativeThread != "" && permit.NativeThread != witness.NativeThread) {
 		return result, errWriterUnavailable
 	}
-	result.Binding = api.ManagedBinding{Conversation: witness.Thread, Account: witness.Account, Epoch: witness.Epoch}
+	account := api.BoundSubscriber(witness.Account)
+	if birth.Settings.ActiveAntigravity {
+		account = api.BoundOwnerHome(witness.Account)
+	}
+	result.Binding = api.ManagedBinding{Conversation: witness.Thread, Account: account, Epoch: witness.Epoch}
 	result.NativeThread = witness.NativeThread
 	return result, nil
 }

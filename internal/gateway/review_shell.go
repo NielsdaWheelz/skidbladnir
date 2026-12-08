@@ -40,7 +40,7 @@ func (g *Gateway) reviewedShell(w http.ResponseWriter, r *http.Request) {
 	run := q.Run
 	b := run.Block
 	source, managed := q.Source.Binding.(api.ManagedBinding)
-	if !q.Source.Valid() || !managed || source.Epoch != run.Epoch || source.Account != run.Target.Account || source.Conversation != run.Target.Thread ||
+	if !q.Source.Valid() || !managed || source.Epoch != run.Epoch || source.Account.Scope() != run.Target.Account || source.Conversation != run.Target.Thread ||
 		q.Source.Address.Host != run.Target.Session.Machine || !api.ValidSHA256(b.ID) || !api.ValidReviewWorkID(b.Turn) || !api.ValidReviewWorkID(b.Item) || !validDiffWorkspace(b.Checkout) || b.Command == "" {
 		writeError(w, errorInvalidRequest)
 		return
@@ -63,7 +63,7 @@ func (g *Gateway) CheckShellOffer(ctx context.Context, q api.ReviewedShell) erro
 	if err != nil {
 		return err
 	}
-	if c.Thread != b.Conversation || c.Account != b.Account || q.Run.Epoch != b.Epoch {
+	if c.Thread != b.Conversation || c.Account != b.Account.Scope() || q.Run.Epoch != b.Epoch {
 		return lifecycle.ErrShellOfferChanged
 	}
 	session, err := g.sessions.ResolveLifecycleManaged(ctx, c)

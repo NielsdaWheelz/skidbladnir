@@ -51,7 +51,7 @@ func (client *Client) ReviewLivePage(ctx context.Context, target api.LiveTarget,
 		return Failed("protocol_error", "not_sent").Error
 	}
 	if page.Epoch != binding.Epoch || page.Conversation == nil || page.Conversation.Thread != binding.Conversation ||
-		page.Conversation.Account != binding.Account || page.Session != (api.SessionRef{Machine: target.Address.Host, ConversationID: binding.Conversation}) {
+		page.Conversation.Account != binding.Account.Scope() || page.Session != (api.SessionRef{Machine: target.Address.Host, ConversationID: binding.Conversation}) {
 		return Failed("SessionIdentityMismatch", "not_sent").Error
 	}
 	return nil

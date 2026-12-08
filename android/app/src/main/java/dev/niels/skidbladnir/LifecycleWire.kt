@@ -3,7 +3,9 @@ package dev.niels.skidbladnir
 import java.nio.charset.CharacterCodingException
 import java.time.Instant
 import java.util.Base64
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonClassDiscriminator
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -56,6 +58,44 @@ private fun validLifecycleField(value: String) =
     init { require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(instance)) }
 }
 
+private val accountScope = Regex("[0-9a-f]{64}")
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+internal sealed interface LifecycleAccount {
+    val scope: String
+
+    @Serializable data class SubscriberValue(val scope: String) {
+        init { require(accountScope.matches(scope)) }
+    }
+    @Serializable data class OwnerHomeValue(val homeScope: String, val observed: ObservedSubscriber) {
+        init { require(accountScope.matches(homeScope)) }
+    }
+
+    @Serializable @SerialName("subscriber")
+    data class Subscriber(val value: SubscriberValue) : LifecycleAccount {
+        override val scope get() = value.scope
+    }
+    @Serializable @SerialName("ownerHome")
+    data class OwnerHome(val value: OwnerHomeValue) : LifecycleAccount {
+        override val scope get() = value.homeScope
+    }
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("kind")
+internal sealed interface ObservedSubscriber {
+    @Serializable data object Empty
+    @Serializable data class VerifiedValue(val scope: String, val tier: String) {
+        init { require(accountScope.matches(scope) && validLifecycleField(tier)) }
+    }
+
+    @Serializable @SerialName("unverified") data class Unverified(val value: Empty) : ObservedSubscriber
+    @Serializable @SerialName("verified") data class Verified(val value: VerifiedValue) : ObservedSubscriber
+}
+
 @Serializable(with = LifecycleBindingSerializer::class)
 internal sealed interface LifecycleBinding {
     @Serializable data class Owned(val server: String, val session: String, val pane: String, val generation: String) : LifecycleBinding {
@@ -64,8 +104,11 @@ internal sealed interface LifecycleBinding {
     @Serializable data class Imported(val server: String, val session: String, val pane: String, val birth: String) : LifecycleBinding {
         init { require(nativeBinding(server, session, pane) && processBirth.matches(birth)) }
     }
-    @Serializable data class Managed(val conversation: String, val account: String, val epoch: String) : LifecycleBinding {
-        init { require(uuid.matches(conversation) && validLifecycleField(account) && uuid.matches(epoch)) }
+    @Serializable data class Managed(
+        val conversation: String, @SerialName("account") val accountBinding: LifecycleAccount, val epoch: String,
+    ) : LifecycleBinding {
+        init { require(uuid.matches(conversation) && uuid.matches(epoch)) }
+        val account: String get() = accountBinding.scope
     }
 }
 

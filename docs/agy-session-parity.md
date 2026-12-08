@@ -20,7 +20,7 @@ acceptance covers macbook, dev-server, desktop and the physical s22. huawei rejo
 
 ## waivers for this pr
 
-the owner deferred three acceptance gates for this pr. each issue keeps its original resolution criteria.
+the owner deferred three acceptance gates for this pr. each issue keeps its original resolution criteria. the owner also waived the fivefold reduction target where it would compromise clarity or correctness. report the actual change in size.
 
 | deferred gate | behavior in this pr |
 |---|---|

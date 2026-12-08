@@ -16,7 +16,7 @@ func closeFixture(t *testing.T, label string) (model, fleetclient.Row, api.LiveT
 	conversation := api.NewUUID()
 	target := api.LiveTarget{
 		Address: api.LiveAddress{Host: host, Enrollment: enrollment, Instance: api.InstanceID(api.NewUUID())},
-		Binding: api.ManagedBinding{Conversation: conversation, Account: strings.Repeat("3", 64), Epoch: api.NewUUID()},
+		Binding: api.ManagedBinding{Conversation: conversation, Account: api.BoundSubscriber(strings.Repeat("3", 64)), Epoch: api.NewUUID()},
 	}
 	row := fleetclient.Row{Label: label, Available: true, Session: fleetclient.Session{
 		Ref:  fleetclient.Ref{Reference: fleetclient.Reference{Machine: host, ConversationID: conversation}},
@@ -114,7 +114,7 @@ func TestBrowserCloseConfirmsOnlyTheSelectedWriter(t *testing.T) {
 			case "descendants":
 				child := root
 				child.Address.Instance = api.InstanceID(api.NewUUID())
-				child.Binding = api.ManagedBinding{Conversation: api.NewUUID(), Account: strings.Repeat("3", 64), Epoch: api.NewUUID()}
+				child.Binding = api.ManagedBinding{Conversation: api.NewUUID(), Account: api.BoundSubscriber(strings.Repeat("3", 64)), Epoch: api.NewUUID()}
 				m.peers[0].Sessions[0].Name = row.Session.Name
 				plan := &api.ClosePlan{ID: d.lifecycle.key.ID, Members: []api.CloseMember{{Target: root, Name: row.Session.Name}, {Target: child, Name: "child"}}}
 				if cmd := m.onExactClose(exactCloseMsg{dialog: d, result: api.LifecycleCloseResult{Phase: "needs_confirmation", Plan: plan}}); cmd != nil || m.busy || m.fold.branch != d {

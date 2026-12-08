@@ -60,7 +60,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, con
 		}
 		if managed, ok := permit.Source.Binding.(api.ManagedBinding); ok {
 			actor, err := manager.ResolveLifecycleManaged(ctx, api.ReviewConversation{
-				Provider: permit.SourceProvider, Account: managed.Account, Thread: managed.Conversation,
+				Provider: permit.SourceProvider, Account: managed.Account.Scope(), Thread: managed.Conversation,
 			})
 			if err != nil {
 				return ObservedSession{}, err

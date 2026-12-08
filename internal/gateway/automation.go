@@ -86,7 +86,7 @@ func (g *Gateway) scheduledTarget(ctx context.Context, t api.Target, scope autom
 		return api.ReviewTarget{}, empty, review.ErrStale
 	}
 	live, err := g.lifecycle.ManageTarget(ctx, controls.Thread)
-	if err != nil || live.Binding != (api.ManagedBinding{Conversation: controls.Thread, Account: target.Account, Epoch: controls.Epoch}) {
+	if err != nil || live.Binding != (api.ManagedBinding{Conversation: controls.Thread, Account: api.BoundSubscriber(target.Account), Epoch: controls.Epoch}) {
 		return api.ReviewTarget{}, empty, review.ErrStale
 	}
 	target.Thread = controls.Thread
@@ -160,10 +160,10 @@ func (g *Gateway) launchScheduledDestination(ctx context.Context, key api.Operat
 		return api.ReviewTarget{}, managedworker.Response{}, review.ErrDeliveryUnknown
 	}
 	binding, ok := birth.Target.Binding.(api.ManagedBinding)
-	if !ok || (scope.Thread != "" && scope.Thread != binding.Conversation) || (scope.Account != "" && scope.Account != binding.Account) {
+	if !ok || (scope.Thread != "" && scope.Thread != binding.Conversation) || (scope.Account != "" && scope.Account != binding.Account.Scope()) {
 		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
 	}
-	scope.Thread, scope.Account = binding.Conversation, binding.Account
+	scope.Thread, scope.Account = binding.Conversation, binding.Account.Scope()
 	current, err := g.lifecycle.Target(ctx, birth.Target.Address.Instance)
 	if err != nil || current != *birth.Target {
 		return api.ReviewTarget{}, managedworker.Response{}, review.ErrStale
