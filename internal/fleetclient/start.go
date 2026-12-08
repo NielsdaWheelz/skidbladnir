@@ -33,7 +33,8 @@ func (client *Client) startTerminal(ctx context.Context, request Request) Result
 		command.Placement = &a
 	}
 	receipt, err := client.PutLifecycleLaunch(ctx, caps, key, command)
-	result := StartResult{Machine: host, LaunchID: key.String(), Creation: "unknown", Prompt: "not_requested"}
+	selected, _ := client.peerByMachine(host)
+	result := StartResult{Machine: host, Label: selected.Label, LaunchID: key.String(), Creation: "unknown", Prompt: "not_requested"}
 	if err != nil {
 		result.Failure = reviewFailure(err).Error
 		return success(result)

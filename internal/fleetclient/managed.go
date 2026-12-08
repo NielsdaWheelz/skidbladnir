@@ -186,7 +186,7 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 		exact := resolved.ref.SessionRef()
 		request.Parent = &exact
 	}
-	if request.Assignment == nil && request.Parent == nil && request.ParentHandle == "" && !request.Delegate {
+	if (request.Assignment == nil || request.Assignment.Parent == nil) && request.Parent == nil && request.ParentHandle == "" && !request.Delegate {
 		return client.launchIndependent(ctx, host, request.ID, request.AgentLaunch(), request.Observe)
 	}
 	return client.launchSelected(ctx, host, request.ID, request.AgentLaunch(), request.Observe)

@@ -2002,8 +2002,8 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			fmt.Fprint(stdout, "; provider acceptance unconfirmed")
 		}
 		fmt.Fprintln(stdout)
-		if value.Handle != "" {
-			fmt.Fprintf(stdout, "enter with: skid enter %s --machine %s\n", value.Handle, machineArgument(value.Label))
+		if strings.HasPrefix(value.Handle, "s2.") {
+			fmt.Fprintf(stdout, "enter with: skid enter --ref %s\n", value.Handle)
 		}
 		if !value.InspectionRef.IsZero() {
 			fmt.Fprintf(stdout, "inspect terminal with: skid enter --ref %s\n", value.InspectionRef.Encode())
