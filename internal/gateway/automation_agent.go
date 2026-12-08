@@ -89,7 +89,7 @@ func (g *Gateway) interruptWorkflowAgent(ctx context.Context, turn stepTurn) (st
 	if e != nil || owner.Provider != r.Target.Foreground.Provider || owner.Profile != r.Target.Profile || owner.Account != r.Target.Account {
 		return "", review.ErrStale
 	}
-	target, c, e := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(r.Target), ThreadMode: "continue", LaunchID: api.WorkflowID("stop-visit", turn.TurnID)})
+	target, c, e := g.resumeWorkflow(ctx, api.WorkflowID("stop-visit", turn.TurnID), scheduleScope(r.Target))
 	if e != nil {
 		return "", e
 	}
@@ -211,7 +211,11 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, 
 	} else if !errors.Is(e, review.ErrMissing) {
 		return nil, e
 	}
-	task := automation.Task{ID: in.Key, LaunchID: launch, InputID: id, ThreadMode: "continue"}
+	key, err := g.launches.BackgroundKey(ctx, launch)
+	if err != nil {
+		return nil, err
+	}
+	task := automation.Task{ID: in.Key, Launch: key, InputID: id, ThreadMode: "continue"}
 	if in.Thread != "" {
 		if in.Launch != nil {
 			return nil, errors.New("a continued thread keeps its launch settings")

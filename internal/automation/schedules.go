@@ -54,15 +54,16 @@ func (t Timing) Next(now time.Time) time.Time {
 }
 
 type Task struct {
-	ID, Title, Prompt, ThreadMode           string
-	Scope                                   Scope
-	Timing                                  Timing
-	Enabled, AwaitingOutcome                bool
-	NextAt, LastAt, RetryAt                 time.Time
-	LastState, LastError, InputID, LaunchID string
-	LastThread                              string
-	PendingInputs                           []string
-	Count                                   int
+	ID, Title, Prompt, ThreadMode string
+	Scope                         Scope
+	Timing                        Timing
+	Enabled, AwaitingOutcome      bool
+	NextAt, LastAt, RetryAt       time.Time
+	LastState, LastError, InputID string
+	Launch                        api.OperationKey
+	LastThread                    string
+	PendingInputs                 []string
+	Count                         int
 }
 
 type Receipt struct{ Digest, NativeID, InputID, State, Reason, Operation, Target string }
@@ -71,13 +72,14 @@ type document struct {
 	Effects map[string]Receipt
 }
 type Store struct {
-	path    string
-	mu      sync.Mutex
-	changed chan struct{}
+	path        string
+	incarnation api.StoreIncarnation
+	mu          sync.Mutex
+	changed     chan struct{}
 }
 
-func New(root string) *Store {
-	return &Store{path: filepath.Join(root, "scheduled-tasks.json"), changed: make(chan struct{})}
+func New(root string, incarnation api.StoreIncarnation) *Store {
+	return &Store{path: filepath.Join(root, "scheduled-tasks.json"), incarnation: incarnation, changed: make(chan struct{})}
 }
 
 func (s *Store) read() (document, error) {
@@ -323,7 +325,7 @@ func (s *Store) Apply(scope Scope, ownsCurrent bool, id, digest string, action a
 		if len(action.Arguments) != 0 {
 			return Receipt{}, nil, ErrInvalid
 		}
-		t.start(now)
+		t.start(now, s.incarnation)
 		dispatch = &t
 	case "schedule.delete":
 		if len(action.Arguments) != 0 {
@@ -344,13 +346,13 @@ func (s *Store) Apply(scope Scope, ownsCurrent bool, id, digest string, action a
 	d.Effects[id] = r
 	return r, dispatch, s.write(d)
 }
-func (t *Task) start(now time.Time) {
+func (t *Task) start(now time.Time, incarnation api.StoreIncarnation) {
 	t.LastState = "running"
 	t.AwaitingOutcome = false
 	t.LastError = ""
 	t.LastAt = now
 	t.InputID = api.NewUUID()
-	t.LaunchID = api.NewUUID()
+	t.Launch = api.OperationKey{Incarnation: incarnation, ID: api.NewUUID()}
 	t.Count++
 }
 
@@ -406,7 +408,7 @@ func (s *Store) BeginDue(old Task, now time.Time, pending []string) (*Task, erro
 	case len(pending) != 0 && t.ThreadMode == "continue" && t.Timing.RunAt.IsZero():
 		t.LastError = "previous occurrence still queued"
 	default:
-		t.start(now)
+		t.start(now, s.incarnation)
 		d.Tasks[t.ID] = t
 		return &t, s.write(d)
 	}

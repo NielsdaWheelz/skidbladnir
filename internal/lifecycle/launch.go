@@ -153,7 +153,7 @@ func (s LaunchService) reserve(ctx context.Context, owner string, key api.Operat
 		}
 		r = launchRecord{owner: owner, instance: api.InstanceID(api.NewUUID()), phase: api.LaunchReserved, request: request}
 		r.generation = sql.NullString{String: string(r.instance), Valid: true}
-		if selectLaunchOptions.options.DelegationModes != nil {
+		if selectLaunchOptions.options.DelegationModes != nil || owner == backgroundLaunchOwner {
 			r.generation.String = key.ID
 		}
 		if assignment := selectLaunchOptions.options.Assignment; assignment != nil {
@@ -275,7 +275,7 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	} else {
 		if selected.original != (api.OperationKey{}) {
 			previous, readErr := readLaunch(s.Store.db.QueryRowContext(ctx, selectLaunch, selected.original.Incarnation, selected.original.ID))
-			if readErr != nil || previous.owner != owner || previous.instance == record.instance ||
+			if readErr != nil || (previous.owner != owner && owner != backgroundLaunchOwner) || previous.instance == record.instance ||
 				previous.phase != api.LaunchOpened && previous.phase != api.LaunchEnded && previous.phase != api.LaunchUnresolved {
 				return s.refuseReservation(ctx, key, record, selected.admission, "the exact predecessor launch is unavailable")
 			}
@@ -307,6 +307,7 @@ func (s LaunchService) Put(ctx context.Context, owner, assignmentCaller string, 
 	}
 	permit.Admission = selected.admission
 	permit.TrustOperation = key.ID
+	permit.Background = owner == backgroundLaunchOwner
 	if selected.options.Assignment != nil {
 		permit.AssignmentCaller = assignmentCaller
 	}

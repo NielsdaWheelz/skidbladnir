@@ -70,9 +70,18 @@ func (g *Gateway) resumeAtReset(ctx context.Context, c sessions.UsageRecoveryCan
 		// Exact reopen verifies the native identity and original launch settings.
 		// A later writer that also exited gets a distinct birth under the same arm.
 		owner.Thread = c.Native
-		request := api.AgentLaunchRequest{LaunchProtocol: api.AgentLaunchProtocol, SessionProtocol: api.ManagedSessionProtocol, Conversation: &owner, ResumeFrom: source}
-		id := api.WorkflowID("usage reset visit", c.RequestID+"/"+source)
-		target, controls, err = g.launchAutomationDestination(ctx, id, request, scope)
+		prior, err := g.launches.PriorBirth(ctx, source)
+		if err != nil {
+			return err
+		}
+		key, err := g.launches.BackgroundKey(ctx, api.WorkflowID("usage reset visit", c.RequestID+"/"+source))
+		if err != nil {
+			return err
+		}
+		host := g.lifecycle.Capabilities()
+		target, controls, err = g.launchScheduledDestination(ctx, key, api.ExactResumeCreate{
+			Prior: prior, Expected: api.SavedAddress{Host: host.Host, Enrollment: host.Enrollment, Conversation: owner},
+		}, scope)
 		if err != nil {
 			return err
 		}

@@ -20,6 +20,7 @@ import (
 // Persist the permit in the same transaction that arms dispatch. A managed
 // permit needs only its generation. A terminal permit pins the effect server.
 type LifecycleLaunchPermit struct {
+	Background       bool                   `json:"background,omitempty"`
 	TrustOperation   string                 `json:"trustOperation,omitempty"`
 	AssignmentCaller string                 `json:"assignmentCaller,omitempty"`
 	Generation       string                 `json:"generation"`
@@ -274,7 +275,10 @@ func (m *Manager) CreateLifecycleAgent(ctx context.Context, permit LifecycleLaun
 	if err != nil {
 		return LifecycleAgentResult{}, err
 	}
-	receipt, err := m.launchAgent(ctx, permit.Generation, request, label, "", "", nil, "", "", nil, true, &permit)
+	if permit.Background && request.Interactive {
+		return LifecycleAgentResult{}, ErrAgentLaunchProtocol
+	}
+	receipt, err := m.launchAgent(ctx, permit.Generation, request, label, "", "", nil, "", "", nil, !permit.Background, &permit)
 	if err != nil {
 		return LifecycleAgentResult{Receipt: receipt}, err
 	}

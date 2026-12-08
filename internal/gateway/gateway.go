@@ -95,6 +95,10 @@ type endpoint struct {
 func New(config Config) *Gateway {
 	dirs, _ := appdir.All()
 	managedLibexec := filepath.Join(dirs.Data, "current", "managed", "libexec")
+	var incarnation api.StoreIncarnation
+	if config.Lifecycle != nil {
+		incarnation = config.Lifecycle.Incarnation()
+	}
 	gateway := &Gateway{
 		lifecycle:        config.Lifecycle,
 		pullWatchChanged: make(chan struct{}, 1),
@@ -103,7 +107,7 @@ func New(config Config) *Gateway {
 		workdir:          config.Workdir,
 		checkout:         config.Checkout,
 		reviews:          review.New(config.StateDir, config.Machine.String(), managedLibexec),
-		schedules:        automation.New(config.StateDir),
+		schedules:        automation.New(config.StateDir, incarnation),
 		pressure:         config.Pressure,
 		fleet:            config.Fleet,
 		notifications:    config.Notifications,

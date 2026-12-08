@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
@@ -497,7 +496,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		}
 	}
 	if t.State == "returning" {
-		target, c, err := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(t.Parent), ThreadMode: "continue", LaunchID: api.WorkflowID("delegated parent visit", t.ID)})
+		target, c, err := g.resumeWorkflow(ctx, api.WorkflowID("delegated parent visit", t.ID), scheduleScope(t.Parent))
 		if err != nil {
 			return err
 		}

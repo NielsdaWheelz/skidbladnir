@@ -680,11 +680,6 @@ func (manager *Manager) LaunchAgent(ctx context.Context, id string, request api.
 	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "", nil, true, nil)
 }
 
-// Scheduled runs keep the settings selected when their task was admitted.
-func (manager *Manager) LaunchScheduledAgent(ctx context.Context, id string, request api.AgentLaunchRequest) (api.AgentLaunchReceipt, error) {
-	return manager.launchAgent(ctx, id, request, group.Label{}, "", "", nil, "", "", nil, false, nil)
-}
-
 // Both kinds of aside have an independent birth and independent first input.
 func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.ReviewAsideSetup, from *api.ReviewSideChatFrom, native string) (api.AgentLaunchReceipt, error) {
 	name := "ask-" + id
