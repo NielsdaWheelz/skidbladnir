@@ -47,27 +47,42 @@ type acquiredInput struct {
 }
 
 type leasedTTY struct {
-	tty   *readerTerminal
-	lease uint64
+	tty      *readerTerminal
+	lease    uint64
+	overflow []byte
 }
 
-func (input leasedTTY) Read(b []byte) (int, error) {
+func (input *leasedTTY) Read(b []byte) (int, error) {
 	t := input.tty
 	t.inputMu.RLock()
 	defer t.inputMu.RUnlock()
 	if t.source == nil || t.lease != input.lease {
 		return 0, cancelreader.ErrCanceled
 	}
+	if len(input.overflow) != 0 {
+		n := copy(b, input.overflow)
+		input.overflow = input.overflow[n:]
+		return n, nil
+	}
 	for {
 		n, err := t.source.Read(b)
 		if n == 0 {
 			return n, err
 		}
+		data := b[:n]
 		if t.reviewTail != nil {
-			n = copy(b, t.reviewTail(b[:n]))
+			data = t.reviewTail(data)
 		}
-		if n > 0 || err != nil {
-			t.reviewInput.Track(b[:n])
+		if len(data) > 0 || err != nil {
+			// Track the entire acquired read now, including a trailing fragment
+			// the old decoder might never receive after this lease is retired.
+			t.reviewInput.Track(data)
+			n = copy(b, data)
+			if n < len(data) {
+				// The filter restored a retained literal prefix, so data has
+				// its own allocation rather than aliasing the caller's buffer.
+				input.overflow = data[n:]
+			}
 			return n, err
 		}
 	}
@@ -77,7 +92,7 @@ func (t *readerTerminal) startInput() {
 	ctx, cancel := context.WithCancel(t.ctx)
 	t.stopInput = cancel
 	lease := t.lease
-	reader := uv.NewTerminalReader(leasedTTY{t, lease}, os.Getenv("TERM"))
+	reader := uv.NewTerminalReader(&leasedTTY{tty: t, lease: lease}, os.Getenv("TERM"))
 	events := make(chan uv.Event)
 	go func() {
 		defer close(events)
