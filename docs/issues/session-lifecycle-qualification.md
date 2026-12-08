@@ -8,6 +8,7 @@ the branch is an implementation checkpoint. the 400 ms release gate applies to m
 | macbook cli | ten ordinary shell starts and exact closes through the command dispatcher. maxima 86.9 ms for start and 42.9 ms for close. |
 | macbook desktop compositor | ten consecutive key-to-first-draw samples, median 69.1 ms and maximum 87.4 ms. exact input reached the selected pane. each run used one terminal websocket and zero predecessor inventory calls. |
 | macbook native close | ten authenticated samples through row removal, median 45.5 ms and maximum 54.9 ms. used live owned panes, raw processes and a seeded exact store binding. |
+| macbook real managed codex | one authenticated, zero-turn launch reached an openable receipt in 2,971 ms. first host receipt at 653 ms. the exact review page took 5.5 ms. close refused before effect in 10.4 ms with `native_drain_unverified`; this installed provider image lacks a qualified retirement contract. |
 | android | compiled kotlin transport passed seven loopback requests, including a lost close reply observed by the same key. physical rendering and touch-to-frame timing are pending. the handset was absent at the final device check. |
 | formal models | ten guarded configurations passed in a detached rehearsal. sixteen checked-in weakened configurations produced counterexamples. the design evidence also covers four generated weakenings. |
 
