@@ -57,8 +57,21 @@ func (r *ReviewInput) ReturnToWork() func([]byte) []byte {
 		if !discard {
 			return data
 		}
-		tail := r.keys.scanOwned(data, func(inputToken) bool { return !r.keys.pasting })
+		var literal []byte
+		lateOpener := r.keys.suppressedEscape
+		tail := r.keys.scanOwned(data, func(token inputToken) bool {
+			if lateOpener && r.keys.pasteStartMatch != 0 {
+				return false
+			}
+			if lateOpener && token.kind == terminalData {
+				literal = token.wire
+			}
+			return !r.keys.pasting
+		})
 		discard = r.keys.incomplete()
+		if len(literal) != 0 {
+			return append(literal, tail...)
+		}
 		return tail
 	}
 }
@@ -72,6 +85,7 @@ func (r *ReviewInput) Track(data []byte) { r.acquire(data, 0, true, nil) }
 func (r *ReviewInput) EscapeHandled() {
 	if bytes.Equal(r.keys.framing, []byte{0x1b}) {
 		_ = r.keys.expired()
+		r.keys.suppressedEscape = true
 	}
 }
 
