@@ -46,7 +46,7 @@ counts describe the latest accepted observations across the adopted roster. a ro
 
 ## the managed reader
 
-[one desktop frame](../desktop-frame.md) supersedes the reader's checkout and family shelf. cut 1 deletes that shelf and the title's parent link. the shared browser sidebar will bring family links back in cut 5. standalone entry remains chat-only at every width, with selections available on demand.
+[one desktop frame](../desktop-frame.md) supersedes the reader's checkout and family shelf. the shared browser sidebar shows the current chat's family. standalone entry remains chat-only at every width, with selections available on demand and no family controls.
 
 the chat's `← <previous reader>` is a history link, not a parent link. back restores the prior reading position, selections, drafts and focus. settle edit and delivery replies on the reader that issued them, including when another session is visible. navigation never submits or retries a message. [reader returns](../../internal/sessionui/reader.go) · [editor settlement](../../internal/sessionui/passages_editor.go)
 

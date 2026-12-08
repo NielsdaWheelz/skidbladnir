@@ -1,6 +1,6 @@
 # one desktop frame
 
-baseline `8af510ab`. design only; no code has changed. reviewed once adversarially; its findings are folded in. applies to the desktop browser and every session it shows. supersedes the movable shelf in [pane navigation](desktop-pane-navigation.md), "the managed reader" in [family sidebar](issues/session-family-sidebar.md), and the reader clauses of [architecture §11](architecture.md) and [design language §17](design-language.md). excludes gateway, storage, phone, cli verbs, the shell drawer and the chat's own transcript.
+baseline `8af510ab`. applies to the desktop browser and every session it shows. supersedes the movable shelf in [pane navigation](desktop-pane-navigation.md), "the managed reader" in [family sidebar](issues/session-family-sidebar.md), and the reader clauses of [architecture §11](architecture.md) and [design language §17](design-language.md). excludes gateway, storage, phone, cli verbs, the shell drawer and the chat's own transcript.
 
 a chat (managed session) and a terminal (native session) get the same window: list left, session in the middle, checkout right, status and keys below. today a chat takes the whole window and redraws poorer copies of its neighbours: three files where a terminal shows twelve, no committed or pushed sections, no commit, push or pr. the cause is one early decision. the reader was built as a full-window program with its own layout, hit map, sidebar, checkout reader and focus model. this cut makes it a **tenant of the middle** and deletes the copies.
 
@@ -76,11 +76,11 @@ the chat keeps its transcript, composer, diff, pickers, drawer, drafts, history 
 
 ```go
 // tenant is what the stage shows. sealed: *visit or *passageView.
-type tenant interface{ shown() shownKey }
-func (m *model) tenant() tenant // nil is the table. the only place layout asks which kind.
+type tenant interface{ tenantKey() shownKey }
+// model.tenant is nil at the table. layout uses compositor.State.Stage.
 
 type keysOwner uint8 // keysList, keysTenant, keysNavigation
-func (m *model) keys() keysOwner
+func (m *model) keysOwner() keysOwner
 
 // stagePaint is one flushed frame of a chat. pointer answers for this frame
 // even while a later layout is pending. all coordinates are the stage's.
@@ -90,10 +90,10 @@ type stagePaint struct {
 	pointer func(tea.MouseMsg) tea.Cmd
 }
 func (p *passageView) paint(width, height int) stagePaint
-func (p *passageView) keysLine(width int) line // laid out at the window's width
+func (p *passageView) keysLine(width, issues int) line // at window width
 
 // none held: the zero value. rows carry pointerSelection targets. focused is -1 without the keys.
-func (p *passageView) selections() (section sideSection, focused int)
+func (p *passageView) selections(hasKeys bool, width int) (section sideSection, focused int)
 
 func (m *model) sideLines(height int, section sideSection, focused int) []line
 func (s *side) owe() // the tenant says its folder may have changed
@@ -101,7 +101,7 @@ func (s *side) owe() // the tenant says its folder may have changed
 
 - **paint.** `window` composes each body row as list line, divider, stage cells, divider, sidebar line. stage cells are blank under a terminal and `rows[y-top]` padded to the stage width under a chat. chrome and tenant paint separately: hit-testing (`currentPointer`) repaints chrome only, and a pointer motion the stage has not captured reuses the last `stagePaint`.
 - **size.** a chat is sized to the stage; its open diff is sized to the window. `readRail` holds the list at 28 columns whenever a tenant is shown. standalone has no tabs and no chrome: its stage is the whole body from row 0.
-- **keys.** `keys()` is navigation while navigating; else tmux's active pane for a terminal and `!rail.listKeys` for a chat. the bit is set by what gives the list the keys beside a terminal (revealing a family count; a list form or fold opened by pointer or navigation) and cleared by enter on the shown row, a press in the stage, and that form closing. every read of `rail.state.StageKeys` that decides paint or routing becomes `keys()`: the selected-row lip and shown-row mark (`layout.go`), divider, quieting, tab bar and keys row (`view.go`), `keyHints` (`keys.go`), `ownsStatusKeys` (`status_sources.go`), fold handling (`pane_input.go`). the reads that drive tmux stay. `updateReader` forwards a key to the chat only when `keys()` is the tenant's.
+- **keys.** `keysOwner()` gives an active modal its keys, then navigation, then the tmux active pane for a terminal or the chat's list-focus bit. revealing a family count or opening a list form gives the list the keys. enter on the shown row, a press in the stage, and the form closing return them. paint and dispatch use the same owner. the reads that drive tmux stay.
 - **pointer.** events in the stage, or captured by a press that began there, reach `stagePaint.pointer` and the chat translated by `(-left, -top)`. everything else is the frame's. the frame sets one mouse mode.
 - **sidebar.** `side` keys its lane by `shownKey`, so a chat rebound to a new writer under the same reference is fenced as a new pane generation is. `sideCheckout` keeps its pane and ssh/mosh guards for a terminal; a chat needs its exact listed reference. the chat's lane call sites (turn finished, workspace changed, diff closed, first size) become `owe()`.
 - **click** gains `pointerSelection` (jump, after checking the chat and id are current; it may land in another chat). pane navigation then finds selection rows as ordinary sidebar spans, so `navShelf` and `navCitation` go and `navTarget` has one variant.
@@ -134,7 +134,9 @@ the kind of tenant is one sum, today spread over two nullable pointers (`rail.vi
 - **capture closes.** every press is released to the region that took it.
 - **sidebar follows.** the sidebar's report, family and verbs name the shown key; a late reply for another is fenced.
 
-**model.** cut 0 writes `docs/models/DesktopFrame.tla` over tenant, keys, focus, held count, width class, drawer, press and a pending checkout reply, with a weak configuration that drops the focus floor and must fail `focus visible`. `PaneNavigation` and `PaneRoute` re-run unchanged. the fit rules (`held visible`, rule 5's seven rows, one painter per cell) are geometric: a table-driven test over sizes proves them, not tlc. **nothing here has been model-checked yet**: this host has no java, and on 2026-12-08 the mac was on the tailnet but its ssh timed out. the check waits for it.
+**model.** [desktop frame](models/DesktopFrame.tla) checks tenant, keys, focus, held count, size, occlusion, press and a pending checkout reply. the finite strong model exhausted 5,448,600 distinct states. the weak configuration dropped the focus floor and violated `FocusVisible` at depth five. the unchanged `PaneNavigation` and `PaneRoute` models passed. the geometric cases remain with the in-process fit test and the real compositor journeys. model results cover the modeled transitions, not the implementation by themselves.
+
+the frame keeps remembered selection focus separate from effective input. resize, hiding, a drawer or a modal can suspend that input without changing the remembered row. closing the cover restores it when the stage fits. ordinary tenant-owned async operations may still settle on a hidden chat. stale presses may cancel their original gesture but cannot act on a new binding.
 
 ## cuts
 
@@ -149,7 +151,7 @@ one code chain, each cut a pr that leaves main working. in parallel and touching
 | 4 | **the sidebar follows the tenant.** lane keyed by `shownKey`; `sideLines` takes a section; `owe()`. no visible change beside a terminal. | `side.go`, `side_pane.go`, `side_actions.go`, `pointer.go`, `session.go`, `status_sources.go`, `inventory.go` | the selections section: heading, row, focus mark, overflow, monochrome |
 | 5 | **the frame hosts the chat.** the cutover, and the largest: `tenant()`, `keys()` and the bit; the `visit != nil && Live` gates; stage sizing; `window` splice; pointer translation; motion reuse; frame-owned status and keys rows; selections in the sidebar and the narrow panel; `pointerSelection`; diff and resolve by tenant; the chat's minimum. | `view.go`, `layout.go`, `rail.go`, `reader.go`, `keys.go`, `status_sources.go`, `session.go`, `side.go`, `side_actions.go`, `pointer.go`, `pane_paint.go`, `pane_input.go`, `pane_opening.go`, `passages_paint.go`, `passages_view.go`, `passage_region.go`, `passages_reading.go` | the narrow panel; a chat's sidebar reasons and empty states; the too-small notice |
 | 6 | **one tenant field.** fold `rail.visit` and `managed` into the sum. | the files holding their 56 + 82 references | none |
-| 7 | **one hints grammar** (optional; strike to shrink scope). the chat's hint strings become ranked `key` values drawn by the browser's hint painter. | `passages_paint.go`, `passages_status.go` | every chat state's keys, ranked for truncation |
+| 7 | **not taken.** frame-owned placement and pointer spans are shared. the chat still supplies its own contextual hint wording and truncation order. | none | none |
 
 each superseded doc is amended in the cut that makes it false: pane navigation and family sidebar in cut 1, architecture and design language in cut 5. cut 5 cannot be split without a transitional fork, which the hard cut forbids.
 
@@ -170,9 +172,11 @@ each superseded doc is amended in the cut that makes it false: pane navigation a
 
 **green.** all journeys pass. input to frame stays under 400 ms for a keystroke in a 2,000-row chat at 200×60, pointer motion across that window, a tab switch between chat and terminal, and a resize across 162. `scripts/check` passes. tlc exhausts `DesktopFrame`; its weak configuration fails.
 
-**refactor, then delete.** cuts 6 and 7, then remove the journeys. these greps reach zero: `familyShelf` (81 today), `shelf(X|Y|Rows|First)` (44), the chat's `git*` lane fields (39), `navShelf|navCitation` (11), `terminalLent`. each pr reports lines and `m.managed` references (82) before and after. kept: the model, and one table-driven fit test with no i/o.
+**refactor, then delete.** use the single tenant of cut 6, then remove the journeys after green. these greps reach zero: `familyShelf`, `shelf(X|Y|Rows|First)`, the chat's `git*` lane fields, `navShelf|navCitation`, and `terminalLent`. kept: the model and one table-driven fit test with no i/o.
 
 **evidence.** run on `macbook` with dev-server's `scripts/rehearse-worktree`. store captures outside scratch, reopen and hash them, report check and cleanup separately.
+
+the model evidence is in `~/.local/state/dev-server/evidence/desktop-frame-model-11aab3a1` on macbook. the baseline structural red is in `desktop-frame-baseline-8af510ab-r5`. code revision `eb5d3d46` passed the session ui and compositor tests and `scripts/check verify all` in `desktop-frame-check-eb5d3d46`. its check log and receipt were reopened and hashed, and the detached checkout was removed. the retained fit test checks the seven-row selection floor and cell boundaries at 109, 110, 161, 162 and 200 columns.
 
 **established by reading.** a chat's worker reports working and idle (`internal/agentcontrol/managed.go`), so the sidebar's own refresh and resolve settlement hold for it. a row with an ssh or mosh connection has no agent (`internal/sessions/manager.go`), so it is never a chat. **not established:** whether a press on a terminal's stage returns its keys; the tmux build is custom and its root bindings are unbound. a chat's press in the stage is defined here. a terminal keeps whatever it does today.
 
@@ -188,7 +192,7 @@ each superseded doc is amended in the cut that makes it false: pane navigation a
 - between cuts 1 and 5 a chat on main has no checkout or family rows.
 - three approved specs are amended within weeks of approval.
 - the cutover is one large pr.
-- **5× is not reached.** unmeasured estimate: 1,200–1,400 lines deleted and 300–400 added, of 46,537 in `internal/sessionui`. two sidebars become one; the package shrinks by about two percent. 5× needs the reader's 21,096 lines questioned, which is other work.
+- **5× is not reached.** the implemented `internal/sessionui` diff adds 1,421 lines and removes 1,930, including the retained fit test. two sidebars become one. a fivefold cut to the package would require reworking the reader itself.
 - the chat's back-pointer to the browser (`p.browser`, 125 references) survives. the construction cycle is smaller, not gone.
 - the kept fit test departs from "delete the tests". strike it if unwanted.
 
