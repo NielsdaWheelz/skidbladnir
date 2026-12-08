@@ -116,7 +116,7 @@ func (p *passageView) preparePromptHistory(msg tea.Msg) bool {
 		if h.draft != nil {
 			switch k {
 			case "enter", "tab":
-				return p.adoptPromptHistory(h.draft, h.caret)
+				return true // Dispatch adopts only a key with an effect.
 			case "delete", "backspace", "shift+enter":
 				return true // replaceEditor adopts only a successful replacement.
 			}
@@ -190,8 +190,7 @@ func (p *passageView) movePrompt(vertical int) tea.Cmd {
 	_, caret := p.editorText()
 	type position struct{ row, column int }
 	var stops []position
-	_, width := p.composerFrame()
-	p.layoutComposer(width, 0, func(row, column int) {
+	p.layoutComposer(p.textW-2, 0, func(row, column int) {
 		stops = append(stops, position{row, column})
 	})
 	if *caret < 0 || *caret >= len(stops) {

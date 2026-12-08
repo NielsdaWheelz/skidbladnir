@@ -1057,6 +1057,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if p.local.Switch != nil && key.String() != "ctrl+g" && key.String() != "ctrl+f" {
+		switch key.String() {
+		case "enter", "tab", "alt+c":
+			return nil
+		}
 		if key.Text == "/" && p.focus == passageEditor && !p.note && p.child == nil && p.answer == nil && len(p.switchChoices) == 0 && passageDraftSize(p.local.Draft) == 0 && len(p.local.MainThreads) == 0 {
 			return p.openCommands()
 		}

@@ -773,9 +773,10 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 	}
 	req := event.req
 	note := req.Scope == "note"
-	if p.child != nil || p.note != note || p.deliveryArm != p.freshArm() || p.latest.Target == nil || *p.latest.Target != req.Target ||
-		req.CompactBeforeSend != p.compactBeforeSend() ||
-		p.latest.Epoch != req.Epoch || p.latest.CurrentRoot != req.ObservedRoot || !p.attachmentsFit(req.Mode, event.files) ||
+	contract, ready := p.composerContract().(contractReady)
+	if !ready || !contract.stillDelivers(req.Mode, req.CompactBeforeSend) ||
+		p.note != note || p.deliveryArm != p.freshArm() || p.latest.Target == nil || *p.latest.Target != req.Target ||
+		p.latest.Epoch != req.Epoch || p.latest.CurrentRoot != req.ObservedRoot ||
 		!slices.Equal(*p.composerAttachments(note), event.files) ||
 		note && (!slices.EqualFunc(p.local.Note, req.Segments, passageSameSegment) ||
 			!slices.Equal(matchingThreadReferences(p.local.Note, p.local.NoteThreads), req.ThreadReferences)) ||
@@ -784,13 +785,6 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 		p.fail("conversation or draft changed during upload · send again")
 		discardCopies()
 		return nil
-	}
-	for _, file := range event.files {
-		if err := file.stashUsable(p.latest.EnvironmentID, time.Now()); err != nil {
-			p.fail(err.Error())
-			discardCopies()
-			return nil
-		}
 	}
 	files := p.composerAttachments(note)
 	*files = event.staged
