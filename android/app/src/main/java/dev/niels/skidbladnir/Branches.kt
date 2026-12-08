@@ -190,9 +190,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             ?: when (val scoped = GatewayClient.observeSession(credential(ref.machine), target, generation)) {
                 is GatewayResult.Success -> scoped.value
                 is GatewayResult.Failure -> {
-                    val failure = scoped.failure as? GatewayFailure.Api
-                    if (failure?.code != ApiErrorCode.InvalidRequest || failure.httpStatus != 400 && failure.httpStatus != 404)
-                        throw BranchFailure(scoped.failure)
+                    if (!scoped.failure.missingSessionObservation()) throw BranchFailure(scoped.failure)
                     legacy.getOrPut(ref.machine) { checkWriter(ref.machine) }.sessions.singleOrNull { it.lifetime(ref.machine) == ref }
                 }
             }
@@ -283,9 +281,12 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         if (!observe) {
             var reserving = false
             try {
-                GatewayClient.checkAgentLaunch(destination, choice.mode).requireSuccess()
-                val inventory = GatewayClient.listSessions(destination).requireSuccess()
-                if (inventory.machine.handle != machine || inventory.profiles.none { choice in it.launches }) {
+                val support = GatewayClient.checkAgentLaunch(destination, choice.mode).requireSuccess()
+                val profiles = support.profiles ?: GatewayClient.listSessions(destination).requireSuccess().let {
+                    if (it.machine.handle != machine) refuse("the machine identity changed.")
+                    it.profiles
+                }
+                if (profiles.none { choice in it.launches }) {
                     refuse("The execution host no longer offers this interface for the selected profile.")
                 }
                 if (parent != null) {
@@ -359,12 +360,22 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                 }
                 complete(child)
             }
-            val inventory = GatewayClient.listSessions(destination).requireSuccess()
-            if (inventory.machine.handle != machine) return unknown()
-            val session = inventory.sessions.singleOrNull {
-                it.lifetime(machine) == child &&
-                    it.activePaneId == target.paneId && it.managed == (choice.mode == LaunchMode.Managed && refusal == null)
-            } ?: return unknown()
+            val generation = receipt.open?.takeIf { it.kind == "terminal" }?.let {
+                if (it.paneId != target.paneId || it.generation == null) return unknown()
+                it.generation
+            }
+            val session = when (val scoped = GatewayClient.observeSession(destination, target, generation)) {
+                is GatewayResult.Success -> scoped.value
+                is GatewayResult.Failure -> {
+                    if (!scoped.failure.missingSessionObservation()) return unknown()
+                    val inventory = GatewayClient.listSessions(destination).requireSuccess()
+                    if (inventory.machine.handle != machine) return unknown()
+                    inventory.sessions.singleOrNull { it.lifetime(machine) == child } ?: return unknown()
+                }
+            }
+            if (session.lifetime(machine) != child || session.activePaneId != target.paneId ||
+                session.open.target?.root != target.root || session.managed != (choice.mode == LaunchMode.Managed && refusal == null) ||
+                generation != null && session.closeGeneration(target.paneId) != generation) return unknown()
             GatewayResult.Success(CreatedChild(session, refusal = refusal))
         } catch (_: BranchFailure) {
             unknown()

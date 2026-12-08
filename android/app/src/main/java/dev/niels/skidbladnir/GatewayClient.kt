@@ -69,6 +69,9 @@ internal fun gatewayFailureMessage(failure: GatewayFailure): String = when (fail
     GatewayFailure.Transport -> "Could not reach this machine over your Tailnet."
 }
 
+internal fun GatewayFailure.missingSessionObservation(): Boolean =
+    this is GatewayFailure.Api && code == ApiErrorCode.InvalidRequest && (httpStatus == 400 || httpStatus == 404)
+
 internal fun gatewayRefusedBeforeDispatch(failure: GatewayFailure): Boolean =
     failure is GatewayFailure.Api && failure.dispatch == MutationDispatch.NotSent
 
@@ -210,6 +213,7 @@ internal const val AGENT_LAUNCH_PROTOCOL = "agent-launch/1"
 
 @Serializable internal data class AgentLaunchSupport(
     val gateway: String, val agentLaunch: String? = null, val managedGateway: String? = null, val managedWorker: String? = null,
+    val profiles: List<ProfileChoice>? = null,
 )
 
 internal fun agentLaunchUpgrade(label: String) = "Update Skid on the execution host ($label) before starting an agent."
@@ -367,7 +371,7 @@ internal object GatewayClient {
         201, ::decodeCreatedSession,
     )
 
-    suspend fun checkAgentLaunch(credential: MachineCredential, mode: LaunchMode): GatewayResult<Unit> {
+    suspend fun checkAgentLaunch(credential: MachineCredential, mode: LaunchMode): GatewayResult<AgentLaunchSupport> {
         val result = call(credential, "GET", listOf("v1", "passage-protocol"), null, 200,
             { productJson.decodeFromString<AgentLaunchSupport>(it).also { support -> require(support.gateway.isNotBlank()) } })
         val label = credential.machine.label.text
@@ -376,7 +380,7 @@ internal object GatewayClient {
                 if (result.value.agentLaunch != AGENT_LAUNCH_PROTOCOL) return GatewayResult.Failure(gatewayApiFailure(
                     "AgentLaunchProtocolMismatch", agentLaunchUpgrade(label), MutationDispatch.NotSent))
                 if (mode == LaunchMode.Native || (result.value.managedGateway == MANAGED_SESSION_PROTOCOL &&
-                    result.value.managedWorker == MANAGED_SESSION_PROTOCOL)) return GatewayResult.Success(Unit)
+                    result.value.managedWorker == MANAGED_SESSION_PROTOCOL)) return result
             }
             is GatewayResult.Failure -> when (val failure = result.failure) {
                 GatewayFailure.Transport -> return GatewayResult.Failure(GatewayFailure.Api(
