@@ -80,19 +80,17 @@ func (s *Store) isExactNativeSaved(ctx context.Context, prior api.OperationKey, 
 }
 
 func (s *Store) NativeSavedConversations(ctx context.Context, q sessions.NativeSavedQuery) ([]api.AgentConversationRow, error) {
-	var after int64
-	if !q.After.IsZero() {
-		after = q.After.UnixMilli()
-	}
+	after := q.After.UnixMilli()
+	withinMillisecond := q.After.Nanosecond()%int(time.Millisecond) != 0
 	rows, err := s.db.QueryContext(ctx, nativeSavedOrigins+`
 		AND f.saved_scope=? AND json_extract(CAST(o.request AS TEXT),'$.value.options.selection.profile.value.profileKey')=?
 		AND i.phase IN ('active','closing','ended') AND i.observed_at>0 AND i.workspace<>'' AND i.name<>''
 		AND (?='' OR i.workspace=?)
-		AND (?=0 OR i.observed_at<? OR i.observed_at=? AND f.thread>?)
+		AND (? OR i.observed_at<? OR i.observed_at=? AND (? OR f.thread>?))
 		AND (NOT ? OR i.phase='ended' AND NOT EXISTS (
 			SELECT 1 FROM writer_claim w WHERE w.provider='antigravity' AND w.account=f.saved_scope AND w.native_thread=f.thread))
 		ORDER BY i.observed_at DESC,f.thread,o.incarnation,o.id`,
-		q.Account, q.Profile, q.CWD, q.CWD, after, after, after, q.AfterThread, q.ClosedOnly)
+		q.Account, q.Profile, q.CWD, q.CWD, q.After.IsZero(), after, after, withinMillisecond, q.AfterThread, q.ClosedOnly)
 	if err != nil {
 		return nil, err
 	}
