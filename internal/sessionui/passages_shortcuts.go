@@ -259,8 +259,9 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			return nil
 		}
 		p.commandsMenu = nil
-		p.answer = nil
-		p.answerForm = nil
+		if c.id != "model" {
+			p.answer, p.answerForm = nil, nil
+		}
 		cmd := c.run(arg)
 		if arg != "" && c.takesArgs && cmd == nil && (c.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *c.offer)) {
 			// A synchronous refusal retains the words the person just typed.

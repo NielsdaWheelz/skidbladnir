@@ -448,6 +448,10 @@ class Worker:
             self.results, self.conversation.environment, scope["profile"], scope["account"]
         )
 
+    def _composer_compaction_available(self) -> bool:
+        operation = "thread.compact" if self.provider.attachment_provider == "Codex" else "compact"
+        return operation in self.qualified_operations
+
     def dismissed_resume_compaction(self) -> bool:
         history = self.conversation.history
         return bool(history and _app_lifecycle.dismissed_resume_compaction(history.db))
@@ -2370,11 +2374,7 @@ class Worker:
             self._record(action, "refused", reason="start_a_conversation_before_compacting")
         elif explicit_compact and self.provider.attachment_provider == "Codex":
             self._record(action, "refused", reason="compaction_instructions_unsupported")
-        elif (
-            explicit_compact is not None
-            and ("thread.compact" if self.provider.attachment_provider == "Codex" else "compact")
-            not in self.qualified_operations
-        ):
+        elif explicit_compact is not None and not self._composer_compaction_available():
             self._record(action, "refused", reason="compaction_unavailable")
         elif (
             explicit_compact is not None
@@ -3392,11 +3392,12 @@ class Worker:
                             fresh_context="review-fresh-context/1",
                             composer_pull_requests="review-pull-requests/2",
                             composer_code_quotes="review-code-quote/1",
-                            composer_compaction="review-composer-compaction/1",
                             composer_goal="review-composer-goal/1",
                             thread=self.provider.thread_id,
                             epoch=self.editor.epoch,
                         )
+                        if self._composer_compaction_available():
+                            response["composer_compaction"] = "review-composer-compaction/1"
                     if (
                         self.input_history is not None
                         and self.can_receive
