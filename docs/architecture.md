@@ -590,11 +590,11 @@ version counts as qualified only after requalification. See the
    immutable settings and are guarded in tmux.
 6. A mutation is attempted once. Lost completion is `unknown` and never replayed,
    rolled back or compensated; clients reconcile from a later inventory.
-7. managed sessions report their worker's status. for native codex and claude,
-   the gateway reads the recognized foreground's visible pane. a stock codex
-   composer can have blank padding or matching horizontal borders. native agy
-   supplies its last bound activity sample. an ordinary shell, a remote shell
-   or an unrecognized screen has unknown agent activity.
+7. managed sessions report their worker's status. native codex activity comes
+   from its foreground's osc 7501 pane report. visible requests, notices and
+   the guarded composer are still read from its screen. native claude reads
+   its screen. native agy supplies its last bound activity sample. an ordinary
+   shell, a remote shell or an unrecognized foreground has unknown agent activity.
    an unavailable observation distinguishes a timeout, a failed
    foreground sample, a failed worker status read and a worker that reports
    itself unavailable. an account attention reason and optional usage reset
@@ -658,8 +658,8 @@ is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
 
 clients request `Skidbladnir-Status-Protocol: screen/1` to read independent
-activity, interaction and notices from native codex and claude screens.
-a prompt can request input while hiding the activity. an error or interruption
+activity, interaction and notices. native codex uses source `codex_pane`.
+a request can coexist with known activity. an error or interruption
 describes the displayed turn. a clipped or conflicting sample retains the facts
 it establishes. these observations carry no managed decision id.
 inventory, creation and inspection default to the v0.38 status contract for
@@ -1516,7 +1516,7 @@ creation and inventory report terminal-service unavailability as 503.
 
 the desktop uses the same gateways as the phone. there is no desktop daemon or
 durable desktop state. each run reads gateway inventory, the hub's notification
-state, `fleet.json` and, beside a visit from 162 columns, the shown row's
+state, `fleet.json` and, beside a session from 162 columns, the shown row's
 checkout. the browser presents facts from those observations.
 
 | Owner | Owns |
@@ -1524,7 +1524,7 @@ checkout. the browser presents facts from those observations.
 | `internal/fleetclient` | Peer routing from `fleet.json`, one HTTP/WebSocket transport, references and handles, tolerant decoding, handle resolution, remote-context resolution |
 | `internal/fleetview` | The shared status projection (`ProjectStatus`) and the shared copy (`ErrorMessage`, `WriteText`, `RecoveryNotice`, `GroupHeading`) |
 | `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's private typed visit outcome |
-| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation, the live visit, nine numbered tabs and the active tab number; the window's frame beside a visit (the rail, the dividers, the tab bar and the right sidebar), the tab bar in the table and over a managed reader, the sidebar's checkout read and clicks, and the editor child |
+| `internal/sessionui` | peers, selection, folds and tabs. the shared desktop frame owns one shown stage tenant, one checkout read fenced by that binding, and paint and input routing |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
 | `internal/compositor` | The private browser tmux server: launch, the stage's floating pane and its rectangle (`StageSize`), pane focus and pointer routing, stage lifetime, popups and every control call |
 
@@ -1534,7 +1534,7 @@ the worker projects each native item into immutable visible bytes and optional s
 
 the terminal derives stretches from main-thread prompts. fold state belongs to the viewer. the reader lays out graphemes, source ranges and inserted marks once per block and measure. painting, hit testing, selection and citations share those rows. expanding work changes which ranges can be selected. a citation keeps its original item and byte endpoints.
 
-the frame budgets rows for the transcript, composer or request panel, and current controls. full-screen auxiliary readers keep their own input. the header reads checkout identity at every width. a root stop uses the existing work receipt against the displayed session, pane, thread and epoch.
+the chat budgets its stage for the transcript, composer or request panel. the browser's [desktop frame](desktop-frame.md) places the stage, shared sidebars, window status and keys. an open diff covers the window and may quote straight into the chat. direct managed entry shows only the chat, status and keys. a root stop uses the existing work receipt against the displayed session, pane, thread and epoch.
 
 ### Desktop concepts
 
@@ -1736,7 +1736,7 @@ the frame budgets rows for the transcript, composer or request panel, and curren
 The tree settles parent edges from the child host's inventory before applying
 any view or disclosure. Current lifetimes take precedence over former aliases.
 A former lifetime resolves when one session on its machine claims it. The
-tree suppresses disputed edges and cycles. The shelf shows the direct family of
+tree suppresses disputed edges and cycles. The sidebar shows the direct family of
 the session on screen. Its checkout report supplies the independent sharer list.
 
 A partial inventory identifies the rows it observed and marks retained rows as
@@ -1747,14 +1747,10 @@ gives it the keys. It preserves the stage and acknowledges no session. Group
 views keep the reveal when the branch fits. Search and needs input reveal
 through all.
 
-The managed reader keeps a visit back beside the conversation and structural
-up in the wide checkout shelf. The shelf's temporary tree uses the same rows
-and leaves the conversation width in place. Escape restores the shelf. The
-browser owns embedded visits. Direct managed entry runs the same inventory
-and lends the tty to the terminal client for a native visit. An exact native
-visit's end restores the originating reader. An onward browser visit supersedes
-that return. One reader owns drafts and pending replies for each open pane.
-History owns the saved reading position and focus for each return.
+the chat retains a reading-history back link. the sidebar handles structural
+family links for either tenant. direct managed entry has no family links and
+never lends its tty. one chat owns drafts and pending replies for each open
+conversation, and its history owns the saved reading position and focus.
 
 ### Desktop interfaces
 
@@ -1963,8 +1959,9 @@ blank after the strip and bar requires twelve.
 a key that opens an effect fold or sends its action checks the current
 window. `x`, `s` and their send keys require the whole question and effect.
 `r`, `g`, `p`, `c`, `N` and `n` and their sends require their fields and controls,
-with eight cells for a value. attaching, `T` and creation submits require
-a stage of 20–1024 columns and 5–512 rows before fencing reads. a creation that returns
+with eight cells for a value. terminal attaches, `T` and creation submits require
+a stage of 20–1024 columns and 5–512 rows before fencing reads. an existing
+chat fits at 12 columns and six stage rows. a creation that returns
 outside that range selects the session and reports the refused attach. a fold
 that loses room keeps its text, and its send rearms when it fits. a refusal
 names the action and reason. navigation, inspection, draft input, closing a
@@ -1998,7 +1995,7 @@ commit, or the folder outside git. the folder block names the checkout,
 linked worktree and sharers. nonempty `uncommitted`, `committed` and `pushed` sections rise from the
 bottom, with their files, subjects and counts together. the uncommitted heading
 shows the whole checkout’s line counts or names the coverage gap. file rows use
-the same aligned count columns. the wide managed shelf shares that display.
+the same aligned count columns. the two stage tenants share that display.
 the remote fact belongs under the committed section. the sidebar ends above
 window status. its last body row holds the checkout action on the left and
 push at the right edge. both can be offered at once. one pending write disables the write controls.
@@ -2512,19 +2509,13 @@ claude settings open on the viewing computer and the terminal shows the url.
   and its notice. Inside a managed reader the
   browser reads the keys itself, and its key decoder joins an escape and a
   digit from 1 to 9 that follow within its 50 ms escape timeout into the
-  option key, so neither stroke reaches the reader. A refusal there stands on
-  the reader's last row until the reader writes a notice of its own, across
-  leaving and reopening the reader, and meanwhile hides the reader's `agent
-  needs an answer` and pending-draft lines; the reader's question, its diff
-  and a window under 8 rows or 12 columns draw no last row, so a refusal there
-  shows only once one is drawn. An option key from the reader that starts a
+  option key, so neither stroke reaches the reader. a refusal uses the
+  full-width status row. the keys keep their own last row. an option key from the chat that starts a
   visit can draw the table over the whole window for a frame before the
   session's pane. A reader reopened within a second of its last page read can
   run a second poll beside its own, as after `ctrl-]` and `enter`; option-number makes that round trip one stroke, so quick flips between two readers
-  can add page reads until one is left for a second.
-  A reader draws no list,
-  so over it the tab numbers show only on the bar, from 9 rows, and the
-  session tree in its shelf draws the list's rows without the digits.
+  can add page reads until one is left for a second. both tenants use the
+  same list, tab bar and numbered rows when the window fits them.
 - A search covers every session and cannot be combined with a group's view.
   A session renamed by its pane title can leave the results while they are
   read, unless highlighted. Opening a session ends the search. The words are

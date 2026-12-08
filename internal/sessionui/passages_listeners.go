@@ -78,12 +78,13 @@ func (p *passageView) paintListeners(line func(int, string)) {
 		return
 	}
 	if d.mode == "listener-confirm" {
+		p.keysPaint.words = "y stop · n cancel"
 		row := d.servers[d.row]
 		line(3, row.Command)
 		line(4, net.JoinHostPort(row.Address, strconv.Itoa(row.Port)))
 		return
 	}
-	room := max(1, p.height-6)
+	room := max(1, p.height-4)
 	top := max(0, d.row-room+1)
 	for i := top; i < min(len(d.servers), top+room); i++ {
 		row := d.servers[i]
@@ -96,5 +97,5 @@ func (p *passageView) paintListeners(line func(int, string)) {
 	if len(d.servers) == 0 && p.browser.status.result() == nil {
 		line(3, "no local TCP listeners in this shell")
 	}
-	line(p.height-1, "↑↓ choose · enter review stop · r refresh · esc back")
+	p.keysPaint.words = "↑↓ choose · enter review stop · r refresh · esc back"
 }

@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
@@ -51,11 +52,12 @@ func TestTabBar(t *testing.T) {
 	m.rail.activeTab = 2
 	m.width, m.height = 80, 24
 	m.rail.state.Columns, m.rail.state.Rows = m.width, m.height
+	m.rail.state.Stage = compositor.Stage{Top: 1, Width: 80, Height: 21}
 	if got := ansi.Strip(m.renderLine(m.tabBar(m.width, true))); got != "╭ 1 編集 shell × ╮ ┏ 2 編集 shell × ┓" {
 		t.Fatalf("wide tab bar: %q", got)
 	}
 	reader := m.reader(ref, session.Name, "", "")
-	m.managed = reader
+	m.tenant = reader
 	t.Cleanup(reader.cancel)
 	pressClose := func() tea.MouseReleaseMsg {
 		t.Helper()
@@ -95,13 +97,13 @@ func TestTabBar(t *testing.T) {
 	release = pressClose()
 	m.View().OnMouse(release)
 	m.Update(release)
-	if m.managed != reader || m.rail.activeTab != 2 || m.rail.tabs != ([9]browserRowKey{1: key}) {
+	if m.chat() != reader || m.rail.activeTab != 2 || m.rail.tabs != ([9]browserRowKey{1: key}) {
 		t.Fatal("closing a background tab disturbed the active reader")
 	}
 	release = pressClose()
 	m.View().OnMouse(release)
 	m.Update(release)
-	if m.managed != nil || m.rail.activeTab != 0 || m.tabbed() || m.tree[ref.SessionRef()] == nil {
+	if m.chat() != nil || m.rail.activeTab != 0 || m.tabbed() || m.tree[ref.SessionRef()] == nil {
 		t.Fatal("closing the last tab should return to the list with its session intact")
 	}
 }

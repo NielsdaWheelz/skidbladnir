@@ -3,10 +3,13 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
+
+var ErrCurrentChanged = errors.New("current inventory changed during observation")
 
 // ReconcileCurrentNative publishes exact observed rows from one uninterrupted
 // sample. Absence from a sample supplies no exit proof.
@@ -17,7 +20,7 @@ func (s *Store) ReconcileCurrentNative(ctx context.Context, previous uint64, obs
 			return err
 		}
 		if revision != previous {
-			return nil
+			return ErrCurrentChanged
 		}
 		if err := s.checkMutation(ctx, tx, s.incarnation); err != nil {
 			return err

@@ -17,12 +17,12 @@ func (m *model) paneControls(painted paintedBrowser, use func(line, int, navRegi
 				end := x + c.cells
 				switch {
 				case c.target.kind == pointerTab && y == 0 && end <= painted.width &&
-					(m.managed != nil || top > 0 && x >= left && end <= left+width):
+					top > 0 && x >= left && end <= left+width:
 					target := c.target
 					use(row, i, navTabs, navPointer{target: target, revision: m.rail.tabRevision[target.tab-1]})
-				case m.managed == nil && y < painted.footer.body() && x > left+width && end <= painted.width:
+				case y < painted.footer.body() && x > left+width && end <= painted.width:
 					use(row, i, navSidebar, navPointer{target: c.target})
-				case m.managed == nil && c.target.kind == pointerAttach && y < painted.footer.body() && end < left:
+				case c.target.kind == pointerAttach && y < painted.footer.body() && end < left:
 					use(row, i, navBrowser, navPointer{target: c.target})
 				}
 			}
@@ -33,22 +33,11 @@ func (m *model) paneControls(painted paintedBrowser, use func(line, int, navRegi
 
 func (m *model) paintPaneFrame(painted paintedBrowser) navFrame {
 	var frame navFrame
-	if m.terminalLent || m.paneModal() || m.managed == nil && m.rail.visit == nil {
+	if m.paneModal() || m.tenant == nil {
 		return frame
 	}
 	binding := m.currentPaneBinding()
 	width := painted.width
-	if p := m.managed; p != nil {
-		if !p.familyShelf.paneWork {
-			return frame
-		}
-		width = p.width
-		for _, item := range p.familyShelf.paneItems {
-			if ansi.StringWidth(paneActionText(navSidebar, item)) <= width {
-				frame[navSidebar] = append(frame[navSidebar], item)
-			}
-		}
-	}
 	work := navItem{target: binding, verb: "type"}
 	if binding != nil && ansi.StringWidth(paneActionText(navWork, work)) <= width {
 		frame[navWork] = []navItem{work}
@@ -107,8 +96,8 @@ func paneVerb(target pointerTarget) string {
 		return "open pull request"
 	case pointerCopyReview:
 		return "copy pr url"
-	case pointerPassagePull:
-		return "choose pull request"
+	case pointerSelection:
+		return "jump to selection"
 	}
 	return ""
 }
@@ -144,7 +133,7 @@ func (l line) markPaneItem(first int, cells int) bool {
 
 func (m *model) markPaneFrame(painted paintedBrowser, region navRegion, choice navTarget) {
 	left, _, width, _ := m.stage()
-	if m.managed == nil {
+	if m.hasStage() {
 		for _, row := range painted.lines[:painted.footer.body()] {
 			x := 0
 			for i, part := range row {
@@ -187,47 +176,4 @@ func (m *model) markPaneFrame(painted paintedBrowser, region navRegion, choice n
 			row[first-1].text, row[first-1].role = "›", goldRole
 		}
 	})
-}
-
-// Only the managed shelf owns these controls. The header and footer may also
-// have hit targets, so recording their paint in the same hit map is insufficient.
-func (p *passageView) markManagedPane(view string, region navRegion, choice navTarget, hints string) string {
-	rows := strings.Split(view, "\n")
-	if !p.familyShelf.paneWork || len(rows) != p.height {
-		return view
-	}
-	place := func(x, y int, mark span) {
-		if x < 0 || x >= p.width || y < 0 || y >= len(rows) {
-			return
-		}
-		row := ansi.Truncate(rows[y], x, "")
-		row += strings.Repeat(" ", max(0, x-ansi.StringWidth(row)))
-		rows[y] = row + p.ground.renderLine(line{mark}) + ansi.Cut(rows[y], x+1, p.width)
-	}
-	switch region {
-	case navWork:
-		place(p.familyShelf.paneHeading, 0, paneEdge("▌"))
-	case navSidebar:
-		place(p.shelfX-1, 0, paneEdge("▐"))
-		switch item := choice.(type) {
-		case navShelf:
-			for _, hit := range p.familyShelf.hits {
-				if p.onShelf(hit.x) && hit.target == item.target && item.reader == p {
-					place(hit.x-1, hit.y, span{text: "›", role: goldRole})
-					break
-				}
-			}
-		case navCitation:
-			for i := range p.shelfRows {
-				if p.shelf[p.shelfFirst+i].ID == item.id {
-					place(p.shelfX-1, p.shelfY+i, span{text: "›", role: goldRole})
-					break
-				}
-			}
-		}
-	}
-	if hints != "" {
-		rows[len(rows)-1] = hints
-	}
-	return strings.Join(rows, "\n")
 }

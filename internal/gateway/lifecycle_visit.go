@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -194,16 +195,42 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// runLifecycleCurrent is owned by the service context, independent of clients'
-// watch connections. A newer committed view outranks a delayed runtime sample.
+// One sampler owns publication. Subscription hints coalesce while it is reading.
 func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	firstInput := lifecycle.NativeFirstInputService{Store: g.lifecycle, Runtime: g.sessions}
+	started := make(chan struct{})
+	changed := make(chan struct{}, 1)
+	maintenance := make(chan nativeCurrentSample, 1)
+	var workers sync.WaitGroup
+	workers.Go(func() { g.sessions.WatchNativePanes(ctx, started, changed) })
+	workers.Go(func() {
+		firstInput := lifecycle.NativeFirstInputService{Store: g.lifecycle, Runtime: g.sessions}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case sample := <-maintenance:
+				if err := errors.Join(g.maintainCurrentNative(ctx, sample), firstInput.Reconcile(ctx)); err != nil && ctx.Err() == nil {
+					g.logger.Debug("Current.MaintenanceFailed", "error", err)
+				}
+			}
+		}
+	})
+	defer workers.Wait()
+	select {
+	case <-ctx.Done():
+		return
+	case <-started:
+	}
 	var previousError string
-	for ctx.Err() == nil {
-		err := g.reconcileLifecycleCurrent(ctx)
-		err = errors.Join(err, firstInput.Reconcile(ctx))
+	for maintain := true; ctx.Err() == nil; {
+		read, cancel := context.WithTimeout(ctx, time.Second)
+		sample, err := g.reconcileLifecycleCurrent(read)
+		for errors.Is(err, lifecycle.ErrCurrentChanged) && read.Err() == nil {
+			sample, err = g.reconcileLifecycleCurrent(read)
+		}
+		cancel()
 		if err != nil && ctx.Err() == nil {
 			if message := err.Error(); message != previousError {
 				g.logger.Warn("Current.ReconciliationFailed", "error", message)
@@ -212,71 +239,50 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 		} else {
 			previousError = ""
 		}
+		if maintain {
+			select {
+			case maintenance <- sample:
+			default:
+			}
+		}
+		maintain = false
 		select {
 		case <-ctx.Done():
 			return
+		case <-changed:
 		case <-tick.C:
+			maintain = true
 		}
 	}
 }
 
-func (g *Gateway) reconcileLifecycleCurrent(parent context.Context) error {
-	ctx, cancel := context.WithTimeout(parent, time.Second)
-	defer cancel()
+type nativeCurrentSample struct {
+	existing []api.CurrentRow
+	observed map[api.SessionBinding]bool
+	agy      map[api.SessionBinding]sessions.Session
+	agents   map[api.SessionBinding]api.Agent
+}
+
+func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentSample, error) {
 	revision, existing, err := g.lifecycle.ReadCurrent(ctx)
 	if err != nil {
-		g.current.PublishAgents(nil)
-		return err
+		return nativeCurrentSample{}, err
 	}
-	agents := make(map[api.SessionBinding]api.Agent)
-	agy := make(map[api.SessionBinding]sessions.Session)
-	defer func() {
-		// A slow provider read cannot take time away from lifecycle reconciliation.
-		settings, stop := context.WithTimeout(parent, 200*time.Millisecond)
-		defer stop()
-		var probes sync.WaitGroup
-		var mu sync.Mutex
-		publish := func(binding api.SessionBinding, agent api.Agent) {
-			mu.Lock()
-			agents[binding] = agent
-			mu.Unlock()
-		}
-		for _, row := range existing {
-			if binding, managed := row.Target.Binding.(api.ManagedBinding); managed {
-				probes.Go(func() {
-					if agent := g.currentManagedAgent(settings, row.Target.Address.Instance, binding); agent != nil {
-						publish(binding, *agent)
-					}
-				})
-			}
-		}
-		for binding, session := range agy {
-			probes.Go(func() {
-				if selection := g.agents.ObserveAgySelection(settings, session); selection != (sessionselection.Selection{}) {
-					agent := apiSession(session, api.ScreenStatusProtocol).Agent
-					agent.Selection = selection
-					publish(binding, *agent)
-				}
-			})
-		}
-		probes.Wait()
-		g.current.PublishAgents(agents)
-	}()
 	inventory, sampleErr := g.sessions.ObserveCurrentNative(ctx)
 	authority := g.lifecycle.Capabilities()
 	var rows []api.CurrentRow
-	observed := make(map[api.SessionBinding]bool)
+	sample := nativeCurrentSample{existing: existing, observed: make(map[api.SessionBinding]bool),
+		agy: make(map[api.SessionBinding]sessions.Session), agents: make(map[api.SessionBinding]api.Agent)}
 	appendObserved := func(row api.CurrentRow, session sessions.Session) {
 		if target, valid := row.Target.BindingTarget(); valid {
-			observed[row.Target.Binding] = true
+			sample.observed[row.Target.Binding] = true
 			if agent := row.Display.Agent; agent != nil && agent.PaneID == target.PaneID && row.Display.Connection == nil {
-				switch {
-				case session.Agent.Provider == agentruntime.ProviderAntigravity:
-					agy[row.Target.Binding] = session
-				case session.Selection != (sessionselection.Selection{}):
+				if session.Agent.Provider == agentruntime.ProviderAntigravity {
+					sample.agy[row.Target.Binding] = session
+				} else if session.Selection != (sessionselection.Selection{}) {
 					projection := *agent
 					projection.Selection = session.Selection
-					agents[row.Target.Binding] = projection
+					sample.agents[row.Target.Binding] = projection
 				}
 			}
 			rows = append(rows, row)
@@ -284,8 +290,12 @@ func (g *Gateway) reconcileLifecycleCurrent(parent context.Context) error {
 			g.logger.Debug("Current.InvalidNativeBinding", "session", row.Name)
 		}
 	}
+	var probes sync.WaitGroup
+	for i := range inventory.Sessions {
+		probes.Go(func() { inventory.Sessions[i] = g.agents.ObserveNative(ctx, inventory.Sessions[i]) })
+	}
+	probes.Wait()
 	for _, session := range inventory.Sessions {
-		session = g.agents.ObserveNative(ctx, session)
 		display := apiSession(session, api.ScreenStatusProtocol)
 		row := api.CurrentRow{
 			Target: api.LiveTarget{Address: api.LiveAddress{Enrollment: authority.Enrollment, Host: authority.Host}},
@@ -306,25 +316,60 @@ func (g *Gateway) reconcileLifecycleCurrent(parent context.Context) error {
 			appendObserved(native, session)
 		}
 	}
-	if sampleErr == nil {
-		if err := g.lifecycle.ReconcileCurrentNative(ctx, revision, rows); err != nil {
-			return err
+	if sampleErr != nil {
+		return sample, sampleErr
+	}
+	return sample, g.lifecycle.ReconcileCurrentNative(ctx, revision, rows)
+}
+
+// Slow settings and exit proofs run on the ordinary maintenance cadence.
+func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCurrentSample) error {
+	settings, cancelSettings := context.WithTimeout(parent, 200*time.Millisecond)
+	defer cancelSettings()
+	agents := make(map[api.SessionBinding]api.Agent)
+	maps.Copy(agents, sample.agents)
+	var probes sync.WaitGroup
+	var mu sync.Mutex
+	publish := func(binding api.SessionBinding, agent api.Agent) {
+		mu.Lock()
+		agents[binding] = agent
+		mu.Unlock()
+	}
+	for _, row := range sample.existing {
+		if binding, managed := row.Target.Binding.(api.ManagedBinding); managed {
+			probes.Go(func() {
+				if agent := g.currentManagedAgent(settings, row.Target.Address.Instance, binding); agent != nil {
+					publish(binding, *agent)
+				}
+			})
 		}
 	}
-	for _, row := range existing {
-		if _, native := row.Target.BindingTarget(); !native || observed[row.Target.Binding] {
+	for binding, session := range sample.agy {
+		probes.Go(func() {
+			selection := g.agents.ObserveAgySelection(settings, session)
+			if selection != (sessionselection.Selection{}) {
+				agent := apiSession(session, api.ScreenStatusProtocol).Agent
+				agent.Selection = selection
+				publish(binding, *agent)
+			}
+		})
+	}
+	probes.Wait()
+	g.current.PublishAgents(agents)
+	ctx, cancel := context.WithTimeout(parent, time.Second)
+	defer cancel()
+	var result error
+	for _, row := range sample.existing {
+		if _, native := row.Target.BindingTarget(); !native || sample.observed[row.Target.Binding] {
 			continue
 		}
 		proof, err := g.sessions.ObserveNativeExit(ctx, row.Target.Binding)
-		if err != nil {
-			sampleErr = errors.Join(sampleErr, err)
-			continue
+		if err == nil && proof != "" {
+			err = g.lifecycle.RecordObservedExit(ctx, row.Target, proof)
 		}
-		if proof != "" {
-			sampleErr = errors.Join(sampleErr, g.lifecycle.RecordObservedExit(ctx, row.Target, proof))
-		}
+		result = errors.Join(result, err)
 	}
-	return sampleErr
+	return result
 }
 
 func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.InstanceID, binding api.ManagedBinding) *api.Agent {

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -20,25 +21,30 @@ func TestCodexComposerBorders(t *testing.T) {
 		name               string
 		transcript         []string
 		top, input, bottom string
+		wire               string
 		activity           api.Activity
+		interaction        api.Interaction
+		source             api.StatusSource
 		composer           composer
 	}{
-		{"working", []string{prompt, working}, rule, empty, rule, api.ActivityWorking, composerEmpty},
-		{"completed", []string{prompt, completed}, rule, empty, rule, api.ActivityIdle, composerEmpty},
-		{"expanded clock", []string{prompt, "\x1b[2m▾ Dec 6 at 9:27 PM"}, rule, empty, rule, api.ActivityIdle, composerEmpty},
-		{"new prompt after completion", []string{completed, prompt}, rule, empty, rule, api.ActivityUnknown, composerEmpty},
-		{"other disclosure", []string{prompt, "\x1b[2m▸ Worked for someone"}, rule, empty, rule, api.ActivityUnknown, composerEmpty},
-		{"typed placeholder", []string{working}, rule, draft, rule, api.ActivityWorking, composerDraft},
-		{"incomplete border", []string{working}, strings.TrimSuffix(rule, "─"), empty, rule, api.ActivityUnknown, composerUnknown},
-		{"blank padding", []string{working}, "", empty, "", api.ActivityWorking, composerEmpty},
+		{"working row without report", []string{prompt, working}, rule, empty, rule, "", api.ActivityUnknown, api.InteractionNone, api.SourceScreen, composerEmpty},
+		{"streaming below completed turn", []string{prompt, completed}, rule, empty, rule, "working,none", api.ActivityWorking, api.InteractionNone, api.SourceCodexPane, composerEmpty},
+		{"clock without report", []string{prompt, "\x1b[2m▾ Dec 6 at 9:27 PM"}, rule, empty, rule, "", api.ActivityUnknown, api.InteractionNone, api.SourceScreen, composerEmpty},
+		{"folded completion", []string{completed, prompt}, rule, empty, rule, "done,none", api.ActivityIdle, api.InteractionNone, api.SourceCodexPane, composerEmpty},
+		{"other disclosure", []string{prompt, "\x1b[2m▸ Worked for someone"}, rule, empty, rule, "", api.ActivityUnknown, api.InteractionNone, api.SourceScreen, composerEmpty},
+		{"typed placeholder", []string{working}, rule, draft, rule, "working,none", api.ActivityWorking, api.InteractionNone, api.SourceCodexPane, composerDraft},
+		{"incomplete border", []string{working}, strings.TrimSuffix(rule, "─"), empty, rule, "idle", api.ActivityUnknown, api.InteractionUnknown, api.SourceScreen, composerUnknown},
+		{"blank padding", []string{working}, "", empty, "", "working,none", api.ActivityWorking, api.InteractionNone, api.SourceCodexPane, composerEmpty},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			rows := append(test.transcript, test.top, test.input, test.bottom,
 				"  model · directory", "  context used", "  \x1b[1m?\x1b[0m for shortcuts")
 			frame := tmux.PaneObservation{Width: width, Height: len(rows), Regions: []tmux.PaneRegion{{Rows: rows}}}
-			read := detectCodex(parseScreen(frame))
-			if read.status().Activity != test.activity || read.composer != test.composer {
-				t.Fatalf("got %s/%q, want %s/%q", read.status().Activity, read.composer, test.activity, test.composer)
+			frame.Codex = tmux.ParseCodexPaneStatus(test.wire)
+			read := readProvider(agentruntime.ProviderCodex, frame)
+			status := read.status()
+			if !status.Valid() || status.Source != test.source || status.Activity != test.activity || status.Interaction != test.interaction || read.composer != test.composer {
+				t.Fatalf("got %+v/%q, want %s/%s/%q", status, read.composer, test.activity, test.interaction, test.composer)
 			}
 		})
 	}

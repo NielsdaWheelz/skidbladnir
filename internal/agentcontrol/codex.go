@@ -8,23 +8,13 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-// codexElapsed is the status row's elapsed time (fmt_elapsed_compact).
-const codexElapsed = `\d+s|\d+m \d\ds|\d+h \d\dm \d\ds`
-
 // A completion clock may include a calendar date.
 const codexClockPattern = `((Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(, \d{4})? at )?\d{1,2}:\d\d`
 
 var (
-	codexRed     = color{kind: colorPalette, value: 1}
-	codexMagenta = color{kind: colorPalette, value: 5}
-	codexCyan    = color{kind: colorPalette, value: 6}
+	codexRed  = color{kind: colorPalette, value: 1}
+	codexCyan = color{kind: colorPalette, value: 6}
 
-	codexDuration = regexp.MustCompile(`^(` + codexElapsed + `)`)
-	// codexCutGroup is what the status row's truncation, which cuts after any
-	// cell, can leave of its paren group before the `…`: a proper prefix of
-	// `D • K to interrupt)` or of `D)`, that is part of D, or D followed by
-	// nothing, a space, `)` or ` •` and the rest.
-	codexCutGroup = regexp.MustCompile(`^(\d*|\d+m( \d{0,2})?|\d+h( \d{0,2}| \d\dm( \d{0,2})?)?|(` + codexElapsed + `)( |\)| •.*)?)$`)
 	// codexClock starts a completion separator without its `Worked for` part:
 	// an optional date, then the 12- or 24-hour clock time.
 	codexClock = regexp.MustCompile(`^` + codexClockPattern)
@@ -59,13 +49,13 @@ func detectCodex(parsed screen) reading {
 	}
 	switch {
 	case end < 0:
-		return unknownReading(causeUnrecognized)
+		return unknownCodexInteraction(causeUnrecognized)
 	case parsed.rows[end].presence == rowAbsent:
 		// The screen continues into a dropped row (2.0 step 1).
-		return unknownReading(causeClipped)
+		return unknownCodexInteraction(causeClipped)
 	case parsed.rows[end].presence == rowUnparseable:
 		// Every surface anchors on E, which no rule recognizes.
-		return unknownReading(causeUnrecognized)
+		return unknownCodexInteraction(causeUnrecognized)
 	}
 	// 2.0 step 4: the surfaces in the grammar's order; the first match wins.
 	for _, surface := range [...]func(screen, int) (reading, bool){codexPress, codexForm, codexAsyncEditor,
@@ -74,7 +64,11 @@ func detectCodex(parsed screen) reading {
 			return read
 		}
 	}
-	return unknownReading(causeUnrecognized)
+	return unknownCodexInteraction(causeUnrecognized)
+}
+
+func unknownCodexInteraction(cause unknownCause) reading {
+	return reading{activity: api.ActivityUnknown, interaction: api.InteractionUnknown, interactionCause: cause}
 }
 
 // codexOverlay is the reading of a surface that hides the composer: activity
@@ -220,15 +214,7 @@ func codexAsyncEditor(screen screen, end int) (reading, bool) {
 	if first < 0 || !slices.Contains(labels, " submit") || !slices.Contains(labels, " skip") {
 		return reading{}, false
 	}
-	read := codexOverlay(api.InteractionQuestion, "codex.question.async_editor")
-	switch scan := codexScan(screen, first-1); {
-	case scan.status:
-		read.activity = api.ActivityWorking
-		read.rules = append(read.rules, "codex.activity.status_row")
-	case scan.ending == codexUnproven:
-		read.activityCause = causeClipped
-	}
-	return read, true
+	return codexOverlay(api.InteractionQuestion, "codex.question.async_editor"), true
 }
 
 // codexHints reads a question footer (2.4, 2.5): the run of hint rows ending
@@ -379,7 +365,7 @@ func codexPicker(screen screen, end int) (reading, bool) {
 			// The row could have decided setup or confirmation, so this partial
 			// match is final, as rule 6's is (2.0 step 4). Only a dropped row is
 			// clipped.
-			read := unknownReading(causeUnrecognized)
+			read := unknownCodexInteraction(causeUnrecognized)
 			if row.presence == rowAbsent {
 				read.interactionCause = causeClipped
 			}
@@ -466,11 +452,8 @@ func codexScrollIndicator(row row) bool {
 	return (row.cell(0).text == "↑" || row.cell(0).text == "↓") && len(codexCells(row, 1)) == 0
 }
 
-// codexBand is what codexComposer reads from the composer band it anchors:
-// SL and the qualifications the composer (4), interaction (2.1) and activity
-// (3) rules read.
+// codexBand holds the composer and input guards visible around the editor.
 type codexBand struct {
-	statusLine   int    // SL, or -1
 	bang         bool   // the glyph is `!`
 	enabled      bool   // the glyph is bold, not dim
 	disabled     bool   // the glyph is a dim `›`, not bold
@@ -483,12 +466,10 @@ type codexBand struct {
 	side         bool   // the side conversation's placeholder shows
 	editor       bool   // the hint row is the external editor's
 	disconnected bool   // the hint row is the disconnect hint
-	state        codexRunState
 }
 
 // codexComposer is rule 10, the composer surface: it anchors the band, then
-// reads the composer (4), the interaction (2.1), the activity (3) and the
-// notice (2.9) from it.
+// reads the composer (4), interaction (2.1) and notice (2.9).
 func codexComposer(screen screen, end int) (reading, bool) {
 	// Below the composer the status line and hints can wrap.
 	// Codex can draw a horizontal border in each padding row when the
@@ -506,7 +487,7 @@ func codexComposer(screen screen, end int) (reading, bool) {
 	case padding < 0:
 		return reading{}, false
 	case screen.rows[padding].presence == rowAbsent:
-		return unknownReading(causeClipped), true
+		return unknownCodexInteraction(causeClipped), true
 	case screen.rows[padding].presence == rowUnparseable:
 		return reading{}, false
 	}
@@ -522,7 +503,7 @@ func codexComposer(screen screen, end int) (reading, bool) {
 	case inputRow < 0 || screen.rows[inputRow].presence == rowUnparseable:
 		return reading{}, false
 	case screen.rows[inputRow].presence == rowAbsent:
-		return unknownReading(causeClipped), true
+		return unknownCodexInteraction(causeClipped), true
 	}
 	input := screen.rows[inputRow]
 	if input.cell(0).text == " " {
@@ -549,21 +530,9 @@ func codexComposer(screen screen, end int) (reading, bool) {
 		return reading{}, false
 	}
 
-	// SL and the hint row: multiple footer rows are SL then the hint row;
-	// one row is SL only when it starts with a run-state word.
-	band.statusLine, band.state = footerFirst, codexReadRunState(screen.rows[footerFirst])
-	hint := end
-	if footerFirst == end {
-		if band.state == codexNoRunState {
-			band.statusLine = -1
-		} else {
-			hint = -1
-		}
-	}
-	// The hint-row overrides (3 step 1): the disconnect hint `K quit` and the
-	// external editor's constant, each optionally followed by right context.
-	if hint >= 0 && codexIndented(screen.rows[hint]) {
-		cells := codexCells(screen.rows[hint], 2)
+	// A disconnected session or active external editor cannot accept a send.
+	if codexIndented(screen.rows[end]) {
+		cells := codexCells(screen.rows[end], 2)
 		key := codexKey(cells)
 		quit := codexToken(cells, key, " quit")
 		band.disconnected = key > 0 && quit >= 0 &&
@@ -585,7 +554,7 @@ func codexComposer(screen screen, end int) (reading, bool) {
 	top := codexRow(screen, start+1)
 	if bordered && !slices.Equal(top.cells, screen.rows[padding].cells) {
 		if top.presence == rowAbsent {
-			return unknownReading(causeClipped), true
+			return unknownCodexInteraction(causeClipped), true
 		}
 		return reading{}, false
 	}
@@ -607,7 +576,7 @@ func codexComposer(screen screen, end int) (reading, bool) {
 	}
 	band.main, band.side = showing("Ask Codex to do anything"), showing("Ask a follow-up question")
 
-	read := reading{composer: codexComposerState(band)}
+	read := reading{activity: api.ActivityUnknown, composer: codexComposerState(band)}
 	if band.side {
 		read.rules = append(read.rules, "codex.scope.side")
 	}
@@ -619,15 +588,9 @@ func codexComposer(screen screen, end int) (reading, bool) {
 	if read.interaction, rule = codexInteraction(scan, band); rule != "" {
 		read.rules = append(read.rules, rule)
 	}
-	var rules []string
-	read.activity, read.activityCause, rules = codexActivity(scan, band, screen)
-	read.rules = append(read.rules, rules...)
-	// A notice cell that ends the transcript is the latest turn's interruption
-	// or error; older cells sit above a later stop.
-	if scan.ending == codexSettled {
-		if read.notice = codexNotice(screen.rows[scan.stop]); read.notice != "" {
-			read.rules = append(read.rules, "codex.notice."+string(read.notice))
-		}
+	read.notice = scan.notice
+	if read.notice != "" {
+		read.rules = append(read.rules, "codex.notice."+string(read.notice))
 	}
 	return read, true
 }
@@ -640,7 +603,7 @@ func codexBorder(line row, width int) bool {
 // codexComposerState is the composer (4): first match wins.
 func codexComposerState(band codexBand) composer {
 	switch {
-	case band.disabled || band.dimmed || band.side || band.editor:
+	case band.disabled || band.dimmed || band.side || band.editor || band.disconnected:
 		return composerBlocked
 	case band.images || band.bang:
 		return composerDraft
@@ -674,147 +637,28 @@ func codexInteraction(scan codexTranscript, band codexBand) (api.Interaction, st
 	}
 }
 
-// codexActivity is the activity (3): the hint-row override, the status row,
-// then a run-state word when SL carries one. Idle comes from the screen itself
-// (step 4): codex hides the status row while it streams a final answer, so only
-// a settled transcript under a qualified band proves no turn is running. Its
-// rules are the status row's, the deciding one's and the run state's, in that
-// order.
-func codexActivity(scan codexTranscript, band codexBand, screen screen) (activity api.Activity, cause unknownCause, rules []string) {
-	if scan.status {
-		rules = append(rules, "codex.activity.status_row")
-	}
-	activity = api.ActivityUnknown
-	switch state := band.state; {
-	case band.disconnected:
-		rules = append(rules, "codex.activity.disconnected")
-		if scan.status || state != codexNoRunState {
-			cause = causeConflict
-		}
-	case scan.status && state == codexReady:
-		cause = causeConflict
-	case scan.status || state == codexWorking:
-		activity = api.ActivityWorking
-	case state == codexStarting:
-		activity = "starting"
-	case !band.enabled && !band.dimmed || !band.main || band.editor:
-		// No idle without the composer qualifications (3 step 4.1, 4.2).
-	case band.statusLine >= 0 && codexGoalActive(screen.rows[band.statusLine]):
-		cause = causeConflict
-		rules = append(rules, "codex.activity.goal_active")
-	case scan.ending == codexOpen:
-		// A prompt ends the transcript with no status row: the submit window,
-		// a final answer streaming, or a turn that ended without a terminator.
-		rules = append(rules, "codex.activity.prompt_pending")
-		if state == codexReady {
-			cause = causeConflict
-		}
-	case scan.ending == codexUnproven:
-		cause = causeClipped
-	case scan.ending == codexUnreadable:
-		// An unparseable row hides the transcript's end: unknown, not clipped.
-	case scan.ending == codexSettled:
-		activity = api.ActivityIdle
-		rules = append(rules, "codex.activity.idle")
-	}
-	if band.state != codexNoRunState {
-		rules = append(rules, "codex.run_state."+string(band.state))
-	}
-	return activity, cause, rules
-}
-
-// codexRunState is SL's run-state word (3), named as its rule suffix. Working,
-// Thinking and Waiting all mean a running turn: SL refreshes lazily, so they
-// lag one another.
-type codexRunState string
-
-const (
-	codexNoRunState codexRunState = "" // no SL, or its first item is not a run-state word
-	codexStarting   codexRunState = "starting"
-	codexReady      codexRunState = "ready"
-	codexWorking    codexRunState = "working"
-)
-
-// codexReadRunState reads SL's first item: items are ` · `-separated, and a
-// right-aligned indicator follows a wider gap.
-func codexReadRunState(row row) codexRunState {
-	if !codexIndented(row) {
-		return codexNoRunState
-	}
-	word, _, _ := strings.Cut(cellText(codexCells(row, 2)), " · ")
-	word, _, _ = strings.Cut(word, "  ")
-	switch word {
-	case "Starting":
-		return codexStarting
-	case "Ready":
-		return codexReady
-	case "Working", "Thinking", "Waiting":
-		return codexWorking
-	default:
-		return codexNoRunState
-	}
-}
-
-// codexGoalActive finds the magenta `Pursuing goal` or `Pursuing goal (…)`
-// indicator on SL, wherever IDE context or truncated items leave it; other
-// goal states are not the indicator.
-func codexGoalActive(row row) bool {
-	for column := range row.cells {
-		if next := codexToken(row.cells, column, "Pursuing goal"); next >= 0 &&
-			!slices.ContainsFunc(row.cells[column:next], func(cell cell) bool { return cell.style.fg != codexMagenta }) {
-			return true
-		}
-	}
-	return false
-}
-
-// codexEnding is how the transcript ends, as the upward scan finds it.
-type codexEnding uint8
-
-const (
-	codexSettled    codexEnding = iota // a terminator ends it
-	codexOpen                          // a prompt ends it: a submitted turn has not started
-	codexUnproven                      // no stop before pane row 0 or a dropped row
-	codexUnreadable                    // an unparseable row, which could be the stop
-)
-
-// codexTranscript is what the upward transcript scan found: how the
-// transcript ends and where, and the bottom-pane elements it passed over on
-// the way. stop is -1 when no stop was found.
+// codexTranscript holds the inline controls above the composer and the latest notice.
 type codexTranscript struct {
-	ending      codexEnding
-	stop        int
-	status      bool // a status row
+	notice      api.Notice
 	otherThread bool // `! Approval needed in …`
 	questions   bool // collapsed async questions
 	banner      bool // an inline banner's `Press a number to choose` hint
 	information bool
 }
 
-// codexScan is the transcript scan (2.2): from start upward, the first stop
-// (a prompt or a terminator) classifies the transcript's end. Every other row
-// is passed over, never skipped by its text. A row that was not parsed could
-// be the stop, so it ends the scan: unproven when dropped, unreadable when
-// unparseable.
+// A prompt or terminator delimits the current turn's controls and notices.
+// A missing or unreadable row may itself be the delimiter.
 func codexScan(screen screen, start int) codexTranscript {
-	scan := codexTranscript{ending: codexUnproven, stop: -1}
+	var scan codexTranscript
 	for index := start; index >= 0; index-- {
 		row := screen.rows[index]
-		if row.presence != rowParsed {
-			if row.presence == rowUnparseable {
-				scan.ending = codexUnreadable
-			}
+		if row.presence != rowParsed || codexPrompt(row) {
 			return scan
 		}
-		switch {
-		case codexPrompt(row):
-			scan.ending, scan.stop = codexOpen, index
-			return scan
-		case codexTerminator(row):
-			scan.ending, scan.stop = codexSettled, index
+		if codexTerminator(row) {
+			scan.notice = codexNotice(row)
 			return scan
 		}
-		scan.status = scan.status || codexStatusRow(row)
 		if !codexIndented(row) {
 			continue
 		}
@@ -892,51 +736,6 @@ func codexImageRow(row row) bool {
 		!slices.ContainsFunc(cells, func(cell cell) bool {
 			return cell.text != " " && (cell.style.fg.kind == colorDefault || cell.style.dim)
 		})
-}
-
-// codexStatusRow is the status row (2.2): a header from column 0 (with or
-// without the activity glyph), a space, then the dim elapsed group in full
-// `(D • K to interrupt)`, hintless `(D)` or cut before a final `…`,
-// optionally followed by dim ` · ` details.
-func codexStatusRow(row row) bool {
-	cells := codexCells(row, 0)
-	// History cells, the hook row and the reduced-motion static bullet start
-	// with a dim `• `; the status glyph never does.
-	if len(cells) == 0 || cells[0].text == " " || cells[0].text == "•" && cells[0].style.dim && row.cell(1).text == " " {
-		return false
-	}
-	last := len(cells) - 1
-	tail := func(from int) bool { return from > last || cells[from].text == " " && codexDim(cells[from:]) }
-	for open := 2; open <= last; open++ {
-		if cells[open].text != "(" || !cells[open].style.dim || cells[open-1].text != " " {
-			continue
-		}
-		after := open + 1 + len(codexDuration.FindString(cellText(cells[open+1:]))) // D is ASCII: one cell per byte
-		// Cut: dim through ` • `, then the key's bold run, then dim; the `…`
-		// takes the style of whatever it follows.
-		if cells[last].text == "…" && codexCutGroup.MatchString(cellText(cells[open+1:last])) {
-			key := codexSpells(cells, after, " • ")
-			if key < 0 {
-				key = last
-			}
-			if codexDim(cells[open:key]) && codexDim(cells[key+codexKey(cells[key:last]):last]) {
-				return true
-			}
-		}
-		if after == open+1 || !codexDim(cells[open:after]) {
-			continue
-		}
-		if closed := codexSpells(cells, after, ")"); closed >= 0 && cells[after].style.dim && tail(closed) {
-			return true
-		}
-		if bullet := codexSpells(cells, after, " • "); bullet >= 0 && codexDim(cells[after:bullet]) {
-			key := bullet + codexKey(cells[bullet:])
-			if end := codexSpells(cells, key, " to interrupt)"); key > bullet && end >= 0 && codexDim(cells[key:end]) && tail(end) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // codexIndented is a parsed row with spaces at columns 0 and 1.

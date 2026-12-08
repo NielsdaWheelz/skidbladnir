@@ -72,9 +72,9 @@ type storeFailure struct {
 }
 
 type host struct {
-	machine  string
-	cancel   context.CancelFunc // non-nil while this roster entry owns its poller
-	sessions []seen             // nil during a gap, otherwise the fresh inventory in order
+	machine, route string
+	cancel         context.CancelFunc // non-nil while this roster entry owns its watcher
+	sessions       []seen             // nil during a gap, otherwise the fresh inventory in order
 }
 
 func (current *host) stop() {
@@ -281,23 +281,26 @@ func (observer *Observer) commit(current *host, result fleetclient.Result) {
 // re-enrolled computer resumes its acknowledgements. The caller holds the mutex.
 func (observer *Observer) membership(machines []fleetclient.Machine) {
 	// A label change does not change notification membership or its order.
-	if observer.hosts != nil && slices.EqualFunc(observer.hosts, machines, func(h *host, m fleetclient.Machine) bool { return h.machine == m.Handle }) {
-		return
-	}
-	// Match repeated handles in occurrence order. Each lane has its own poller.
+	// Match repeated routes in occurrence order. A new enrollment starts with a gap.
 	remaining := make(map[string][]*host, len(observer.hosts))
 	for _, current := range observer.hosts {
-		remaining[current.machine] = append(remaining[current.machine], current)
+		key := current.machine + "\x00" + current.route
+		remaining[key] = append(remaining[key], current)
 	}
 	hosts := make([]*host, 0, len(machines))
 	for _, machine := range machines {
+		route := observer.client.CurrentRoute(machine.Handle)
+		key := machine.Handle + "\x00" + route
 		var current *host
-		if prior := remaining[machine.Handle]; len(prior) > 0 {
-			current, remaining[machine.Handle] = prior[0], prior[1:]
+		if prior := remaining[key]; len(prior) > 0 {
+			current, remaining[key] = prior[0], prior[1:]
 		} else {
-			current = &host{machine: machine.Handle}
+			current = &host{machine: machine.Handle, route: route}
 		}
 		hosts = append(hosts, current)
+	}
+	if observer.hosts != nil && slices.Equal(hosts, observer.hosts) {
+		return
 	}
 	for _, retired := range remaining {
 		for _, current := range retired {
@@ -345,7 +348,7 @@ func wake(channel chan struct{}) {
 	}
 }
 
-// Run reads every machine's inventory every five seconds, one lane per machine
+// Run reads on current watch hints and every five seconds, one lane per machine
 // so a slow machine never delays another, reconciles the roster on the same
 // cadence, and owns the fcm sender. Storage failure pauses inventory until a
 // later tick recovers the file. Cancellation stops and joins every worker.
@@ -376,9 +379,9 @@ func (observer *Observer) Run(ctx context.Context) {
 				if current.cancel != nil {
 					continue
 				}
-				poll, cancel := context.WithCancel(ctx)
+				watch, cancel := context.WithCancel(ctx)
 				current.cancel = cancel
-				workers.Go(func() { observer.poll(poll, current) })
+				workers.Go(func() { observer.watch(watch, current) })
 			}
 		}
 		observer.mutex.Unlock()
@@ -390,21 +393,47 @@ func (observer *Observer) Run(ctx context.Context) {
 	}
 }
 
-// Each admitted roster entry owns one poller. Removal and storage failure
+// Each admitted roster entry owns one watcher. Removal and storage failure
 // cancel it under the same lock that admits a result.
-func (observer *Observer) poll(ctx context.Context, current *host) {
+func (observer *Observer) watch(ctx context.Context, current *host) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	hints := make(chan struct{}, 1)
+	var worker sync.WaitGroup
+	worker.Go(func() {
+		delay := time.Second
+		for ctx.Err() == nil {
+			stream, err := observer.client.OpenCurrentWatch(ctx, current.machine)
+			if err == nil {
+				for ctx.Err() == nil {
+					if _, err := stream.Next(); err != nil {
+						break
+					}
+					wake(hints)
+					delay = time.Second
+				}
+				_ = stream.Close()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			delay = min(2*delay, 30*time.Second)
+		}
+	})
+	defer worker.Wait()
 	for ctx.Err() == nil {
 		request, cancel := context.WithTimeout(ctx, 5*time.Second)
 		result := observer.client.InventoryMachine(request, current.machine)
 		cancel()
 		observer.mutex.Lock()
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && observer.client.CurrentRoute(current.machine) == current.route {
 			observer.commit(current, result)
 		}
 		observer.mutex.Unlock()
 		select {
+		case <-hints:
 		case <-ticker.C:
 		case <-ctx.Done():
 			return
