@@ -197,7 +197,6 @@ func (m *model) lendReaderTerminal(target fleetclient.RawTerminalTarget, loan *r
 	}
 	p.sendAfterEdit = nil
 	p.drag = false
-	p.retireCheckout()
 	m.leaveClose()
 	m.terminalLent = true
 	if r := m.recapFocus; r != nil {

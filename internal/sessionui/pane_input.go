@@ -28,7 +28,7 @@ func (p *passageView) paneModal() bool {
 		len(p.switchChoices) > 0 || p.threadPicker != nil || p.inputHistory != nil ||
 		p.workspacePicker != nil || p.transcript != nil && p.transcript.mode != "" ||
 		p.attachmentPicker != nil || p.answer != nil || p.work != nil || p.child != nil ||
-		p.familyShelf.tree != nil || p.waiting != nil
+		p.waiting != nil
 }
 
 func (m *model) beginPaneNavigation(binding navBinding) bool {
@@ -398,12 +398,6 @@ func (m *model) invokePane(region navRegion, target navTarget) tea.Cmd {
 			return m.sideClick(t.target)
 		}
 		return m.click(t.target)
-	case navShelf:
-		p := m.managed
-		if p != nil && t.reader == p {
-			return p.activateFamily(t.target)
-		}
-		m.fail(listingChanged)
 	case navCitation:
 		if t.reader == m.managed {
 			for _, citation := range t.reader.shelf {

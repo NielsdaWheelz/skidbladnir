@@ -145,7 +145,6 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if !landed {
 		return nil
 	}
-	var checkout tea.Cmd
 	if current && m.observing() {
 		if message.result.OK && owner.watch != nil {
 			received := message.result.Value.(fleetclient.Peer)
@@ -186,7 +185,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.forgetContext(index)
 		}
 		if p := m.managed; p != nil && !m.terminalLent {
-			checkout = p.observeCheckoutTarget(m.peers[index])
+			p.observeInventoryCWD(m.peers[index])
 		}
 		owner.ready = nil
 		m.afterInventory(machine)
@@ -199,7 +198,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if current && m.readerTTY == nil && !m.blurred {
 		browser = tea.Batch(m.refreshBrowserWork(m.peers[index].Machine), m.refreshSavedBrowser())
 	}
-	return tea.Batch(checkout, trailing, m.readContext(index), browser)
+	return tea.Batch(trailing, m.readContext(index), browser)
 }
 
 func (m *model) rebuildFromPeers() {

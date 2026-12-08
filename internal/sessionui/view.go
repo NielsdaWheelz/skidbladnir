@@ -54,7 +54,6 @@ const (
 	pointerPassageBack
 	pointerPassageModel
 	pointerAttachPasted
-	pointerPassagePull
 	pointerTab
 	pointerCloseTab
 )

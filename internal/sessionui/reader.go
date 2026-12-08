@@ -7,7 +7,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
 
 // A citation can revisit a reader already on the way back. Each link owns
@@ -19,7 +18,6 @@ type passageHistory struct {
 	reveal   *passageReturn
 	citation bool
 	row      int
-	link     pointerTarget
 	copy     string
 }
 
@@ -31,7 +29,7 @@ func (p *passageView) back() tea.Cmd {
 func (p *passageView) history() *passageHistory {
 	return &passageHistory{
 		reader: p, previous: p.previous, position: passageReturn{p.book, p.window, p.focus, p.follow},
-		reveal: p.reveal, citation: p.jumpBack, row: p.row, link: p.familyShelf.selected, copy: p.copy,
+		reveal: p.reveal, citation: p.jumpBack, row: p.row, copy: p.copy,
 	}
 }
 
@@ -44,7 +42,7 @@ func (m *model) reader(ref fleetclient.Reference, name, cwd, profile string) *pa
 		p = openPassageView(m.ctx, m.client, ref, name)
 		p.browser, p.ground, p.triage = m, &m.ground, &m.triage
 		p.readLocal(m.readerTTY != nil && m.readerTTY.savedOnly)
-		p.cwd, p.inventoryCWD = cwd, cwd
+		p.cwd = cwd
 		m.managedViews[ref] = p
 		if m.readerTTY == nil {
 			p.leave = func() tea.Msg { return passageLeave{p} }
@@ -144,7 +142,7 @@ func (m *model) closeReaders() {
 }
 
 // hideReader takes the reader on screen off it. Its draft, place and way back
-// stay; its queued send, drag and checkout lane belong to the screen.
+// stay; its queued send and drag belong to the screen.
 func (m *model) hideReader() {
 	m.cancelReaderOpen()
 	m.rail.unlistedReaderTab = 0
@@ -155,7 +153,6 @@ func (m *model) hideReader() {
 		}
 		p.lastEscape = time.Time{}
 		p.sendAfterEdit, p.drag = nil, false
-		p.retireCheckout()
 		m.managed = nil
 	}
 }
@@ -181,15 +178,11 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 		m.setTab(m.currentTab(), p.tabTarget())
 	}
 	width, height := m.readerSize()
-	var checkout tea.Cmd
 	if index := m.peerIndex(p.ref.Machine); index >= 0 {
-		checkout = p.observeCheckoutTarget(m.peers[index])
+		p.observeInventoryCWD(m.peers[index])
 	}
 	_, resized := p.Update(tea.WindowSizeMsg{Width: width, Height: height})
-	if checkout == nil && resized == nil {
-		checkout = p.readCheckout()
-	}
-	return tea.Batch(p.read(passageLatest, "", nil), checkout, resized)
+	return tea.Batch(p.read(passageLatest, "", nil), resized)
 }
 
 // readerBar is whether the tab bar is the window's first line over a reader:
@@ -337,7 +330,6 @@ func (m *model) showReader(open *readerOpen) tea.Cmd {
 	if open.number != 0 {
 		m.hideReader()
 	}
-	p.gitTargetMissing = false
 	if source := m.managed; source != nil && source != p && !open.keepBack {
 		p.previous, p.jumpBack = source.history(), false
 	}
@@ -404,28 +396,18 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	return tea.Batch(m.resumeReader(next), next.readBindings())
 }
 
-func (m *model) visitReaderFamily(p *passageView, target pointerTarget) tea.Cmd {
-	if !p.visible() || m.rail.moving || !p.admitsFamilyVisit(target) {
-		p.fail(listingChanged)
-		return nil
+// The current worker owns its workspace; inventory supplies the directory
+// before it is available or when this reader has no current worker.
+func (p *passageView) observeInventoryCWD(peer fleetclient.Peer) {
+	if !peer.OK || p.ref.Machine != peer.Machine || p.workCurrent && p.latest.WorkspaceCWD != "" {
+		return
 	}
-	row, reason := m.sessionLinkRow(target)
-	if reason == "" {
-		if m.readerTTY == nil {
-			reason = m.attachGuard(*row)
-		} else if !managedSession(row.Session) && !terminal.ValidSize(p.width, p.height) {
-			reason = attachSize + "; nothing was sent."
+	for _, row := range peer.Sessions {
+		if row.Ref.Reference == p.ref {
+			p.cwd = row.CWD
+			return
 		}
 	}
-	if reason != "" {
-		p.fail(reason)
-		return nil
-	}
-	if m.readerTTY == nil {
-		m.selectLinkedRow(row)
-	}
-	p.familyShelf.tree = nil
-	return m.enter(target.ref)
 }
 
 func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
@@ -508,7 +490,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			h := p.previous
 			next, position := h.reader, h.position
 			next.previous, next.reveal, next.jumpBack = h.previous, h.reveal, h.citation
-			next.row, next.familyShelf.selected, next.copy = max(0, min(len(next.shelf)-1, h.row)), h.link, h.copy
+			next.row, next.copy = max(0, min(len(next.shelf)-1, h.row)), h.copy
 			next.book, next.window, next.focus, next.follow = position.book, position.window, position.focus, position.follow
 			return m.resumeReader(next), true
 		}
@@ -577,7 +559,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	case passageLeave:
 		if p == event.from && !m.terminalLent {
-			p.retireCheckout()
 			p.book.folds = nil
 			p.book.bodies = nil
 			p.follow = true
@@ -727,10 +708,6 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case passageBindings:
 		owner = event.view
 	case passageControlAnswer:
-		owner = event.view
-	case passageCheckout:
-		owner = event.view
-	case passageReviewHandoff:
 		owner = event.view
 	case tea.WindowSizeMsg:
 		// The browser reads the window from the compositor and sizes the reader

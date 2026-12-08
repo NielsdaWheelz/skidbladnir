@@ -39,11 +39,11 @@ func (m *model) paintPaneFrame(painted paintedBrowser) navFrame {
 	binding := m.currentPaneBinding()
 	width := painted.width
 	if p := m.managed; p != nil {
-		if !p.familyShelf.paneWork {
+		if !p.paneWork {
 			return frame
 		}
 		width = p.width
-		for _, item := range p.familyShelf.paneItems {
+		for _, item := range p.paneItems {
 			if ansi.StringWidth(paneActionText(navSidebar, item)) <= width {
 				frame[navSidebar] = append(frame[navSidebar], item)
 			}
@@ -107,8 +107,6 @@ func paneVerb(target pointerTarget) string {
 		return "open pull request"
 	case pointerCopyReview:
 		return "copy pr url"
-	case pointerPassagePull:
-		return "choose pull request"
 	}
 	return ""
 }
@@ -189,11 +187,10 @@ func (m *model) markPaneFrame(painted paintedBrowser, region navRegion, choice n
 	})
 }
 
-// Only the managed shelf owns these controls. The header and footer may also
-// have hit targets, so recording their paint in the same hit map is insufficient.
+// Only the on-demand panel contributes selection controls.
 func (p *passageView) markManagedPane(view string, region navRegion, choice navTarget, hints string) string {
 	rows := strings.Split(view, "\n")
-	if !p.familyShelf.paneWork || len(rows) != p.height {
+	if !p.paneWork || len(rows) != p.height {
 		return view
 	}
 	place := func(x, y int, mark span) {
@@ -206,17 +203,10 @@ func (p *passageView) markManagedPane(view string, region navRegion, choice navT
 	}
 	switch region {
 	case navWork:
-		place(p.familyShelf.paneHeading, 0, paneEdge("▌"))
+		place(p.paneHeading, 0, paneEdge("▌"))
 	case navSidebar:
 		place(p.shelfX-1, 0, paneEdge("▐"))
 		switch item := choice.(type) {
-		case navShelf:
-			for _, hit := range p.familyShelf.hits {
-				if p.onShelf(hit.x) && hit.target == item.target && item.reader == p {
-					place(hit.x-1, hit.y, span{text: "›", role: goldRole})
-					break
-				}
-			}
 		case navCitation:
 			for i := range p.shelfRows {
 				if p.shelf[p.shelfFirst+i].ID == item.id {

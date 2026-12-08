@@ -14,7 +14,7 @@ press `ctrl+]` once to give skid the keyboard. tab and shift+tab can then cycle 
 | enter | resume work, activate the browser row, open the selected tab ready for typing, or invoke the sidebar action with its existing confirmations. a local action returns to navigation if its view survives. a form or popup takes its ordinary keys until it returns. |
 | escape | return to the exact working view that yielded. if it ended, return to local chrome and say why. |
 
-derive membership from the clipped frame. native rail and sidebar appear at 110 and 162 columns. managed uses its own movable shelf, including in standalone entry. a fully lent tty has no skid chrome. with work alone **on entry**, keep ordinary raw detach or managed back/leave. during navigation, resize preserves the selected region, then prefers work, then the first remaining region. shrinking to one keeps navigation active. visit loss follows ordinary teardown. growth never reattaches.
+derive membership from the clipped frame. native rail and sidebar appear at 110 and 162 columns. the chat's old checkout shelf is removed. the on-demand selections panel supplies citation targets even in standalone entry. [one desktop frame](desktop-frame.md) brings the browser's list and sidebar beside the chat. with work alone **on entry**, keep ordinary raw detach or managed back/leave. during navigation, resize preserves the selected region, then prefers work, then the first remaining region. shrinking to one keeps navigation active. visit loss follows ordinary teardown. growth never reattaches.
 
 if an item changes under selection, clear its mark and disarm enter. any selection arrow can select its replacement, including a lone item. clicking work resumes the exact pane and delivers its ordinary gesture once. hovering leaves keyboard selection alone. keep a held mouse press paired through release. ordinary forms, modals, browser attention jumps and guest tab bindings retain their own keyboard scopes.
 
@@ -31,7 +31,7 @@ the desktop model owns the pure transition `step(state, event, frame) → (state
 | activating | one intent pinned to source, destination and verb. success grants the exact ready destination or returns from a local action. refusal restores valid chrome. blur revokes a pending grant. refocus affects only that same revoked state. a later click that resumed work keeps it. an already-submitted mutation settles once. |
 | local chrome / caller | visit ended or origin expired. discard revoked input. |
 
-each surface publishes its visible targets from the spans it paints. reuse the typed browser row, working binding, shelf/citation action, or **tab slot plus occupant**. check the painted identity and verb before dispatch and the binding again at input grant. coordinates, labels and bare pane ids can be reused. keyboard and mouse call the same action owner.
+each surface publishes its visible targets from the spans it paints. reuse the typed browser row, working binding, selection action, or **tab slot plus occupant**. check the painted identity and verb before dispatch and the binding again at input grant. coordinates, labels and bare pane ids can be reused. keyboard and mouse call the same action owner.
 
 ## input contract
 
@@ -55,7 +55,7 @@ terminal output and protocol replies continue during navigation. negotiated rele
 |---|---|
 | terminal interaction | `internal/terminalclient/{detach,terminal}.go`, `internal/agentcli/pane.go`, `internal/compositor/{client,compositor.conf,launch}.go`. own decoder, local adapter, readiness and revocation. bursts preserve ordering. remove competing embedded raw bindings. |
 | keyboard interaction | `internal/sessionui/{session,rail,reader,reader_terminal,keys,passages_view,passages_terminal}.go` and local reducer. own state and effects. focus movement preserves folds, search and reader position without hide/resume or host reads. consolidate the 16 prefix exceptions in `passageView.key` at `f59f9fa6` into one routing decision. |
-| visual and content design | `internal/sessionui/{view,pointer,side,side_actions,side_pane,passages_paint,passages_family}.go` and `docs/design-language.md`. own clipped targets, marks and verbs. reuse `tabKey` and existing sidebar and family activation. design for shared rows, monochrome and minimum width. |
+| visual and content design | `internal/sessionui/{view,pointer,side,side_actions,side_pane,passages_paint}.go` and `docs/design-language.md`. own clipped targets, marks and verbs. reuse `tabKey` and existing sidebar and family activation. design for shared rows, monochrome and minimum width. |
 | qualification design | own the executable models, temporary journeys and key tables in architecture/help. verify recipients, mutations and visible feedback. |
 
 small dependent prs, one hard cut. remove displaced routes and hints. count branches and lines across the whole replaced path, including extracted code. aim for fivefold less duplicate routing and negative net lines where possible. the local stage connection buys ordered input without guessing at guest contents. scope excludes new panes, mobile, configurable shortcuts, saved focus, new gateway APIs and changes to remote actions.

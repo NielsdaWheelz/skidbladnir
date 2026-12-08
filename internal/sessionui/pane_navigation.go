@@ -40,11 +40,6 @@ type navPointer struct {
 	revision uint64
 }
 
-type navShelf struct {
-	target pointerTarget
-	reader *passageView
-}
-
 type navCitation struct {
 	reader *passageView
 	id     string
@@ -55,7 +50,6 @@ func (navNative) paneBinding()  {}
 func (navManaged) paneTarget()  {}
 func (navManaged) paneBinding() {}
 func (navPointer) paneTarget()  {}
-func (navShelf) paneTarget()    {}
 func (navCitation) paneTarget() {}
 
 type navItem struct {
