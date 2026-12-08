@@ -28,6 +28,7 @@ type Config struct {
 }
 
 type TerminalInput struct {
+	nativeFirstInput bool
 	// Reviewed shells validate their offer immediately before birth and reserve first input.
 	BeforeBirth                                 func(context.Context) error `json:"-"`
 	NativeProfile, ExpectedAccount              string
