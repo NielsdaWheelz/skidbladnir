@@ -307,12 +307,21 @@ func (gateway *Gateway) setSessionGroup(writer http.ResponseWriter, request *htt
 }
 
 func apiProfile(profile agentruntime.Profile) api.Profile {
-	wire := api.Profile{Interfaces: profile.Interfaces(), Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
+	wire := api.Profile{Interfaces: profile.Interfaces(), Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String(), NativeAssignment: profile.NativeAssignment}
+	if profile.NativeUnavailable != "" || profile.ManagedUnavailable != "" {
+		wire.Unavailable = make(map[api.LaunchMode]string, 2)
+		if profile.NativeUnavailable != "" {
+			wire.Unavailable[api.LaunchNative] = profile.NativeUnavailable
+		}
+		if profile.ManagedUnavailable != "" {
+			wire.Unavailable[api.LaunchManaged] = profile.ManagedUnavailable
+		}
+	}
 	// An absent account home omits this profile's quota scope without hiding its terminal launch.
 	if scope, err := agentruntime.AccountScope(profile); err == nil {
 		wire.AccountScope = scope
 	}
-	if profile.ManagedAntigravity {
+	if profile.Provider == agentruntime.ProviderAntigravity {
 		wire.ManagedAccountScope, _ = agentruntime.ActiveAntigravityScope(profile)
 	}
 	return wire

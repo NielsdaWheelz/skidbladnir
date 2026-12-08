@@ -106,9 +106,14 @@ func (manager *Manager) validateCreate(input createInput) (string, agentruntime.
 		if !found {
 			return "", agentruntime.Profile{}, newSessionError(ErrorProfileUnknown, "Choose an available profile.")
 		}
+		if profile.Provider == agentruntime.ProviderAntigravity {
+			if reason := profile.AntigravityEnrollment(); reason != "" {
+				return "", profile, newSessionError(ErrorProfileUnknown, reason)
+			}
+		}
 	}
 	if input.Worker == nil {
-		if !profile.Supports(api.LaunchNative) {
+		if profile.Provider != agentruntime.ProviderAntigravity && !profile.Supports(api.LaunchNative) {
 			return "", profile, newSessionError(ErrorProfileUnknown, "choose a native terminal profile")
 		}
 		if input.ExpectedAccount != "" {
@@ -162,7 +167,7 @@ func (manager *Manager) nativeCommand(ctx context.Context, profile agentruntime.
 
 // checkNative resolves the stock executable the router qualifies for this account.
 func (manager *Manager) checkNative(ctx context.Context, profile agentruntime.Profile, options []string) (string, string, error) {
-	setup := newSessionError(ErrorProfileUnknown, "native agy launch unavailable: check the subscribed profile and stock executable")
+	setup := newSessionError(ErrorProfileUnknown, "executable_unavailable")
 	if !filepath.IsAbs(manager.launchRouter) {
 		return "", "", setup
 	}
@@ -170,6 +175,9 @@ func (manager *Manager) checkNative(ctx context.Context, profile agentruntime.Pr
 	defer cancel()
 	args := append([]string{"check-native", string(profile.Key), "antigravity", profile.Home}, options...)
 	out, err := exec.CommandContext(check, manager.launchRouter, args...).Output()
+	if reason := antigravityCheckReason(err); reason != "" {
+		return "", "", newSessionError(ErrorProfileUnknown, reason)
+	}
 	lines := strings.Split(string(out), "\n")
 	if err != nil || len(lines) != 3 || lines[2] != "" || !validWorkspacePath(lines[0]) || !api.ValidSHA256(lines[1]) {
 		return "", "", setup
@@ -284,7 +292,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	}
 	provider := strings.ToLower(profile.Provider.String())
 	checkOptions := options
-	if profile.Provider == agentruntime.ProviderClaude {
+	if profile.Provider == agentruntime.ProviderClaude || profile.Provider == agentruntime.ProviderAntigravity && request.Interactive {
 		checkOptions = append([]string{"--workspace", cwd}, options...)
 	}
 	if request.TrustAdditionalDirs {
@@ -313,6 +321,12 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 
 func (manager *Manager) qualifiedProfile(ctx context.Context, profile agentruntime.Profile, resume bool, options []string) ([]string, error) {
 	setup := newSessionError(ErrorProfileUnknown, "managed launch setup required: the profile router must qualify the native executable and worker")
+	if profile.Provider == agentruntime.ProviderAntigravity {
+		if reason := profile.AntigravityEnrollment(); reason != "" {
+			return nil, newSessionError(ErrorProfileUnknown, reason)
+		}
+		setup = newSessionError(ErrorProfileUnknown, "worker_unavailable")
+	}
 	if !filepath.IsAbs(manager.launchRouter) || !sessionNamePattern.MatchString(profile.Command) {
 		return nil, setup
 	}
@@ -330,6 +344,11 @@ func (manager *Manager) qualifiedProfile(ctx context.Context, profile agentrunti
 	}
 	probe = append(probe, options...)
 	output, err := exec.CommandContext(check, manager.launchRouter, probe...).Output()
+	if profile.Provider == agentruntime.ProviderAntigravity {
+		if reason := antigravityCheckReason(err); reason != "" {
+			return nil, newSessionError(ErrorProfileUnknown, reason)
+		}
+	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && slices.Contains(options, "--add-dir") {
 		var message string
@@ -369,6 +388,32 @@ func (manager *Manager) qualifiedProfile(ctx context.Context, profile agentrunti
 		return nil, setup
 	}
 	return resolved, nil
+}
+
+// The packaged router returns these codes before it starts a provider.
+func antigravityCheckReason(err error) string {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return ""
+	}
+	switch exit.ExitCode() {
+	case 83:
+		return "settings_missing"
+	case 84:
+		return "settings_invalid"
+	case 85:
+		return "workspace_untrusted"
+	case 86:
+		return "account_unverified"
+	case 87:
+		return "observer_conflict"
+	case 88:
+		return "executable_unavailable"
+	case 89:
+		return "observer_unavailable"
+	default:
+		return ""
+	}
 }
 
 func quoteLaunchArgument(value string) string {

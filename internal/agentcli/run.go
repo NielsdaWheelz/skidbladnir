@@ -84,6 +84,7 @@ fleet
   join             join this computer to a fleet
   status           the fleet's devices and their configuration
   apply            accept the hub's config.yaml
+  config           render and validate a hub config candidate
   remove           revoke a device
   recover          start a new fleet with this computer as hub
 
@@ -482,6 +483,9 @@ skid stop --machine-id HANDLE --assignment-id UUID --id UUID
 `},
 	{"apply", `skid apply [--json]
   the hub accepts its config.yaml; prints the fleet's status.
+`},
+	{"config", `skid config render BASE [--android-push FILE] [--agy-account FILE]
+  renders validated configuration to stdout for the hub's apply.
 `},
 	{"remove", `skid remove DEVICE_ID [--json]
   revokes a device at the hub; skid status lists device ids.
@@ -2010,6 +2014,16 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		for _, peer := range list.Peers {
 			if text, _ := fleetview.RecoveryNotice(peer); text != "" {
 				fmt.Fprintln(stdout, text)
+			}
+			if !peer.OK {
+				continue
+			}
+			for _, profile := range peer.Profiles {
+				for _, mode := range []api.LaunchMode{api.LaunchNative, api.LaunchManaged} {
+					if reason := profile.Unavailable[mode]; !profile.Supports(mode) && reason != "" {
+						fmt.Fprintf(stdout, "%s · %s · %s · %s\n", peer.Label, displaytext.SingleLine(profile.Label), mode, cmp.Or(api.ProfileUnavailableText(reason), "unavailable"))
+					}
+				}
 			}
 		}
 	case "switch":

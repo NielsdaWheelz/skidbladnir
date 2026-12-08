@@ -42,6 +42,7 @@ type Service struct {
 		revision uint64
 		enrolled bool
 		reason   string
+		conflict bool
 	}
 	mu      sync.Mutex
 	options Options
@@ -191,7 +192,9 @@ func (s *Service) resolve(d *document) {
 	}
 	settings.DefaultMachine = d.defaultMachineName(settings.DefaultMachine)
 	status := ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: accepted.ConfigRevision, Status: "applied"}
-	s.observerWanted = slices.ContainsFunc(settings.Profiles, func(p hostconfig.Profile) bool { return p.Provider == "antigravity" })
+	s.observerWanted = slices.ContainsFunc(settings.Profiles, func(p hostconfig.Profile) bool {
+		return p.Provider == "antigravity" && hostconfig.AntigravityEnrollment(s.options.Home, p.AccountEmail) == ""
+	})
 	attempt := s.observerAttempt
 	if attempt.enrolled == s.observerWanted {
 		status.Reason = attempt.reason
@@ -199,6 +202,12 @@ func (s *Service) resolve(d *document) {
 	// A native pane needs the status observer. The managed router qualifies
 	// ACP using its own setup and can work while the native observer is down.
 	settings.NativeAntigravity = s.observerWanted && attempt.revision != 0 && attempt.enrolled && attempt.reason == ""
+	if s.observerWanted && !settings.NativeAntigravity {
+		settings.AntigravityObserverReason = "observer_unavailable"
+		if attempt.enrolled && attempt.conflict {
+			settings.AntigravityObserverReason = "observer_conflict"
+		}
+	}
 	if s.observerWanted && !settings.NativeAntigravity && status.Reason == "" {
 		status.Reason = "native agy setup pending"
 	}
@@ -227,19 +236,28 @@ func (s *Service) reconcileObserver(explicit bool) error {
 	}
 	_, receiptErr := os.Stat(filepath.Join(dir, "agy-observer.json"))
 	reason := ""
+	conflict := false
 	if want || prior.enrolled || !errors.Is(receiptErr, os.ErrNotExist) {
 		ctx, cancel := context.WithTimeout(s.stopped, 5*time.Second)
 		cmd := exec.CommandContext(ctx, filepath.Join(dir, "agy-observer"), mode)
 		cmd.Env = append(os.Environ(), "HOME="+s.options.Home)
 		if err := cmd.Run(); err != nil {
 			reason = "agy observer " + mode + " failed; check local agy settings and run skid apply"
+			var exit *exec.ExitError
+			conflict = errors.As(err, &exit) && exit.ExitCode() == 87
 		}
 		cancel()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.observerAttempt.enrolled, s.observerAttempt.revision, s.observerAttempt.reason = want, revision, reason
-	return s.commit(s.draft()) // Reproject the current accepted state, including concurrent edits.
+	s.observerAttempt.enrolled, s.observerAttempt.revision, s.observerAttempt.reason, s.observerAttempt.conflict = want, revision, reason, conflict
+	if err := s.commit(s.draft()); err != nil { // Reproject accepted state, including concurrent edits.
+		return err
+	}
+	if explicit {
+		s.notify() // Managed settings may have changed even if fleet.json did not.
+	}
+	return nil
 }
 
 // commit persists next with one atomic replace. A failed write stops the service:

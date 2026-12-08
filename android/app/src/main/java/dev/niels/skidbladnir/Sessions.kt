@@ -2,6 +2,7 @@ package dev.niels.skidbladnir
 
 import java.time.DateTimeException
 import java.time.Instant
+import java.util.UUID
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -34,11 +35,26 @@ internal enum class LaunchMode(val wire: String) { Native("native"), Managed("ma
     val interfaces: List<String> = emptyList(),
     val accountScope: String? = null,
     val managedAccountScope: String? = null,
+    val unavailable: Map<String, String> = emptyMap(),
 ) {
     val retainedAccountScope get() = managedAccountScope ?: accountScope
     val launches get() = if (provider == AgentProvider.Unsupported) emptyList() else
-        LaunchMode.entries.filter { it.wire in interfaces }.map { LaunchChoice.Agent(key, it) }
-    val managed get() = LaunchMode.Managed.wire in interfaces && provider != AgentProvider.Unsupported
+        LaunchMode.entries.filter { it.wire in interfaces && (it == LaunchMode.Native || provider != null) }.map { LaunchChoice.Agent(key, it) }
+    val managed get() = LaunchMode.Managed.wire in interfaces && provider != null && provider != AgentProvider.Unsupported
+}
+
+internal fun profileReadiness(reason: String): String = when (reason) {
+    "enrollment_missing" -> "login enrollment missing"
+    "enrollment_mismatch" -> "login enrollment differs"
+    "executable_unavailable" -> "stock agy unavailable"
+    "observer_conflict" -> "native status line conflicts"
+    "observer_unavailable" -> "native observer unavailable"
+    "worker_unavailable" -> "managed worker unavailable"
+    "settings_missing" -> "managed settings missing"
+    "settings_invalid" -> "managed settings invalid"
+    "workspace_untrusted" -> "workspace trust required"
+    "account_unverified" -> "subscriber identity unverified"
+    else -> "unavailable"
 }
 @Serializable internal data class CharacterSummary(val key: String, val displayName: String)
 @Serializable internal data class MachineSummary(val handle: MachineHandle, val branchProtocol: Int = 0)
@@ -208,7 +224,7 @@ internal sealed interface TerminalBinding {
 
     val isTopLevel: Boolean get() = !parentUnresolved && parent == null
 
-    val conversationId get() = open.target?.takeIf { open.kind == "managed" && it.managed }?.conversationId
+    val conversationId get() = open.target?.takeIf { it.managed }?.conversationId
     fun lifetime(machine: MachineHandle) = SessionLifetime(machine, tmuxId, identityToken, conversationId)
 
     /** tmux reuses session ids, so one lifetime is the id plus the gateway's identity token. */
@@ -262,10 +278,36 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
 
 @Serializable private data class WireCreatedSession(val session: TmuxSession)
 
+private val profileKey = Regex("[a-z][a-z0-9_-]{0,31}")
+private val tmuxSessionId = Regex("\\$[0-9]+")
+private val tmuxPaneId = Regex("%[0-9]+")
+
+private fun TmuxSession.validInventoryAddress(): Boolean {
+    val target = open.target
+    val terminal = tmuxSessionId.matches(tmuxId) && identityToken.isNotEmpty() && tmuxPaneId.matches(activePaneId)
+    val detached = target?.managed == true && tmuxId.isEmpty() && identityToken.isEmpty() && activePaneId.isEmpty()
+    if (!terminal && !detached) return false
+    val samePane = target != null && target == BranchTarget(tmuxId, identityToken, activePaneId, target.root)
+    val noPane = open.paneId == null && open.generation == null
+    return when (open.kind) {
+        "managed" -> noPane && (detached || samePane && target?.root == null)
+        "direct" -> noPane && samePane && !target?.root.isNullOrBlank() && rawPanes.isEmpty() && connection == null
+        "terminal" -> target == null && terminalPane?.let { pane ->
+            tmuxPaneId.matches(pane.paneId) && runCatching { UUID.fromString(pane.generation).toString() }.getOrNull() == pane.generation
+        } == true
+        "choosePane" -> noPane && target == null && rawPanes.size >= 2
+        "external" -> noPane && target == null
+        "" -> false
+        else -> target == null || target == BranchTarget() || detached || samePane
+    }
+}
+
 internal fun decodeSessionsResponse(encoded: String): SessionsResponse {
     val inventory = productJson.decodeFromString<SessionsResponse>(encoded)
+    val keys = HashSet<ProfileKey>(inventory.profiles.size)
+    require(inventory.profiles.all { profileKey.matches(it.key.encoded) && it.label.isNotBlank() && keys.add(it.key) }) { "invalid profile identity" }
     val ids = HashSet<String>(inventory.sessions.size)
-    require(inventory.sessions.all { ids.add(it.conversationId ?: it.tmuxId) }) { "duplicate session address" }
+    require(inventory.sessions.all { it.validInventoryAddress() && ids.add(it.conversationId ?: it.tmuxId) }) { "invalid session address" }
     return inventory
 }
 

@@ -520,16 +520,36 @@ func (m *model) draftLines(capacity, width int) []line {
 				continue
 			}
 		case formInterface:
+			profile := m.draftProfile()
 			if m.form.launch.mode == "" {
 				var choices []string
-				for _, mode := range interfaceChoices(m.draftProfile()) {
+				for _, mode := range interfaceChoices(profile) {
 					choices = append(choices, string(mode))
 				}
 				if len(choices) > 0 {
 					value = "choose " + strings.Join(choices, " or ")
+				} else if profile.Key != "" {
+					value = "unavailable"
 				}
 			} else if focused && m.form.launch.mode == api.LaunchManaged && m.form.retained == nil {
 				note = m.newThreadLabel()
+			}
+			if profile.Provider == "Antigravity" && m.form.launch.mode == api.LaunchManaged {
+				value += " · active login"
+			}
+			if peer := m.draftPeer(); peer != nil && !peer.OK && profile.Key != "" {
+				value += " · stale"
+			}
+			if reason := profileUnavailable(profile); focused && reason != "" {
+				note = reason
+			}
+		case formMachine:
+			if peer := m.draftPeer(); peer != nil && !peer.OK {
+				if peer.ObservedAt.IsZero() {
+					value += " · unavailable"
+				} else {
+					value += " · stale"
+				}
 			}
 		case formPaths:
 			if !m.form.newWorktree && m.form.trustedExtraDirs.account != "" && m.form.trustedExtraDirs == m.draftPathsScope() {

@@ -124,11 +124,9 @@ func (m *model) directoryAvailable() bool {
 }
 
 func profileChoices(profiles []api.Profile) []string {
-	var keys []string
+	keys := make([]string, 0, len(profiles))
 	for _, profile := range profiles {
-		if profile.Supports(api.LaunchNative) || profile.Supports(api.LaunchManaged) {
-			keys = append(keys, profile.Key)
-		}
+		keys = append(keys, profile.Key)
 	}
 	return keys
 }
@@ -147,7 +145,11 @@ func (m *model) draftProfile() api.Profile {
 
 func (m *model) draftProfileLabel() string {
 	key := m.resolvedDraftProfile()
-	provider := strings.ToLower(m.draftProfile().Provider)
+	profile := m.draftProfile()
+	if len(profile.Interfaces) == 0 && profile.Label != "" {
+		return profile.Label
+	}
+	provider := strings.ToLower(profile.Provider)
 	if provider == "" || key == provider || strings.HasPrefix(key, provider+"-") {
 		return key
 	}
@@ -170,6 +172,16 @@ func interfaceChoices(p api.Profile) []api.LaunchMode {
 		}
 	}
 	return modes
+}
+
+func profileUnavailable(p api.Profile) string {
+	var notes []string
+	for _, mode := range []api.LaunchMode{api.LaunchNative, api.LaunchManaged} {
+		if reason := p.Unavailable[mode]; !p.Supports(mode) && reason != "" {
+			notes = append(notes, string(mode)+" · "+cmp.Or(api.ProfileUnavailableText(reason), "unavailable"))
+		}
+	}
+	return strings.Join(notes, " / ")
 }
 
 func (m *model) openDraft(form createDraft, field int, seeded bool) tea.Cmd {
@@ -311,7 +323,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 			return fleetclient.Request{}, "choose a profile on " + label, formProfile
 		}
 		if !launch.mode.Valid() || !profile.Supports(launch.mode) {
-			return fleetclient.Request{}, "choose an available interface for " + profile.Key, formInterface
+			return fleetclient.Request{}, cmp.Or(profileUnavailable(profile), "choose an available interface for "+profile.Key), formInterface
 		}
 		if launch.mode == api.LaunchNative && m.form.retained != nil && m.form.retained.row.Archived {
 			return fleetclient.Request{}, "choose managed to restore an archived conversation", formInterface
@@ -391,7 +403,11 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 func (m *model) advanceChoice() (string, string) {
 	switch m.field {
 	case formInterface:
-		if m.form.launch.mode == "" && len(interfaceChoices(m.draftProfile())) > 0 {
+		profile := m.draftProfile()
+		if profile.Key != "" && len(interfaceChoices(profile)) == 0 {
+			return "", cmp.Or(profileUnavailable(profile), "no supported launch interface")
+		}
+		if m.form.launch.mode == "" && len(interfaceChoices(profile)) > 0 {
 			return "", "choose an interface with ← or →"
 		}
 		return "", ""
@@ -526,7 +542,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		m.groupSelection.cycle(m.groupChoices(m.form.group), direction < 0)
 	case formProfile, formInterface:
 		peer := m.draftPeer()
-		if peer == nil || !peer.OK {
+		if peer == nil || m.field == formInterface && !peer.OK {
 			return nil
 		}
 		launch := m.form.launch
@@ -728,7 +744,7 @@ func (m *model) draftKeys() []key {
 		keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "inspect terminal", rank: 4,
 			act: func(m *model) tea.Cmd { return m.enter(m.form.inspection.Reference) }})
 	}
-	if scope, _ := m.retainedScope(); m.form.launch.mode == api.LaunchManaged && scope.provider != "" && m.field == formDirectory &&
+	if scope, _ := m.retainedScope(); m.form.launch.mode == api.LaunchManaged && scope.provider != "" && scope.provider != "Antigravity" && m.field == formDirectory &&
 		(m.form.retained == nil || !m.form.retained.row.Archived) {
 		if m.form.retained == nil {
 			label := "no project"
@@ -754,7 +770,7 @@ func (m *model) draftKeys() []key {
 				return nil
 			}})
 	}
-	if scope, _ := m.retainedScope(); m.form.launch.mode == api.LaunchManaged && m.field == formDirectory && scope.provider != "" {
+	if scope, _ := m.retainedScope(); m.form.launch.mode == api.LaunchManaged && m.field == formDirectory && scope.provider != "" && scope.provider != "Antigravity" {
 		keys = append(keys, key{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "browse worktrees", rank: 2,
 			can: func(m *model) string {
 				cwd, _, _ := parseDirectoryDraft(m.form.directory)
@@ -850,7 +866,7 @@ func (m *model) terminalKeys() []key {
 func (m *model) cycleMachine(direction int) {
 	var choices []int
 	for index, peer := range m.peers {
-		if peer.OK || m.fold.kind == foldTerminal {
+		if peer.OK || m.fold.kind == foldTerminal || m.fold.kind == foldDraft {
 			choices = append(choices, index)
 		}
 	}

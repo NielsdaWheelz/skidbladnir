@@ -210,8 +210,14 @@ func (client *Client) CheckAgentLaunch(ctx context.Context, machine, profile str
 		return api.Profile{}, inventory.Error
 	}
 	for _, p := range inventory.Value.(Peer).Profiles {
-		if p.Key == profile && p.Supports(mode) {
-			return p, nil
+		if p.Key == profile {
+			if p.Supports(mode) {
+				return p, nil
+			}
+			if reason := p.Unavailable[mode]; mode.Valid() && knownProfileProvider(p.Provider) && profileKeyPattern.MatchString(reason) {
+				return api.Profile{}, Failed(reason, "not_sent").Error
+			}
+			break
 		}
 	}
 	return api.Profile{}, Failed("unsupported_interface", "not_sent").Error

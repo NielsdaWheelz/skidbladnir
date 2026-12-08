@@ -182,8 +182,9 @@ private fun ForgeFormContent(
         } else if (uris.isNotEmpty()) controller.composerEntry.notice = "destination changed · select the files again"
     }
     val canUseShare = shareId == null || share != null && (forge.launchId != null ||
-        forge.form.managed && profile?.managed == true && profile.provider != null && !profile.accountScope.isNullOrBlank())
+        forge.form.managed && profile?.managed == true && profile.provider != null && !profile.retainedAccountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
+    val managedCheckoutOptions = forge.form.managed && profile?.managed == true && profile.provider != AgentProvider.Antigravity
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || forge.form.launch == LaunchChoice.Terminal() ||
         profile != null && forge.form.launch in profile.launches &&
@@ -256,7 +257,7 @@ private fun ForgeFormContent(
         }
         SessionChoiceField(
             "Machine",
-            machines.map { SessionFormChoice(it.machine.handle, forgeMachineChoiceLabel(it), editable && it.canMutate) },
+            machines.map { SessionFormChoice(it.machine.handle, forgeMachineChoiceLabel(it), editable) },
             forge.form.machineHandle,
         ) { handle -> controller.updateForgeDraft { it.copy(machineHandle = handle) } }
         if (machines.isNotEmpty() && editable) {
@@ -280,20 +281,33 @@ private fun ForgeFormContent(
                 "Launch on ${selected.machine.label.text}",
                 buildList<SessionFormChoice<LaunchChoice?>> {
                     for (choice in inventory?.profiles.orEmpty()) {
-                        for (launch in choice.launches) {
-                            if (shareId == null || launch.mode == LaunchMode.Managed) {
-                                add(SessionFormChoice(launch, "${choice.label} · ${launch.mode.wire}", fieldsEnabled))
+                        val choices = LaunchMode.entries.mapNotNull { mode ->
+                            if (shareId != null && mode != LaunchMode.Managed) return@mapNotNull null
+                            val launch = LaunchChoice.Agent(choice.key, mode)
+                            val label = "${choice.label} · ${mode.wire}"
+                            val ready = launch in choice.launches
+                            when {
+                                ready -> SessionFormChoice<LaunchChoice?>(launch,
+                                    if (choice.provider == AgentProvider.Antigravity && mode == LaunchMode.Managed) "$label · active login" else label,
+                                    fieldsEnabled)
+                                mode.wire in choice.unavailable -> SessionFormChoice<LaunchChoice?>(launch,
+                                    "$label · ${profileReadiness(choice.unavailable.getValue(mode.wire))}", false)
+                                else -> null
                             }
                         }
+                        addAll(choices)
+                        if (choices.isEmpty() && choice.launches.isEmpty()) add(SessionFormChoice(
+                            LaunchChoice.Agent(choice.key, LaunchMode.Native), "${choice.label} · unavailable", false,
+                        ))
                     }
                     if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal(), "Terminal", fieldsEnabled))
                 },
                 forge.form.launch, wrap = true,
             ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
-            if (retained == null && (forge.form.launch == null || forge.form.managed) && editable) {
+            if (retained == null && (forge.form.launch == null || forge.form.managed) && fieldsEnabled) {
                 NewThreadSettings(forge.form, selected, fieldsEnabled, controller)
             }
-            if (forge.form.managed && profile?.managed == true && profile.provider != null && (retained == null || !retained.archived)) {
+            if (managedCheckoutOptions && (retained == null || !retained.archived)) {
                 SessionChoiceField(
                     "Checkout",
                     buildList {
@@ -304,7 +318,7 @@ private fun ForgeFormContent(
                     if (forge.form.scratch) "scratch" else if (forge.form.newWorktree) "worktree" else "folder",
                 ) { checkout -> controller.updateForgeDraft { it.copy(newWorktree = checkout == "worktree", scratch = checkout == "scratch") } }
             }
-            if (forge.form.managed && profile?.managed == true && profile.provider != null && forge.launchId == null) {
+            if (managedCheckoutOptions && forge.launchId == null) {
                 OutlinedTextField(
                     value = forge.form.additionalDirectoryText,
                     onValueChange = { value ->
@@ -346,7 +360,7 @@ private fun ForgeFormContent(
                 ) {
                     Text(if (retained == null) "Browse conversations" else "Choose another conversation")
                 }
-                if (forge.form.conversationDirectoryFilter() != null) {
+                if (managedCheckoutOptions && forge.form.conversationDirectoryFilter() != null) {
                     TextButton(onClick = {
                         focus.clearFocus()
                         keyboard?.hide()
