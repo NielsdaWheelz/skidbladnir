@@ -1,0 +1,22 @@
+# qualify lifecycle performance and confirm implementation invariants
+
+the branch is an implementation checkpoint. the 400 ms release gate applies to meaningful feedback on all paths and to actual completion under the predeclared warm local fixture.
+
+| checked path | observation |
+|---|---|
+| macbook native host journey | ten samples through authenticated start, first terminal output and exact close followed by row read. maxima 158.4 ms, 76.1 ms and 69.1 ms on the detached integration snapshot. |
+| macbook desktop compositor | ten consecutive key-to-first-draw samples, median 69.1 ms and maximum 87.4 ms. exact input reached the selected pane. each run used one terminal websocket and zero predecessor inventory calls. |
+| macbook native close | ten authenticated samples through row removal, median 45.5 ms and maximum 54.9 ms. used live owned panes, raw processes and a seeded exact store binding. |
+| android | compiled kotlin transport passed seven loopback requests, including a lost close reply observed by the same key. physical rendering and touch-to-frame timing are pending. the handset was absent at the final device check. |
+| formal models | ten guarded configurations passed in a detached rehearsal. fifteen checked-in weakened configurations produced counterexamples. the design evidence also covers four generated weakenings. |
+
+### implementation and model boundaries
+
+- reserve, arm and finish in the launch service persist immutable operation claims, one dispatch and the resulting receipt. tmux and the managed worker own the external birth. real isolated tmux distinguished a consumed permit from a revoked one.
+- close decisions read every exact prepare receipt. the participant and terminal owners apply the root decision and runtime guard. sqlite and tmux journeys covered precommit and postcommit partitions and stale generation. a permanent partition can hold a prepared fence shut.
+- the current snapshot, native admission and managed socket peer check bind publication and input to the selected route and epoch. the desktop fixture poisoned unrelated writer history. the managed socket fixture refused stale process and writer epochs.
+- predecessor publication, installer locks and restore rotation are the authority transitions. the private authority fixture reopens and checks that the restore gate holds. it exercises the store and fleet file boundary.
+
+finish the public CLI, desktop and physical android matrix for warm/cold, zero/seven/1,000 old writers, sleeping peers, blocked history, provider startup, loss and restart. collect monotonic gesture, feedback and presentation spans. run signed activation and restore qualification from the exact candidate. retain receipts and remove temporary journeys after their scoped evidence has been checked.
+
+the 80% code reduction is a measurement target. the branch adds substantial handwritten state and adapter code and misses that target. final measurement needs the pinned replaced-function census, including moved and still-reachable predecessors.
