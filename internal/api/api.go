@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 )
 
 // Machine names the answering gateway; a client compares Handle with the machine it addressed.
@@ -190,7 +192,7 @@ type Character struct {
 	DisplayName string `json:"displayName"`
 }
 
-// Agent identifies the qualified managed foreground of a session.
+// Agent identifies the qualified agent of a session and its observed selection.
 type Agent struct {
 	SessionProtocol string `json:"sessionProtocol,omitempty"`
 	PaneID          string `json:"paneId"`
@@ -199,6 +201,8 @@ type Agent struct {
 	PID             int64  `json:"pid"`
 	Profile         string `json:"profile,omitempty"`
 	Label           string `json:"label,omitempty"` // Profile's configured label
+
+	Selection sessionselection.Selection `json:"selection"`
 }
 
 type Connection struct {

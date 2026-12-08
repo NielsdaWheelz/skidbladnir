@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
@@ -103,6 +104,7 @@ type Session struct {
 	IdentityToken       string
 	LaunchProfile       agentruntime.ProfileKey
 	Agent               *agentruntime.Agent
+	Selection           sessionselection.Selection
 	AgentLabel          string             // configured label in the settings that attributed Agent.Profile
 	TerminalStatus      api.TerminalStatus // zero (invalid) until agentcontrol observes the session
 	Connection          *api.Connection
