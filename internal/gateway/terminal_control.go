@@ -54,14 +54,15 @@ func (input terminalRequest) shaped(operation string) bool {
 		input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') {
 		return false
 	}
-	if input.Foreground != nil && (operation != "address" && operation != "send" || !api.ValidPeerForeground(*input.Foreground)) {
+	if input.Foreground != nil && (operation != "address" && operation != "send" && operation != "stop" || !api.ValidPeerForeground(*input.Foreground)) {
 		return false
 	}
 	if input.Generation != "" && (!api.ValidUUID(input.Generation) || input.Root != "" ||
 		operation != "grid" && !listeners && operation != "send" && operation != "inspect" && operation != "stop") {
 		return false
 	}
-	if operation == "send" && (input.Foreground == nil || input.Generation == "" && input.Root == "") {
+	if operation == "send" && input.Foreground == nil ||
+		(operation == "send" || operation == "stop" && input.Foreground != nil) && input.Generation == "" && input.Root == "" {
 		return false
 	}
 
@@ -167,7 +168,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "address":
 		result, err = gateway.agents.TerminalAddress(ctx, gateway.machine.String(), target, input.Foreground)
 	case "stop":
-		result, err = gateway.agents.StopNative(ctx, target)
+		result, err = gateway.agents.StopNative(ctx, target, input.Foreground)
 	case "send":
 		result, err = gateway.agents.TerminalSend(ctx, target, valueOf(input.Text), input.InitialProfile, *input.Foreground)
 	case "text":

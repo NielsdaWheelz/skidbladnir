@@ -301,6 +301,13 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			if ref.Generation != "" {
 				body["generation"] = ref.Generation
 			}
+			if agent := resolved.observed.Session.Agent; agent != nil {
+				birth := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
+				if !api.ValidPeerForeground(birth) || (ref.Generation == "" && ref.Root == "") {
+					return Failed("TerminalTargetChanged", "not_sent")
+				}
+				body["foreground"] = birth
+			}
 		}
 	}
 	encoded, _ := json.Marshal(body)
@@ -426,7 +433,7 @@ type resolved struct {
 }
 
 // resolve finds a request's target in one inventory of its scope. An exact
-// reference needs no inventory except for info, which reports the row.
+// reference needs no inventory except for info and a stop that captures the current foreground.
 func (client *Client) resolve(ctx context.Context, request Request) (resolved, *Failure) {
 	ref := request.Ref
 	if target := request.ReviewTarget; request.Operation == "answer" && target != nil && ref.IsZero() {
@@ -435,7 +442,7 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 			return resolved{}, Failed("SessionIdentityMismatch", "not_sent").Error
 		}
 	}
-	if !ref.IsZero() && (request.Operation != "info" || request.WorkID != "") {
+	if !ref.IsZero() && request.Operation != "stop" && (request.Operation != "info" || request.WorkID != "") {
 		selected, ok := client.peerByMachine(ref.Machine)
 		if !ok {
 			return resolved{}, Failed("machine_unknown", "not_sent").Error

@@ -24,7 +24,7 @@ func (service *Service) TerminalSend(ctx context.Context, target sessions.Termin
 		return api.WriteResult{}, err
 	}
 	a := session.Agent
-	if a == nil || a.Profile == "" || a.WorkerSocket != "" || a.Provider.String() != expected.Provider || int64(a.PID) != expected.PID || string(a.StartIdentity) != expected.StartIdentity || (a.Provider != agentruntime.ProviderCodex && a.Provider != agentruntime.ProviderClaude) {
+	if !matchesNativeForeground(a, expected) || a.Profile == "" || (a.Provider != agentruntime.ProviderCodex && a.Provider != agentruntime.ProviderClaude) {
 		return api.WriteResult{}, sessions.ErrTerminalTargetChanged
 	}
 	frame, err := service.sessions.ObserveNativeScreen(ctx, session)
@@ -91,16 +91,31 @@ func (service *Service) Text(ctx context.Context, target sessions.TerminalTarget
 	return terminalWriteResult(service.sessions.SendTerminal(ctx, target, text))
 }
 
-func (service *Service) StopNative(ctx context.Context, target sessions.TerminalTarget) (api.WriteResult, error) {
+func (service *Service) StopNative(ctx context.Context, target sessions.TerminalTarget, expected *api.PeerForeground) (api.WriteResult, error) {
+	if expected != nil && expected.Provider == agentruntime.ProviderAntigravity.String() {
+		return api.WriteResult{}, &TerminalInputBlockedError{"target_unverified"}
+	}
 	session, err := service.sessions.ResolveTerminal(ctx, target)
 	if err != nil {
 		return api.WriteResult{}, err
 	}
+	a := session.Agent
+	if a != nil && a.Provider == agentruntime.ProviderAntigravity {
+		return api.WriteResult{}, &TerminalInputBlockedError{"target_unverified"}
+	}
+	if expected == nil && a != nil || expected != nil && !matchesNativeForeground(a, *expected) {
+		return api.WriteResult{}, sessions.ErrTerminalTargetChanged
+	}
 	key := "ctrl-c"
-	if a := session.Agent; a != nil && a.Provider == agentruntime.ProviderCodex && a.WorkerSocket == "" {
+	if a != nil && a.Provider == agentruntime.ProviderCodex {
 		key = "escape"
 	}
 	return terminalWriteResult(service.sessions.KeysToObserved(ctx, target, []string{key}, &session))
+}
+
+func matchesNativeForeground(a *agentruntime.Agent, expected api.PeerForeground) bool {
+	return a != nil && a.WorkerSocket == "" && a.Provider.String() == expected.Provider &&
+		int64(a.PID) == expected.PID && string(a.StartIdentity) == expected.StartIdentity
 }
 
 func (service *Service) Keys(ctx context.Context, target sessions.TerminalTarget, keys []string) (api.WriteResult, error) {
