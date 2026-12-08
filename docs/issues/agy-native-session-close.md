@@ -1,6 +1,6 @@
 # prove safe close for a native agy writer
 
-skid refuses to interrupt or close a native agy terminal born with a reserved first message. the pane can contain the original writer or a successor. its exit alone says nothing about saved work. the signed 1.5.26 baseline reported the pane closed after killing the original stock root before any stock close handshake.
+skid refuses to interrupt or close a native agy terminal born with a reserved first message or opened by exact resume from that saved owner conversation. the pane can contain the original writer or a successor. its exit alone says nothing about saved work. the signed 1.5.26 baseline reported the pane closed after killing the original stock root before any stock close handshake.
 
 the candidate refused both close modes with `native_drain_unverified` while the original stock writer was still generating. the exact archive retained its single first message. the same-pane successor received no bytes. a plain terminal still closed with exit proof. evidence `skid-agy-native-close/stock-green-busy`.
 
