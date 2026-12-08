@@ -185,7 +185,7 @@ func (m *model) runBrowserAction(id browserRowKey, action string) tea.Cmd {
 }
 func (m *model) acceptBrowserCheckout(msg browserCheckoutRead) tea.Cmd {
 	r := m.selectedEntry()
-	if r == nil || r.key != msg.row || m.fold.kind != foldNone || m.managed != nil {
+	if r == nil || r.key != msg.row || m.fold.kind != foldNone || m.chat() != nil {
 		return nil
 	}
 	if !msg.result.OK {
@@ -193,5 +193,5 @@ func (m *model) acceptBrowserCheckout(msg browserCheckoutRead) tea.Cmd {
 		return nil
 	}
 	report := msg.result.Value.(checkout.Report)
-	return m.runSideKey(sideDiff, &sideReport{Report: report, ref: msg.row.ref})
+	return m.runSideKey(sideDiff, &sideReport{Report: report, shown: shownKey{ref: msg.row.ref}})
 }

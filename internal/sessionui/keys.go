@@ -210,11 +210,8 @@ func (m *model) keys() []key {
 	}
 	var entries []key
 	switch {
-	case m.managed != nil:
-		// A reader covers the table and hands it only the table's option keys,
-		// which a fold or a search left open beneath must not take. closeFold
-		// never meets this case: a visit is live under a reader only once enter
-		// has closed the fold.
+	case m.chat() != nil:
+		// The chat yields the browser's window-level option keys.
 		entries = m.tableKeys()
 	case m.fold.lost != nil:
 		entries = m.lostKeys()
@@ -431,7 +428,7 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"U"}, show: "shift-u", label: "usage", group: "browser", rank: 12, act: (*model).openQuotaDetails},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
-		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.rail.visit == nil,
+		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.nativeVisit() == nil,
 			act: func(*model) tea.Cmd { return tea.Quit }},
 	}...)
 	if m.view.kind == viewResume {
@@ -470,7 +467,7 @@ func (m *model) tableKeys() []key {
 
 // visitKeys end every key set while a session is shown beside the browser.
 func (m *model) visitKeys() []key {
-	current := m.rail.visit
+	current := m.nativeVisit()
 	if current == nil {
 		return nil
 	}
@@ -481,7 +478,7 @@ func (m *model) visitKeys() []key {
 			act: func(m *model) tea.Cmd {
 				err := m.rail.client.Table(current.id)
 				command := m.readRail(nil)
-				if err != nil && m.rail.visit != nil {
+				if err != nil && m.nativeVisit() != nil {
 					m.fail("could not detach from " + current.subject() + ".")
 				}
 				return command
@@ -554,11 +551,17 @@ func rowGuard(action string) func(*model) string {
 // attachGuard is why row cannot be attached to, or "". The session shown, in a
 // visit or a reader, takes its keys back or keeps them whatever its row reads.
 func (m *model) attachGuard(row fleetclient.Row) string {
-	if m.rail.visit != nil && row.Session.Ref.SessionEqual(m.rail.visit.ref) ||
-		m.managed != nil && row.Session.Ref.SessionEqual(m.managed.ref) {
+	if row.Session.Ref.SessionEqual(m.shown().ref) {
 		return ""
 	}
 	if m.rowAttachable(row) {
+		if canVisitManagedSession(row.Session) {
+			_, _, width, height := m.stage()
+			if width < readerColumns || height < readerRows {
+				return attachSize
+			}
+			return ""
+		}
 		return m.attachRefusal()
 	}
 	return m.rowRefusal(row, "attach")
@@ -608,11 +611,11 @@ func (m *model) tabKey(target pointerTarget) (key, bool) {
 	for _, entry := range m.keys() {
 		if slices.Contains(entry.keys, shortcut) {
 			if target.kind == pointerCloseTab {
-				if m.rail.waitingReader != nil || m.rail.visit != nil && !m.rail.visit.presented {
+				if m.rail.waitingReader != nil || m.nativeVisit() != nil && !m.nativeVisit().presented {
 					return key{}, false
 				}
 				return key{act: func(m *model) tea.Cmd {
-					if m.managed == nil && m.fold.kind == foldKeys {
+					if m.chat() == nil && m.fold.kind == foldKeys {
 						m.fold = fold{}
 					}
 					return m.closeTab(target.tab)
@@ -762,7 +765,7 @@ func visibleBindings(entries []key) []key {
 }
 
 func (m *model) keyHints(width int) line {
-	if m.rail.state.StageKeys {
+	if m.keysOwner() == keysTenant {
 		return appendHint(nil, key{show: "ctrl+] then d", label: "return to sessions"})
 	}
 	entries := visibleBindings(m.keys())

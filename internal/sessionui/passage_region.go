@@ -108,7 +108,6 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			switch failure.Code {
 			case "TerminalTargetChanged", "SessionNotFound", "SessionIdentityMismatch":
 				if r.kind == passageLatest {
-					p.checkoutTargetGone()
 					if failure.Code == "TerminalTargetChanged" && p.local.Recipient != nil {
 						failureState, reason = "source changed", "source changed · saved draft kept for its original session"
 					}
@@ -141,6 +140,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			switch {
 			case next.Unchanged && valid && next.Revision == previous.Revision && next.RetainBlocks == nil && next.BaseRevision == "":
 				p.receiveWorktreeDraft(next)
+				if p.visible() && p.latest.WorkspaceCWD != next.WorkspaceCWD {
+					p.browser.side.invalidate()
+				}
 				p.latest.Turns, p.latest.Clock = next.Turns, next.Clock
 				p.latest.RecalledNotes = next.RecalledNotes
 				p.latest.PromptSuggestion = next.PromptSuggestion
@@ -155,11 +157,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 					p.window.Lifecycle = next.Lifecycle
 				}
 				p.recheckDiff()
-				checkout := p.refreshWorkspace(next.WorkspaceCWD)
-				if checkout == nil {
-					checkout = p.checkoutAfterLatest(false)
+				if p.workCurrent && next.WorkspaceCWD != "" {
+					p.cwd = next.WorkspaceCWD
 				}
-				return tea.Batch(p.receivedPage(previous), p.tick(), p.flushEditor(), checkout)
+				return tea.Batch(p.receivedPage(previous), p.tick(), p.flushEditor())
 			case p.workCurrent && !next.Unchanged && valid && r.req.Delta && next.BaseRevision == previous.Revision &&
 				next.RetainBlocks != nil && *next.RetainBlocks >= 0 && *next.RetainBlocks <= len(previous.Blocks):
 				next.Blocks = append(slices.Clone(previous.Blocks[:*next.RetainBlocks]), next.Blocks...)
@@ -174,10 +175,17 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			r.page.Editor.Revision < p.latest.Editor.Revision {
 			r.page.Editor, r.page.EditorRevision = p.latest.Editor, p.latest.EditorRevision
 		}
-		finished := p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working"
+		if p.visible() {
+			switch {
+			case p.latest.WorkspaceCWD != r.page.WorkspaceCWD:
+				p.browser.side.invalidate()
+			case p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working":
+				p.browser.side.owe()
+			}
+		}
 		p.latest = r.page
 		if p.journal == "" && !p.localUnavailable && p.workCurrent && p.latest.Editor != nil {
-			p.readLocal(false)
+			p.readLocal()
 		}
 		p.rememberRecipient()
 		if p.answer != nil && p.answer.ResponseMode == "message" && p.answerManaged && next.Activity != "offline" {
@@ -234,11 +242,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		if p.visible() && p.follow && r.page.ReadRevision != "" && r.page.ReadRevision != p.readAttempted {
 			rendered = func() tea.Msg { return passageRendered{p} }
 		}
-		checkout := p.refreshWorkspace(r.page.WorkspaceCWD)
-		if checkout == nil {
-			checkout = p.checkoutAfterLatest(finished)
+		if p.workCurrent && next.WorkspaceCWD != "" {
+			p.cwd = next.WorkspaceCWD
 		}
-		return tea.Batch(p.receivedPage(previous), p.tick(), p.flushEditor(), bindings, checkout, rendered)
+		return tea.Batch(p.receivedPage(previous), p.tick(), p.flushEditor(), bindings, rendered)
 	case passageOlder, passageNewer:
 		p.showPage(r.page, r.kind == passageOlder)
 		return p.readBindings()
@@ -520,23 +527,14 @@ func (p *passageView) scroll(delta int) tea.Cmd {
 
 func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 	m := msg.Mouse()
-	painted := p.familyShelf.painted
-	p.familyShelf.painted = passageHit{}
+	painted := p.pointerPainted
+	p.pointerPainted = passageHit{}
 	if p.work != nil {
-		p.familyShelf.press = passageHit{}
+		p.pointerPress = passageHit{}
 		return nil
 	}
 	switch event := msg.(type) {
 	case tea.MouseWheelMsg:
-		if p.familyShelf.tree != nil && p.onShelf(m.X) {
-			if event.Button == tea.MouseWheelDown {
-				return p.treeKey("down")
-			}
-			if event.Button == tea.MouseWheelUp {
-				return p.treeKey("up")
-			}
-			return nil
-		}
 		if event.Button == tea.MouseWheelUp {
 			return p.scroll(-3)
 		}
@@ -545,30 +543,17 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		}
 	case tea.MouseClickMsg:
 		p.pressedRead = readingButton{}
-		p.familyShelf.press = passageHit{}
-		p.familyShelf.pressChanged = false
+		p.pointerPress = passageHit{}
+		p.pointerPressChanged = false
 		if event.Button != tea.MouseLeft {
 			return nil
 		}
-		if p.promptClick.text.RunID != "" {
-			if p.promptClick == p.promptHit {
-				cmd, _ := p.takePrompt(false)
-				return cmd
-			}
-			return nil
-		}
-		if hit := hitFamily(p.familyShelf.hits, m.X, m.Y); hit.target.kind != 0 || painted.target.kind != 0 {
+		if hit := passageHitAt(p.pointerHits, m.X, m.Y); hit.target.kind != 0 || painted.target.kind != 0 {
 			if hit != painted {
 				p.fail(listingChanged)
 				return nil
 			}
-			p.familyShelf.press = painted
-			return nil
-		}
-		if p.familyShelf.tree != nil {
-			if !p.onShelf(m.X) {
-				p.familyShelf.tree = nil
-			}
+			p.pointerPress = painted
 			return nil
 		}
 		for _, chip := range p.chips {
@@ -586,17 +571,6 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				return nil
 			}
 			p.pressedRead = button
-			return nil
-		}
-		if p.onShelf(m.X) && m.Y >= p.shelfY && m.Y < p.shelfY+p.shelfRows {
-			p.row, p.focus = p.shelfFirst+m.Y-p.shelfY, passageShelf
-			p.familyShelf.selected = pointerTarget{}
-			if m.X < p.shelfX+3 {
-				return p.jump(p.shelf[p.row])
-			}
-			return nil
-		}
-		if p.onShelf(m.X) {
 			return nil
 		}
 		if m.X >= p.startX && m.X < p.startX+p.textW && m.Y >= p.composerY && p.composerY >= 0 {
@@ -631,20 +605,28 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			}
 			return nil
 		}
-		if pressed := p.familyShelf.press; pressed.target.kind != 0 {
-			p.familyShelf.press = passageHit{}
+		if pressed := p.pointerPress; pressed.target.kind != 0 {
+			p.pointerPress = passageHit{}
 			if event.Button != tea.MouseLeft || !pressed.contains(m.X, m.Y) {
 				return nil
 			}
-			p.paint()
-			if p.familyShelf.pressChanged || pressed != painted || pressed != hitFamily(p.familyShelf.hits, m.X, m.Y) {
+			if p.pointerPressChanged || pressed != painted || pressed != passageHitAt(p.pointerHits, m.X, m.Y) {
 				p.fail(listingChanged)
 				return nil
 			}
-			if pressed.target.kind == pointerPassageModel {
-				return p.openModel()
+			switch pressed.target.kind {
+			case pointerPassageBack:
+				if p.previous != nil && p.previous == pressed.history {
+					return p.back()
+				}
+			case pointerAttachPasted:
+				if pressed.target.paste != nil && pressed.target.paste == p.currentPastedFiles() {
+					p.openAttachmentPicker()
+					return p.preparePastedFiles()
+				}
 			}
-			return p.activateFamily(pressed.target)
+			p.fail(listingChanged)
+			return nil
 		}
 		if p.drag && event.Button == tea.MouseLeft {
 			p.drag = false

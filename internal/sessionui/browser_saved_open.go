@@ -273,12 +273,12 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 	case savedConversationActionMsg:
 		return m.settleSavedConversationAction(r), true
 	case triageBatch:
-		if m.managed == nil && r.notice == &m.triage {
+		if m.chat() == nil && r.notice == &m.triage {
 			r.notice.accept(r)
 			return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
 		}
 	case triageSynced:
-		if m.managed == nil && bool(r) {
+		if m.chat() == nil && bool(r) {
 			return tea.Batch(m.readSavedReminders(), m.invalidateSavedCatalog()), true
 		}
 	case lifecycleReply:

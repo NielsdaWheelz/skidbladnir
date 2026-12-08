@@ -52,6 +52,12 @@ type searchMsg struct {
 type revealMsg struct{ generation int }
 
 type model struct {
+	listKeys              bool
+	chatPaint             stagePaint
+	chatMouse             tea.MouseMsg
+	chatPress             *stagePress
+	chromePress           bool
+	discardMouse          bool
 	triage                triageNotice
 	launches              []*desktopLaunch
 	recapFocus            *desktopReviewFocus
@@ -113,14 +119,13 @@ type model struct {
 	navOpening            *paneOpening
 	navSequence           uint64
 	navOutput             *paneOutput
-	managed               *passageView
+	tenant                tenant
 	managedViews          map[fleetclient.Reference]*passageView
 	detachFrom            *passageView
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
 	keepFullHistory       map[api.ReviewThreadRef]bool
-	readerTTY             *readerTerminal
-	terminalLent          bool
+	standalone            bool
 	side                  side
 	inventoryLanes        []*inventoryLane
 	notificationLane      lane
@@ -177,8 +182,8 @@ func (m *model) initRoster() {
 }
 
 func (m *model) Init() tea.Cmd {
-	if m.readerTTY != nil {
-		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
+	if m.standalone {
+		return tea.Batch(m.ground.probe(), m.chat().Init(), m.refresh(false), tick())
 	}
 	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshSavedBrowser(), m.refreshUsage(nil), tick(), m.waitForCompositor(), m.waitForPaneInput())
 }
@@ -218,10 +223,21 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
+	if _, mouse := message.(tea.MouseMsg); mouse && m.discardMouse {
+		m.discardMouse = false
+		return m, nil
+	}
+	if motion, ok := message.(tea.MouseMotionMsg); !ok || motion.Button != tea.MouseNone || m.chatPress != nil {
+		m.chatPaint = stagePaint{}
+	}
 	if m.status.updateClock(message, time.Now()) {
 		return m, m.status.wake(m.statusForeground())
 	}
+	previousFold := m.fold.kind
 	defer func() {
+		if m.chat() != nil && previousFold != m.fold.kind {
+			m.listKeys = m.fold.kind != foldNone
+		}
 		if inspect := m.status.inspection; inspect != nil && (inspect.origin != m.statusSurface() || !m.ownsStatusKeys()) {
 			m.status.inspection = nil
 		}
@@ -249,7 +265,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		case tea.KeyPressMsg:
 			if input.String() == "f2" || m.status.inspection != nil {
 				alreadyOpen := m.status.inspection != nil
-				if m.blurred || (m.managed != nil && m.managed.blurred) ||
+				if m.blurred || (m.chat() != nil && m.chat().blurred) ||
 					(input.String() == "enter" || input.String() == "d") && (!m.statusPainted() || m.rail.moving) {
 					return m, nil
 				}
@@ -260,8 +276,8 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 					}
 					if !alreadyOpen {
 						m.leaveStatusQuestion()
-						if m.managed != nil {
-							m.managed.leaveStatusQuestion()
+						if p := m.chat(); p != nil {
+							p.leaveStatusQuestion()
 						}
 						m.status.inspection.origin = m.statusSurface()
 					}
@@ -285,7 +301,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		reply, handled = m.updateSavedBrowser(message)
 	}
 	if handled {
-		if m.managed == nil {
+		if m.chat() == nil {
 			m.top = m.viewport().top
 		}
 		return m, reply
@@ -314,9 +330,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		return m, cmd
 	}
 	if command, handled := m.updateReader(message); handled {
-		return m, command
+		return m, tea.Batch(command, m.followSide())
 	}
-	if m.readerTTY != nil {
+	if m.standalone {
 		switch message.(type) {
 		case fleetMsg, inventoryMsg, currentWatchMsg, notificationMsg, tickMsg,
 			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
@@ -388,8 +404,10 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		command = m.acceptCheckout(message)
 	case sideActionMsg:
 		command = m.acceptSideAction(message)
+	case sideResolveReady:
+		command = m.admitSideResolve(message)
 	case sidePollMsg:
-		if message.visit == m.side.visit {
+		if message.shown == m.side.shown && message.shown == m.shown() {
 			s := &m.side
 			s.polling = false
 			s.lane.trailing = true
@@ -415,7 +433,7 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 		m.acceptQuotaRedemption(message)
 	case reviewHandoffMsg:
 		report := m.side.report
-		if message.err != nil && message.visit == m.side.visit && report != nil && report.PullRequest != nil &&
+		if message.err != nil && message.shown == m.shown() && report != nil && report.PullRequest != nil &&
 			report.control(message.target.kind, report.PullRequest.URL) == message.target {
 			m.side.copyReview = report.control(pointerVisitReview, report.PullRequest.URL)
 			if message.target.kind == pointerCopyReview {
