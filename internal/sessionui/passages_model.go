@@ -372,7 +372,7 @@ func (p *passageView) modelFoot(width int) [3]line {
 		if strip.width() > width && picked.text != "" {
 			i := max(0, slices.Index(models, k.model))
 			label := displaytext.SingleLine(k.model)
-			room := width - model[0].width()
+			room := width - ansi.StringWidth(model[0].text)
 			if room < 5 {
 				model[0].text, room = "model ", width-6
 			}
