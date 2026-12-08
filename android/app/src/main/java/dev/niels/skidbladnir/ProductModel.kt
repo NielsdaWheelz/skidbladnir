@@ -19,9 +19,11 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey, val mode: LaunchMode) : LaunchChoice
+    data class Agent(val profile: ProfileKey, val mode: LaunchMode, val enrollmentScope: String? = null) : LaunchChoice
     data class Terminal(val profile: ProfileKey? = null, val expectedAccount: String? = null) : LaunchChoice
 }
+
+internal const val FORGE_ENROLLMENT_CHANGED = "profile enrollment changed · choose it again"
 
 @Serializable internal data class ComposerShareForge(
     val launchId: String,
@@ -47,7 +49,6 @@ internal data class ForgeDraft(
     val newWorktree: Boolean = false,
     val scratch: Boolean = false,
     val expectedAccount: String? = null,
-    val enrollmentScope: String? = null,
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
@@ -164,7 +165,7 @@ internal data class ForgeState(
         val conversationContextChanged = machineChanged || profileChanged || proposed.cwd != form.cwd
         val scoped = when {
             machineChanged -> proposed.copy(
-                cwd = "", retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
+                cwd = "", launch = null, retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
             )
             profileChanged -> proposed.copy(retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false)
             conversationContextChanged -> proposed.copy(retained = null)

@@ -963,7 +963,14 @@ internal class SkidbladnirController(
             forge.quota?.spending != null) return
         val proposed = transform(forge.form)
         if (proposed.machineHandle != null && machines[proposed.machineHandle] == null) return
-        val updated = forge.withForm(proposed)
+        val currentChoice = forge.form.launch as? LaunchChoice.Agent
+        val proposedChoice = proposed.launch as? LaunchChoice.Agent
+        val updated = if (proposed.machineHandle == forge.form.machineHandle &&
+            currentChoice != null && proposedChoice != null && proposedChoice.profile == currentChoice.profile &&
+            proposedChoice.enrollmentScope != currentChoice.enrollmentScope
+        ) {
+            forge.withForm(proposed.copy(launch = null)).copy(failure = ForgeFailure.Unresolved(FORGE_ENROLLMENT_CHANGED))
+        } else forge.withForm(proposed)
         val directoryChanged = updated.form.machineHandle != forge.form.machineHandle || updated.form.cwd != forge.form.cwd
         val quotaTargetChanged = updated.quota !== forge.quota
         if (quotaTargetChanged) cancelForgeQuotaRead()
@@ -1505,6 +1512,11 @@ internal class SkidbladnirController(
         if (!machines.canMutate(handle)) return
         if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
         val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == forge.form.profileKey }
+        val selected = draft.launch as? LaunchChoice.Agent
+        if (forge.launchId == null && selected != null && selected.enrollmentScope != profile?.accountScope) {
+            updateForge { it.copy(failure = ForgeFailure.Unresolved(FORGE_ENROLLMENT_CHANGED)) }
+            return
+        }
         if (forge.launchId == null && draft.launch != LaunchChoice.Terminal() &&
             draft.launch !in profile?.launches.orEmpty()) return
         if (share != null && forge.launchId == null &&
@@ -1569,7 +1581,7 @@ internal class SkidbladnirController(
             draft.retained == null && profile?.accountScope != null -> draft.copy(expectedAccount = profile.accountScope)
             draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
             else -> draft
-        }.copy(enrollmentScope = profile?.accountScope)
+        }
         if (share != null && forge.launchId == null) {
             val pin = ComposerShareForge(launchId, handle, submission.cwd, checkNotNull(profile).key,
                 checkNotNull(profile.provider), checkNotNull(profile.retainedAccountScope), draft.parent?.lifetime,
