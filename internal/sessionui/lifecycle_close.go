@@ -101,7 +101,12 @@ func (m *model) sendExactClose(d *branchDialog) tea.Cmd {
 			}
 		}
 		if err == nil && plan != nil && r.Attempt != nil && r.Phase != "closed" {
-			r, err = client.RunLifecyclePlan(ctx, *r.Attempt, *plan)
+			a := *r.Attempt
+			if a.Root != target.Address || a.Plan != (api.OperationKey{Incarnation: key.Incarnation, ID: plan.ID}) || a.ID != key.ID || a.Digest != plan.Digest {
+				err = errors.New("close plan changed · review again")
+			} else {
+				r, err = client.RunLifecyclePlan(ctx, a)
+			}
 		}
 		return exactCloseMsg{d, r, err}
 	}

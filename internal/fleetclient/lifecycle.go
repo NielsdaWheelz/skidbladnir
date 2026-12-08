@@ -169,12 +169,12 @@ func (c *Client) ObserveLifecycleClose(ctx context.Context, dest api.LiveAddress
 	return lifecycleCall[api.LifecycleCloseResult](ctx, c, dest.Host, dest.Enrollment, http.MethodGet, "/v2/closes/"+key.String(), nil)
 }
 
-func (c *Client) RunLifecyclePlan(ctx context.Context, attempt api.CloseAttempt, plan api.ClosePlan) (api.LifecycleCloseResult, error) {
+func (c *Client) RunLifecyclePlan(ctx context.Context, attempt api.CloseAttempt) (api.LifecycleCloseResult, error) {
 	decision, err := c.Decision(ctx, attempt)
 	if err != nil {
 		return api.LifecycleCloseResult{}, err
 	}
-	if decision.Historical || decision.Attempt != attempt || decision.Plan.Digest != plan.Digest {
+	if decision.Historical || decision.Attempt != attempt || decision.Plan.Digest != attempt.Digest {
 		return api.LifecycleCloseResult{}, errors.New("close plan changed · review again")
 	}
 	members := decision.Plan.Members

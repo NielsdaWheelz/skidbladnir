@@ -3,12 +3,15 @@ package agentcli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/muesli/cancelreader"
 )
 
 func lifecycleCLIshell(ctx context.Context, client *fleetclient.Client, command command, stdout, stderr io.Writer) int {
@@ -28,22 +31,41 @@ func lifecycleCLIshell(ctx context.Context, client *fleetclient.Client, command 
 
 func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command command, stdin io.Reader, stdout, stderr io.Writer) int {
 	target := *command.live
+	reply := func(r api.LifecycleCloseResult, key api.OperationKey, err error) int {
+		op := ""
+		if key.Valid() {
+			op = key.String()
+		}
+		return lifecycleCLIreply(command, stdout, stderr, r.Phase == "closed" && r.ParentCleanup == "", r, op, err)
+	}
 	if !command.json {
 		fmt.Fprintln(stderr, "checking close")
 	}
-	ctx, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+	request, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
 	defer cancel()
-	if command.request.Observe {
-		key, _ := api.ParseOperationKey(command.request.ID)
-		receipt, err := client.ObserveLifecycleClose(ctx, target.Address, key)
-		return lifecycleCLIreply(command, stdout, stderr, receipt.Phase == "closed" && receipt.ParentCleanup == "", receipt, key.String(), err)
+	if key, ok := api.ParseOperationKey(command.request.ID); ok {
+		r, err := client.ObserveLifecycleClose(request, target.Address, key)
+		if err != nil || command.request.Observe {
+			return reply(r, key, err)
+		}
+		a := r.Attempt
+		if a == nil || a.ID != key.ID || a.Plan.Incarnation != key.Incarnation {
+			return reply(r, key, errors.New("no confirmed branch for this operation"))
+		}
+		if a.Root != target.Address {
+			return reply(r, key, errors.New("this operation belongs to another session"))
+		}
+		if r.Phase == "closing" || r.Phase == "unresolved" || r.ParentCleanup == "pending" {
+			r, err = client.RunLifecyclePlan(request, *a)
+		}
+		return reply(r, key, err)
 	}
-	caps, err := client.LifecycleCapabilities(ctx, target.Address.Host)
+	caps, err := client.LifecycleCapabilities(request, target.Address.Host)
 	if err != nil {
-		return lifecycleCLIreply(command, stdout, stderr, false, nil, "", err)
+		return reply(api.LifecycleCloseResult{}, api.OperationKey{}, err)
 	}
 	if caps.Enrollment != target.Address.Enrollment {
-		return lifecycleCLIreply(command, stdout, stderr, false, nil, "", fmt.Errorf("host enrollment changed · select the session again"))
+		return reply(api.LifecycleCloseResult{}, api.OperationKey{}, errors.New("host enrollment changed · select the session again"))
 	}
 	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: api.NewUUID()}
 	mode := "terminal"
@@ -52,22 +74,67 @@ func lifecycleCLIclose(ctx context.Context, client *fleetclient.Client, command 
 	} else if !command.request.TerminalOnly {
 		mode = "interrupt"
 	}
-	receipt, err := client.LifecycleClose(ctx, target.Address, key, api.CloseCommand{Kind: "leaf", Target: &target, Mode: mode})
-	if err == nil && receipt.Plan != nil && !command.json && terminalFile(stdin) != nil {
-		fmt.Fprintf(stderr, "close all %d sessions? type yes to confirm: ", len(receipt.Plan.Members))
-		answer, readErr := bufio.NewReader(io.LimitReader(stdin, 32)).ReadString('\n')
-		if readErr != nil || strings.TrimSpace(answer) != "yes" {
-			fmt.Fprintln(stderr, "cancelled")
-			return 1
-		}
-		plan := *receipt.Plan
-		key.ID = api.NewUUID()
-		receipt, err = client.LifecycleClose(ctx, target.Address, key, api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest})
-		if err == nil && receipt.Attempt != nil {
-			receipt, err = client.RunLifecyclePlan(ctx, *receipt.Attempt, plan)
-		}
+	r, err := client.LifecycleClose(request, target.Address, key, api.CloseCommand{Kind: "leaf", Target: &target, Mode: mode})
+	cancel()
+	if err != nil || r.Plan == nil || command.json {
+		return reply(r, key, err)
 	}
-	return lifecycleCLIreply(command, stdout, stderr, receipt.Phase == "closed" && receipt.ParentCleanup == "", receipt, key.String(), err)
+	plan := *r.Plan
+	if len(plan.Members) < 2 || plan.ID != key.ID || plan.Members[0].Target != target {
+		return reply(r, key, errors.New("close plan changed · review again"))
+	}
+	for _, member := range plan.Members {
+		host := member.Target.Address.Host
+		for _, machine := range command.machines {
+			if machine.Handle == host {
+				host = machine.Label
+				break
+			}
+		}
+		action := "close terminal"
+		switch member.Mode {
+		case "interrupt":
+			action = "interrupt and close terminal"
+		case "managed":
+			action = "retire writer"
+		}
+		name := displaytext.SingleLine(member.Name)
+		if name == "" {
+			name = string(member.Target.Address.Instance)
+		}
+		fmt.Fprintf(stderr, "  %s on %s · %s\n", name, displaytext.SingleLine(host), action)
+	}
+	if terminalFile(stdin) == nil || terminalFile(stdout) == nil {
+		return reply(r, key, err)
+	}
+	reader, err := cancelreader.NewReader(stdin)
+	if err != nil {
+		return reply(r, key, err)
+	}
+	fmt.Fprintf(stderr, "close all %d sessions? type yes to confirm: ", len(plan.Members))
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { reader.Cancel(); close(done) })
+	answer, err := bufio.NewReader(io.LimitReader(reader, 32)).ReadString('\n')
+	if !stop() {
+		<-done
+	}
+	_ = reader.Close()
+	if ctx.Err() != nil || err != nil || strings.TrimSpace(answer) != "yes" {
+		return reply(r, key, errors.New("cancelled"))
+	}
+	key.ID = api.NewUUID()
+	fmt.Fprintf(stderr, "closing branch · continue with --id %s\n", key.String())
+	confirmed, cancelConfirm := context.WithTimeout(ctx, fleetclient.Timeout)
+	defer cancelConfirm()
+	r, err = client.LifecycleClose(confirmed, target.Address, key, api.CloseCommand{Kind: "confirm", Plan: plan.ID, Digest: plan.Digest})
+	if err == nil {
+		a := r.Attempt
+		if a == nil || a.Root != target.Address || a.Plan != (api.OperationKey{Incarnation: key.Incarnation, ID: plan.ID}) || a.ID != key.ID || a.Digest != plan.Digest {
+			return reply(r, key, errors.New("close plan changed · review again"))
+		}
+		r, err = client.RunLifecyclePlan(confirmed, *a)
+	}
+	return reply(r, key, err)
 }
 
 func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value any, op string, failure error) int {

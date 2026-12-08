@@ -346,14 +346,14 @@ skid shell REF --observe --id OPERATION_KEY [--json]
   sets or clears the session's group.
 `},
 	{"close", `skid close REF [--terminal-only]
-skid close REF --observe --id OPERATION_KEY
+skid close REF --id OPERATION_KEY [--observe]
   closes managed agent sessions and keeps their saved history. already-started
   external work may continue. ordinary terminals receive an interrupt first;
   a parent with descendants requires interactive confirmation. for that branch,
   --json or redirected input/output previews the targets. a single leaf closes.
   --terminal-only closes without interrupting. closure may leave shared or
   remote work running.
-  --observe reads the original close receipt using its full operation key.
+  --id continues a previously confirmed branch. --observe only reads its receipt.
 `},
 	{"read", `skid read HANDLE [--max-bytes N]
   bounded rendered terminal text, at most N bytes (1-32768, default 16384).
@@ -1162,8 +1162,8 @@ func parse(args []string) (command, error) {
 		request.LiveParent = &exact
 	}
 	_, scopedID := api.ParseOperationKey(request.ID)
-	liveObservation := (operation == "close" || operation == "shell") && request.Observe && scopedID && !request.TerminalOnly
-	if values.has("--id") && !liveObservation && (!api.ValidUUID(request.ID) && !((operation == "start" || operation == "side-chat") && scopedID) ||
+	liveOperation := (operation == "close" || operation == "shell" && request.Observe) && scopedID && !request.TerminalOnly
+	if values.has("--id") && !liveOperation && (!api.ValidUUID(request.ID) && !((operation == "start" || operation == "side-chat") && scopedID) ||
 		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read" && operation != "pull-requests") {
 		return result, invalid
 	}
@@ -1702,7 +1702,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		if parsed.request.Operation == "enter" {
 			if raw, ok := fleetclient.RawTerminalForLive(*parsed.live); ok && parsed.shellPane == "" {
-				fmt.Fprintln(stderr, "ctrl+] then d · leave terminal")
+				fmt.Fprintln(stderr, "connecting to terminal · ctrl+] then d leaves")
 				result := terminalclient.Run(ctx, client, raw, stdin.(*os.File), stdout.(*os.File))
 				if result.NotificationErr != nil {
 					fmt.Fprintln(stderr, "notifications unavailable")
