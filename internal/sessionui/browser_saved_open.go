@@ -120,8 +120,13 @@ func (m *model) acceptSavedOpen(msg savedOpenRead) tea.Cmd {
 	}
 	r := *p.target
 	i := m.peerIndex(r.scope.machine)
+	m.createRecall = readCreateRecall(m.createRecallPath())
+	mode := api.LaunchManaged
+	if r := m.createRecall; !p.target.row.Archived && r.Machine.Handle == p.target.scope.machine && r.Profile == p.target.scope.profile {
+		mode = r.Interface
+	}
 	form := openCreateForm(m.createWorld(), createForm{machine: fleetclient.Machine{Handle: r.scope.machine, Label: m.peers[i].Label},
-		target: agentTarget{r.scope.profile, api.LaunchManaged}, place: folder{path: r.row.CWD}})
+		target: agentTarget{r.scope.profile, mode}, place: folder{path: r.row.CWD}})
 	form.focus = formInterface
 	return m.openDraft(createDraft{createForm: form, retained: &r}, false)
 }

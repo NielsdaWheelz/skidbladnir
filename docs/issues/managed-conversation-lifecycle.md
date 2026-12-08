@@ -9,4 +9,18 @@ claude work and work2 already have scoped cwd grants at `775bfff`. authorized na
 - **launch and codex controls** · the codex destination fork retained its source and exact requested cwd in earlier trials. verify named/workspace-write handoff and actual destination admission before adding cwd grants.
 - **claude controls** · rename, tag and clear use the scoped [saved metadata grants](managed-claude-retained-edits.md). the pinned sdk exposes no equivalent idle-drain acknowledgement.
 
+on 2026-12-07, a private macbook gateway from `02627a3f` archived a
+synthetic conversation using signed codex 0.174.0. the original writer exited
+and the catalog reported the archive. a direct restore with its exact
+account and conversation returned `AgentLaunchPreflightUnavailable`,
+`not_sent`, with the writer unavailable. the new-session form's signed
+provider rehearsal also could not complete the cold reopen. reproduce by
+archiving an idle disposable fixture, confirming the original writer has
+exited, and submitting the exact archived conversation through the gateway.
+resolve by admitting and reopening the original thread with a new writer
+epoch and its retained input visible. the baseline receipt is
+`skid-new-session-form-host-retained-baseline/live.json` under
+`~/.local/state/dev-server/evidence/`. the owner waived this gate for the
+desktop form change. it remains open here.
+
 public package evidence · cwd reader evidence · [native census](../managed-session-capabilities.md)

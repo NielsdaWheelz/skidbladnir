@@ -667,6 +667,18 @@ band's reveal, a gold chomper that crosses each weekly gauge's spent part once
 when `u` shows the band. This exception applies to §1.4, §1.6, §12, §14, §15
 and gold's row. See the [usage band](architecture.md#desktop-usage).
 
+the new-session fold has six rows. machine, profile, interface, directory
+and group each have a row. parent, name and extra dirs share the last row
+until one has the keys. labels and alternate candidates are quiet, values
+use ink, typed text is bold, and gold bold chevrons mark the pick. a strip
+shows all choices when they fit, otherwise starts at the pick and fits as
+many as the row allows. a drawer below 40 cells shows one pick, with no
+spaces inside its chevrons. the value starts 12 cells into the form, or 11
+in the drawer. when the pick starts the strip, its mark starts 10 cells in.
+a focused path keeps its tail. an unavailable reason follows its selection
+and is repeated in status when creation is refused. the caption names the
+destination and status carries `starting…`. the first hint is `enter create`.
+
 ### managed conversation
 
 a prompt sits on raise and carries `›`. the reply uses one text column, with a maximum prose measure of 100 cells. completed work folds above the answer. failures remain visible. the forge strip grows with the draft. requests use an 11% ember tint. added and deleted lines use 17% moss and ember respectively. draw each optional surface only if its ink and roles clear 4.5:1. faint is the first one-percent step from raise toward ink with that contrast on raise, forge and the request surface. a terminal with modest contrast can give quiet and faint the same value.

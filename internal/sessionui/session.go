@@ -89,6 +89,7 @@ type model struct {
 	now                   time.Time // shared by every projection of this update
 	revealGeneration      int
 	form                  createDraft
+	createRecall          createRecall
 	parkedLaunch          *createDraft
 	worktreeRemoval       *worktreeRemoval
 	view                  selectedView
@@ -548,6 +549,10 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	if operation == "start" && result.OK {
 		created := result.Value.(fleetclient.StartResult)
 		launchReason = created.LaunchReason
+		if created.Creation == "created" && m.form.agentLaunch != nil && m.form.agentLaunch.ID == created.LaunchID {
+			m.rememberSession(m.form.recall)
+			m.form.recall = nil
+		}
 		if m.form.agentLaunch != nil && m.form.agentLaunch.ID == created.LaunchID &&
 			(created.Failure == nil || created.Creation == "not_sent") {
 			m.form.agentLaunch = nil

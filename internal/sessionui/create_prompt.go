@@ -20,6 +20,7 @@ import (
 // The unsent message belongs to this form. Each selected model is a distinct
 // profile/account/model in the current machine's live catalogue.
 type createPrompt struct {
+	recall                    *recallLaunch
 	preview                   *attachmentPreview
 	fileRow                   int
 	captureCancel             context.CancelFunc
@@ -342,6 +343,10 @@ func (m *model) startInitialPrompt(request fleetclient.Request, background bool)
 			}
 		}
 	}
+	p.recall = nil
+	if !isolated {
+		p.recall = m.captureRecall(request)
+	}
 	p.waiting, p.background, p.notice = true, background || isolated, "starting…"
 	base := strings.TrimSpace(p.base)
 	parent, client := m.ctx, m.client
@@ -412,7 +417,7 @@ func (m *model) checkNextDraftWorkspace() tea.Cmd {
 		}
 		p.next++
 	}
-	return m.submitDraftLaunches(p.requests, p.text, p.files, p.background)
+	return m.submitDraftLaunches(p.requests, p.text, p.files, p.background, p.recall)
 }
 
 func (m *model) advanceSubmittedDraft(background bool) {

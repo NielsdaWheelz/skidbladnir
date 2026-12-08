@@ -363,12 +363,19 @@ func (m *model) tableKeys() []key {
 					m.parkedLaunch = nil
 					return m.openDraft(*saved, false)
 				}
-				form := openCreateForm(m.createWorld(), createForm{machine: defaultMachine})
+				m.createRecall = readCreateRecall(m.createRecallPath())
+				seed := createForm{machine: defaultMachine}
+				if r := m.createRecall; r.Profile != "" {
+					seed.machine = fleetclient.Machine{Handle: r.Machine.Handle, Label: r.Machine.Label}
+					seed.target = agentTarget{r.Profile, r.Interface}
+				}
+				form := openCreateForm(m.createWorld(), seed)
 				return m.openDraft(createDraft{createForm: form}, false)
 			}},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
 			can: func(m *model) string { return m.foldRoom(fold{kind: foldDraft}) },
 			act: func(m *model) tea.Cmd {
+				m.createRecall = readCreateRecall(m.createRecallPath())
 				form := openCreateForm(m.createWorld(), createForm{machine: defaultMachine, target: terminalTarget{}, place: folder{path: "~"}, group: m.view.label, groupAccepted: true})
 				return m.openDraft(createDraft{createForm: form}, false)
 			}},

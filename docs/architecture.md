@@ -2122,7 +2122,7 @@ a nested row names its own group when it differs from the visible root heading.
 `children in all` means a known direct child is visible there and hidden here.
 these hints precede optional profile, model and place. position comes last.
 as room falls, the caption drops optional facts whole. status and loss have priority. dashes frame the caption from 12 cells of room.
-a foot draft or terminal chooser names its selected host. a compact weekly
+the creation fold's caption names its selected host. a compact weekly
 quota summary may occupy one row above status when the band is hidden.
 
 one presenter ranks questions, waits, receipts and current issues for the
@@ -2195,45 +2195,60 @@ values for copying or discarding, including when the list is empty. an already
 sent write retains its own settlement. a seeded creation draft becomes
 standalone and keeps its fields, focus and any valid search.
 
-`n` opens the terminal chooser at the configured default. it cycles every
-configured machine and sends terminal, home and the selected view's group only
-to an available host. `T` creates beside an available local row, asking the host
-to sample cwd and group. `N` opens an agent draft with one entry per profile on
-the destination machine. the next field selects native or managed from the
-interfaces that profile supports. `c` copies the selected row's machine, group
-and cwd. a recognized agent profile starts on the interface field. an ordinary
-shell starts on create.
+`N`, `n`, `c` and a saved conversation that needs a new writer use the
+same creation form. `N` reads the last confirmed fresh agent's machine,
+profile and interface from `new-session.json` in client state. each machine
+keeps its own last directory. without a record, use the configured default
+machine, its first agent profile and managed when available, and the most
+common live folder or home. `n` uses the default machine, terminal, home
+and the open view's group. `c` copies the row's machine, launch profile,
+interface, folder and group in an inline fold. a shell's profile is terminal.
+an agent that skid did not launch opens on the default profile. a saved
+conversation uses its own machine, profile, folder and account, with the
+remembered interface for that machine and profile when available in memory.
+an archive opens on managed. `T` asks the selected local session's host for
+a terminal with its folder and group.
 
-the chooser and draft capture the selected machine's handle. a rename changes
-its displayed label. directory searches and creation still address that handle.
-while the machine is absent, creation requires selecting another destination.
+the form holds machine, profile, interface, directory, group, parent, name
+and extra dirs in that order. the six-row fold starts on directory, on the
+first unavailable selection, or on interface for a saved conversation.
+terminal skips interface. managed codex and claude offer extra dirs, or repos
+for a new worktree. arrow keys move the candidate. tab and up/down settle
+what the row shows and move through the available fields. a filter without
+a match restores the committed value on leaving, while enter refuses it.
+enter settles and validates the whole form. a removed selection stays
+visible with its reason until explicitly changed.
 
-agent drafts keep profile, interface, machine, name, directory, group, parent
-and create in focus order. managed codex and claude have an extra dirs field
-before create. enter absolute paths on the destination machine. `ctrl-a` keeps
-a path and `ctrl-x` removes the last kept path. claude's `ctrl-t` trusts the
-listed directories for this launch. a new worktree shows its own repository
-selection in the same place. the cli accepts repeated `--add-dir PATH`. parent
-starts blank and searches exact sessions across the fleet by name or machine.
-leaving the name blank selects automatic naming. the directory chooser first offers the
-draft value, home, and up to four directories from that machine's sessions by
-frequency. typed absolute paths and home paths are literal. other text starts
-a directory search after 150 ms. the line under create holds the focused
-field's candidate as `‹ label ›`, reading as the field will, or a status. left
-and right move the candidate and never a field's text, tab or enter accepts it
-and advances, shift-tab returns without accepting and `ctrl-u` clears the
-directory, group or parent. edits, machine change, focus loss and cancellation retire
-old search replies. group suggestions use observed labels. the group editor's
-`ctrl-s` saves the typed draft.
+absolute paths and home paths are literal. the directory strip shows the
+committed path, up to four observed folders by session count, and home.
+typed search words match known folders immediately. the host search follows
+after 150 ms, appends distinct matches and leaves the selected candidate in
+place. a reply is admitted only for the machine, text and revision that
+requested it. changing machine chooses its directory and keeps the profile
+and interface. until a group is accepted, directory changes choose the most
+frequent group in that folder, then the view's group or unassigned. changing
+profile keeps a supported interface or chooses the profile's first supported
+one. stored conversation identity survives typing and leaves the form only
+after a different machine, profile or directory settles.
 
-a focused field shows the text it showed unfocused, cut the same way. typed
-text and paths keep their tail. machine, profile and interface show gold `‹ ›` beside the
-value. the parent's candidate starts at the accepted parent, so tab alone
-changes nothing, or at the first match of typed text. typed parent text shows
-until tab accepts a candidate or `ctrl-u` clears it, and create refuses while
-it is pending. erasing it restores the accepted parent and `ctrl-u` drops
-that parent. a candidate or accepted parent that inventory drops reads
-unavailable and is refused.
+`ctrl-a` keeps an entered absolute extra dir and `ctrl-x` removes the last
+one. claude's `ctrl-t` trusts the listed directories for this launch.
+on directory, `ctrl-t` browses worktrees. worktree and scratch choices belong
+to placement, and managed antigravity permits an existing folder only.
+`ctrl-p` opens the initial message, and `F6` sends in the background and
+returns to the form. `ctrl-e` edits defaults without changing the form's
+profile. the group and parent editors outside the form keep their own keys.
+
+the form paints and validates from local state and inventory. a fresh
+managed submission resolves the host's defaults revision before assigning
+its launch id. escape cancels a pending revision read and retires its reply.
+claude workspace approval prepares the exact account and folder before
+dispatch. once submitted, checking or parking the launch keeps the original
+request and id. `N` picks up a parked launch or approval. the first confirmed
+creation updates the private recall record, including when the initial send
+or reader open remains pending. terminal, retained, forked, multi-profile
+and process-recovered drafts leave recall alone. scratch changes the last
+target and keeps its directory map.
 
 **tabs.** the browser holds up to nine numbered slots and remembers which is
 active, including when the list fills the window. a tab remembers its session
@@ -2520,8 +2535,8 @@ claude settings open on the viewing computer and the terminal shows the url.
   an empty queue the needs-input view's underline runs two blank cells past its
   words.
 - The rail has the table's keys and no guard of its own. A click or `ctrl-]`
-  to the stage discards a half-typed draft or rename. At 28 columns a draft
-  value has 12 cells, the hint line holds two entries, `u` is refused and the
+  to the stage discards a half-typed draft or rename. at 28 columns the creation strip shows one candidate, the hint line holds
+  two entries, `u` is refused and the
   interrupt question breaks a long name inside a word.
   The rail discards keys it handles while a switch is pending. In the stage,
   keys wait for the new visit and `ctrl-c` can end it before readiness; those
@@ -2558,9 +2573,8 @@ claude settings open on the viewing computer and the terminal shows the url.
   path and context.
 - an external close waits for a successful read.
   a guest keeps context after leaving a filter. reorder can move the cursor with the selected lifetime or its old successor.
-- a foot fold can cover the cursor. short windows clip field notes and
-  key maps. draft values may look cut and are sent whole. a candidate moved
-  under typed parent text restarts at the first match when focus returns. a narrow
+- a foot fold can cover the cursor. short windows clip field reasons and
+  key maps. draft values are sent whole even when the display clips them. a narrow
   window needs more height to show a whole question within its cap. for a
   26-cell name, closing takes 23 lines at 40 columns or 13 at 80. a refusal can
   scroll the table and its explanation can be cut, disappearing at one line.
@@ -2572,7 +2586,7 @@ claude settings open on the viewing computer and the terminal shows the url.
   tall to send. With two notices and the band at 80×24, `c` and `N` need
   more room. Hiding the band does not scroll back. Profiles past its cap can
   include the selected row's own profile, which stays hidden with the others. Names sharing their first ten cells can read alike. `u` cannot
-  hide the band from an editor, a draft or the terminal chooser. On the table,
+  hide the band from an editor or creation form. On the table,
   `q` quits with it shown. Opening it uses the last known readings; Claude's
   cache can predate the last gateway poll. The countdown displays whole
   minutes, so `40m` can mean 40 m 59 s. The all-profiles rule is longer than
