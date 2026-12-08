@@ -11,3 +11,5 @@ skid scans upward from the composer. a completion label establishes idle. a prom
 reproduce by reopening a completed tool-using conversation in an 80×24 pane with its completion label out of view. run `skid info HANDLE --explain --json=screen/1` and compare the reading with the same thread's turn record.
 
 close the issue when reopening the folded pane shows `idle` quietly, a streaming answer shows `working`, and completing an observed turn in the same foreground produces one existing ready alert. repeat the idle read and verify that it stays the same episode. [repair plan](../codex-readiness.md)
+
+the repair passed the isolated macbook reproduction on the branch `fix/codex-native-idle` with its companion tmux pin. this rehearsal did not update the fleet. keep this issue open until the hard cut and an installed disposable-pane check confirm the repair. [qualification](../codex-readiness.md#qualification)

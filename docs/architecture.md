@@ -590,11 +590,11 @@ version counts as qualified only after requalification. See the
    immutable settings and are guarded in tmux.
 6. A mutation is attempted once. Lost completion is `unknown` and never replayed,
    rolled back or compensated; clients reconcile from a later inventory.
-7. managed sessions report their worker's status. for native codex and claude,
-   the gateway reads the recognized foreground's visible pane. a stock codex
-   composer can have blank padding or matching horizontal borders. native agy
-   supplies its last bound activity sample. an ordinary shell, a remote shell
-   or an unrecognized screen has unknown agent activity.
+7. managed sessions report their worker's status. native codex activity comes
+   from its foreground's osc 7501 pane report. visible requests, notices and
+   the guarded composer are still read from its screen. native claude reads
+   its screen. native agy supplies its last bound activity sample. an ordinary
+   shell, a remote shell or an unrecognized foreground has unknown agent activity.
    an unavailable observation distinguishes a timeout, a failed
    foreground sample, a failed worker status read and a worker that reports
    itself unavailable. an account attention reason and optional usage reset
@@ -658,8 +658,8 @@ is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
 
 clients request `Skidbladnir-Status-Protocol: screen/1` to read independent
-activity, interaction and notices from native codex and claude screens.
-a prompt can request input while hiding the activity. an error or interruption
+activity, interaction and notices. native codex uses source `codex_pane`.
+a request can coexist with known activity. an error or interruption
 describes the displayed turn. a clipped or conflicting sample retains the facts
 it establishes. these observations carry no managed decision id.
 inventory, creation and inspection default to the v0.38 status contract for

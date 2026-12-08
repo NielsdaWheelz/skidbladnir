@@ -66,6 +66,25 @@ func (client *Client) NotificationEvents(ctx context.Context, wake func()) error
 	return attention.ErrUnavailable
 }
 
+// WatchNotificationEvents owns reconnection for foreground notification readers.
+func (client *Client) WatchNotificationEvents(ctx context.Context, wake func()) {
+	const maximumDelay = 30 * time.Second
+	backoff := time.Second
+	for ctx.Err() == nil {
+		started := time.Now()
+		_ = client.NotificationEvents(ctx, wake)
+		if time.Since(started) >= maximumDelay {
+			backoff = time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, maximumDelay)
+	}
+}
+
 // NotificationHandled sends the owner's acknowledgement to the hub.
 func (client *Client) NotificationHandled(ctx context.Context, handled attention.Handled) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)

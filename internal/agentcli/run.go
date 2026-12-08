@@ -2237,7 +2237,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				if len(diagnostics.Rules) > 0 {
 					rules = strings.Join(diagnostics.Rules, ", ")
 				}
-				fmt.Fprintf(stdout, "status evidence\n  activity: %s\n  interaction: %s\n  reason: %s\n  rules: %s\n", status.Activity, status.Interaction, view.Reason, rules)
+				fmt.Fprintf(stdout, "status evidence\n  activity: %s\n  source: %s\n  interaction: %s\n  reason: %s\n  rules: %s\n", status.Activity, status.Source, status.Interaction, view.Reason, rules)
 			}
 		}
 	case "group":

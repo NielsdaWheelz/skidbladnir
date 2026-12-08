@@ -30,22 +30,32 @@ func (client *Client) CurrentRoute(handle string) string {
 }
 
 type CurrentWatch struct {
-	body io.ReadCloser
-	scan *bufio.Scanner
+	body   io.ReadCloser
+	scan   *bufio.Scanner
+	cancel context.CancelFunc
+	idle   *time.Timer
 }
+
+const currentWatchIdle = 45 * time.Second // the gateway sends a heartbeat every 15 seconds
 
 func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*CurrentWatch, error) {
 	target, ok := client.peerByMachine(machine)
 	if !ok {
 		return nil, Failed("machine_unknown", "not_sent").Error
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	idle := time.AfterFunc(currentWatchIdle, cancel)
 	const path = "/v2/current/watch"
 	response, failure := client.openResponse(ctx, target, "current-watch", wireRoute{method: http.MethodGet, path: path, status: http.StatusOK}, nil, "text/event-stream")
 	if failure != nil {
+		idle.Stop()
+		cancel()
 		return nil, failure
 	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || response.StatusCode != http.StatusOK || media != "text/event-stream" {
+		defer cancel()
+		defer idle.Stop()
 		defer response.Body.Close()
 		if body, err := io.ReadAll(io.LimitReader(response.Body, MaximumControlBytes)); err == nil {
 			if failure := decodeFailure("current-watch", body, "not_sent", machine); failure != nil {
@@ -56,13 +66,18 @@ func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*Cu
 	}
 	scan := bufio.NewScanner(response.Body)
 	scan.Buffer(make([]byte, 256), 1024)
-	return &CurrentWatch{body: response.Body, scan: scan}, nil
+	return &CurrentWatch{body: response.Body, scan: scan, cancel: cancel, idle: idle}, nil
 }
 
-func (w *CurrentWatch) Close() error { return w.body.Close() }
+func (w *CurrentWatch) Close() error {
+	w.idle.Stop()
+	w.cancel()
+	return w.body.Close()
+}
 
 func (w *CurrentWatch) Next() (revision api.CurrentRevision, err error) {
 	for w.scan.Scan() {
+		w.idle.Reset(currentWatchIdle)
 		line := w.scan.Text()
 		if line == "" || strings.HasPrefix(line, ":") {
 			continue

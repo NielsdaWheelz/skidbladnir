@@ -1,9 +1,12 @@
 package agentcontrol
 
 import (
+	"cmp"
+
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // composer says whether guarded send may paste into the ordinary composer. Its
@@ -22,6 +25,7 @@ const (
 // cause it stayed unknown; the composer; and the rules that decided them, in
 // grammar order. The reason reports how much the screen established.
 type reading struct {
+	source           api.StatusSource
 	activity         api.Activity
 	activityCause    unknownCause // given only when activity is unknown
 	interaction      api.Interaction
@@ -48,10 +52,35 @@ const (
 	causeConflict                         // its decisive evidence disagreed
 )
 
-func readProvider(provider agentruntime.Provider, parsed screen) reading {
+func readProvider(provider agentruntime.Provider, frame tmux.PaneObservation) reading {
+	parsed := parseScreen(frame)
 	switch provider {
 	case agentruntime.ProviderCodex:
-		return detectCodex(parsed)
+		read := detectCodex(parsed)
+		if frame.Codex == (tmux.CodexPaneStatus{}) {
+			return read
+		}
+		read.source = api.SourceCodexPane
+		var request api.Interaction
+		switch frame.Codex.Main {
+		case tmux.CodexWorking:
+			read.activity = api.ActivityWorking
+		case tmux.CodexIdle, tmux.CodexDone:
+			read.activity = api.ActivityIdle
+		case tmux.CodexError:
+			read.notice = api.NoticeError
+			read.rules = append(read.rules, "codex.pane.error")
+		case tmux.CodexPermission, tmux.CodexQuestion:
+			request = api.Interaction(frame.Codex.Main)
+		case tmux.CodexAuth:
+			request = api.InteractionSetup
+		}
+		request = cmp.Or(api.Interaction(frame.Codex.Dialog), request)
+		if request != "" && !read.interaction.Request() {
+			read.interaction = request
+			read.rules = append(read.rules, "codex.pane."+string(request))
+		}
+		return read
 	case agentruntime.ProviderClaude:
 		return detectClaude(parsed)
 	}
@@ -73,5 +102,5 @@ func (read reading) status() api.TerminalStatus {
 	case activityUnknown || interactionUnknown:
 		reason = api.ReasonPartial
 	}
-	return api.TerminalStatus{Activity: read.activity, Interaction: read.interaction, Notice: read.notice, Source: api.SourceScreen, Reason: reason}
+	return api.TerminalStatus{Activity: read.activity, Interaction: read.interaction, Notice: read.notice, Source: cmp.Or(read.source, api.SourceScreen), Reason: reason}
 }

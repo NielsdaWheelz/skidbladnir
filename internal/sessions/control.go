@@ -140,6 +140,11 @@ func (manager *Manager) ObserveNativeScreen(ctx context.Context, session Session
 	return frame, nil
 }
 
+// WatchNativePanes reports hints. The selected runtime is read separately.
+func (manager *Manager) WatchNativePanes(ctx context.Context, started, changed chan<- struct{}) {
+	manager.tmux.WatchProgramStatus(ctx, started, changed)
+}
+
 // Owned input goes to the inner generation. Direct input goes to the
 // observed root of the exact original outer pane.
 func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget, text string) error {
