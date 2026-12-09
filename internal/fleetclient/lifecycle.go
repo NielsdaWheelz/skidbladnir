@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -62,7 +62,7 @@ func (c *Client) launchHostCapabilities(ctx context.Context, host string) (api.L
 		return caps, err
 	}
 	_, exact := c.lifecyclePeer(host, caps.Enrollment)
-	if caps.Host != host || caps.Protocol != api.LifecycleProtocol || !api.ValidEnrollment(caps.Enrollment) || !exact || !api.ValidUUID(string(caps.StoreIncarnation)) {
+	if caps.Host != host || caps.Protocol != api.LifecycleProtocol || caps.CurrentProtocol != api.CurrentProtocol || !api.ValidEnrollment(caps.Enrollment) || !exact || !api.ValidUUID(string(caps.StoreIncarnation)) {
 		return caps, errors.New("host capabilities changed · select the machine again")
 	}
 	return caps, nil
@@ -129,14 +129,8 @@ func matchingLifecycleLaunch(reply api.LifecycleLaunchReceipt, caps api.HostCapa
 	return reply.Target.Address.Host == caps.Host && reply.Target.Address.Enrollment == caps.Enrollment
 }
 
-func (c *Client) Family(ctx context.Context, target api.LiveTarget) (api.CloseMember, error) {
-	ref, err := api.EncodeLifecycleReference(target)
-	if err != nil {
-		return api.CloseMember{}, err
-	}
-	dest := target.Address
-	return lifecycleCall[api.CloseMember](ctx, c, dest.Host, dest.Enrollment, http.MethodGet,
-		"/v2/instances/"+string(dest.Instance)+"/family?target="+url.QueryEscape(ref), nil)
+func (c *Client) Family(ctx context.Context, slot api.SessionAddress) (api.CloseMember, error) {
+	return lifecycleJSON[api.CloseMember](ctx, c, slot.Host, slot.Enrollment, http.MethodGet, "/v2/family", slot)
 }
 
 func (c *Client) Decision(ctx context.Context, attempt api.CloseAttempt) (api.CloseDecision, error) {
@@ -282,7 +276,8 @@ func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, reques
 
 // LaunchSelected can retry the same sealed selection. Placement always names
 // the original parent and destination incarnations.
-func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, placement *api.ChildAdmission) Result {
+func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, request api.AgentLaunchRequest, placement *api.ChildAdmission) Result {
+	in := request
 	if !key.Valid() || in.Parent != nil || in.Admission != "" {
 		return Failed("invalid_launch_id", "not_sent")
 	}
@@ -329,7 +324,7 @@ func (c *Client) LaunchSelected(ctx context.Context, caps api.HostCapabilities, 
 		}
 	}
 	reply, err := c.PutLifecycleLaunch(ctx, caps, key, cmd)
-	return c.presentLifecycleLaunch(ctx, caps, key, in, reply, err)
+	return c.presentLifecycleLaunch(ctx, caps, key, request, reply, err)
 }
 
 // ObserveSelectedLaunch never dispatches the launch. A parent's existing
@@ -345,7 +340,7 @@ func (c *Client) ObserveSelectedLaunch(ctx context.Context, caps api.HostCapabil
 	return c.presentLifecycleLaunch(ctx, caps, key, in, reply, err)
 }
 
-func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, in api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
+func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabilities, key api.OperationKey, request api.AgentLaunchRequest, reply api.LifecycleLaunchReceipt, err error) Result {
 	if err != nil {
 		failure := reviewFailure(err)
 		failure.Error.ActionID = key.String()
@@ -361,7 +356,15 @@ func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabi
 		out.Message = api.ProfileUnavailableText(reply.Reason)
 	}
 	if out.Interface == "" {
-		out.Interface = in.Interface
+		out.Interface = request.Interface
+	}
+	if request.Conversation != nil && strings.EqualFold(request.Conversation.Provider, "Codex") && reply.Target != nil && out.Interface == api.LaunchNative {
+		owned, ok := reply.Target.Binding.(api.OwnedBinding)
+		if !ok || out.Target == nil || out.Open == nil || out.Open.Kind != "terminal" ||
+			out.Open.PaneID != owned.Pane || out.Open.Generation != owned.Generation ||
+			api.NewOwnedBinding(*out.Target, owned.Generation) != owned {
+			return Failed("protocol_error", "unknown")
+		}
 	}
 	switch reply.Phase {
 	case api.LaunchOpened:

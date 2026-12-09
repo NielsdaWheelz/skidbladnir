@@ -222,6 +222,10 @@ internal sealed interface TerminalBinding {
     val connection: RemoteConnection? = null,
     val open: SessionOpen,
     val rawPanes: List<RawPane> = emptyList(),
+    @kotlinx.serialization.Transient val recoverySlot: RecoverySlot? = null,
+    @kotlinx.serialization.Transient val recoverySurface: RecoverySurface? = null,
+    @kotlinx.serialization.Transient val recoveryReadiness: RecoveryReadiness? = null,
+    @kotlinx.serialization.Transient val recoveryFamily: LifecycleCurrentFamily? = null,
     @kotlinx.serialization.Transient val lifecycleTargets: List<LifecycleLiveTarget> = emptyList(),
 ) {
     val nativeStatus: NativeStatus? get() = terminalStatus?.native?.takeIf {
@@ -303,6 +307,7 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
     val sessions: List<TmuxSession>,
     @kotlinx.serialization.Transient val lifecycleRevision: LifecycleCurrentRevision? = null,
     @kotlinx.serialization.Transient val lifecycleAuthority: LifecycleAuthority? = null,
+    @kotlinx.serialization.Transient val pendingRecovery: List<LifecycleCurrentRow> = emptyList(),
 ) {
     val sessionsByTmuxId by lazy { sessions.sortedWith(compareBy<TmuxSession> { it.conversationId != null }
         .thenBy { it.tmuxId.removePrefix("$").toBigIntegerOrNull() }.thenBy { it.conversationId }) }

@@ -29,7 +29,7 @@ func (g *Gateway) readParent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	b, err := g.lifecycle.ReadParent(r.Context(), t)
+	b, err := g.readOwnedParent(r.Context(), t)
 	replyLifecycle(w, b, err)
 }
 
@@ -133,9 +133,15 @@ func (g *Gateway) acceptParent(ctx context.Context, q api.ReparentParticipant) (
 	}
 	return g.lifecycle.AcceptReparent(ctx, q, proof)
 }
+func (g *Gateway) readOwnedParent(ctx context.Context, t api.LiveTarget) (api.ParentBinding, error) {
+	if g.peers == nil {
+		return g.lifecycle.ReadFamilyParent(ctx, t, nil)
+	}
+	return g.lifecycle.ReadFamilyParent(ctx, t, g.peers.Family)
+}
 func (g *Gateway) ReadLifecycleParent(ctx context.Context, t api.LiveTarget) (api.ParentBinding, error) {
 	if t.Address.Host == g.machine.String() {
-		return g.lifecycle.ReadParent(ctx, t)
+		return g.readOwnedParent(ctx, t)
 	}
 	b, err := g.peers.ReadLifecycleParent(ctx, t)
 	var failure *fleetclient.Failure

@@ -96,10 +96,10 @@ printf '%s\n' "$SKID_ASSIGNMENT_TEST_READER_PIN"
 			t.Fatalf("reader mismatch must disable only assignments: %+v", profile)
 		}
 	}
-	if _, _, err := manager.qualifiedLaunchCommands(ctx, profile, home, api.AgentLaunchRequest{RunAs: api.UseSelectedLogin()}, ""); err == nil || err.Error() != "workspace_untrusted" {
+	if _, err := manager.launchCommand(ctx, profile, home, api.AgentLaunchRequest{RunAs: api.UseSelectedLogin()}, ""); err == nil || err.Error() != "workspace_untrusted" {
 		t.Fatalf("interactive workspace refusal: %v", err)
 	}
-	if _, _, err := manager.qualifiedLaunchCommands(ctx, profile, home, api.AgentLaunchRequest{}, ""); err == nil || err.Error() != "account_unverified" {
+	if _, err := manager.launchCommand(ctx, profile, home, api.AgentLaunchRequest{}, ""); err == nil || err.Error() != "account_unverified" {
 		t.Fatalf("unattended refusal: %v", err)
 	}
 	write(".local/share/dev-server/agy-observer", "#!/bin/sh\nexit 87\n", 0700)

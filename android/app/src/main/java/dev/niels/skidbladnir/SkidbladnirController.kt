@@ -241,7 +241,7 @@ internal class SkidbladnirController(
         val live = drafts(source).claimFork(fork)
         val binding = live.binding as? LifecycleBinding.Managed ?: throw ReviewCallFailure(null, "Fork launch returned a different surface")
         val expected = fork.conversation.copy(thread = binding.conversation)
-        val session = currentDisplay(LifecycleCurrentRow(live, "conversation"))
+        val session = currentDisplay(live, "conversation")
             ?.copy(lifecycleTargets = listOf(live)) ?: throw ReviewCallFailure(null, "Fork target unavailable")
         val target = SessionTarget(live.address.host, session)
         val reader = reader(target)
@@ -308,7 +308,7 @@ internal class SkidbladnirController(
                 binding.epoch != receipt.readyEpoch || live.address.enrollment != original?.address?.enrollment) {
                 throw ReviewCallFailure(null, "Side chat binding changed · check again")
             }
-            currentDisplay(LifecycleCurrentRow(live, "side chat"))?.copy(lifecycleTargets = listOf(live))
+            currentDisplay(live, "side chat")?.copy(lifecycleTargets = listOf(live))
         }
         if (session?.managed != true) throw ReviewCallFailure(null, "Side chat target unavailable · check again")
         val childReader = reader(SessionTarget(parent.machineHandle, session))
@@ -683,6 +683,40 @@ internal class SkidbladnirController(
         when {
             next.isEmpty() -> state = SkidbladnirUiState.FleetConnect(FleetConnectMode.Install, FleetConnectPhase.Ready)
             leave -> publishDashboard()
+        }
+    }
+
+    private fun currentRecovery(authority: LifecycleAuthority, slot: RecoverySlot): LifecycleCurrentRow? {
+        val machine = machines[authority.host] ?: return null
+        val snapshot = (machine.inventory as? InventoryState.Fresh)?.snapshot ?: return null
+        return snapshot.pendingRecovery.singleOrNull { it.slot == slot }.takeIf { machine.canMutate && snapshot.lifecycleAuthority == authority }
+    }
+
+    suspend fun recoveryCatalog(authority: LifecycleAuthority, slot: RecoverySlot, query: String, shelf: String): GatewayResult<RetainedConversations> {
+        val row = currentRecovery(authority, slot)
+        val scope = row?.scope
+        val credential = machines.credential(authority.host)
+        if (row?.state !is RecoveryState.Choose || scope == null || credential == null) return GatewayResult.Failure(GatewayFailure.Transport)
+        val page = GatewayClient.conversationCatalog(credential, scope.profile, null, query, shelf)
+        if (currentRecovery(authority, slot)?.scope != scope) return GatewayResult.Failure(GatewayFailure.Transport)
+        if (page is GatewayResult.Success && page.value.conversations.any {
+                it.conversation.provider != scope.provider || it.conversation.account != scope.account || it.conversation.thread.isBlank()
+            }) return GatewayResult.Failure(gatewayApiFailure("CatalogScopeChanged", "The catalog account changed."))
+        return page
+    }
+
+    suspend fun changeRecovery(authority: LifecycleAuthority, slot: RecoverySlot, key: LifecycleOperationKey, conversation: ReviewConversation?): String {
+        val row = currentRecovery(authority, slot) ?: return "Recovery changed. Select the session again."
+        if (key.storeIncarnation != authority.storeIncarnation || conversation != null &&
+            (row.state !is RecoveryState.Choose || row.scope?.provider != conversation.provider || row.scope?.account != conversation.account)) {
+            return "Recovery changed. Select the session again."
+        }
+        val credential = machines.credential(authority.host) ?: return "Machine unavailable"
+        val result = GatewayClient.changeRecovery(credential, authority, slot, key, conversation)
+        machines.refresh(authority.host)
+        return when (result) {
+            is GatewayResult.Success -> result.value
+            is GatewayResult.Failure -> "Could not verify the change. Refresh this host."
         }
     }
 
@@ -1904,7 +1938,7 @@ internal class SkidbladnirController(
             }
             when (recovery) {
                 is SourceShellRecovery.Opened -> {
-                    val display = currentDisplay(LifecycleCurrentRow(recovery.target, "terminal"))
+                    val display = currentDisplay(recovery.target, "terminal")
                     if (display == null) {
                         notificationFailure("Could not display the recovered shell.")
                         return@launch
@@ -2006,7 +2040,7 @@ internal class SkidbladnirController(
                         notificationFailure("Shell launch opened before the host authority changed")
                         return@launch
                     }
-                    val display = requireNotNull(currentDisplay(LifecycleCurrentRow(result.value, "terminal")))
+                    val display = requireNotNull(currentDisplay(result.value, "terminal"))
                     enterTerminal(
                         handle, display.copy(lifecycleTargets = listOf(result.value)),
                         excerptDestination = current.excerptDestination,
@@ -2452,7 +2486,8 @@ internal class SkidbladnirController(
         val choices = machines.all.filter(MachineState::canMutate).flatMap { machine ->
             machine.inventory.lastSnapshot()?.sessions.orEmpty().mapNotNull { session ->
                 val selected = SessionTarget(machine.machine.handle, session)
-                selected.lifecycleTarget()?.let { ParentEditChoice(it, "${session.tmuxName} on ${machine.machine.label.text}") }
+                val slot = session.recoverySlot ?: return@mapNotNull null
+                selected.lifecycleTarget()?.let { ParentEditChoice(it, "${session.tmuxName} on ${machine.machine.label.text}", slot.sessionId) }
             }
         }.sortedBy { it.label }
         val child = if (target == null) null else {
@@ -2463,7 +2498,7 @@ internal class SkidbladnirController(
                 return
             }
             val owner = machines[target.machineHandle]?.machine?.label?.text ?: target.machineHandle.encoded
-            ParentEditChoice(exact, "${target.session.tmuxName} on $owner")
+            ParentEditChoice(exact, "${target.session.tmuxName} on $owner", target.session.recoverySlot?.sessionId)
         }
         claimNavigation()
         attachment?.resetInputState()

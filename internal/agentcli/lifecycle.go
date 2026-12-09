@@ -305,6 +305,11 @@ func lifecycleCLIreply(command command, stdout, stderr io.Writer, ok bool, value
 				message += " · parent cleanup pending"
 			}
 		}
+	} else if close, valid := value.(api.LifecycleCloseResult); valid && failure == nil {
+		message = string(close.Phase)
+		if close.Reason != "" {
+			message += " · " + strings.ReplaceAll(close.Reason, "_", " ")
+		}
 	}
 	if command.json {
 		body, err := api.EncodeJSON(struct {

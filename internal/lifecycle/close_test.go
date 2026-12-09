@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -58,6 +59,16 @@ func TestPendingManagedCloseReconcilesItsOriginalTarget(t *testing.T) {
 	}
 	if _, err := store.db.ExecContext(ctx, "INSERT INTO writer_claim(provider,account,conversation,native_thread,instance) VALUES('codex',?,?,?,?)",
 		account, target.Binding.(api.ManagedBinding).Conversation, api.NewUUID(), address.Instance); err != nil {
+		t.Fatal(err)
+	}
+	slot := api.RecoverySessionID(api.NewUUID())
+	if err := closeTx(ctx, store.db, func(tx *sql.Tx) error {
+		if err := insertRecoverySession(ctx, tx, slot, address.Instance, 1, closeDigest(binding), recoveryIntent{Kind: "managed", Reason: "fixture"}); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE recovery_session SET live_executor=? WHERE id=?", store.executor, slot)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	key := api.OperationKey{Incarnation: store.Incarnation(), ID: api.NewUUID()}

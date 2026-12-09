@@ -12,8 +12,9 @@ type PredecessorSnapshot struct {
 }
 
 type PredecessorNode struct {
-	Live LiveTarget `json:"live"`
-	Node BranchNode `json:"node"`
+	Live      LiveTarget        `json:"live"`
+	Node      BranchNode        `json:"node"`
+	SessionID RecoverySessionID `json:"sessionId,omitempty"`
 }
 
 // Decision is the durable digest of the fleet-wide set of frozen snapshots.

@@ -422,8 +422,9 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
     }
 
     suspend fun lifecycleAuthority(machine: MachineHandle): LifecycleAuthority =
-        read<LifecycleAuthority>(machine, "GET", listOf("capabilities"), lifecycle = true).also {
-            if (it.host != machine) throw ReviewCallFailure(null, "machine authority changed", notSent = true)
+        when (val result = GatewayClient.readParentAuthority(paired(machine))) {
+            is GatewayResult.Success -> result.value
+            is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
         }
 
     suspend fun readLifecyclePage(target: LifecycleLiveTarget, body: JsonObject): ConversationPage {

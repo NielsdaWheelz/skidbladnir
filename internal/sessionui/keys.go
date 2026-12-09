@@ -438,7 +438,7 @@ func (m *model) tableKeys() []key {
 	if r := m.selectedEntry(); r != nil && r.key.kind == browserSession && r.key.actor.PID != 0 {
 		entries = append(entries, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "visibility", group: "session", rank: 3, act: func(m *model) tea.Cmd { return m.savedVisibility(m.selectedEntry()) }})
 	}
-	if row := m.selectedEntry(); row != nil && (row.key.kind == browserSaved || row.key.kind == browserPending || row.key.kind == browserSource) {
+	if row := m.selectedEntry(); row != nil && (row.key.kind == browserRecovery || row.key.kind == browserSaved || row.key.kind == browserPending || row.key.kind == browserSource) {
 		entries = append(m.savedBrowserKeys(), entries...)
 	}
 	if row := m.selectedEntry(); row != nil && row.hasChildren {
@@ -565,6 +565,8 @@ func (m *model) attach() tea.Cmd {
 		return m.openBrowserEntry(*row)
 	case browserDraft:
 		return m.openBrowserDraft(*row)
+	case browserRecovery:
+		return m.openRecoveryChoice(*row)
 	case browserPending, browserSaved, browserSource:
 		return m.actSavedBrowser(*row, false)
 	}

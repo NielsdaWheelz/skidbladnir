@@ -2,11 +2,24 @@ package api
 
 // A parent endpoint is bound to the exact host store as well as its runtime.
 type ParentEndpoint struct {
-	Target      LiveTarget       `json:"target" required:"true"`
-	Incarnation StoreIncarnation `json:"incarnation" required:"true"`
+	SessionID   RecoverySessionID `json:"sessionId,omitempty"`
+	Target      LiveTarget        `json:"target" required:"true"`
+	Incarnation StoreIncarnation  `json:"incarnation" required:"true"`
 }
 
-func (p ParentEndpoint) Valid() bool { return p.Target.Valid() && ValidUUID(string(p.Incarnation)) }
+func (p ParentEndpoint) Valid() bool {
+	return p.Target.Valid() && ValidUUID(string(p.Incarnation)) && (p.SessionID == "" || p.SessionID.Valid())
+}
+
+// Session identifies the membership owner independently of the frozen effect target.
+func (p ParentEndpoint) Session() SessionAddress {
+	return SessionAddress{Host: p.Target.Address.Host, Enrollment: p.Target.Address.Enrollment, SessionID: p.SessionID}
+}
+
+type FamilyLink struct {
+	Session  SessionAddress `json:"session" required:"true"`
+	Revision string         `json:"revision" required:"true"`
+}
 
 type ParentBinding struct {
 	Ended    bool            `json:"ended,omitempty"`
@@ -56,6 +69,23 @@ func (r ReparentRequest) Valid() bool {
 	return true
 }
 
+// Addressed is required for new effects. An immutable earlier receipt can
+// still describe the concrete participants that actually voted.
+func (r ReparentRequest) Addressed() bool {
+	if !r.Valid() {
+		return false
+	}
+	seen := map[SessionAddress]bool{}
+	for _, p := range r.Members() {
+		slot := p.Session()
+		if !slot.Valid() || seen[slot] {
+			return false
+		}
+		seen[slot] = true
+	}
+	return true
+}
+
 type ReparentParticipant struct {
 	Grant  ReparentReceipt `json:"grant" required:"true"`
 	Member ParentEndpoint  `json:"member" required:"true"`
@@ -70,6 +100,7 @@ type ReparentAck struct {
 // The child publishes its exact ended binding and current incoming edge. An
 // older writer's exit or a former parent cannot retire this registration.
 type MovedExit struct {
+	CanRetire bool          `json:"canRetire,omitempty"`
 	Binding   ParentBinding `json:"binding" required:"true"`
 	ExitProof string        `json:"exitProof" required:"true"`
 }

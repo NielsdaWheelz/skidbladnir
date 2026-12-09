@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"errors"
+	"slices"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -45,10 +46,10 @@ func (m *model) exactParentRow(row *fleetclient.Row) (api.ParentEndpoint, error)
 	if err := m.bindCloseSelection(&d); err != nil {
 		return api.ParentEndpoint{}, err
 	}
-	if d.lifecycle == nil {
+	if d.lifecycle == nil || row.Session.Slot == nil || !row.Session.Slot.Valid() || !slices.Contains(row.Session.LiveTargets, d.lifecycle.target) {
 		return api.ParentEndpoint{}, errors.New("exact session unavailable")
 	}
-	return api.ParentEndpoint{Target: d.lifecycle.target, Incarnation: d.lifecycle.key.Incarnation}, nil
+	return api.ParentEndpoint{Target: d.lifecycle.target, Incarnation: d.lifecycle.key.Incarnation, SessionID: row.Session.Slot.SessionID}, nil
 }
 
 func (m *model) readParentEditor(e *parentEditor) tea.Cmd {

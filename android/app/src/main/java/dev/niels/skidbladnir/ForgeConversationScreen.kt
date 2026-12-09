@@ -18,6 +18,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import okio.utf8Size
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 
 @Composable
 internal fun ForgeConversationScreen(
@@ -177,16 +182,8 @@ internal fun ForgeConversationScreen(
                         }
                         TextButton(enabled = enabled, onClick = { reading = row }) { Text("Read history") }
                         Row(Modifier.fillMaxWidth()) {
-                            TextButton(
-                                enabled = enabled && request.scope.canReopen(row), onClick = { controller.selectForgeConversation(request, row) },
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            ) {
-                                Column(Modifier.fillMaxWidth()) {
-                                    Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(row.detail + (if (row.conversation.thread in local) " · waiting to sync" else ""), color = Muted, style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
+                            ConversationChoice(row, row.detail + (if (row.conversation.thread in local) " · waiting to sync" else ""),
+                                enabled && request.scope.canReopen(row), Modifier.weight(1f)) { controller.selectForgeConversation(request, row) }
                             if (row.lifecycle != null && (!row.archived || row.lifecycle.state == "archived")) ConversationVisibilityButton(
                                 controller.reviewGateway, request.scope.machine, row.conversation.thread, row.lifecycle, triageEnabled, selection = SavedVisibilityScope(request.scope.profile.encoded, row.conversation.account, row.cwd),
                             ) { controller.refineForgeConversations(request) }
@@ -208,4 +205,81 @@ internal fun ForgeConversationScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ConversationChoice(row: RetainedConversation, detail: String, enabled: Boolean, modifier: Modifier, choose: () -> Unit) {
+    TextButton(enabled = enabled, onClick = choose, modifier = modifier.heightIn(min = 48.dp)) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, color = Muted, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+internal fun RecoverySelection(
+    authority: LifecycleAuthority, current: LifecycleCurrentRow, discard: Boolean,
+    controller: SkidbladnirController, dismiss: () -> Unit,
+) {
+    val slot = current.slot
+    val scope = rememberCoroutineScope()
+    var query by remember(slot) { mutableStateOf("") }
+    var shelf by remember(slot) { mutableStateOf("active") }
+    var result by remember(slot, query, shelf) { mutableStateOf<GatewayResult<RetainedConversations>?>(null) }
+    var status by remember(slot) { mutableStateOf<String?>(null) }
+    var sending by remember(slot) { mutableStateOf(false) }
+    LaunchedEffect(authority, slot, query, shelf) {
+        if (!discard) result = controller.recoveryCatalog(authority, slot, query, shelf)
+    }
+    fun submit(conversation: ReviewConversation?) {
+        if (sending || status != null) return
+        sending = true
+        val key = LifecycleOperationKey(authority.storeIncarnation, java.util.UUID.randomUUID().toString())
+        scope.launch {
+            status = controller.changeRecovery(authority, slot, key, conversation)
+            sending = false
+        }
+    }
+    AlertDialog(onDismissRequest = dismiss,
+        title = {
+            val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+            SideEffect {
+                if (window != null && window.attributes.windowAnimations != 0) window.setWindowAnimations(0)
+            }
+            Text(if (discard) "Discard this recovery slot?" else "Choose a conversation")
+        },
+        text = {
+            Column {
+                Text(current.name)
+                when {
+                    status != null -> Text(checkNotNull(status))
+                    sending -> Text("Checking recovery…")
+                    !discard -> {
+                        OutlinedTextField(query, { if (it.utf8Size() <= 256 && !it.hasDisplayUnsafeCodePoint()) query = it }, label = { Text("Search conversations") })
+                        Row { for (value in listOf("active", "settled", "snoozed", "archived")) TextButton(onClick = { shelf = value }, enabled = shelf != value) { Text(value) } }
+                        when (val page = result) {
+                            null -> Text("Loading conversations…")
+                            is GatewayResult.Failure -> Text("Catalog unavailable. Refresh the host and select this session again.")
+                            is GatewayResult.Success -> {
+                                for (reason in page.value.partialReasons) Text(reason.notice)
+                                if (page.value.truncated) Text("More conversations match. Refine the search.")
+                                if (page.value.conversations.isEmpty()) Text("No matching conversations")
+                                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                                    items(page.value.conversations, key = { it.conversation.thread }) { row ->
+                                        ConversationChoice(row, row.detail + " · " + row.updatedAt + "\n" + row.conversation.thread,
+                                            !sending, Modifier.fillMaxWidth()) { submit(row.conversation) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (discard && status == null) TextButton(onClick = { submit(null) }, enabled = !sending) { Text("Discard slot") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text(if (status == null) "Back" else "Done") } },
+    )
 }

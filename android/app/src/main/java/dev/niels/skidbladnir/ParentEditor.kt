@@ -21,7 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class ParentEditChoice(val target: LifecycleLiveTarget?, val label: String)
+internal data class ParentEditChoice(val target: LifecycleLiveTarget?, val label: String, val sessionId: String? = null)
 internal data class ParentEditorState(
     val child: ParentEditChoice? = null,
     val choices: List<ParentEditChoice> = emptyList(),
@@ -96,6 +96,7 @@ internal class ParentEdits(
             return@work
         }
         val expected = parent(target)
+        if (expected.child.sessionId != child.sessionId) throw ReviewCallFailure(null, "Selected session changed")
         if (expected.ended) throw ReviewCallFailure(null, "This session has ended")
         state = state?.copy(expected = expected)
     }
@@ -168,6 +169,7 @@ internal class ParentEdits(
             }
             val next = selected.target?.let { target ->
                 val observed = parent(target)
+                if (observed.child.sessionId != selected.sessionId) throw ReviewCallFailure(null, "Selected parent changed")
                 if (observed.ended) throw ReviewCallFailure(null, "Selected parent has ended")
                 observed.child
             }

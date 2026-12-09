@@ -317,7 +317,7 @@ internal data class VisibleSession(
     val target: SessionTarget,
     val status: SessionStatusContent,
 ) {
-    val cardKey: DashboardCardKey = dashboardCardKey(target.lifetime)
+    val cardKey: DashboardCardKey = target.session.recoverySlot?.let { recoveryCardKey(target.machineHandle, it) } ?: dashboardCardKey(target.lifetime)
 }
 
 internal fun dashboardCardKey(lifetime: SessionLifetime) = DashboardCardKey(
@@ -390,7 +390,14 @@ internal fun sessionStatusContent(
         detail = session.nativeStatus?.let { native -> machine.inventory.lastSnapshot()?.let { reportedAge(native.observedAt, it.observedAt) } }
             ?: status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
-        secondary = if (session.isTopLevel && notifications.rows == null && observedPane?.agent != null) "notifications unavailable" else null,
+        secondary = listOfNotNull(
+            when (session.recoveryReadiness) {
+                RecoveryReadiness.Choose -> "Would need a conversation choice"
+                RecoveryReadiness.Blocked -> "Recovery blocked"
+                else -> null
+            },
+            if (session.isTopLevel && notifications.rows == null && observedPane?.agent != null) "notifications unavailable" else null,
+        ).joinToString(" · ").ifEmpty { null },
     )
 }
 
@@ -422,4 +429,21 @@ private fun reportedAge(reported: Instant, inventoryAt: Instant): String {
         minutes < 24 * 60 -> "${minutes / 60}h ago"
         else -> "${minutes / (24 * 60)}d ago"
     }
+}
+
+
+internal fun recoveryCardKey(host: MachineHandle, slot: RecoverySlot) = DashboardCardKey(
+    dashboardFingerprint("skidbladnir.recovery-session", host.encoded, slot.sessionId),
+)
+
+internal val RecoveryState.label: String get() = when (this) {
+    is RecoveryState.Open -> when (value.readiness) {
+        RecoveryReadiness.Ready -> "Ready to reopen"
+        RecoveryReadiness.Choose -> "Would need a conversation choice"
+        RecoveryReadiness.Blocked -> "Recovery blocked"
+    }
+    is RecoveryState.Opening -> "Reopening…"
+    is RecoveryState.Choose -> "Choose a conversation"
+    is RecoveryState.Blocked -> "Blocked · " + value.reason.replace('_', ' ')
+    is RecoveryState.Unverified -> "Opened terminal · conversation unverified"
 }

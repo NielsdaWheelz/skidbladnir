@@ -19,6 +19,8 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 
+internal const val CURRENT_HEADER = "X-Skid-Current"
+internal const val CURRENT_PROTOCOL = "current/2"
 internal const val LIFECYCLE_HEADER = "Skidbladnir-Lifecycle-Protocol"
 internal const val LIFECYCLE_PROTOCOL = "lifecycle/4"
 internal const val LIFECYCLE_TARGET_HEADER = "Skidbladnir-Target"
@@ -65,6 +67,18 @@ private fun validLifecycleField(value: String) =
 @Serializable internal data class LifecycleLiveAddress(val enrollment: String, val host: MachineHandle, val instance: String) {
     init { require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(instance)) }
 }
+
+@Serializable internal data class LifecycleSessionAddress(val enrollment: String, val host: MachineHandle, val sessionId: String) {
+    init { require(enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(sessionId)) }
+}
+
+@Serializable internal data class LifecycleFamilyLink(val session: LifecycleSessionAddress, val revision: String) {
+    init { require(revision.isNotBlank()) }
+}
+
+@Serializable internal data class LifecycleCurrentFamily(
+    val parent: LifecycleFamilyLink? = null, val children: List<LifecycleFamilyLink> = emptyList(),
+)
 
 private val accountScope = Regex("[0-9a-f]{64}")
 
@@ -220,15 +234,49 @@ internal fun decodeLifecycleReference(encoded: String): LifecycleReference? = tr
     init { require(protocol == LIFECYCLE_PROTOCOL && enrollmentID.matches(enrollment) && hostID.matches(host.encoded) && uuid.matches(storeIncarnation)) }
 }
 
+@Serializable internal data class RecoverySlot(val sessionId: String, val revision: Long) {
+    init { require(uuid.matches(sessionId) && revision > 0) }
+}
+@Serializable internal data class RecoveryScope(val profile: String, val provider: String, val account: String) {
+    init { require(validLifecycleField(profile) && validLifecycleField(provider) && accountScope.matches(account)) }
+}
+@Serializable internal enum class RecoverySurface {
+    @SerialName("shell") Shell, @SerialName("chat") Chat, @SerialName("terminal") Terminal,
+}
+@Serializable internal enum class RecoveryReadiness {
+    @SerialName("ready") Ready, @SerialName("choose") Choose, @SerialName("blocked") Blocked,
+}
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable @JsonClassDiscriminator("kind")
+internal sealed interface RecoveryState {
+    @Serializable data class Live(val target: LifecycleLiveTarget, val readiness: RecoveryReadiness, val surface: RecoverySurface)
+    @Serializable data class Op(val operation: LifecycleOperationKey)
+    @Serializable data class Reason(val reason: String) { init { require(validLifecycleField(reason) && !reason.hasDisplayUnsafeCodePoint()) } }
+    @Serializable data class Outcome(val operation: LifecycleOperationKey, val reason: String) { init { require(validLifecycleField(reason) && !reason.hasDisplayUnsafeCodePoint()) } }
+    @Serializable @SerialName("open") data class Open(val value: Live) : RecoveryState
+    @Serializable @SerialName("opening") data class Opening(val value: Op) : RecoveryState
+    @Serializable @SerialName("choose") data class Choose(val value: Reason) : RecoveryState
+    @Serializable @SerialName("blocked") data class Blocked(val value: Reason) : RecoveryState
+    @Serializable @SerialName("unverified") data class Unverified(val value: Outcome) : RecoveryState
+}
+
 @Serializable internal data class LifecycleCurrentRow(
-    val target: LifecycleLiveTarget, val name: String, val display: TmuxSession? = null,
-    val group: String? = null, val workspace: String? = null,
+    val slot: RecoverySlot, val state: RecoveryState, val scope: RecoveryScope? = null,
+    @SerialName("observed_at") @Serializable(with = InstantSerializer::class) val observedAt: Instant,
+    val name: String, val display: TmuxSession? = null, val group: String? = null, val workspace: String? = null,
     val parent: LifecycleLiveTarget? = null, val parentRevision: String? = null, val parentUnresolved: Boolean = false,
+    val family: LifecycleCurrentFamily? = null,
 ) {
     init {
+        val live = (state as? RecoveryState.Open)?.value?.target
+        require(live != null || display == null && parent == null && parentRevision == null && !parentUnresolved && family == null)
         require(parentRevision == null || parentRevision.isNotBlank())
-        require(parent == null || parentRevision != null && parent.address != target.address)
+        require(parent == null || parentRevision != null && parent.address != live?.address)
         require(!parentUnresolved || parentRevision == null)
+        if (family != null) {
+            val own = requireNotNull(live).address.let { LifecycleSessionAddress(it.enrollment, it.host, slot.sessionId) }
+            require(family.parent?.session != own && family.children.none { it.session == own })
+        }
     }
 }
 
@@ -240,6 +288,7 @@ internal fun decodeLifecycleReference(encoded: String): LifecycleReference? = tr
     val rows: List<LifecycleCurrentRow>,
     val next: String? = null,
     val authority: LifecycleAuthority? = null,
+    val currentProtocol: String? = null,
     val profiles: List<ProfileChoice> = emptyList(),
 ) {
     val version get() = LifecycleCurrentRevision(epoch, revision)

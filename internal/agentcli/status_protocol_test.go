@@ -22,13 +22,14 @@ func TestSessionListNegotiatesScreenStatus(t *testing.T) {
 	const generation api.StoreIncarnation = "01234567-89ab-4def-89ab-0123456789ab"
 	var header atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v2/current" || r.Header.Get(api.LifecycleProtocolHeader) != api.LifecycleProtocol {
+		if r.URL.Path != "/v2/current" || r.Header.Get(api.LifecycleProtocolHeader) != api.LifecycleProtocol || r.Header.Get(api.CurrentProtocolHeader) != api.CurrentProtocol {
 			http.NotFound(w, r)
 			return
 		}
 		header.Store(r.Header.Get(api.StatusProtocolHeader))
 		w.Header().Set("Content-Type", "application/json")
 		err := json.NewEncoder(w).Encode(api.CurrentPage{
+			CurrentProtocol: api.CurrentProtocol,
 			Authority:       &api.HostCapabilities{Protocol: api.LifecycleProtocol, Host: machine, Enrollment: enrolled, StoreIncarnation: generation},
 			CurrentRevision: api.CurrentRevision{Epoch: string(generation)},
 			ObservedAt:      time.Now(),

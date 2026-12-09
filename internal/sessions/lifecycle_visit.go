@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -145,4 +146,38 @@ func (m *Manager) ObserveNativeExit(ctx context.Context, binding api.SessionBind
 
 func NativeOwnerWriterExitProof(binding api.OwnedBinding) string {
 	return "observed-native-owner-writer-exit:" + binding.Generation
+}
+
+// A qualified saved Codex visit runs the provider as the raw pane's root.
+// Its exact process birth must be gone and the provider lease must be free.
+// Neither a missing pane nor the lease alone proves retirement.
+func (m *Manager) ReleasedCodexWriter(ctx context.Context, binding api.OwnedBinding, c api.AgentConversation, native string) bool {
+	birth, err := m.readBirth(binding.Generation)
+	got, opened := birth.codexBirthBinding()
+	if err != nil || !opened || got != binding || !birth.matchesConversation(c) || birth.ResumeThread != native {
+		return false
+	}
+	held, err := m.readWriter(c)
+	if err != nil || held.NotStarted || held.NativeGeneration != binding.Generation || held.LaunchID != binding.Generation ||
+		held.NativeThread != native || held.PID <= 0 || held.Start == "" || held.Target == nil || *held.Target != *birth.Receipt.Target {
+		return false
+	}
+	boot, err := process.BootIdentity()
+	if err != nil || !m.previousWriterExited(held, boot) {
+		return false
+	}
+	profile, ok := m.Profile(agentruntime.ProfileKey(birth.Settings.Profile))
+	if !ok || profile.Provider != agentruntime.ProviderCodex {
+		return false
+	}
+	scope, err := agentruntime.AccountScope(profile)
+	if err != nil || scope != c.Account {
+		return false
+	}
+	home, err := filepath.EvalSymlinks(profile.Home)
+	if err != nil || !m.codexWriterCoverage(ctx, home) {
+		return false
+	}
+	locks := probeCodexLocks(ctx, home)
+	return locks.complete && !locks.held[native] && !locks.unknown[native]
 }

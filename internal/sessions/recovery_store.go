@@ -3,14 +3,13 @@ package sessions
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
-	"regexp"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -61,37 +60,11 @@ type checkpoint struct {
 	Attempted bool                          `json:"attempted"`
 	Sessions  []tmuxclient.WorkspaceSession `json:"sessions"`
 	Windows   []tmuxclient.WorkspaceWindow  `json:"windows"`
-	Agents    map[string]checkpointAgent    `json:"agents"`
 }
 
-type checkpointAgent struct {
-	Provider agentruntime.Provider           `json:"provider"`
-	Managed  bool                            `json:"managed,omitempty"`
-	Resume   *checkpointResume               `json:"resume,omitempty"`
-	Reason   agentruntime.ConversationReason `json:"reason,omitempty"`
-}
+type checkpointSource = RecoverySource
 
-type checkpointResume struct {
-	LaunchID     string                          `json:"launchId,omitempty"`
-	Profile      agentruntime.ProfileKey         `json:"profile"`
-	AccountScope string                          `json:"accountScope"`
-	ID           string                          `json:"id"`
-	Source       agentruntime.ConversationSource `json:"source"`
-
-	AdditionalDirectories []string                 `json:"additionalDirectories,omitempty"`
-	ClaudeOptions         *checkpointClaudeOptions `json:"claudeOptions,omitempty"`
-}
-
-type checkpointClaudeOptions struct {
-	Model  string `json:"model"`
-	Effort string `json:"effort"`
-}
-
-func (options checkpointClaudeOptions) valid() bool {
-	return validLaunchOption(options.Model, 255) && validLaunchOption(options.Effort, 64)
-}
-
-type checkpointSource struct {
+type RecoverySource struct {
 	BootID               string                    `json:"bootId"`
 	ProcessStartIdentity string                    `json:"processStartIdentity"`
 	Server               tmuxclient.ServerIdentity `json:"server"`
@@ -147,87 +120,32 @@ func validSavedAt(value time.Time) bool {
 	return err == nil
 }
 
-// readCheckpoint admits the checkpoint file once; no file is a nil recipe. It
-// refuses what restore could not rebuild and verify. A malformed boot or start
-// identity is only compared and reads as a gone source; the restore preflight
-// checks that each cwd exists and is canonical.
+// A layout checkpoint contains no provider identity or executable startup.
 func (manager *Manager) readCheckpoint() (*checkpoint, *recoveryFailure) {
-	return manager.readCheckpointWith(validCheckpointAgents)
-}
-
-func (manager *Manager) readCheckpointWith(validAgents func(checkpoint) bool) (*checkpoint, *recoveryFailure) {
-	file, err := os.Open(manager.recovery.path)
+	data, err := privatefile.Read(manager.recovery.path, maximumCheckpointBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, osFailure(api.RecoveryPhaseCheckpointRead, "open", err, api.RecoveryCauseIO)
+		return nil, osFailure(api.RecoveryPhaseCheckpointRead, "read", err, api.RecoveryCauseIO)
 	}
-	encoded, readErr := io.ReadAll(io.LimitReader(file, maximumCheckpointBytes+1))
-	closeErr := file.Close()
-	if readErr != nil {
-		return nil, osFailure(api.RecoveryPhaseCheckpointRead, "read", readErr, api.RecoveryCauseIO)
+	var c checkpoint
+	if strictjson.Decode(data, &c) != nil || c.Schema != 3 || !manager.validLayout(c) {
+		return nil, &recoveryFailure{phase: api.RecoveryPhaseCheckpointRead, cause: api.RecoveryCauseInvalid, operation: "validate"}
 	}
-	if closeErr != nil {
-		return nil, osFailure(api.RecoveryPhaseCheckpointRead, "close", closeErr, api.RecoveryCauseIO)
-	}
-	invalid := &recoveryFailure{phase: api.RecoveryPhaseCheckpointRead, cause: api.RecoveryCauseInvalid, operation: "validate"}
-	if len(encoded) > maximumCheckpointBytes {
-		invalid.cause = api.RecoveryCauseLimit
-		return nil, invalid
-	}
-	var recipe checkpoint
-	if strictjson.Decode(encoded, &recipe) != nil || recipe.Schema != 2 ||
-		recipe.Machine != manager.recovery.machine.String() || !validSavedAt(recipe.SavedAt) || !validAgents(recipe) {
-		return nil, invalid
-	}
-	// sourceGone reads the pid as a number, so only the canonical grammar keeps
-	// it naming the saved process.
-	source, err := tmuxclient.ParseServerIdentity(recipe.Source.Server.Epoch, recipe.Source.Server.PID, recipe.Source.Server.StartTime)
-	marker, markerErr := privatefile.Read(manager.branchFormatFile(), 2)
-	if err != nil || source.Epoch == "" || markerErr != nil || string(marker) != "2\n" ||
-		tmuxclient.ValidateWorkspace(recipe.workspace()) != nil || !manager.restorable(recipe.workspace()) {
-		return nil, invalid
-	}
-	return &recipe, nil
+	return &c, nil
 }
 
-func validCheckpointAgents(recipe checkpoint) bool {
-	if recipe.Agents == nil {
-		return false
-	}
-	panes := make(map[string]bool)
-	for _, window := range recipe.Windows {
-		for _, pane := range window.Panes {
-			panes[pane.Key] = true
-		}
-	}
-	profileKey := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	for key, agent := range recipe.Agents {
-		if !panes[key] || !agent.Managed || (agent.Provider != agentruntime.ProviderCodex && agent.Provider != agentruntime.ProviderClaude) {
-			return false
-		}
-		if target := agent.Resume; target != nil {
-			if agent.Reason != "" || !profileKey.MatchString(string(target.Profile)) || !api.ValidSHA256(target.AccountScope) {
-				return false
-			}
-			if target.Source != agentruntime.ConversationWorkerThread || !api.ValidAgentThread(target.ID) ||
-				!validAdditionalDirectories(target.AdditionalDirectories) ||
-				target.LaunchID != "" && !api.ValidUUID(target.LaunchID) {
-				return false
-			}
-			if options := target.ClaudeOptions; options != nil && (agent.Provider != agentruntime.ProviderClaude || !options.valid()) {
-				return false
-			}
-		} else {
-			switch agent.Reason {
-			case agentruntime.ConversationProfileUnavailable, agentruntime.ConversationMetadataUnavailable, agentruntime.ConversationObservationChanged:
-			default:
-				return false
-			}
-		}
-	}
-	return true
+func (manager *Manager) validLayout(c checkpoint) bool {
+	return c.Machine == manager.recovery.machine.String() && validSavedAt(c.SavedAt) && c.Source.Valid() &&
+		tmuxclient.ValidateWorkspace(c.workspace()) == nil && manager.restorable(c.workspace())
+}
+
+func (s RecoverySource) Valid() bool {
+	_, err := tmuxclient.ParseServerIdentity(s.Server.Epoch, s.Server.PID, s.Server.StartTime)
+	start, startErr := strconv.ParseUint(s.ProcessStartIdentity, 10, 64)
+	return err == nil && s.Server.Epoch != "" && api.ValidUUID(strings.ToLower(s.BootID)) &&
+		startErr == nil && start > 0 && strconv.FormatUint(start, 10) == s.ProcessStartIdentity
 }
 
 // writeCheckpoint returns success only after the replacement is durable. The

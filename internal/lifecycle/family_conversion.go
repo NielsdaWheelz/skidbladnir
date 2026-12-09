@@ -13,7 +13,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFamily, resolve func(api.SessionRef) (api.LiveTarget, error), inspect func(api.SessionRef) (api.BranchNode, error), decision string, snapshots map[string]api.PredecessorSnapshot) error {
+func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFamily, nodes map[api.SessionRef]api.PredecessorNode, snapshots map[string]api.PredecessorSnapshot, decision string) error {
 	if closeDigest(ledger.Bytes) != ledger.SHA256 || len(ledger.Bytes) == 0 {
 		return errors.New("predecessor family digest changed")
 	}
@@ -21,9 +21,10 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 		return errors.New(strings.Join(ledger.Blockers, ", "))
 	}
 	type link struct {
-		parent, child api.LiveTarget
-		revision, key string
-		request       []byte
+		parent, child         api.LiveTarget
+		parentSlot, childSlot api.RecoverySessionID
+		revision, key         string
+		request               []byte
 	}
 	links := map[string]link{}
 	prove := func(parent, child api.SessionRef, revision string) error {
@@ -43,17 +44,8 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 				return fmt.Errorf("cross-host predecessor edge %s/%s → %s/%s needs paired incarnation-qualified adoption", parent.Machine, parent.Address(), child.Machine, child.Address())
 			}
 		}
-		if resolve == nil || inspect == nil {
-			return errors.New("exact predecessor snapshots unavailable")
-		}
-		p, err := resolve(parent)
-		if err != nil {
-			return err
-		}
-		c, err := resolve(child)
-		if err != nil {
-			return err
-		}
+		pn, cn := nodes[parent], nodes[child]
+		p, c := pn.Live, cn.Live
 		if !p.Valid() || !c.Valid() || p.Address.Host != parent.Machine || c.Address.Host != child.Machine || p.Address == c.Address {
 			return ErrFamilyChanged
 		}
@@ -75,14 +67,7 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 			}
 			return nil
 		}
-		back, err := inspect(child)
-		if err != nil {
-			return err
-		}
-		out, err := inspect(parent)
-		if err != nil {
-			return err
-		}
+		back, out := cn.Node, pn.Node
 		if back.Target.SessionRef(child.Machine) != child || out.Target.SessionRef(parent.Machine) != parent || out.Pending || back.Pending || back.Relationship.Parent == nil || *back.Relationship.Parent != parent || back.Relationship.Revision != revision || !slices.Contains(out.Children, edge) {
 			return ErrFamilyChanged
 		}
@@ -98,7 +83,7 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 				return errors.New("child has conflicting predecessor registrations")
 			}
 		}
-		links[key] = link{parent: p, child: c, revision: revision, key: key, request: binding}
+		links[key] = link{parent: p, child: c, parentSlot: pn.SessionID, childSlot: cn.SessionID, revision: revision, key: key, request: binding}
 		return nil
 	}
 	for _, n := range ledger.Nodes {
@@ -115,7 +100,7 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 	}
 	// The local tmux birth marker can be the only copy of a live child's
 	// inbound edge. A missing node in the on-disk ledger is no negative proof.
-	_, rows, err := s.ReadCurrent(ctx)
+	_, rows, err := s.ReadLiveRows(ctx)
 	if err != nil {
 		return err
 	}
@@ -129,14 +114,9 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 		} else {
 			return ErrFamilyChanged
 		}
-		if inspect == nil {
-			return fmt.Errorf("inspect local predecessor %s/%s before publication", s.host, ref.Address())
-		}
-		node, err := inspect(ref)
-		if err != nil {
-			return err
-		}
-		if node.Target.SessionRef(s.host) != ref || node.Pending {
+		frozen := nodes[ref]
+		node := frozen.Node
+		if frozen.Live != t || frozen.SessionID != row.SessionID || node.Target.SessionRef(s.host) != ref || node.Pending {
 			return fmt.Errorf("unverified local family %s/%s", s.host, ref.Address())
 		}
 		if node.Relationship.Parent != nil {
@@ -203,7 +183,7 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 				if err != nil {
 					return err
 				}
-				if _, err := tx.ExecContext(ctx, "INSERT INTO edge(parent,admission,request,state,child) VALUES(?,?,?,'linked',?)", l.parent.Address.Instance, l.key, l.request, child); err != nil {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO edge(parent,admission,request,state,child,child_slot) VALUES(?,?,?,'linked',?,?)", l.parent.Address.Instance, l.key, l.request, child, l.childSlot); err != nil {
 					return err
 				}
 				if _, err := tx.ExecContext(ctx, "UPDATE instance SET family_revision=family_revision+1 WHERE id=?", l.parent.Address.Instance); err != nil {
@@ -219,7 +199,11 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 				if l.parent.Address.Host != s.host {
 					inc = snapshots[l.parent.Address.Host].Capabilities.StoreIncarnation
 				}
-				if _, err := tx.ExecContext(ctx, "INSERT INTO predecessor_parent(child,parent,edge_key,parent_incarnation) VALUES(?,?,?,?)", l.child.Address.Instance, parent, l.key, inc); err != nil {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO predecessor_parent(child,parent,edge_key,parent_incarnation,child_incarnation) VALUES(?,?,?,?,?)", l.child.Address.Instance, parent, l.key, inc, s.incarnation); err != nil {
+					return err
+				}
+				addr := api.SessionAddress{Host: l.parent.Address.Host, Enrollment: l.parent.Address.Enrollment, SessionID: l.parentSlot}
+				if err := confirmFamilyLink(ctx, tx, l.childSlot, api.FamilyLink{Session: addr, Revision: l.key}); err != nil {
 					return err
 				}
 			}
@@ -235,10 +219,12 @@ func (store *Store) stageFrozenFamily(ctx context.Context, ledger sessions.Prede
 		if host != s.Capabilities.Host {
 			return ErrFamilyChanged
 		}
+		seen := make(map[api.RecoverySessionID]bool, len(s.Nodes))
 		for _, n := range s.Nodes {
-			if !n.Live.Valid() || n.Live.Address.Host != host || n.Live.Address.Enrollment != s.Capabilities.Enrollment {
+			if !n.Live.Valid() || n.Live.Address.Host != host || n.Live.Address.Enrollment != s.Capabilities.Enrollment || !n.SessionID.Valid() || seen[n.SessionID] {
 				return ErrFamilyChanged
 			}
+			seen[n.SessionID] = true
 			ref := n.Node.Target.SessionRef(host)
 			if _, exists := nodes[ref]; exists {
 				return fmt.Errorf("ambiguous predecessor %s/%s", host, ref.Address())
@@ -252,19 +238,5 @@ func (store *Store) stageFrozenFamily(ctx context.Context, ledger sessions.Prede
 			nodes[ref] = n
 		}
 	}
-	resolve := func(ref api.SessionRef) (api.LiveTarget, error) {
-		n, ok := nodes[ref]
-		if !ok {
-			return api.LiveTarget{}, ErrFamilyChanged
-		}
-		return n.Live, nil
-	}
-	inspect := func(ref api.SessionRef) (api.BranchNode, error) {
-		n, ok := nodes[ref]
-		if !ok {
-			return api.BranchNode{}, ErrFamilyChanged
-		}
-		return n.Node, nil
-	}
-	return store.stageFamily(ctx, ledger, resolve, inspect, decision, snapshots)
+	return store.stageFamily(ctx, ledger, nodes, snapshots, decision)
 }

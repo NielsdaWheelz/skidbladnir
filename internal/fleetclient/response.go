@@ -31,6 +31,11 @@ type ExecutionContext struct {
 	Agent   *api.ContextAgent `json:"agent,omitempty"`
 }
 type Session struct {
+	Surface          api.RecoverySurface   `json:"surface,omitempty"`
+	Slot             *api.RecoverySlotRef  `json:"slot,omitempty"`
+	Readiness        api.RecoveryReadiness `json:"readiness,omitempty"`
+	Scope            *api.RecoveryScope    `json:"scope,omitempty"`
+	Family           *api.CurrentFamily    `json:"-"`
 	unqualifiedAgent bool
 	LiveTargets      []api.LiveTarget   `json:"liveTargets,omitempty"`
 	Open             api.SessionOpen    `json:"open"`
@@ -59,7 +64,30 @@ type Session struct {
 	CloseRef string `json:"closeRef,omitempty"`
 }
 
+type RecoveryCounts struct {
+	Chats       int `json:"chats"`
+	Shells      int `json:"shells"`
+	Terminals   int `json:"terminals"`
+	Outstanding int `json:"outstanding"`
+}
+
+func (p Peer) CurrentCounts() RecoveryCounts {
+	c := RecoveryCounts{Outstanding: len(p.Pending)}
+	for _, s := range p.Sessions {
+		switch s.Surface {
+		case api.RecoveryChat:
+			c.Chats++
+		case api.RecoveryShell:
+			c.Shells++
+		case api.RecoveryTerminal:
+			c.Terminals++
+		}
+	}
+	return c
+}
+
 type Peer struct {
+	Pending             []api.CurrentRow      `json:"pending,omitempty"`
 	Current             *api.CurrentRevision  `json:"current,omitempty"`
 	LifecycleAuthority  *api.HostCapabilities `json:"lifecycleAuthority,omitempty"`
 	TerminalUnavailable bool                  `json:"terminalUnavailable,omitempty"`
@@ -80,7 +108,13 @@ func (p Peer) MarshalJSON() ([]byte, error) {
 	if p.OK {
 		type observed Peer
 		p.Error = nil
-		return json.Marshal(observed(p))
+		if p.Current == nil {
+			return json.Marshal(observed(p))
+		}
+		return json.Marshal(struct {
+			observed
+			Counts RecoveryCounts `json:"counts"`
+		}{observed(p), p.CurrentCounts()})
 	}
 	return json.Marshal(struct {
 		Label   string   `json:"label"`

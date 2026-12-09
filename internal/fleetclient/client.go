@@ -407,6 +407,7 @@ func (client *Client) list(ctx context.Context, label string, filter *group.Labe
 		for index := range value.Peers {
 			peer := &value.Peers[index]
 			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(row Session) bool { return row.Group != *filter })
+			peer.Pending = slices.DeleteFunc(peer.Pending, func(row api.CurrentRow) bool { return row.Group != filter.String() })
 		}
 	}
 	return success(value)
@@ -579,6 +580,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	encodedTarget, _ := api.EncodeLifecycleReference(*target.Live)
 	path := "/v2/instances/" + string(target.Live.Address.Instance) + "/terminal"
 	headers.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
+	headers.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
 	headers.Set(terminal.TargetHeader, encodedTarget)
 	headers.Set(terminal.ColumnsHeader, strconv.Itoa(size.Columns))
 	headers.Set(terminal.RowsHeader, strconv.Itoa(size.Rows))
@@ -837,6 +839,7 @@ func (client *Client) openBoundResponse(ctx context.Context, target peer, operat
 	request.Header.Set(api.ManagedOrchestrationHeader, api.ManagedOrchestrationProtocol)
 	if strings.HasPrefix(route.path, "/v2/") {
 		request.Header.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
+		request.Header.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
 	}
 	if !client.LegacyStatus {
 		request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)

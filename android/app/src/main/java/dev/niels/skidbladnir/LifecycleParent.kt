@@ -1,10 +1,16 @@
 package dev.niels.skidbladnir
 
+import kotlinx.serialization.json.decodeFromJsonElement
+
+import kotlinx.serialization.json.jsonPrimitive
+
+import kotlinx.serialization.json.jsonObject
+
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-@Serializable internal data class LifecycleParentEndpoint(val target: LifecycleLiveTarget, val incarnation: String) {
-    init { LifecycleOperationKey(incarnation, incarnation) }
+@Serializable internal data class LifecycleParentEndpoint(val target: LifecycleLiveTarget, val incarnation: String, val sessionId: String? = null) {
+    init { LifecycleOperationKey(incarnation, sessionId ?: incarnation) }
 }
 
 @Serializable internal data class LifecycleParentBinding(
@@ -45,7 +51,9 @@ private val parentJson = Json(productJson) { explicitNulls = true }
 
 internal suspend fun GatewayClient.readParentAuthority(credential: MachineCredential): GatewayResult<LifecycleAuthority> =
     call(credential, "GET", listOf("v2", "capabilities"), null, 200, { raw ->
-        productJson.decodeFromString<LifecycleAuthority>(raw).also { require(it.host == credential.machine.handle) }
+        val body = productJson.parseToJsonElement(raw).jsonObject
+        require(body["currentProtocol"]?.jsonPrimitive?.content == CURRENT_PROTOCOL)
+        productJson.decodeFromJsonElement<LifecycleAuthority>(body).also { require(it.host == credential.machine.handle) }
     })
 
 internal suspend fun GatewayClient.readLifecycleParent(
@@ -54,7 +62,7 @@ internal suspend fun GatewayClient.readLifecycleParent(
     require(credential.machine.handle == target.address.host)
     val encoded = productJson.encodeToString(LifecycleLiveTarget.serializer(), target)
     return call(credential, "GET", listOf("v2", "instances", target.address.instance, "parent"), null, 200, { raw ->
-        parentJson.decodeFromString<LifecycleParentBinding>(raw).also { require(it.child.target == target) }
+        parentJson.decodeFromString<LifecycleParentBinding>(raw).also { require(it.child.target == target && it.child.sessionId != null && (it.parent == null || it.parent.sessionId != null)) }
     }, query = mapOf("query" to fleetBase64(encoded.encodeToByteArray())))
 }
 

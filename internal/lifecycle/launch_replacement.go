@@ -61,8 +61,9 @@ func (replacement writerReplacement) release(ctx context.Context, tx *sql.Tx, c 
 		AND NOT EXISTS(SELECT 1 FROM edge WHERE parent=? AND state IN ('reserved','linked'))
 		AND NOT EXISTS(SELECT 1 FROM birth_admission WHERE child_instance=?)
 		AND NOT EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?)
-		AND NOT EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL)`,
-		replacement.proof, id, replacement.birth, replacement.binding, id, id, id, id)
+		AND NOT EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL)
+		AND NOT `+earlierFamilyCustody,
+		replacement.proof, id, replacement.birth, replacement.binding, id, id, id, id, id)
 	if err != nil {
 		return err
 	}

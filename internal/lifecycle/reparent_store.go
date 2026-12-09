@@ -4,8 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
-	"errors"
+	"slices"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -30,64 +29,81 @@ CREATE TABLE IF NOT EXISTS moved_parent(
 ) STRICT;
 `
 
-func readParent(ctx context.Context, tx *sql.Tx, child api.ParentEndpoint) (api.ParentBinding, error) {
-	b := api.ParentBinding{Child: child, Revision: api.BaseParentRevision}
-	var raw []byte
-	err := tx.QueryRowContext(ctx, "SELECT parent, revision FROM moved_parent WHERE child=?", child.Target.Address.Instance).Scan(&raw, &b.Revision)
-	if err == nil {
-		if raw != nil {
-			err = json.Unmarshal(raw, &b.Parent)
-		}
-		return b, err
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return b, err
-	}
-	err = tx.QueryRowContext(ctx, "SELECT request,id FROM birth_admission WHERE child_instance=? AND phase IN ('opened','ended')", child.Target.Address.Instance).Scan(&raw, &b.Revision)
-	if err == nil {
-		var a api.ChildAdmission
-		if err = json.Unmarshal(raw, &a); err == nil {
-			b.Parent = &api.ParentEndpoint{Target: a.Parent, Incarnation: a.ParentIncarnation}
-		}
-		return b, err
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return b, err
-	}
-	var original sql.NullString
-	err = tx.QueryRowContext(ctx, "SELECT parent,edge_key,parent_incarnation FROM predecessor_parent WHERE child=?", child.Target.Address.Instance).Scan(&raw, &b.Revision, &original)
-	if errors.Is(err, sql.ErrNoRows) {
-		return b, nil
-	}
+func (s *Store) readParent(ctx context.Context, tx *sql.Tx, child api.ParentEndpoint) (api.ParentBinding, error) {
+	m, err := s.familyMembership(ctx, tx, child.Target)
 	if err != nil {
-		return b, err
+		return api.ParentBinding{}, err
 	}
-	var target api.LiveTarget
-	if err = json.Unmarshal(raw, &target); err != nil {
-		return b, err
+	if child.SessionID != "" && child.SessionID != m.Endpoint.SessionID {
+		return api.ParentBinding{}, ErrFamilyChanged
 	}
-	inc := api.StoreIncarnation(original.String)
-	if !api.ValidUUID(string(inc)) {
-		return b, ErrFamilyChanged
+	b := api.ParentBinding{Child: m.Endpoint, Revision: m.Revision}
+	if m.Parent != nil {
+		if m.Parent.Session.Host != s.host {
+			return b, ErrFamilyPending
+		}
+		parent, err := s.resolveFamilySession(ctx, tx, m.Parent.Session)
+		if err != nil {
+			return b, err
+		}
+		// Navigation also needs the outgoing owner's matching edge.
+		pm, err := s.familyMembership(ctx, tx, parent.Target)
+		if err != nil {
+			return b, err
+		}
+		if !slices.Contains(pm.Children, api.FamilyLink{Session: m.Endpoint.Session(), Revision: m.Revision}) {
+			return b, ErrFamilyPending
+		}
+		b.Parent = &parent
 	}
-	b.Parent = &api.ParentEndpoint{Target: target, Incarnation: inc}
 	return b, nil
 }
 
-func parentEndpointPhase(ctx context.Context, tx *sql.Tx, s *Store, p api.ParentEndpoint) (string, error) {
-	if !p.Valid() || p.Target.Address.Host != s.host || p.Target.Address.Enrollment != s.enrollment || p.Incarnation != s.incarnation {
-		return "", ErrFamilyChanged
-	}
-	raw, err := api.EncodeSessionBinding(p.Target.Binding)
+// Remote membership is proved by the parent's enrolled host. The child owner
+// rereads its own endpoint and incoming edge after the round trip.
+func (s *Store) ReadFamilyParent(ctx context.Context, target api.LiveTarget, peer func(context.Context, api.SessionAddress) (api.CloseMember, error)) (api.ParentBinding, error) {
+	m, err := s.FamilyMembership(ctx, target)
 	if err != nil {
-		return "", err
+		return api.ParentBinding{}, err
 	}
-	var phase string
-	err = tx.QueryRowContext(ctx, "SELECT phase FROM instance WHERE id=? AND binding=? AND (phase='active' OR (phase='ended' AND length(exit_proof)>0))", p.Target.Address.Instance, raw).Scan(&phase)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = ErrFamilyChanged
+	if m.Parent == nil {
+		return api.ParentBinding{Child: m.Endpoint, Revision: m.Revision}, nil
 	}
-	return phase, err
+	if m.Parent.Session.Host == s.host {
+		return s.ReadParent(ctx, target)
+	}
+	if peer == nil {
+		return api.ParentBinding{}, ErrFamilyPending
+	}
+	want := m.Parent.Session
+	p, err := peer(ctx, want)
+	if err != nil {
+		return api.ParentBinding{}, err
+	}
+	parent := api.ParentEndpoint{Target: p.Target, Incarnation: p.Incarnation, SessionID: want.SessionID}
+	if !parent.Valid() || parent.Session() != want || p.Membership == nil || p.Membership.Session != want {
+		return api.ParentBinding{}, ErrFamilyChanged
+	}
+	found := false
+	for _, link := range p.Membership.Children {
+		if link.Session == m.Endpoint.Session() {
+			if found || link.Revision != m.Revision {
+				return api.ParentBinding{}, ErrFamilyChanged
+			}
+			found = true
+		}
+	}
+	if !found {
+		return api.ParentBinding{}, ErrFamilyPending
+	}
+	after, err := s.FamilyMembership(ctx, target)
+	if err != nil {
+		return api.ParentBinding{}, err
+	}
+	if after.Endpoint != m.Endpoint || after.Parent == nil || *after.Parent != *m.Parent {
+		return api.ParentBinding{}, ErrFamilyChanged
+	}
+	return api.ParentBinding{Child: m.Endpoint, Revision: m.Revision, Parent: &parent}, nil
 }
 
 func (s *Store) ReadParent(ctx context.Context, target api.LiveTarget) (b api.ParentBinding, err error) {
@@ -96,16 +112,8 @@ func (s *Store) ReadParent(ctx context.Context, target api.LiveTarget) (b api.Pa
 		if err := s.checkGate(ctx, tx, p.Incarnation); err != nil {
 			return err
 		}
-		phase, err := parentEndpointPhase(ctx, tx, s, p)
-		if err != nil {
-			return err
-		}
-		if err := checkUnfenced(ctx, tx, target.Address.Instance); err != nil {
-			return err
-		}
 		var e error
-		b, e = readParent(ctx, tx, p)
-		b.Ended = phase == "ended"
+		b, e = s.readParent(ctx, tx, p)
 		return e
 	})
 	return

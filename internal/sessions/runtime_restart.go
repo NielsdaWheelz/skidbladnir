@@ -8,12 +8,10 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
@@ -22,7 +20,11 @@ import (
 // RuntimeRestart holds the checkpoint writer while the installer rechecks and
 // stops the explicitly selected server. It never admits a server for live use.
 // The owner must have paused session creators and finished terminal work.
+type PlannedWorkerRecovery func(context.Context, api.AgentConversation, string) (ManagedRecoveryWriter, error)
+
 type RuntimeRestart struct {
+	lookup                      PlannedWorkerRecovery
+	writers                     map[string]ManagedRecoveryWriter
 	Process                     process.Observation
 	Sessions, Panes, AgentPanes int
 	pending                     bool
@@ -35,7 +37,7 @@ type RuntimeRestart struct {
 
 // PrepareRuntimeRestart validates a complete recoverable checkpoint after the
 // gateway has stopped. A missing recipe or an uncertain prior claim refuses.
-func PrepareRuntimeRestart(ctx context.Context, config Config, observed tmux.ServerObservation, present bool) (_ *RuntimeRestart, result error) {
+func PrepareRuntimeRestart(ctx context.Context, config Config, observed tmux.ServerObservation, present bool, lookup PlannedWorkerRecovery) (_ *RuntimeRestart, result error) {
 	manager, err := New(config)
 	if err != nil {
 		return nil, err
@@ -44,7 +46,7 @@ func PrepareRuntimeRestart(ctx context.Context, config Config, observed tmux.Ser
 	if failure != nil {
 		return nil, errors.New("the workspace checkpoint writer is still active")
 	}
-	restart := &RuntimeRestart{manager: manager, observed: observed, present: present, lock: lock}
+	restart := &RuntimeRestart{manager: manager, observed: observed, present: present, lock: lock, lookup: lookup}
 	defer func() {
 		if result != nil {
 			result = errors.Join(result, restart.Close())
@@ -77,7 +79,7 @@ func PrepareRuntimeRestart(ctx context.Context, config Config, observed tmux.Ser
 	for _, window := range recipe.Windows {
 		restart.Panes += len(window.Panes)
 	}
-	restart.AgentPanes = len(recipe.Agents)
+	restart.AgentPanes = len(restart.writers)
 	restart.recipe = fresh
 	return restart, nil
 }
@@ -156,10 +158,6 @@ func (restart *RuntimeRestart) validate(ctx context.Context) (checkpoint, error)
 			}
 		}
 	}
-	_, _, counts := manager.planRecoveryStartups(ctx, recipe, manager.settings.Load())
-	if counts.SkippedAgentPanes != 0 || counts.RequestedPanes != len(recipe.Agents) {
-		return checkpoint{}, errors.New("the workspace checkpoint cannot resume every saved agent with the current profiles")
-	}
 	if restart.pending {
 		gone, failure := sourceGone(recipe.Source)
 		if failure != nil || !gone || present && observed.SessionCount != 0 {
@@ -178,82 +176,32 @@ func (restart *RuntimeRestart) validate(ctx context.Context) (checkpoint, error)
 	if failure != nil || fresh.Source != recipe.Source {
 		return checkpoint{}, errors.New("the workspace checkpoint source or graph changed")
 	}
-	settled := manager.settledRetirements(recipe)
-	if !manager.sameRetiredWorkspace(ctx, *recipe, fresh, settled) {
-		return checkpoint{}, errors.New("the workspace checkpoint is stale; let the current gateway capture the unchanged workspace before restarting")
+	if !sameRestartWorkspace(recipe.workspace(), fresh.workspace()) {
+		return checkpoint{}, errors.New("the workspace checkpoint is stale; let the gateway save the current layout")
 	}
-	settings := manager.settings.Load()
-	before := manager.observeRecoveryAgents(ctx, fresh.workspace(), settings)
-	foreground := make(map[string]process.Observation)
-	for _, window := range fresh.Windows {
-		for _, pane := range window.Panes {
-			current, err := process.ObserveForeground(process.PID(pane.PID))
-			if err != nil {
-				return checkpoint{}, errors.New("a terminal foreground process cannot be inspected")
-			}
-			foreground[pane.Key] = current
-			observation, found := before[pane.Key]
-			if _, recognized := agentruntime.Classify(current); !recognized && !found {
-				if _, saved := recipe.Agents[pane.Key]; saved && settled[pane.Key].Receipt.ID == "" {
-					return checkpoint{}, errors.New("a saved agent is no longer the terminal foreground")
-				}
-				if !process.InteractiveRootShell(process.PID(pane.PID), current, settings.shellPath) {
-					return checkpoint{}, errors.New("a terminal has unrecognized foreground work; finish it before restarting terminals")
-				}
-				continue
-			}
-			saved, hasSaved := recipe.Agents[pane.Key]
-			if !found || !hasSaved || saved.Resume == nil || observation.reason != "" || observation.foreground != current || observation.provider != saved.Provider || observation.profile != saved.Resume.Profile || observation.scope != saved.Resume.AccountScope {
-				return checkpoint{}, errors.New("a terminal agent has no current, attributable resume target")
-			}
+	entries, err := manager.RetirementInventory(ctx)
+	if err != nil {
+		return checkpoint{}, err
+	}
+	current := map[string]ManagedRecoveryWriter{}
+	for _, row := range entries {
+		if row.Detached && row.Compatible {
+			continue
 		}
-	}
-	if len(before)+len(settled) != len(recipe.Agents) {
-		return checkpoint{}, errors.New("the checkpoint does not cover every current terminal agent")
-	}
-	discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	confirmed := discoverRecoveryConversations(discovery, before)
-	if len(confirmed) != len(before) {
-		return checkpoint{}, errors.New("a provider could not confirm its saved conversation")
-	}
-	for key, target := range confirmed {
-		saved := recipe.Agents[key].Resume
-		if target.thread != saved.ID || !slices.Equal(target.additionalDirectories, saved.AdditionalDirectories) {
-			return checkpoint{}, errors.New("a saved conversation resume target cannot be freshly confirmed")
+		w, err := restart.recoverableWriter(ctx, row)
+		if err != nil {
+			return checkpoint{}, err
 		}
-		if options := saved.ClaudeOptions; options != nil &&
-			(target.model != options.Model || target.effort != options.Effort || target.workspace != before[key].pane.CWD) {
-			return checkpoint{}, errors.New("Claude's effective resume settings changed after the checkpoint")
-		}
+		current[row.PaneID] = w
+	}
+	if restart.writers != nil && !maps.Equal(restart.writers, current) {
+		return checkpoint{}, errors.New("the planned retirement set changed")
 	}
 	final, failure := manager.captureCheckpoint(ctx, observed.Identity, ids)
 	if failure != nil || final.Source != fresh.Source || !sameRestartWorkspace(fresh.workspace(), final.workspace()) {
-		return checkpoint{}, errors.New("the terminal workspace changed during checkpoint validation")
+		return checkpoint{}, errors.New("the terminal workspace changed during restart preparation")
 	}
-	after := manager.observeRecoveryAgents(ctx, final.workspace(), settings)
-	for key, first := range before {
-		last, found := after[key]
-		if !found || last.reason != "" || first.foreground != last.foreground || first.profile != last.profile || first.scope != last.scope || !maps.Equal(first.environment, last.environment) {
-			return checkpoint{}, errors.New("a terminal agent changed during checkpoint validation")
-		}
-		target, err := observeWorkerResume(discovery, last)
-		if err != nil || !target.matches(confirmed[key]) {
-			return checkpoint{}, errors.New("the worker changed conversations during checkpoint validation")
-		}
-	}
-	for _, window := range final.Windows {
-		for _, pane := range window.Panes {
-			current, err := process.ObserveForeground(process.PID(pane.PID))
-			if err != nil || current != foreground[pane.Key] {
-				return checkpoint{}, errors.New("a terminal foreground process changed during checkpoint validation")
-			}
-		}
-	}
-	if ctx.Err() != nil || discovery.Err() != nil {
-		return checkpoint{}, errors.New("terminal restart checkpoint validation timed out")
-	}
-	final.Agents = recipe.Agents
+	restart.writers = current
 	return final, nil
 }
 

@@ -55,7 +55,10 @@ internal fun DashboardViewSelection.creationDraft(): GroupDraft = when (this) {
 }
 
 internal fun observedGroups(machines: List<MachineState>, retained: GroupLabel? = null): List<GroupLabel> = buildSet {
-    for (machine in machines) machine.inventory.lastSnapshot()?.sessions?.mapNotNullTo(this, TmuxSession::group)
+    for (machine in machines) machine.inventory.lastSnapshot()?.let { snapshot ->
+        snapshot.sessions.mapNotNullTo(this, TmuxSession::group)
+        snapshot.pendingRecovery.mapNotNullTo(this) { it.group?.let(::groupLabelOf) }
+    }
     if (retained != null) add(retained)
 }.sortedWith { first, second -> compareCaseInsensitiveUtf8(first.text, second.text) }
 
@@ -68,7 +71,7 @@ internal fun dashboardViews(machines: List<MachineState>, selected: DashboardVie
         labels.forEach { add(DashboardViewSelection.Group(it)) }
         if (selected is DashboardViewKey.Named && none { it.key == selected }) add(selected)
         if (selected == DashboardViewKey.Unassigned || machines.any { machine ->
-                machine.inventory.lastSnapshot()?.sessions.orEmpty().any { it.group == null }
+                machine.inventory.lastSnapshot()?.let { s -> s.sessions.any { it.group == null } || s.pendingRecovery.any { it.group.isNullOrEmpty() } } == true
             }) add(DashboardViewKey.Unassigned)
     }
 }
@@ -124,9 +127,28 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
     private val available = machines.filter {
         it.access == MachineAccess.Ready && (it.inventory is InventoryState.Fresh || it.inventory is InventoryState.Superseded)
     }.map { it.machine.handle }.toSet()
+    private fun TmuxSession.recoveryAddress(): LifecycleSessionAddress? {
+        val slot = recoverySlot ?: return null
+        val address = lifecycleTargets.singleOrNull()?.address ?: return null
+        return LifecycleSessionAddress(address.enrollment, address.host, slot.sessionId)
+    }
+
+    private val stableSessions = machines.asSequence().filter { it.machine.handle in available }
+        .flatMap { it.inventory.lastSnapshot()?.sessions.orEmpty() }
+        .mapNotNull { row -> row.recoveryAddress()?.let { it to row } }.toMap()
+
     val sessions = machines.sortedWith(compareBy({ it.machine.label.text.lowercase(Locale.ROOT) },
         { it.machine.label.text }, { it.machine.handle.encoded })).flatMap { state ->
-        state.inventory.lastSnapshot()?.sessionsByTmuxId.orEmpty().map { session ->
+        state.inventory.lastSnapshot()?.sessionsByTmuxId.orEmpty().map { observed ->
+            val link = observed.recoveryFamily?.parent
+            val parent = link?.let { stableSessions[it.session] }
+            val own = observed.recoveryAddress()
+            val session = if (link == null) observed else if (own != null && parent != null &&
+                state.machine.handle in available && LifecycleFamilyLink(own, link.revision) in parent.recoveryFamily?.children.orEmpty()) {
+                observed.copy(reportedParent = parent.lifetime(link.session.host), parentRevision = link.revision, parentUnresolved = false)
+            } else {
+                observed.copy(reportedParent = null, parentRevision = null, parentUnresolved = true)
+            }
             val target = SessionTarget(state.machine.handle, session)
             VisibleSession(state, target,
                 sessionStatusContent(state, target, notifications, session))
@@ -171,7 +193,7 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
 
     fun parentOf(target: SessionTarget): VisibleSession? =
         if (target.lifetime in unresolved) null
-        else target.session.parent?.takeIf { it.machine in available }?.let(parentOwners::get)
+        else parentOwners[target.lifetime]?.target?.session?.parent?.takeIf { it.machine in available }?.let(parentOwners::get)
 
     val hasUnresolvedParents = unresolved.isNotEmpty()
 

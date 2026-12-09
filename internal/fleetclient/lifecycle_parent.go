@@ -11,7 +11,7 @@ import (
 
 func (c *Client) ReadLifecycleParent(ctx context.Context, t api.LiveTarget) (api.ParentBinding, error) {
 	b, err := lifecycleJSON[api.ParentBinding](ctx, c, t.Address.Host, t.Address.Enrollment, http.MethodGet, "/v2/instances/"+string(t.Address.Instance)+"/parent", t)
-	if err == nil && (b.Child.Target != t || !b.Child.Valid() || b.Revision == "" || b.Parent != nil && !b.Parent.Valid()) {
+	if err == nil && (b.Child.Target != t || !b.Child.Valid() || !b.Child.Session().Valid() || b.Revision == "" || b.Parent != nil && (!b.Parent.Valid() || !b.Parent.Session().Valid() || b.Child.Session() == b.Parent.Session())) {
 		err = errors.New("invalid exact parent receipt")
 	}
 	return b, err
@@ -44,7 +44,7 @@ func parentReceipt(r api.ReparentReceipt, h api.HostCapabilities, k api.Operatio
 	return r, errors.New("unknown hub grant decision")
 }
 func (c *Client) LifecycleReparent(ctx context.Context, h api.HostCapabilities, k api.OperationKey, request api.ReparentRequest) (api.ReparentReceipt, error) {
-	if k.Incarnation != h.StoreIncarnation || request.Hub != h || !request.Valid() {
+	if k.Incarnation != h.StoreIncarnation || request.Hub != h || !request.Addressed() {
 		return api.ReparentReceipt{}, errors.New("invalid parent edit")
 	}
 	r, err := lifecycleJSON[api.ReparentReceipt](ctx, c, h.Host, h.Enrollment, http.MethodPut, "/v2/parent-edits/"+k.String(), request)

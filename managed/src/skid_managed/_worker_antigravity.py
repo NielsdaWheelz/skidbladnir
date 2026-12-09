@@ -379,7 +379,9 @@ class AntigravityWorker:
             if hashlib.sha256(identity.encode()).hexdigest() != expected_account:
                 raise LaunchRefused("account_unverified")
         effective_tier = _object(metadata.get("tier")).get("id")
-        if not isinstance(effective_tier, str) or not effective_tier or (tier is not None and effective_tier != tier):
+        if tier is not None and (
+            not isinstance(effective_tier, str) or not effective_tier or effective_tier != tier
+        ):
             raise LaunchRefused("tier_unverified")
 
         self.thread_id = native

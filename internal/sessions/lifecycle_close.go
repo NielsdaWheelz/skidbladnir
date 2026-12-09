@@ -331,9 +331,16 @@ func (m *Manager) nativeClosePin(birth agentBirth, target api.Target, root int, 
 			return pin
 		}
 	}
-	if !isAgent && provider == "" && birth.Provider == "" &&
-		processinfo.InteractiveRootShell(processinfo.PID(root), foreground, m.settings.Load().shellPath) {
-		return nativeClosePin{}
+	if !isAgent && provider == "" && birth.Provider == "" {
+		if processinfo.InteractiveRootShell(processinfo.PID(root), foreground, m.settings.Load().shellPath) {
+			return nativeClosePin{}
+		}
+		// A retained alternate shell can settle only after this exact idle root exits.
+		if (foreground.ExecutableBase() == "bash" || foreground.ExecutableBase() == "zsh") &&
+			target.Root == strconv.Itoa(root)+"."+string(foreground.StartIdentity) &&
+			processinfo.InteractiveRootShell(processinfo.PID(root), foreground, foreground.Executable) {
+			return nativeClosePin{PID: foreground.PID, Start: foreground.StartIdentity}
+		}
 	}
 	if isAgent && provider != "" && a.Provider.String() != registeredProvider(provider) {
 		return pin
@@ -373,10 +380,14 @@ func (m *Manager) readNativeClosePin(id string) nativeClosePin {
 }
 
 func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof string) api.CloseEffect {
-	if !pin.Provider {
-		return api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed", ExitProof: proof}
+	closed := api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed", ExitProof: proof}
+	if !pin.Provider && pin.PID == 0 && pin.Start == "" {
+		return closed
 	}
 	partial := api.CloseEffect{Phase: "unresolved", Reason: "conversation_exit_unconfirmed", Interrupt: interrupt, Terminal: "outer_closed", ExitProof: proof}
+	if !pin.Provider {
+		partial.Reason = "shell_exit_unconfirmed"
+	}
 	if pin.PID > 0 && pin.Start != "" {
 		wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
@@ -385,8 +396,11 @@ func nativeCloseEffect(ctx context.Context, pin nativeClosePin, interrupt, proof
 		for {
 			live, err := processinfo.Observe(pin.PID)
 			if errors.Is(err, processinfo.ErrProcessAbsent) || err == nil && live.StartIdentity != pin.Start {
-				return api.CloseEffect{Phase: "closed", Interrupt: interrupt, Terminal: "closed",
-					Writer: "provider_released", ExitProof: proof + "/" + strconv.Itoa(int(pin.PID)) + "/" + string(pin.Start)}
+				closed.ExitProof += "/" + strconv.Itoa(int(pin.PID)) + "/" + string(pin.Start)
+				if pin.Provider {
+					closed.Writer = "provider_released"
+				}
+				return closed
 			}
 			select {
 			case <-wait.Done():

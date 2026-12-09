@@ -41,7 +41,8 @@ type HostCapabilities struct {
 
 type LaunchHostCapabilities struct {
 	HostCapabilities
-	LaunchProfiles map[string]EnrollmentScope `json:"launchProfiles,omitempty"`
+	CurrentProtocol string                     `json:"currentProtocol,omitempty"`
+	LaunchProfiles  map[string]EnrollmentScope `json:"launchProfiles,omitempty"`
 }
 
 type LiveAddress struct {
@@ -52,6 +53,17 @@ type LiveAddress struct {
 
 func (a LiveAddress) Valid() bool {
 	return validHostAddress(a.Enrollment, a.Host) && ValidUUID(string(a.Instance))
+}
+
+// SessionAddress names a session across changes of its runtime instance.
+type SessionAddress struct {
+	Host       string            `json:"host" required:"true"`
+	Enrollment string            `json:"enrollment" required:"true"`
+	SessionID  RecoverySessionID `json:"sessionId" required:"true"`
+}
+
+func (a SessionAddress) Valid() bool {
+	return validHostAddress(a.Enrollment, a.Host) && a.SessionID.Valid()
 }
 
 type SavedAddress struct {
