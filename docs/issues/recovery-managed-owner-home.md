@@ -12,5 +12,6 @@ both adapter runs removed their fixture scratch and detached checkouts separatel
 
 - `skid-stock-agy-owner-adapter-red-r2-7e66923f-20261209/stock-owner-home-adapter.json` · `892d9e38ea50eabfba09902924e92937e43b10cd0f0851439e8bcef7935e667f`
 - `skid-stock-agy-owner-adapter-green-ecfb8f58-20261209/stock-owner-home-adapter.json` · `dda0ca2631fbeed0716acb6bfd265dd69d96534775cad11f177fd466aad0d69f`
+- `skid-stock-agy-owner-adapter-controls-r2-ecfb8f58-20261209/stock-owner-home-adapter.json` · `32513a5158b5531074a20390d65f4caf98d2f2b5f05383c28d004365fdb22660`. absent native history and an untrusted project both refused before readiness. separate local integration controls reject a changed profile folder or stale writer epoch.
 
 this qualifies the stock adapter, not a real public workspace restore. that still needs the ordinary private profile opt-in and a real admitted writer to lose and recover. neither a different login in the same folder nor subscriber qualification was tested.
