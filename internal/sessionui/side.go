@@ -48,11 +48,6 @@ type sideReport struct {
 	shown                                  shownKey
 }
 
-// A receipt can arrive after the Git observation that preceded it.
-func (r *sideReport) needsRefresh() bool {
-	return r != nil && r.Last != nil && !r.Last.At.Before(r.ObservedAt)
-}
-
 type checkoutMsg struct {
 	authority  api.HostCapabilities
 	part       string
@@ -79,7 +74,7 @@ func (s *side) invalidate() {
 		s.sections()
 		s.sections = nil
 	}
-	s.report, s.reason, s.action = nil, "", nil
+	s.report, s.reason, s.action, s.polling = nil, "", nil, false
 	s.unknownReview, s.copyReview = nil, pointerTarget{}
 	s.owe()
 }
@@ -311,10 +306,17 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 	if review := r.review; review != nil && review.Report != nil && review.Report.Repository != nil &&
 		review.History != nil && r.history != nil && *review.History == *r.history {
 		evidence := review.Report
-		r.PullRequest, r.PullRequestTarget, r.PullRequestOutcomeUnknown, r.CanCreatePullRequest = evidence.PullRequest, evidence.PullRequestTarget, evidence.PullRequestOutcomeUnknown, evidence.CanCreatePullRequest
+		r.PullRequest, r.PullRequestOutcomeUnknown, r.ReviewCommand = evidence.PullRequest, evidence.PullRequestOutcomeUnknown, evidence.ReviewCommand
+		if evidence.PullRequest != nil {
+			s.unknownReview = nil
+		}
 		if review.State == "ready" {
 			r.Repository.Committed, r.Repository.Pushed = evidence.Repository.Committed, evidence.Repository.Pushed
 		}
+	}
+	if a := s.action; msg.part == "detail" && a != nil && a.id == "" && !a.pending &&
+		(a.refused || r.Repository.Conflicts == 0) {
+		s.action = nil
 	}
 	if msg.part == "detail" && s.key != 0 {
 		key := s.key

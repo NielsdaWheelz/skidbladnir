@@ -1,0 +1,86 @@
+package gateway
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+)
+
+func (g *Gateway) checkoutAuthority(r *http.Request, in api.CheckoutEnvelope) bool {
+	caps := g.lifecycle.Capabilities()
+	return r.PathValue("instance") == string(in.Target.Address.Instance) && in.Target.Valid() &&
+		in.Incarnation == caps.StoreIncarnation && in.Target.Address.Host == caps.Host && in.Target.Address.Enrollment == caps.Enrollment
+}
+
+func (g *Gateway) startCheckoutAction(w http.ResponseWriter, r *http.Request) {
+	in, ok := decodeJSON[api.CheckoutEnvelope](w, r)
+	if !ok {
+		return
+	}
+	action, review, ok := api.DecodeCheckoutAction(in.Request)
+	if !ok {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	result := api.CheckoutReceipt{Incarnation: in.Incarnation, Target: in.Target, ID: action.ID, Worktree: action.Key.Worktree}
+	refuse := func(reason string) {
+		result.Phase, result.Reason = api.CheckoutRefused, reason
+		writeJSON(w, http.StatusConflict, result, nil)
+	}
+	if !g.checkoutAuthority(r, in) {
+		refuse(api.CheckoutSubjectChanged)
+		return
+	}
+	switch action.Verb {
+	case api.CheckoutCommit, api.CheckoutPull:
+		refuse(api.CheckoutUnbound)
+		return
+	case api.CheckoutPush:
+		refuse(api.CheckoutUnboundPush)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	session, err := g.checkoutSession(ctx, in.Incarnation, in.Target)
+	if err != nil || session.Connection != nil || session.ForegroundFailed() {
+		refuse(api.CheckoutSubjectChanged)
+		return
+	}
+	profile := g.checkoutProfile(session)
+	report, err := g.checkout.Detail(ctx, session.CWD)
+	if err != nil || report.Key() != action.Key {
+		refuse(api.CheckoutSubjectChanged)
+		return
+	}
+	g.checkout.ReadPullRequestOffer(ctx, &report, profile)
+	after, err := g.checkoutSession(ctx, in.Incarnation, in.Target)
+	if err != nil || after.CWD != session.CWD || after.Connection != nil || after.ForegroundFailed() ||
+		g.checkoutProfile(after) != profile || report.ReviewCommand == nil || *report.ReviewCommand != *review {
+		refuse(api.CheckoutSubjectChanged)
+		return
+	}
+	if reason := g.checkout.StartPullRequest(ctx, report, profile, result); reason != "" {
+		refuse(reason)
+		return
+	}
+	result.Phase = api.CheckoutAccepted
+	writeJSON(w, http.StatusAccepted, result, nil)
+}
+
+func (g *Gateway) readCheckoutRun(w http.ResponseWriter, r *http.Request, in api.CheckoutEnvelope) {
+	var req api.CheckoutRunRequest
+	if strictjson.Decode(in.Request, &req) != nil || !req.Valid() {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	if !g.checkoutAuthority(r, in) {
+		writeError(w, checkoutFailure(checkout.ErrChanged))
+		return
+	}
+	result := api.CheckoutReceipt{Incarnation: in.Incarnation, Target: in.Target, ID: req.ID, Worktree: req.Worktree}
+	writeJSON(w, http.StatusOK, g.checkout.ObserveAction(result), nil)
+}

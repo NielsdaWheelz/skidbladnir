@@ -60,7 +60,6 @@ type Gateway struct {
 	sessions         *sessions.Manager
 	workdir          *workdir.Service
 	checkout         *checkout.Service
-	checkoutActions  checkout.Actions
 	reviews          *review.Store
 	schedules        *automation.Store
 	workflows        *automation.Workflows
@@ -169,8 +168,6 @@ func New(host context.Context, config Config) *Gateway {
 	gateway.routes.HandleFunc("PATCH /v1/sessions/{tmuxId}", gateway.renameSession)
 	mutation("POST /v1/sessions/{tmuxId}/terminal/{operation}", gateway.terminalOperation)
 	mutation("POST /v1/sessions/{session}/peer-address", gateway.managedPeerAddress)
-	gateway.routes.HandleFunc("POST /v1/sessions/{tmuxId}/checkout", gateway.readCheckout)
-	mutation("POST /v1/sessions/{tmuxId}/checkout/steps", gateway.startCheckoutSteps)
 	gateway.routes.HandleFunc("GET /v1/passage-protocol", gateway.passageProtocol)
 	gateway.routes.HandleFunc("POST /v1/review-pages", gateway.openReviewPage)
 	gateway.routes.HandleFunc("POST "+api.ReviewTranscriptPath, gateway.exportTranscript)

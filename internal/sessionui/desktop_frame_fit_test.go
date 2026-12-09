@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"slices"
 	"strings"
 	"testing"
@@ -21,8 +22,8 @@ func TestDesktopFrameSelectionFit(t *testing.T) {
 	}
 	m.sessionLineage = projectLineage(m.peers)
 	m.side.report = &sideReport{shown: m.shown(), Report: checkout.Report{
-		Folder: "/fixture", Next: []string{"commit"}, Push: &checkout.PushOffer{Reason: "push not ready"},
-		CanCreatePullRequest: true, PullRequestTarget: "exact head and base",
+		Folder: "/fixture", UnavailableAction: "commit", Push: &checkout.PushOffer{Reason: "push not ready"},
+		ReviewCommand: &api.CheckoutPullRequest{Repository: "github.com/fixture/project", Base: "refs/heads/main", Head: "refs/heads/fixture"},
 		Repository: &checkout.Repository{
 			Branch: "topic", Default: &checkout.Default{Name: "main"},
 			Committed: &checkout.Commits{Count: 1, Subjects: []string{"commit subject"}},

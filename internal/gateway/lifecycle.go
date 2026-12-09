@@ -24,6 +24,7 @@ func (g *Gateway) registerLifecycleRoutes() {
 	}, notSent: true}
 	for _, route := range []string{
 		"GET /v1/sessions", "POST /v1/sessions", "DELETE /v1/sessions/{tmuxId}", "POST /v1/sessions/{tmuxId}/shell",
+		"POST /v1/sessions/{tmuxId}/checkout", "POST /v1/sessions/{tmuxId}/checkout/steps",
 		"POST /v1/sessions/{tmuxId}/branch", "GET /v1/sessions/{tmuxId}/terminal", "POST /v1/sessions/{tmuxId}/terminal/close",
 		"PUT /v1/agent-sessions/{launchId}", "GET /v1/agent-sessions/{launchId}",
 		"PUT /v1/agent-sessions/{launchId}/switch", "GET /v1/agent-sessions/{launchId}/switch",
@@ -31,6 +32,7 @@ func (g *Gateway) registerLifecycleRoutes() {
 		g.routes.Handle(route, retired)
 	}
 	g.routes.HandleFunc("POST /v2/instances/{instance}/checkout/read", g.readCheckoutObservation)
+	g.routes.Handle("POST /v2/instances/{instance}/checkout/action", endpoint{HandlerFunc: g.startCheckoutAction, notSent: true})
 	g.routes.HandleFunc("GET /v2/capabilities", g.lifecycleCapabilities)
 	g.routes.HandleFunc("GET /v2/handoffs/{id}", g.observeHandoff)
 	g.routes.Handle("GET /v2/instances/{instance}", endpoint{HandlerFunc: g.lifecycleInstance, query: true})

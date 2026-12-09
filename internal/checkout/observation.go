@@ -57,18 +57,27 @@ func (s *Service) HistorySubject(ctx context.Context, r Report) *HistorySubject 
 	return &HistorySubject{target.origin, target.base, target.head, r.Repository.defaultOID, r.Repository.upstreamOID}
 }
 
-func (a *Actions) Review(ctx context.Context, s *Service, r *Report, profile agentruntime.Profile) (bool, error) {
+func (s *Service) Review(ctx context.Context, r *Report, profile agentruntime.Profile) (bool, error) {
 	if err := s.readHistory(ctx, r.Folder, r.Repository); err != nil {
 		return false, err
 	}
-	a.mu.Lock()
-	current := a.runs[r.Repository.gitDir]
-	a.mu.Unlock()
-	ok := a.readReview(ctx, s, r, profile, current, current.last != nil && !current.last.At.Before(r.ObservedAt))
-	if target := r.reviewTarget; target.origin != "" {
-		r.PullRequestTarget = target.origin + "\n" + target.base + "\n" + target.head
+	ready := s.pullRequestOffer(ctx, r, profile)
+	s.actions.mu.Lock()
+	current := s.actions.runs[r.Repository.gitDir]
+	s.actions.mu.Unlock()
+	review := current.review
+	target := r.reviewTarget
+	if "refs/heads/"+target.head == review.command.Head && "refs/heads/"+target.base == review.command.Base &&
+		target.origin == review.command.Repository && r.Repository.upstreamOID == review.command.HeadOID {
+		if r.PullRequest == nil && review.pull != nil {
+			r.PullRequest = review.pull.pr
+		}
+		if current.receipt.Phase == api.CheckoutRunning || current.receipt.Phase == api.CheckoutUnknown || r.PullRequest != nil {
+			r.ReviewCommand = nil
+		}
+		r.PullRequestOutcomeUnknown = current.receipt.Phase == api.CheckoutUnknown && r.PullRequest == nil
 	}
-	return ok, nil
+	return ready || r.PullRequest != nil, nil
 }
 
 func (s *Service) Sharing(ctx context.Context, top string, candidates []Standing, incomplete bool) ([]api.SessionRef, bool) {

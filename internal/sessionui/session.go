@@ -544,11 +544,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case sideResolveReady:
 		command = m.admitSideResolve(message)
 	case sidePollMsg:
-		if message.shown == m.side.shown && message.shown == m.shown() {
-			s := &m.side
-			s.polling = false
-			s.lane.trailing = true
-		}
+		command = m.readSideRun(message.action)
+	case sideRunMsg:
+		command = m.acceptSideRun(message)
 	case editorMsg:
 		m.onEditor(message)
 	case diffClosed:

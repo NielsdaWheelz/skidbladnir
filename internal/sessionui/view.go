@@ -74,7 +74,8 @@ type pointerTarget struct {
 	file                   checkout.File
 	paste                  *pastedFileOffer
 	section, value, branch string
-	reviewTarget           string // exact published branch and base for creating a PR
+	reviewTarget           api.CheckoutPullRequest
+	checkoutKey            api.CheckoutKey
 	folder, epoch          string
 	workspace              string
 	editor                 string

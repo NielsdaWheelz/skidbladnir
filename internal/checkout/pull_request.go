@@ -47,80 +47,6 @@ type retainedReview struct {
 	pr      *PullRequest
 }
 
-func (r *retainedReview) matches(report *Report) bool {
-	if r.target != report.reviewTarget {
-		return false
-	}
-	repo := report.Repository
-	switch r.pr.State {
-	case "MERGED":
-		return r.headOID == repo.upstreamOID || r.headOID == repo.baseOID
-	case "CLOSED":
-		return r.headOID == repo.upstreamOID
-	default:
-		return true
-	}
-}
-
-// During a write the checkout can still link to the review observed at
-// admission. Its checks, unlike its identity, require another forge read.
-func (actions *Actions) readReview(ctx context.Context, service *Service, report *Report, profile agentruntime.Profile, current run, stale bool) bool {
-	repo := report.Repository
-	if current.running != nil || stale {
-		report.reviewTarget, _ = service.forgeTarget(ctx, *report)
-		link := current.observed
-		if link == nil && current.created != nil && current.created.headOID == repo.upstreamOID {
-			link = current.created
-		}
-		if link != nil && link.pr != nil && link.matches(report) {
-			pr := *link.pr
-			pr.Checks = ""
-			report.PullRequest, report.reviewHead = &pr, link.headOID
-		}
-		return report.PullRequest != nil || report.reviewTarget.origin == ""
-	}
-	targetKnown, listed := service.readPullRequest(ctx, report, supportsMessage(profile))
-	if !targetKnown {
-		return false
-	}
-	created := current.created
-	if created != nil {
-		switch {
-		case created.target != report.reviewTarget || created.headOID != repo.upstreamOID || report.PullRequest != nil:
-			created = nil
-		case created.pr != nil:
-			report.PullRequest, report.reviewHead, report.CanCreatePullRequest = created.pr, created.headOID, false
-		case listed:
-			created = nil
-		default:
-			report.PullRequestOutcomeUnknown = true
-		}
-	}
-	// Reads can finish out of order or overlap a new run. Only the newest
-	// observation from the same idle period can update links and receipts.
-	actions.mu.Lock()
-	defer actions.mu.Unlock()
-	latest := actions.runs[repo.gitDir]
-	if latest.running != nil || latest.last != current.last || !report.ObservedAt.After(latest.observedAt) {
-		return listed || report.reviewTarget.origin == ""
-	}
-	if latest.created == current.created {
-		latest.created = created
-	}
-	latest.observedAt = report.ObservedAt
-	switch {
-	case report.PullRequest != nil:
-		latest.observed = &retainedReview{report.reviewTarget, report.reviewHead, report.PullRequest}
-	case listed || latest.observed != nil && !latest.observed.matches(report):
-		latest.observed = nil
-	}
-	if actions.runs == nil {
-		actions.runs = make(map[string]run)
-	}
-	actions.runs[repo.gitDir] = latest
-	return listed || report.reviewTarget.origin == "" || report.PullRequest != nil || report.PullRequestOutcomeUnknown
-}
-
 // Resolve the Git target separately from whether GitHub answered. A timeout
 // resolving the target cannot invalidate a receipt for an earlier observation.
 func (service *Service) readPullRequest(ctx context.Context, report *Report, canWrite bool) (targetKnown, listed bool) {
@@ -195,8 +121,14 @@ func (service *Service) readPullRequest(ctx context.Context, report *Report, can
 	if !complete || ctx.Err() != nil {
 		return true, false
 	}
-	report.CanCreatePullRequest = canWrite && repo.Conflicts == 0 && repo.Operation == "" && !repo.RemoteGone && !repo.Shallow &&
-		repo.Pushed != nil && repo.Pushed.Count > 0 && repo.baseOID == repo.upstreamOID
+	if canWrite && repo.Conflicts == 0 && repo.Operation == "" && !repo.RemoteGone && !repo.Shallow &&
+		repo.Pushed != nil && repo.Pushed.Count > 0 && repo.baseOID == repo.upstreamOID {
+		report.ReviewCommand = &api.CheckoutPullRequest{
+			Repository: target.origin,
+			Base:       "refs/heads/" + target.base, Head: "refs/heads/" + target.head,
+			BaseOID: repo.defaultOID, HeadOID: repo.upstreamOID,
+		}
+	}
 	return true, true
 }
 
@@ -375,7 +307,7 @@ func (service *Service) createPullRequest(report Report, profile agentruntime.Pr
 	}
 	defer os.RemoveAll(scratch)
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-	text, err := service.writeMessage(ctx, report, profile, scratch, prPrompt, nil, []string{repo.defaultOID + "..." + repo.upstreamOID})
+	text, err := service.writeMessage(ctx, report, profile, scratch, prPrompt, []string{repo.defaultOID + "..." + repo.upstreamOID})
 	cancel()
 	if err != nil {
 		return nil, err
@@ -383,7 +315,7 @@ func (service *Service) createPullRequest(report Report, profile agentruntime.Pr
 
 	ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	fresh, err := service.Read(ctx, report.Folder, nil)
+	fresh, err := service.Detail(ctx, report.Folder)
 	if err != nil {
 		return nil, err
 	}
@@ -392,25 +324,80 @@ func (service *Service) createPullRequest(report Report, profile agentruntime.Pr
 		current.baseOID != repo.baseOID || current.upstreamOID != repo.upstreamOID || current.defaultOID != repo.defaultOID {
 		return nil, ErrChanged
 	}
-	service.readPullRequest(ctx, &fresh, supportsMessage(profile))
-	target := report.reviewTarget
-	if !fresh.CanCreatePullRequest || fresh.reviewTarget != target {
+	target, known := service.forgeTarget(ctx, fresh)
+	if !known || target != report.reviewTarget || report.ReviewCommand == nil {
 		return nil, ErrChanged
 	}
-	command := service.forgeCommand(ctx, fresh.Folder, "pr", "create", "--repo", target.origin, "--base", target.base, "--head", target.head, "--title", text.Subject, "--body", text.Body)
+	repository, err := service.reviewedForgeRepository(ctx, report.Folder, *report.ReviewCommand)
+	if err != nil {
+		return nil, err
+	}
+	if repository != report.ReviewCommand.RepositoryID {
+		return nil, ErrChanged
+	}
+	const create = `mutation($repo: ID!, $base: String!, $head: String!, $title: String!, $body: String!) {
+		createPullRequest(input: {repositoryId: $repo, headRepositoryId: $repo, baseRefName: $base, headRefName: $head, title: $title, body: $body}) {
+			pullRequest { url baseRefName headRefName }
+		}
+	}`
 	var out capped
+	command := service.forgeCommand(ctx, fresh.Folder, "api", "graphql", "--hostname", "github.com",
+		"-f", "query="+create, "-f", "repo="+repository, "-f", "base="+target.base, "-f", "head="+target.head,
+		"-f", "title="+text.Subject, "-f", "body="+text.Body)
 	command.Stdout = &out
 	err = runCommand(ctx, command)
-	// Before the process starts there was no submission. A mutation rejection
-	// from GraphQL is also definite. Other failures may follow remote acceptance.
-	if err != nil && (command.Process == nil || strings.Contains(err.Error(), "GraphQL:") && strings.HasSuffix(err.Error(), "(createPullRequest)")) {
+	if command.Process == nil {
 		return nil, err
 	}
 	receipt := &retainedReview{target: target, headOID: repo.upstreamOID}
-	address := strings.TrimSpace(out.buffer.String())
-	if n := PullRequestNumber(address); n > 0 {
-		receipt.pr = &PullRequest{Number: n, URL: address, State: "OPEN"}
-		return receipt, nil
+	var wire struct {
+		Data struct {
+			CreatePullRequest struct {
+				PullRequest struct{ URL, BaseRefName, HeadRefName string }
+			}
+		}
 	}
-	return receipt, err
+	if err == nil && json.Unmarshal(out.buffer.Bytes(), &wire) == nil {
+		pr := wire.Data.CreatePullRequest.PullRequest
+		origin, number := api.GitHubPullRequest(pr.URL)
+		if number > 0 && strings.EqualFold("github.com/"+origin, target.origin) && pr.BaseRefName == target.base && pr.HeadRefName == target.head {
+			receipt.pr = &PullRequest{Number: number, URL: pr.URL, State: "OPEN"}
+		}
+	}
+	return receipt, nil
+}
+
+func (service *Service) reviewedForgeRepository(ctx context.Context, folder string, review api.CheckoutPullRequest) (string, error) {
+	owner, name, _ := strings.Cut(strings.TrimPrefix(review.Repository, "github.com/"), "/")
+	const query = `query($owner: String!, $name: String!, $base: String!, $head: String!) {
+		repository(owner: $owner, name: $name) {
+			id nameWithOwner
+			base: ref(qualifiedName: $base) { target { oid } }
+			head: ref(qualifiedName: $head) { target { oid } }
+		}
+	}`
+	command := service.forgeCommand(ctx, folder, "api", "graphql", "--hostname", "github.com",
+		"-f", "query="+query, "-f", "owner="+owner, "-f", "name="+name, "-f", "base="+review.Base, "-f", "head="+review.Head)
+	var out capped
+	command.Stdout = &out
+	if err := runCommand(ctx, command); err != nil {
+		return "", err
+	}
+	var wire struct {
+		Data struct {
+			Repository struct {
+				ID, NameWithOwner string
+				Base, Head        struct{ Target struct{ OID string } }
+			}
+		}
+	}
+	if json.Unmarshal(out.buffer.Bytes(), &wire) != nil {
+		return "", ErrChanged
+	}
+	repo := wire.Data.Repository
+	if repo.ID == "" || !strings.EqualFold(repo.NameWithOwner, owner+"/"+name) ||
+		repo.Base.Target.OID != review.BaseOID || repo.Head.Target.OID != review.HeadOID {
+		return "", ErrChanged
+	}
+	return repo.ID, nil
 }

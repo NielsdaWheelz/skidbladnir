@@ -7,25 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
-
-const commitPrompt = `You write the commit message for the staged change below.
-Say what was changed and why.
-Follow the pattern of this repository's previous commit messages, shown below.
-Write slowly and briefly, in simple language, not jargon.
-Return a JSON object with keys: subject, body.`
 
 const prPrompt = `You write the pull request title and body for the change below.
 Say what was changed and why.
@@ -37,61 +29,8 @@ type message struct {
 	Body    string `json:"body" required:"true"`
 }
 
-func (service *Service) commit(report Report, profile agentruntime.Profile, progress func(string)) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-	text, err := service.commitMessage(ctx, report, profile)
-	cancel()
-	if err != nil {
-		return err
-	}
-	progress("commit")
-	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	if err := service.requireBranch(ctx, report); err != nil {
-		return err
-	}
-	if err := service.runGit(ctx, report.Folder, nil, "add", "-A"); err != nil {
-		return err
-	}
-	args := []string{"commit", "-m", text.Subject}
-	if text.Body != "" {
-		args = append(args, "-m", text.Body)
-	}
-	return service.runGit(ctx, report.Folder, nil, args...)
-}
-
-func (service *Service) commitMessage(ctx context.Context, report Report, profile agentruntime.Profile) (message, error) {
-	scratch, err := os.MkdirTemp("", "skid-message-")
-	if err != nil {
-		return message{}, err
-	}
-	defer os.RemoveAll(scratch)
-	index := filepath.Join(scratch, "index")
-	current, err := os.ReadFile(filepath.Join(report.Repository.gitDir, "index"))
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// An unborn checkout has no index. git add creates the scratch index.
-	case err != nil:
-		return message{}, err
-	default:
-		if err := os.WriteFile(index, current, 0o600); err != nil {
-			return message{}, err
-		}
-	}
-	env := []string{"GIT_INDEX_FILE=" + index}
-	if err := service.runGit(ctx, report.Folder, env, "add", "-A"); err != nil {
-		return message{}, err
-	}
-	rangeArgs := []string{"--cached"}
-	if report.Repository.baseOID != "" {
-		rangeArgs = append(rangeArgs, report.Repository.baseOID)
-	}
-	return service.writeMessage(ctx, report, profile, scratch, commitPrompt, env, rangeArgs)
-}
-
-// writeMessage takes the same name list, patch and prior messages for either
-// the temporary index (commit) or the pushed branch relative to default (PR).
-func (service *Service) writeMessage(ctx context.Context, report Report, profile agentruntime.Profile, scratch, instruction string, env, diffRange []string) (message, error) {
+// writeMessage describes the reviewed published branch relative to its base.
+func (service *Service) writeMessage(ctx context.Context, report Report, profile agentruntime.Profile, scratch, instruction string, diffRange []string) (message, error) {
 	var history bytes.Buffer
 	repo := report.Repository
 	if repo.baseOID != "" {
@@ -110,7 +49,6 @@ func (service *Service) writeMessage(ctx context.Context, report Report, profile
 		var output textPrefix
 		output.limit = 4 * limit
 		command := service.gitCommand(ctx, report.Folder, args...)
-		command.Env = slices.Concat(command.Env, env)
 		command.Stdout = &output
 		if err := runCommand(ctx, command); err != nil {
 			return "", err

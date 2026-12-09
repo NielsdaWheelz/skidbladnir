@@ -324,29 +324,6 @@ func (client *Client) SearchDirectories(ctx context.Context, handle string, term
 	return client.call(ctx, target, "directory_search", "", body)
 }
 
-// Checkout reads the working directory of the selected session.
-func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
-	target, ok := client.peerByMachine(ref.Machine)
-	if !ok {
-		return Failed("machine_unknown", "not_sent")
-	}
-	body, _ := json.Marshal(map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID})
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return client.call(ctx, target, "checkout", ref.SessionRef().Address(), body)
-}
-
-// CheckoutSteps submits one report's steps against its selected session.
-func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree, branch string, steps []string, pullRequestTarget string) Result {
-	body, _ := json.Marshal(api.CheckoutStepsRequest{
-		IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Worktree: worktree, Branch: branch, Steps: steps,
-		PullRequestTarget: pullRequestTarget,
-	})
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return client.callMachine(ctx, ref.Machine, "checkout_steps", ref.SessionRef().Address(), body)
-}
-
 // InventoryMachine reads one gateway directly, without fleet context enrichment.
 func (client *Client) InventoryMachine(ctx context.Context, handle string) Result {
 	return client.CurrentPeer(ctx, handle)
@@ -709,8 +686,6 @@ var routes = map[string]wireRoute{
 	"terminal_read":        {http.MethodPost, "/v1/sessions/{id}/terminal/read", false, http.StatusOK},
 	"managed_peer_address": {http.MethodPost, "/v1/sessions/{id}/peer-address", false, http.StatusOK},
 	"terminal_address":     {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
-	"checkout":             {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
-	"checkout_steps":       {http.MethodPost, "/v1/sessions/{id}/checkout/steps", true, http.StatusNoContent},
 	"terminal_stop":        {http.MethodPost, "/v1/sessions/{id}/terminal/stop", true, http.StatusOK},
 	"terminal_send":        {http.MethodPost, "/v1/sessions/{id}/terminal/send", true, http.StatusOK},
 	"terminal_text":        {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},

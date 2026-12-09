@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -53,6 +54,11 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	var tag struct{ Kind string }
+	if json.Unmarshal(in.Request, &tag) == nil && tag.Kind == "run" {
+		g.readCheckoutRun(w, r, in)
+		return
+	}
 	var req api.CheckoutReadRequest
 	if r.PathValue("instance") != string(in.Target.Address.Instance) || !api.ValidUUID(string(in.Incarnation)) || strictjson.Decode(in.Request, &req) != nil || !req.Valid() {
 		writeError(w, errorInvalidRequest)
@@ -69,7 +75,7 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 	profile := g.checkoutProfile(session)
 	var report checkout.Report
 	if req.Kind == "detail" {
-		report, err = g.checkout.Read(ctx, session.CWD, nil)
+		report, err = g.checkout.Detail(ctx, session.CWD)
 	} else {
 		report, err = g.checkout.Core(ctx, session.CWD)
 	}
@@ -92,9 +98,7 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 		}
 	case "detail":
 		result.State, result.Report, result.History = "ready", &report, g.checkout.HistorySubject(ctx, report)
-		if report.Repository.Conflicts > 0 && profile.Key != "" {
-			report.Next = []string{"resolve"}
-		}
+		report.ApplyActionOffers(profile, session.Connection != nil || session.ForegroundFailed())
 	case "sharing":
 		result.State = "complete"
 		candidates, incomplete, err := g.lifecycle.CheckoutLocations(ctx, in.Target)
@@ -107,7 +111,10 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 			result.State, result.Reason = "incomplete", "sharing incomplete"
 		}
 	case "review":
-		ready, err := g.checkoutActions.Review(ctx, g.checkout, &report, profile)
+		ready, err := g.checkout.Review(ctx, &report, profile)
+		if session.Connection != nil || session.ForegroundFailed() {
+			report.ReviewCommand = nil
+		}
 		result.State, result.Report, result.History = "ready", &report, g.checkout.HistorySubject(ctx, report)
 		if !ready || err != nil {
 			result.State, result.Reason = "unavailable", "pull request status unavailable"

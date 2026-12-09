@@ -289,20 +289,6 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		}
 	case "terminal_context":
 		return decodeValue[api.TerminalContext](encoded)
-	case "checkout":
-		var value checkout.Report
-		if json.Unmarshal(encoded, &value) != nil {
-			return nil, false
-		}
-		if value.Repository != nil {
-			for _, file := range value.Repository.Files {
-				if !slices.Contains([]string{"M", "A", "D", "R", "N", "U"}, file.Code) {
-					return nil, false
-				}
-			}
-			normalizeLineCounts(value.Repository)
-		}
-		return value, true
 	case "directory_search":
 		return decodeValue[workdir.SearchResult](encoded)
 	case "branch_inspect":
