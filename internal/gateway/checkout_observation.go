@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
@@ -51,10 +53,18 @@ func (g *Gateway) checkoutSession(ctx context.Context, incarnation api.StoreInca
 	if err != nil {
 		return sessions.Session{}, sessions.ErrTerminalUnavailable
 	}
-	session, ok := g.agents.ObserveManaged(ctx, session, binding)
-	if !ok {
+	agent := session.Agent
+	if agent == nil {
 		return sessions.Session{}, sessions.ErrTerminalUnavailable
 	}
+	hello, err := managedworker.BoundSessionHandshake(ctx, agent.WorkerSocket, agent.PID, agent.StartIdentity)
+	if err != nil || hello.Protocol != api.ManagedSessionProtocol || hello.ExecutionBackend != managedworker.ExecutionBackend {
+		return sessions.Session{}, sessions.ErrTerminalUnavailable
+	}
+	if hello.Thread != binding.Conversation || hello.Epoch != binding.Epoch || !filepath.IsAbs(hello.Workspace) {
+		return sessions.Session{}, checkout.ErrChanged
+	}
+	session.CWD = hello.Workspace
 	return session, nil
 }
 
