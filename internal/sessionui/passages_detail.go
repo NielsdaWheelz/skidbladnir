@@ -12,6 +12,7 @@ import (
 )
 
 type passageDetail struct {
+	ledger          *ledgerInspector
 	openPublication *passageFigureButton
 	figureIndex     int
 	figure          *passageFigure
@@ -104,6 +105,10 @@ func (p *passageView) detailProblem() string {
 
 func (p *passageView) paintDetail(stage func(int, string)) {
 	detail := p.detail
+	if detail.ledger != nil {
+		p.paintLedgerInspector(p.textW, p.height, stage)
+		return
+	}
 	if detail.plan != nil {
 		p.paintPlan(stage)
 		return

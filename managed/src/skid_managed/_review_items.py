@@ -18,13 +18,10 @@ PANE_OUTPUT = "pane-output"
 
 
 def projection_version(provider: object) -> int:
-    return 3 if provider == "codex" else 1
+    return 4 if provider == "codex" else 2
 
 
-def item_projection_version(provider: object, kind: object) -> int:
-    # Unchanged Codex item bodies keep their existing citation offsets.
-    if provider == "codex" and kind not in ("commandExecution", "fileChange"):
-        return 2
+def item_projection_version(provider: object, _kind: object) -> int:
     return projection_version(provider)
 
 
@@ -56,7 +53,7 @@ class ProposedPlan(dict[str, Any]):
         self.markdown = markdown
 
 
-def item_position(row: dict[str, Any], *, allow_legacy: bool = False) -> tuple[str, ...] | None:
+def item_position(row: dict[str, Any]) -> tuple[str, ...] | None:
     """The native occurrence independent of its current cutoff or displayed slice."""
     source = row.get("source")
     if not isinstance(source, dict) or source.get("kind") != "item":
@@ -67,7 +64,6 @@ def item_position(row: dict[str, Any], *, allow_legacy: bool = False) -> tuple[s
     if (
         type(version) is not int
         or version != current
-        and not (allow_legacy and provider == "codex" and 0 < version < current)
         or row.get("id") != source.get("item")
     ):
         return None
@@ -97,10 +93,10 @@ def item_position(row: dict[str, Any], *, allow_legacy: bool = False) -> tuple[s
 
 
 def retained_position(row: dict[str, Any]) -> tuple[str, ...] | None:
-    """Validate a saved position, including known older Codex item versions."""
+    """Validate a saved position."""
     source = row.get("source")
     if not isinstance(source, dict) or source.get("kind") != PANE_OUTPUT:
-        return item_position(row, allow_legacy=True)
+        return item_position(row)
     provider, thread = source.get("provider"), source.get("thread")
     ident, work = row.get("id"), row.get("workId", "")
     if (
@@ -124,9 +120,9 @@ def in_conversation(row: dict[str, Any], thread: str) -> dict[str, Any]:
     return {**row, "source": {**source, "nativeThread": source["thread"], "thread": thread}}
 
 
-def review_timestamp(value: object) -> str | None:
+def review_timestamp(value: object, *, milliseconds: bool = False) -> str | None:
     try:
-        stamp = timestamp(value)
+        stamp = timestamp(value, milliseconds=milliseconds)
     except ArchiveError:
         return None
     return stamp.isoformat() if stamp else None

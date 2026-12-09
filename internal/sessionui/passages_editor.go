@@ -254,6 +254,16 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 	return passageEditRange{start, end, passageJoin(right[start:afterEnd])}
 }
 
+func (p *passageView) conflictEditor(reason string) {
+	p.local.Conflict = true
+	p.sendAfterEdit = nil
+	p.fail(reason)
+}
+
+func (p *passageView) canReapplyEditor() bool {
+	return p.workCurrent && p.parkedEpoch == "" && p.local.Conflict && p.latest.Editor != nil
+}
+
 func (p *passageView) reapplyEditor() tea.Cmd {
 	current := p.latest.Editor
 	local := &p.local
@@ -438,9 +448,18 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		return
 	}
 	if p.local.Dirty {
-		if editor.ID != p.local.ID || editor.Revision != p.local.Revision {
-			p.local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+		// The reader can save keystrokes before it has an editor revision.
+		// Only an empty, unoccupied first editor can supply their base.
+		unbound := p.local.ID == "" && p.local.Revision == 0 && len(p.local.Base) == 0
+		if unbound && (!p.workCurrent || !p.candidatePage()) {
+			return
+		}
+		if unbound && !p.local.Conflict &&
+			api.ValidUUID(editor.ID) && editor.Revision > 0 && len(editor.Segments)+len(editor.ThreadReferences)+len(editor.RestoredFiles) == 0 &&
+			editor.Pending == "" && !editor.PendingClaimed && editor.UnknownAction == "" && editor.RecalledInput == nil {
+			p.local.ID, p.local.Revision = editor.ID, editor.Revision
+		} else if editor.ID != p.local.ID || editor.Revision != p.local.Revision {
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 		}
 		return
 	}
@@ -556,6 +575,10 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 	return edit
 }
 
+func (p *passageView) editorTransferPending() bool {
+	return p.local.Edit != nil && p.local.Edit.Request.RequireIdle
+}
+
 func (p *passageView) flushEditor() tea.Cmd {
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return nil
@@ -576,8 +599,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 			return nil
 		}
 		if page.Editor.ID != local.ID || page.Editor.Revision != local.Revision {
-			local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 			return nil
 		}
 		local.Edit = p.newLocalEdit(false)
@@ -599,8 +621,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 			p.stopStashEdit(edit, *page.Editor)
 			return nil
 		}
-		local.Conflict = true
-		p.fail("conversation changed · draft saved here")
+		p.conflictEditor("conversation changed · draft saved here")
 		p.persist()
 		return nil
 	}
@@ -713,12 +734,16 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.fail("no editor receipt yet · edit this draft in a second reader to settle it")
 		return nil
 	}
+	// The receipt settles this edit. Only the newest exact observation
+	// owns custody, which can change at the same draft revision.
+	editor := &result.Editor
+	epoch := msg.edit.Request.Epoch
+	current := p.latest.Target != nil && *p.latest.Target == msg.edit.Request.Target && p.latest.Epoch == epoch &&
+		editor.Observation.Epoch == epoch && editor.Observation.Sequence != 0
+	if latest := p.latest.Editor; current && editorObservedAfter(latest, editor, epoch) {
+		editor = latest
+	}
 	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {
-		// The receipt settles this transfer even if someone edited the draft
-		// afterwards. Use its current attachment projection when opening the draft.
-		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
-			result.Editor = *latest
-		}
 		if result.AppliedRevision <= 0 {
 			p.fail("stash receipt has no applied revision · source kept")
 			return nil
@@ -727,8 +752,10 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.local.StashReceipt = &passageStashReceipt{StashID: msg.edit.StashID, EditID: msg.edit.ID, AppliedRevision: result.AppliedRevision}
 		p.local.Edit, p.local.Dirty, p.local.Conflict = nil, false, false
 		p.sendAfterEdit = nil
-		p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
-		p.observeEditor(&result.Editor)
+		if current {
+			p.latest.Editor, p.latest.EditorRevision = editor, editor.Revision
+			p.observeEditor(editor)
+		}
 		if !p.persist() {
 			p.local = old
 			return nil
@@ -743,33 +770,31 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 			slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) &&
 			slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, passageSameSegment)
 		if !accepted {
-			p.stopStashEdit(msg.edit, result.Editor)
+			if !current {
+				editor = &api.ReviewEditor{}
+			}
+			p.stopStashEdit(msg.edit, *editor)
 			return nil
 		}
 	}
 	switch result.State {
 	case "applied", "same":
-		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
-			result.Editor = *latest
-		}
-		if (result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
-			!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) {
-			p.local.Conflict = true
-			p.sendAfterEdit = nil
-			p.fail("thread references did not match the saved draft · review the local draft")
+		if (result.AppliedRevision == 0 || result.AppliedRevision == editor.Revision) &&
+			!slices.Equal(editor.ThreadReferences, msg.edit.Threads) {
+			p.conflictEditor("thread references did not match the saved draft · review the local draft")
 			break
 		}
 		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, passageSameSegment)
-		p.local.ID, p.local.Revision = result.Editor.ID, result.Editor.Revision
-		p.local.Base = slices.Clone(result.Editor.Segments)
+		p.local.ID, p.local.Revision = editor.ID, editor.Revision
+		p.local.Base = slices.Clone(editor.Segments)
 
 		if !p.local.Dirty {
-			p.local.Draft = slices.Clone(result.Editor.Segments)
-			p.local.MainThreads = slices.Clone(result.Editor.ThreadReferences)
-		} else if result.AppliedRevision != 0 && result.Editor.Revision != result.AppliedRevision {
+			p.local.Draft = slices.Clone(editor.Segments)
+			p.local.MainThreads = slices.Clone(editor.ThreadReferences)
+		} else if editor.ID != result.Editor.ID || editor.Observation.Epoch != result.Editor.Observation.Epoch ||
+			result.AppliedRevision != 0 && editor.Revision != result.AppliedRevision {
 			p.local.Base = msg.edit.Draft
-			p.local.Conflict = true
-			p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+			p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 		}
 	case "pending":
 		if !fileEdit {
@@ -777,24 +802,23 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		}
 		p.fail("send in progress · draft file change stopped")
 	case "conflict", "absent":
-		p.local.Conflict = true
-		p.sendAfterEdit = nil
-		p.fail("draft changed elsewhere · use /restore-edit to reapply your edit")
+		p.conflictEditor("draft changed elsewhere · use /restore-edit to reapply your edit")
 	default:
-		p.fail("draft edit refused · words saved here")
-		p.sendAfterEdit = nil
-		p.local.Conflict = true
+		p.conflictEditor("draft edit refused · words saved here")
 	}
 	if fileEdit && result.State != "applied" && result.State != "same" {
 		p.local.MainAttachments = append(p.local.MainAttachments, msg.edit.Files...)
 	}
-	p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
+	if current {
+		p.latest.Editor, p.latest.EditorRevision = editor, editor.Revision
+	}
 	p.local.Edit = nil
 	if !p.persist() || p.local.Conflict {
+		p.sendAfterEdit = nil
 		return nil
 	}
 	if fileEdit {
-		p.observeRestoredFiles(&result.Editor)
+		p.observeRestoredFiles(editor)
 		p.pruneAttachmentCache()
 	}
 	if p.local.Dirty {
@@ -802,13 +826,16 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	}
 	if intent := p.sendAfterEdit; intent != nil {
 		p.sendAfterEdit = nil
-		if p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
-			p.latest.CurrentRoot != intent.root || p.child != nil || p.note || p.freshArm() != intent.arm ||
-			intent.compact != p.compactBeforeSend() || !slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
+		contract, ready := p.composerContract().(contractReady)
+		if !ready || !contract.stillDelivers(intent.mode, intent.compact) ||
+			p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
+			p.latest.CurrentRoot != intent.root || p.note || p.freshArm() != intent.arm ||
+			!slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
 			p.fail("conversation or draft changed before sending · send again")
 			return nil
 		}
-		return p.submit(intent.mode)
+		p.browser.status.begin()
+		return p.dispatchComposer(contract, contract.keyEffect(intent.mode), intent.mode)
 	}
 	return nil
 }
@@ -871,202 +898,68 @@ func modeUnavailableLabel(reason string) string {
 	}
 }
 
-func (p *passageView) deliveryHints() string {
-	if !p.workCurrent {
-		return ""
-	}
-	words, _ := p.editorText()
-	files := *p.composerAttachments(p.note)
-	commands := "ctrl+g commands"
-	if !p.note && len(*words) == 0 && len(p.local.MainThreads) == 0 {
-		commands = "/ commands"
-	}
-	if p.sending || p.local.Switch != nil || p.local.Delivery != nil || !p.note && (p.local.Conflict || p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
-		return commands
-	}
-	fresh := p.freshArm().id != ""
-	if len(*words) == 0 && len(files) == 0 {
-		if fresh {
-			return "next message starts fresh · option+c cancels · " + commands
+func (p *passageView) submit(key composerKey) tea.Cmd {
+	contract := p.composerContract()
+	if _, child := contract.(contractChild); child {
+		if key == composerEnter {
+			p.browser.status.begin()
+			return p.submitChild()
 		}
-		if h := p.historyHint; h != nil && p.canCycleHistory() && p.workScope(h.target, h.epoch) && p.latest.Editor.Revision == p.local.Revision {
-			return commands + " · ↑ history"
+		return nil
+	}
+	if p.fitAddress(contract, true, p.width).keys&key == 0 {
+		return nil
+	}
+	switch c := contract.(type) {
+	case contractEmpty:
+		cmd, _ := p.takePrompt(false)
+		return cmd
+	case contractReady:
+		mode := "direct"
+		if key == composerTab {
+			mode = "queue"
 		}
-		return commands
+		p.browser.status.begin()
+		return p.dispatchComposer(c, c.keyEffect(mode), mode)
 	}
-	if !p.candidatePage() || p.latest.Target == nil {
-		return "sending unavailable · " + commands
-	}
-	direct, queue := p.supportsDelivery("direct"), p.supportsDelivery("queue")
-	if !direct && !queue {
-		directReason, queueReason := p.latest.UnavailableModes["direct"], p.latest.UnavailableModes["queue"]
-		if p.showsPendingApproval() && (directReason == "" || directReason == "dialog") {
-			if queueReason == "" || queueReason == "dialog" {
-				return commands
-			}
-			directReason = queueReason
-		}
-		return cmp.Or(modeUnavailableLabel(cmp.Or(directReason, queueReason)), "sending unavailable") + " · " + commands
-	}
-	if len(files) != 0 {
-		for _, file := range files {
-			if err := file.stashUsable(p.latest.EnvironmentID, p.now()); err != nil {
-				return "option+f reattach file"
-			}
-		}
-		if problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files)); problem != "" {
-			return problem + " · option+f attachments"
-		}
-		direct = direct && p.attachmentsFit("direct", files)
-		queue = queue && p.attachmentsFit("queue", files)
-		if !direct && !queue {
-			return "attachments cannot be sent here · option+f attachments"
-		}
-	}
-	busy := p.latest.CurrentRoot != ""
-	var hints []string
-	if direct {
-		thread, offer := p.returnCompaction()
-		switch {
-		case offer != nil && !p.browser.keepFullHistory[thread]:
-			return "enter compact and send · option+c keep full history · " + commands
-		case offer != nil:
-			return "enter send · option+c compact first · " + commands
-		case busy && fresh:
-			hints = append(hints, "enter queue fresh turn")
-		case busy && p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "claude"):
-			hints = append(hints, "enter steer if possible")
-		case busy:
-			hints = append(hints, "enter steer")
-		default:
-			hints = append(hints, "enter send")
-		}
-	}
-	if queue && (busy || !direct) {
-		hints = append(hints, "tab queue")
-	}
-	if fresh {
-		hints = append(hints, "option+c cancel fresh context")
-	} else if !busy {
-		hints = append(hints, "shift+enter newline", commands)
-	}
-	return strings.Join(hints, " · ")
+	return nil
 }
 
-func (p *passageView) submit(mode string) tea.Cmd {
-	p.browser.status.begin()
-	if p.child != nil {
-		return p.submitChild()
-	}
-	if p.local.Delivery != nil {
-		p.fail("previous delivery pending · inspect before sending")
+func (p *passageView) dispatchComposer(c contractReady, chosen effect, mode string) tea.Cmd {
+	if chosen == effectCheckDelivery {
 		return p.inspectDelivery()
 	}
-	if p.sending {
+	if h := p.historyCycle; h != nil && h.draft != nil && !p.adoptPromptHistory(h.draft, h.caret) {
 		return nil
 	}
-	if !p.note && (p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
-		return nil
-	}
-	if p.latest.Target == nil || !p.workCurrent || !p.candidatePage() {
-		p.fail("message controls unavailable")
-		return nil
-	}
-	for _, file := range *p.composerAttachments(p.note) {
-		if err := file.stashUsable(p.latest.EnvironmentID, time.Now()); err != nil {
-			p.fail(err.Error())
-			return nil
-		}
-	}
-	if p.latest.EnvironmentID != "" {
-		current, _ := p.editorText()
-		if text, side := sideChatQuestion(*current); side {
-			return p.submitSideChat(mode, *current, text)
-		}
-	}
-	current, _ := p.editorText()
-	if problem := composerProblem(*current); problem != "" {
-		p.fail(problem)
-		return nil
-	}
-	if p.clearCommand(*current) {
-		return p.clearForNextMessage(*current)
-	}
-	plain := api.TrimPromptText(p.plainComposerText())
-	if strings.EqualFold(plain, "/usage-limits") && p.browser != nil && p.latest.Conversation != nil {
+	words, _ := p.editorText()
+	switch chosen {
+	case effectOpenAside:
+		return p.submitSideChat(*words, c.arg)
+	case effectClearNext:
+		return p.clearForNextMessage(*words)
+	case effectOpenUsage:
 		return p.openUsage()
-	}
-	if reason, feedback := api.ComposerFeedbackReason(plain); feedback &&
-		p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "codex") {
-		if p.local.WorkReceipt != nil {
-			p.fail("inspect the pending control first")
-			return nil
+	case effectOpenFeedback:
+		source := &passageFeedbackDraft{Text: p.plainComposerText(), Note: p.note}
+		if !p.note && p.latest.Editor != nil {
+			source.Revision = p.latest.Editor.Revision
 		}
-		for _, offer := range p.latest.AvailableActions {
-			if offer.Operation != "feedback.upload" || offer.Reason != "" {
-				continue
-			}
-			source := &passageFeedbackDraft{Text: p.plainComposerText(), Note: p.note}
-			if !p.note && p.latest.Editor != nil {
-				source.Revision = p.latest.Editor.Revision
-			}
-			return p.openFeedback(offer, reason, source)
-		}
-		p.fail("feedback unavailable for this codex session")
-		return nil
+		return p.openFeedback(*c.offer, c.arg, source)
 	}
-	typedGoal := api.IsGoalCommand(plain)
-	typedCompact := p.explicitCompactCommand()
-	if typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewComposerCompactionCapability) {
-		p.fail("this session cannot run a typed /compact command")
-		return nil
-	}
+	typedGoal, typedCompact := c.command == commandGoal, c.command == commandCompact
 	arm := p.freshArm()
-	if arm.id != "" && !typedGoal && !typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
-		p.fail("fresh context unavailable · option+c cancels")
-		return nil
-	}
-	if !p.supportsDelivery(mode) {
-		if typedGoal && !slices.Contains(p.latest.Capabilities, api.ReviewComposerGoalCapability) {
-			p.fail("this session cannot run a typed /goal command")
-			return nil
-		}
-		p.fail(cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes[mode]), "this session cannot send in that mode"))
-		return nil
-	}
-	recalled := p.recalledMainInput(p.note)
-	if recalled != nil && len(recalled.ThreadReferences) == 0 && !recalled.FreshContext {
-		p.fail("recalled thread selection is unavailable")
-		return nil
-	}
-	threads := matchingThreadReferences(*current, *p.threadReferences(p.note))
-	if len(threads) != 0 && !p.canReferenceThreads() {
-		p.fail("thread references unavailable in this conversation")
-		return nil
-	}
-	files := *p.composerAttachments(p.note)
-	if len(*current) == 0 && len(files) == 0 {
-		return nil
-	}
-	if !p.attachmentsFit(mode, files) {
-		p.fail("attachments unavailable in this send mode")
-		if p.latest.Target != nil {
-			if reason := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files)); reason != "" {
-				p.fail(reason)
-			}
-		}
-		return nil
-	}
+	compact := c.compactionFor(mode)
 	if !p.note && (p.local.Dirty || p.local.Edit != nil) {
 		p.sendAfterEdit = &passageSendIntent{mode: mode, epoch: p.latest.Epoch,
-			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft), arm: arm, compact: p.compactBeforeSend()}
+			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft), arm: arm, compact: compact}
 		return p.flushEditor()
 	}
 	target := *p.latest.Target
 	req := &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session, Scope: "main",
 		Interactive:       target.Foreground.Provider == "Antigravity",
-		CompactBeforeSend: p.compactBeforeSend(), CompactCommand: typedCompact, GoalCommand: typedGoal,
-		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != "" && !typedCompact && !typedGoal}
+		CompactBeforeSend: compact, CompactCommand: typedCompact, GoalCommand: typedGoal,
+		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: c.threads, FreshContext: c.fresh}
 	p.deliveryArm = arm
 	if p.note {
 		req.Scope, req.EditorRevision = "note", 0
@@ -1075,11 +968,7 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		req.ThreadReferences = slices.Clone(p.latest.Editor.ThreadReferences)
 	}
 	id := newUUID()
-	if len(files) != 0 {
-		if !p.note && (p.latest.Editor == nil || p.latest.Editor.Pending != "" || p.latest.Editor.UnknownAction != "") {
-			p.fail("check the current draft delivery before sending")
-			return nil
-		}
+	if files := *p.composerAttachments(p.note); len(files) != 0 {
 		for _, file := range files {
 			req.Attachments = append(req.Attachments, file.Descriptor)
 		}
@@ -1089,6 +978,7 @@ func (p *passageView) submit(mode string) tea.Cmd {
 }
 
 func (p *passageView) sendDelivery(id string, req *api.ReviewDeliveryRequest, operation statusOperation) tea.Cmd {
+	req.Composer = true
 	p.local.DeliveryID, p.local.Delivery = id, req
 	if !p.persist() {
 		p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
@@ -1299,12 +1189,9 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	case "shift+enter":
 		return p.insertText("\n")
 	case "enter":
-		return p.submit("direct")
+		return p.submit(composerEnter)
 	case "tab":
-		if cmd, handled := p.takePrompt(false); handled {
-			return cmd
-		}
-		return p.submit("queue")
+		return p.submit(composerTab)
 	case "up", "down":
 		if p.child == nil && !p.note {
 			if key.String() == "up" {
@@ -1329,13 +1216,14 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (p *passageView) canStartFreshDraft() bool {
+	editor, local := p.latest.Editor, &p.local
+	return p.workCurrent && !p.note && local.WaitUnknown && local.WaitRevision != 0 && local.Delivery == nil &&
+		editor != nil && !editor.PendingClaimed && editor.Revision == local.WaitRevision && editor.ID == local.ID
+}
+
 func (p *passageView) freshDraft() tea.Cmd {
-	editor := p.latest.Editor
-	local := &p.local
-	if p.note || !local.WaitUnknown || local.WaitRevision == 0 || local.Delivery != nil ||
-		editor == nil || editor.PendingClaimed || editor.Revision != local.WaitRevision || editor.ID != local.ID {
-		return nil
-	}
+	editor, local := p.latest.Editor, &p.local
 	local.WaitUnknown, local.WaitRevision = false, 0
 	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
 	local.MainThreads = nil
@@ -1381,6 +1269,10 @@ func (p *passageView) typedCommand(name, arg string) tea.Cmd {
 		return nil
 	}
 	if name == "clear" {
+		if problem := p.clearProblem(); problem != "" {
+			p.fail(problem)
+			return nil
+		}
 		return p.clearForNextMessage(nil)
 	}
 	if p.sending || p.local.Delivery != nil {

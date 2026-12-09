@@ -3,6 +3,7 @@ package sessionui
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -37,16 +38,17 @@ const (
 type passageRendered struct{ view *passageView }
 
 type passageRead struct {
-	originEpoch  string
-	currentVisit bool
-	parked       bool
-	view         *passageView
-	live         *api.LiveTarget
-	kind         passageReadKind
-	req          api.ReviewPageRequest
-	page         api.ReviewPage
-	window       uint64
-	err          error
+	composerFence, composerBase uint64
+	originEpoch                 string
+	currentVisit                bool
+	parked                      bool
+	view                        *passageView
+	live                        *api.LiveTarget
+	kind                        passageReadKind
+	req                         api.ReviewPageRequest
+	page                        api.ReviewPage
+	window                      uint64
+	err                         error
 }
 
 type passageTick struct {
@@ -79,7 +81,6 @@ type passageView struct {
 	clockTicking  bool
 	stoppedRoot   string
 	stopID        string
-	requestSeen   map[string]requestAnchor
 	waiting       []passageActivity
 	waitingRow    int
 	noteField     bool
@@ -116,6 +117,8 @@ type passageView struct {
 	appReadFlight                    string
 	parkedEpoch                      string
 	pollGeneration                   uint64
+	composerFence                    uint64
+	composerPolling                  bool
 	lastMaintenance                  time.Time
 	readPainted                      string
 	readAttempted                    string
@@ -184,6 +187,7 @@ type passageView struct {
 	editing                          bool
 	sending                          bool
 	queueReadInFlight                bool
+	keepCompactionItem               string
 	sendAfterEdit                    *passageSendIntent
 	deliveryArm                      freshContextArm
 	attachmentPicker                 *passageAttachmentPicker
@@ -343,7 +347,7 @@ func (p *passageView) tick() tea.Cmd {
 	}
 	p.pollGeneration++
 	generation := p.pollGeneration
-	return tea.Tick(delay, func(time.Time) tea.Msg { return passageTick{p, generation} })
+	return tea.Batch(p.pollComposer(), tea.Tick(delay, func(time.Time) tea.Msg { return passageTick{p, generation} }))
 }
 
 func (p *passageView) read(kind passageReadKind, cursor string, seek *api.ReviewSeek) tea.Cmd {
@@ -410,6 +414,7 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 		request.Conversation = nil
 	}
 	live := p.live
+	fence, base := p.composerFence, p.latest.ComposerSequence
 	return func() tea.Msg {
 		var page api.ReviewPage
 		read := func() error {
@@ -425,7 +430,8 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 			page = api.ReviewPage{}
 			err = read()
 		}
-		return passageRead{view: p, live: live, kind: kind, req: request, page: page, window: generation, originEpoch: originEpoch, err: err, currentVisit: changed && err == nil}
+		return passageRead{view: p, live: live, kind: kind, req: request, page: page, window: generation, originEpoch: originEpoch, err: err,
+			composerFence: fence, composerBase: base, currentVisit: changed && err == nil}
 	}
 }
 
@@ -481,9 +487,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// The keystroke that adopts a history entry can also submit it. Later
 	// input waits for its pending transfer to settle.
-	if edit := p.local.Edit; edit != nil && edit == priorEdit && edit.Request.RequireIdle {
-		switch msg.(type) {
+	if p.local.Edit == priorEdit && p.editorTransferPending() {
+		switch input := msg.(type) {
 		case tea.KeyPressMsg:
+			switch input.String() {
+			case "enter", "tab", "alt+c":
+				return p, nil
+			}
 			p.fail("finishing stash edit · ctrl+] d detaches")
 			return p, p.flushEditor()
 		case tea.PasteMsg, tea.MouseMsg:
@@ -615,6 +625,30 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, nil
 	case passageFigureRead:
 		return p, p.acceptFigure(event)
+	case ledgerOutputRead:
+		if event.view == p && p.detail != nil && p.detail.ledger == event.detail {
+			r := event.detail
+			r.reading = false
+			if event.err != nil {
+				r.problem = reviewError(event.err)
+			} else if event.copy {
+				return p, p.browser.status.copy(p.ctx, event.text, "inspector section")
+			} else {
+				r.output, p.detail.top = event.window, 0
+			}
+		}
+	case ledgerRawRead:
+		if event.view == p && p.detail != nil && p.detail.ledger == event.detail {
+			r := event.detail
+			r.reading = false
+			if event.err != nil {
+				r.problem = reviewError(event.err)
+			} else if event.text != "" {
+				return p, p.browser.status.copy(p.ctx, event.text, "raw record")
+			} else {
+				r.raw = event.page
+			}
+		}
 	case passageDetailRead:
 		if p.detail != nil && p.detail == event.detail {
 			p.detail.block = event.block
@@ -655,6 +689,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.readPainted, p.readAttempted, p.appPainted, p.appRun = "", "", "", ""
 	case tea.FocusMsg:
 		p.blurred = false
+		return p, p.pollComposer()
+	case passageComposerRead:
+		return p, p.acceptComposer(event)
 	case passageClock:
 		if event.view == p {
 			p.clockTicking = false
@@ -772,7 +809,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.inputHistory = nil
 			default:
 				p.inputHistory = nil
-				if latest := p.latest.Editor; latest == nil || latest.Revision <= event.result.Editor.Revision {
+				if event.result.Editor.Observation.Epoch == h.epoch && event.result.Editor.Observation.Sequence != 0 &&
+					!editorObservedAfter(p.latest.Editor, &event.result.Editor, h.epoch) {
 					p.latest.Editor, p.latest.EditorRevision = &event.result.Editor, event.result.Editor.Revision
 					p.observeEditor(&event.result.Editor)
 					p.local.Caret = event.result.Caret
@@ -946,7 +984,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, p.pasteComposer(event.Content, plain)
 		}
 	case tea.KeyPressMsg:
-		if p.waiting != nil {
+		if p.waiting != nil && p.commandsMenu == nil && !p.modelOpen() {
 			if handled, cmd := p.waitingKey(event); handled {
 				return p, cmd
 			}
@@ -1034,6 +1072,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 
 	if detail := p.detail; detail != nil {
+		if detail.ledger != nil {
+			return p.ledgerDetailKey(key)
+		}
 		if handled, cmd := p.figureKey(key.String()); handled {
 			return cmd
 		}
@@ -1057,6 +1098,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if p.local.Switch != nil && key.String() != "ctrl+g" && key.String() != "ctrl+f" {
+		switch key.String() {
+		case "enter", "tab", "alt+c":
+			return nil
+		}
 		if key.Text == "/" && p.focus == passageEditor && !p.note && p.child == nil && p.answer == nil && len(p.switchChoices) == 0 && passageDraftSize(p.local.Draft) == 0 && len(p.local.MainThreads) == 0 {
 			return p.openCommands()
 		}
@@ -1080,6 +1125,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if p.attachmentPicker != nil {
 		return p.attachmentKey(key)
+	}
+	if p.answer != nil && p.answerForm == nil && key.String() == "alt+i" {
+		return p.inspectPending()
 	}
 	if p.answer != nil && p.answerForm == nil && key.String() == "esc" {
 		return p.answerKey(tea.KeyPressMsg{Code: 'i', Mod: tea.ModAlt})
@@ -1141,6 +1189,7 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 			return nil
 		}
 		if p.focus != passageEditor {
+			p.book.prefix = 0
 			p.focus = passageEditor
 			return nil
 		}
@@ -1242,14 +1291,39 @@ type passageClock struct{ view *passageView }
 
 func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
 	p.heardAt = p.now()
+	p.observeWriter(previous)
+	return tea.Batch(p.clockTick(), p.refreshModel())
+}
+
+func (p *passageView) observeWriter(previous api.ReviewPage) {
+	if p.visible() {
+		switch {
+		case previous.WorkspaceCWD != p.latest.WorkspaceCWD:
+			p.browser.side.invalidate()
+		case previous.Activity == "working" && p.latest.Activity != "" && p.latest.Activity != "working":
+			p.browser.side.owe()
+		}
+	}
 	if previous.CurrentRoot != p.latest.CurrentRoot {
 		p.stoppedRoot = ""
 	}
 	if previous.Epoch != p.latest.Epoch || previous.CurrentRoot != p.latest.CurrentRoot {
 		p.lastEscape = time.Time{}
 	}
-	p.observeRequest()
-	return tea.Batch(p.clockTick(), p.refreshModel())
+	if p.answer != nil {
+		if p.answer.ResponseMode != "message" {
+			p.answerManaged = p.workScope(p.answerTarget, p.answerEpoch) && p.candidatePage() &&
+				slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, *p.answer) })
+		} else if p.answerManaged && p.latest.Activity != "offline" {
+			p.answerManaged = p.currentMessageQuestion()
+		}
+	}
+	if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil &&
+		(!p.workCurrent || p.latest.Target == nil || previous.Target == nil || *p.latest.Target != *previous.Target ||
+			previous.Epoch != p.latest.Epoch || picker.question != nil && !p.questionAllowsFiles()) {
+		picker.cancelCapture()
+	}
+	p.pruneQuestions()
 }
 
 func (p *passageView) clockTick() tea.Cmd {

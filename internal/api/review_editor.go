@@ -23,6 +23,7 @@ type ReviewRestoredFiles struct {
 type ReviewEditor struct {
 	RestoredFiles    []ReviewRestoredFiles   `json:"restoredFiles,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
+	Observation      ReviewEditorObservation `json:"observation,omitzero"`
 	ID               string                  `json:"id"`
 	Revision         int64                   `json:"revision"`
 	Segments         []ReviewSegment         `json:"segments"`
@@ -32,6 +33,12 @@ type ReviewEditor struct {
 	PendingMode      string                  `json:"pendingMode,omitempty"`
 	PendingRoot      string                  `json:"pendingRoot,omitempty"`
 	RecalledInput    *ReviewRecalledInput    `json:"recalledInput,omitempty"`
+}
+
+// The writer orders observations of custody separately from draft mutations.
+type ReviewEditorObservation struct {
+	Epoch    string `json:"epoch"`
+	Sequence uint64 `json:"sequence"`
 }
 
 // ReviewRecalledInput identifies the withdrawn main delivery behind the draft.
@@ -81,6 +88,7 @@ type ReviewInteractionAnswer struct {
 	Fields               []ReviewQuestionAnswer `json:"fields,omitempty"`
 	ReceiptOnly          bool                   `json:"receiptOnly,omitempty"`
 	Interactive          bool                   `json:"interactive,omitempty"`
+	Composer             bool                   `json:"composer,omitempty"`
 	Attachments          []ReviewAttachment     `json:"attachments,omitempty"`
 	ActionID             string                 `json:"actionId"`
 	SessionProtocol      string                 `json:"sessionProtocol,omitempty"`

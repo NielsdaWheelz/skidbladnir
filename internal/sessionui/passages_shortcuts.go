@@ -102,7 +102,7 @@ func (p *passageView) commands() []passageCommand {
 	add("terminal", "host terminal", main, p.openHostTerminal)
 	add("child", "child agent", main, func() tea.Cmd { return p.ask(api.ReviewCitation{}) })
 	if main && p.latest.EnvironmentID != "" && slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
-		list = append(list, passageCommand{id: "side", name: "side", label: "side chat · /btw", owner: "skid", help: "optional question · opens a separate conversation", takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat("direct", nil, text) }})
+		list = append(list, passageCommand{id: "side", name: "side", label: "side chat · /btw", owner: "skid", help: "optional question · opens a separate conversation", reason: p.sideChatProblem(composerDraft{}), takesArgs: true, run: func(text string) tea.Cmd { return p.submitSideChat(nil, text) }})
 	}
 	if chat {
 		label := "quick message"
@@ -129,7 +129,7 @@ func (p *passageView) commands() []passageCommand {
 	if side := p.local.SideChat; side != nil {
 		check("check-side", "check side chat", side.ID, func() tea.Cmd { return p.checkSideChat(false) })
 	}
-	add("restore-edit", "reapply conflicting edit", p.parkedEpoch == "" && p.local.Conflict && p.latest.Editor != nil, p.reapplyEditor)
+	add("restore-edit", "reapply conflicting edit", p.canReapplyEditor(), p.reapplyEditor)
 	add("restore-words", "restore pending words", editable && len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil, p.restoreFollowUp)
 	add("detach", "detach", true, p.detach)
 	if main {
@@ -259,8 +259,9 @@ func (p *passageView) runCommand(id string, painted *api.ReviewAvailableAction) 
 			return nil
 		}
 		p.commandsMenu = nil
-		p.answer = nil
-		p.answerForm = nil
+		if c.id != "model" {
+			p.answer, p.answerForm = nil, nil
+		}
 		cmd := c.run(arg)
 		if arg != "" && c.takesArgs && cmd == nil && (c.offer == nil || p.work == nil || p.work.confirm == nil || !reflect.DeepEqual(p.work.confirm.offer, *c.offer)) {
 			// A synchronous refusal retains the words the person just typed.
@@ -334,7 +335,7 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, p.promptStash(false)
 		}
 	case "alt+i":
-		return true, p.openWaiting()
+		return true, p.inspectPending()
 	case "alt+f":
 		if p.focus == passageEditor && p.child == nil {
 			p.openAttachmentPicker()
@@ -377,16 +378,28 @@ func (p *passageView) shortcut(key tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, p.retryPending()
 		}
 	case "alt+u":
-		if p.local.WaitUnknown {
+		if p.canStartFreshDraft() {
 			return true, p.freshDraft()
 		}
 	case "alt+c":
-		if _, offer := p.returnCompaction(); offer != nil {
-			p.toggleKeepHistory()
-			return true, nil
+		if p.focus != passageEditor {
+			return false, nil
 		}
-		if arm := p.freshArm(); arm.id != "" && !p.sending && p.local.Delivery == nil {
-			p.disarmFresh(arm)
+		var action toggle
+		switch c := p.composerContract().(type) {
+		case contractEmpty:
+			action = c.toggle
+		case contractReady:
+			action = c.toggle
+		case contractBlocked:
+			action = c.toggle
+		}
+		switch action {
+		case toggleKeepFullHistory, toggleCompactFirst:
+			p.answerCompaction(action == toggleKeepFullHistory)
+			return true, nil
+		case toggleCancelFresh:
+			p.disarmFresh(p.freshArm())
 			p.sendAfterEdit = nil
 			return true, nil
 		}

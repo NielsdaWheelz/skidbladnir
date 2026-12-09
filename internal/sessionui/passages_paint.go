@@ -2,12 +2,14 @@ package sessionui
 
 import (
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionselection"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
@@ -37,14 +39,17 @@ func passageHitAt(hits []passageHit, x, y int) passageHit {
 }
 
 func (p *passageView) View() tea.View {
-	return tea.NewView(strings.Join(p.paint(p.width, p.height).rows, "\n"))
+	stage := p.paint(p.width, p.height, true)
+	view := tea.NewView(strings.Join(stage.rows, "\n"))
+	view.Cursor = stage.caret
+	return view
 }
 
-func (p *passageView) paint(width, height int) stagePaint {
+func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
-	rows := p.paintRows(width, height)
+	rows, caret := p.paintRows(width, height, ownsKeys)
 	if h := p.pointerPress; h.target.kind != 0 && passageHitAt(p.pointerHits, h.x, h.y) != h {
 		p.pointerPressChanged = true
 	}
@@ -85,14 +90,14 @@ func (p *passageView) paint(width, height int) stagePaint {
 		}
 		return nil
 	}
-	return stagePaint{rows: rows, pointer: pointer}
+	return stagePaint{rows: rows, caret: caret, pointer: pointer}
 }
 
 const readerRows, readerColumns = 6, 12
 
 func (p *passageView) fitsStage() bool { return p.width >= readerColumns && p.height >= readerRows }
 
-func (p *passageView) paintRows(width, height int) []string {
+func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *tea.Cursor) {
 	p.panelHits = nil
 	p.keysPaint = passageKeys{}
 	p.promptHit = promptHint{}
@@ -104,7 +109,7 @@ func (p *passageView) paintRows(width, height int) []string {
 	lines := make([]string, max(0, height))
 	if !p.fitsStage() {
 		p.keysPaint.words = "ctrl+] d leave"
-		return lines
+		return lines, nil
 	}
 	rail := 0
 	if p.terminalDrawer != nil {
@@ -145,11 +150,11 @@ func (p *passageView) paintRows(width, height int) []string {
 			hint = "enter open file · esc back"
 		}
 		p.paintModalFooter(stage, hint)
-		return lines
+		return lines, nil
 	}
 	if p.outputActions != nil {
 		p.paintOutputActions(stage)
-		return lines
+		return lines, nil
 	}
 	if v := p.attachmentPreview; v != nil {
 		stage(2, "preview · "+displaytext.SingleLine(v.name))
@@ -157,11 +162,11 @@ func (p *passageView) paintRows(width, height int) []string {
 			stage(4+i, line)
 		}
 		p.paintModalFooter(stage, "↑↓ scroll · esc back")
-		return lines
+		return lines, nil
 	}
 	if p.attachmentPicker != nil {
 		p.paintAttachments(stage)
-		return lines
+		return lines, nil
 	}
 	if selected := p.promptEdit; selected != nil {
 		stage(2, bold("edit from here?"))
@@ -178,7 +183,7 @@ func (p *passageView) paintRows(width, height int) []string {
 			row++
 		}
 		p.paintModalFooter(stage, "esc cancel")
-		return lines
+		return lines, nil
 	}
 	if p.lifecycle != nil {
 		content := p.lifecycle.lines()
@@ -186,7 +191,7 @@ func (p *passageView) paintRows(width, height int) []string {
 			stage(2+i, v)
 		}
 		p.paintModalFooter(stage, content[len(content)-1])
-		return lines
+		return lines, nil
 	}
 	if len(p.switchChoices) != 0 {
 		stage(2, bold("switch provider"))
@@ -201,35 +206,36 @@ func (p *passageView) paintRows(width, height int) []string {
 			stage(5+i, label)
 		}
 		p.paintModalFooter(stage, "↑↓ profile · enter switch · esc cancel")
-		return lines
+		return lines, nil
 	}
-	if p.detail != nil {
+	side := p.ledgerSideWidth()
+	if p.detail != nil && side == 0 {
 		p.paintDetail(stage)
-		return lines
+		return lines, nil
 	}
 	if p.work != nil && p.threadPicker == nil && p.answer == nil {
 		p.paintWork(stage)
-		return lines
+		return lines, nil
 	}
 	if p.inputHistory != nil {
 		p.paintInputHistory(stage)
-		return lines
+		return lines, nil
 	}
 	if p.threadPicker != nil {
 		p.paintThreadPicker(stage)
-		return lines
+		return lines, nil
 	}
 	if p.workspacePicker != nil {
 		p.paintWorkspace(stage)
-		return lines
+		return lines, nil
 	}
 	if p.transcript != nil && p.transcript.mode != "" {
 		p.paintTranscript(stage)
-		return lines
+		return lines, nil
 	}
 	if p.stashPicker != nil {
 		p.paintStash(stage)
-		return lines
+		return lines, nil
 	}
 	if p.child != nil && p.focus == passageEditor && p.commandsMenu == nil && !p.modelOpen() {
 		stage(2, bold("new session"))
@@ -242,7 +248,7 @@ func (p *passageView) paintRows(width, height int) []string {
 				stage(4+i, displaytext.SingleLine(text))
 			}
 			p.paintModalFooter(stage, "esc back")
-			return lines
+			return lines, nil
 		}
 		for i, text := range child {
 			stage(4+i, displaytext.SingleLine(text))
@@ -250,35 +256,42 @@ func (p *passageView) paintRows(width, height int) []string {
 	}
 	panel := p.bottomPanel()
 	bottom := height
-	var footer string
+	var caret *tea.Cursor
+	var footer, right string
+	typing := ownsKeys && p.focus == passageEditor && p.terminalDrawer == nil && !p.readerModal() && !p.editorTransferPending() &&
+		(p.child == nil || p.child.field == childQuestion && !p.child.busy() && !p.child.Confirmed)
 	if panel != nil {
 		bottom, footer = p.paintPanel(panel, bottom, stage)
+		if p.commandsMenu == nil && p.waiting == nil && p.answer != nil {
+			draft := p.composerDraft()
+			if len(draft.words)+len(draft.files)+len(draft.refs) != 0 {
+				n := 1
+				for _, segment := range draft.words {
+					if segment.Text != nil {
+						n += strings.Count(*segment.Text, "\n")
+					}
+				}
+				right = fmt.Sprintf("draft kept · %d line", n)
+				if n != 1 {
+					right += "s"
+				}
+			}
+		}
 	} else {
-		bottom = p.paintActivity(p.paintComposer(bottom, stage), stage)
+		bottom, caret = p.paintComposer(bottom, typing, stage)
+		bottom = p.paintActivity(bottom, stage)
 		footer = p.footerHint()
+		if typing && p.child == nil {
+			footer = "shift+enter newline · ctrl+g commands · ctrl+f find · ctrl+↑ messages · ctrl+] d leave"
+			if p.note {
+				footer = "esc main draft · " + footer
+			}
+		}
 	}
 	if undo := p.triage.caption(); undo != "" && p.terminalDrawer == nil {
 		footer = strings.TrimSuffix("ctrl+z "+undo+" · "+footer, " · ")
 	}
-	right := displaytext.SingleLine(p.latest.Model)
-	if p.answer != nil {
-		draft, _ := p.editorText()
-		if passageDraftSize(*draft) > 0 {
-			n := strings.Count(p.plainComposerText(), "\n") + 1
-			right = fmt.Sprintf("draft kept · %d line", n)
-			if n != 1 {
-				right += "s"
-			}
-		}
-	}
-	if p.modelOpen() {
-		right = ""
-	}
-	p.keysPaint = passageKeys{
-		words: footer, model: right,
-		rank:      p.focus == passageEditor && panel == nil && p.child == nil,
-		clickable: p.answer == nil && p.commandsMenu == nil && p.child == nil && p.terminalDrawer == nil,
-	}
+	p.keysPaint = passageKeys{words: footer, right: right, rank: typing && p.child == nil}
 	if p.latest.CurrentRoot != "" && bottom > 1 {
 		bottom--
 		live := line{{text: "  ▸ ", role: frostRole}, {text: p.liveStep()}}
@@ -308,13 +321,6 @@ func (p *passageView) paintRows(width, height int) []string {
 			p.startY++
 		}
 		height := max(0, bottom-p.startY)
-		if p.height >= 24 && p.ground.raise != nil && height > 1 {
-			if pin := p.pinnedPrompt(height); pin != "" {
-				stage(p.startY, p.ground.renderLine(line{{text: "  › " + displaytext.SingleLine(pin), role: quietRole}}))
-				p.startY++
-				height--
-			}
-		}
 		p.rootPainted = height > 0 && p.window.WorkID == "" && p.window.WorkInspection == nil
 		if inspection := p.window.WorkInspection; inspection != nil {
 			p.inspectionHeight = height
@@ -324,32 +330,48 @@ func (p *passageView) paintRows(width, height int) []string {
 				stage(p.startY+i, "  "+row)
 			}
 		} else if height > 0 {
-			p.paintRegion(height, place)
+			p.paintRegion(height, ownsKeys && p.detail == nil, place)
 		}
 	}
-	return lines
+	if side > 0 {
+		x := p.startX + p.textW - side
+		for y := p.startY; y < bottom; y++ {
+			place(x, y, 1, p.ground.renderLine(line{{text: "│", role: faintRole}}))
+		}
+		p.paintLedgerInspector(side-2, bottom, func(y int, text string) {
+			if y < bottom {
+				place(x+2, y, side-2, text)
+			}
+		})
+	}
+	return lines, caret
 }
 
 type passageKeys struct {
-	words, model    string
-	rank, clickable bool
+	words, right string
+	rank         bool
 }
 
 func (p *passageView) keysLine(width, count int) line {
-	footer, right := p.keysPaint.words, p.keysPaint.model
-	// Drop secondary shortcuts whole when the model takes up the remaining cells.
-	if p.keysPaint.rank {
-		room := statusHintRoom(width, count)
-		if right != "" {
-			modelWidth := ansi.StringWidth(ansi.Truncate(right, width/2, "…"))
-			first, _, _ := strings.Cut(footer, " · ")
-			if ansi.StringWidth(first)+1+modelWidth > room {
-				right = ""
-			} else {
-				room -= 1 + modelWidth
-			}
+	footer, right := p.keysPaint.words, p.keysPaint.right
+	room := width
+	if right != "" {
+		room -= 1 + min(ansi.StringWidth(right), width/2)
+		if count > 0 && room < len(issuesHint) {
+			right, room = "", width
 		}
-		for ansi.StringWidth(footer) > room {
+	}
+	hintRoom := statusHintRoom(room, count)
+	if p.keysPaint.rank {
+		key, _, _ := strings.Cut(footer, " ")
+		cells := ansi.StringWidth(key)
+		if hintRoom < cells {
+			count, hintRoom = 0, room
+		}
+		if hintRoom == cells {
+			footer = key
+		}
+		for ansi.StringWidth(footer) > hintRoom {
 			cut := strings.LastIndex(footer, " · ")
 			if cut < 0 {
 				break
@@ -357,15 +379,7 @@ func (p *passageView) keysLine(width, count int) line {
 			footer = footer[:cut]
 		}
 	}
-	footerRoom := width
-	if right != "" {
-		footerRoom -= 1 + min(ansi.StringWidth(right), width/2)
-	}
-	if count > 0 && footerRoom < len(issuesHint) {
-		right = ""
-		footerRoom = width
-	}
-	footer = ansi.Truncate(footer, statusHintRoom(footerRoom, count), "…")
+	footer = ansi.Truncate(footer, hintRoom, "…")
 	hints := keyWords(footer)
 	if b := p.figureButton; b.figure.Kind == "html" && ansi.StringWidth(footer) >= b.x+b.width {
 		title := line{{text: ansi.Cut(footer, b.x, b.x+b.width), under: ansi.UnderlineSingle}}
@@ -373,20 +387,7 @@ func (p *passageView) keysLine(width, count int) line {
 		hints = append(keyWords(ansi.Cut(footer, 0, b.x)), title...)
 		hints = append(hints, span{text: ansi.Cut(footer, b.x+b.width, ansi.StringWidth(footer)), role: quietRole})
 	}
-	keys := frameLine(statusHints(hints, count, footerRoom), right, width)
-	if len(keys) > 0 && width > 1 && right != "" && p.keysPaint.clickable {
-		if scope := p.modelScope(); scope.epoch != "" {
-			last := keys[len(keys)-1:]
-			last[0].under = ansi.UnderlineSingle
-			last.mark(pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: right})
-		}
-	}
-	if len(keys) > 0 && p.promptHit.text.RunID != "" && strings.HasPrefix(footer, usePromptLabel) {
-		keys[0].pointer = &pointerControl{target: pointerTarget{
-			kind: pointerUsePrompt, shown: p.browser.shown(), value: p.promptHit.text.RunID,
-		}, cells: len(usePromptLabel)}
-	}
-	return keys
+	return frameLine(statusHints(hints, count, room), right, width)
 }
 
 func (p *passageView) paintModalFooter(stage func(int, string), hints ...string) int {
@@ -404,174 +405,130 @@ func (p *passageView) footerHint() string {
 		return "q quote  n note  a ask  j jump  x remove"
 	} else if p.focus == passageConversation && p.book.caret != p.book.anchor {
 		return "shift+arrows select · esc composer"
-	} else if p.focus == passageConversation && p.book.caret.place == changesPlace && p.book.caret.block < len(p.book.entries) && p.book.entries[p.book.caret.block].changes {
-		return "enter open changes · ↑↓ messages · esc composer"
-	} else if p.focus == passageConversation && p.book.caret.block >= 0 && p.book.caret.block < len(p.book.page.Blocks) && (p.book.caret.place != bytesPlace || p.book.page.Blocks[p.book.caret.block].Source.Kind == "pane-output") {
-		return "enter expand/collapse · ↑↓ read · esc composer"
 	} else if p.focus == passageConversation && p.window.WorkInspection != nil {
 		return "↑↓/pgup/pgdn read · r refresh inspection · esc back"
 	} else if p.focus == passageConversation && p.window.WorkID != "" {
 		return "pgup/pgdn read · r latest work output · esc back"
-	} else if p.focus == passageEditor && p.child == nil {
-		hint := p.deliveryHints()
-		if p.promptHit.text.RunID != "" {
-			hint = usePromptLabel + " · esc dismiss"
-		}
-		if p.latestFailure != "" || p.latest.Activity == "offline" {
-			hint, p.promptHit = "ctrl+g commands", promptHint{}
-			if p.note {
-				hint = "esc returns to main draft"
-			}
-		}
-		return displaytext.SingleLine(hint)
 	}
 	if p.focus == passageConversation {
-		return "↑↓ messages · shift+arrows select · esc composer"
+		depth := "1–4 depth"
+		if p.book.depth != 0 {
+			depth += fmt.Sprintf(" (%d)", p.book.depth)
+		}
+		return "↑↓ row · space fold · i inspect · " + depth + " · esc draft"
 	}
 	return ""
 }
 
-func (p *passageView) composer(width, height int) []line {
-	if hint := p.promptSuggestion(); hint != nil && p.historyCycle == nil {
-		p.promptHit = promptHint{
-			text: *hint, epoch: p.latest.Epoch,
-			thread: api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread},
-		}
-		text := hint.Text
-		if p.browser.ground.noColor {
-			text = "suggestion · " + text
-		}
-		words := wrapped(" "+text, width)
-		result := make([]line, min(len(words), height))
-		for i := range result {
-			result[i] = line{{text: words[i], role: faintRole, italic: true}}
-		}
-		result[0] = append(line{{text: " ", role: goldRole, inverse: true}}, span{text: strings.TrimPrefix(words[0], " "), role: faintRole, italic: true})
-		return result
-	}
-	return p.layoutComposer(width, height, nil)
-}
-
-func (p *passageView) layoutComposer(width, height int, position func(int, int)) []line {
+func (p *passageView) layoutComposer(width, height int, stop func(int, int)) ([]line, tea.Position) {
 	current, caret := p.editorText()
 	start, end := p.editorRange()
 	var row line
-	var lines []line
+	var rows []line
 	var chips []passageChip
-	at, column, number, caretRow := 0, 0, 0, 0
-
+	at, column, number := 0, 0, 0
+	var cell tea.Position
 	newLine := func() {
-		lines = append(lines, row)
-		row = nil
-		column = 0
+		rows = append(rows, row)
+		row, column = nil, 0
 	}
-	write := func(value string, cellWidth int, cite *api.ReviewCitation, quote *api.ReviewComment) {
-		if column+cellWidth > width && column > 0 {
+	record := func() {
+		// A full row has no insertion cell. Start the next row before
+		// recording, even when the next grapheme is a hard line break.
+		if column >= width {
 			newLine()
 		}
-		if position != nil {
-			position(len(lines), column)
-		}
-		part := span{text: value}
-		if cite != nil {
-			part.under = ansi.UnderlineSingle
-			chips = append(chips, passageChip{x: p.startX + 2 + column, y: len(lines), width: cellWidth, citation: *cite})
-		} else if quote != nil {
-			part.under = ansi.UnderlineSingle
-			chips = append(chips, passageChip{x: p.startX + 2 + column, y: len(lines), width: cellWidth, quote: quote})
-		}
-		if p.focus == passageEditor && at >= start && at < end {
-			part.inverse = true
+		if stop != nil {
+			stop(len(rows), column)
 		}
 		if at == *caret {
-			caretRow = len(lines)
-			if p.focus == passageEditor {
-				part.inverse = true
-			}
+			cell = tea.Position{X: column, Y: len(rows)}
 		}
-		if part.inverse && at == *caret {
-			part.role = goldRole
+	}
+	write := func(value string, cells int, cite *api.ReviewCitation, quote *api.ReviewComment) {
+		if column+cells > width && column > 0 {
+			newLine()
+		}
+		record()
+		part := span{text: value, inverse: p.focus == passageEditor && at >= start && at < end}
+		if cite != nil || quote != nil {
+			part.under = ansi.UnderlineSingle
+			chip := passageChip{x: p.startX + 2 + column, y: len(rows), width: cells, quote: quote}
+			if cite != nil {
+				chip.citation = *cite
+			}
+			chips = append(chips, chip)
 		}
 		row = append(row, part)
-		column += cellWidth
+		column += cells
 		at++
 	}
-	if len(*current) == 0 {
-		if position != nil {
-			position(0, 0)
-			return nil
-		}
-		placeholder := "reply"
-		if p.latest.Conversation != nil {
-			placeholder += " to " + strings.ToLower(p.latest.Conversation.Provider)
-		}
-		row = append(row, span{text: placeholder[:1], role: goldRole, inverse: p.focus == passageEditor}, span{text: placeholder[1:], role: quietRole})
-		return []line{row}
-	}
 	for _, seg := range *current {
-		if seg.PullRequest != nil {
+		switch {
+		case seg.PullRequest != nil:
 			label := fmt.Sprintf("[#%d]", seg.PullRequest.Number)
-			write(label, len(label), nil, nil)
-			continue
-		}
-		if seg.Citation != nil {
+			label = ansi.Truncate(label, width, "…")
+			write(label, ansi.StringWidth(label), nil, nil)
+		case seg.Citation != nil:
 			number++
 			label := fmt.Sprintf("[%d]", number)
 			write(label, len(label), seg.Citation, nil)
-			continue
-		}
-		if seg.ReviewComment != nil {
+		case seg.ReviewComment != nil:
 			label := ansi.Truncate("["+displaytext.SingleLine(seg.ReviewComment.Label())+"]", width, "…")
 			write(label, ansi.StringWidth(label), nil, seg.ReviewComment)
-			continue
-		}
-		if seg.Text == nil {
-			continue
-		}
-		for g := graphemes.FromString(*seg.Text); g.Next(); {
-			value := g.Value()
-			if value == "\n" || value == "\r\n" {
-				if position != nil {
-					position(len(lines), column)
-				}
-				if at == *caret {
-					caretRow = len(lines)
-					if p.focus == passageEditor {
-						row = append(row, span{text: " ", role: goldRole, inverse: true})
+		case seg.Text != nil:
+			text, wordEnd := *seg.Text, 0
+			for g := graphemes.FromString(text); g.Next(); {
+				value := g.Value()
+				kind := clusterCell(value, ansi.StringWidth(value))
+				switch {
+				case kind == lineBreak:
+					record()
+					at++
+					newLine()
+					continue
+				case value == " " && column == width:
+					// The soft separator occupies a draft offset, not a painted cell.
+					record()
+					at++
+					continue
+				case kind == tabCell:
+					if column+cellWidth(kind, column) > width {
+						newLine()
+					}
+				case value != " " && g.Start() >= wordEnd:
+					cells := 0
+					for word := graphemes.FromString(text[g.Start():]); word.Next(); {
+						next := word.Value()
+						if next == " " || next == "\t" || next == "\n" || next == "\r\n" {
+							break
+						}
+						cells += cellWidth(clusterCell(next, ansi.StringWidth(next)), 0)
+						wordEnd = g.Start() + word.End()
+					}
+					if cells <= width && column+cells > width {
+						newLine()
 					}
 				}
-				at++
-				newLine()
-				continue
+				shown, cells := displayCell(value, kind, column)
+				write(shown, cells, nil, nil)
 			}
-			shown, w := displayCell(value, clusterCell(value, ansi.StringWidth(value)), column)
-			write(shown, w, nil, nil)
 		}
 	}
-	if position != nil {
-		if column >= width {
-			position(len(lines)+1, 0)
-		} else {
-			position(len(lines), column)
-		}
-		return nil
-	}
-	if at == *caret {
-		caretRow = len(lines)
-		if p.focus == passageEditor {
-			write(" ", 1, nil, nil)
-			caretRow = len(lines)
-		}
-	}
+	record()
 	newLine()
-	top := max(0, caretRow-height+1)
+	if stop != nil {
+		return nil, cell
+	}
+	top := max(0, cell.Y-height+1)
 	for _, mark := range chips {
 		if mark.y >= top && mark.y < top+height {
 			mark.y -= top
 			p.chips = append(p.chips, mark)
 		}
 	}
-	return lines[top:min(len(lines), top+height)]
+	cell.Y -= top
+	return rows[top:min(len(rows), top+height)], cell
 }
 
 // Reserve the reading on the right before fitting the variable text at the left.
@@ -606,7 +563,10 @@ func keyWords(hint string) line {
 			result = append(result, span{text: " · ", role: quietRole})
 		}
 		key, rest, _ := strings.Cut(strings.TrimSpace(phrase), " ")
-		result = append(result, span{text: key, bold: true}, span{text: " " + rest, role: quietRole})
+		result = append(result, span{text: key, bold: true})
+		if rest != "" {
+			result = append(result, span{text: " " + rest, role: quietRole})
+		}
 	}
 	return result
 }
@@ -664,87 +624,288 @@ func (p *passageView) paintHeading(place func(int, int, int, string)) {
 		identity = short
 	}
 	width := p.textW - (x - p.startX)
-	if width >= 2 {
-	}
 	place(x, 0, width, p.ground.renderLine(frameLine(left, identity, width)))
 }
 
-func (p *passageView) composerFrame() (string, int) {
-	tag := ""
-	switch {
-	case p.child != nil:
-		tag = "question"
-	case p.note:
-		tag = "note · main draft kept"
-		if !p.workCurrent && (len(p.local.Note) > 0 || len(p.local.NoteAttachments) > 0) && p.journalSaved && !p.localUnavailable {
-			tag = "note · saved on this device"
-		}
-	case p.latest.Editor != nil && p.latest.Editor.PendingClaimed || p.local.WaitRevision != 0 || p.local.Delivery != nil && p.local.Delivery.Scope == "main":
-		tag = "next message"
-	}
-	return tag, max(1, p.textW-4-ansi.StringWidth(tag))
+type composerKey uint8
+
+const (
+	composerEnter composerKey = 1 << iota
+	composerTab
+)
+
+type composerAddress struct {
+	row         line
+	ink         role
+	keys        composerKey
+	selection   string
+	suggestionX int
 }
 
-func (p *passageView) paintComposer(bottom int, stage func(int, string)) int {
+func (p *passageView) fitAddress(contract sendContract, typing bool, width int) composerAddress {
+	type phrase struct {
+		row line
+		key composerKey
+	}
+	var phrases []phrase
+	say := func(text string) {
+		if text != "" {
+			phrases = append(phrases, phrase{row: line{{text: displaytext.SingleLine(text), role: quietRole}}})
+		}
+	}
+	bind := func(binding composerKey, key, verb string) {
+		phrases = append(phrases, phrase{row: line{{text: key, bold: true}, {text: " " + verb, role: quietRole}}, key: binding})
+	}
+	var delivery effect
+	var change toggle
+	var scope draftScope
+	switch c := contract.(type) {
+	case contractChild:
+		return composerAddress{row: line{{text: "  question", role: quietRole}}, ink: quietRole}
+	case contractInFlight:
+		scope = c.scope
+		if c.claimed {
+			say("next message")
+		} else {
+			say("sending…")
+		}
+	case contractBlocked:
+		scope = c.scope
+		say(c.reason)
+		if typing {
+			change = c.toggle
+			if key, verb, ok := strings.Cut(c.recover, " "); ok {
+				bind(0, key, verb)
+			}
+		}
+	case contractEmpty:
+		scope = c.scope
+		if typing {
+			delivery, change = c.next, c.toggle
+			switch {
+			case c.suggestion != nil && width >= len(usePromptLabel):
+				key, verb, _ := strings.Cut(usePromptLabel, " ")
+				bind(composerTab, key, verb)
+				bind(0, "esc", "dismiss")
+			case change == toggleKeepFullHistory:
+				say("next send compacts first")
+			case change == toggleCancelFresh && delivery != effectNone:
+				say("next message starts fresh")
+			default:
+				if c.slash {
+					bind(0, "/", "commands")
+				}
+				if c.history {
+					bind(0, "↑", "history")
+				}
+			}
+		}
+	case contractReady:
+		scope = c.scope
+		if typing {
+			delivery, change = c.enter, c.toggle
+			verb := [...]string{
+				effectSend: "send", effectSendFresh: "send fresh", effectSteer: "steer",
+				effectQueueFresh: "queue fresh turn", effectCompactSend: "compact and send",
+				effectRunGoal: "run goal command", effectRunCompact: "compact", effectOpenAside: "ask aside",
+				effectClearNext: "clear for next message", effectOpenUsage: "show usage limits",
+				effectOpenFeedback: "send feedback", effectCheckDelivery: "check delivery",
+			}[c.enter]
+			if c.enter == effectSteer && p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "Claude") {
+				verb += " or wait for next turn"
+			}
+			if verb != "" {
+				bind(composerEnter, "enter", verb)
+			}
+			if c.tab == effectQueue {
+				bind(composerTab, "tab", "queue")
+				if delivery == effectNone {
+					delivery = c.tab
+				}
+			}
+		}
+	}
+	if change != toggleNone {
+		bind(0, "option+c", [...]string{
+			toggleKeepFullHistory: "keep full history", toggleCompactFirst: "compact first", toggleCancelFresh: "cancel fresh",
+		}[change])
+	}
+	ink := quietRole
+	switch delivery {
+	case effectSend, effectSendFresh, effectCompactSend:
+		ink = goldRole
+	case effectSteer, effectQueueFresh, effectQueue:
+		ink = frostRole
+	}
+
+	prefix := "  "
+	if scope == scopeNote {
+		prefix += "note"
+		if len(phrases) != 0 {
+			prefix += " · "
+		}
+	}
+	if len(phrases) == 0 && scope != scopeNote {
+		prefix = ""
+	} else if len(phrases) != 0 && ansi.StringWidth(prefix)+phrases[0].row.width() > width {
+		prefix = ""
+	}
+	leftWidth := ansi.StringWidth(prefix)
+	for i, phrase := range phrases {
+		if i > 0 {
+			leftWidth += 3
+		}
+		leftWidth += phrase.row.width()
+	}
+	selection := sessionselection.New(p.latest.Model, p.latest.Effort)
+	limit := min(32, width/2)
+	fit := func(room int) string {
+		label := fitSelection(selection, max(0, min(limit, room)))
+		if effort := selection.Effort(); label == "…" || effort != "" && label != "effort "+effort && !strings.HasSuffix(label, " · "+effort) {
+			return ""
+		}
+		return label
+	}
+	right := fit(limit)
+	room := width
+	if right != "" {
+		room -= 1 + ansi.StringWidth(right)
+	}
+	for len(phrases) > 1 && leftWidth > room {
+		leftWidth -= 3 + phrases[len(phrases)-1].row.width()
+		phrases = phrases[:len(phrases)-1]
+	}
+	right = fit(width - leftWidth - 1)
+	left := line{{text: prefix, role: quietRole}}
+	var keys composerKey
+	for i, phrase := range phrases {
+		if i > 0 {
+			left = append(left, span{text: " · ", role: quietRole})
+		}
+		if phrase.key != 0 {
+			cells := phrase.row.width()
+			if phrase.key == composerEnter {
+				cells = ansi.StringWidth(phrase.row[0].text) + 1 // Enter alone can keep a shortened verb.
+			}
+			if left.width()+cells <= width {
+				keys |= phrase.key
+			}
+		}
+		left = append(left, phrase.row...)
+	}
+	return composerAddress{
+		row: frameLine(left, right, width), ink: ink, keys: keys,
+		selection: right, suggestionX: ansi.StringWidth(prefix),
+	}
+}
+
+func (p *passageView) paintComposer(bottom int, typing bool, stage func(int, string)) (int, *tea.Cursor) {
 	lip := 0
-	if p.ground.forge != nil && p.height >= 24 {
+	if p.height >= 24 {
 		lip = 1
 	}
-	tag, width := p.composerFrame()
-	var names []string
-	for _, file := range *p.composerAttachments(p.note) {
-		if p.historyCycle != nil && p.historyCycle.draft != nil {
-			break
+	var suggestion *api.ReviewPromptSuggestion
+	footY, ink := bottom-1, quietRole
+	if p.modelOpen() {
+		footY -= 2
+		for i, row := range p.modelFoot(p.textW) {
+			stage(footY+i, p.ground.renderLine(row.filled(p.ground.raise, p.textW)))
 		}
+	} else {
+		contract := p.composerContract()
+		address := p.fitAddress(contract, typing, p.textW)
+		ink = address.ink
+		if scope := p.modelScope(); address.selection != "" && scope.epoch != "" && p.terminalDrawer == nil {
+			address.row[len(address.row)-1].under = ansi.UnderlineSingle
+			cells := ansi.StringWidth(address.selection)
+			p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + p.textW - cells, y: footY, width: cells,
+				target: pointerTarget{kind: pointerPassageModel, source: p.ref, modelScope: scope, value: address.selection}})
+		}
+		if c, ok := contract.(contractEmpty); ok && address.keys&composerTab != 0 {
+			suggestion = c.suggestion
+			p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + address.suggestionX, y: footY, width: len(usePromptLabel),
+				target: pointerTarget{kind: pointerUsePrompt, source: p.ref, value: suggestion.RunID}})
+		}
+		stage(footY, p.ground.renderLine(address.row.filled(p.ground.raise, p.textW)))
+	}
+
+	var names []string
+	for _, file := range p.composerDraft().files {
 		name := file.Descriptor.Name + preparationLabel(file.Descriptor, file.SourceName, file.FileOnly)
 		if file.stashUsable(p.latest.EnvironmentID, p.now()) != nil {
 			name += " (reattach)"
 		}
 		names = append(names, name)
 	}
-	attachment := 0
-	if len(names) > 0 {
-		attachment = 1
+	attachments := 0
+	if len(names) != 0 {
+		attachments++
 	}
 	offer := p.currentPastedFiles()
-	if offer != nil {
-		attachment++
+	if footY <= 2+lip+attachments {
+		// Keep the heading and a draft row before the transient invitation.
+		offer = nil
 	}
-	rows := p.composer(width, max(1, p.height/3-2*lip-attachment))
-	y := bottom - lip - len(rows)
-	p.composerY = y - lip - attachment
+	if offer != nil {
+		attachments++
+	}
+	width := p.textW - 2
+	limit := max(1, p.height/3-lip-1-attachments)
+	rows, cell := p.layoutComposer(width, limit, nil)
+	if suggestion != nil {
+		p.promptHit = promptHint{
+			text: *suggestion, epoch: p.latest.Epoch,
+			thread: api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread},
+		}
+		text := displaytext.SingleLine(suggestion.Text)
+		if p.ground.noColor {
+			text = "suggestion · " + text
+		}
+		rows = []line{{{text: ansi.Truncate(text, width, "…"), role: faintRole, italic: true}}}
+	}
+	y := footY - len(rows)
+	p.composerY = y - attachments - lip
 	if lip != 0 {
-		stage(p.composerY, p.ground.lip(p.textW, p.ground.forge, true))
-		stage(bottom-1, p.ground.lip(p.textW, p.ground.forge, false))
+		pigment := p.ground.pigments[ink]
+		if p.ground.raise != nil {
+			pigment = mix(color.NRGBAModel.Convert(p.ground.raise).(color.NRGBA), color.NRGBAModel.Convert(pigment).(color.NRGBA), 40)
+		}
+		stage(p.composerY, p.ground.renderLine(line{{text: strings.Repeat("▔", p.textW), role: ink, foreground: pigment, background: p.ground.raise}}))
 	}
 	if offer != nil {
 		label := "attach file"
 		if len(offer.paths) > 1 {
 			label = "attach files"
 		}
-		pos := y - attachment
-		stage(pos, p.ground.renderLine(line{{text: "  "}, {text: label, under: ansi.UnderlineSingle}, {text: " · pasted as text", role: quietRole}}))
+		pos := y - attachments
+		stage(pos, p.ground.renderLine(line{{text: "  "}, {text: label, under: ansi.UnderlineSingle}, {text: " · pasted as text", role: quietRole}}.filled(p.ground.raise, p.textW)))
 		p.pointerHits = append(p.pointerHits, passageHit{x: p.startX + 2, y: pos, width: len(label),
 			target: pointerTarget{kind: pointerAttachPasted, source: p.ref, paste: offer}})
 	}
 	if len(names) != 0 {
-		stage(y-1, p.ground.renderLine(line{{text: "  " + displaytext.SingleLine(strings.Join(names, ", ")), role: quietRole}}.filled(p.ground.forge, p.textW)))
+		stage(y-1, p.ground.renderLine(line{{text: "  " + displaytext.SingleLine(strings.Join(names, ", ")), role: quietRole}}.filled(p.ground.raise, p.textW)))
+	}
+	rail := "▏ "
+	if typing {
+		rail = "▌ "
 	}
 	for i, row := range rows {
-		rail := "  "
-		if i == 0 {
-			rail = "▌ "
-		}
-		row = append(line{{text: rail, role: goldRole}}, row...)
-		if i == 0 {
-			row = frameLine(row, tag, p.textW)
-		}
-		stage(y+i, p.ground.renderLine(row.filled(p.ground.forge, p.textW)))
+		row = append(line{{text: rail, role: ink}}, row...)
+		stage(y+i, p.ground.renderLine(row.filled(p.ground.raise, p.textW)))
 	}
 	for i := range p.chips {
 		p.chips[i].y += y
 	}
-	return p.composerY
+	if !typing {
+		return p.composerY, nil
+	}
+	cell.X += p.startX + 2
+	cell.Y += y
+	var gold color.Color
+	if !p.ground.noColor {
+		gold = p.ground.pigments[goldRole]
+	}
+	return p.composerY, &tea.Cursor{Position: cell, Color: gold, Shape: tea.CursorBar}
 }
 
 func (p *passageView) recoveryNotice() string {

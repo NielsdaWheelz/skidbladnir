@@ -52,7 +52,7 @@ the chat's `← <previous reader>` is a history link, not a parent link. back re
 
 ## acceptance
 
-use a disposable session family and checkout on macbook. for a detached rehearsal use dev-server's `scripts/rehearse-worktree`. keep named frames and journey results outside scratch, reopen and hash them, and record fixture cleanup separately.
+use a disposable session family and checkout. keep the frames and journey results.
 
 | journey | pass condition |
 | --- | --- |

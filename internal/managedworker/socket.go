@@ -24,6 +24,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	Author                   *api.ReviewActor            `json:"author,omitempty"`
 	StatusBudgetMS           *int                        `json:"status_budget_ms,omitempty"`
 	LinkedFileIndex          *int                        `json:"linked_file_index,omitempty"`
 	MessageQuestionID        string                      `json:"message_question,omitempty"`
@@ -31,6 +32,7 @@ type Request struct {
 	MCPApp                   *api.MCPAppRequest          `json:"mcp_app,omitempty"`
 	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
+	RawOffset                *int                        `json:"raw_offset,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`
@@ -281,32 +283,35 @@ type View struct {
 	ExecutionBackend string           `json:"execution_backend"`
 	EnvironmentID    string           `json:"environment_id"`
 	WorkView
-	QueueUpload    string                    `json:"queue_upload"`
-	QueuedMessage  *api.ReviewQueuedMessage  `json:"queued_message"`
-	WorkInspection *api.ReviewWorkInspection `json:"work_inspection"`
-	WorkID         string                    `json:"work_id"`
-	Blocks         []api.ReviewBlock         `json:"blocks"`
-	Thread         string                    `json:"thread"`
-	OlderCursor    string                    `json:"older_cursor"`
-	NewerCursor    string                    `json:"newer_cursor"`
-	Epoch          string                    `json:"epoch"`
-	Revision       string                    `json:"revision"`
-	BaseRevision   string                    `json:"base_revision"`
-	RetainBlocks   *int                      `json:"retain_blocks"`
-	WindowBlocks   *int                      `json:"window_blocks"`
-	Gaps           []string                  `json:"gaps"`
-	Reset          bool                      `json:"reset"`
-	Unchanged      bool                      `json:"unchanged"`
-	CurrentRoot    string                    `json:"current_root"`
-	Model          string                    `json:"model"`
-	Activity       string                    `json:"activity"`
-	Modes          []string                  `json:"available_modes"`
-	EditorRevision int64                     `json:"editor_revision"`
-	Editor         *api.ReviewEditor         `json:"editor"`
-	SeekState      string                    `json:"seek_state"`
-	Continuation   string                    `json:"continuation"`
-	Citation       *api.ReviewCitation       `json:"citation"`
-	OmittedBefore  bool                      `json:"omitted_before"`
+	QueueUpload      string                    `json:"queue_upload"`
+	QueuedMessage    *api.ReviewQueuedMessage  `json:"queued_message"`
+	WorkInspection   *api.ReviewWorkInspection `json:"work_inspection"`
+	WorkID           string                    `json:"work_id"`
+	Blocks           []api.ReviewBlock         `json:"blocks"`
+	Thread           string                    `json:"thread"`
+	OlderCursor      string                    `json:"older_cursor"`
+	NewerCursor      string                    `json:"newer_cursor"`
+	Epoch            string                    `json:"epoch"`
+	Revision         string                    `json:"revision"`
+	BaseRevision     string                    `json:"base_revision"`
+	RetainBlocks     *int                      `json:"retain_blocks"`
+	WindowBlocks     *int                      `json:"window_blocks"`
+	Gaps             []string                  `json:"gaps"`
+	Reset            bool                      `json:"reset"`
+	Unchanged        bool                      `json:"unchanged"`
+	CurrentRoot      string                    `json:"current_root"`
+	ComposerSequence uint64                    `json:"composer_sequence"`
+	Model            string                    `json:"model"`
+	Effort           string                    `json:"effort"`
+	Activity         string                    `json:"activity"`
+	Modes            []string                  `json:"available_modes"`
+	AttachmentTypes  map[string][]string       `json:"attachment_types"`
+	EditorRevision   int64                     `json:"editor_revision"`
+	Editor           *api.ReviewEditor         `json:"editor"`
+	SeekState        string                    `json:"seek_state"`
+	Continuation     string                    `json:"continuation"`
+	Citation         *api.ReviewCitation       `json:"citation"`
+	OmittedBefore    bool                      `json:"omitted_before"`
 
 	FeedbackAvailable     bool `json:"feedback_available"`
 	FeedbackLogsAvailable bool `json:"feedback_logs_available"`
@@ -336,17 +341,23 @@ func ReadWriterView(ctx context.Context, path string, actor api.ReviewTarget, re
 func readView(ctx context.Context, path, provider, account string, request api.ReviewPageRequest, expected *process.Observation) (View, error) {
 	var result struct {
 		View
-		State           string `json:"state"`
-		CodexProjection int    `json:"codex_projection"`
+		State             string `json:"state"`
+		HistoryProjection int    `json:"history_projection"`
 	}
 	thread := ""
 	if request.Conversation != nil {
 		thread = request.Conversation.Thread
 	}
 	input := Request{Op: "review_page", Account: account, Thread: thread, WorkID: request.WorkID, Latest: request.Latest, Delta: request.Delta, Cursor: request.Cursor, Seek: request.Seek, Since: request.Since}
+	if request.ComposerOnly {
+		if expected == nil || thread == "" || !api.ValidUUID(request.Epoch) {
+			return View{}, ErrReviewViewInvalid
+		}
+		input = Request{Op: "review-composer", Account: account, Thread: thread, Epoch: request.Epoch, SessionProtocol: api.ManagedSessionProtocol}
+	}
 	if request.Detail != nil {
 		input.Detail, input.Epoch, input.PlanOffset = request.Detail, request.Epoch, request.PlanOffset
-		input.Figure = request.Figure
+		input.Figure, input.RawOffset = request.Figure, request.RawOffset
 		if link := request.LinkedFile; link != nil {
 			input.LinkedFileIndex = &link.LinkIndex
 		}
@@ -385,8 +396,22 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 		return View{}, ErrReviewWindowExpired
 	case "busy":
 		return View{}, ErrReviewSeekBusy
+	case "ready":
+		if !request.ComposerOnly || result.SessionProtocol != api.ManagedSessionProtocol || result.ExecutionBackend != ExecutionBackend ||
+			result.ComposerSequence == 0 || result.Thread != thread || result.Epoch != request.Epoch ||
+			result.Editor == nil || !api.ValidUUID(result.Editor.ID) || result.Editor.Revision <= 0 ||
+			result.Editor.Observation != (api.ReviewEditorObservation{Epoch: result.Epoch, Sequence: result.ComposerSequence}) ||
+			result.Activity != "idle" && result.Activity != "working" && result.Activity != "needs-input" {
+			return View{}, ErrReviewViewIncompatible
+		}
+		return result.View, nil
 	case "page":
-		if result.Blocks == nil || result.Thread == "" || result.Epoch == "" {
+		if request.ComposerOnly || result.Blocks == nil || result.Thread == "" || result.Epoch == "" {
+			return View{}, ErrReviewViewIncompatible
+		}
+		if request.Latest && request.Kind == "conversation" && request.WorkID == "" && result.SessionProtocol == api.ManagedSessionProtocol &&
+			(result.ComposerSequence == 0 || result.Editor == nil ||
+				result.Editor.Observation != (api.ReviewEditorObservation{Epoch: result.Epoch, Sequence: result.ComposerSequence})) {
 			return View{}, ErrReviewViewIncompatible
 		}
 		if result.BaseRevision != "" || result.RetainBlocks != nil {
@@ -415,11 +440,29 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 				block.PlanExport != nil && (!block.IsProposedPlan() || !block.PlanExport.Valid(*request.PlanOffset)) {
 				return View{}, ErrReviewViewIncompatible
 			}
-			if block.Detail == nil || *block.Detail != *selection || block.Source.Kind != "item" ||
+			detail, addressed := block.Detail, block.Source.Item == selection.SourceItemID
+			if request.RawOffset != nil {
+				key, raw := strings.CutPrefix(selection.SourceItemID, "raw:")
+				addressed = raw && api.ValidSHA256(key) && block.Source.Item != "" && block.Source.Item == block.ID
+				if block.Raw == nil || block.Step == nil || block.VisibleText != "" ||
+					!block.Raw.Matches(*request.RawOffset, *selection) {
+					return View{}, ErrReviewViewIncompatible
+				}
+				detail = block.Step.Raw
+			} else if block.Raw != nil {
+				return View{}, ErrReviewViewIncompatible
+			}
+			if detail == nil || *detail != *selection || block.Source.Kind != "item" ||
 				(!strings.EqualFold(block.Source.Provider, provider) && !savedAppSource(block.Source)) ||
 				(block.Source.OriginThread != "" && block.Source.OriginThread != selection.SourceThreadID) ||
-				block.Source.Thread != thread || block.Source.Item != selection.SourceItemID {
+				block.Source.Thread != thread || !addressed {
 				return View{}, ErrReviewViewIncompatible
+			}
+		} else {
+			for _, b := range result.Blocks {
+				if b.Raw != nil {
+					return View{}, ErrReviewViewIncompatible
+				}
 			}
 		}
 		if result.WorkID != request.WorkID {
@@ -448,30 +491,18 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 		if input.Delta {
 			result.SessionProtocol = api.ManagedSessionProtocol
 		}
-		if strings.EqualFold(provider, "codex") {
-			if result.CodexProjection != api.ReviewProjectionVersion(provider) {
-				if request.Seek != nil || request.Detail != nil {
-					return View{}, ErrReviewPositionUnavailable
-				}
-				// An earlier worker may have published provider-only text.
-				result.Blocks = []api.ReviewBlock{}
-				result.Citation = nil
-				result.Gaps = []string{api.ReviewProjectionUnverified}
-				result.OmittedBefore = true
-				result.OlderCursor, result.NewerCursor = "", ""
-				result.Unchanged, result.Reset = false, request.Since != ""
-				result.BaseRevision, result.RetainBlocks = "", nil
+		if result.HistoryProjection != api.ReviewProjectionVersion(provider) {
+			return View{}, ErrReviewViewIncompatible
+		}
+		for _, block := range result.Blocks {
+			if !ledgerSource(block.Source, provider) {
+				return View{}, ErrReviewViewIncompatible
 			}
-			for _, block := range result.Blocks {
-				if !codexPublicSource(block.Source) {
+		}
+		if result.Citation != nil {
+			for _, part := range result.Citation.Parts {
+				if part.Source.DisplayOnly || part.Source.ExportOnly || !ledgerSource(part.Source, provider) {
 					return View{}, ErrReviewViewIncompatible
-				}
-			}
-			if result.Citation != nil {
-				for _, part := range result.Citation.Parts {
-					if !codexPublicSource(part.Source) {
-						return View{}, ErrReviewViewIncompatible
-					}
 				}
 			}
 		}
@@ -483,16 +514,16 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 
 func savedAppSource(source api.ReviewSource) bool {
 	return api.ValidUUID(source.OriginThread) && api.ValidSHA256(source.Account) &&
-		(source.Provider == "claude" || source.Provider == "codex") && source.Kind == "item" &&
-		source.NativeThread == "" && source.Projection == api.ReviewItemProjectionVersion(source.Provider, source.ItemKind)
+		(source.Provider == "claude" || source.Provider == "codex" || source.Provider == "antigravity") && source.Kind == "item" &&
+		source.NativeThread == "" && source.Projection == api.ReviewProjectionVersion(source.Provider)
 }
 
-func codexPublicSource(source api.ReviewSource) bool {
+func ledgerSource(source api.ReviewSource, provider string) bool {
 	if source.OriginThread != "" {
 		return savedAppSource(source)
 	}
-	return strings.EqualFold(source.Provider, "codex") &&
-		(source.Kind == "pane-output" || source.Kind == "item" && source.Projection == api.ReviewItemProjectionVersion(source.Provider, source.ItemKind))
+	return strings.EqualFold(source.Provider, provider) &&
+		(source.Kind == "pane-output" || source.Kind == "item" && source.Projection == api.ReviewProjectionVersion(source.Provider))
 }
 
 type Page struct {

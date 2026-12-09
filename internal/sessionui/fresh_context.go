@@ -65,27 +65,27 @@ func (p *passageView) disarmFresh(arm freshContextArm) {
 	}
 }
 
-func (p *passageView) clearCommand(words []api.ReviewSegment) bool {
-	return !p.note && len(words) == 1 && words[0].Text != nil && words[0].Citation == nil &&
-		strings.EqualFold(strings.TrimSpace(*words[0].Text), "/clear") && len(p.local.MainAttachments) == 0 &&
-		len(matchingThreadReferences(words, p.local.MainThreads)) == 0
+func (p *passageView) clearCommand(d composerDraft) bool {
+	return !p.note && len(d.words) == 1 && d.words[0].Text != nil && d.words[0].Citation == nil &&
+		strings.EqualFold(strings.TrimSpace(*d.words[0].Text), "/clear") && len(d.files) == 0 &&
+		len(matchingThreadReferences(d.words, d.refs)) == 0
+}
+
+func (p *passageView) clearProblem() string {
+	if p.freshArm().thread.ThreadID == "" || !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
+		return "fresh context unavailable in this conversation"
+	}
+	if p.hasBlockingInteraction() || p.recalledMainInput(false) != nil {
+		return "finish the pending question or queue edit first"
+	}
+	if p.latest.CurrentRoot == "" && p.latest.OlderCursor == "" &&
+		!slices.ContainsFunc(p.latest.Blocks, func(b api.ReviewBlock) bool { return b.Source.Turn != "" }) {
+		return "this conversation already starts fresh"
+	}
+	return ""
 }
 
 func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
-	if p.freshArm().thread.ThreadID == "" || !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
-		p.fail("fresh context unavailable in this conversation")
-		return nil
-	}
-	if p.hasBlockingInteraction() || p.recalledMainInput(false) != nil {
-		p.fail("finish the pending question or queue edit first")
-		return nil
-	}
-	hasMessages := p.latest.CurrentRoot != "" || p.latest.OlderCursor != "" ||
-		slices.ContainsFunc(p.latest.Blocks, func(b api.ReviewBlock) bool { return b.Source.Turn != "" })
-	if !hasMessages {
-		p.fail("this conversation already starts fresh")
-		return nil
-	}
 	var cmd tea.Cmd
 	if words != nil {
 		cmd = p.changeEditor(0, passageDraftSize(words), nil)
@@ -97,13 +97,22 @@ func (p *passageView) clearForNextMessage(words []api.ReviewSegment) tea.Cmd {
 	return cmd
 }
 
+func (p *passageView) freshDelivery(command draftCommand) bool {
+	return command != commandGoal && command != commandCompact && p.freshArm().id != ""
+}
+
 func (p *passageView) supportsDelivery(mode string) bool {
-	if api.IsGoalCommand(p.plainComposerText()) {
-		return slices.Contains(p.latest.Capabilities, api.ReviewComposerGoalCapability) &&
-			(mode != "queue" || slices.Contains(p.latest.Modes, "queue"))
+	command, _ := p.draftCommand(p.composerDraft())
+	ok, _ := p.deliveryMode(mode, command, p.freshDelivery(command))
+	return ok
+}
+
+func (p *passageView) deliveryMode(mode string, command draftCommand, fresh bool) (bool, string) {
+	if command == commandGoal && mode == "direct" {
+		return slices.Contains(p.latest.Capabilities, api.ReviewComposerGoalCapability), ""
 	}
-	if mode == "direct" && (p.explicitCompactCommand() || p.freshArm().id != "" && p.latest.CurrentRoot != "") {
+	if fresh || command == commandCompact {
 		mode = "queue"
 	}
-	return slices.Contains(p.latest.Modes, mode)
+	return slices.Contains(p.latest.Modes, mode), p.latest.UnavailableModes[mode]
 }

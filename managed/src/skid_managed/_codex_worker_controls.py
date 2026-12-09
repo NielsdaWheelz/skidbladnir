@@ -1378,6 +1378,8 @@ def available(worker: CodexWorker) -> list[_Args]:
             if efforts:
                 targets[name] = efforts
         rows[0]["current"] = model
+        if isinstance(model, str) and model in state.models:
+            rows[0]["currentEfforts"] = state.models[model]["efforts"]
         if not state.models:
             rows[0]["reason"] = "native model inventory unavailable"
         elif not targets:

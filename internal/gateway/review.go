@@ -198,7 +198,7 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.Automatic != "" || len(req.OutputSchema) != 0 {
+	if req.Automatic != "" || len(req.OutputSchema) != 0 || req.Composer && req.PeerOrigin != nil {
 		writeError(w, errorInvalidRequest)
 		return
 	}

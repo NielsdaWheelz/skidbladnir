@@ -1729,6 +1729,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 if (!submit) put("receiptOnly", true) else {
                     put("decision", attempt.decision)
                     if (attempt.decision == "answer") {
+                        put("composer", true)
                         put("mode", attempt.mode)
                         put("fields", productJson.encodeToJsonElement(attempt.fields))
                     }
@@ -2104,6 +2105,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (!goal && !current.offersDelivery(operation, fresh)) throw ReviewCallFailure(null,
             current.unavailableModes[operation]?.modeUnavailableLabel() ?: "this agent does not offer $operation now")
         put("session", productJson.encodeToJsonElement(pane.lifetime))
+        put("composer", true)
         val target = current.target ?: throw ReviewCallFailure(null, "conversation not loaded")
         put("target", target)
         if (target.objectAt("foreground")?.word("provider") == "Antigravity") put("interactive", true)

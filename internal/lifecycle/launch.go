@@ -28,7 +28,7 @@ type LaunchRuntime interface {
 	ObserveLifecycleTerminalDisplay(context.Context, sessions.LifecycleLaunchPermit) (api.OwnedBinding, sessions.Session, error)
 	PrepareLifecycleAgent(context.Context, api.StoreIncarnation, string, api.AgentLaunchRequest, bool, bool) (sessions.LifecycleLaunchPermit, error)
 	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
-	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch, string) (sessions.LifecycleAgentResult, error)
+	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
 	MatchLifecycleWriter(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.SessionBinding) (api.AgentLaunchReceipt, error)
 	RevokeLifecycleLaunch(context.Context, sessions.LifecycleLaunchPermit) (bool, error)
@@ -607,14 +607,23 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 	} else {
 		if aside := selected.aside; aside != nil {
 			if fork == nil {
-				effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside, "")
+				effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside)
 			} else if result := fork(ctx); result.State == "applied" {
-				resultErr := s.recordAsideFork(ctx, key, permit.Admission, result.NativeID)
+				pinned := permit
+				pinned.NativeThread = result.NativeID
+				persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				resultErr := s.recordAsideFork(persist, key, instance, pinned)
+				cancel()
 				if resultErr != nil {
 					effectErr = resultErr
-					effect.Receipt = api.AgentLaunchReceipt{LaunchID: permit.Generation, State: "unknown", Reason: "the provider fork exists · check launch"}
+					reason := "the provider fork exists · check launch"
+					if errors.Is(resultErr, ErrWriterClaim) {
+						reason = "another writer owns the provider fork · check launch"
+					}
+					effect.Receipt = api.AgentLaunchReceipt{LaunchID: permit.Generation, State: "unknown", Reason: reason}
 				} else {
-					effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside, result.NativeID)
+					permit = pinned
+					effect, effectErr = s.Runtime.CreateLifecycleAside(ctx, permit, selected.options, *aside)
 				}
 			} else {
 				effect.Receipt = api.AgentLaunchReceipt{LaunchID: permit.Generation, State: result.State, Reason: result.Reason}
@@ -635,24 +644,47 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 	return s.finishLaunch(finish, key, instance, permit, effect, effectErr, display, revoked)
 }
 
-func (s LaunchService) recordAsideFork(ctx context.Context, key api.OperationKey, admission *api.ChildAdmission, native string) error {
-	if admission == nil || !api.ValidUUID(native) {
+func (s LaunchService) recordAsideFork(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit) error {
+	admission, c, native := permit.Admission, permit.Conversation, permit.NativeThread
+	if admission == nil || c == nil || !api.ValidUUID(native) {
 		return ErrLaunchCommand
+	}
+	bound, err := api.EncodeJSON(permit)
+	if err != nil {
+		return err
 	}
 	receipt, err := api.EncodeJSON(api.LifecycleLaunchReceipt{
 		Operation: key, Phase: api.LaunchDispatching, Placement: admission, Admission: admission.ID,
-		Custody: "held", NativeFork: native, Reason: "provider fork confirmed · opening the child",
+		Custody: "held", NativeFork: native, Reason: "provider fork confirmed · check child launch",
 	})
 	if err != nil {
 		return err
 	}
-	return closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+	var claimErr error
+	err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
 		if err := s.Store.checkMutation(ctx, tx, key.Incarnation); err != nil {
 			return err
 		}
-		r, err := tx.ExecContext(ctx, `UPDATE operation SET receipt=?,revision=revision+1
-			WHERE incarnation=? AND id=? AND owner=? AND kind='launch' AND phase='dispatching' AND executor=? AND receipt IS NULL`,
-			receipt, key.Incarnation, key.ID, asideLaunchOwner, s.Store.executor)
+		claim, err := tx.ExecContext(ctx, `UPDATE writer_claim SET native_thread=?
+			WHERE instance=? AND provider=? AND account=? AND conversation=? AND native_thread IS NULL`,
+			native, instance, strings.ToLower(c.Provider), c.Account, c.Thread)
+		if isUniqueConflict(err) {
+			claimErr = ErrWriterClaim
+		} else if err != nil {
+			return err
+		} else if n, err := claim.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			claimErr = ErrBinding
+		}
+		// Keep the confirmed fork even when the child cannot take custody.
+		var savedPermit any
+		if claimErr == nil {
+			savedPermit = bound
+		}
+		r, err := tx.ExecContext(ctx, `UPDATE operation SET receipt=?,permit=COALESCE(?,permit),revision=revision+1
+			WHERE incarnation=? AND id=? AND instance=? AND owner=? AND kind='launch' AND phase='dispatching' AND executor=? AND receipt IS NULL`,
+			receipt, savedPermit, key.Incarnation, key.ID, instance, asideLaunchOwner, s.Store.executor)
 		if err != nil {
 			return err
 		}
@@ -661,6 +693,10 @@ func (s LaunchService) recordAsideFork(ctx context.Context, key api.OperationKey
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return claimErr
 }
 
 func (s LaunchService) Get(ctx context.Context, owner string, key api.OperationKey) (api.LifecycleLaunchReceipt, error) {

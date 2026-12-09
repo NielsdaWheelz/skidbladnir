@@ -142,11 +142,13 @@ binding      = execution conversation + turn + accepted user item → home + act
 
 reuse `ReviewSource`, `ReviewBlock.StartByte` and layout `window/atX/parts`. seal a finished reply from the history used by seek (codex thread items or claude journal). reject a drag crossing unfinished output. offsets count utf-8 bytes in the unwrapped item, on grapheme boundaries. soft wrap adds zero bytes. convert android utf-16 at the layout edge. verify every part’s version, identity, bytes and order. re-resolve the route by stable conversation on reopen.
 
-use one projection for display, seek and export. preserve message and public nested-tool order. show user/assistant text, tool name and visible arguments, command/output/exit, file path and visible diff, mcp arguments/result/error. fix field order and control-character handling across replay and live display. retain redactions, binary placeholders and truncation labels. page long visible output. exclude hidden reasoning, system prompts and undisplayed fields. never fetch omitted data from files or raw logs.
+the [managed ledger](managed-history.md) renders typed provider records, with details folded in the reader. showing a record does not make it eligible for a citation, transfer or export. those paths still exclude hidden reasoning, system prompts and previously undisplayed fields. keep exact projected byte addresses and preserve redactions, binary placeholders and truncation labels. page long visible output. the inspector can read exact retained provider frames. never fetch omitted data from files or raw logs.
 
 index item-to-provider cursors in bounded worker memory during paging. cold seek uses keyed reads where available. for opaque cursors, scan one bounded page per step. return control within one second with “finding original…” and an expiring continuation. reuse an outstanding read across polls. cancel on navigation or transport deadline. only exhaustion or failed identity verification proves the position unavailable. disconnection means “source offline”.
 
 ## composition and delivery
+
+the desktop [composer address](managed-composer.md) names the current enter and tab effects from the same contract that dispatches them. tab does not queue an idle draft that enter can send. a newly appearing compaction offer keeps a begun draft's full history unless an answer for that offer was already given by key. a fresh-context delivery uses the provider's queue admission, including when the conversation is idle.
 
 the worker atomically persists the segmented main draft, revision and pending action on its host. restore before publishing a new worker epoch. this model replaces the plain tty prompt buffer. tty, desktop and phone edit the same segments under one lock. each viewer owns its caret at an observed revision. move, replace and delete a citation as one unit. typed `[1]` stays ordinary text.
 
@@ -197,8 +199,8 @@ abandon all old passage selections, private review drafts, receipts and unfinish
 retire the old passage-reader bindings and `f6`, the full-screen reader, phone read entry, durable marks on capture, batch editor, native-fork paths and obsolete routes/decoders. preserve direct git diff, terminal copy, parent navigation and shared input/receipt primitives still in use.
 
 1. check the installed worker on both profiles. the examined dev-server pin is `ea10c540` and the observed mac link named `bd3f28e9`. write the red journeys before implementation. qualify gestures and source/delivery identities first, then child transfer. build both clients against the contracts. change defaults and cut legacy last.
-2. get green on macbook with both providers, a second viewer, physical trackpad in ghostty and apple terminal, and a paired android with gboard and hardware keyboard. a swallowed option gesture fails that terminal’s qualification. refactor duplicate range, segment and claim logic at its owner. rerun the journeys on final code.
-3. detached rehearsals use dev-server’s `scripts/rehearse-worktree`. record fixtures, revisions, provider/model and expected/observed effects outside scratch. reopen and hash evidence. inner checks tear down fixtures. report verification and cleanup separately. delete temporary journeys after green/refactor. the retained scenarios and receipts permit recreation, at the cost of continuous regression coverage. use declared deployment hosts.
+2. get green on macos with both providers, a second viewer, physical trackpad in ghostty and apple terminal, and a paired android with gboard and hardware keyboard. a swallowed option gesture fails that terminal’s qualification. refactor duplicate range, segment and claim logic at its owner. rerun the journeys on final code.
+3. record fixtures, revisions, provider/model and expected/observed effects. delete temporary journeys after green/refactor. the retained scenarios and receipts permit recreation, at the cost of continuous regression coverage. use declared deployment hosts.
 
 | temporary red journey | required green |
 | --- | --- |

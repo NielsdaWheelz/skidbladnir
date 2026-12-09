@@ -21,6 +21,18 @@ class ClaudeResumeDialogs:
         # The CLI may redeliver an initialize-time dialog in the live stream.
         self.requests: dict[str, asyncio.Task[None]] = {}
         self.writing: set[str] = set()
+        self._thread = ""
+        self._opened: Callable[[str, bytes | None, bool], None] | None = None
+        self._settled: Callable[[str, str, str], None] | None = None
+
+    def bind_ledger(
+        self,
+        thread: str,
+        opened: Callable[[str, bytes | None, bool], None],
+        settled: Callable[[str, str, str], None],
+    ) -> None:
+        self._thread = thread
+        self._opened, self._settled = opened, settled
 
     def receive(
         self,
@@ -43,30 +55,31 @@ class ClaudeResumeDialogs:
         ):
             return False
         if identifier not in self.requests:
-            self.requests[identifier] = asyncio.create_task(
-                self._answer(identifier, request.get("payload"), write)
-            )
+            self.requests[identifier] = asyncio.create_task(self._answer(identifier, packet, write))
         return True
 
     async def _answer(
         self,
         identifier: str,
-        payload: Any,
+        packet: dict[str, Any],
         write: Callable[[str], Awaitable[None]],
     ) -> None:
         worker = self.worker
+        behavior, choice = "", ""
         try:
-            result, choice = await self._choice(identifier, payload)
-        except (OSError, ValueError, sqlite3.Error) as error:
-            logging.getLogger(__name__).warning(
-                "resume choice unavailable: %s", type(error).__name__
-            )
-            result, choice = {"behavior": "cancelled"}, ""
-        # A crossing cancel cannot prove that a write already in progress was withdrawn.
-        self.writing.add(identifier)
-        response = {"subtype": "success", "request_id": identifier, "response": result}
-        try:
+            try:
+                result, choice = await self._choice(identifier, packet)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                logging.getLogger(__name__).warning(
+                    "resume choice unavailable: %s", type(error).__name__
+                )
+                result, choice = {"behavior": "cancelled"}, ""
+            # A crossing cancel cannot prove that a write already in progress was withdrawn.
+            self.writing.add(identifier)
+            response = {"subtype": "success", "request_id": identifier, "response": result}
             await write(json.dumps({"type": "control_response", "response": response}) + "\n")
+            if result["behavior"] == "completed":
+                behavior = "allow"
             if choice and result["behavior"] == "completed":
                 worker.session.answer_submitted(identifier)
                 if result["result"] == "never":
@@ -78,13 +91,16 @@ class ClaudeResumeDialogs:
             logging.getLogger(__name__).warning(
                 "resume answer unconfirmed: %s", type(error).__name__
             )
+        finally:
+            if self._settled:
+                self._settled(identifier, behavior, choice)
 
     async def close(self) -> None:
         for task in self.requests.values():
             task.cancel()
         await asyncio.gather(*self.requests.values(), return_exceptions=True)
 
-    async def _choice(self, identifier: str, payload: Any) -> tuple[dict[str, str], str]:
+    async def _choice(self, identifier: str, packet: dict[str, Any]) -> tuple[dict[str, str], str]:
         worker = self.worker
         await self.ready.wait()
         operation = "request.answer.question.root"
@@ -92,10 +108,18 @@ class ClaudeResumeDialogs:
         choice = ""
         history = worker.conversation.history
         provider = worker.provider
-        if history and isinstance(payload, dict):
-            if worker.compaction_mode().effective == "off" or worker.dismissed_resume_compaction():
+        payload = packet["request"].get("payload")
+        if (
+            history and history.native == provider.thread_id == self._thread
+            and packet.get("session_id") in (None, history.native) and isinstance(payload, dict)
+        ):
+            automatic = worker.compaction_mode().effective == "off" or worker.dismissed_resume_compaction()
+            interactive = not automatic and provider.permits(operation)
+            if self._opened:
+                self._opened(identifier, getattr(packet, "raw", None), interactive)
+            if automatic:
                 result = {"behavior": "completed", "result": "continue"}
-            elif provider.permits(operation):
+            elif interactive:
 
                 def count(key: str) -> int:
                     value = payload.get(key)

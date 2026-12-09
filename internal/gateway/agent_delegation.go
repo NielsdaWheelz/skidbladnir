@@ -531,7 +531,13 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 				}
 			}
 		}
-		receipt, err := g.submitManagedDelivery(ctx, t.Wake.Target.Session.Handle(), t.WakeID, "delegated child", *t.Wake)
+		wake := *t.Wake
+		name := t.Name
+		if name == "" {
+			name = "delegated child"
+		}
+		wake.Author = &api.ReviewActor{Kind: "author", Name: name}
+		receipt, err := g.submitManagedDelivery(ctx, wake.Target.Session.Handle(), t.WakeID, "", wake)
 		if err != nil {
 			return err
 		}

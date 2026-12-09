@@ -46,7 +46,7 @@ func (p *passageView) bottomPanel() *passagePanel {
 		return p.commandPanel()
 	}
 	if p.modelOpen() {
-		return p.modelPanel()
+		return nil
 	}
 	if p.waiting != nil {
 		panel := &passagePanel{title: "waiting for you", hint: "↑↓ choose · enter open · esc back", cursor: p.waitingRow, fill: p.ground.ask, choices: make(map[int]answerHit)}

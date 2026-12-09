@@ -81,6 +81,8 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 			p.live = &target
 			p.tabWriter = writer
 			p.latestReading, p.workCurrent = false, false
+			p.latest.ComposerSequence = 0
+			p.composerFence++
 			p.windowGeneration++
 		}
 	} else {
@@ -173,7 +175,6 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 	}
 	m.cancelReaderOpen()
 	if m.chat() != p {
-		p.requestSeen = nil
 		m.hideReader()
 	}
 	m.tenant, m.listKeys = p, false
@@ -599,6 +600,10 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = event.view
 	case codeQuoteResult:
 		owner = m.managedViews[event.view.ref]
+	case ledgerOutputRead:
+		owner = event.view
+	case ledgerRawRead:
+		owner = event.view
 	case passageDetailRead:
 		owner = event.view
 	case passageAppClosed:
@@ -628,6 +633,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case passageQueueReceipts:
 		owner = event.view
 	case passageClock:
+		owner = event.view
+	case passageComposerRead:
 		owner = event.view
 	case passageTick:
 		if event.view == p {

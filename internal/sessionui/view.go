@@ -354,7 +354,9 @@ func (m *model) View() tea.View {
 			return m.panePaint(view)
 		}
 		if m.chatPaint.rows == nil {
-			m.chatPaint = p.paint(stageWidth, stageHeight)
+			owns := m.keysOwner() == keysTenant && !m.rail.moving && m.closeInput == nil && m.parkClose == nil &&
+				m.fold.kind == foldNone && !m.side.popup && m.status.inspection == nil
+			m.chatPaint = p.paint(stageWidth, stageHeight, owns)
 		}
 		if m.keysOwner() == keysTenant {
 			scope = p.displayedFocusTarget()

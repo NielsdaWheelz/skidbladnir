@@ -20,7 +20,7 @@ import (
 
 func preparePeer(ctx context.Context, request *fleetclient.Request, client *fleetclient.Client) {
 	machine := client.Self()
-	if request.Text == "" || request.Operation != "send" && request.Operation != "start" || !request.ReplyTo.IsZero() || request.PeerSource.Foreground != nil {
+	if request.Text == "" || request.Operation != "send" && request.Operation != "reply" && request.Operation != "start" || request.PeerSource.Foreground != nil {
 		return
 	}
 	if value := os.Getenv("SKID_REPLY_TO"); value != "" {

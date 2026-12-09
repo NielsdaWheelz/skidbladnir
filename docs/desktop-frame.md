@@ -52,7 +52,7 @@ rows, top to bottom: tab bar over the session's columns where the stage keeps it
 5. **selections** are the one tenant section. heading `selections` with the held count; rows `n  text`, at most five, then `… n more`. rows yield before any git or family row, down to the heading. with the keys, the focused row also stays. the heading and that row never yield; a chat's minimum stage (rule 12) leaves the sidebar seven rows, which is exactly title, heading, focused row, two notes, rule and verbs. below that minimum no section is passed.
 6. **narrow selections.** with no sidebar drawn and selections holding the keys, the frame paints the same section over the stage's right 32 columns (stage width less four where narrower). it yields to a live shell drawer and to any chat modal. losing the keys removes it.
 7. **status** is the window's one presenter at full width. a chat's questions, failures and receipts go through it as a terminal's do.
-8. **keys row** belongs to whoever has the keys and starts at column 0. it is a line of spans, so a control on it (the chat's model label, its use-prompt hint) is a pointer target like any other.
+8. **keys row** belongs to whoever has the keys and starts at column 0. it is a line of spans. the chat editor's changing verbs, model selection and use-suggestion target belong to its [composer](managed-composer.md), inside the stage.
 9. **sidebar verbs** act on the shown session through one path (`click`). two effects are the tenant's: opening a diff, and telling the agent to resolve conflicts. under a chat that goes through the chat's own send at its default delivery and leaves the draft alone; never a bare `send` behind the composer.
 10. **pointer capture.** the region a press lands in gets its motion and release. the stage hears the pointer in its own coordinates.
 11. **`ctrl+right`** with none held does nothing. sidebar controls are reached by `ctrl+]`, as beside a terminal.
@@ -166,7 +166,7 @@ each superseded doc is amended in the cut that makes it false: pane navigation a
 3. **sidebar works under a chat.** twelve files, committed and pushed sections; a file opens the chat's diff over the window and a quoted line reaches the draft; commit, push, pr, branch copy and editor act; resolve arrives as a chat message; a parent or child link opens that session and the list follows; the rows refresh when a turn ends.
 4. **selections.** hold seven: five rows and `… 2 more`. `ctrl+right`, down ×6 scrolls; `x` removes; `j` jumps; `q` inserts a chip and returns the keys; escape returns. shrink to the chat's minimum: rows go first, the counted heading and the focused row stay.
 5. **narrow.** at 120 columns `ctrl+right` opens the panel; resizing to 170 moves focused selections into the sidebar; back again. the draft survives. a live drawer keeps its half.
-6. **keys.** nothing typed reaches the wrong owner: a draft is intact after `ctrl+]`, a full cycle and enter; revealing a family count gives the list the keys and enter on the shown row returns them; the keys row is present in every modal and its model label still opens the picker.
+6. **keys.** nothing typed reaches the wrong owner: a draft is intact after `ctrl+]`, a full cycle and enter; revealing a family count gives the list the keys and enter on the shown row returns them; the keys row is present in every modal and the composer's model label opens the picker.
 7. **status.** a chat's question and failure span the full window width.
 8. **standalone.** `skid enter` on a chat at 200 columns draws the chat alone.
 
@@ -174,7 +174,7 @@ each superseded doc is amended in the cut that makes it false: pane navigation a
 
 **refactor, then delete.** use the single tenant of cut 6, then remove the journeys after green. these greps reach zero: `familyShelf`, `shelf(X|Y|Rows|First)`, the chat's `git*` lane fields, `navShelf|navCitation`, and `terminalLent`. kept: the model and one table-driven fit test with no i/o.
 
-**evidence.** run on `macbook` with dev-server's `scripts/rehearse-worktree`. store captures outside scratch, reopen and hash them, report check and cleanup separately.
+**evidence.** keep the captured frames.
 
 the model evidence is in `~/.local/state/dev-server/evidence/desktop-frame-model-11aab3a1` on macbook. the baseline structural red is in `desktop-frame-baseline-8af510ab-r5`. code revision `eb5d3d46` passed the session ui and compositor tests and `scripts/check verify all` in `desktop-frame-check-eb5d3d46`. its check log and receipt were reopened and hashed, and the detached checkout was removed. the retained fit test checks the seven-row selection floor and cell boundaries at 109, 110, 161, 162 and 200 columns.
 
