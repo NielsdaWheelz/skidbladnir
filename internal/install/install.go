@@ -521,11 +521,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		completed = "terminal service replaced and ready; gateway stopped"
 	}
 
+	releaseRouter := filepath.Join(payload, "providers", "skid-agent-launch")
 	if lifecycleMigration {
 		// A stopped predecessor has no protocol for invalidating delayed
 		// admissions. Keep it offline on any uncertain conversion result.
 		reopenGateway = false
-		publishing, convertErr := i.convertSessionLifecycle(ctx, restartConfig.config)
+		config := restartConfig.config
+		config.LaunchRouter = releaseRouter
+		publishing, convertErr := i.convertSessionLifecycle(ctx, config)
 		if publishing {
 			completed = "session lifecycle authority publication started"
 		}
@@ -535,7 +538,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		completed = "session lifecycle authority published · existing runtimes preserved"
 	}
 	if recoveryUpgrade || recoveryFenced {
-		publishing, convertErr := i.convertRecoverySessions(ctx)
+		publishing, convertErr := i.convertRecoverySessions(ctx, releaseRouter)
 		if publishing {
 			reopenGateway = false
 			completed = "session recovery authority publication started"
@@ -661,9 +664,14 @@ func validate(ctx context.Context, payload, version, sourceSHA string) (releaseM
 	if err != nil || string(output) != manifest.Version+" "+manifest.SourceSHA+"\n" {
 		return manifest, errors.New("release executable identity check failed")
 	}
-	router, err := os.Stat(filepath.Join(payload, "providers", "skid-agent-launch"))
-	if err != nil || !router.Mode().IsRegular() || router.Mode().Perm() != 0755 {
+	router := filepath.Join(payload, "providers", "skid-agent-launch")
+	info, err := os.Stat(router)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0755 {
 		return manifest, errors.New("release provider launcher is missing or not executable")
+	}
+	pin, err := os.Stat(filepath.Join(filepath.Dir(router), "codex-receiver.sha256"))
+	if err != nil || !pin.Mode().IsRegular() || pin.Mode().Perm() != 0644 || sessions.CodexReceiverPin(router) == "" {
+		return manifest, errors.New("signed release is missing its qualified Codex receiver digest")
 	}
 	worker := filepath.Join(payload, "managed", "bin", "skid-managed-worker")
 	if err := runtimeIdentity(ctx, worker, managedworker.ExecutionBackend, "--managed-execution"); err != nil {

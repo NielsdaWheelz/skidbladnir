@@ -54,8 +54,8 @@ func parseCodexReceiver(data []byte, launch string, pid processinfo.PID) (codexR
 	return view, nil
 }
 
-// The qualified digest ships next to the router in the signed host release.
-func codexReceiverPin(router string) string {
+// CodexReceiverPin reads the qualified digest shipped next to the signed release router.
+func CodexReceiverPin(router string) string {
 	if !filepath.IsAbs(router) {
 		return ""
 	}

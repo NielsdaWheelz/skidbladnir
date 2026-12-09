@@ -11,7 +11,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func (i *installer) convertRecoverySessions(ctx context.Context) (bool, error) {
+func (i *installer) convertRecoverySessions(ctx context.Context, releaseRouter string) (bool, error) {
 	return i.withOfflineLifecycle(ctx, func(ctx context.Context) (bool, error) {
 		old, err := fleet.ReadRecoveryAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle"))
 		if err != nil {
@@ -24,6 +24,9 @@ func (i *installer) convertRecoverySessions(ctx context.Context) (bool, error) {
 		if old.Local.Machine != settings.config.Machine.String() {
 			return old.Fenced, errors.New("the published host changed before recovery conversion")
 		}
+		// Current still names the outgoing release while this read-only
+		// census builds the new authority.
+		settings.config.LaunchRouter = releaseRouter
 		manager, err := sessions.New(settings.config)
 		if err != nil {
 			return old.Fenced, err

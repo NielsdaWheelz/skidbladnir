@@ -57,7 +57,7 @@ func New(config Config) (*Manager, error) {
 		titleHost:          api.NewUUID(),
 		workerExecutable:   config.WorkerExecutable,
 		launchRouter:       config.LaunchRouter,
-		codexReceiverImage: codexReceiverPin(config.LaunchRouter),
+		codexReceiverImage: CodexReceiverPin(config.LaunchRouter),
 		tmux:               tmux,
 		workdir:            config.Workdir,
 		mutations:          make(chan struct{}, 1),
