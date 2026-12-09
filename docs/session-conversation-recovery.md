@@ -31,6 +31,8 @@ for automatic managed antigravity recovery, the owner accepts the same account b
 
 add one strict sqlite `recovery_session` row per logical session. store the stable uuid, unique current-instance reference when present, row and observation revisions, observation time, tagged intent. link the existing birth/settings record or retain verified equivalent manual settings. layout and logical family membership address stable session ids. linked windows share the same id. keep existing operation/admission/close receipts bound to their original instance generations. operations and receipts stay in the existing operation store.
 
+each parent edge and child backlink names a stable session address and the same edge revision. the owners resolve both ends before a close or move and freeze the current runtime targets in that operation. a pending member keeps its place in the family and blocks dependent changes. during conversion both owners must attest to the same original edge. the [family model](models/RecoveryStableGroup.tla) checks replacement while a close is in flight.
+
 | intent | required payload |
 | --- | --- |
 | closed | close decision and separate exit receipt |
