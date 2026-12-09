@@ -45,7 +45,6 @@ internal fun SessionCard(
     val context = machine.executionContext(session, session)
     val terminalMachine = machine.machine.label.text
     val status = visibleSession.status
-    val availability = sessionAvailabilityContent(machine)
     val profile = context.profile
     val directory = context.cwd
     val host = context.remotePlace?.let { "$it · terminal on $terminalMachine" } ?: terminalMachine
@@ -59,7 +58,6 @@ internal fun SessionCard(
                     .clickable(
                         interactionSource = null,
                         indication = AngularIndication(NidavellirShapes.Card),
-                        enabled = machine.canMutate,
                         onClick = onOpen,
                     )
                     .padding(horizontal = 8.dp, vertical = CardVerticalPadding),
@@ -128,7 +126,6 @@ internal fun SessionCard(
                 session.openNotice?.let { CardFact(it, Muted) }
                 parentNotice?.let { CardFact(it, Muted) }
                 if (contextOnly) CardFact("parent of a session in this view", Muted)
-                availability?.let { CardFact(it.message, noticeToneColor(it.tone)) }
                 status.secondary?.let { CardFact(it, Muted) }
                 session.objective?.let {
                     Text(

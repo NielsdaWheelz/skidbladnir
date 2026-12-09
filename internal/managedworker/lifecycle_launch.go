@@ -29,9 +29,9 @@ func ObserveBirth(ctx context.Context, socket string, pid process.PID, start pro
 	return witness, err
 }
 
-// v0.39's ordinary session handshake is sufficient during a gated adoption
-// when its account and generation journal also match this kernel peer.
-func LegacyBirthHandshake(ctx context.Context, socket string, pid process.PID, start process.StartIdentity) (ReviewComposition, error) {
+// BoundSessionHandshake reads the active conversation, editor epoch and
+// working directory from the exact process that owns this socket.
+func BoundSessionHandshake(ctx context.Context, socket string, pid process.PID, start process.StartIdentity) (ReviewComposition, error) {
 	if pid <= 0 || start == "" {
 		return ReviewComposition{}, process.ErrForegroundMismatch
 	}

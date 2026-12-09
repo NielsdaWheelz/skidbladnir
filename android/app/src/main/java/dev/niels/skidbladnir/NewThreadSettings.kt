@@ -167,15 +167,16 @@ private fun PreferenceEditor(
                 ClaudeCompactionSetting(handle, profile, controller.reviewGateway, editable)
             } else Text("Summary window · update host to edit", color = Muted)
         }
-        var models by remember(choice.profile, choice.account) { mutableStateOf<List<String>>(emptyList()) }
-        var catalogueProblem by remember(choice.profile, choice.account) { mutableStateOf<String?>(null) }
+        var models by remember(handle, choice.profile, choice.account) { mutableStateOf<List<String>>(emptyList()) }
+        var catalogueNotice by remember(handle, choice.profile, choice.account) { mutableStateOf<String?>("Reading model suggestions…") }
         LaunchedEffect(handle, choice.profile, choice.account) {
             try {
                 models = controller.reviewGateway.models(handle, choice.profile, choice.account)
+                catalogueNotice = if (models.isEmpty()) "No model suggestions." else null
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                catalogueProblem = failure.message ?: "Model catalogue unavailable."
+                catalogueNotice = failure.message ?: "Model catalogue unavailable."
             }
         }
         fun selectModel(name: String) {
@@ -201,7 +202,7 @@ private fun PreferenceEditor(
             OutlinedTextField(value = choice.model, onValueChange = ::selectModel,
                 label = { Text("Native model name") }, singleLine = true, enabled = editable, modifier = Modifier.fillMaxWidth())
         }
-        catalogueProblem?.let { Text(it, color = Muted) }
+        catalogueNotice?.let { Text(it, color = Muted) }
         OutlinedTextField(value = choice.effort, onValueChange = { selection = choice.copy(effort = it) },
             modifier = Modifier.fillMaxWidth(), label = { Text("Reasoning effort") }, placeholder = { Text("Provider default") },
             singleLine = true, enabled = editable)

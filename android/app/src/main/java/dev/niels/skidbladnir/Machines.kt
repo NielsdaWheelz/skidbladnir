@@ -2,6 +2,7 @@ package dev.niels.skidbladnir
 
 import java.util.Locale
 import java.io.IOException
+import java.time.Instant
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -69,10 +70,23 @@ internal data class MachineState(
     val inventory: InventoryState,
     val pressure: PressureState,
     val remoteContexts: Map<String, ExecutionContext.Remote> = emptyMap(),
+    val receivedAt: Instant? = null,
 ) {
     val canMutate: Boolean get() = when (access) {
         MachineAccess.Ready -> inventory is InventoryState.Fresh
         MachineAccess.AuthRequired, MachineAccess.IdentityChanged -> false
+    }
+
+    // Opening a retained row requires an exact v2 binding and the store that supplied it.
+    fun observedVisit(target: SessionTarget): SessionTarget? {
+        if (access != MachineAccess.Ready || target.machineHandle != machine.handle || target.session.openNotice != null) return null
+        val snapshot = inventory.lastSnapshot() ?: return null
+        val authority = snapshot.lifecycleAuthority ?: return null
+        val live = target.lifecycleTarget() ?: return null
+        if (live.address.host != authority.host || live.address.enrollment != authority.enrollment ||
+            target.visitStore != null && target.visitStore != authority.storeIncarnation) return null
+        val session = inventory.observedSession(target.session) ?: return null
+        return SessionTarget(machine.handle, session, authority.storeIncarnation).takeIf { it.lifecycleTarget() == live }
     }
 
     fun inventoryFailed(cause: GatewayFailure): MachineState = copy(inventory = inventory.downgraded(cause))
@@ -128,8 +142,8 @@ internal class MachineLanes {
     operator fun get(handle: MachineHandle): MachineLane = lanes.getOrPut(handle, ::MachineLane)
 }
 
-/** Queued means the active read must be followed by one awaited read. */
-private enum class InventoryRead(val awaited: Boolean) { Idle(false), Periodic(false), Awaited(true), Queued(true) }
+/** A watch hint or an explicit refresh during a read owes one successor. Only explicit refreshes show progress. */
+private enum class InventoryRead(val awaited: Boolean) { Idle(false), Periodic(false), Awaited(true), QueuedPassive(false), Queued(true) }
 
 /** One foreground span's polling of one credential; cancelling [scope] drops every read and completion it owns. */
 private class Poll(val credential: MachineCredential, val scope: CoroutineScope) {
@@ -138,6 +152,8 @@ private class Poll(val credential: MachineCredential, val scope: CoroutineScope)
     var contexts: Job? = null
     var currentRevision: LifecycleCurrentRevision? = null
     var currentSubscription = 0L
+    var retry: Job? = null
+    var backoff = CADENCE_MILLIS
 }
 
 /**
@@ -315,18 +331,24 @@ internal class Machines(
             else -> return false
         }
         beforeDrop?.invoke(api)
+        clearObservation(handle, access, api)
+        return true
+    }
+
+    private fun clearObservation(handle: MachineHandle, access: MachineAccess, failure: GatewayFailure.Api) {
         stopPoll(handle)
         update(handle) {
-            it.copy(access = access, inventory = it.inventory.downgraded(failure), pressure = it.pressure.copy(failed = true))
+            MachineState(it.machine, access, InventoryState.Unreachable(failure), PressureState(failed = true))
         }
-        listener.accessLost(handle, api)
-        return true
+        listener.accessLost(handle, failure)
     }
 
     /** A definite rejection: the reserved mutation changed nothing. */
     fun settle(handle: MachineHandle) = update(handle) { machine ->
         val inventory = machine.inventory as? InventoryState.Superseded ?: return@update machine
-        machine.copy(inventory = InventoryState.Fresh(inventory.snapshot))
+        if (polls[handle]?.currentRevision?.epoch == inventory.snapshot.lifecycleRevision?.epoch)
+            machine.copy(inventory = InventoryState.Fresh(inventory.snapshot))
+        else machine
     }
 
     fun settleMetadata(handle: MachineHandle, fence: Long) {
@@ -334,9 +356,10 @@ internal class Machines(
         metadataFences.remove(handle)
         update(handle) { machine ->
             val inventory = machine.inventory
-            if (inventory is InventoryState.Superseded && inventory.requiredMutationFence == fence) {
-                machine.copy(inventory = InventoryState.Fresh(inventory.snapshot))
-            } else machine
+            if (inventory is InventoryState.Superseded && inventory.requiredMutationFence == fence &&
+                polls[handle]?.currentRevision?.epoch == inventory.snapshot.lifecycleRevision?.epoch
+            ) machine.copy(inventory = InventoryState.Fresh(inventory.snapshot))
+            else machine
         }
     }
 
@@ -374,21 +397,30 @@ internal class Machines(
         val poll = Poll(credential, CoroutineScope(span.coroutineContext + Job(span.coroutineContext.job)))
         polls[handle] = poll
         poll.scope.launch {
+            var backoff = CADENCE_MILLIS
             while (true) {
                 try {
                     GatewayClient.watchLifecycleCurrent(credential).collect { revision ->
-                        if (poll.currentRevision?.epoch != revision.epoch) poll.currentSubscription++
+                        backoff = CADENCE_MILLIS
+                        val previous = poll.currentRevision
+                        if (previous?.epoch != revision.epoch) poll.currentSubscription++
                         poll.currentRevision = revision
-                        requestRead(poll, awaited = true)
+                        val fresh = states[handle]?.inventory as? InventoryState.Fresh
+                        if (fresh != null && fresh.snapshot.lifecycleRevision?.epoch != revision.epoch) {
+                            update(handle) { it.copy(inventory = InventoryState.Superseded(fresh.snapshot, lanes[handle].completed)) }
+                        }
+                        if (previous?.epoch != revision.epoch || poll.retry?.isActive != true) requestRead(poll, awaited = false)
                     }
-                } catch (_: IOException) {
+                } catch (e: IOException) {
                     currentCoroutineContext().ensureActive()
+                    val failure = (e as? WatchFailure)?.failure ?: GatewayFailure.Transport
+                    if (accessFailure(handle, failure)) return@launch
                     poll.currentSubscription++
                     poll.currentRevision = null
-                    fail(handle, GatewayFailure.Transport)
-                    listener.changed()
+                    fail(handle, failure)
                 }
-                delay(CADENCE_MILLIS)
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(30_000L)
             }
         }
         poll.scope.launch {
@@ -404,19 +436,36 @@ internal class Machines(
         metadataFences.remove(handle)
     }
 
-    /** Cadence ticks drop during a read. Any number of explicit refreshes queue one trailing read. */
+    /** Coalesce watch hints and explicit refreshes into a single trailing read. */
     private fun requestRead(poll: Poll, awaited: Boolean) {
         if (poll.read != InventoryRead.Idle) {
-            if (awaited) poll.read = InventoryRead.Queued
+            poll.read = if (awaited || poll.read.awaited) InventoryRead.Queued else InventoryRead.QueuedPassive
             return
         }
         poll.read = if (awaited) InventoryRead.Awaited else InventoryRead.Periodic
         poll.scope.launch {
             listener.inventoryReadStarting()
-            readInLane(poll)
-            val queued = poll.read == InventoryRead.Queued
+            val subscription = poll.currentSubscription
+            val prior = states[poll.credential.machine.handle]?.inventory?.lastSnapshot()?.lifecycleRevision
+            val result = readInLane(poll)
+            poll.retry?.cancel()
+            val version = (result as? GatewayResult.Success)?.value?.lifecycleRevision
+            val pending = poll.currentRevision
+            val behind = pending != null && version != null && version.epoch == pending.epoch && version.revision < pending.revision
+            val replaced = pending != null && subscription != poll.currentSubscription
+            val retryLater = pending != null && !replaced && (result is GatewayResult.Failure || behind && version == prior)
+            if (retryLater) {
+                val wait = poll.backoff
+                poll.backoff = (wait * 2).coerceAtMost(30_000L)
+                poll.retry = poll.scope.launch {
+                    delay(wait)
+                    if (poll.currentRevision != null) requestRead(poll, awaited = false)
+                }
+            } else if (result is GatewayResult.Success) poll.backoff = CADENCE_MILLIS
+            val finished = poll.read
             poll.read = InventoryRead.Idle
-            if (queued) requestRead(poll, awaited = true)
+            if (finished == InventoryRead.Queued || !retryLater && (finished == InventoryRead.QueuedPassive || behind || replaced))
+                requestRead(poll, awaited = finished.awaited)
             listener.changed()
         }
     }
@@ -431,19 +480,30 @@ internal class Machines(
             val (fence, result) = lane.mutex.withLock { lane.completed to GatewayClient.readLifecycleCurrent(poll.credential) }
             currentCoroutineContext().ensureActive()
             // Access belongs to the live credential even if this inventory predates a close.
-            when (result) {
-                is GatewayResult.Failure -> accessFailure(handle, result.failure)
-                is GatewayResult.Success -> if (result.value.machine.handle != handle) accessFailure(handle, identityMismatch())
-            }
-            currentCoroutineContext().ensureActive()
             if (subscription != poll.currentSubscription) return GatewayResult.Failure(GatewayFailure.Transport)
-            if (closeFence != lane.closeFence) continue
             val newest = poll.currentRevision
             if (result is GatewayResult.Success && newest != null) {
                 val version = result.value.lifecycleRevision ?: return GatewayResult.Failure(GatewayFailure.Transport)
                 if (version.epoch != newest.epoch) return GatewayResult.Failure(GatewayFailure.Transport)
-                if (version.revision < newest.revision) continue
+                val prior = states[handle]?.inventory?.lastSnapshot()?.lifecycleRevision
+                if (prior != null && prior.epoch == version.epoch && version.revision < prior.revision)
+                    return GatewayResult.Failure(GatewayFailure.Transport)
             }
+            when (result) {
+                is GatewayResult.Failure -> accessFailure(handle, result.failure)
+                is GatewayResult.Success -> {
+                    val previous = states[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
+                    val current = result.value.lifecycleAuthority
+                    if (result.value.machine.handle != handle || previous != null && previous.enrollment != current?.enrollment)
+                        accessFailure(handle, identityMismatch())
+                    else if (previous != null && previous.storeIncarnation != current?.storeIncarnation) {
+                        clearObservation(handle, MachineAccess.Ready, gatewayApiFailure("SessionStoreChanged", "session store changed · refreshing sessions"))
+                        startPoll(poll.credential)
+                    }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            if (closeFence != lane.closeFence) continue
             applyRead(handle, fence, result)
             currentCoroutineContext().ensureActive()
             return result
@@ -466,7 +526,7 @@ internal class Machines(
                 val response = result.value
                 states[handle] = machine.copy(
                     access = MachineAccess.Ready,
-                    inventory = InventoryState.Fresh(response),
+                    inventory = InventoryState.Fresh(response), receivedAt = Instant.now(),
                     remoteContexts = carried(machine.remoteContexts, inventory.lastSnapshot(), response),
                 )
                 metadataFences[handle]?.let { if (fence >= it) metadataFences.remove(handle) }

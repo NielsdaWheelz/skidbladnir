@@ -3,6 +3,7 @@ package sessionui
 import (
 	"context"
 	"slices"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -15,13 +16,15 @@ type inventoryLane struct {
 	lane
 	contextRead      lane
 	settled, writing bool
+	route, epoch     string
+	retryAt          time.Time
+	backoff          time.Duration
 	watch            *currentWatch
 	// Exact lifetimes that read ready before the host or hub was fenced.
 	ready map[api.SessionRef]bool
 }
 
 type currentWatch struct {
-	route  string
 	ctx    context.Context
 	cancel context.CancelFunc
 	stream *fleetclient.CurrentWatch
@@ -45,6 +48,20 @@ func (m *model) peerIndex(machine string) int {
 	return slices.IndexFunc(m.peers, func(peer fleetclient.Peer) bool { return peer.Machine == machine })
 }
 
+// retainedAuthority lets an explicit gesture ask the host to admit an exact
+// operation. The retained observation never qualifies a status or a legacy verb.
+func (m *model) retainedAuthority(machine string) *api.HostCapabilities {
+	i := m.peerIndex(machine)
+	if i < 0 || i >= len(m.inventoryLanes) || m.client == nil {
+		return nil
+	}
+	peer, lane := m.peers[i], m.inventoryLanes[i]
+	if peer.OK || peer.Error == nil || accessRejected(peer.Error) || peer.Error.Code == "LifecycleProtocolMismatch" || peer.Current == nil || peer.LifecycleAuthority == nil || lane == nil || lane.writing || lane.route != m.client.CurrentRoute(machine) || lane.epoch != peer.Current.Epoch {
+		return nil
+	}
+	return peer.LifecycleAuthority
+}
+
 // Ordinary ticks skip occupied lanes. Manual refresh keeps one successor.
 func (m *model) refresh(manual bool) tea.Cmd {
 	if !m.observing() {
@@ -66,25 +83,41 @@ func (m *model) refreshInventory(index int, manual bool) tea.Cmd {
 	owner := m.inventoryLanes[index]
 	client, machine := m.client, m.peers[index].Machine
 	route := client.CurrentRoute(machine)
-	if owner.watch == nil || owner.watch.route != route {
+	peer := &m.peers[index]
+	if owner.route != route {
 		if owner.watch != nil {
 			owner.watch.cancel()
-			m.fenceInventory(index)
 		}
+		m.fenceInventory(index)
+		*peer = fleetclient.Peer{Label: peer.Label, Machine: machine}
+		owner = &inventoryLane{route: route}
+		m.inventoryLanes[index] = owner
+		m.afterInventory(machine)
+	}
+	if accessRejected(peer.Error) || !manual && m.now.Before(owner.retryAt) {
+		return nil
+	}
+	if owner.watch == nil {
 		ctx, cancel := context.WithCancel(m.ctx)
-		owner.watch = &currentWatch{route: route, ctx: ctx, cancel: cancel}
+		owner.watch = &currentWatch{ctx: ctx, cancel: cancel}
 		return readCurrentWatch(client, machine, owner)
 	}
-	if owner.watch.seen.Epoch == "" || owner.settled && !manual {
+	if owner.watch.seen.Epoch == "" || owner.settled && !manual && peer.OK && !owner.trailing {
 		return nil
 	}
 	if owner.writing { // a mutation owns this peer until refreshMutation
 		owner.trailing = owner.trailing || manual
 		return nil
 	}
+	seen := owner.watch.seen
 	return owner.read(m.ctx, manual, func(ctx context.Context, generation uint64) tea.Msg {
-		return inventoryMsg{owner: owner, generation: generation, result: client.CurrentPeer(ctx, machine)}
+		return inventoryMsg{seen: seen, owner: owner, generation: generation, result: client.CurrentPeer(ctx, machine)}
 	})
+}
+
+func (owner *inventoryLane) retry(now time.Time) {
+	owner.backoff = min(30*time.Second, max(5*time.Second, owner.backoff*2))
+	owner.retryAt = now.Add(owner.backoff)
 }
 
 func readCurrentWatch(client *fleetclient.Client, machine string, owner *inventoryLane) tea.Cmd {
@@ -114,23 +147,36 @@ func (m *model) acceptCurrentWatch(message currentWatchMsg) tea.Cmd {
 		return nil
 	}
 	watch, peer := owner.watch, &m.peers[index]
+	if owner.route != m.client.CurrentRoute(peer.Machine) {
+		return m.refreshInventory(index, false)
+	}
 	if message.err != nil {
 		watch.cancel()
 		owner.watch = nil
-		m.fenceInventory(index)
-		peer.OK = false
+		m.checkInventory(index)
 		failure, _ := message.err.(*fleetclient.Failure)
 		if failure == nil {
 			failure = fleetclient.Failed("unavailable", "not_sent").Error
 		}
 		peer.Error = failure
+		m.invalidateAccess(peer.Machine, failure)
+		owner.settled = true
+		owner.retry(m.now)
 		m.afterInventory(peer.Machine)
 		return nil
 	}
+	owner.epoch = message.revision.Epoch
+	previousHint := watch.seen
 	watch.stream, watch.seen = message.stream, message.revision
 	var refresh tea.Cmd
 	if !peer.OK || peer.Current == nil || peer.Current.Epoch != message.revision.Epoch || peer.Current.Revision < message.revision.Revision {
-		refresh = m.refreshInventory(index, true)
+		if peer.OK && peer.Current != nil && peer.Current.Epoch != message.revision.Epoch {
+			m.checkInventory(index)
+			m.rebuildFromPeers()
+		}
+		if previousHint.Epoch != message.revision.Epoch || !m.now.Before(owner.retryAt) {
+			refresh = m.refreshInventory(index, true)
+		}
 	}
 	return tea.Batch(refresh, readCurrentWatch(m.client, peer.Machine, owner))
 }
@@ -145,16 +191,13 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if !landed {
 		return nil
 	}
+	if owner.route != m.client.CurrentRoute(m.peers[index].Machine) {
+		return m.refreshInventory(index, false)
+	}
 	if current && m.observing() {
-		if message.result.OK && owner.watch != nil {
-			received := message.result.Value.(fleetclient.Peer)
-			seen := owner.watch.seen
-			if received.Current.Epoch != seen.Epoch {
-				return nil // a reconnect starts a fresh subscription and snapshot
-			}
-			if received.Current.Revision < seen.Revision {
-				return m.refreshInventory(index, true)
-			}
+		// A late page from a different watch epoch cannot supply this subscription.
+		if owner.watch != nil && message.seen.Epoch != "" && message.seen.Epoch != owner.watch.seen.Epoch {
+			return m.refreshInventory(index, true)
 		}
 		machine := m.peers[index].Machine
 		owner.settled = true
@@ -163,6 +206,36 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			received := message.result.Value.(fleetclient.Peer)
 			received.Label = m.peers[index].Label
 			previous := m.peers[index]
+			if owner.watch != nil {
+				seen := owner.watch.seen
+				prior := previous.Current
+				page := *received.Current
+				if page.Epoch != seen.Epoch || prior != nil && prior.Epoch == page.Epoch && prior.Revision > page.Revision {
+					owner.trailing = true
+					owner.retry(m.now)
+					return nil
+				}
+				// A hint can advance during every read. Publish coherent progress and owe
+				// one successor. Bound retries if the host keeps returning the same page.
+				if page.Revision < seen.Revision {
+					owner.trailing = true
+				}
+				if page.Revision < seen.Revision && prior != nil && *prior == page {
+					owner.retry(m.now)
+				} else {
+					owner.backoff, owner.retryAt = 0, time.Time{}
+				}
+			}
+			if prev := previous.LifecycleAuthority; prev != nil {
+				if prev.Enrollment != received.LifecycleAuthority.Enrollment {
+					m.clearHostObservation(index, fleetclient.Failed("MachineIdentityMismatch", "not_sent").Error)
+					return nil
+				}
+				if prev.StoreIncarnation != received.LifecycleAuthority.StoreIncarnation {
+					m.clearHostObservation(index, fleetclient.Failed("SessionStoreChanged", "not_sent").Error)
+					return m.refreshInventory(index, true)
+				}
+			}
 			for i := range received.Sessions {
 				session := &received.Sessions[i]
 				if m.rail.client == nil || session.Connection == nil {
@@ -180,14 +253,17 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.checkoutAfterInventory(previous, received)
 			m.reconcileCloses(received)
 			m.peers[index] = received
+			owner.ready = nil
 		} else {
+			m.checkInventory(index)
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
 			m.forgetContext(index)
+			m.invalidateAccess(machine, message.result.Error)
+			owner.retry(m.now)
 		}
 		if p := m.chat(); p != nil {
 			p.observeInventoryCWD(m.peers[index])
 		}
-		owner.ready = nil
 		m.afterInventory(machine)
 	}
 	var trailing tea.Cmd
@@ -207,10 +283,14 @@ func (m *model) rebuildFromPeers() {
 }
 
 func (m *model) afterInventory(machine string) {
+	m.syncReaderVisits(machine)
 	m.retireSavedMachine(machine)
 	m.rebuildFromPeers()
 	observed := fleetclient.ObservedGroups(m.peers)
 	if m.fold.kind == foldDraft {
+		if machine == m.form.machine.Handle && m.form.reviewed == nil {
+			m.pinDraftHost()
+		}
 		m.form.createForm = m.form.refreshPick(m.createWorld())
 	}
 	m.reconcileMetadata(machine, observed)
@@ -278,6 +358,7 @@ func (m *model) checkInventory(index int) {
 		}
 		m.inventoryLanes[index].ready = ready
 		peer.OK = false
+		m.syncReaderVisits(peer.Machine)
 	}
 	m.fenceInventory(index)
 }
@@ -345,6 +426,7 @@ func (m *model) reconcileFleet() bool {
 	m.peers, m.inventoryLanes = peers, inventories
 	m.uncertainInterrupts = slices.DeleteFunc(m.uncertainInterrupts, func(issue statusIssue) bool { return m.peerIndex(issue.machine) < 0 })
 	for _, peer := range previous {
+		m.syncReaderVisits(peer.Machine)
 		m.retireSavedMachine(peer.Machine)
 	}
 	m.rebuildFromPeers()

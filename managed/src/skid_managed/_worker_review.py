@@ -571,6 +571,8 @@ class ReviewInputs:
             entry.update(action_id=action, request_digest=digest, epoch=request["epoch"])
         if request.get("op") == "review-input":
             entry["input_mode"] = request["mode"]
+            if "expected_workspace" in request:
+                entry["expected_workspace"] = request["expected_workspace"]
             if kind := request.get("orchestration_mode"):
                 entry["orchestration_mode"] = kind
                 if provenance := request.get("orchestration_provenance"):

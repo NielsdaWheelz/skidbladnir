@@ -24,6 +24,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	ExpectedWorkspace        string                        `json:"expected_workspace,omitempty"`
 	OrchestrationTaskReturn  bool                          `json:"orchestration_task_return,omitempty"`
 	OrchestrationNotice      bool                          `json:"orchestration_notice,omitempty"`
 	OrchestrationStop        bool                          `json:"orchestration_stop,omitempty"`

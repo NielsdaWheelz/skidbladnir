@@ -18,6 +18,33 @@ func (s *Store) Writer(ctx context.Context, id api.InstanceID) (api.ReviewConver
 	return c, err
 }
 
+// ModelWriters selects active claims in stable order. Converted rows may have
+// a profile recorded here; the immutable runtime birth confirms it in all cases.
+func (s *Store) ModelWriters(ctx context.Context, provider, account, profile string) ([]api.LiveTarget, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.binding FROM writer_claim w
+		JOIN instance i ON i.id=w.instance AND i.account=w.account AND i.conversation=w.conversation
+		WHERE w.provider=? AND w.account=? AND i.kind='managed' AND i.phase='active'
+		AND (i.profile='' OR i.profile=?) ORDER BY i.id`, provider, account, profile)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var targets []api.LiveTarget
+	for rows.Next() {
+		var id api.InstanceID
+		var encoded []byte
+		if err := rows.Scan(&id, &encoded); err != nil {
+			return nil, err
+		}
+		binding, err := api.DecodeSessionBinding(encoded)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, api.LiveTarget{Address: api.LiveAddress{Host: s.host, Enrollment: s.enrollment, Instance: id}, Binding: binding})
+	}
+	return targets, rows.Err()
+}
+
 // RequireRetiredAppWriter fences fresh saved-history changes against current
 // or unresolved writer custody. The caller holds the host's launch mutex;
 // a later reservation must recheck the saved visit under that same mutex

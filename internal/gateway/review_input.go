@@ -221,6 +221,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		}
 	}
 	request := managedworker.Request{
+		ExpectedWorkspace: input.ExpectedWorkspace,
 		Author:            input.Author,
 		MessageQuestionID: input.MessageQuestionID, MCPAppSource: input.MCPAppSource,
 		OutputSchema: input.OutputSchema, Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: refs,

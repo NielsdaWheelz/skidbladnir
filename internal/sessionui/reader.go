@@ -39,6 +39,15 @@ func (m *model) reader(ref fleetclient.Reference, name, cwd, profile string) *pa
 	p := m.managedViews[ref]
 	if p == nil {
 		p = openPassageView(m.ctx, m.client, ref, name)
+		i := m.peerIndex(ref.Machine)
+		if row := m.rowForReference(ref); row != nil && i < len(m.inventoryLanes) && m.inventoryLanes[i] != nil {
+			live, managed := row.Session.ManagedLiveTarget()
+			caps := m.peers[i].LifecycleAuthority
+			if managed && live.Valid() && caps != nil {
+				p.ctx, p.visit = fleetclient.WithManagedVisit(p.ctx, live, caps.StoreIncarnation, m.inventoryLanes[i].route)
+				p.visit.SetCurrent(m.peers[i].OK)
+			}
+		}
 		p.browser, p.ground, p.triage = m, &m.ground, &m.triage
 		p.readLocal()
 		p.cwd, p.inventoryCWD = cwd, cwd
@@ -51,6 +60,59 @@ func (m *model) reader(ref fleetclient.Reference, name, cwd, profile string) *pa
 	return p
 }
 
+func (p *passageView) legacyActionsAllowed() bool {
+	return p.visit == nil || p.visit.IsCurrent() && p.client.CurrentRoute(p.ref.Machine) == p.visit.Route
+}
+
+func (p *passageView) closedVisit() bool {
+	return p.ctx != nil && p.ctx.Err() != nil || p.visit != nil && p.client.CurrentRoute(p.ref.Machine) != p.visit.Route
+}
+
+func (m *model) retireReader(p *passageView) {
+	if p == m.chat() {
+		m.hideReader()
+	} else if open := m.rail.waitingReader; open != nil && open.reader == p {
+		m.cancelReaderOpen()
+	}
+	if p.visit != nil {
+		p.visit.SetCurrent(false)
+	}
+	p.closeHostTerminal()
+	p.cancel()
+	delete(m.managedViews, p.ref)
+}
+
+// Only a current row with the same route, store and binding can promote a
+// retained reader. A confirmed change ends the old visit, including its cache.
+func (m *model) syncReaderVisits(machine string) {
+	i := m.peerIndex(machine)
+	for ref, p := range m.managedViews {
+		visit := p.visit
+		if ref.Machine != machine || visit == nil {
+			continue
+		}
+		if i < 0 || m.client.CurrentRoute(machine) != visit.Route || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.StoreIncarnation != visit.Store || m.peers[i].LifecycleAuthority.Enrollment != visit.Target.Address.Enrollment {
+			m.retireReader(p)
+			continue
+		}
+		if !m.peers[i].OK {
+			visit.SetCurrent(false)
+			p.visitStore = visit.Store
+			p.sendAfterEdit = nil
+			continue
+		}
+		row := m.rowForReference(ref)
+		if row != nil {
+			if live, ok := row.Session.ManagedLiveTarget(); ok && live == visit.Target {
+				visit.SetCurrent(true)
+				p.visitStore = ""
+				continue
+			}
+		}
+		m.retireReader(p)
+	}
+}
+
 func (p *passageView) tabTarget() browserRowKey {
 	return browserRowKey{kind: browserSession, ref: p.ref, actor: p.tabWriter}
 }
@@ -61,12 +123,10 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 	s := row.Session
 	ref := s.Ref.Reference
 	writer := sessionBrowserRow(row).key.actor
-	if old := m.managedViews[ref]; old != nil && ref.ConversationID == "" && old.tabWriter != (api.PeerForeground{}) && old.tabWriter != writer {
+	if old := m.managedViews[ref]; old != nil && (ref.ConversationID == "" && old.tabWriter != (api.PeerForeground{}) && old.tabWriter != writer || old.visit == nil && m.retainedAuthority(ref.Machine) != nil) {
 		// A new foreground in the same pane starts with its own read. A late
 		// response to the old reader still carries its original recipient.
-		old.closeHostTerminal()
-		old.cancel()
-		delete(m.managedViews, ref)
+		m.retireReader(old)
 	}
 	profile := ""
 	if s.Agent != nil {
@@ -76,7 +136,12 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 	}
 	p := m.reader(ref, s.Name, s.CWD, profile)
 	if target, bound := s.ManagedLiveTarget(); bound {
-		if p.live == nil || *p.live != target {
+		store := p.visitStore
+		if caps := m.retainedAuthority(row.Machine); caps != nil {
+			store = caps.StoreIncarnation
+		}
+		if p.live == nil || *p.live != target || p.visitStore != store || m.retainedAuthority(row.Machine) != nil {
+			p.visitStore = store
 			p.live = &target
 			p.tabWriter = writer
 			p.latestReading, p.workCurrent = false, false
@@ -91,10 +156,20 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 }
 
 func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWorkVisit) tea.Cmd {
+	if !row.Available && !m.hostChecking(*row) {
+		if _, exact := row.Session.ManagedLiveTarget(); !exact || !m.rowVisitAllowed(*row) {
+			m.fail("writer changed · reopen from sessions")
+			return nil
+		}
+	}
 	p := m.readerForSession(row)
 	tab := number
 	if tab == 0 {
 		tab = m.currentTab()
+	}
+	if m.retainedAuthority(row.Machine) != nil && (p.visit == nil || p.visit.Route != m.client.CurrentRoute(row.Machine)) {
+		m.fail("writer changed · reopen from sessions")
+		return nil
 	}
 	if p == m.chat() {
 		m.listKeys = false
@@ -110,7 +185,11 @@ func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWo
 		}
 		return nil
 	}
-	return m.requestReader(readerOpen{reader: p, number: number, tab: tab, work: work})
+	open := readerOpen{reader: p, number: number, tab: tab, work: work}
+	if m.retainedAuthority(row.Machine) != nil {
+		open.route = m.client.CurrentRoute(row.Machine)
+	}
+	return m.requestReader(open)
 }
 
 func (p *passageView) visible() bool {
@@ -167,6 +246,10 @@ func (m *model) hideReader() {
 }
 
 func (m *model) resumeReader(p *passageView) tea.Cmd {
+	if p.closedVisit() {
+		m.refuse(listingChanged)
+		return nil
+	}
 	if m.rail.client != nil && p.ref.ConversationID == "" && p.tabWriter != (api.PeerForeground{}) {
 		if row := m.rowForReference(p.ref); row != nil && sessionBrowserRow(row).key != p.tabTarget() {
 			m.refuse("the selected writer changed")
@@ -251,6 +334,7 @@ func managedSession(s fleetclient.Session) bool {
 // A cold reader has no usable page yet. Keep its destination uncommitted
 // until the first normal review read succeeds.
 type readerOpen struct {
+	route       string // opening a retained row requires a new, store-bound host reply
 	operation   statusOperation
 	created     bool // the creation receipt can arrive before the next inventory
 	keepBack    bool // a provider switch replaces the writer within its existing history
@@ -278,7 +362,7 @@ func (m *model) requestReader(request readerOpen) tea.Cmd {
 
 func (m *model) attachReader(open *readerOpen, opening bool) tea.Cmd {
 	p := open.reader
-	ready := m.standalone || p.window.Conversation != nil
+	ready := open.route == "" && (m.standalone || p.window.Conversation != nil)
 	var retired tea.Cmd
 	if v := m.nativeVisit(); v != nil {
 		if !opening {
@@ -306,10 +390,20 @@ func (m *model) attachReader(open *readerOpen, opening bool) tea.Cmd {
 		return tea.Batch(retired, m.showReader(open))
 	}
 	m.rail.waitingReader = open
+	if open.route != "" {
+		request := pageRequest(p.ref, "conversation", nil, "")
+		request.Latest = true
+		p.latestReading = true
+		return tea.Batch(retired, p.readPage(passageLatest, request))
+	}
 	return tea.Batch(retired, p.read(passageLatest, "", nil))
 }
 
 func (m *model) showReader(open *readerOpen) tea.Cmd {
+	if open.reader.closedVisit() {
+		m.failPaneReader(open, listingChanged)
+		return nil
+	}
 	if m.navOpening == nil {
 		m.status.finish(open.operation, nil)
 	}
@@ -556,8 +650,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			event.parked, event.err = event.view.observeCurrentVisit(event.page)
 			message = event
 		}
-		if event.kind == passageLatest && event.view.window.Conversation == nil && event.view != p && !m.standalone {
-			open := m.rail.waitingReader
+		open := m.rail.waitingReader
+		scoped := open != nil && open.reader == event.view && open.route != ""
+		if event.kind == passageLatest && (scoped || event.view.window.Conversation == nil && !m.standalone) && event.view != p {
 			if open == nil || open.reader != event.view {
 				// The user left before this reader first opened.
 				event.view.latestReading = false
@@ -572,6 +667,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 				sameBinding = live && current == *event.live
 			}
 			switch {
+			case scoped && (open.route != m.client.CurrentRoute(event.view.ref.Machine) || row == nil || !m.rowVisitAllowed(*row)):
+				failure = listingChanged
 			case event.err != nil:
 				failure = reviewError(event.err)
 			case row == nil && !open.created || row != nil && (row.Session.Ref.Reference != event.view.ref || !canVisitManagedSession(row.Session) ||

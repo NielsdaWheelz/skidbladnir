@@ -278,7 +278,7 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 	if e != nil {
 		return unresolved("worker journal does not bind the selected provider, account and thread")
 	}
-	live, e := managedworker.LegacyBirthHandshake(ctx, w.Socket, w.PID, w.Start)
+	live, e := managedworker.BoundSessionHandshake(ctx, w.Socket, w.PID, w.Start)
 	if e != nil || live.Protocol != api.ManagedSessionProtocol || live.ExecutionBackend != managedworker.ExecutionBackend || live.Thread != w.Conversation.Thread || !api.ValidUUID(live.Epoch) {
 		return unresolved("exact unix peer has no compatible live conversation and epoch")
 	}

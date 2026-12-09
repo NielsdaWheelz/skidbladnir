@@ -178,8 +178,9 @@ func (m *model) liveActionKeys() []key {
 }
 
 type browserCheckoutRead struct {
-	row    browserRowKey
-	result fleetclient.Result
+	row       *browserRowKey
+	authority api.HostCapabilities
+	result    fleetclient.Result
 }
 
 func (m *model) runBrowserAction(id browserRowKey, action string) tea.Cmd {
@@ -196,17 +197,40 @@ func (m *model) runBrowserAction(id browserRowKey, action string) tea.Cmd {
 		return m.savedVisibility(row)
 	}
 	client, ctx := m.client, m.ctx
-	return func() tea.Msg { return browserCheckoutRead{id, client.Checkout(ctx, id.ref)} }
+	authority := m.checkoutAuthority(id.ref.Machine)
+	live, ok := row.owner.Session.ManagedLiveTarget()
+	if !ok {
+		term := row.owner.Session.BindRawTerminal(fleetclient.RawTerminalTarget{Reference: id.ref, Generation: id.id})
+		if term.Live != nil {
+			live = *term.Live
+		}
+	}
+	m.side.browser = &id
+	return func() tea.Msg {
+		read := client.CheckoutObservation(ctx, authority, live, "core", nil)
+		if read.OK {
+			o := read.Value.(checkout.Observation)
+			if o.Key != nil {
+				read = client.CheckoutObservation(ctx, authority, live, "detail", o.Key)
+			}
+		}
+		return browserCheckoutRead{&id, authority, read}
+	}
 }
 func (m *model) acceptBrowserCheckout(msg browserCheckoutRead) tea.Cmd {
 	r := m.selectedEntry()
-	if r == nil || r.key != msg.row || m.fold.kind != foldNone || m.chat() != nil {
+	if m.side.browser != msg.row || r == nil || r.key != *msg.row || m.checkoutAuthority(msg.row.ref.Machine) != msg.authority || m.fold.kind != foldNone || m.chat() != nil {
 		return nil
 	}
 	if !msg.result.OK {
 		m.fail("checkout changes unavailable")
 		return nil
 	}
-	report := msg.result.Value.(checkout.Report)
-	return m.runSideKey(sideDiff, &sideReport{Report: report, shown: shownKey{ref: msg.row.ref}})
+	m.side.browser = nil
+	observation := msg.result.Value.(checkout.Observation)
+	if observation.Report == nil {
+		m.fail("checkout changes unavailable")
+		return nil
+	}
+	return m.runSideKey(sideDiff, &sideReport{Report: *observation.Report, shown: shownKey{ref: msg.row.ref}})
 }

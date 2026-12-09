@@ -147,7 +147,7 @@ internal fun TerminalScreen(
             controller = controller,
             name = target.session.tmuxName,
             place = place,
-            presence = presence,
+            presence = if (target.visitStore != null && !state.machine.canMutate) "$presence · session list out of date" else presence,
             presenceColor = terminalPresenceColor(state.attempt.status),
             onDetach = onDetach,
             onConversation = controller::returnToConversation.takeIf { state.excerptDestination != null },

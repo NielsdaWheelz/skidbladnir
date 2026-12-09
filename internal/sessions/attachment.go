@@ -26,13 +26,31 @@ type TerminalVisit struct {
 }
 
 func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) (TerminalVisit, error) {
+	visit, _, err := manager.observeTerminalVisit(ctx, live)
+	return visit, err
+}
+
+// Checkout uses the selected pane's live cwd and requires it to remain active.
+func (manager *Manager) CheckoutTerminal(ctx context.Context, live api.LiveTarget) (Session, error) {
+	visit, row, err := manager.observeTerminalVisit(ctx, live)
+	if err != nil {
+		return Session{}, err
+	}
+	if visit.inactiveRaw || row.Connection != nil {
+		return Session{}, ErrTerminalTargetChanged
+	}
+	row.CWD = visit.cwd
+	return row, nil
+}
+
+func (manager *Manager) observeTerminalVisit(ctx context.Context, live api.LiveTarget) (TerminalVisit, Session, error) {
 	bound, ok := live.BindingTarget()
 	if !ok {
-		return TerminalVisit{}, ErrTerminalTargetChanged
+		return TerminalVisit{}, Session{}, ErrTerminalTargetChanged
 	}
 	server, row, err := manager.resolve(ctx, bound.TmuxID, bound.IdentityToken)
 	if err != nil {
-		return TerminalVisit{}, err
+		return TerminalVisit{}, Session{}, err
 	}
 	visit := TerminalVisit{target: TerminalTargetFrom(bound), panePID: processinfo.PID(row.PanePID)}
 	var owners []tmuxclient.RawOwner
@@ -40,41 +58,41 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) 
 	case api.OwnedBinding:
 		owner, err := manager.tmux.ReadRawPane(ctx, server, bound.TmuxID, bound.PaneID, binding.Generation)
 		if err != nil {
-			return TerminalVisit{}, terminalAdmissionError(err)
+			return TerminalVisit{}, Session{}, terminalAdmissionError(err)
 		}
 		visit.binding, visit.cwd = terminal.OwnedBinding(binding.Generation), owner.CWD
 		visit.panePID = processinfo.PID(owner.ShellPID)
 		if row.PaneID != bound.PaneID {
 			visit.inactiveRaw = true
-			return visit, nil
+			return visit, Session{}, nil
 		}
 		owners = []tmuxclient.RawOwner{*owner}
 	case api.ImportedBinding:
 		if row.PaneID != bound.PaneID {
-			return TerminalVisit{}, ErrTerminalTargetChanged
+			return TerminalVisit{}, Session{}, ErrTerminalTargetChanged
 		}
 		owned, err := manager.tmux.HasRawAnchor(ctx, server, bound.TmuxID)
 		if err != nil {
-			return TerminalVisit{}, terminalAdmissionError(err)
+			return TerminalVisit{}, Session{}, terminalAdmissionError(err)
 		}
 		if owned {
-			return TerminalVisit{}, ErrTerminalTargetChanged
+			return TerminalVisit{}, Session{}, ErrTerminalTargetChanged
 		}
 		visit.binding, visit.cwd = terminal.ImportedBinding(binding.Birth), row.CWD
 	}
 	session := enrichOwnedSession(server, row, manager.settings.Load(), owners)
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
-		return TerminalVisit{}, managedworker.ErrSessionProtocol
+		return TerminalVisit{}, Session{}, managedworker.ErrSessionProtocol
 	}
 	if session.ForegroundFailed() {
-		return TerminalVisit{}, ErrTerminalUnavailable
+		return TerminalVisit{}, Session{}, ErrTerminalUnavailable
 	}
 	if bound.Root != "" && (session.Open().Kind != "direct" || session.directRoot != bound.Root) {
-		return TerminalVisit{}, ErrTerminalTargetChanged
+		return TerminalVisit{}, Session{}, ErrTerminalTargetChanged
 	}
 	visit.rootPID = session.directPID
 	visit.agent, visit.foreground = session.Agent, session.foreground
-	return visit, nil
+	return visit, session, nil
 }
 
 func terminalAdmissionError(err error) error {

@@ -191,7 +191,7 @@ func (m *model) browserEntryGuard(row *browserRow) string {
 		return "choose a row to open"
 	}
 	if row.owner != nil {
-		if row.key.kind == browserSession && row.owner.Available {
+		if row.key.kind == browserSession && m.rowVisitAllowed(*row.owner) {
 			if reason := sessionSurfaceRefusal(row.owner); reason != "" {
 				return reason
 			}
@@ -350,7 +350,7 @@ func (m *model) openBrowserTab(row browserRow, number int) tea.Cmd {
 		return m.openTab(row.key.ref, number)
 	}
 	owner := m.rowForReference(row.key.ref)
-	if owner == nil || !owner.Available {
+	if owner == nil || !owner.Available && (row.key.kind != browserRaw || !m.rowVisitAllowed(*owner)) {
 		m.fail("the selected session is unavailable")
 		return nil
 	}

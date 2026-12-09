@@ -30,6 +30,7 @@ type createPrompt struct {
 	open, waiting, background bool
 	field, text, path, base   string
 	choices, selected         []draftModel
+	modelReads                []*draftProfileModels
 	row                       int
 	files                     []*fleetclient.ReviewAttachmentFile
 	requests                  []fleetclient.Request
@@ -39,8 +40,16 @@ type createPrompt struct {
 
 type draftModel struct{ machine, profile, account, provider, model string }
 
+type draftProfileModels struct {
+	profile string
+	done    bool
+	models  []draftModel
+	problem string
+}
+
 type draftPromptRead struct {
 	owner        *createPrompt
+	modelRead    *draftProfileModels
 	models       []draftModel
 	file         *fleetclient.ReviewAttachmentFile
 	files        []*fleetclient.ReviewAttachmentFile
@@ -131,34 +140,35 @@ func (m *model) editInitialPrompt(change func(string) string) tea.Cmd {
 func (m *model) loadDraftModels() tea.Cmd {
 	p := m.form.send
 	peer := m.draftPeer()
-	if peer == nil || !peer.OK {
+	if peer == nil || !peer.OK && m.retainedAuthority(peer.Machine) == nil {
 		p.notice = "host unavailable"
 		return nil
 	}
-	p.field, p.waiting, p.notice = "models", true, ""
-	profiles := slices.Clone(peer.Profiles)
-	client, host, parent := m.client, peer.Machine, m.ctx
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(parent, 12*time.Second)
-		defer cancel()
-		result := draftPromptRead{owner: p, models: []draftModel{}}
-		for _, profile := range profiles {
-			if !profile.Supports(api.LaunchManaged) || profile.Provider == "Antigravity" || !api.ValidSHA256(profile.AccountScope) {
-				continue
-			}
+	p.field, p.row, p.notice = "models", 0, ""
+	p.choices, p.modelReads = nil, nil
+	var reads []tea.Cmd
+	for _, profile := range peer.Profiles {
+		if !profile.Supports(api.LaunchManaged) || profile.Provider == "Antigravity" || !api.ValidSHA256(profile.AccountScope) {
+			continue
+		}
+		read := &draftProfileModels{profile: profile.Key}
+		p.modelReads = append(p.modelReads, read)
+		client, host, parent := m.client, peer.Machine, m.ctx
+		reads = append(reads, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+			defer cancel()
 			models, err := client.AsideModels(ctx, host, profile.Key, profile.AccountScope)
+			out := draftPromptRead{owner: p, modelRead: read}
 			if err != nil {
-				continue
+				out.problem = reviewError(err)
 			}
 			for _, name := range models {
-				choice := draftModel{host, profile.Key, profile.AccountScope, profile.Provider, name}
-				if name != "" && !slices.Contains(result.models, choice) {
-					result.models = append(result.models, choice)
-				}
+				out.models = append(out.models, draftModel{host, profile.Key, profile.AccountScope, profile.Provider, name})
 			}
-		}
-		return result
+			return out
+		})
 	}
+	return tea.Batch(reads...)
 }
 
 func (m *model) pickDraftFile() tea.Cmd {
@@ -219,6 +229,24 @@ func (m *model) acceptDraftPrompt(r draftPromptRead) tea.Cmd {
 		discard()
 		return nil
 	}
+	if r.modelRead != nil {
+		if p.field != "models" || !slices.Contains(p.modelReads, r.modelRead) {
+			return nil
+		}
+		var cursor draftModel
+		if p.row < len(p.choices) {
+			cursor = p.choices[p.row]
+		}
+		r.modelRead.done, r.modelRead.models, r.modelRead.problem = true, r.models, r.problem
+		p.choices = p.choices[:0]
+		for _, read := range p.modelReads {
+			p.choices = append(p.choices, read.models...)
+		}
+		if i := slices.Index(p.choices, cursor); i >= 0 {
+			p.row = i
+		}
+		return nil
+	}
 	p.waiting = false
 	p.captureCancel = nil
 	if r.captureScope.machine != "" {
@@ -235,11 +263,6 @@ func (m *model) acceptDraftPrompt(r draftPromptRead) tea.Cmd {
 	case len(r.files) != 0:
 		p.files = append(p.files, r.files...)
 		p.field, p.path, p.notice = "", "", ""
-	case r.models != nil:
-		p.choices, p.row = r.models, 0
-		if len(r.models) == 0 {
-			p.notice = "no ready profile reported models"
-		}
 	case len(r.requests) > 0:
 		p.requests, p.next, p.notice = r.requests, 0, ""
 		return m.checkNextDraftWorkspace()
@@ -398,7 +421,7 @@ func (m *model) checkNextDraftWorkspace() tea.Cmd {
 	peer := m.draftPeer()
 	for p.next < len(p.requests) {
 		req := p.requests[p.next]
-		if peer == nil || !peer.OK {
+		if peer == nil || !peer.OK && m.retainedAuthority(peer.Machine) == nil {
 			p.notice = "host unavailable"
 			return nil
 		}
@@ -551,6 +574,18 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 	switch p.field {
 	case "models":
 		add("isolated models · space selects", true)
+		pending := false
+		for _, read := range p.modelReads {
+			if !read.done {
+				pending = true
+				add(read.profile+" · reading models…", false)
+			} else if read.problem != "" {
+				add(read.profile+" · "+read.problem, false)
+			}
+		}
+		if !pending && len(p.choices) == 0 && !slices.ContainsFunc(p.modelReads, func(read *draftProfileModels) bool { return read.problem != "" }) {
+			add("no ready profile reported models", false)
+		}
 		room := max(1, capacity-2)
 		start := max(0, p.row-room+1)
 		for i := start; i < min(len(p.choices), start+room); i++ {

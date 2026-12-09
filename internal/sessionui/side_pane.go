@@ -68,6 +68,8 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 	if report == nil {
 		if reason != "" && reason != sideUnavailable {
 			rule = sideRule(reason, quietRole)
+		} else if reason == "" && (s.lane.flight != 0 || s.lane.trailing) {
+			rule = sideRule("reading git…", quietRole)
 		}
 		if cwd != "" {
 			home := ""
@@ -78,7 +80,7 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 		}
 	} else {
 		repository := report.Repository
-		where := sideFolder(report.Folder, report.Home, row.Label, current.ref.Machine != m.client.Self())
+		where := sideFolder(report.selectedFolder, report.Home, row.Label, current.ref.Machine != m.client.Self())
 		if repository == nil {
 			title = line{{text: " "}, {text: where, bold: true}}
 			if current.ref.Machine == m.client.Self() && m.client.Editor() != "" {
@@ -87,11 +89,13 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 				target.editor = m.client.Editor()
 				title = sideControl(title, target)
 			}
-			rule = sideRule("not in git", quietRole)
+			rule = sideRule("outside git", quietRole)
 		} else {
 			name, status := repository.Branch, ""
 			if name == "" {
-				name, status = repository.Head, "no branch"
+				name, status = repository.Head, "detached"
+			} else if repository.Head == "" {
+				status = "unborn"
 			}
 			switch repository.Operation {
 			case "rebase":
@@ -124,6 +128,19 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 				worktree = sideWords("worktree of "+displaytext.SingleLine(repository.WorktreeOf), quietRole)
 			}
 			shared, sharers = m.sharedLines(repository.SharedWith, current)
+			switch report.sharingState {
+			case "pending":
+				shared = sideWords("checking sharing…", quietRole)
+			case "incomplete", "unavailable":
+				message := "sharing incomplete"
+				if n := len(repository.SharedWith); n > 0 {
+					message = fmt.Sprintf("%d seen · sharing incomplete", n)
+				}
+				shared = sideWords(message, quietRole)
+				if len(sharers) > 0 {
+					sharers[0] = shared
+				}
+			}
 
 			if repository.Changed > 0 {
 				sections[0] = sideSection{heading: line{}, total: repository.Changed}
@@ -140,16 +157,11 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 				fact = fmt.Sprintf("%d old copies on origin", repository.OldCopies)
 			case repository.Upstream != nil && repository.Upstream.Behind > 0:
 				fact = fmt.Sprintf("%d to pull", repository.Upstream.Behind)
-			case repository.Upstream == nil && (report.Push != nil && report.Push.Ready || sections[1].total > 0):
+			case repository.Upstream == nil && (report.Push != nil || sections[1].total > 0):
 				fact = "no upstream"
 			}
 			if push := report.Push; push != nil {
-				switch {
-				case !push.Ready:
-					pushFact = push.Reason
-				case repository.Upstream == nil || repository.RemoteGone:
-					pushFact = fact
-				}
+				pushFact = push.Reason
 			}
 			if fact != "" && fact != pushFact {
 				remote = sideRight(nil, fact, quietRole, false, panelEdge)
@@ -163,11 +175,26 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 			if repository.Default != nil {
 				rule = sideRule(repository.Default.Name, inkRole)
 			} else {
-				rule = sideRule("default branch unknown", quietRole)
+				switch report.detailState {
+				case "pending":
+					rule = sideRule("reading git details…", quietRole)
+				case "unavailable":
+					rule = sideRule("git details unavailable", quietRole)
+				default:
+					rule = sideRule("default branch unknown", quietRole)
+				}
 			}
 		}
 	}
-	button, review := m.sideFooter(report), m.sideReview(report)
+	button, review := m.sideFooter(report, row != nil && row.Available), m.sideReview(report)
+	if report != nil && review == nil {
+		switch report.reviewState {
+		case "pending":
+			review = sideWords("checking pull request…", quietRole)
+		case "unavailable":
+			review = sideWords("pull request status unavailable", quietRole)
+		}
+	}
 	parent, children, childSummary := m.familyLines(current)
 	floor := 0
 	if selections.heading != nil {
@@ -270,7 +297,7 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 					target := report.control(pointerCheckoutDiff, "")
 					target.section = "uncommitted"
 					if i > 0 {
-						target.kind, target.file = pointerFile, visible[i-1].File
+						target.kind, target.file = pointerFile, visible[i-1].File()
 					}
 					pile[i] = sideControl(append(line{{text: " "}}, row...), target)
 				}
@@ -385,7 +412,7 @@ func (m *model) sharedLines(refs []api.SessionRef, current shownKey) (summary li
 	if len(refs) > 3 {
 		return summary, nil
 	}
-	expanded = []line{sideWords("shared with", quietRole)}
+	expanded = []line{sideWords("also open in", quietRole)}
 	for _, ref := range refs {
 		node := m.tree[ref]
 		if node == nil {

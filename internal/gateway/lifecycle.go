@@ -24,17 +24,20 @@ func (g *Gateway) registerLifecycleRoutes() {
 	}, notSent: true}
 	for _, route := range []string{
 		"GET /v1/sessions", "POST /v1/sessions", "DELETE /v1/sessions/{tmuxId}", "POST /v1/sessions/{tmuxId}/shell",
+		"POST /v1/sessions/{tmuxId}/checkout", "POST /v1/sessions/{tmuxId}/checkout/steps",
 		"POST /v1/sessions/{tmuxId}/branch", "GET /v1/sessions/{tmuxId}/terminal", "POST /v1/sessions/{tmuxId}/terminal/close",
 		"PUT /v1/agent-sessions/{launchId}", "GET /v1/agent-sessions/{launchId}",
 		"PUT /v1/agent-sessions/{launchId}/switch", "GET /v1/agent-sessions/{launchId}/switch",
 	} {
 		g.routes.Handle(route, retired)
 	}
+	g.routes.HandleFunc("POST /v2/instances/{instance}/checkout/read", g.readCheckoutObservation)
+	g.routes.Handle("POST /v2/instances/{instance}/checkout/action", endpoint{HandlerFunc: g.startCheckoutAction, notSent: true})
 	g.routes.HandleFunc("GET /v2/capabilities", g.lifecycleCapabilities)
 	g.routes.HandleFunc("GET /v2/handoffs/{id}", g.observeHandoff)
 	g.routes.Handle("GET /v2/instances/{instance}", endpoint{HandlerFunc: g.lifecycleInstance, query: true})
-	g.routes.HandleFunc("GET /v2/instances/{instance}/terminal", g.openLifecycleTerminal)
-	g.routes.HandleFunc("POST /v2/instances/{instance}/review-pages", g.openLifecycleManagedView)
+	g.routes.Handle("GET /v2/instances/{instance}/terminal", endpoint{HandlerFunc: g.openLifecycleTerminal, query: true})
+	g.routes.Handle("POST /v2/instances/{instance}/review-pages", endpoint{HandlerFunc: g.openLifecycleManagedView, query: true})
 	g.routes.HandleFunc("PUT /v2/instances/{instance}/native-first-inputs/{op}", g.nativeFirstInput)
 	g.routes.HandleFunc("GET /v2/instances/{instance}/native-first-inputs/{op}", g.nativeFirstInput)
 	g.routes.Handle("GET /v2/current", endpoint{HandlerFunc: g.readLifecycleCurrent, query: true})
@@ -63,6 +66,7 @@ func (g *Gateway) lifecycleCapabilities(w http.ResponseWriter, _ *http.Request) 
 		return
 	}
 	caps := api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities()}
+	caps.Checkout = api.CheckoutProtocol
 	caps.ManagedOrchestration = api.ManagedOrchestrationProtocol
 	caps.LaunchProfiles = make(map[string]api.EnrollmentScope)
 	for _, profile := range g.sessions.Profiles() {

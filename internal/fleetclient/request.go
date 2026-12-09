@@ -100,6 +100,7 @@ type Request struct {
 	Model            *string
 	Effort           *string
 	CWD              string
+	NativeInputCWD   string
 	Text             string
 	Keys             []string
 	TerminalOnly     bool

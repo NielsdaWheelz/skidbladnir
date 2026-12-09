@@ -2,13 +2,11 @@ package dev.niels.skidbladnir
 
 import java.time.DateTimeException
 import java.time.Instant
-import java.util.UUID
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
@@ -282,7 +280,7 @@ internal sealed interface TerminalBinding {
     val evidence: String? = null,
 )
 
-internal data class SessionTarget(val machineHandle: MachineHandle, val session: TmuxSession) {
+internal data class SessionTarget(val machineHandle: MachineHandle, val session: TmuxSession, val visitStore: String? = null) {
     val lifetime: SessionLifetime get() = session.lifetime(machineHandle)
 
     fun lifecycleTarget(rawPane: RawPane? = session.terminalPane): LifecycleLiveTarget? {
@@ -324,39 +322,6 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
     @Serializable(with = InstantSerializer::class) val savedAt: Instant? = null,
     val notice: RecoveryNotice? = null,
 )
-
-private val profileKey = Regex("[a-z][a-z0-9_-]{0,31}")
-private val tmuxSessionId = Regex("\\$[0-9]+")
-private val tmuxPaneId = Regex("%[0-9]+")
-
-private fun TmuxSession.validInventoryAddress(): Boolean {
-    val target = open.target
-    val terminal = tmuxSessionId.matches(tmuxId) && identityToken.isNotEmpty() && tmuxPaneId.matches(activePaneId)
-    val detached = target?.managed == true && tmuxId.isEmpty() && identityToken.isEmpty() && activePaneId.isEmpty()
-    if (!terminal && !detached) return false
-    val samePane = target != null && target == BranchTarget(tmuxId, identityToken, activePaneId, target.root)
-    val noPane = open.paneId == null && open.generation == null
-    return when (open.kind) {
-        "managed" -> noPane && (detached || samePane && target?.root == null)
-        "direct" -> noPane && samePane && !target?.root.isNullOrBlank() && rawPanes.isEmpty() && connection == null
-        "terminal" -> target == null && terminalPane?.let { pane ->
-            tmuxPaneId.matches(pane.paneId) && runCatching { UUID.fromString(pane.generation).toString() }.getOrNull() == pane.generation
-        } == true
-        "choosePane" -> noPane && target == null && rawPanes.size >= 2
-        "external" -> noPane && target == null
-        "" -> false
-        else -> target == null || target == BranchTarget() || detached || samePane
-    }
-}
-
-internal fun decodeSessionsResponse(encoded: String): SessionsResponse {
-    val inventory = productJson.decodeFromString<SessionsResponse>(encoded)
-    val keys = HashSet<ProfileKey>(inventory.profiles.size)
-    require(inventory.profiles.all { profileKey.matches(it.key.encoded) && it.label.isNotBlank() && keys.add(it.key) }) { "invalid profile identity" }
-    val ids = HashSet<String>(inventory.sessions.size)
-    require(inventory.sessions.all { it.validInventoryAddress() && ids.add(it.conversationId ?: it.tmuxId) }) { "invalid session address" }
-    return inventory
-}
 
 internal object InstantSerializer : KSerializer<Instant> {
     override val descriptor = PrimitiveSerialDescriptor("dev.niels.skidbladnir.Instant", PrimitiveKind.STRING)

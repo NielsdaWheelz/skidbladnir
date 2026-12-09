@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ var (
 )
 
 type terminalRequest struct {
+	Workspace      string              `json:"workspace,omitempty"`
 	InitialProfile string              `json:"initialProfile,omitempty"`
 	Listener       string              `json:"listener,omitempty"`
 	Root           string              `json:"root,omitempty"`
@@ -50,7 +52,8 @@ func (input terminalRequest) shaped(operation string) bool {
 			return false
 		}
 	}
-	if input.InitialProfile != "" && operation != "send" || input.Review != nil && operation != "inspect" ||
+	if input.Workspace != "" && (operation != "send" || !filepath.IsAbs(input.Workspace) || strings.ContainsRune(input.Workspace, 0)) ||
+		input.InitialProfile != "" && operation != "send" || input.Review != nil && operation != "inspect" ||
 		input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') {
 		return false
 	}
@@ -170,7 +173,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "stop":
 		result, err = gateway.agents.StopNative(ctx, target, input.Foreground)
 	case "send":
-		result, err = gateway.agents.TerminalSend(ctx, target, valueOf(input.Text), input.InitialProfile, *input.Foreground)
+		result, err = gateway.agents.TerminalSend(ctx, target, valueOf(input.Text), input.InitialProfile, input.Workspace, *input.Foreground)
 	case "text":
 		result, err = gateway.agents.Text(ctx, target, valueOf(input.Text))
 	case "keys":

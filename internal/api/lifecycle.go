@@ -32,6 +32,7 @@ func ParseOperationKey(value string) (OperationKey, bool) {
 }
 
 type HostCapabilities struct {
+	Checkout             string           `json:"checkout,omitempty"`
 	Protocol             string           `json:"protocol" required:"true"`
 	Host                 string           `json:"host" required:"true"`
 	Enrollment           string           `json:"enrollment" required:"true"`

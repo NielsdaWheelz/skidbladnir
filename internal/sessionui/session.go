@@ -23,6 +23,7 @@ import (
 )
 
 type inventoryMsg struct {
+	seen       api.CurrentRevision
 	owner      *inventoryLane
 	generation uint64
 	result     fleetclient.Result
@@ -305,6 +306,11 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	launchFit := launchFormFits(m.windowSize())
 	placeBrowser := false
 	defer func() {
+		if id := m.side.browser; id != nil {
+			if row := m.selectedEntry(); row == nil || row.key != *id || m.chat() != nil || m.fold.kind != foldNone {
+				m.side.browser = nil
+			}
+		}
 		if v := m.launchVisit; v != nil {
 			if m.fold.kind == foldDraft {
 				key := m.formLaunchKey()
@@ -526,11 +532,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 	case sideResolveReady:
 		command = m.admitSideResolve(message)
 	case sidePollMsg:
-		if message.shown == m.side.shown && message.shown == m.shown() {
-			s := &m.side
-			s.polling = false
-			s.lane.trailing = true
-		}
+		command = m.readSideRun(message.action, false)
+	case sideRunMsg:
+		command = m.acceptSideRun(message)
 	case editorMsg:
 		m.onEditor(message)
 	case diffClosed:
@@ -652,12 +656,9 @@ func (m *model) onFleet() tea.Cmd {
 		m.usageLane.fence()
 		m.usageLane.trailing = true
 	}
-	if !rosterChanged {
-		return nil
-	}
 	var commands []tea.Cmd
 	for index, lane := range m.inventoryLanes {
-		if !lane.settled {
+		if rosterChanged && !lane.settled || lane.route != m.client.CurrentRoute(m.peers[index].Machine) {
 			commands = append(commands, m.refreshInventory(index, false))
 		}
 	}
@@ -881,13 +882,20 @@ func (m *model) invalidateAccess(machine string, failure *fleetclient.Failure) {
 	if index < 0 {
 		return
 	}
+	m.clearHostObservation(index, failure)
+}
+
+func (m *model) clearHostObservation(index int, failure *fleetclient.Failure) {
 	m.fenceInventory(index)
-	m.forgetContext(index)
-	m.inventoryLanes[index].trailing = true
-	m.inventoryLanes[index].ready = nil
-	m.peers[index].OK, m.peers[index].Error = false, failure
-	m.retireSavedMachine(machine)
-	m.rebuildFromPeers()
+	owner := m.inventoryLanes[index]
+	if owner.watch != nil {
+		owner.watch.cancel()
+		owner.watch = nil
+	}
+	owner.trailing, owner.ready = false, nil
+	peer := &m.peers[index]
+	*peer = fleetclient.Peer{Machine: peer.Machine, Label: peer.Label, Error: failure}
+	m.afterInventory(peer.Machine)
 }
 func (m *model) selectedRow() *fleetclient.Row {
 	if m.cursor < 0 || m.cursor >= len(m.rows) {

@@ -25,18 +25,17 @@ var (
 
 // Report is the checkout document. Optional members are omitted, never null.
 type Report struct {
-	ObservedAt                time.Time    `json:"observedAt"`
-	Home                      string       `json:"home"`                 // the host's home, so a client can draw ~
-	Folder                    string       `json:"folder"`               // absolute
-	Repository                *Repository  `json:"repository,omitempty"` // absent: not in git
-	Next                      []string     `json:"next,omitempty"`
-	Push                      *PushOffer   `json:"push,omitempty"`
-	Running                   *Running     `json:"running,omitempty"`
-	Last                      *Last        `json:"last,omitempty"`
-	PullRequest               *PullRequest `json:"pullRequest,omitempty"`
-	PullRequestTarget         string       `json:"pullRequestTarget,omitempty"` // opaque identity for same-target reconciliation
-	CanCreatePullRequest      bool         `json:"canCreatePullRequest,omitempty"`
-	PullRequestOutcomeUnknown bool         `json:"pullRequestOutcomeUnknown,omitempty"`
+	Run                       *api.CheckoutReceipt     `json:"run,omitempty"`
+	ObservedAt                time.Time                `json:"observedAt"`
+	Home                      string                   `json:"home"`                 // the host's home, so a client can draw ~
+	Folder                    string                   `json:"folder"`               // absolute
+	Repository                *Repository              `json:"repository,omitempty"` // absent: not in git
+	UnavailableAction         string                   `json:"unavailableAction,omitempty"`
+	ReviewCommand             *api.CheckoutPullRequest `json:"reviewCommand,omitempty"`
+	CanResolve                bool                     `json:"canResolve,omitempty"`
+	Push                      *PushOffer               `json:"push,omitempty"`
+	PullRequest               *PullRequest             `json:"pullRequest,omitempty"`
+	PullRequestOutcomeUnknown bool                     `json:"pullRequestOutcomeUnknown,omitempty"`
 
 	reviewTarget reviewTarget
 	reviewHead   string
@@ -75,10 +74,16 @@ type Repository struct {
 type File = api.ReviewFile
 
 type SizedFile struct {
-	File
+	Code            string `json:"code"`
+	Path            string `json:"path"`
+	From            string `json:"from,omitempty"`
 	Added           *int   `json:"added,omitempty"`
 	Removed         *int   `json:"removed,omitempty"`
 	LineCountReason string `json:"lineCountReason,omitempty"`
+}
+
+func (f SizedFile) File() File {
+	return File{Code: f.Code, Path: f.Path, From: f.From}
 }
 
 type Upstream struct {
@@ -107,21 +112,20 @@ type Standing struct {
 const maximumSharers = 8
 
 type Service struct {
+	actions     *actions
 	home        string
 	gitPath     string // "": no git on this host
 	environment []string
 }
 
 func New(home, gitPath string) *Service {
-	return &Service{home: home, gitPath: gitPath, environment: []string{
+	return &Service{actions: &actions{}, home: home, gitPath: gitPath, environment: []string{
 		"HOME=" + home, "PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_CEILING_DIRECTORIES=" + home,
 	}}
 }
 
-// Read reports folder's checkout. others lists every other session on this host;
-// Read calls it at most once, and only inside a repository. Pass nil to omit
-// the inventory read. A deadline yields ErrSlow until the optional size read begins.
-func (service *Service) Read(ctx context.Context, folder string, others func(context.Context) ([]Standing, error)) (Report, error) {
+// Detail reports local history, files, sizes and tracking for one checkout.
+func (service *Service) Detail(ctx context.Context, folder string) (Report, error) {
 	var files []statusFile
 	report, common, err := service.status(ctx, folder, &files)
 	if err != nil || report.Repository == nil {
@@ -157,45 +161,6 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 		}
 	}
 
-	if others != nil {
-		standings, err := others(ctx)
-		if err != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return Report{}, ErrSlow
-			}
-			return Report{}, err
-		}
-		shared := make(map[string]bool)
-		candidates := 0
-		for _, standing := range standings {
-			// Git reports a physical top. The inventory can still name its
-			// panes through a symlink, such as /var on macOS.
-			folder, err := filepath.EvalSymlinks(standing.Folder)
-			if err != nil || !filepath.IsAbs(folder) {
-				continue
-			}
-			relative, err := filepath.Rel(top, folder)
-			if err != nil || !filepath.IsLocal(relative) {
-				continue
-			}
-			// A folder below the top may hold a nested checkout. Observe
-			// each directory once for all its occupants.
-			if _, seen := shared[folder]; !seen && relative != "." {
-				theirs, exit, err := service.output(ctx, folder, nil, "rev-parse", "--path-format=absolute", "--show-toplevel")
-				if err != nil {
-					return Report{}, err
-				}
-				shared[folder] = exit == 0 && theirs == top+"\n"
-			}
-			if relative == "." || shared[folder] {
-				repository.SharedWith = append(repository.SharedWith, standing.Ref)
-			}
-			candidates++
-			if candidates == maximumSharers {
-				break
-			}
-		}
-	}
 	if len(files) > 0 {
 		service.readSizes(ctx, top, repository, files)
 	}

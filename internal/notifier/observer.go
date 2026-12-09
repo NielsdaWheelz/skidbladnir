@@ -73,8 +73,9 @@ type storeFailure struct {
 
 type host struct {
 	machine, route string
-	cancel         context.CancelFunc // non-nil while this roster entry owns its watcher
-	sessions       []seen             // nil during a gap, otherwise the fresh inventory in order
+	cancel         context.CancelFunc  // non-nil while this roster entry owns its watcher
+	revision       api.CurrentRevision // last applied snapshot, retained across a gap
+	sessions       []seen              // nil during a gap, otherwise the fresh inventory in order
 }
 
 func (current *host) stop() {
@@ -237,6 +238,12 @@ func (observer *Observer) commit(current *host, result fleetclient.Result) {
 		return
 	}
 	peer := result.Value.(fleetclient.Peer)
+	if version := peer.Current; version != nil {
+		if version.Epoch == current.revision.Epoch && version.Revision < current.revision.Revision {
+			return
+		}
+		current.revision = *version
+	}
 	file := observer.file
 	file.Revision++
 	before := map[api.SessionRef]record{}
@@ -399,20 +406,38 @@ func (observer *Observer) watch(ctx context.Context, current *host) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	hints := make(chan struct{}, 1)
+	// The subscription and its latest revision share the publication lock. A
+	// response from before a disconnect cannot resurrect that subscription.
+	var subscription uint64
+	var seen api.CurrentRevision
 	var worker sync.WaitGroup
 	worker.Go(func() {
 		delay := time.Second
 		for ctx.Err() == nil {
 			stream, err := observer.client.OpenCurrentWatch(ctx, current.machine)
 			if err == nil {
+				observer.mutex.Lock()
+				subscription++
+				observer.mutex.Unlock()
 				for ctx.Err() == nil {
-					if _, err := stream.Next(); err != nil {
+					revision, err := stream.Next()
+					if err != nil {
 						break
 					}
+					observer.mutex.Lock()
+					seen = revision
+					observer.mutex.Unlock()
 					wake(hints)
 					delay = time.Second
 				}
 				_ = stream.Close()
+				observer.mutex.Lock()
+				subscription++
+				seen = api.CurrentRevision{}
+				if ctx.Err() == nil && observer.client.CurrentRoute(current.machine) == current.route {
+					observer.commit(current, fleetclient.Failed("unavailable", "not_sent"))
+				}
+				observer.mutex.Unlock()
 			}
 			select {
 			case <-ctx.Done():
@@ -424,11 +449,21 @@ func (observer *Observer) watch(ctx context.Context, current *host) {
 	})
 	defer worker.Wait()
 	for ctx.Err() == nil {
+		observer.mutex.Lock()
+		started, revision := subscription, seen
+		observer.mutex.Unlock()
 		request, cancel := context.WithTimeout(ctx, 5*time.Second)
 		result := observer.client.InventoryMachine(request, current.machine)
 		cancel()
 		observer.mutex.Lock()
-		if ctx.Err() == nil && observer.client.CurrentRoute(current.machine) == current.route {
+		currentRead := revision.Epoch == seen.Epoch
+		if currentRead && result.OK && seen.Epoch != "" {
+			// A newer same-epoch hint owes the next read. This page still
+			// observes a real transition if it covers the hint that started it.
+			page := result.Value.(fleetclient.Peer).Current
+			currentRead = page != nil && page.Epoch == seen.Epoch && page.Revision >= revision.Revision
+		}
+		if currentRead && started == subscription && ctx.Err() == nil && observer.client.CurrentRoute(current.machine) == current.route {
 			observer.commit(current, result)
 		}
 		observer.mutex.Unlock()

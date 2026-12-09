@@ -149,157 +149,42 @@ func (manager *Manager) acquire(ctx context.Context) error {
 }
 func (manager *Manager) release() { <-manager.mutations }
 
-// List returns one admitted lifetime's sessions and
-// the one settings snapshot their launch profiles and agents name. The
-// inventory's B and E records prove that lifetime for every row and token
-// through normalization. Epoch admission runs only for a lifetime List has
-// not admitted, including an empty server. Native ownership precedes all writes.
-func (manager *Manager) List(ctx context.Context) (Inventory, error) {
-	inventory, terminalErr := manager.listTerminals(ctx)
-	if terminalErr != nil {
-		if ctx.Err() != nil {
-			return Inventory{}, ctx.Err()
-		}
-		inventory.ObservedAt = time.Now().UTC()
-		inventory.Profiles = manager.Profiles()
-		inventory.TerminalUnavailable = true
-		inventory.Recovery = api.Recovery{State: api.RecoveryTracking}
-	}
-	branches, err := manager.managedBranchSnapshot(ctx)
-	if err != nil {
-		return Inventory{}, err
-	}
-	writers, err := manager.savedWriters()
-	if err != nil {
-		return Inventory{}, err
-	}
-	for _, writer := range writers {
-		if writer.awaitingRecoveryWriter() {
-			writer, err = manager.confirmRecoveryWriter(ctx, writer)
-			if err != nil {
-				continue
-			}
-		}
-		if writer.Target == nil || writer.Target.ConversationID == "" || writer.NotStarted {
-			continue
-		}
-		session, err := manager.ResolveManaged(ctx, writer.Target.ConversationID)
-		if err != nil || session.Agent.WorkerSocket != writer.Socket {
-			continue
-		}
-		relation, _, err := branches.project(session.ConversationID, encodeFamily(session.family))
-		if err == nil {
-			session.Parent, session.ParentRevision = relation.Parent, relation.Revision
-		} else {
-			session.ParentUnresolved = true
-		}
-		inventory.Sessions = append(inventory.Sessions, session)
-	}
-	return inventory, ctx.Err()
+// NativeSample keeps the guarded naming inputs from the same tmux observation.
+type NativeSample struct {
+	ObservedAt time.Time
+	Sessions   []Session
+	capture    tmuxclient.InventoryCapture
+	owners     map[string][]tmuxclient.RawOwner
 }
 
 // ObserveCurrentNative samples the local terminal service for the background
 // projection. It never reads saved conversations or mutates terminal metadata.
-func (manager *Manager) ObserveCurrentNative(ctx context.Context) (Inventory, error) {
+func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample, error) {
 	capture, err := manager.tmux.ReadCurrentInventory(ctx, manager.admittedServer())
 	if err != nil {
-		return Inventory{}, err
+		return NativeSample{}, err
 	}
 	if capture.Server == (tmuxclient.ServerIdentity{}) || capture.Server.Epoch == "" {
-		return Inventory{}, terminalServiceUnavailable(false)
+		return NativeSample{}, terminalServiceUnavailable(false)
 	}
 	if err := manager.requireManaged(ctx, tmuxclient.ServerObservation{Identity: capture.Server, SessionCount: len(capture.Rows)}, true); err != nil {
-		return Inventory{}, err
+		return NativeSample{}, err
 	}
 	owners, err := manager.tmux.ReadRawPanes(ctx, capture.Server)
 	if err != nil {
-		return Inventory{}, err
+		return NativeSample{}, err
 	}
 	settings := manager.settings.Load()
 	rows := make([]Session, 0, len(capture.Rows))
 	for _, row := range capture.Rows {
 		if ctx.Err() != nil {
-			return Inventory{}, ctx.Err()
+			return NativeSample{}, ctx.Err()
 		}
 		session := enrichOwnedSession(capture.Server, row, settings, owners[row.ID])
 		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 		rows = append(rows, session)
 	}
-	return Inventory{ObservedAt: time.Now().UTC(), Sessions: rows, Server: capture.Server}, nil
-}
-
-func (manager *Manager) managedBranchSnapshot(ctx context.Context) (branchStore, error) {
-	if err := manager.acquire(ctx); err != nil {
-		return branchStore{}, err
-	}
-	defer manager.release()
-	store, _ := manager.readBranches() // An unavailable branch is shown as unproven.
-	return store, nil
-}
-
-func (manager *Manager) listTerminals(ctx context.Context) (Inventory, error) {
-	settings := manager.settings.Load()
-	if err := manager.acquire(ctx); err != nil {
-		return Inventory{}, err
-	}
-	locked := true
-	defer func() {
-		if locked {
-			manager.release()
-		}
-	}()
-	capture, err := manager.tmux.ReadCurrentInventory(ctx, manager.admittedServer())
-	if err != nil {
-		return Inventory{}, err
-	}
-	if capture.Server == (tmuxclient.ServerIdentity{}) || capture.Server != manager.admittedServer() {
-		observed, present, err := manager.tmux.InspectServer(ctx)
-		if err != nil {
-			return Inventory{}, err
-		}
-		if capture.Server != (tmuxclient.ServerIdentity{}) && (!present || observed.Identity != capture.Server) {
-			return Inventory{}, terminalServiceUnavailable(false)
-		}
-		server, err := manager.admitServer(ctx, observed, present)
-		if err != nil {
-			return Inventory{}, err
-		}
-		capture, err = manager.tmux.ReadInventory(ctx, server)
-		if err != nil {
-			return Inventory{}, err
-		}
-	}
-	var branches branchStore
-	if len(capture.Rows) != 0 || manager.branchDirty {
-		branches, _ = manager.readBranches() // nil Nodes means the sample cannot prove membership.
-	}
-	scan := manager.scanCapture(capture)
-	// Raw inspection supplies both the title of the active application and its open target.
-	raw, _ := manager.tmux.ReadRawPanes(ctx, capture.Server)
-	rows, err := manager.normalizeCharacters(ctx, scan, capture.Server)
-	if err == nil {
-		rows, err = manager.normalizeNames(ctx, rows, scan.names, capture.Server, raw)
-	}
-	if err != nil {
-		return Inventory{}, err
-	}
-	observedAt := time.Now().UTC()
-	recovery := manager.recovery.fact
-	manager.release()
-	locked = false
-	sessions := make([]Session, 0, len(rows))
-	for _, row := range rows {
-		if err = ctx.Err(); err != nil {
-			break
-		}
-		session := enrichOwnedSession(capture.Server, row, settings, raw[row.ID])
-		projectMembership(&session, row, branches)
-		sessions = append(sessions, session)
-	}
-	if err != nil {
-		return Inventory{}, err
-	}
-	return Inventory{ObservedAt: observedAt, Sessions: sessions, Profiles: settings.profiles, Recovery: recovery, Server: capture.Server}, nil
+	return NativeSample{ObservedAt: time.Now().UTC(), Sessions: rows, capture: capture, owners: owners}, nil
 }
 
 // A workspace pane runs the anchor client. Read foreground and cwd from the

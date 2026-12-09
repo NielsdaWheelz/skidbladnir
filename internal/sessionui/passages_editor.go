@@ -60,6 +60,9 @@ type passageLocalEdit struct {
 }
 
 type passageEditorState struct {
+	Store          api.StoreIncarnation `json:"storeIncarnation,omitempty"`
+	VisitReference string               `json:"visitReference,omitempty"`
+
 	Recipient      *passageRecipient               `json:"recipient,omitempty"`
 	StashReceipt   *passageStashReceipt            `json:"stashReceipt,omitempty"`
 	ReceivedSwitch string                          `json:"receivedSwitch,omitempty"`
@@ -339,13 +342,17 @@ func (p *passageView) readLocal() {
 		if err == nil {
 			err = json.Unmarshal(data, &saved)
 		}
+		if saved.Store != "" && (p.visit == nil || p.visit.Store != saved.Store || p.visit.Reference() != saved.VisitReference) {
+			lock.Close()
+			continue
+		}
 		if saved.Recipient != nil && !saved.Recipient.valid(p.ref) {
 			lock.Close()
 			continue
 		}
 		// Older journals were indexed by session alone. The worker's durable
 		// editor id proves which conversation owns an established draft.
-		if err == nil && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0) {
+		if err == nil && saved.Store == "" && saved.Recipient == nil && (saved.ID != "" || len(saved.Draft)+len(saved.Note)+len(saved.MainAttachments)+len(saved.NoteAttachments) > 0) {
 			if p.latest.Editor == nil {
 				waitForEditor = true
 			}
@@ -407,6 +414,9 @@ func (p *passageView) persist() bool {
 	if p.localUnavailable {
 		p.fail("local draft is unavailable")
 		return false
+	}
+	if p.visit != nil {
+		p.local.Store, p.local.VisitReference = p.visit.Store, p.visit.Reference()
 	}
 	data, err := json.Marshal(p.local)
 	if err == nil {
@@ -580,6 +590,9 @@ func (p *passageView) editorTransferPending() bool {
 }
 
 func (p *passageView) flushEditor() tea.Cmd {
+	if !p.legacyActionsAllowed() {
+		return nil
+	}
 	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
 		return nil
 	}
@@ -1029,7 +1042,8 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		return
 	}
 	receipt := msg.delivery.Receipt
-	if msg.delivery.Input.GoalCommand != delivery.GoalCommand || receipt.State == "applied" && (!delivery.GoalCommand || receipt.NativeID == "") ||
+	if msg.delivery.Input.ExpectedWorkspace != delivery.ExpectedWorkspace || msg.delivery.Input.GoalCommand != delivery.GoalCommand ||
+		receipt.State == "applied" && (!delivery.GoalCommand || receipt.NativeID == "") ||
 		delivery.GoalCommand && (receipt.State == "accepted" || receipt.State == "steered") ||
 		msg.delivery.Input.CompactCommand != delivery.CompactCommand || msg.delivery.Input.CompactBeforeSend != delivery.CompactBeforeSend || msg.delivery.Input.FreshContext != delivery.FreshContext ||
 		(delivery.FreshContext || delivery.CompactBeforeSend != "" || msg.delivery.Input.CompactCommand) && receipt.State == "steered" {
@@ -1298,9 +1312,9 @@ func explicitResolve(segments []api.ReviewSegment) bool {
 	return len(segments) == 1 && segments[0].Text != nil && *segments[0].Text == resolveCheckoutMessage
 }
 
-func (p *passageView) resolveCheckoutConflicts(operation statusOperation) tea.Cmd {
+func (p *passageView) resolveCheckoutConflicts(operation statusOperation, workspace string) tea.Cmd {
 	if !p.visible() || p.latest.Target == nil || !p.workScope(*p.latest.Target, p.latest.Epoch) || !p.candidatePage() ||
-		p.latest.WorkspaceCWD == "" {
+		workspace == "" || p.latest.WorkspaceCWD != workspace {
 		p.fail("message controls unavailable")
 		return nil
 	}
@@ -1313,7 +1327,7 @@ func (p *passageView) resolveCheckoutConflicts(operation statusOperation) tea.Cm
 		return nil
 	}
 	return p.sendExplicit(resolveCheckoutMessage,
-		api.ReviewDeliveryRequest{Interactive: p.latest.Target.Foreground.Provider == "Antigravity"}, operation)
+		api.ReviewDeliveryRequest{ExpectedWorkspace: workspace, Interactive: p.latest.Target.Foreground.Provider == "Antigravity"}, operation)
 }
 
 // A command has its own literal input and owns neither composer.

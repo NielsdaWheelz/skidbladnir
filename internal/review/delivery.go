@@ -28,6 +28,12 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if cwd := input.ExpectedWorkspace; cwd != "" && (!filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd ||
+		len(cwd) > 4096 || strings.ContainsRune(cwd, 0) || input.Mode != "direct" || input.Scope != "note" ||
+		input.Action != nil || input.SealedInput != nil || input.Orchestration != nil || input.Automatic != "" ||
+		input.CompactCommand || input.GoalCommand || input.CompactBeforeSend != "" || input.FreshContext) {
+		return ErrInvalid
+	}
 	if input.OrchestrationStop != "" && (input.Action == nil ||
 		input.Action.Operation != "queue.remove" && input.Action.Operation != "work.stop" && input.Action.Operation != "session.interrupt") {
 		return ErrInvalid
@@ -330,6 +336,7 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 		author = &api.ReviewActor{Kind: "author", Name: "pull request watch"}
 	}
 	input := api.ReviewInput{
+		ExpectedWorkspace: req.ExpectedWorkspace,
 		Orchestration:     req.Orchestration,
 		Author:            author,
 		ReviewComments:    comments,

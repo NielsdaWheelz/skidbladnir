@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 )
@@ -12,7 +13,8 @@ var errConfiguration = errors.New("fleet state is invalid or unavailable; check 
 var errOutputLimit = errors.New("output limit")
 
 type peer struct {
-	Label string
+	Label             string
+	enrollment, route string
 	fleet.Target
 }
 
@@ -39,6 +41,12 @@ func New(directory string, local fleet.Local) *Client {
 func (client *Client) Adopt(local fleet.Local) {
 	peers := make([]peer, 0, len(local.Machines))
 	first := make(map[string]int, len(local.Machines))
+	enrollments := make(map[string]string, len(local.Members))
+	for _, member := range local.Members {
+		if member.Kind == "computer" && enrollments[member.Machine] == "" {
+			enrollments[member.Machine] = member.DeviceID
+		}
+	}
 	var hub fleet.Target
 	defaultMachine := Machine{local.Name, local.Machine}
 	for index, m := range local.Machines {
@@ -48,7 +56,7 @@ func (client *Client) Adopt(local fleet.Local) {
 		} else {
 			first[m.Machine] = index
 		}
-		peers = append(peers, peer{m.Name, target})
+		peers = append(peers, peer{Label: m.Name, Target: target, enrollment: enrollments[m.Machine]})
 		if m.Machine == local.Hub {
 			hub = target
 		}
@@ -57,6 +65,18 @@ func (client *Client) Adopt(local fleet.Local) {
 		}
 	}
 	client.mu.Lock()
+	client.routeGeneration++
+	generation := strconv.FormatUint(client.routeGeneration, 10)
+	for i := range peers {
+		next := &peers[i]
+		next.route = generation
+		if previous, ok := client.firstByMachine[next.Machine]; ok {
+			old := client.peers[previous]
+			if next.Target == old.Target && next.enrollment == old.enrollment && local.FleetID == client.quotaLocal.FleetID {
+				next.route = old.route
+			}
+		}
+	}
 	client.peers, client.firstByMachine = peers, first
 	client.quotaLocal = local
 	client.defaultMachine, client.editor, client.hub, client.self = defaultMachine, local.Settings.Editor, hub, local.Target(local.Machine)

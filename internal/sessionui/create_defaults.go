@@ -30,6 +30,8 @@ type draftDefaults struct {
 }
 
 type newThreadEditor struct {
+	modelNotice                                 string
+	modelRead                                   int
 	scope, field                                int
 	profile, account, model, effort, permission string
 	suggestedPrompts                            bool
@@ -54,6 +56,8 @@ type defaultsRead struct {
 	editor      *newThreadEditor
 	models      []string
 	forProfile  string
+	forAccount  string
+	modelRead   int
 	window      *api.ClaudeCompactionWindow
 	windowOwner *compactionEditor
 }
@@ -93,6 +97,18 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 			v.settleCompaction(r)
 			return nil
 		}
+		if r.forProfile != "" {
+			if r.modelRead == r.editor.modelRead && r.forProfile == r.editor.profile && r.forAccount == r.editor.account {
+				r.editor.models = r.models
+				r.editor.modelNotice = ""
+				if r.err != nil {
+					r.editor.modelNotice = reviewError(r.err)
+				} else if len(r.models) == 0 {
+					r.editor.modelNotice = "no model suggestions for this profile"
+				}
+			}
+			return nil
+		}
 		r.editor.waiting = false
 		if r.err != nil {
 			v.problem = reviewError(r.err)
@@ -102,9 +118,6 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 			m.form.options, m.form.defaults = nil, nil
 			m.receipt("new-thread defaults saved")
 			return nil
-		}
-		if r.forProfile == r.editor.profile {
-			r.editor.models = r.models
 		}
 		return nil
 	}
@@ -156,6 +169,8 @@ func (m *model) openNewThreadEditor() tea.Cmd {
 func (m *model) seedDefaultEditor() {
 	v := m.form.defaults
 	e := v.editor
+	e.modelRead++
+	e.modelNotice = ""
 	prefs := v.page.Effective
 	switch e.scope {
 	case 1:
@@ -230,6 +245,8 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 				options = append(options, p.Key)
 			}
 		}
+		e.modelRead++
+		e.modelNotice = ""
 		e.profile = cycleChoice(options, e.profile, dir)
 		e.account = ""
 		for _, p := range peer.Profiles {
@@ -566,12 +583,14 @@ func (m *model) newThreadEditorKeys() []key {
 			}
 			p := peer.Profiles[i]
 			client, ctx := m.client, m.ctx
-			e.waiting = true
+			e.modelRead++
+			read := e.modelRead
+			e.modelNotice = "reading model suggestions…"
 			return func() tea.Msg {
 				ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 				defer cancel()
 				models, err := client.AsideModels(ctx, v.host, p.Key, p.AccountScope)
-				return defaultsRead{owner: v, editor: e, models: models, forProfile: p.Key, err: err}
+				return defaultsRead{owner: v, editor: e, models: models, forProfile: p.Key, forAccount: p.AccountScope, modelRead: read, err: err}
 			}
 		}})
 	}
@@ -649,7 +668,7 @@ func (m *model) newThreadEditorLines(width int) []line {
 		rows = append(rows, sessionFormField(label, displaytext.SingleLine(values[i]), width, e.field == i, i == 0 || i == 1 || i == 4 || i == 5, i == 2 || i == 3))
 	}
 	if e.field == 2 {
-		rows = append(rows, line{{text: "type a model id or use ctrl-l for available models", role: quietRole}})
+		rows = append(rows, line{{text: cmp.Or(e.modelNotice, "type a model id or use ctrl-l for available models"), role: quietRole}})
 	}
 	if e.field == 3 {
 		rows = append(rows, line{{text: "type an effort supported by the selected model", role: quietRole}})

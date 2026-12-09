@@ -93,6 +93,19 @@ internal sealed interface ForgeRecovery {
         val workspaceTrust: WorkspaceTrustDecision? = null,
     ) : ForgeRecovery
 }
+/** A native attachment or managed reader belongs to the credential that opened it. */
+internal fun SkidbladnirUiState.visitsAuthority(changed: Set<MachineHandle>): Boolean = when (this) {
+    is SkidbladnirUiState.Terminal -> target.machineHandle in changed
+    is SkidbladnirUiState.Conversation -> target.machineHandle in changed
+    else -> false
+}
+
+internal fun SkidbladnirUiState.retainedVisitFailure(target: SessionTarget, failure: ReviewCallFailure): GatewayFailure.Api? {
+    // Referential identity fences the earlier visit even across a → b → a re-enrollment.
+    if ((this as? SkidbladnirUiState.Conversation)?.target !== target || target.visitStore == null) return null
+    return failure.wireCode?.let { gatewayApiFailure(it, failure.message.orEmpty(), status = failure.status) }
+}
+
 /** One stop admission. A callback can release only its own button. */
 internal class TerminalStop(val machine: MachineHandle)
 
@@ -660,11 +673,15 @@ internal class SkidbladnirController(
         }
         val changed = authorityChanges(prior, next)
         invalidateQuotaRoutes(changed)
-        val current = state
-        val leave = current is SkidbladnirUiState.Terminal && current.target.machineHandle in changed
-        if (leave) attachment?.detach()
+        readers.keys.removeAll { it.lifetime.machine in changed }
+        if (state.visitsAuthority(changed)) {
+            attachment?.detach()
+            claimNavigation()
+            dashboardEntry.resetViewportAfterAccessLoss()
+            publishDashboard()
+        }
         // Retire approvals before install publishes the new roster to the open screen.
-        state = when (current) {
+        state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> {
                 val carry = ForgeCarry(current.forge, current.forgeRecovery).retaining(changed)
                 current.copy(
@@ -680,10 +697,7 @@ internal class SkidbladnirController(
         }
         machines.install(next, changed)
         notifications.fleetChanged()
-        when {
-            next.isEmpty() -> state = SkidbladnirUiState.FleetConnect(FleetConnectMode.Install, FleetConnectPhase.Ready)
-            leave -> publishDashboard()
-        }
+        if (next.isEmpty()) state = SkidbladnirUiState.FleetConnect(FleetConnectMode.Install, FleetConnectPhase.Ready)
     }
 
     fun verifyVisibleInventory() {
@@ -2101,6 +2115,18 @@ internal class SkidbladnirController(
         enterTerminal(target.machineHandle, session)
     }
 
+    fun openObservedVisit(target: SessionTarget) {
+        val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
+        if (dashboard.groupEditor != null || target.visitStore == null) return
+        val visit = machines[target.machineHandle]?.observedVisit(target) ?: return
+        claimNavigation()
+        enterTerminal(visit.machineHandle, visit.session, visitStore = visit.visitStore)
+    }
+
+    fun observedVisitFailed(target: SessionTarget, failure: ReviewCallFailure) {
+        state.retainedVisitFailure(target, failure)?.let { machines.accessFailure(target.machineHandle, it) }
+    }
+
     fun openAsideChild(target: SessionTarget): Boolean {
         val exact = target.session.managedLiveTarget
         val machine = machines[target.machineHandle] ?: return false
@@ -2232,6 +2258,7 @@ internal class SkidbladnirController(
         rawPane: RawPane? = session.terminalPane,
         excerptDestination: TerminalDraftTarget? = null,
         openedShellPage: ShellPagePreparation? = null,
+        visitStore: String? = null,
     ) {
         val machine = machines[handle] ?: return
         session.openNotice?.let {
@@ -2244,7 +2271,7 @@ internal class SkidbladnirController(
         }
         attachment?.detach()
         textSize.sheet(open = false)
-        val target = SessionTarget(handle, session)
+        val target = SessionTarget(handle, session, visitStore)
         if (session.managed && rawPane == null) {
             state = SkidbladnirUiState.Conversation(target)
             return
@@ -2629,7 +2656,8 @@ internal class SkidbladnirController(
     /** The machine is already downgraded and unpolled; this routes the ui away from it. */
     private fun machineAccessLost(handle: MachineHandle, failure: GatewayFailure.Api) {
         val machine = machines[handle] ?: return
-        val message = machineAccessMessage(machine)
+        readers.keys.removeAll { it.lifetime.machine == handle }
+        val message = if (failure.wireCode == "SessionStoreChanged") "${machine.machine.label.text} · ${failure.message}" else machineAccessMessage(machine)
         invalidateQuotaRoutes(setOf(handle))
         when (val current = state) {
             is SkidbladnirUiState.Dashboard -> {
@@ -2693,8 +2721,12 @@ internal class SkidbladnirController(
                 )
             }
             is SkidbladnirUiState.Conversation -> {
-                val observed = machines[current.target.machineHandle]?.inventory?.observedSession(current.target.session)
-                if (observed?.managed == true) current.copy(target = SessionTarget(current.target.machineHandle, observed)) else current
+                val owner = machines[current.target.machineHandle]
+                val observed = owner?.inventory?.observedSession(current.target.session)
+                if (current.target.visitStore != null && owner?.canMutate != true) current
+                else if (current.target.visitStore != null && owner?.observedVisit(current.target) == null) {
+                    return publishDashboard(notice = "Selected conversation changed.")
+                } else if (observed?.managed == true) current.copy(target = SessionTarget(current.target.machineHandle, observed)) else current
             }
             is SkidbladnirUiState.Terminal -> all.firstOrNull { it.machine.handle == current.target.machineHandle }?.let { machine ->
                 // The inventory can update the current foreground and retire a raw binding.

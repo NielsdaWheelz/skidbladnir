@@ -75,6 +75,11 @@ internal fun gatewayFailureMessage(failure: GatewayFailure): String = when (fail
     GatewayFailure.Transport -> "Could not reach this machine over your Tailnet."
 }
 
+internal fun GatewayFailure.forStoreBoundVisit(store: String?): GatewayFailure =
+    if (store != null && this is GatewayFailure.Api && httpStatus == 400 && wireCode == "InvalidRequest")
+        copy(message = "Update Skid on the host to open this session from an out-of-date list.")
+    else this
+
 internal fun gatewayRefusedBeforeDispatch(failure: GatewayFailure): Boolean =
     failure is GatewayFailure.Api && failure.dispatch == MutationDispatch.NotSent
 
@@ -298,9 +303,6 @@ internal object GatewayClient {
 
     val reviewHttp = http.newBuilder().readTimeout(40, TimeUnit.SECONDS).build()
 
-    suspend fun listSessions(credential: MachineCredential): GatewayResult<SessionsResponse> =
-        call(credential, "GET", listOf("v1", "sessions"), null, 200, ::decodeSessionsResponse)
-
     suspend fun readPressure(credential: MachineCredential): GatewayResult<PressureResponse> =
         call(credential, "GET", listOf("v1", "pressure"), null, 200, ::decodePressureResponse)
 
@@ -458,7 +460,9 @@ internal object GatewayClient {
         credential: MachineCredential, target: SessionTarget, pane: TerminalBinding,
         live: LifecycleLiveTarget?, size: TerminalViewport.Fitted,
     ): Request {
-        if (live != null) return authorizedRequest(credential, listOf("v2", "instances", live.address.instance, "terminal"))
+        require(target.visitStore == null || live != null)
+        if (live != null) return authorizedRequest(credential, listOf("v2", "instances", live.address.instance, "terminal"),
+            target.visitStore?.let { mapOf("storeIncarnation" to it) }.orEmpty())
             .header("Sec-WebSocket-Protocol", TERMINAL_TOUCH_PROTOCOL)
             .header(LIFECYCLE_TARGET_HEADER, live.encodeLifecycleReference())
             .header(LIFECYCLE_COLUMNS_HEADER, size.columns.toString())
@@ -512,6 +516,10 @@ internal object GatewayClient {
         lifecycleTarget: LifecycleLiveTarget? = null,
         alternateResponse: Pair<Int, (String) -> Value>? = null,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
+        fun lostRead(error: IOException): GatewayFailure =
+            if (segments == listOf("v2", "current") && error is java.net.SocketTimeoutException)
+                gatewayApiFailure("read_timeout", "session list timed out")
+            else GatewayFailure.Transport
         val request = authorizedRequest(credential, segments, query)
             .apply { lifecycleTarget?.let { header(LIFECYCLE_TARGET_HEADER, it.encodeLifecycleReference()) } }
             .method(method, body?.oneShotJsonBody()).build()
@@ -520,7 +528,7 @@ internal object GatewayClient {
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                continuation.resume(GatewayResult.Failure(GatewayFailure.Transport))
+                continuation.resume(GatewayResult.Failure(lostRead(e)))
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -536,11 +544,15 @@ internal object GatewayClient {
                             // The managed editor returns its authoritative state alongside the 409 envelope.
                             if (conflictBody && it.code == 409 &&
                                 (failure !is GatewayFailure.Api || failure.wireCode == "ReviewEditorConflict")) GatewayResult.Success(decode(text))
+                            else if (segments == listOf("v2", "current") && query.isEmpty())
+                                GatewayResult.Failure(currentEndpointFailure(it.code, failure))
                             else GatewayResult.Failure(failure)
                         }
                     }
-                } catch (_: IOException) { // includes CharacterCodingException
-                    GatewayResult.Failure(GatewayFailure.Transport)
+                } catch (e: IOException) { // includes CharacterCodingException
+                    GatewayResult.Failure(lostRead(e))
+                } catch (_: LifecycleProtocolMismatch) {
+                    GatewayResult.Failure(gatewayApiFailure("LifecycleProtocolMismatch", "update required"))
                 } catch (_: IllegalArgumentException) { // includes SerializationException
                     GatewayResult.Failure(GatewayFailure.Transport)
                 }
