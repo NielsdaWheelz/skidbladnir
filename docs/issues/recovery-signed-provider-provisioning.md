@@ -4,4 +4,4 @@ the release packer, checker and installer now require a canonical digest for the
 
 the two production files remain absent. the companion dev-server branch records the audited source patch and normalized lock, and a private macbook build proved the receiver contract. the matching supported linux binary, signed production packaging and dev-server provisioning of the exact executable are unqualified. a signed hash authenticates the requirement, not the existing executable.
 
-resolve when a signed release and the supported provider installation select the same qualified executable on each platform. exercise an enrolled wrapper, reject the wrong executable or digest, and verify two exact reopens across isolated cold boots. no qualification activates a provider on personal accounts.
+resolve when a signed release and the supported provider installation select the same qualified executable on each platform. exercise an enrolled wrapper, reject the wrong executable or digest, and verify two exact reopens after isolated runtime loss. the owner waived physical reboot checks. no qualification activates a provider on personal accounts.
