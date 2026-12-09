@@ -15,6 +15,9 @@ import (
 
 func (c *Client) CheckoutObservation(ctx context.Context, authority api.HostCapabilities, target api.LiveTarget, part string, key *api.CheckoutKey) Result {
 	request := api.CheckoutReadRequest{Kind: part, Key: key}
+	if authority.Host == "" {
+		return Result{Error: &Failure{Code: "CheckoutUnavailable", Message: "checkout host unavailable", Dispatch: "not_sent"}}
+	}
 	if authority.Checkout != api.CheckoutProtocol {
 		return Result{Error: &Failure{Code: "CheckoutProtocolMismatch", Message: "checkout update required", Dispatch: "not_sent"}}
 	}

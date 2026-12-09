@@ -344,6 +344,9 @@ func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 func (m *model) finishSideAction(a *sideAction, status statusResult) {
 	m.status.finish(a.operation, status)
 	m.side.action = nil
+	if r := m.side.report; r != nil && a.id != "" {
+		r.sectionsAt = m.now.Add(-time.Minute) // reconcile forge evidence after a PR command
+	}
 	m.side.owe()
 }
 

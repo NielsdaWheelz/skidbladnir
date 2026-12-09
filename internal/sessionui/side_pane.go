@@ -68,6 +68,8 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 	if report == nil {
 		if reason != "" && reason != sideUnavailable {
 			rule = sideRule(reason, quietRole)
+		} else if reason == "" && (s.lane.flight != 0 || s.lane.trailing) {
+			rule = sideRule("reading git…", quietRole)
 		}
 		if cwd != "" {
 			home := ""

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"reflect"
 	"slices"
 	"syscall"
 	"time"
@@ -19,7 +20,7 @@ import (
 
 // side owns the checkout lane for the shown session.
 type side struct {
-	sections  context.CancelFunc // cancel independent sections when the selection or core refresh changes
+	sections  context.CancelFunc // cancel sections when their selection or subject changes
 	browser   *browserRowKey
 	lane      lane        // the checkout read; trailing owes the session shown one
 	shown     shownKey    // whose report and reason these are
@@ -44,9 +45,42 @@ type sideReport struct {
 	key                                    api.CheckoutKey
 	authority                              api.HostCapabilities
 	detailState, reviewState, sharingState string
-	history                                *checkout.HistorySubject
-	review                                 *checkout.Observation
+	core                                   *checkout.Report
+	detail, review                         *checkout.Observation
+	rows                                   []api.SessionRef
+	sectionCtx                             context.Context
+	sectionGeneration                      uint64 // sharing and review can finish across a same-subject core refresh
+	sectionsAt                             time.Time
 	shown                                  shownKey
+}
+
+// Compose each visible section from its own observation. A missing detail
+// cannot hide a known pull request or sharing result. Only history correction
+// requires both local and published heads to agree.
+func (r *sideReport) compose() {
+	r.Report = *r.core
+	if r.Repository == nil {
+		return
+	}
+	var history *checkout.HistorySubject
+	if r.detail != nil && r.detail.State == "ready" {
+		r.Report, history = *r.detail.Report, r.detail.History
+	}
+	repo := *r.Repository
+	r.Repository = &repo
+	repo.SharedWith = r.rows
+	review := r.review
+	if review == nil || review.Report == nil || review.Report.Repository == nil {
+		return
+	}
+	if history != nil && review.History != nil && *history != *review.History {
+		return
+	}
+	evidence := review.Report
+	r.PullRequest, r.PullRequestOutcomeUnknown, r.ReviewCommand, r.Run = evidence.PullRequest, evidence.PullRequestOutcomeUnknown, evidence.ReviewCommand, evidence.Run
+	if review.State == "ready" && history != nil && review.History != nil {
+		repo.Committed, repo.Pushed = evidence.Repository.Committed, evidence.Repository.Pushed
+	}
 }
 
 type checkoutMsg struct {
@@ -226,7 +260,14 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 			return nil
 		}
 	}
-	if msg.generation != s.lane.generation || msg.shown != m.shown() || msg.authority != m.checkoutAuthority(msg.shown.ref.Machine) || !m.observing() {
+	generation := s.lane.generation
+	if msg.part == "sharing" || msg.part == "review" {
+		if s.report == nil {
+			return nil
+		}
+		generation = s.report.sectionGeneration
+	}
+	if msg.generation != generation || msg.shown != m.shown() || msg.authority != m.checkoutAuthority(msg.shown.ref.Machine) || !m.observing() {
 		return nil
 	}
 	var observation checkout.Observation
@@ -243,7 +284,10 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 	}
 	if msg.part == "core" {
 		s.readAt = m.now
-		if s.sections != nil {
+		r := s.report
+		same := r != nil && r.core != nil && observation.Key != nil && *observation.Key == r.key &&
+			r.shown == msg.shown && r.authority == msg.authority && r.selectedFolder == observation.SelectedFolder
+		if !same && s.sections != nil {
 			s.sections()
 			s.sections = nil
 		}
@@ -258,7 +302,17 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 			}
 			return nil
 		}
-		r := &sideReport{Report: *observation.Report, selectedFolder: observation.SelectedFolder, shown: msg.shown, authority: msg.authority}
+		if !same {
+			r = &sideReport{selectedFolder: observation.SelectedFolder, shown: msg.shown, authority: msg.authority}
+			if observation.Key != nil {
+				r.sharingState, r.reviewState = "pending", "pending"
+			}
+		}
+		if !same || !reflect.DeepEqual(r.core.Repository, observation.Report.Repository) {
+			r.detail, r.detailState = nil, "pending"
+		}
+		r.core = observation.Report
+		r.compose()
 		s.report, s.reason = r, ""
 		var parts []tea.Cmd
 		if observation.Key == nil || s.key == sideEditor {
@@ -272,12 +326,20 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 			}
 		}
 		r.key = *observation.Key
-		r.detailState, r.sharingState, r.reviewState = "pending", "pending", "pending"
-		ctx, cancel := context.WithCancel(m.ctx)
-		s.sections = cancel
-		client := m.client
-		subject := r.key
-		for _, part := range []string{"detail", "sharing", "review"} {
+		if s.key == sideDiff {
+			r.detailState = "pending"
+		}
+		requested := []string{"detail"}
+		if !same || m.now.Sub(r.sectionsAt) >= time.Minute {
+			if s.sections != nil {
+				s.sections()
+			}
+			r.sectionCtx, s.sections = context.WithCancel(m.ctx)
+			r.sectionGeneration, r.sectionsAt = msg.generation, m.now
+			requested = append(requested, "sharing", "review")
+		}
+		client, ctx, subject := m.client, r.sectionCtx, r.key
+		for _, part := range requested {
 			parts = append(parts, func() tea.Msg {
 				return checkoutMsg{shown: msg.shown, authority: msg.authority, generation: msg.generation, part: part, result: client.CheckoutObservation(ctx, msg.authority, msg.shown.live, part, &subject)}
 			})
@@ -288,40 +350,29 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 	if r == nil || r.Repository == nil || observation.Key != nil && *observation.Key != r.key {
 		return nil
 	}
+	if msg.part == "detail" && observation.Report != nil && observation.SelectedFolder != r.selectedFolder {
+		s.invalidate()
+		return nil
+	}
 	switch msg.part {
 	case "sharing":
-		r.Repository.SharedWith = observation.Rows
-		r.sharingState = observation.State
+		r.rows, r.sharingState = observation.Rows, observation.State
 	case "detail":
-		r.detailState = observation.State
-		if observation.Report != nil && observation.State == "ready" {
-			sharing := r.Repository.SharedWith
-			r.Report = *observation.Report
-			r.Repository.SharedWith = sharing
-			r.history = observation.History
-		}
+		r.detail, r.detailState = &observation, observation.State
 	case "review":
-		r.reviewState = observation.State
-		r.review = &observation
+		r.review, r.reviewState = &observation, observation.State
 	}
-	if review := r.review; review != nil && review.Report != nil && review.Report.Repository != nil &&
-		review.History != nil && r.history != nil && *review.History == *r.history {
-		evidence := review.Report
-		r.PullRequest, r.PullRequestOutcomeUnknown, r.ReviewCommand = evidence.PullRequest, evidence.PullRequestOutcomeUnknown, evidence.ReviewCommand
-		if evidence.PullRequest != nil {
-			s.unknownReview = nil
-		}
-		if run := evidence.Run; s.action == nil && run != nil && run.Matches(r.authority.StoreIncarnation, r.shown.live, r.key.Worktree, run.ID) {
-			action := &sideAction{id: run.ID, ref: r.shown.ref, shown: r.shown, worktree: run.Worktree, authority: r.authority}
-			switch run.Phase {
-			case api.CheckoutRunning:
-				s.action = action
-			case api.CheckoutUnknown:
-				s.unknownReview = action
-			}
-		}
-		if review.State == "ready" {
-			r.Repository.Committed, r.Repository.Pushed = evidence.Repository.Committed, evidence.Repository.Pushed
+	r.compose()
+	if r.PullRequest != nil {
+		s.unknownReview = nil
+	}
+	if run := r.Run; s.action == nil && run != nil && run.Matches(r.authority.StoreIncarnation, r.shown.live, r.key.Worktree, run.ID) {
+		action := &sideAction{id: run.ID, ref: r.shown.ref, shown: r.shown, worktree: run.Worktree, authority: r.authority}
+		switch run.Phase {
+		case api.CheckoutRunning:
+			s.action = action
+		case api.CheckoutUnknown:
+			s.unknownReview = action
 		}
 	}
 	if a := s.action; msg.part == "detail" && a != nil && a.id == "" && !a.pending &&
