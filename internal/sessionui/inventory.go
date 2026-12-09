@@ -139,8 +139,7 @@ func (m *model) acceptCurrentWatch(message currentWatchMsg) tea.Cmd {
 	if message.err != nil {
 		watch.cancel()
 		owner.watch = nil
-		m.fenceInventory(index)
-		peer.OK = false
+		m.checkInventory(index)
 		failure, _ := message.err.(*fleetclient.Failure)
 		if failure == nil {
 			failure = fleetclient.Failed("unavailable", "not_sent").Error
@@ -152,15 +151,18 @@ func (m *model) acceptCurrentWatch(message currentWatchMsg) tea.Cmd {
 		m.afterInventory(peer.Machine)
 		return nil
 	}
+	previousHint := watch.seen
 	watch.stream, watch.seen = message.stream, message.revision
 	var refresh tea.Cmd
 	if !peer.OK || peer.Current == nil || peer.Current.Epoch != message.revision.Epoch || peer.Current.Revision < message.revision.Revision {
-		if peer.OK {
+		if peer.OK && peer.Current != nil && peer.Current.Epoch != message.revision.Epoch {
 			peer.OK = false
 			m.cancelContext(index)
 			m.rebuildFromPeers()
 		}
-		refresh = m.refreshInventory(index, true)
+		if previousHint.Epoch != message.revision.Epoch || !m.now.Before(owner.retryAt) {
+			refresh = m.refreshInventory(index, true)
+		}
 	}
 	return tea.Batch(refresh, readCurrentWatch(m.client, peer.Machine, owner))
 }
@@ -179,31 +181,15 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 		return m.refreshInventory(index, false)
 	}
 	if current && m.observing() {
-		if !message.result.OK && owner.watch != nil && message.seen.Epoch != "" && message.seen != owner.watch.seen {
+		// A late page from a different watch epoch cannot supply this subscription.
+		if owner.watch != nil && message.seen.Epoch != "" && message.seen.Epoch != owner.watch.seen.Epoch {
 			return m.refreshInventory(index, true)
-		}
-		if message.result.OK && owner.watch != nil {
-			received := message.result.Value.(fleetclient.Peer)
-			seen := owner.watch.seen
-			if received.Current.Epoch != seen.Epoch || received.Current.Revision < seen.Revision {
-				// A read overtaken by a watch event owes its successor. A busy or restarted host
-				// must not spin if a new page still disagrees with an unchanged subscription.
-				if message.seen != seen {
-					return m.refreshInventory(index, true)
-				}
-				m.peers[index].OK = false
-				m.peers[index].Error = fleetclient.Failed("CurrentSnapshotExpired", "not_sent").Error
-				owner.retry(m.now)
-				m.afterInventory(m.peers[index].Machine)
-				return nil
-			}
 		}
 		machine := m.peers[index].Machine
 		owner.settled = true
 		m.cancelContext(index)
 		if message.result.OK {
 			received := message.result.Value.(fleetclient.Peer)
-			owner.backoff, owner.retryAt = 0, time.Time{}
 			received.Label = m.peers[index].Label
 			previous := m.peers[index]
 			if prev := previous.LifecycleAuthority; prev != nil {
@@ -214,6 +200,26 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 				if prev.StoreIncarnation != received.LifecycleAuthority.StoreIncarnation {
 					m.clearHostObservation(index, fleetclient.Failed("SessionStoreChanged", "not_sent").Error)
 					return m.refreshInventory(index, true)
+				}
+			}
+			if owner.watch != nil {
+				seen := owner.watch.seen
+				prior := previous.Current
+				page := *received.Current
+				if page.Epoch != seen.Epoch || prior != nil && prior.Epoch == page.Epoch && prior.Revision > page.Revision {
+					owner.trailing = true
+					owner.retry(m.now)
+					return nil
+				}
+				// A hint can advance during every read. Publish coherent progress and owe
+				// one successor. Bound retries if the host keeps returning the same page.
+				if page.Revision < seen.Revision {
+					owner.trailing = true
+				}
+				if page.Revision < seen.Revision && prior != nil && *prior == page {
+					owner.retry(m.now)
+				} else {
+					owner.backoff, owner.retryAt = 0, time.Time{}
 				}
 			}
 			for i := range received.Sessions {
@@ -233,7 +239,9 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.checkoutAfterInventory(previous, received)
 			m.reconcileCloses(received)
 			m.peers[index] = received
+			owner.ready = nil
 		} else {
+			m.checkInventory(index)
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
 			m.forgetContext(index)
 			m.invalidateAccess(machine, message.result.Error)
@@ -242,7 +250,6 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 		if p := m.chat(); p != nil {
 			p.observeInventoryCWD(m.peers[index])
 		}
-		owner.ready = nil
 		m.afterInventory(machine)
 	}
 	var trailing tea.Cmd

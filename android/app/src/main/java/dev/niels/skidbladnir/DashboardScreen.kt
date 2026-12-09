@@ -250,7 +250,8 @@ private fun DwarfCollection(
     val machines = state.machines
     val needsInputView = entry.view == DashboardViewKey.NeedsInput
     val hostNotices = machines.mapNotNull { machine ->
-        val notice = if (items.isNotEmpty() && machineRestriction(machine) != null) machineNotice(machine)
+        val notice = if (items.isNotEmpty() && (machine.inventory is InventoryState.Stale || machine.inventory is InventoryState.Unreachable))
+            machineNotice(machine)
             else workspaceRecoveryNotice(machine)
         notice?.let { machine.machine.handle to it }
     }
