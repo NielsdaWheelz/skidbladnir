@@ -42,7 +42,7 @@ func (client *Client) ReviewDiff(ctx context.Context, ref Reference, in api.Revi
 				continue
 			}
 		case "edits":
-			if block.IsNativeEdit() && in.Conversation.MatchesAccount(block.Source.Provider, block.Source.Account) &&
+			if block.HasPatch() && in.Conversation.MatchesAccount(block.Source.Provider, block.Source.Account) &&
 				block.Source.Thread == in.Conversation.Thread && (in.Turn == "" || block.Source.Turn == in.Turn) &&
 				(in.WorkID == "" || block.WorkID == in.WorkID) {
 				continue

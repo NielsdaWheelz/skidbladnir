@@ -93,6 +93,7 @@ func (m *model) inspectionSize() (int, int) {
 
 type frame struct {
 	width, rowWidth, body, top int
+	live, shelf                int
 	strip, bar, blank          bool
 	footer                     windowFooter
 	columns                    tableColumns
@@ -104,10 +105,10 @@ type frame struct {
 	rule                       line
 }
 
-func (f frame) bandLimit() int { return (f.body - len(f.fold)) / 2 }
+func (f frame) bandLimit() int { return (f.body + len(f.band) - len(f.fold)) / 2 }
 
-// chrome assigns room before laying out any action or key hint.
-func (m *model) chrome() frame {
+// listBody measures the list's chrome without consulting its rows.
+func (m *model) listBody() frame {
 	footer := m.footer()
 	f := frame{width: m.width, rowWidth: m.width, body: footer.body(), top: m.top, footer: footer}
 	if m.width >= 4 {
@@ -123,16 +124,33 @@ func (m *model) chrome() frame {
 			f.body--
 		}
 	}
-	if m.fold.lost != nil && f.body > 0 {
-		// A disabled fold occupies even the last body line.
-		f.fold = m.foldLines(max(1, f.body-1), f.rowWidth)
+	return f
+}
+
+func (m *model) chrome() frame { return m.chromeFor(m.fold) }
+
+// chromeFor reserves the shelf before sizing the proposed fold and usage.
+func (m *model) chromeFor(dialog fold) frame {
+	f := m.listBody()
+	f.live = m.shelfStart()
+	f.shelf = min(len(m.rows)-f.live, shelfRoom(f.body))
+	if dialog.kind != foldNone || dialog.lost != nil {
+		f.shelf = min(f.shelf, 1)
 	}
-	if m.band && m.fold.kind != foldQuota && m.fold.kind != foldUsageHistory {
+	f.body -= f.shelf
+	if dialog.lost != nil && f.body > 0 {
+		// A disabled fold occupies even the last body line.
+		f.fold = m.foldLines(dialog, max(1, f.body-1), f.rowWidth)
+	}
+	pinned := f.shelf > 0
+	picker := dialog.savedConversationPicker()
+	showUsage := dialog.kind != foldQuota && dialog.kind != foldUsageHistory &&
+		!(pinned && picker && dialog.conversations.screen == "preview")
+	if m.band && showUsage {
 		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
 	}
-	if len(f.band) == 0 && f.footer.caption >= 0 && f.width >= 12 && f.body > len(f.fold)+1 &&
-		m.fold.kind != foldQuota && m.fold.kind != foldUsageHistory && !m.fold.savedConversationPicker() {
-		if usage := m.weeklyQuota(f.width); len(usage) != 0 {
+	if showUsage && (pinned || !picker) && len(f.band) == 0 && f.footer.caption >= 0 && f.width >= 12 && f.body > len(f.fold)+1 {
+		if usage := m.weeklyQuota(f.width, pinned); len(usage) != 0 {
 			f.band = []line{usage}
 		}
 	}
@@ -143,50 +161,25 @@ func (m *model) chrome() frame {
 // viewport resolves scroll position and visible quota reads after an update.
 func (m *model) viewport() frame {
 	f := m.chrome()
+	f.top = min(max(0, f.top), max(0, f.live-1))
 	tableHeight := f.body - len(f.fold)
-	if m.cursor < 0 || tableHeight <= 0 {
+	if f.live == 0 || tableHeight <= 0 {
 		return f
 	}
-	shelf := -1
-	if m.fold.kind == foldNone && m.fold.lost == nil {
-		shelf = m.browserKeyIndex(settledBrowserKey())
+	follow := m.cursor >= 0 && m.cursor < f.live
+	if follow {
+		f.top = min(max(f.top, m.cursor-tableHeight+1), m.cursor)
 	}
-	if shelf >= 0 && len(m.rows) <= tableHeight {
-		// Measure the entire list independently of the current scroll origin.
-		rows := m.tableViewport(0, tableHeight)
-		if len(rows) == len(m.rows) {
-			gap := tableHeight - rows[len(rows)-1].line - 1
-			for i := shelf; i < len(rows); i++ {
-				rows[i].line += gap
-				if rows[i].heading >= 0 {
-					rows[i].heading += gap
-				}
-			}
-			f.top, f.rows = 0, rows
-			return f
-		}
-	}
-	f.top = min(max(0, f.top, m.cursor-tableHeight+1), m.cursor)
-	var last tablePlacement
 	for {
 		f.rows = m.tableViewport(f.top, tableHeight)
-		last = f.rows[len(f.rows)-1]
-		if last.index >= m.cursor {
+		if !follow || f.rows[len(f.rows)-1].index >= m.cursor {
 			break
 		}
 		f.top++
 	}
-	if shelf < 0 || last.index != len(m.rows)-1 || last.line == tableHeight-1 {
-		return f
-	}
-	// Recover the earliest page that still reaches the tail. Each row uses
-	// at least one line, and a section heading may use the spare line.
-	for top := max(0, len(m.rows)-tableHeight); top < f.top; top++ {
-		rows := m.tableViewport(top, tableHeight)
-		if rows[len(rows)-1].index == last.index {
-			f.top, f.rows = top, rows
-			break
-		}
+	if last := f.rows[len(f.rows)-1]; f.top > 0 && last.index == f.live-1 && last.line < tableHeight-1 {
+		f.top = max(0, f.live-tableHeight)
+		f.rows = m.tableViewport(f.top, tableHeight)
 	}
 	return f
 }
@@ -200,23 +193,27 @@ func (m *model) frame() frame {
 	f.columns = m.fitColumns(max(0, nameRoom))
 	if len(f.fold) != 0 {
 		f.foldAt = f.body - len(f.fold)
-	} else if m.fold.kind != foldNone && (m.fold.foot() || m.cursor >= 0) {
+	} else if m.fold.foot() || m.fold.inline() && m.cursor >= 0 {
 		capacity := m.fold.capacity(f.body)
 		if m.fold.kind == foldKeys {
 			// The map cannot scroll, so it also takes the lines below the list's
-			// last row; an empty list keeps the line that says so.
+			// last row. Keep its ordinary page size when the shelf takes a line.
 			drawn := 1
 			if len(f.rows) > 0 {
 				drawn = f.rows[len(f.rows)-1].line + 1
 			}
-			capacity = max(capacity, f.body-drawn)
+			capacity = max(min(f.body, m.fold.capacity(f.body+f.shelf)), f.body-drawn)
 		}
-		lines := m.foldLines(capacity, f.rowWidth)
+		lines := m.foldLines(m.fold, capacity, f.rowWidth)
 		if m.fold.foot() {
 			f.composeFoot(lines)
 		} else {
 			f.composeInline(m.cursor, lines)
 		}
+	}
+	hidden := len(f.rows) < f.live
+	for i := range f.shelf {
+		f.rows = append(f.rows, tablePlacement{index: f.live + i, line: f.body + i, heading: -1})
 	}
 	if f.footer.caption < 0 {
 		return f
@@ -243,7 +240,7 @@ func (m *model) frame() frame {
 		}
 		caption = line{{text: ansi.Truncate(label, room, "…")}}
 	case m.cursor >= 0 && m.fold.kind != foldUsageHistory:
-		caption = m.tableCaption(f, len(f.rows) < len(m.rows), room)
+		caption = m.tableCaption(f, hidden, room)
 	}
 	if f.width < 12 {
 		f.rule = caption
@@ -257,24 +254,26 @@ func (m *model) frame() frame {
 	return f
 }
 
-// Headings precede the first session of a group, even when an earlier group is
-// above the viewport. On two lines an expanded parent yields its heading to its child.
+// Section decoration uses spare lines, never the last line for a row.
 func (m *model) tableViewport(first, height int) []tablePlacement {
 	var rows []tablePlacement
 	y := 0
-	for index := first; index < len(m.rows) && y < height; index++ {
+	end := m.shelfStart()
+	for index := first; index < end && y < height; index++ {
 		heading := -1
 		row := m.rows[index]
+		room := height - y - 1
+		if tail := height - y - (end - index); tail >= 0 {
+			room = tail
+		}
 		show := row.section != "" && m.width >= 14 && (row.owner == nil || m.view.kind == viewAll || m.view.kind == viewSearch)
-		if show && (index == 0 || row.section != m.rows[index-1].section) && !(index == first && (height == 1 || height == 2 && index == m.cursor && m.rowDisclosed(row))) {
-			if index != first && m.height >= 24 {
+		if room > 0 && show && (index == 0 || row.section != m.rows[index-1].section) &&
+			!(index == first && height == 2 && index == m.cursor && m.rowDisclosed(row)) {
+			if room > 1 && index != first && m.height >= 24 {
 				y++
 			}
 			heading = y
 			y++
-		}
-		if y >= height {
-			break
 		}
 		rows = append(rows, tablePlacement{index: index, line: y, heading: heading})
 		y++
@@ -463,7 +462,7 @@ func cutName(name, mode string, room int) string {
 }
 
 func (m *model) tableLines(f frame) []line {
-	lines := make([]line, f.body)
+	lines := make([]line, f.body+f.shelf)
 	if m.width == 0 {
 		return lines
 	}
@@ -520,7 +519,7 @@ func (m *model) tableLines(f frame) []line {
 			}
 		}
 		finished := line{lip, sign}
-		indent := min(node.depth*2, max(0, f.columns.name-3))
+		indent := min(node.depth*2, max(0, f.columns.name-1))
 		if showNames {
 			finished = append(finished, span{text: strings.Repeat(" ", 1+indent)})
 		}
@@ -603,6 +602,9 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		return nil
 	}
 	if entry.key.kind != browserSession {
+		if entry.detail == "" {
+			return nil
+		}
 		return line{{text: ansi.Truncate(displaytext.SingleLine(entry.detail), room, "…"), role: quietRole}}
 	}
 	row := entry.owner
@@ -671,7 +673,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		caption = append(caption, span{text: prefix + place, role: quietRole})
 	}
 	if hidden {
-		caption = append(caption, span{text: fmt.Sprintf("   %d of %d", m.cursor+1, len(m.rows)), role: quietRole})
+		caption = append(caption, span{text: fmt.Sprintf("   %d of %d", m.cursor+1, f.live), role: quietRole})
 	}
 
 	// The least important facts are at the tail. Shorten place once before

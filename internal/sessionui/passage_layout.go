@@ -297,6 +297,7 @@ func capturedPage(page api.ReviewPage) reading {
 				block.StartByte == blocks[n-1].StartByte+len(blocks[n-1].VisibleText)) {
 			previous := &blocks[n-1]
 			previous.VisibleText += block.VisibleText
+			previous.MoreInItem = block.MoreInItem
 			if block.Detail != nil && (previous.Detail == nil || *block.Detail == *previous.Detail) && (len(block.LinkedFiles) > 0 || block.LinkedFileNotice != "") {
 				previous.Detail = block.Detail
 				if block.LinkedFileNotice != "" {

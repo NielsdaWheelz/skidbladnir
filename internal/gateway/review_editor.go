@@ -542,6 +542,16 @@ func (g *Gateway) reserveManagedDelivery(ctx context.Context, handle, id, device
 			return api.ReviewDelivery{}, managedworker.ErrSessionProtocol
 		}
 	}
+	if req.Author == nil {
+		req.Author = composerActor(ctx, req.Composer)
+	}
+	if req.PeerOrigin != nil {
+		actor, err := g.peerActor(ctx, *req.PeerOrigin)
+		if err != nil {
+			return api.ReviewDelivery{}, err
+		}
+		req.Author = actor
+	}
 	return g.reviews.Reserve(handle, id, req)
 }
 

@@ -208,7 +208,8 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 		p.paintModalFooter(stage, "↑↓ profile · enter switch · esc cancel")
 		return lines, nil
 	}
-	if p.detail != nil {
+	side := p.ledgerSideWidth()
+	if p.detail != nil && side == 0 {
 		p.paintDetail(stage)
 		return lines, nil
 	}
@@ -320,13 +321,6 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			p.startY++
 		}
 		height := max(0, bottom-p.startY)
-		if p.height >= 24 && p.ground.raise != nil && height > 1 {
-			if pin := p.pinnedPrompt(height); pin != "" {
-				stage(p.startY, p.ground.renderLine(line{{text: "  › " + displaytext.SingleLine(pin), role: quietRole}}))
-				p.startY++
-				height--
-			}
-		}
 		p.rootPainted = height > 0 && p.window.WorkID == "" && p.window.WorkInspection == nil
 		if inspection := p.window.WorkInspection; inspection != nil {
 			p.inspectionHeight = height
@@ -336,8 +330,19 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 				stage(p.startY+i, "  "+row)
 			}
 		} else if height > 0 {
-			p.paintRegion(height, place)
+			p.paintRegion(height, ownsKeys && p.detail == nil, place)
 		}
+	}
+	if side > 0 {
+		x := p.startX + p.textW - side
+		for y := p.startY; y < bottom; y++ {
+			place(x, y, 1, p.ground.renderLine(line{{text: "│", role: faintRole}}))
+		}
+		p.paintLedgerInspector(side-2, bottom, func(y int, text string) {
+			if y < bottom {
+				place(x+2, y, side-2, text)
+			}
+		})
 	}
 	return lines, caret
 }
@@ -400,17 +405,17 @@ func (p *passageView) footerHint() string {
 		return "q quote  n note  a ask  j jump  x remove"
 	} else if p.focus == passageConversation && p.book.caret != p.book.anchor {
 		return "shift+arrows select · esc composer"
-	} else if p.focus == passageConversation && p.book.caret.place == changesPlace && p.book.caret.block < len(p.book.entries) && p.book.entries[p.book.caret.block].changes {
-		return "enter open changes · ↑↓ messages · esc composer"
-	} else if p.focus == passageConversation && p.book.caret.block >= 0 && p.book.caret.block < len(p.book.page.Blocks) && (p.book.caret.place != bytesPlace || p.book.page.Blocks[p.book.caret.block].Source.Kind == "pane-output") {
-		return "enter expand/collapse · ↑↓ read · esc composer"
 	} else if p.focus == passageConversation && p.window.WorkInspection != nil {
 		return "↑↓/pgup/pgdn read · r refresh inspection · esc back"
 	} else if p.focus == passageConversation && p.window.WorkID != "" {
 		return "pgup/pgdn read · r latest work output · esc back"
 	}
 	if p.focus == passageConversation {
-		return "↑↓ messages · shift+arrows select · esc composer"
+		depth := "1–4 depth"
+		if p.book.depth != 0 {
+			depth += fmt.Sprintf(" (%d)", p.book.depth)
+		}
+		return "↑↓ row · space fold · i inspect · " + depth + " · esc draft"
 	}
 	return ""
 }
@@ -472,17 +477,38 @@ func (p *passageView) layoutComposer(width, height int, stop func(int, int)) ([]
 			label := ansi.Truncate("["+displaytext.SingleLine(seg.ReviewComment.Label())+"]", width, "…")
 			write(label, ansi.StringWidth(label), nil, seg.ReviewComment)
 		case seg.Text != nil:
-			for g := graphemes.FromString(*seg.Text); g.Next(); {
+			text, wordEnd := *seg.Text, 0
+			for g := graphemes.FromString(text); g.Next(); {
 				value := g.Value()
 				kind := clusterCell(value, ansi.StringWidth(value))
-				if kind == lineBreak {
+				switch {
+				case kind == lineBreak:
 					record()
 					at++
 					newLine()
 					continue
-				}
-				if kind == tabCell && column+cellWidth(kind, column) > width {
-					newLine()
+				case value == " " && column == width:
+					// The soft separator occupies a draft offset, not a painted cell.
+					record()
+					at++
+					continue
+				case kind == tabCell:
+					if column+cellWidth(kind, column) > width {
+						newLine()
+					}
+				case value != " " && g.Start() >= wordEnd:
+					cells := 0
+					for word := graphemes.FromString(text[g.Start():]); word.Next(); {
+						next := word.Value()
+						if next == " " || next == "\t" || next == "\n" || next == "\r\n" {
+							break
+						}
+						cells += cellWidth(clusterCell(next, ansi.StringWidth(next)), 0)
+						wordEnd = g.Start() + word.End()
+					}
+					if cells <= width && column+cells > width {
+						newLine()
+					}
 				}
 				shown, cells := displayCell(value, kind, column)
 				write(shown, cells, nil, nil)

@@ -1942,11 +1942,16 @@ predicate.
 
 ### Browser
 
-the table and any fold share the body. the view strip and optional tab bar
-sit above it. live work starts at the top and a fitting settled shelf ends
-at the bottom of the list. optional usage, full-width window status, the
-selection caption and key hints follow, in that order. the table scrolls
-as needed to keep the selected row visible. [window notices](desktop-window-notices.md)
+the view strip and optional tab bar sit above the list body. the settled
+shelf takes at most half that body and pins its last line above usage.
+live work and folds share what's left. a fold leaves only the shelf heading,
+so admission measures the prospective fold's room. the viewport scrolls
+only live rows and gives rows priority over section decoration. optional
+usage, full-width window status, selection caption and keys follow the
+shelf. [shelf contract](settled-shelf.md) · [window notices](desktop-window-notices.md)
+
+search inherits the shelf scope of the view it started from. its words
+filter live rows, not the saved catalog. agent history has its own search.
 
 **size.** the browser clips text to physical cells. an occupied status takes
 a one-line window. from two rows, status and key hints each keep their row.

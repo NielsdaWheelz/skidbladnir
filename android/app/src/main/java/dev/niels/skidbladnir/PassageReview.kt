@@ -25,11 +25,20 @@ internal class Reading(val blocks: List<ReviewBlock>) {
         val end get() = start + block.visibleText.length
     }
     val windows = mutableListOf<Window>()
-    private val questionSummaries = mutableListOf<IntRange>()
+    private val annotations = mutableListOf<IntRange>()
     val text = buildString {
         var previous: ReviewBlock? = null
         for (block in blocks) {
-            if (previous != null) append(if (block.continues(previous)) "" else "\n\n")
+            val continued = previous?.let { block.continues(it) } == true
+            if (previous != null && !continued) append("\n\n")
+            if (!continued) {
+                val start = length
+                if (block.unplaced) append("unplaced · order unknown\n")
+                if (block.role == ReviewRole.Step) {
+                    block.step?.verb?.takeIf(String::isNotBlank)?.let { append(it).append('\n') }
+                }
+                if (start < length) annotations += start until length
+            }
             windows += Window(block, length)
             append(block.visibleText)
             val question = block.messageQuestion
@@ -46,7 +55,7 @@ internal class Reading(val blocks: List<ReviewBlock>) {
                     append("\n").append(index + 1).append(". ")
                     append((answer.values + answer.attachments.map { it.name }).joinToString(" · "))
                 }
-                questionSummaries += start until length
+                annotations += start until length
             }
             previous = block
         }
@@ -84,13 +93,13 @@ internal class Reading(val blocks: List<ReviewBlock>) {
     /** The anchors a utf-16 selection covers, snapped outward to grapheme boundaries; null if any part is unfinished. */
     fun anchors(start: Int, end: Int): List<ReviewAnchor>? {
         // Dispositions and answers are UI annotations. Their characters have no native source offsets.
-        if (questionSummaries.any { minOf(start, end) <= it.last && maxOf(start, end) > it.first }) return null
+        if (annotations.any { minOf(start, end) <= it.last && maxOf(start, end) > it.first }) return null
         return windows.mapNotNull { w ->
             val words = w.block.visibleText
             val from = (minOf(start, end) - w.start).coerceIn(0, words.length)
             val to = (maxOf(start, end) - w.start).coerceIn(0, words.length)
             if (from == to) return@mapNotNull null
-            if (!w.block.sealed || w.block.source.word("kind") != "item") return null
+            if (!w.block.sealed || w.block.source.word("kind") != "item" || (w.block.source.word("displayOnly") == "true" || w.block.source.word("exportOnly") == "true")) return null
             val first = snapToGrapheme(words, from, forward = false)
             val last = snapToGrapheme(words, to, forward = true)
             val excerpt = words.substring(first, last)
@@ -131,7 +140,7 @@ internal class Reading(val blocks: List<ReviewBlock>) {
 internal fun ReviewBlock.item(): ReviewBindingItem? {
     val turn = source.word("turn") ?: return null
     val item = source.word("item") ?: return null
-    return ReviewBindingItem(turn, item).takeIf { sealed && source.word("kind") == "item" && source.word("itemKind").orEmpty().contains("user", ignoreCase = true) }
+    return ReviewBindingItem(turn, item).takeIf { sealed && source.word("kind") == "item" && role == ReviewRole.Prompt }
 }
 
 /** Where a jump came from: the window, follow setting and whatever caller state the screen hands in. */

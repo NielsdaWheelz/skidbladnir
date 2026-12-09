@@ -210,7 +210,7 @@ func (m *model) selectedUsageKey() string {
 	return ""
 }
 
-func (m *model) weeklyQuota(room int) line {
+func (m *model) weeklyQuota(room int, keepLine bool) line {
 	if room <= 0 {
 		return nil
 	}
@@ -263,6 +263,9 @@ func (m *model) weeklyQuota(room int) line {
 	}
 	if selected != nil && selected.width() <= room {
 		return selected
+	}
+	if keepLine {
+		return line{{text: ansi.Truncate("7d quota · shift-u", room, "…"), role: quietRole}}
 	}
 	return nil
 }

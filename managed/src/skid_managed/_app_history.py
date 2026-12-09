@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -16,8 +17,13 @@ from uuid import UUID, uuid5
 
 from . import _linked_files, _mcp_apps, _published_html, _reply_figures
 from ._question_history import QuestionFiles, SubmittedFiles
-from ._review_items import ProposedPlan, block, item_position
+from ._review_items import ProposedPlan, block, item_position, projection_version
+from ._review_steps import typed_row
 from ._worker_review import replace_file
+
+_RAW_LIMIT = 16 << 20
+_RAW_PAGE = 32 << 10
+PRIOR_NATIVE_COVERAGE_UNVERIFIED = "prior_native_coverage_unverified"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS figure_bytes(
@@ -132,7 +138,7 @@ def _role(kind: str) -> str:
 
 
 def _message_source(row: dict[str, Any]) -> str:
-    source = {**row["source"], **{k: row[k] for k in ("detail", "shellLines", "figures", "authoredAction", "step") if row.get(k)}}
+    source = {**row["source"], **{k: row[k] for k in ("detail", "shellLines", "figures", "authoredAction", "step", "role") if row.get(k)}}
     if isinstance(row, _reply_figures.ReplyMarkdown) and row.link_catalog:
         source["linkedFileCatalog"] = row.link_catalog
     return _json(source)
@@ -140,6 +146,22 @@ def _message_source(row: dict[str, Any]) -> str:
 
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _observed_row(text: str, stored: str) -> dict[str, Any]:
+    source = json.loads(stored)
+    fields = {
+        key: value
+        for key in ("step", "role", "detail", "shellLines", "figures", "workId")
+        if (value := source.pop(key, None)) is not None
+    }
+    return {
+        "source": source,
+        "id": source["item"],
+        "visibleText": text,
+        "sealed": bool(source.get("cutoff")),
+        **fields,
+    }
 
 
 def _original_links(results, environment, app, catalog, origin, provider, account, native, turn, item):
@@ -180,6 +202,13 @@ def _original_links(results, environment, app, catalog, origin, provider, accoun
 
 class AppHistory:
     @staticmethod
+    def ledger_birth(provider: str, native: str) -> list[str | int]:
+        return [provider, native, projection_version(provider)]
+
+    def observation_position(self) -> int:
+        return self.db.execute("SELECT sequence FROM next_message").fetchone()[0]
+
+    @staticmethod
     def checkout_checkpoints(results: Path, thread: str, launch: str, account: str):
         path = _path(results, thread)
         if not path.exists():
@@ -200,8 +229,11 @@ class AppHistory:
             binding["provider"],
         )
         self.account = binding["account"]
+        self.ledger_candidate = binding.get("ledgerBirth") == self.ledger_birth(self.provider, self.native)
+        self.ledger_ready = False
+        self.ledger_revision = 0
         self.results, self.environment = results, binding["environment"]
-        self.pending_reply_positions: dict[str, int] = {}
+        self.reserved_positions: dict[str, int] = {}
         self.question_files = QuestionFiles(results, self.account)
         path = _path(results, self.thread)
         owner = binding["environment"], self.thread
@@ -336,6 +368,70 @@ class AppHistory:
         with self.db:
             self._insert_detail(row, text)
 
+    def retain_record(self, row: dict[str, Any], raw: bytes) -> None:
+        source = row["source"]
+        if source["thread"] != self.native or source["provider"] != self.provider or source.get("originThread"):
+            return
+        address = [source.get("nativeThread"), source["turn"], source["item"], source["itemKind"]]
+        if not self._root(row):
+            address.append(row.get("workId"))
+        item = "raw:" + hashlib.sha256(_json(address).encode()).hexdigest()
+        revision = hashlib.sha256(raw).hexdigest()
+        step = row.get("step") or {"id": row["id"], "state": "unknown"}
+        selected = {"sourceThreadId": self.native, "sourceItemId": item, "revision": revision}
+        row["step"] = {**step, "raw": selected}
+        retained = {
+            "id": row["id"], "role": row.get("role", "step"), "source": source,
+            "step": row["step"], "visibleText": "", "sealed": row["sealed"],
+            "rawLength": len(raw),
+            "rawRecord": base64.b64encode(raw).decode("ascii") if len(raw) <= _RAW_LIMIT else None,
+        }
+        if row.get("workId"):
+            retained["workId"] = row["workId"]
+        with self.db:
+            # Superseded stream updates are joined into this occurrence; their raw
+            # selectors must stop resolving rather than reading a different record.
+            self.db.execute("DELETE FROM details WHERE session=? AND item=? AND revision<>?", (self.session, item, revision))
+            self.db.execute("INSERT OR IGNORE INTO details VALUES (?,?,?,?)", (self.session, item, revision, _json(retained)))
+
+    def record_page(self, selection: dict[str, Any], offset: int) -> dict[str, Any] | None:
+        item = selection["sourceItemId"]
+        if not item.startswith("raw:") or offset < 0:
+            return None
+        native = selection["sourceThreadId"]
+        found = self.db.execute(
+            """SELECT d.block,s.id,s.account FROM details d JOIN sessions s ON s.id=d.session
+               WHERE s.native=? AND d.item=? AND d.revision=? LIMIT 2""",
+            (native, item, selection["revision"]),
+        ).fetchall()
+        if len(found) != 1:
+            return None
+        stored, session, account = found[0]
+        row = json.loads(stored)
+        if session != self.session:
+            source = row["source"]
+            # A former visit remains addressable only through a row this app retained.
+            if not self.db.execute(
+                """SELECT 1 FROM messages WHERE session=? AND turn=? AND item=? AND kind=?
+                   AND origin<>'child' AND json_extract(source,'$.step.raw')=json(?)""",
+                (session, source["turn"], source["item"], source["itemKind"], _json(row["step"]["raw"])),
+            ).fetchone():
+                return None
+            source.update(thread=self.native, originThread=native, account=account)
+        encoded = row.pop("rawRecord")
+        length = row.pop("rawLength")
+        if encoded is None:
+            return {**row, "raw": {"status": "unavailable"}} if offset == 0 else None
+        if offset >= length:
+            return None
+        end = min(length, offset + _RAW_PAGE)
+        # Base64 groups three bytes. Decode and re-encode only the requested page.
+        chunk = base64.b64decode(encoded[offset // 3 * 4:(end + 2) // 3 * 4])
+        data = base64.b64encode(chunk[offset % 3:offset % 3 + end - offset]).decode("ascii")
+        return {**row, "raw": {
+            "status": "present", "sha256": selection["revision"], "length": length, "offset": offset, "data": data,
+        }}
+
     def _insert_detail(self, row: dict[str, Any], text: str, *, revision: str = "", private: dict | None = None) -> None:
         revision = revision or hashlib.sha256(text.encode()).hexdigest()
         item = row["source"]["item"]
@@ -366,6 +462,8 @@ class AppHistory:
         ).fetchone())
 
     def item_detail(self, selection: dict[str, Any], *, link_index: int | None = None) -> dict[str, Any] | None:
+        if selection["sourceItemId"].startswith("raw:"):
+            return None
         found = self.db.execute(
             """SELECT d.block,s.id,s.account,s.native FROM details d JOIN sessions s ON s.id=d.session
                WHERE s.native=? AND d.item=? AND d.revision=? LIMIT 2""",
@@ -404,6 +502,7 @@ class AppHistory:
         """Drop the native cut in the caller's transaction, regardless of local observation order."""
         if not removed:
             return
+        self.ledger_revision += 1
         # Pagination and handoff watermarks must never address future messages.
         self.db.execute(
             """INSERT INTO message_floor VALUES(1,(SELECT coalesce(max(sequence),0) FROM messages))
@@ -430,6 +529,7 @@ class AppHistory:
         body: str,
         *,
         output_schema: dict[str, Any] | None = None,
+        author: dict[str, str] | None = None,
         digest: str = "",
         app_context: dict | None = None,
         clear_app_context: bool = False,
@@ -456,15 +556,20 @@ class AppHistory:
                     acknowledge(self, app_context)
                 if body:
                     kind = "userMessage" if self.provider == "codex" else "user"
-                    source = block(self.provider, self.native, turn, item, kind, None, body)[
-                        "source"
-                    ]
+                    row = typed_row(block(self.provider, self.native, turn, item, kind, None, body),
+                                    "prompt", {}, actor="author", observed=True)
+                    if author is not None:
+                        row["step"]["actor"] = author
                     self.db.execute(
                         """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
-                           VALUES ((SELECT sequence FROM next_message),?,?,?,?,'user',?,?,'live') ON CONFLICT(session,turn,item,kind)
-                           DO UPDATE SET body=excluded.body""",
-                        (self.session, turn, item, kind, body, _json(source)),
+                           VALUES (coalesce(?,(SELECT sequence FROM next_message)),?,?,?,?,'user',?,?,'live') ON CONFLICT(session,turn,item,kind)
+                           DO UPDATE SET body=excluded.body,source=CASE WHEN ?
+                             THEN json_set(messages.source,'$.step.actor',json_extract(excluded.source,'$.step.actor'))
+                             ELSE messages.source END""",
+                        (self.reserved_positions.get(item), self.session, turn, item, kind, body, _message_source(row), author is not None),
                     )
+                    self.reserved_positions.pop(item, None)
+                    self.ledger_revision += 1
                 return True
             same = self.db.execute(
                 "SELECT 1 FROM authored WHERE action=? AND session=? AND turn=? AND item=? AND body=?",
@@ -487,6 +592,29 @@ class AppHistory:
                 and row["workId"] == source["turn"]
             )
         )
+
+    def _native_address(self, row: dict[str, Any]) -> tuple[str, str, str, str] | None:
+        source = row["source"]
+        if source.get("provider") != self.provider or source.get("originThread"):
+            return None
+        if self._root(row):
+            return "", source["turn"], source["item"], source["itemKind"]
+        work = row.get("workId")
+        if (
+            not isinstance(work, str)
+            or not work
+            or source.get("thread") != self.native
+            or item_position(row) is None
+            or self.provider == "codex"
+            and source.get("nativeThread") != work
+            or self.provider == "claude"
+            and not source.get("ledgerChild")
+            and not source["item"].startswith("agent:")
+            or self.provider not in ("codex", "claude")
+        ):
+            return None
+        # Physical child keys cannot collide with native root or sibling rows.
+        return work, source["turn"], source["item"], "child:" + _json([work, source["itemKind"]])
 
     def _question_activity(self, item: str, answer: SubmittedFiles) -> None:
         kind = "questionAttachments" if answer.request else "promptAttachments"
@@ -548,7 +676,8 @@ class AppHistory:
                           m.source,f.public_id,coalesce(a.action,f.action)
                    FROM messages m JOIN members USING(session,turn) JOIN sessions s ON s.id=m.session
                    LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
-                   LEFT JOIN fork_items f ON f.sequence=m.sequence ORDER BY m.sequence""",
+                   LEFT JOIN fork_items f ON f.sequence=m.sequence
+                   WHERE m.origin<>'child' ORDER BY m.sequence""",
                 (boundary,),
             )
             visits = {}
@@ -578,9 +707,11 @@ class AppHistory:
                     ).lastrowid
                 visit = visits[address]
                 copied = json.loads(original)
+                if step := copied.get("step"):
+                    step.pop("raw", None)
                 if catalog := copied.get("linkedFileCatalog"):
                     copied["linkedFileCatalog"] = {key: catalog[key] for key in ("thread", "environment", "revision")}
-                    original = _json(copied)
+                original = _json(copied)
                 sequence = self.db.execute(
                     """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                        VALUES ((SELECT sequence FROM next_message),?,?,?,?,?,?,?,'fork')""",
@@ -595,7 +726,7 @@ class AppHistory:
             # Detail revisions hold the full text behind immutable compact rows.
             details = source.execute("""SELECT s.provider,s.account,s.native,d.item,d.revision,d.block,
                                               json_extract(d.block,'$.source.turn'),json_extract(d.block,'$.source.itemKind')
-                                       FROM details d JOIN sessions s ON s.id=d.session""")
+                                       FROM details d JOIN sessions s ON s.id=d.session WHERE d.item NOT LIKE 'raw:%'""")
             for provider, account, native, item, revision, raw, turn, kind in details:
                 if visit := visits.get((provider, account, native)):
                     if not self.db.execute(
@@ -764,12 +895,145 @@ class AppHistory:
             return replacements, retired
 
     def uses_app_timeline(self) -> bool:
-        return bool(
+        return self.ledger_ready or self.provider == "antigravity" or bool(
             self.db.execute(
                 """SELECT EXISTS(SELECT 1 FROM handoffs WHERE destination IS NOT NULL)
                OR EXISTS(SELECT 1 FROM messages WHERE kind='sessionBoundary') OR EXISTS(SELECT 1 FROM fork_items)"""
             ).fetchone()[0]
         )
+
+    async def merged_page(
+        self,
+        read: Callable[[str, str], Awaitable[dict[str, Any]]],
+        cursor: str,
+        direction: str,
+        work: str,
+    ) -> dict[str, Any]:
+        """Insert durable observations where adjacent native rows prove their interval."""
+        from ._review_view import WindowExpired
+
+        ascending = direction == "asc"
+        order = "ASC" if ascending else "DESC"
+        upper = self.db.execute("SELECT sequence FROM next_message").fetchone()[0]
+        revision = self.ledger_revision
+        if cursor.startswith("mixed:"):
+            scope, walk, version, native, offset, frontier, adjacent, fingerprint = json.loads(
+                cursor[6:]
+            )
+            if (scope, walk, version) != (work, direction, revision):
+                raise WindowExpired
+        else:
+            native, offset = cursor, 0
+            frontier, adjacent, fingerprint = (0 if ascending else upper), not cursor, ""
+        page = await read(native, direction)
+        if revision != self.ledger_revision:
+            raise WindowExpired
+        incoming = page["blocks"]
+        following = page["next_cursor"]
+        digest = hashlib.sha256(
+            _json([following, [(r["source"], r["visibleText"]) for r in incoming]]).encode()
+        ).hexdigest()
+        if fingerprint and digest != fingerprint:
+            raise WindowExpired
+        gaps = set(page.get("gaps", ()))
+        rows: list[dict[str, Any]] = []
+        partial = False
+
+        def insert(until: int) -> None:
+            nonlocal frontier, adjacent, partial
+            start, end = sorted((frontier, until))
+            where = """session=? AND sequence>? AND sequence<? AND coalesce(json_extract(source,'$.workId'),'')=?
+                       AND json_extract(source,'$.kind')='item'"""
+            args = self.session, start, end, work
+            count, app_only = self.db.execute(
+                f"SELECT count(*),coalesce(sum(coalesce(json_extract(source,'$.appOnly'),0)),0) FROM messages WHERE {where}",
+                args,
+            ).fetchone()
+            if not count:
+                return
+            if not adjacent or app_only != count:
+                gaps.add("retained_order_unverified")
+                adjacent = False
+            room = 16 - len(rows)
+            found = self.db.execute(
+                f"""SELECT sequence,body,source FROM messages WHERE {where}
+                    AND json_extract(source,'$.appOnly')=1 ORDER BY sequence {order} LIMIT ?""",
+                (*args, room),
+            )
+            for sequence, body, stored in found:
+                frontier = sequence
+                row = _observed_row(body, stored)
+                if not adjacent:
+                    row["unplaced"] = True
+                    row["sealed"] = False
+                    row["source"].pop("cutoff", None)
+                    row["source"].pop("exportOnly", None)
+                    row["source"]["displayOnly"] = True
+                rows.append(row)
+            partial = app_only > room
+
+        while offset < len(incoming) and len(rows) < 16:
+            row = incoming[offset]
+            stored = None
+            retained = None
+            whole = not row.get("startByte") and not row.get("moreInItem")
+            agrees = whole
+            if whole and (address := self._native_address(row)) is not None and address[0] == work:
+                stored = self.db.execute(
+                    "SELECT sequence,body,source FROM messages WHERE session=? AND turn=? AND item=? AND kind=?",
+                    (self.session, *address[1:]),
+                ).fetchone()
+            if stored is None:
+                adjacent = False
+            else:
+                sequence, body, raw = stored
+                retained = _observed_row(body, raw)
+                if row["visibleText"] != body or item_position(row) != item_position(retained):
+                    gaps.add("retained_item_disagrees")
+                    agrees = False
+                    adjacent = False
+                elif sequence <= frontier if ascending else sequence >= frontier:
+                    gaps.add("retained_order_unverified")
+                    adjacent = False
+                else:
+                    insert(sequence)
+                    if partial or len(rows) >= 16:
+                        break
+                    frontier, adjacent = sequence, True
+            if agrees:
+                row = self.display(row)
+                if retained and (step := retained.get("step")):
+                    row = {**row, "step": {**step, **(row.get("step") or {})}}
+            rows.append(row)
+            offset += 1
+        if offset == len(incoming) and not following:
+            if gaps & {"native_history_unavailable", "native_window_unavailable"}:
+                adjacent = False
+            insert(upper if ascending else 0)
+        if partial or offset < len(incoming):
+            position = (native, offset, frontier, adjacent, digest)
+        elif following:
+            position = (following, 0, frontier, adjacent, "")
+        else:
+            position = None
+        return {
+            **page,
+            "blocks": rows,
+            "previous_cursor": "",
+            "gaps": sorted(gaps),
+            "next_cursor": "mixed:" + _json([work, direction, revision, *position])
+            if position
+            else "",
+        }
+
+    def recent_warnings(self) -> list[tuple[str, str]]:
+        rows = self.db.execute(
+            """SELECT kind,body FROM messages WHERE session=? AND turn=?
+               AND kind IN ('ledger/warning','ledger/guardianWarning','ledger/configWarning','ledger/deprecationNotice')
+               ORDER BY sequence DESC LIMIT 20""",
+            (self.session, self.native),
+        ).fetchall()
+        return [(kind.removeprefix("ledger/"), text) for kind, text in reversed(rows)]
 
     def remember_turn(self, record: dict) -> None:
         # A prompt owns its native turn's facts across handoff, fork, and rewind.
@@ -780,44 +1044,97 @@ class AppHistory:
                 (_json(record), self.session, record["id"], _json(record)),
             )
 
-    async def confirm_codex_reply(
-        self, page: dict, direction: str,
-        read: Callable[[str, str, str], Awaitable[dict[str, Any] | None]],
+    async def confirm_codex_rows(
+        self,
+        page: dict,
+        read: Callable[[str, str, list[str]], Awaitable[dict[str, dict[str, Any]]]],
     ) -> None:
-        """A switched app keeps its own order. Seal its last reply only on matching native evidence."""
-        rows = page["blocks"] if direction == "desc" else reversed(page["blocks"])
-        row = next((r for r in rows if r["source"].get("itemKind") in ("agentMessage", "plan")), None)
-        if row is None or row["sealed"] or row.get("startByte") or row.get("moreInItem"):
+        """Seal this page's native whole items in batches, but only after exact readback."""
+        session, native, account = self.session, self.native, self.account
+        candidates: dict[str, list[dict[str, Any]]] = {}
+        for row in page["blocks"]:
+            source = row["source"]
+            if (
+                not row["sealed"]
+                and not row.get("startByte")
+                and not row.get("moreInItem")
+                and self._root(row)
+                and source["provider"] == self.provider == "codex"
+                and source.get("account", account) == account
+                and not source.get("originThread")
+                and not source.get("displayOnly")
+                and not source.get("exportOnly")
+            ):
+                candidates.setdefault(source["turn"], []).append(row)
+        if not candidates:
             return
-        source = row["source"]
-        if (not self._root(row) or source["provider"] != self.provider or source.get("originThread")
-                or source.get("account", self.account) != self.account):
+        # A prompt owns its observed turn outcome, even when an earlier page shows it.
+        settled = {
+            turn: candidates[turn]
+            for (turn,) in self.db.execute(
+                """SELECT DISTINCT turn FROM messages WHERE session=? AND role='user'
+                   AND turn IN (SELECT value FROM json_each(?))
+                   AND json_extract(source,'$.reviewTurn.id')=turn
+                   AND json_extract(source,'$.reviewTurn.state')='done'""",
+                (session, _json(list(candidates))),
+            )
+        }
+        if not settled:
             return
-        turn = source["turn"]
-        # This fact belongs to the original prompt, which can lie on an earlier page.
-        if not self.db.execute(
-            """SELECT 1 FROM messages WHERE session=? AND turn=? AND role='user'
-               AND json_extract(source,'$.reviewTurn.id')=? AND json_extract(source,'$.reviewTurn.state')='done' LIMIT 1""",
-            (self.session, turn, turn),
-        ).fetchone():
+        try:
+            async with asyncio.timeout(0.25):
+                evidence = await asyncio.gather(
+                    *(
+                        read(native, turn, [row["id"] for row in rows])
+                        for turn, rows in settled.items()
+                    )
+                )
+        except TimeoutError:
             return
-        session, native = self.session, self.native
-        verified = await read(native, turn, row["id"])
-        if ((self.session, self.native) != (session, native)
-                or not verified or item_position(verified) != item_position(row)
-                or verified.get("workId") != turn or verified["source"].get("cutoff") != turn
-                or verified["visibleText"] != row["visibleText"]):
+        if (self.session, self.native, self.account) != (session, native, account):
             return
         with self.db:
-            updated = self.db.execute(
-                """UPDATE messages SET source=json_set(source,'$.cutoff',?)
-                   WHERE session=? AND turn=? AND item=? AND kind=? AND body=?
-                     AND json_extract(source,'$.cutoff') IS NULL""",
-                (turn, self.session, turn, row["id"], source["itemKind"], row["visibleText"]),
-            )
-        if updated.rowcount:
-            source["cutoff"] = turn
-            row["sealed"] = True
+            for (turn, rows), verified in zip(settled.items(), evidence, strict=True):
+                for row in rows:
+                    source = row["source"]
+                    match = verified.get(row["id"])
+                    if (
+                        not match
+                        or item_position(match) != item_position(row)
+                        or match.get("workId") != turn
+                        or match["source"].get("cutoff") != turn
+                        or match["source"].get("displayOnly")
+                        or match["source"].get("exportOnly")
+                        or match["visibleText"] != row["visibleText"]
+                    ):
+                        continue
+                    edits = {
+                        key: match[key] for key in ("codeFiles", "editFiles") if match.get(key)
+                    }
+                    updated = self.db.execute(
+                        """UPDATE messages SET source=json_patch(source,?)
+                           WHERE session=? AND turn=? AND item=? AND kind=? AND body=?
+                             AND json_extract(source,'$.projection')=?
+                             AND json_extract(source,'$.cutoff') IS NULL
+                             AND NOT (coalesce(json_extract(source,'$.displayOnly'),0)
+                                      OR coalesce(json_extract(source,'$.exportOnly'),0))
+                             AND EXISTS (SELECT 1 FROM messages prompt
+                               WHERE prompt.session=messages.session AND prompt.turn=messages.turn AND prompt.role='user'
+                                 AND json_extract(prompt.source,'$.reviewTurn.id')=messages.turn
+                                 AND json_extract(prompt.source,'$.reviewTurn.state')='done')""",
+                        (
+                            _json({"cutoff": turn, **edits}),
+                            session,
+                            turn,
+                            row["id"],
+                            source["itemKind"],
+                            row["visibleText"],
+                            source["projection"],
+                        ),
+                    )
+                    if updated.rowcount:
+                        source["cutoff"] = turn
+                        row.update(sealed=True, **edits)
 
     def timeline(self, cursor: str, direction: str) -> dict[str, Any]:
         """Read the app chronology across original native visits."""
@@ -833,23 +1150,27 @@ class AppHistory:
             after = 0 if ascending else 2**63 - 1
         compare, order = (">", "ASC") if ascending else ("<", "DESC")
         found = self.db.execute(
-            f"""SELECT m.sequence,m.session,s.account,s.native,m.source,coalesce(a.body,m.body),a.action,m.origin,
+            f"""SELECT m.sequence,m.session,s.provider,s.account,s.native,m.source,coalesce(a.body,m.body),a.action,m.origin,
                    CASE WHEN json_extract(m.source,'$.detail') IS NULL THEN
                       (SELECT json_extract(d.block,'$.detail') FROM details d WHERE d.session=m.session AND d.item=m.item
                        ORDER BY d.rowid DESC LIMIT 1) END
                 FROM messages m JOIN sessions s ON s.id=m.session
                 LEFT JOIN authored a ON m.role='user' AND a.session=m.session
                     AND a.turn=m.turn AND a.item=m.item
-                WHERE m.sequence {compare} ? ORDER BY m.sequence {order} LIMIT 17""",
+                WHERE m.sequence {compare} ? AND m.origin<>'child' ORDER BY m.sequence {order} LIMIT 17""",
             (after,),
         ).fetchall()
         blocks = []
         turns = {}
-        for _, session, account, native, source_json, body, action, origin, detail in found[:16]:
+        for _, session, provider, account, native, source_json, body, action, origin, detail in found[:16]:
             source = json.loads(source_json)
             if turn := source.pop("reviewTurn", None):
-                turns[native, turn["id"]] = {**turn, "nativeThread": native}
+                if session != self.session:
+                    turn["origin"] = {"provider": provider, "account": account, "thread": native}
+                turns[session, turn["id"]] = turn
             step = source.pop("step", None)
+            role = source.pop("role", None)
+            edits = {key: files for key in ("codeFiles", "editFiles") if (files := source.pop(key, None))}
             selected = source.pop("detail", None)
             shell_lines = source.pop("shellLines", [])
             figures = source.pop("figures", [])
@@ -881,6 +1202,8 @@ class AppHistory:
                 "source": source,
                 "sealed": bool(source.get("cutoff")),
                 "visibleText": body,
+                **edits,
+                **({"role": role} if role else {}),
                 **({"step": step} if step else {}),
             }
             if source.get("itemKind") in {"mcpToolCall", "tool_result"}:
@@ -905,7 +1228,17 @@ class AppHistory:
                 row["detail"] = json.loads(detail)
             blocks.append(row)
         next_cursor = f"app:{direction}:{found[15][0]}" if len(found) > 16 else ""
-        return {"blocks": blocks, "next_cursor": next_cursor, "turns": list(turns.values())}
+        page = {"blocks": blocks, "next_cursor": next_cursor, "turns": list(turns.values())}
+        gaps = ["native_history_unavailable"] if self.provider == "antigravity" else []
+        if (not self.ledger_ready and self.provider != "antigravity") or self.db.execute(
+            """SELECT 1 FROM sessions s WHERE s.id<>? AND NOT EXISTS(
+                   SELECT 1 FROM turnless_visits v WHERE v.id=s.id) LIMIT 1""", (self.session,),
+        ).fetchone():
+            # The active writer's coverage cannot establish an earlier visit's.
+            gaps.append(PRIOR_NATIVE_COVERAGE_UNVERIFIED)
+        if gaps:
+            page["gaps"] = gaps
+        return page
 
     def freeze(self, ident: str, editor: dict[str, Any]) -> None:
         contents = _json(
@@ -935,8 +1268,30 @@ class AppHistory:
             return json.loads(row[0])
 
     def display(self, row: dict[str, Any]) -> dict[str, Any]:
+        raw = getattr(row, "raw", None)
+        agrees = True
+        if (address := self._native_address(row)) is not None and (step := row.get("step")):
+            source = row["source"]
+            found = self.db.execute(
+                """SELECT body,source FROM messages
+                   WHERE session=? AND turn=? AND item=? AND kind=?""",
+                (self.session, *address[1:]),
+            ).fetchone()
+            if found:
+                retained = _observed_row(*found)
+                agrees = (
+                    row["visibleText"] == retained["visibleText"]
+                    and item_position(row) == item_position(retained)
+                )
+                # Archive readback may verify a projection, not replace its observed frame.
+                if agrees and not step.get("raw") and (selected := retained.get("step", {}).get("raw")):
+                    row["step"] = {**step, "raw": selected}
+                if retained["source"].get("displayOnly"):
+                    row["source"] = {**source, "displayOnly": True}
+        if agrees and raw and not (row.get("step") or {}).get("raw"):
+            self.retain_record(row, raw)
         if (
-            (isinstance(row, ProposedPlan | _reply_figures.ReplyMarkdown | _published_html.PublishedCall)
+            agrees and (isinstance(row, ProposedPlan | _reply_figures.ReplyMarkdown | _published_html.PublishedCall)
              or getattr(row, "images", None))
             and "detail" not in row and not getattr(row, "completed_here", False)
         ):
@@ -966,11 +1321,23 @@ class AppHistory:
                 return {**row, "mcpApp": app}
         if _role(source.get("itemKind", "")) != "user" or not self._root(row):
             return row
+        return self._authored_prompt(row)
+
+    def _authored_prompt(self, row: dict[str, Any]) -> dict[str, Any]:
+        source = row["source"]
         match = self.db.execute(
-            "SELECT body,action FROM authored WHERE session=? AND turn=? AND item=?",
-            (self.session, source["turn"], source["item"]),
+            """SELECT a.body,a.action,json_extract(m.source,'$.step.actor')
+               FROM authored a LEFT JOIN messages m
+               ON m.session=a.session AND m.turn=a.turn AND m.item=a.item AND m.kind=?
+               WHERE a.session=? AND a.turn=? AND a.item=?""",
+            (source["itemKind"], self.session, source["turn"], source["item"]),
         ).fetchone()
-        return {**row, "visibleText": match[0], "authoredAction": match[1]} if match else row
+        if not match:
+            return row
+        result = {**row, "visibleText": match[0], "authoredAction": match[1]}
+        if match[2]:
+            result["step"] = {**(row.get("step") or {"id": row["id"]}), "actor": json.loads(match[2])}
+        return result
 
     def pending_questions(self, group: str = "") -> list[dict]:
         rows = self.db.execute(
@@ -1014,9 +1381,9 @@ class AppHistory:
             if group["fields"] == fields:
                 row["messageQuestion"] = group
 
-    def reserve_reply_positions(self, items: list[str]) -> None:
+    def reserve_positions(self, items: list[str]) -> None:
         """Keep the live arrival order while the provider establishes the exact turn."""
-        new = [item for item in items if item not in self.pending_reply_positions]
+        new = [item for item in items if item not in self.reserved_positions]
         if not new:
             return
         with self.db:
@@ -1024,21 +1391,37 @@ class AppHistory:
                 """INSERT OR REPLACE INTO message_floor SELECT 1,sequence+?-1 FROM next_message
                    RETURNING sequence""", (len(new),)
             ).fetchone()[0]
-        self.pending_reply_positions.update(zip(new, range(last - len(new) + 1, last + 1), strict=True))
+        self.reserved_positions.update(zip(new, range(last - len(new) + 1, last + 1), strict=True))
 
     def observe(self, row: dict[str, Any], *, origin: str = "live", question: list[dict] | None = None) -> None:
         if not self._root(row):
+            if origin == "live" and (address := self._native_address(row)) is not None:
+                work, turn, item, kind = address
+                source = json.loads(_message_source(row))
+                source["workId"] = work
+                with self.db:
+                    changed = self.db.execute(
+                        """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
+                           VALUES ((SELECT sequence FROM next_message),?,?,?,?,'activity',?,?,'child')
+                           ON CONFLICT(session,turn,item,kind) DO UPDATE SET body=excluded.body,source=excluded.source
+                           WHERE messages.body<>excluded.body OR messages.source<>excluded.source""",
+                        (self.session, turn, item, kind, row["visibleText"], _json(source)),
+                    )
+                if changed.rowcount:
+                    self.ledger_revision += 1
             return
         source = row["source"]
         kind = source["itemKind"]
-        reserved = self.pending_reply_positions.get(source["item"]) if kind == "assistant" else None
+        if _role(kind) == "user":
+            row = self._authored_prompt(row)
+        reserved = self.reserved_positions.get(source["item"])
         with self.db:
             _reply_figures.retained(self, row)
             if origin == "native" and isinstance(row, _reply_figures.ReplyMarkdown) and "detail" not in row:
                 return
             if isinstance(row, ProposedPlan) and "detail" not in row:
                 self._insert_detail(row, row.markdown)
-            self.db.execute(
+            changed = self.db.execute(
                 """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                    VALUES (coalesce(?,(SELECT sequence FROM next_message)),?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
                    DO UPDATE SET body=excluded.body,source=CASE WHEN json_type(messages.source,'$.reviewTurn') IS NULL
@@ -1077,8 +1460,10 @@ class AppHistory:
                     (_json(group), self.session, turn, item),
                 )
                 self.display_question(row, question, positional=False)
+        if changed.rowcount and origin == "live":
+            self.ledger_revision += 1
         if reserved is not None:
-            del self.pending_reply_positions[source["item"]]
+            del self.reserved_positions[source["item"]]
 
     async def import_native(
         self, read: Callable[[str, str], Awaitable[dict[str, Any]]], *, adopted: bool
@@ -1201,7 +1586,9 @@ def reference_page(
                LEFT JOIN mcp_apps mc ON mc.session=m.session AND mc.turn=m.turn AND mc.item=m.item
                LEFT JOIN fork_items f ON f.sequence=m.sequence
                LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
-               WHERE m.sequence>=? AND (? OR m.role IN ('user','assistant')) ORDER BY m.sequence""",
+               WHERE m.sequence>=? AND m.origin<>'child' AND (? OR m.role IN ('user','assistant'))
+                 AND NOT (coalesce(json_extract(m.source,'$.displayOnly'),0)
+                      OR coalesce(json_extract(m.source,'$.exportOnly'),0)) ORDER BY m.sequence""",
             (seq, with_activity or bool(selected)),
         )
         rows: list[dict] = []

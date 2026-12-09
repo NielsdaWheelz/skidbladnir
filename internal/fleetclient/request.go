@@ -33,6 +33,7 @@ type Request struct {
 	SavedConversations   *api.AgentConversationsRequest
 	Delegate             bool
 	Interactive          bool
+	Composer             bool
 	DelegationModes      *api.DelegationModes
 	Assignment           *api.NativeAssignment // start, observe or stop the birth api.AssignmentLaunchID names in ID
 	StopID               string

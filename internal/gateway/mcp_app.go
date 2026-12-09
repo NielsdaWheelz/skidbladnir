@@ -93,6 +93,7 @@ func (g *Gateway) mcpAppMessage(ctx context.Context, thread, app, action, text s
 		target.Thread = thread
 	}
 	return g.submitManagedDelivery(ctx, target.Session.Handle(), action, "", api.ReviewDeliveryRequest{
+		Author:       &api.ReviewActor{Kind: "author", Name: "tool app"},
 		MCPAppSource: app, Session: &target.Session, Target: target, Epoch: epoch, SessionProtocol: api.ManagedSessionProtocol,
 		Scope: "note", Mode: "queue", Segments: []api.ReviewSegment{{Text: &text}},
 	})

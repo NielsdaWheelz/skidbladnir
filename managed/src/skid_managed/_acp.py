@@ -42,6 +42,7 @@ class AcpRequest:
         native_id: int | str,
         method: str,
         params: dict[str, Any],
+        raw: bytes,
         *,
         repeated: bool,
     ) -> None:
@@ -49,6 +50,7 @@ class AcpRequest:
         self.id = native_id
         self.method = method
         self.params = params
+        self.raw = raw
         self.repeated = repeated
         # Native string "1" and number 1 are distinct, including in durable UI receipts.
         self.key = connection.visit + ":" + json.dumps(native_id, ensure_ascii=True)
@@ -81,7 +83,7 @@ class AcpConnection:
         self.closed = asyncio.Event()
         self._next_id = 0
         self._outbound: dict[
-            int, tuple[asyncio.Future[dict[str, Any]], Callable[[], None] | None]
+            int, tuple[asyncio.Future[dict[str, Any]], Callable[[bytes], None] | None]
         ] = {}
         self._inbound: dict[int | str, AcpRequest] = {}
         self._seen: set[int | str] = set()
@@ -99,7 +101,7 @@ class AcpConnection:
     async def listen(
         self,
         *,
-        on_notification: Callable[[str, dict[str, Any]], None],
+        on_notification: Callable[[str, dict[str, Any], bytes], None],
         on_request: Callable[[AcpRequest], Awaitable[None]],
     ) -> AsyncIterator[None]:
         if self._reader is not None or self.closed.is_set():
@@ -124,7 +126,7 @@ class AcpConnection:
         params: dict[str, Any],
         *,
         on_id: Callable[[int], None] | None = None,
-        on_reply: Callable[[], None] | None = None,
+        on_reply: Callable[[bytes], None] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         if self.failure is not None:
             raise self.failure
@@ -180,7 +182,7 @@ class AcpConnection:
 
     async def _read(
         self,
-        notify: Callable[[str, dict[str, Any]], None],
+        notify: Callable[[str, dict[str, Any], bytes], None],
         handle: Callable[[AcpRequest], Awaitable[None]],
     ) -> None:
         try:
@@ -193,7 +195,7 @@ class AcpConnection:
                 if line.startswith(_SIGN_IN_PREFIXES):
                     raise AcpSignInRequired("The ACP agent requires sign-in")
                 if line.strip():
-                    self._receive(json.loads(line.decode("utf-8")), notify, handle)
+                    self._receive(json.loads(line.decode("utf-8")), line, notify, handle)
         except ProtocolDefect as exc:
             self._stop(exc)
         except Exception:
@@ -203,7 +205,8 @@ class AcpConnection:
     def _receive(
         self,
         message: dict[str, Any],
-        notify: Callable[[str, dict[str, Any]], None],
+        raw: bytes,
+        notify: Callable[[str, dict[str, Any], bytes], None],
         handle: Callable[[AcpRequest], Awaitable[None]],
     ) -> None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -219,7 +222,7 @@ class AcpConnection:
             ):
                 raise ProtocolDefect("Invalid ACP request or notification")
             if "id" not in message:
-                notify(method, params)
+                notify(method, params, raw)
                 return
             if (
                 not isinstance(native_id, (str, int))
@@ -227,7 +230,7 @@ class AcpConnection:
                 or native_id in self._inbound
             ):
                 raise ProtocolDefect("Invalid or repeated ACP server request id")
-            request = AcpRequest(self, native_id, method, params, repeated=native_id in self._seen)
+            request = AcpRequest(self, native_id, method, params, raw, repeated=native_id in self._seen)
             self._seen.add(native_id)
             self._inbound[native_id] = request
             task = asyncio.create_task(self._handle(request, handle))
@@ -250,7 +253,7 @@ class AcpConnection:
         future, on_reply = self._outbound[native_id]
         # Close the caller's native event interval before reading another line.
         if not future.cancelled() and on_reply is not None:
-            on_reply()
+            on_reply(raw)
         del self._outbound[native_id]
         if future.cancelled():
             return

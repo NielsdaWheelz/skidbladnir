@@ -34,10 +34,10 @@ rows, top to bottom: tab bar over the session's columns where the stage keeps it
 
 ```text
  needs you  all  mine    │ 1 atlas  2 hull                │ feat/one-frame
- ● atlas                 │                                │ ~/src/skid
- ○ hull                  │   a terminal, or a chat.       │ hull shares this folder
+ ●  atlas                │                                │ ~/src/skid
+ ○  hull                 │   a terminal, or a chat.       │ hull shares this folder
                          │   same rectangle either way.   │
-   settled 3             │                                │ selections 2
+ settled 3               │                                │ selections 2
  7d  62% left            │                                │  1  the fork point is…
  status, full width                                          (illustrative)
  keys, full width
@@ -47,7 +47,7 @@ rows, top to bottom: tab bar over the session's columns where the stage keeps it
 
 1. **geometry.** the stage rectangle is `compositor.State.Stage`. tmux computes it from the window alone, so it is valid with a chat shown; go reads it. nothing else measures.
 2. **one painter per cell.** the frame paints list, dividers, tab bar, sidebar, status and keys. the tenant paints the stage and nothing outside it. two exceptions, both existing: a diff covers the whole window (a terminal's is a tmux popup, a chat's is its own view), and `f2` inspection draws in the list's columns beside a terminal and in the stage beside a chat, because tmux covers a terminal's stage.
-3. **left.** the list is the browser at 28 columns: view strip, sessions, settled shelf, the selected profile's weekly usage. unchanged.
+3. **left.** the list is the browser at 28 columns: view strip, scrolling sessions, the settled shelf pinned above the selected profile's weekly usage.
 4. **right.** the sidebar is `sideLines` for the shown session: parent, branch, folder, worktree, sharers, children; then a tenant section; then the gap; then uncommitted, committed, pushed; notes; default-branch rule; verbs. an empty section is absent.
 5. **selections** are the one tenant section. heading `selections` with the held count; rows `n  text`, at most five, then `… n more`. rows yield before any git or family row, down to the heading. with the keys, the focused row also stays. the heading and that row never yield; a chat's minimum stage (rule 12) leaves the sidebar seven rows, which is exactly title, heading, focused row, two notes, rule and verbs. below that minimum no section is passed.
 6. **narrow selections.** with no sidebar drawn and selections holding the keys, the frame paints the same section over the stage's right 32 columns (stage width less four where narrower). it yields to a live shell drawer and to any chat modal. losing the keys removes it.
@@ -108,7 +108,7 @@ func (s *side) owe() // the tenant says its folder may have changed
 - **modals.** the chat's own modals and the all-sessions close question stay inside the stage. the close question still blocks the whole window while open.
 - **audit** what the chat positions absolutely or sets on `tea.View`: caret, figures, app panels, mouse mode, focus reporting. each crosses the boundary once.
 
-**composition.** [pane navigation](desktop-pane-navigation.md) keeps its reducer; its sidebar region gains rows, not states. [window status](desktop-window-notices.md) already says embedded views borrow the one presenter; `statusWidth` and `footer` lose their chat branches. [settled shelf](settled-shelf.md) and tabs are unchanged and now visible beside a chat. opening a session is unchanged for each kind.
+**composition.** [pane navigation](desktop-pane-navigation.md) keeps its reducer; its sidebar region gains rows, not states. [window status](desktop-window-notices.md) already says embedded views borrow the one presenter; `statusWidth` and `footer` lose their chat branches. the [settled shelf](settled-shelf.md) follows the same rules beside a chat as in the full browser. opening a session is unchanged for each kind.
 
 ## states
 
@@ -174,7 +174,7 @@ each superseded doc is amended in the cut that makes it false: pane navigation a
 
 **refactor, then delete.** use the single tenant of cut 6, then remove the journeys after green. these greps reach zero: `familyShelf`, `shelf(X|Y|Rows|First)`, the chat's `git*` lane fields, `navShelf|navCitation`, and `terminalLent`. kept: the model and one table-driven fit test with no i/o.
 
-**evidence.** run on `macbook` with dev-server's `scripts/rehearse-worktree`. store captures outside scratch, reopen and hash them, report check and cleanup separately.
+**evidence.** keep the captured frames.
 
 the model evidence is in `~/.local/state/dev-server/evidence/desktop-frame-model-11aab3a1` on macbook. the baseline structural red is in `desktop-frame-baseline-8af510ab-r5`. code revision `eb5d3d46` passed the session ui and compositor tests and `scripts/check verify all` in `desktop-frame-check-eb5d3d46`. its check log and receipt were reopened and hashed, and the detached checkout was removed. the retained fit test checks the seven-row selection floor and cell boundaries at 109, 110, 161, 162 and 200 columns.
 

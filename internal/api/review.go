@@ -168,13 +168,22 @@ type ReviewWorkflowSource struct {
 	Digest  string `json:"digest"`
 }
 
+type ReviewPeerOrigin struct {
+	Session    SessionRef     `json:"session"`
+	PaneID     string         `json:"paneId,omitempty"`
+	Foreground PeerForeground `json:"foreground"`
+}
+
 type ReviewDeliveryRequest struct {
-	MessageQuestionID string `json:"-"` // Set only after the question owner validates the reply.
-	MCPAppSource      string `json:"-"` // Bound by the receiving app route.
-	GoalCommand       bool   `json:"goalCommand,omitempty"`
-	CompactCommand    bool   `json:"compactCommand,omitempty"`
-	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
-	Interactive       bool   `json:"interactive,omitempty"`
+	Author            *ReviewActor      `json:"-"`                    // Frozen by the admitting gateway, never a caller claim.
+	Composer          bool              `json:"composer,omitempty"`   // An explicit send from the owner's composer.
+	PeerOrigin        *ReviewPeerOrigin `json:"peerOrigin,omitempty"` // Resolved at the authenticated source host.
+	MessageQuestionID string            `json:"-"`                    // Set only after the question owner validates the reply.
+	MCPAppSource      string            `json:"-"`                    // Bound by the receiving app route.
+	GoalCommand       bool              `json:"goalCommand,omitempty"`
+	CompactCommand    bool              `json:"compactCommand,omitempty"`
+	CompactBeforeSend string            `json:"compactBeforeSend,omitempty"`
+	Interactive       bool              `json:"interactive,omitempty"`
 
 	WorkflowSource   ReviewWorkflowSource    `json:"-"` // supplied by the authenticated receiving gateway
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
@@ -195,6 +204,7 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	Author            *ReviewActor              `json:"author,omitempty"`
 	ReviewComments    []PositionedReviewComment `json:"reviewComments,omitempty"`
 	MessageQuestionID string                    `json:"messageQuestionId,omitempty"`
 	MCPAppSource      string                    `json:"mcpAppSource,omitempty"`

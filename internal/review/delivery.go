@@ -279,7 +279,19 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 	if req.Automatic == "" && len(markers) == 0 && len(pulls) == 0 && len(comments) == 0 {
 		text = api.FitPromptText(text)
 	}
+	author := req.Author
+	switch req.Automatic {
+	case "schedule":
+		author = &api.ReviewActor{Kind: "author", Name: "scheduler"}
+	case "workflow":
+		author = &api.ReviewActor{Kind: "author", Name: "workflow"}
+	case api.WorktreeContinuation:
+		author = &api.ReviewActor{Kind: "author", Name: "worktree handoff"}
+	case "pull-request-watch":
+		author = &api.ReviewActor{Kind: "author", Name: "pull request watch"}
+	}
 	input := api.ReviewInput{
+		Author:            author,
 		ReviewComments:    comments,
 		MCPAppSource:      req.MCPAppSource,
 		MessageQuestionID: req.MessageQuestionID,
@@ -318,6 +330,8 @@ func prepareDelivery(handle, id string, req api.ReviewDeliveryRequest) (out rese
 		}
 	}
 	delivery := api.ReviewDelivery{WorkflowSource: req.WorkflowSource, ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
+	// A retry proves the original words, not its own account of their source.
+	req.Composer, req.PeerOrigin = false, nil
 	return reservation{RequestDigest: digest(req), Delivery: delivery}, nil
 }
 

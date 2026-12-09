@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from math import ceil
 from pathlib import Path
 from threading import Event
@@ -47,6 +49,7 @@ from ._claude_history import (
 )
 from ._claude_project_init import ProjectInit
 from ._claude_resume_dialog import ClaudeResumeDialogs
+from ._claude_stream import ClaudeStream
 from ._claude_work import ClaudeWork, control_work, work_stop_grant, workflow_start_offer
 from ._input_attachments import (
     CLAUDE_TYPES,
@@ -60,7 +63,14 @@ from ._input_attachments import (
 from ._input_history import InputBindings, TimedInput
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._review_items import block as review_block
-from ._review_items import command_approval_heading, file_approval_heading
+from ._review_items import (
+    command_approval_heading,
+    file_approval_heading,
+    tool_content,
+    visible_text,
+)
+from ._review_steps import Actor, State, activity, typed_row
+from ._review_view import WINDOW_BYTES
 from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
 from ._worker_qualification import (
@@ -93,7 +103,21 @@ _SDK_CHECKPOINTS = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"
 _NO_CHECKPOINTS = "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING"
 _CHECKPOINT_REWINDS = ("rewind_files", "rewind_both")
 _INIT_JOURNAL_ERRORS = (OSError, SessionMismatch, json.JSONDecodeError, UnicodeDecodeError)
-type _UnboundReplies = dict[str, tuple[str | None, list[dict[str, Any]]]]
+
+
+@dataclass(frozen=True)
+class _UnboundMessage:
+    model_id: str | None
+    rows: list[dict[str, Any]]
+    raw: bytes | None
+
+
+@dataclass
+class _RequestRow:
+    row: dict[str, Any]
+    kind: str
+    decision_actor: Actor
+    choice: str = ""
 
 
 def _private_assistant(message: dict[str, Any]) -> bool:
@@ -192,7 +216,10 @@ class ClaudeWorker:
         self.queued_payloads: dict[str, str] = {}
         self.native_queue: set[str] = set()
         self.changed = asyncio.Event()
-        self.streams: dict[str, dict[str, Any]] = {}
+        self.streams: dict[tuple[str, str], ClaudeStream] = {}
+        self.displaced_streams: dict[tuple[str, str], ClaudeStream] = {}
+        self.request_rows: dict[str, _RequestRow] = {}
+        self.hook_rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.portable_window: int | None = None
         self.portable_used: int | None = None
         self.last_assistant: dict[str, str] = {}
@@ -278,6 +305,11 @@ class ClaudeWorker:
         def closed(ident: str) -> None:
             guidance.decision_closed(ident)
             session.answer_closed(ident)
+            worker._settle_request_row(ident, "")
+
+        def submitted(ident: str, behavior: str) -> None:
+            guidance.decision_submitted(ident)
+            worker._settle_request_row(ident, behavior)
 
         checkout = cwd if fork_from or move_from is not None else None
         if move_from is not None:
@@ -303,7 +335,7 @@ class ClaudeWorker:
         thread = resume or empty_session_id or str(uuid4())
         from ._claude_permissions import session_choices
 
-        permissions = ClaudePermissionRequests(thread, guidance.decision_submitted, closed)
+        permissions = ClaudePermissionRequests(thread, submitted, closed)
 
         # SDK permissions fire for asks. A profile's allowed rules or explicit
         # bypass still govern its normal tools.
@@ -335,6 +367,11 @@ class ClaudeWorker:
             if name == "ExitPlanMode":
                 # The native tool's proposed plan is displayed in the conversation.
                 # Implementation requires a separate user input, as in T3's adapter.
+                if ask := permissions.tools.get(request_id):
+                    call = worker.figure_calls.get((work_id or "main", context.tool_use_id))
+                    turn = call[1]["source"]["turn"] if call else ""
+                    worker._open_request_row(request_id, turn, work_id, "approval",
+                                             "continue from the proposed plan", ask.raw, interactive=False)
                 return sdk.PermissionResultDeny(
                     message=(
                         "The client captured your proposed plan. Stop here and wait for the "
@@ -344,6 +381,10 @@ class ClaudeWorker:
             if name == "AskUserQuestion":
                 operation = f"request.answer.question.{scope}"
                 turn = work_id or await worker.tool_root(context.tool_use_id)
+                ask = permissions.tools.get(request_id)
+                if ask:
+                    worker._open_request_row(request_id, turn, work_id, "question",
+                                             "answer a question", ask.raw)
                 result = await _ask(
                     session,
                     command,
@@ -405,6 +446,8 @@ class ClaudeWorker:
             choices = ("allow once", *session_rules, "deny", "cancel turn")
             if init_tool:
                 choices = ("allow once", "deny")
+            if ask:
+                worker._open_request_row(request_id, root.id if root else "", work_id, "approval", heading, ask.raw)
             answer, note = await session.ask(
                 "approval",
                 "\n".join(
@@ -442,6 +485,8 @@ class ClaudeWorker:
                 )
 
             permissions.prepare_answer(request_id, enabled)
+            if decision := worker.request_rows.get(request_id):
+                decision.choice = answer
             if init is not None and init_tool and answer == "deny" and enabled():
                 init.denied = True
             if answer in ("deny", "cancel turn"):
@@ -562,6 +607,14 @@ class ClaudeWorker:
             resume_dialogs=resume_dialogs, prompt_suggestions=prompt_suggestions,
         )
         worker = cls(sdk, client, session, thread, cwd, flag_environment)
+        if resume_dialogs is not None:
+            resume_dialogs.bind_ledger(
+                thread,
+                lambda request, raw, interactive: worker._open_request_row(
+                    request, "", "", "question", "compact before continuing", raw, interactive,
+                ),
+                worker._settle_request_row,
+            )
         worker.claude_controls.full_at_launch = allow_full
         worker.fresh_conversation = not (resume or fork_from)
         worker.session_home = session_home
@@ -1122,7 +1175,7 @@ class ClaudeWorker:
         }
 
     def live_blocks(self) -> list[dict[str, Any]]:
-        return list(self.streams.values())
+        return [stream.row for stream in self.streams.values()]
 
     async def restore_rewind_view(self) -> None:
         removed = await asyncio.to_thread(self.history.rewind_removed)
@@ -1185,10 +1238,12 @@ class ClaudeWorker:
                     for tool, work in self.tasks.tool_owners.items()
                     if work in self.tasks.rows
                 }
-            for scope, row in tuple(self.streams.items()):
-                source = row["source"]
-                if discarded(("claude", self.thread_id, source["turn"], row["id"])):
-                    self.streams.pop(scope)
+            for windows in (self.displaced_streams, self.streams):
+                for scope, stream in tuple(windows.items()):
+                    row = stream.row
+                    source = row["source"]
+                    if discarded(("claude", self.thread_id, source["turn"], row["id"])):
+                        del windows[scope]
             view.invalidate(
                 discarded,
                 kept_children=(self.thread_id, set(children)) if children is not None else None,
@@ -1243,9 +1298,6 @@ class ClaudeWorker:
                     "label": child,
                 }
                 self.tasks.agent_owners[child] = key
-
-    def live_block(self) -> dict[str, Any] | None:
-        return next(iter(self.streams.values()), None)
 
     def work(self) -> list[dict[str, str]]:
         rows = self.tasks.visible()
@@ -1852,12 +1904,19 @@ class ClaudeWorker:
         try:
             await self._read_stream(guidance, permissions)
         except Exception:
-            self._show_output("provider connection lost")
+            self._show_output("provider connection lost", state="failed")
             self.session.review_view.note_gap("provider_connection_lost")
         else:
             self.session.review_view.note_gap("provider_connection_lost")
         finally:
             self.connected = False
+            for windows in (self.displaced_streams, self.streams):
+                for stream in windows.values():
+                    self._retain_partial(stream)
+                windows.clear()
+            self._end_hooks()
+            for request in tuple(self.request_rows):
+                self._settle_request_row(request, "")
             if self._root_observer is not None:
                 self._root_observer.cancel()
                 await asyncio.gather(self._root_observer, return_exceptions=True)
@@ -1877,7 +1936,7 @@ class ClaudeWorker:
     async def _read_stream(
         self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests
     ) -> None:
-        deferred: _UnboundReplies = {}
+        deferred: dict[str, _UnboundMessage] = {}
         try:
             await self._consume_stream(guidance, permissions, deferred)
         finally:
@@ -1885,16 +1944,17 @@ class ClaudeWorker:
             if deferred and app is not None and app.native == self.thread_id:
                 try:
                     # The journal can flush between the final result and EOF.
-                    await self._save_deferred_replies(app, deferred, [], None)
+                    await self._save_deferred_messages(app, deferred, [], None)
                 finally:
-                    orphaned = [slot for slot in app.pending_reply_positions if slot.rsplit("/", 1)[0] in deferred]
+                    orphaned = [slot for slot in app.reserved_positions if slot.rsplit("/", 1)[0] in deferred]
                     if orphaned:
                         for slot in orphaned:
-                            del app.pending_reply_positions[slot]
+                            del app.reserved_positions[slot]
                         self.session.review_view.note_gap("provider_projection_unverified")
 
     async def _consume_stream(
-        self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests, deferred: _UnboundReplies
+        self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests,
+        deferred: dict[str, _UnboundMessage],
     ) -> None:
         # The pinned SDK's typed decoder drops command receipts, workflow detail and origin.
         query = self.client._query
@@ -1919,6 +1979,7 @@ class ClaudeWorker:
                     and not message.get("agent_id") and text
                 ):
                     self.prompt_suggestion = (suggestion_root, text)
+                await self._display(message, [suggestion_root] if suggestion_root else [], "")
                 continue
             if kind == "user" and not message.get("isReplay"):
                 guidance.tool_result(message)
@@ -2044,21 +2105,26 @@ class ClaudeWorker:
                     if turn:
                         display_roots = [turn]
                     elif (
-                        kind == "assistant" and item and not message.get("isReplay") and not _private_assistant(message)
-                        and not message.get("run_id")
+                        item and item not in deferred and not message.get("isReplay")
+                        and not _private_assistant(message) and not message.get("run_id")
                         and app is not None and app.native == self.thread_id
                     ):
                         native_message = message.get("message") or {}
-                        rows = [
-                            row for row in content_blocks(self.thread_id, "", item, "assistant", native_message.get("content"))
-                            if row["source"]["itemKind"] == "assistant"
-                        ]
+                        rows = content_blocks(
+                            self.thread_id, "", item, kind, native_message.get("content"),
+                            tool_result=message.get("tool_use_result"),
+                            timestamp=message.get("timestamp"), observed=True,
+                        )
                         if rows:
-                            app.reserve_reply_positions([r["id"] for r in rows])
-                            deferred.setdefault(item, (native_message.get("id"), rows))
+                            app.reserve_positions([r["id"] for r in rows])
+                            model_id = native_message.get("id")
+                            deferred[item] = _UnboundMessage(
+                                model_id if kind == "assistant" and isinstance(model_id, str) else None,
+                                rows, getattr(message, "raw", None),
+                            )
             if (kind == "result" and not nested and not message.get("isReplay") and deferred
                     and app is not None and app.native == self.thread_id):
-                projected_final = await self._save_deferred_replies(app, deferred, echoes, message.get("begun_message_ids"))
+                projected_final = await self._save_deferred_messages(app, deferred, echoes, message.get("begun_message_ids"))
             await self._display(message, display_roots, key or self.tasks.owner(message), projected_final)
             self.changed.set()
             self.changed = asyncio.Event()
@@ -2151,36 +2217,50 @@ class ClaudeWorker:
                     )
                     self._finish(root, outcome)
 
-    async def _save_deferred_replies(
-        self, app: AppHistory, deferred: _UnboundReplies,
+    async def _save_deferred_messages(
+        self, app: AppHistory, deferred: dict[str, _UnboundMessage],
         echoes: list[Any], begun: object,
     ) -> str | None:
-        # After a tool round, an assistant callback may precede its journal entry.
+        # Callbacks author the slots and their bytes. Only the canonical
+        # journal (or an exact model request in a result) supplies the root.
+        observed = {
+            row["id"]: (row, message.raw)
+            for message in deferred.values() for row in message.rows
+            if row["id"] in app.reserved_positions
+        }
         try:
-            canonical = await asyncio.to_thread(self.history.observed_replies, tuple(app.pending_reply_positions))
+            canonical = await asyncio.to_thread(self.history.observed_slots, tuple(observed))
         except _INIT_JOURNAL_ERRORS:
             canonical = []
             self.session.review_view.note_gap("provider_projection_unverified")
-        located: list[tuple[dict[str, Any], Literal["native", "live"]]] = [
-            (row, "native") for row in canonical
-        ]
+        located: list[tuple[dict[str, Any], Literal["native", "live"], bytes | None]] = []
+        for row in canonical:
+            callback, raw = observed[row["id"]]
+            if (
+                row["source"]["itemKind"] == callback["source"]["itemKind"]
+                and row["step"]["id"] == callback["step"]["id"]
+                and row["visibleText"] == callback["visibleText"]
+            ):
+                located.append((row, "native", raw))
         owner = self.pending.get(echoes[0]) if len(echoes) == 1 and isinstance(echoes[0], str) else None
         if owner is not None and owner.bound and isinstance(begun, list):
             # A result names its exact model requests. With one known user root,
             # this links a still-unflushed callback without using its answer text.
-            for item, (model_id, rows) in deferred.items():
-                if not isinstance(model_id, str) or not model_id or model_id not in begun or item in self.history.removed:
+            already_located = {row["id"] for row in canonical}
+            for item, message in deferred.items():
+                if not message.model_id or message.model_id not in begun or item in self.history.removed:
                     continue
-                for row in rows:
-                    row["source"]["turn"] = owner.id
-                    located.append((row, "live"))
+                for row in message.rows:
+                    if row["id"] not in already_located:
+                        row["source"]["turn"] = owner.id
+                        located.append((row, "live", message.raw))
         retained = {}
-        for row, origin in located:
-            if row["id"] in app.pending_reply_positions:
+        for row, origin, raw in located:
+            if row["id"] in app.reserved_positions:
                 if isinstance(row, _reply_figures.ReplyMarkdown):
                     row.completed_here = True
-                self.session.review_view.observe(row, retain=True, history_origin=origin)
-                if row["id"] not in app.pending_reply_positions:
+                self.session.review_view.observe(row, retain=True, history_origin=origin, raw=raw)
+                if row["id"] not in app.reserved_positions:
                     retained[row["id"]] = row
         projected = None
         projected_root = echoes[0] if len(echoes) == 1 else None
@@ -2188,7 +2268,7 @@ class ClaudeWorker:
             # Multiple echoes can suppress only the pane copy of a canonical reply.
             # Every additional input must already have been admitted to the same root.
             inputs = set(echoes)
-            canonical_roots = {row["source"]["turn"] for row in canonical}
+            canonical_roots = {row["source"]["turn"] for row, origin, _ in located if origin == "native"}
             confirmed = [
                 turn for turn in inputs & canonical_roots
                 if (root := self.pending.get(turn)) is not None and root.bound and inputs - {turn} <= root.steered
@@ -2196,16 +2276,19 @@ class ClaudeWorker:
             if len(confirmed) == 1:
                 projected_root = confirmed[0]
         if projected_root and isinstance(begun, list) and begun and isinstance(begun[-1], str):
-            finals = [rows for model_id, rows in deferred.values() if model_id == begun[-1]]
+            finals = [
+                replies for message in deferred.values() if message.model_id == begun[-1]
+                and (replies := [row for row in message.rows if row.get("role") == "reply"])
+            ]
             if len(finals) == 1:
                 parts = [retained.get(row["id"]) for row in finals[0]]
                 if all(part and part["source"]["turn"] == projected_root for part in parts):
                     projected = "\n".join(part["visibleText"] for part in parts if part)
         # A native rewind definitively retires its observed slots.
-        for slot in tuple(app.pending_reply_positions):
+        for slot in tuple(app.reserved_positions):
             if slot.rsplit("/", 1)[0] in self.history.removed:
-                del app.pending_reply_positions[slot]
-        remaining = {slot.rsplit("/", 1)[0] for slot in app.pending_reply_positions}
+                del app.reserved_positions[slot]
+        remaining = {slot.rsplit("/", 1)[0] for slot in app.reserved_positions}
         for item in deferred.keys() - remaining:
             del deferred[item]
         return projected
@@ -2311,8 +2394,92 @@ class ClaudeWorker:
                 elif not self.attention or self.attention["kind"] == "work_failure":
                     self.attention = {"kind": "work_failure", "reason": "provider_failed"}
 
-    def _show_output(self, text: str, work_id: str = "") -> None:
-        self.session.review_view.observe_output("claude", self.thread_id, work_id, text)
+    def _ledger_child(self, row: dict, work: str) -> None:
+        if work:
+            row["workId"] = work
+            if child := self.tasks.child_for_work(work):
+                row["source"]["ledgerChild"] = child
+
+    def _show_output(self, text: str, work_id: str = "", *, state: State = "done") -> None:
+        item = "notice:" + str(uuid4())
+        turn = work_id or (self.root.id if self.root else item)
+        row = activity(
+            "claude",
+            self.thread_id,
+            turn,
+            item,
+            "worker_notice",
+            "sys",
+            text.partition("\n")[0],
+            text=text,
+            state=state,
+            observed=True,
+            app_only=True,
+        )
+        self._ledger_child(row, work_id)
+        self.session.review_view.observe(row, retain=True, rendered=True)
+
+    def _end_hooks(self, scope: str = "") -> None:
+        for key, row in tuple(self.hook_rows.items()):
+            if scope and key[0] != scope:
+                continue
+            del self.hook_rows[key]
+            self.session.review_view.observe(
+                {**row, "step": {**row["step"], "state": "unknown"}}, retain=True, rendered=True,
+            )
+
+    def _open_request_row(
+        self, request: str, turn: str, work: str, kind: str, heading: str,
+        raw: bytes | None, interactive: bool = True,
+    ) -> None:
+        item = "request:" + request
+        row = activity(
+            "claude",
+            self.thread_id,
+            work or turn or item,
+            item,
+            kind + "_request",
+            "call",
+            heading,
+            state="running",
+            observed=True,
+            app_only=True,
+        )
+        if interactive:
+            row["step"]["requestId"] = request
+        self._ledger_child(row, work)
+        self.request_rows[request] = _RequestRow(row, kind, "author" if interactive else "harness")
+        self.session.review_view.observe(row, retain=True, rendered=True, raw=raw)
+
+    def _settle_request_row(self, request: str, behavior: str, choice: str = "") -> None:
+        entry = self.request_rows.pop(request, None)
+        if entry is None:
+            return
+        row = entry.row
+        step = {k: v for k, v in row["step"].items() if k != "requestId"}
+        step["state"] = (
+            "done" if behavior == "allow" else "declined" if behavior == "deny" else "unknown"
+        )
+        view = self.session.review_view
+        view.observe({**row, "step": step}, retain=True, rendered=True)
+        if not behavior:
+            return
+        verb = "answer" if entry.kind == "question" else "allow" if behavior == "allow" else "deny"
+        decision = activity(
+            "claude",
+            self.thread_id,
+            row["source"]["turn"],
+            row["id"] + "/decision",
+            "request_decision",
+            verb,
+            step["object"],
+            text=choice or entry.choice,
+            observed=True,
+            app_only=True,
+        )
+        decision["step"]["actor"] = {"kind": entry.decision_actor}
+        self._ledger_child(decision, row.get("workId", ""))
+        view.observe(decision, retain=True, rendered=True)
 
     async def command_response(
         self, name: str, argument: str, operation: str, timeout: float = _STEER_CUSTODY_SECONDS,
@@ -2365,48 +2532,125 @@ class ClaudeWorker:
     async def mcp_app_request(self, source: dict, method: str, params: dict) -> dict:
         return await _claude_mcp_apps.request(self, source, method, params)
 
+    def _retain_partial(self, stream: ClaudeStream, *, include_reply: bool = True) -> str:
+        for row, raw in stream.incomplete(include_reply=include_reply):
+            self.session.review_view.observe(row, retain=True, rendered=True, raw=raw)
+        return stream.row["visibleText"] if include_reply else ""
+
+    def _coalesce_model_usage(self, scope: tuple[str, str], native: dict[str, Any]) -> None:
+        for windows in (self.streams, self.displaced_streams):
+            if (stream := windows.get(scope)) and stream.model_id == native.get("id"):
+                stream.coalesce_usage(native)
+                if not stream.pending:
+                    del windows[scope]
+                return
+
     async def _display(
         self, message: dict[str, Any], echoes: list[str], owner: str, projected_final: str | None = None
     ) -> None:
         kind, item = message.get("type"), message.get("uuid")
+        raw = getattr(message, "raw", None)
+        stamp = message.get("timestamp")
         agent = message.get("agent_id")
-        if owner and isinstance(agent, str) and self.tasks.agent_owners.get(agent) == owner:
-            turn = agent
+        child = agent if owner and isinstance(agent, str) and self.tasks.agent_owners.get(agent) == owner else None
+        if child:
+            turn = child
             if item:
-                item = f"agent:{agent}/{item}"
+                item = f"agent:{child}/{item}"
         else:
             turn = (echoes[0] if echoes else "") or message.get("run_id") or owner
         scope = owner or "main"
         view = getattr(self.session, "review_view", None)
+        parent = message.get("parent_tool_use_id")
+        stream_scope = (agent if isinstance(agent, str) else "", parent if isinstance(parent, str) else "")
+        stream = self.streams.get(stream_scope)
         if kind == "stream_event":
-            event = message.get("event") or {}
-            if event.get("type") == "message_start":
-                self.streams.pop(scope, None)
-                if item:
+            if message.get("isReplay") or _private_assistant(message):
+                return
+            if owner and not agent:
+                child = self.tasks.child_for_work(owner)
+            match message.get("event"):
+                case {"type": "message_start", "message": {"id": str(model_id)}} if item and model_id:
+                    if any(stream_scope) and not child:
+                        if view:
+                            view.note_gap("provider_projection_unverified")
+                        return
+                    earlier = self.displaced_streams.get(stream_scope)
+                    repeated = any(previous and previous.model_id == model_id for previous in (stream, earlier))
+                    if stream and stream.pending:
+                        if earlier:
+                            self._retain_partial(earlier)
+                            if view:
+                                view.note_gap("retained_order_unverified")
+                        self.displaced_streams[stream_scope] = stream
+                    if repeated:
+                        self.streams.pop(stream_scope, None)
+                        if view:
+                            view.note_gap("provider_projection_unverified")
+                        return
                     row = review_block(
                         "claude",
                         self.thread_id,
-                        turn or item,
+                        child or turn or item,
                         f"live:{item}",
                         "assistant",
                         None,
                         "",
                     )
-                    if owner:
+                    self._ledger_child(row, owner)
+                    if child:
+                        row["source"]["ledgerChild"] = child
+                    typed_row(row, "reply", {"state": "running"}, actor="child" if owner else "agent",
+                              timestamp=stamp, observed=True)
+                    self.streams[stream_scope] = ClaudeStream(row, model_id, WINDOW_BYTES)
+                case {"type": "content_block_start" | "content_block_delta" | "message_delta"} as event if stream:
+                    if not stream.observe(event, raw, stamp) and view:
+                        view.note_gap("retention_limit")
+                case {"type": str(name)} if view and name and name not in (
+                    "message_start", "message_delta", "message_stop",
+                    "content_block_start", "content_block_delta", "content_block_stop",
+                ):
+                    if any(stream_scope) and not child:
+                        view.note_gap("provider_projection_unverified")
+                        return
+                    ident = view.observation_id("unknown_stream_event")
+                    row = activity("claude", self.thread_id, child or turn or ident, ident, "unknown_stream_event",
+                                   "other", f"unknown stream event · {name}", timestamp=stamp, observed=True, app_only=True)
+                    if child:
                         row["workId"] = owner
-                    self.streams[scope] = row
-            elif event.get("type") == "content_block_delta":
-                delta = event.get("delta") or {}
-                row = self.streams.get(scope)
-                if row and delta.get("type") == "text_delta":
-                    row["visibleText"] += delta.get("text", "")
+                        row["source"]["ledgerChild"] = child
+                        row["step"]["actor"] = {"kind": "child"}
+                    view.observe(row, retain=True, rendered=True, raw=raw)
             return
         if kind == "assistant":
-            self.streams.pop(scope, None)
-            if _private_assistant(message):
+            native = message.get("message") or {}
+            private = _private_assistant(message)
+            if not message.get("isReplay"):
+                for windows in (self.streams, self.displaced_streams):
+                    matched = windows.get(stream_scope)
+                    if matched and matched.model_id == native.get("id"):
+                        if not private:
+                            matched.coalesce(native.get("content"))
+                        if private or not matched.pending:
+                            del windows[stream_scope]
+                        break
+            if private:
                 return  # The diagnostic action projects this private output separately.
         if not item:
-            return
+            if kind in ("assistant", "user"):
+                if view is not None:
+                    name = "unaddressed_" + kind
+                    ident = view.observation_id(name)
+                    row = activity("claude", self.thread_id, turn or ident, ident, name,
+                                   "other", f"{kind} without a native id",
+                                   text=tool_content((message.get("message") or {}).get("content")),
+                                   timestamp=stamp, observed=True, app_only=True)
+                    self._ledger_child(row, owner)
+                    view.observe(row, retain=True, rendered=True, raw=raw)
+                    if kind == "assistant" and raw is not None and not message.get("isReplay"):
+                        self._coalesce_model_usage(stream_scope, native)
+                return
+            item = "event:" + hashlib.sha256(raw or json.dumps(message, sort_keys=True).encode()).hexdigest()
         if kind in ("assistant", "user"):
             content = message.get("message", {}).get("content", [])
             # A replayed user row is canonical only after history establishes its receiving turn.
@@ -2417,7 +2661,7 @@ class ClaudeWorker:
                 self.sent_calls.update(tool_call_ids(content, CLAUDE_SENT_MESSAGE))
             await _claude_mcp_apps.observe(self, message, turn, item, content)
             texts = []
-            for row in content_blocks(
+            rows = content_blocks(
                 self.thread_id,
                 turn,
                 item,
@@ -2429,32 +2673,48 @@ class ClaudeWorker:
                     call for (source, call), (name, _) in self.figure_calls.items()
                     if source == scope and name == "Write"
                 } if kind == "user" else (),
-            ):
+                timestamp=stamp,
+                observed=True,
+            )
+            for row in rows:
                 if owner:
-                    row["workId"] = owner
+                    self._ledger_child(row, owner)
+                    row["step"]["actor"] = {"kind": "child"}
                 item_kind = row["source"]["itemKind"]
-                if kind == "assistant" and item_kind == "tool_use" and isinstance(content, list):
+                if kind == "assistant" and item_kind in ("tool_use", "server_tool_use") and isinstance(content, list):
                     part = content[int(row["id"].rsplit("/", 1)[1])]
-                    if isinstance(call := part.get("id"), str):
-                        self.figure_calls[scope, call] = part["name"], row
+                    if isinstance(call := part.get("id"), str) and isinstance(name := part.get("name"), str):
+                        self.figure_calls[scope, call] = name, row
+                if (item_kind == "tool_result" or item_kind.endswith("_tool_result")) and view:
+                    call = row["step"]["id"]
+                    pending = self.figure_calls.get((scope, call))
+                    if pending and pending[1]["source"]["turn"] == turn:
+                        name, original = pending
+                        self.figure_calls.pop((scope, call))
+                        result = row["step"]
+                        result["verb"] = original["step"]["verb"]
+                        step = {**original["step"], "state": result["state"]}
+                        step.update({key: result[key] for key in ("exit", "took", "count") if key in result})
+                        start, end = step.get("at", {}), result.get("at", {})
+                        if "took" not in step and start.get("source") == end.get("source") and "value" in start and "value" in end:
+                            duration = datetime.fromisoformat(end["value"]) - datetime.fromisoformat(start["value"])
+                            if duration.total_seconds() >= 0:
+                                step["took"] = {"millis": int(duration.total_seconds() * 1000), "source": start["source"]}
+                        finished = {**original, "step": step}
+                        outputs = tool_outputs(content, message.get("tool_use_result"))
+                        if call in outputs:
+                            finished = tool_figure(finished, name, call, outputs[call]) or finished
+                        view.observe(finished, retain=True, rendered=True)
                 rendered = item_kind != "user" and not message.get("isReplay")
                 if isinstance(row, _reply_figures.ReplyMarkdown) and row.files:
                     row.completed_here = rendered and not (owner or agent or message.get("parent_tool_use_id"))
                 if rendered and item_kind == "assistant":
                     texts.append(row["visibleText"])
                 if view:
-                    view.observe(row, retain=bool(owner), rendered=rendered)
+                    view.observe(row, retain=True, rendered=rendered, raw=raw)
+            if kind == "assistant" and rows and view and raw is not None and not message.get("isReplay"):
+                self._coalesce_model_usage(stream_scope, native)
             if kind == "user" and isinstance(content, list):
-                outputs = tool_outputs(content, message.get("tool_use_result"))
-                for part in content:
-                    if not isinstance(part, dict) or not isinstance(call := part.get("tool_use_id"), str):
-                        continue
-                    pending = self.figure_calls.pop((scope, call), None)
-                    if pending and view and call in outputs:
-                        name, original = pending
-                        if original["source"]["turn"] == turn:
-                            if figure := tool_figure(original, name, call, outputs[call]):
-                                view.observe(figure, retain=bool(owner))
                 self.sent_calls.difference_update(
                     p["tool_use_id"] for p in content if isinstance(p, dict) and "tool_use_id" in p
                 )
@@ -2464,28 +2724,51 @@ class ClaudeWorker:
         if kind == "result":
             if message.get("isReplay"):
                 return
-            self.figure_calls = {key: row for key, row in self.figure_calls.items() if key[0] != scope}
+            for key, (_, started) in tuple(self.figure_calls.items()):
+                if key[0] == scope:
+                    del self.figure_calls[key]
+                    step = {**started["step"], "state": "unknown"}
+                    if view:
+                        view.observe({**started, "step": step}, retain=True, rendered=True)
             work_id = owner or turn or ""
             self.mcp_app_calls = {call: pending for call, pending in self.mcp_app_calls.items() if pending[0] != turn}
-            self.streams.pop(scope, None)
+            self._end_hooks(scope)
             index = message.get("result_index")
             if type(index) is int and not owner:
                 if self.result_index is not None and index > self.result_index + 1 and view:
                     view.note_gap("provider_projection_unverified")
                     self._show_output(
-                        f"claude omitted {index - self.result_index - 1} result(s)", work_id
+                        f"claude omitted {index - self.result_index - 1} result(s)", owner, state="failed"
                     )
                 self.result_index = index
             private_output = message.get("local_command") == "heapdump"
             answer = None if private_output else message.get("result")
             previous = self.last_assistant.pop(scope, None)
-            if isinstance(answer, str) and answer and answer != previous and answer != projected_final:
-                self._show_output(answer, work_id)
+            unexpected = answer if isinstance(answer, str) and answer not in (previous, projected_final) else ""
+            visible_answer = visible_text(unexpected)
             reason = message.get("terminal_reason")
             subtype = message.get("subtype")
-            if not private_output and (
-                reason and reason != "completed" or message.get("is_error") or subtype != "success"
-            ):
+            failed = bool(reason and reason != "completed" or message.get("is_error") or subtype != "success")
+            begun = message.get("begun_message_ids")
+            claimed = message.get("user_message_uuids")
+            if not isinstance(claimed, list):
+                claimed = [message.get("user_message_uuid")]
+            for windows in (self.displaced_streams, self.streams):
+                for key, observed in tuple(windows.items()):
+                    root = observed.row["source"]["turn"]
+                    addressed = key == stream_scope and (
+                        root in claimed or root == message.get("run_id") or root == agent
+                    )
+                    if not addressed and not (isinstance(begun, list) and observed.model_id in begun):
+                        continue
+                    del windows[key]
+                    if not private_output:
+                        current = windows is self.streams and key == stream_scope
+                        covered_reply = current and not failed and visible_answer.startswith(observed.row["visibleText"])
+                        partial = self._retain_partial(observed, include_reply=not covered_reply)
+                        if current and visible_answer == partial:
+                            unexpected = ""
+            if not private_output and failed:
                 details = [str(reason or subtype or "provider stopped")]
                 if type(status := message.get("api_error_status")) is int:
                     details.append(f"http {status}")
@@ -2500,8 +2783,9 @@ class ClaudeWorker:
                         and value not in details
                     ):
                         details.append(value)
-                detail = " · ".join(details)
-                self._show_output(detail, work_id)
+                summary = " · ".join(details)
+            else:
+                summary = "turn usage"
             # Streaming result usage covers the main turn. The per-model breakdown
             # and estimated cost are running totals and include child agents.
             shown = {
@@ -2516,46 +2800,34 @@ class ClaudeWorker:
                 )
                 if message.get(key) is not None
             }
-            if shown and view and turn and isinstance(item, str):
+            if not private_output and view and isinstance(item, str):
                 usage = shown.get("main_turn_usage")
                 incoming = usage.get("input_tokens") if isinstance(usage, dict) else None
                 outgoing = usage.get("output_tokens") if isinstance(usage, dict) else None
-                summary = (
-                    f"tokens · {incoming:,} in · {outgoing:,} out"
-                    if type(incoming) is int and type(outgoing) is int
-                    else "token usage"
-                )
-                row = review_block(
-                    "claude", self.thread_id, turn, item + "/usage", "usage", None, summary
-                )
-                if owner:
-                    row["workId"] = owner
-                if view.history is not None:
-                    view.history.retain_detail(row, json.dumps(shown, indent=2))
-                view.observe(row, retain=True)
+                if not failed and type(incoming) is int and type(outgoing) is int:
+                    summary = f"tokens · {incoming:,} in · {outgoing:,} out"
+                row = activity("claude", self.thread_id, turn or work_id or item, item + "/usage", "usage",
+                               "sys", summary, text=unexpected, state="failed" if failed else "done",
+                               timestamp=stamp, observed=True, app_only=True)
+                if type(duration := shown.get("duration_ms")) is int and duration >= 0:
+                    row["step"]["took"] = {"millis": duration, "source": "provider"}
+                if not owner and turn:
+                    usage = {key: count for key, count in (("input", incoming), ("output", outgoing))
+                             if type(count) is int and count >= 0}
+                    view.observe_turn(self.thread_id, {"id": turn, **({"usage": usage} if usage else {})})
+                self._ledger_child(row, owner)
+                view.observe(row, retain=True, rendered=True, raw=raw)
             return
         subtype = message.get("subtype")
-        if not owner and not (
-            kind == "system"
-            and not (agent or message.get("parent_tool_use_id"))
-            and subtype
-            in ("status", "compact_boundary", "hook_started", "hook_progress", "hook_response")
-        ):
-            return
-        if not view:
+        if not view or message.get("isReplay"):
             return
         status = (message.get("patch") or {}).get("status") or message.get("status")
         description = message.get("summary") or message.get("description")
-        if not owner and subtype == "status" and status == "requesting" and not description:
-            # A completed turn must not leave a transient status in the transcript.
-            if view.history and turn and isinstance(item, str) and not message.get("isReplay"):
-                row = review_block("claude", self.thread_id, turn, item, "status", None, status)
-                view.history.observe(row)
-            return
         if subtype == "compact_boundary":
-            if not message.get("isReplay"):
-                row = compaction_block(self.thread_id, item)
-                view.observe(row, retain=True, rendered=True)
+            row = compaction_block(self.thread_id, item)
+            typed_row(row, "step", {"verb": "sys", "object": "conversation compacted"}, actor="harness",
+                      timestamp=stamp, observed=True)
+            view.observe(row, retain=True, rendered=True, raw=raw)
             return
         elif subtype in ("hook_started", "hook_progress", "hook_response"):
             stdout, stderr = message.get("stdout"), message.get("stderr")
@@ -2591,8 +2863,29 @@ class ClaudeWorker:
             )
         if not description and status:
             description = str(status)
-        if isinstance(description, str) and description and not message.get("isReplay"):
-            self._show_output(description, owner or turn or "")
+        name = str(subtype or kind or "unknown record")
+        hook = message.get("hook_id") if subtype in ("hook_started", "hook_progress", "hook_response") else None
+        if not isinstance(hook, str) or not hook:
+            hook = ""
+        previous = self.hook_rows.get((scope, hook)) if hook else None
+        if hook:
+            item = "hook:" + hook
+            name = "hook"
+        running = bool(hook) and subtype != "hook_response"
+        state = "failed" if message.get("is_error") or message.get("outcome") == "error" else "running" if running else "done"
+        row = activity("claude", self.thread_id, (previous or {}).get("source", {}).get("turn") or turn or item,
+                       item, name,
+                       "sys" if kind in ("system", "command_lifecycle", "prompt_suggestion", "rate_limit_event") else "other",
+                       str(message.get("hook_name") or name.replace("_", " ")), text=description if isinstance(description, str) else "",
+                       state=state, timestamp=stamp, observed=True, app_only=bool(hook) or item.startswith("event:"))
+        self._ledger_child(row, owner)
+        if previous and (at := previous["step"].get("at")):
+            row["step"]["at"] = at
+        if running:
+            self.hook_rows[scope, hook] = row
+        elif hook:
+            self.hook_rows.pop((scope, hook), None)
+        view.observe(row, retain=True, rendered=True, raw=raw)
         for child in message.get("workflow_progress", []):
             if child.get("type") != "workflow_agent" or type(child.get("index")) is not int:
                 continue
@@ -2610,16 +2903,10 @@ class ClaudeWorker:
             ]
             if not parts:
                 continue
-            row = review_block(
-                "claude",
-                self.thread_id,
-                child_id,
-                f"{workflow_member_id(owner, child['index'])}/attempt/{attempt}",
-                "status",
-                None,
-                "\n".join(parts),
-            )
-            row["workId"] = child_id
+            row = activity("claude", self.thread_id, child_id,
+                           f"{workflow_member_id(owner, child['index'])}/attempt/{attempt}",
+                           "status", "ask", "workflow member", text="\n".join(parts), observed=True, app_only=True)
+            self._ledger_child(row, child_id)
             view.observe(row, retain=True)
 
     def _for_root(

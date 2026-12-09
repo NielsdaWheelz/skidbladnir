@@ -79,7 +79,7 @@ func validContextRange(source api.SessionRef, r *api.ReviewContextRange) bool {
 }
 
 func validContextItem(item api.ReviewSource, target api.ReviewTarget) bool {
-	return item.Kind == "item" && item.Thread == target.Thread &&
+	return !item.DisplayOnly && !item.ExportOnly && item.Kind == "item" && item.Thread == target.Thread &&
 		item.NativeThread != item.Thread && len(item.NativeThread) <= 256 &&
 		strings.EqualFold(item.Provider, target.Foreground.Provider) && item.Account == target.Account &&
 		item.Projection > 0 &&

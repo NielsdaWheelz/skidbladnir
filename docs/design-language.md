@@ -561,10 +561,11 @@ faded. the control under the pointer carries a single underline in its text's
 colour.
 the cursor's lip in column 1 is gold `▌` while the browser has the keys and
 quiet `▏` while the session has them. every fold line carries gold `▌`.
-root names and fold text begin in column 5. immediately before its name,
-a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
-reserve that cell. children indent two cells per level. space and the arrow
-reveal children inline. while any tab exists, a column of a blank and one
+every browser row reserves a lip, a sign or attention cell, one blank and a
+disclosure cell. names and fold text begin in column 5 at the root. children
+indent two cells per level. immediately before its name, a parent shows a
+muted `▸` when collapsed and `▾` when expanded. leaves reserve that cell.
+space and the arrow reveal children inline. while any tab exists, a column of a blank and one
 quiet digit follows the name lane, so a tabbed session's number lines up with
 the others. for duplicate sessions use the active number when applicable, otherwise the first. an untabbed row leaves the digit blank. the caption names an
 exceptional host or group and known direct children hidden by the current
@@ -685,7 +686,7 @@ destination and status carries `starting…`. the first hint is `enter create`.
 
 ### managed conversation
 
-a transcript prompt sits on raise and carries `›`. the reply uses one text column, with a maximum prose measure of 100 cells. completed work folds above the answer. failures remain visible. requests lead with an ember `?` and use an 11% ember tint. added and deleted lines use 17% moss and ember respectively. draw each optional surface only if its ink and roles clear 4.5:1. faint is the first one-percent step from raise toward ink with that contrast on raise, forge and the request surface. a terminal with modest contrast can give quiet and faint the same value.
+a transcript prompt sits on raise and carries `›`. the owner has a gold mark when known. the [ledger](managed-history.md) uses one measure of up to 100 cells for headings, figures and prose. a work row reads sign, verb, object, right-aligned figure. its opened body starts four cells in. running work, failures and requests remain visible at every depth. the transcript cursor is a gold `▌` only while history has the keys. requests lead with an ember `?` and use an 11% ember tint. added and deleted lines use 17% moss and ember respectively. draw each optional surface only if its ink and roles clear 4.5:1. faint is the first one-percent step from raise toward ink with that contrast on raise, forge and the request surface. a terminal with modest contrast can give quiet and faint the same value.
 
 the [composer](managed-composer.md) sits on raise. gold is a line, not a surface. a rail runs down the draft, and a 24-row stage earns a quiet lip. a steady terminal bar marks the insertion point while the editor has the keys. the address row names changing verbs and the verified model and effort. the keys row names the editor's fixed bindings. the account stays in the heading.
 

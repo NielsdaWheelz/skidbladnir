@@ -15,9 +15,13 @@ import (
 
 func TestTabBar(t *testing.T) {
 	ref := fleetclient.Reference{Machine: "desktop", TmuxID: "$1", PaneID: "%1", Root: "shell"}
-	session := fleetclient.Session{Ref: fleetclient.Ref{Reference: ref}, Name: "編集 shell", Open: api.SessionOpen{Kind: "direct"}}
+	session := fleetclient.Session{
+		Ref: fleetclient.Ref{Reference: ref}, Name: "編集 shell", Open: api.SessionOpen{Kind: "direct"},
+		TerminalStatus: api.UnknownStatus(api.ReasonLayoutUnknown),
+	}
 	m := &model{ctx: context.Background(), client: fleetclient.New(t.TempDir(), fleet.Local{Name: "desktop"}), cursor: -1}
-	m.tree = map[api.SessionRef]*treeNode{ref.SessionRef(): {row: fleetclient.Row{Session: session, Available: true}, queueRank: -1}}
+	m.peers = []fleetclient.Peer{{Machine: ref.Machine, OK: true, Sessions: []fleetclient.Session{session}}}
+	m.rebuild()
 	key := browserRowKey{kind: browserRaw, ref: ref}
 	for i := range m.rail.tabs {
 		m.setTab(i+1, key)
@@ -85,7 +89,8 @@ func TestTabBar(t *testing.T) {
 	other.TmuxID = "$2"
 	otherSession := session
 	otherSession.Ref.Reference = other
-	m.tree[other.SessionRef()] = &treeNode{row: fleetclient.Row{Session: otherSession, Available: true}}
+	m.peers[0].Sessions = append(m.peers[0].Sessions, otherSession)
+	m.rebuild()
 	replacement := browserRowKey{kind: browserRaw, ref: other}
 	m.rail.tabs[0] = replacement
 	m.View().OnMouse(release)

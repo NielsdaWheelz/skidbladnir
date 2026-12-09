@@ -24,6 +24,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	Author                   *api.ReviewActor            `json:"author,omitempty"`
 	StatusBudgetMS           *int                        `json:"status_budget_ms,omitempty"`
 	LinkedFileIndex          *int                        `json:"linked_file_index,omitempty"`
 	MessageQuestionID        string                      `json:"message_question,omitempty"`
@@ -31,6 +32,7 @@ type Request struct {
 	MCPApp                   *api.MCPAppRequest          `json:"mcp_app,omitempty"`
 	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
+	RawOffset                *int                        `json:"raw_offset,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`
@@ -339,8 +341,8 @@ func ReadWriterView(ctx context.Context, path string, actor api.ReviewTarget, re
 func readView(ctx context.Context, path, provider, account string, request api.ReviewPageRequest, expected *process.Observation) (View, error) {
 	var result struct {
 		View
-		State           string `json:"state"`
-		CodexProjection int    `json:"codex_projection"`
+		State             string `json:"state"`
+		HistoryProjection int    `json:"history_projection"`
 	}
 	thread := ""
 	if request.Conversation != nil {
@@ -355,7 +357,7 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 	}
 	if request.Detail != nil {
 		input.Detail, input.Epoch, input.PlanOffset = request.Detail, request.Epoch, request.PlanOffset
-		input.Figure = request.Figure
+		input.Figure, input.RawOffset = request.Figure, request.RawOffset
 		if link := request.LinkedFile; link != nil {
 			input.LinkedFileIndex = &link.LinkIndex
 		}
@@ -438,11 +440,29 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 				block.PlanExport != nil && (!block.IsProposedPlan() || !block.PlanExport.Valid(*request.PlanOffset)) {
 				return View{}, ErrReviewViewIncompatible
 			}
-			if block.Detail == nil || *block.Detail != *selection || block.Source.Kind != "item" ||
+			detail, addressed := block.Detail, block.Source.Item == selection.SourceItemID
+			if request.RawOffset != nil {
+				key, raw := strings.CutPrefix(selection.SourceItemID, "raw:")
+				addressed = raw && api.ValidSHA256(key) && block.Source.Item != "" && block.Source.Item == block.ID
+				if block.Raw == nil || block.Step == nil || block.VisibleText != "" ||
+					!block.Raw.Matches(*request.RawOffset, *selection) {
+					return View{}, ErrReviewViewIncompatible
+				}
+				detail = block.Step.Raw
+			} else if block.Raw != nil {
+				return View{}, ErrReviewViewIncompatible
+			}
+			if detail == nil || *detail != *selection || block.Source.Kind != "item" ||
 				(!strings.EqualFold(block.Source.Provider, provider) && !savedAppSource(block.Source)) ||
 				(block.Source.OriginThread != "" && block.Source.OriginThread != selection.SourceThreadID) ||
-				block.Source.Thread != thread || block.Source.Item != selection.SourceItemID {
+				block.Source.Thread != thread || !addressed {
 				return View{}, ErrReviewViewIncompatible
+			}
+		} else {
+			for _, b := range result.Blocks {
+				if b.Raw != nil {
+					return View{}, ErrReviewViewIncompatible
+				}
 			}
 		}
 		if result.WorkID != request.WorkID {
@@ -471,30 +491,18 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 		if input.Delta {
 			result.SessionProtocol = api.ManagedSessionProtocol
 		}
-		if strings.EqualFold(provider, "codex") {
-			if result.CodexProjection != api.ReviewProjectionVersion(provider) {
-				if request.Seek != nil || request.Detail != nil {
-					return View{}, ErrReviewPositionUnavailable
-				}
-				// An earlier worker may have published provider-only text.
-				result.Blocks = []api.ReviewBlock{}
-				result.Citation = nil
-				result.Gaps = []string{api.ReviewProjectionUnverified}
-				result.OmittedBefore = true
-				result.OlderCursor, result.NewerCursor = "", ""
-				result.Unchanged, result.Reset = false, request.Since != ""
-				result.BaseRevision, result.RetainBlocks = "", nil
+		if result.HistoryProjection != api.ReviewProjectionVersion(provider) {
+			return View{}, ErrReviewViewIncompatible
+		}
+		for _, block := range result.Blocks {
+			if !ledgerSource(block.Source, provider) {
+				return View{}, ErrReviewViewIncompatible
 			}
-			for _, block := range result.Blocks {
-				if !codexPublicSource(block.Source) {
+		}
+		if result.Citation != nil {
+			for _, part := range result.Citation.Parts {
+				if part.Source.DisplayOnly || part.Source.ExportOnly || !ledgerSource(part.Source, provider) {
 					return View{}, ErrReviewViewIncompatible
-				}
-			}
-			if result.Citation != nil {
-				for _, part := range result.Citation.Parts {
-					if !codexPublicSource(part.Source) {
-						return View{}, ErrReviewViewIncompatible
-					}
 				}
 			}
 		}
@@ -506,16 +514,16 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 
 func savedAppSource(source api.ReviewSource) bool {
 	return api.ValidUUID(source.OriginThread) && api.ValidSHA256(source.Account) &&
-		(source.Provider == "claude" || source.Provider == "codex") && source.Kind == "item" &&
-		source.NativeThread == "" && source.Projection == api.ReviewItemProjectionVersion(source.Provider, source.ItemKind)
+		(source.Provider == "claude" || source.Provider == "codex" || source.Provider == "antigravity") && source.Kind == "item" &&
+		source.NativeThread == "" && source.Projection == api.ReviewProjectionVersion(source.Provider)
 }
 
-func codexPublicSource(source api.ReviewSource) bool {
+func ledgerSource(source api.ReviewSource, provider string) bool {
 	if source.OriginThread != "" {
 		return savedAppSource(source)
 	}
-	return strings.EqualFold(source.Provider, "codex") &&
-		(source.Kind == "pane-output" || source.Kind == "item" && source.Projection == api.ReviewItemProjectionVersion(source.Provider, source.ItemKind))
+	return strings.EqualFold(source.Provider, provider) &&
+		(source.Kind == "pane-output" || source.Kind == "item" && source.Projection == api.ReviewProjectionVersion(source.Provider))
 }
 
 type Page struct {

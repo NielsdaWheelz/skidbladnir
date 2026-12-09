@@ -176,7 +176,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val completion = page?.lifecycle?.takeIf { state ->
         state.read != null && page.blocks.any { block ->
             block.sealed && block.source.word("turn") == state.latestRunId &&
-                block.source.word("itemKind") in setOf("assistant", "agentMessage", "plan")
+                (block.role == ReviewRole.Reply || block.step?.verb == "plan" && block.detail != null)
         }
     }?.completedRevision
     LaunchedEffect(reader, completion, windowFocused, painted, obscured, reader.follow) {
@@ -403,7 +403,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             val turn = row.word("turn")
             if (offer != null && !turn.isNullOrEmpty() && !item.isNullOrEmpty() && row.word("kind") == "item" &&
                 row.word("thread") == actor.word("thread") && row.word("account") == actor.word("account") &&
-                row.word("originThread") == null && row.word("itemKind") in setOf("user", "userMessage")) {
+                row.word("originThread") == null && selectedBlock.role == ReviewRole.Prompt) {
                 TextButton(enabled = !busy && drafts.workPending == null, onClick = {
                     val action = ReviewAvailableAction("message.edit", item)
                     editPrompt = EditPrompt(WorkControl(reviewId(), actor, epoch, action), turn, offer.restoreFiles, selectedBlock.visibleText)
@@ -461,13 +461,10 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     buildAnnotatedString {
                         append(reading.text)
                         for (w in reading.windows) {
-                            val kind = w.block.source.word("itemKind").orEmpty()
                             val style = when {
-                                kind == "sessionBoundary" && w.block.source.word("kind") == "pane-output" ->
-                                    SpanStyle(color = Gold, fontWeight = FontWeight.Medium)
                                 !w.block.sealed -> SpanStyle(color = Muted, fontStyle = FontStyle.Italic)
-                                kind.contains("user", ignoreCase = true) -> SpanStyle(color = Bone, fontWeight = FontWeight.Medium)
-                                kind.contains("message", ignoreCase = true) -> SpanStyle(color = Bone)
+                                w.block.role == ReviewRole.Prompt -> SpanStyle(color = Bone, fontWeight = FontWeight.Medium)
+                                w.block.role == ReviewRole.Reply -> SpanStyle(color = Bone)
                                 else -> SpanStyle(color = Muted, fontFamily = NidavellirType.Data)
                             }
                             addStyle(style, w.start, w.end)

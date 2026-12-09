@@ -81,7 +81,6 @@ type passageView struct {
 	clockTicking  bool
 	stoppedRoot   string
 	stopID        string
-	requestSeen   map[string]requestAnchor
 	waiting       []passageActivity
 	waitingRow    int
 	noteField     bool
@@ -626,6 +625,30 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, nil
 	case passageFigureRead:
 		return p, p.acceptFigure(event)
+	case ledgerOutputRead:
+		if event.view == p && p.detail != nil && p.detail.ledger == event.detail {
+			r := event.detail
+			r.reading = false
+			if event.err != nil {
+				r.problem = reviewError(event.err)
+			} else if event.copy {
+				return p, p.browser.status.copy(p.ctx, event.text, "inspector section")
+			} else {
+				r.output, p.detail.top = event.window, 0
+			}
+		}
+	case ledgerRawRead:
+		if event.view == p && p.detail != nil && p.detail.ledger == event.detail {
+			r := event.detail
+			r.reading = false
+			if event.err != nil {
+				r.problem = reviewError(event.err)
+			} else if event.text != "" {
+				return p, p.browser.status.copy(p.ctx, event.text, "raw record")
+			} else {
+				r.raw = event.page
+			}
+		}
 	case passageDetailRead:
 		if p.detail != nil && p.detail == event.detail {
 			p.detail.block = event.block
@@ -1049,6 +1072,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 
 	if detail := p.detail; detail != nil {
+		if detail.ledger != nil {
+			return p.ledgerDetailKey(key)
+		}
 		if handled, cmd := p.figureKey(key.String()); handled {
 			return cmd
 		}
@@ -1099,6 +1125,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if p.attachmentPicker != nil {
 		return p.attachmentKey(key)
+	}
+	if p.answer != nil && p.answerForm == nil && key.String() == "alt+i" {
+		return p.inspectPending()
 	}
 	if p.answer != nil && p.answerForm == nil && key.String() == "esc" {
 		return p.answerKey(tea.KeyPressMsg{Code: 'i', Mod: tea.ModAlt})
@@ -1160,6 +1189,7 @@ func (p *passageView) conversationKey(key tea.KeyPressMsg, previousEscape time.T
 			return nil
 		}
 		if p.focus != passageEditor {
+			p.book.prefix = 0
 			p.focus = passageEditor
 			return nil
 		}
@@ -1262,7 +1292,6 @@ type passageClock struct{ view *passageView }
 func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
 	p.heardAt = p.now()
 	p.observeWriter(previous)
-	p.observeRequest()
 	return tea.Batch(p.clockTick(), p.refreshModel())
 }
 

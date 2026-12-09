@@ -38,6 +38,7 @@ type ReviewPageRequest struct {
 	DiffBase     string                 `json:"diffBase,omitempty"`
 	UsageLimits  bool                   `json:"usageLimits,omitempty"`
 	Prompt       *ReviewBindingItem     `json:"prompt,omitempty"`
+	RawOffset    *int                   `json:"rawOffset,omitempty"`
 	PlanOffset   *int                   `json:"planOffset,omitempty"`
 	FileRevision string                 `json:"fileRevision,omitempty"`
 	FileAssets   string                 `json:"fileAssets,omitempty"`
@@ -140,27 +141,22 @@ type ReviewInteraction struct {
 	AnswerUnavailableReason string                 `json:"answerUnavailableReason,omitempty"`
 }
 
-// ReviewProjectionVersion identifies the worker's public projection contract.
+// ReviewProjectionVersion identifies the worker's ledger contract, including
+// the bytes and offsets against which a citation was admitted.
 func ReviewProjectionVersion(provider string) int {
 	if strings.EqualFold(provider, "codex") {
-		return 3
+		return 4
 	}
-	return 1
-}
-
-// ReviewItemProjectionVersion identifies the bytes and offsets of one item kind.
-func ReviewItemProjectionVersion(provider, kind string) int {
-	if strings.EqualFold(provider, "codex") && kind != "commandExecution" && kind != "fileChange" {
-		return 2
-	}
-	return ReviewProjectionVersion(provider)
+	return 2
 }
 
 const ReviewProjectionUnverified = "provider_projection_unverified"
 
 // A source describes the words as displayed. A stored copy supplies no fork or write authority.
 type ReviewSource struct {
-	Code         *ReviewCodeOrigin `json:"code,omitempty"` // Present only on a captured code comment.
+	ExportOnly   bool              `json:"exportOnly,omitempty"`  // Previously visible text that was never a transfer source.
+	DisplayOnly  bool              `json:"displayOnly,omitempty"` // Additional ledger data, never a transfer source.
+	Code         *ReviewCodeOrigin `json:"code,omitempty"`        // Present only on a captured code comment.
 	Kind         string            `json:"kind"`
 	PaneID       string            `json:"paneId,omitempty"`
 	Scope        string            `json:"scope,omitempty"`
@@ -221,30 +217,142 @@ type ReviewTemplate struct {
 	Text  string `json:"text"`
 }
 
-// ReviewStep identifies one native tool call across its call, result and edit rows.
-// Body addresses the original item's UTF-8 bytes, independently of pagination.
-type ReviewStep struct {
-	Paths   []string         `json:"paths,omitempty"` // Display names for counting files, including historical edits.
-	ID      string           `json:"id"`
-	Verb    string           `json:"verb,omitempty"`
-	Object  string           `json:"object,omitempty"`
-	State   string           `json:"state,omitempty"`
-	Exit    *int             `json:"exit,omitempty"`
-	Added   *int             `json:"added,omitempty"`
-	Removed *int             `json:"removed,omitempty"`
-	Body    *ReviewByteRange `json:"body,omitempty"`
+type ReviewRole string
+
+const (
+	ReviewPrompt  ReviewRole = "prompt"
+	ReviewReply   ReviewRole = "reply"
+	ReviewWorkRow ReviewRole = "step"
+)
+
+type ReviewVerb string
+
+const (
+	ReviewThink  ReviewVerb = "think"
+	ReviewPlan   ReviewVerb = "plan"
+	ReviewRead   ReviewVerb = "read"
+	ReviewSearch ReviewVerb = "search"
+	ReviewRun    ReviewVerb = "run"
+	ReviewEdit   ReviewVerb = "edit"
+	ReviewWrite  ReviewVerb = "write"
+	ReviewWeb    ReviewVerb = "web"
+	ReviewFetch  ReviewVerb = "fetch"
+	ReviewCall   ReviewVerb = "call"
+	ReviewAsk    ReviewVerb = "ask"
+	ReviewSee    ReviewVerb = "see"
+	ReviewAllow  ReviewVerb = "allow"
+	ReviewDeny   ReviewVerb = "deny"
+	ReviewAnswer ReviewVerb = "answer"
+	ReviewSys    ReviewVerb = "sys"
+	ReviewOther  ReviewVerb = "other"
+)
+
+type ReviewStepState string
+
+const (
+	ReviewRunning  ReviewStepState = "running"
+	ReviewDone     ReviewStepState = "done"
+	ReviewFailed   ReviewStepState = "failed"
+	ReviewDeclined ReviewStepState = "declined"
+	ReviewStopped  ReviewStepState = "stopped"
+	ReviewUnknown  ReviewStepState = "unknown"
+)
+
+type ReviewTimeSource string
+
+const (
+	ReviewProviderTime ReviewTimeSource = "provider"
+	ReviewObservedTime ReviewTimeSource = "observed"
+)
+
+type ReviewAt struct {
+	Value  string           `json:"value"`
+	Source ReviewTimeSource `json:"source"`
 }
+
+type ReviewDuration struct {
+	Millis int64            `json:"millis"`
+	Source ReviewTimeSource `json:"source"`
+}
+
+type ReviewActorKind string
+
+const (
+	ReviewOwner   ReviewActorKind = "owner"
+	ReviewAuthor  ReviewActorKind = "author"
+	ReviewAgent   ReviewActorKind = "agent"
+	ReviewChild   ReviewActorKind = "child"
+	ReviewHarness ReviewActorKind = "harness"
+)
+
+type ReviewActor struct {
+	Kind   ReviewActorKind `json:"kind"`
+	Name   string          `json:"name,omitempty"`
+	Device string          `json:"device,omitempty"`
+}
+
+type ReviewCount struct {
+	Value int    `json:"value"`
+	Unit  string `json:"unit"`
+}
+
+type ReviewPlanProgress struct {
+	Current int `json:"current"`
+	Total   int `json:"total"`
+}
+
+// ReviewStep identifies a ledger row across its provider records. Ranges address
+// the original projected UTF-8 bytes, independently of pagination.
+type ReviewStep struct {
+	ID        string              `json:"id"`
+	Verb      ReviewVerb          `json:"verb,omitempty"`
+	Object    string              `json:"object,omitempty"`
+	State     ReviewStepState     `json:"state,omitempty"`
+	Actor     *ReviewActor        `json:"actor,omitempty"`
+	At        *ReviewAt           `json:"at,omitempty"`
+	Took      *ReviewDuration     `json:"took,omitempty"`
+	Exit      *int                `json:"exit,omitempty"`
+	Added     *int                `json:"added,omitempty"`
+	Removed   *int                `json:"removed,omitempty"`
+	Count     *ReviewCount        `json:"count,omitempty"`
+	Plan      *ReviewPlanProgress `json:"plan,omitempty"`
+	Paths     []string            `json:"paths,omitempty"`
+	Body      *ReviewByteRange    `json:"body,omitempty"`
+	Input     *ReviewByteRange    `json:"input,omitempty"`
+	Output    *ReviewByteRange    `json:"output,omitempty"`
+	Diff      *ReviewByteRange    `json:"diff,omitempty"`
+	Child     string              `json:"child,omitempty"`
+	RequestID string              `json:"requestId,omitempty"`
+	Directory string              `json:"directory,omitempty"`
+	Sandbox   string              `json:"sandbox,omitempty"`
+	Raw       *ReviewItemDetail   `json:"raw,omitempty"`
+}
+
 type ReviewByteRange struct {
 	StartByte int `json:"startByte"`
 	EndByte   int `json:"endByte"`
 }
+type ReviewTurnUsage struct {
+	Input          *int `json:"input,omitempty"`
+	Output         *int `json:"output,omitempty"`
+	ContextPercent *int `json:"contextPercent,omitempty"`
+}
+
 type ReviewTurn struct {
-	ID        string `json:"id"`
-	State     string `json:"state"`
-	StartedAt string `json:"startedAt,omitempty"`
-	EndedAt   string `json:"endedAt,omitempty"`
+	Took      *ReviewDuration     `json:"took,omitempty"`
+	Model     string              `json:"model,omitempty"`
+	Effort    string              `json:"effort,omitempty"`
+	Usage     *ReviewTurnUsage    `json:"usage,omitempty"`
+	ID        string              `json:"id"`
+	Origin    *ReviewConversation `json:"origin,omitempty"` // A retained visit, never the active root.
+	State     string              `json:"state"`
+	StartedAt string              `json:"startedAt,omitempty"`
+	EndedAt   string              `json:"endedAt,omitempty"`
 }
 type ReviewBlock struct {
+	Unplaced         bool                  `json:"unplaced,omitempty"` // Observed, without a proved native position.
+	Role             ReviewRole            `json:"role,omitempty"`
+	Raw              *ReviewRawPage        `json:"raw,omitempty"`
 	Step             *ReviewStep           `json:"step,omitempty"`
 	LinkedFileNotice string                `json:"linkedFileNotice,omitempty"`
 	LinkedFiles      []LinkedFileLink      `json:"linkedFiles,omitempty"`
@@ -261,8 +369,6 @@ type ReviewBlock struct {
 	EditFromHere     *ReviewPromptEdit     `json:"editFromHere,omitempty"`
 	PlanExport       *ReviewPlanExportPage `json:"planExport,omitempty"`
 	EditFiles        []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
-	Warning          bool                  `json:"warning,omitempty"`
-	ProgressKind     string                `json:"progressKind,omitempty"` // Codex pane print from a native usage or diff update.
 	Detail           *ReviewItemDetail     `json:"detail,omitempty"`
 	StartByte        int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
 	ID               string                `json:"id"`
@@ -273,10 +379,10 @@ type ReviewBlock struct {
 	MoreInItem       bool                  `json:"moreInItem,omitempty"`
 }
 
-func (b ReviewBlock) IsNativeEdit() bool {
-	s := b.Source
-	return s.Kind == "item" &&
-		(s.Provider == "codex" && s.ItemKind == "fileChange" || s.Provider == "claude" && s.ItemKind == "file_change")
+func (b ReviewBlock) HasPatch() bool {
+	return b.Source.Kind == "item" && b.Step != nil &&
+		(b.Step.Diff != nil || len(b.CodeFiles) != 0 || len(b.EditFiles) != 0) &&
+		(b.Step.Verb == ReviewEdit || b.Step.Verb == ReviewWrite)
 }
 
 // Continues reports whether adjoining windows show consecutive bytes of one item or pane print.

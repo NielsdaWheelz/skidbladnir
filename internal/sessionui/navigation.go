@@ -97,8 +97,19 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	// A replacement can occupy the same screen position. An enter already in
 	// flight for the vanished row must never open its replacement.
 	m.activationDisarmed = true
-	if selected.key.kind == browserSession && retained != nil && sessionBrowserRow(retained).key == selected.key && m.selectGuest(previous, retained) {
-		return
+	if selected.key.kind == browserSession && retained != nil {
+		key := sessionBrowserRow(retained).key
+		inline := m.fold.inline()
+		// A live editor belongs to the session, not its current writer.
+		if inline {
+			if index := m.browserKeyIndex(key); index >= 0 {
+				m.cursor = index
+				return
+			}
+		}
+		if (inline || key == selected.key) && m.selectGuest(previous, retained) {
+			return
+		}
 	}
 	for _, row := range previousRows[previous+1:] {
 		if i := m.browserKeyIndex(row.key); i >= 0 {
@@ -424,10 +435,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	}
 	m.rows = append(m.browserDraftRows(api.SessionRef{}), m.rows...)
 	m.rows = m.appendPendingRows(m.rows)
-	saved := m.savedBrowserRows()
-	if m.view.kind != viewNeedsInput {
-		m.rows = append(m.rows, saved...)
-	}
+	m.rows = append(m.rows, m.savedBrowserRows()...)
 	m.extent = m.measureExtent()
 }
 
@@ -440,7 +448,6 @@ func (m *model) toggleDisclosure() tea.Cmd {
 		m.savedBrowser.settledExpanded = !m.savedBrowser.settledExpanded
 		m.rebuild()
 		if m.savedBrowser.settledExpanded {
-			m.scrollToFirstChild()
 			return m.fetchSavedPages()
 		}
 		return nil
