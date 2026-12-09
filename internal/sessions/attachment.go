@@ -2,9 +2,11 @@ package sessions
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -35,17 +37,12 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane st
 		}
 		owners = []tmuxclient.RawOwner{*owner}
 	case terminal.ImportedBinding:
-		if row.PaneID != pane {
-			return TerminalVisit{}, ErrTerminalTargetChanged
-		}
-		owned, err := manager.tmux.HasRawAnchor(ctx, server, id)
+		target.Root = string(selected)
+		_, pinned, err := manager.observeImportedView(ctx, server, row, target)
 		if err != nil {
 			return TerminalVisit{}, err
 		}
-		if owned {
-			return TerminalVisit{}, ErrTerminalTargetChanged
-		}
-		target.Root = string(selected)
+		return TerminalVisit{target: target, binding: selected, rootPID: pinned.ProcessID}, nil
 	default:
 		return TerminalVisit{}, ErrTerminalTargetChanged
 	}
@@ -56,10 +53,42 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, id, identity, pane st
 	if session.ForegroundFailed() {
 		return TerminalVisit{}, ErrTerminalUnavailable
 	}
-	if target.Root != "" && (session.Open().Kind != "direct" || session.directRoot != target.Root) {
-		return TerminalVisit{}, ErrTerminalTargetChanged
-	}
 	return TerminalVisit{target: target, binding: binding, rootPID: session.directPID}, nil
+}
+
+// Read and attach can navigate another exact interactive shell without making
+// it the configured launch shell or changing the programmatic control surface.
+func (manager *Manager) observeImportedView(ctx context.Context, server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow, target TerminalTarget) (Session, tmuxclient.PaneTarget, error) {
+	if row.PaneID != target.PaneID || target.Root == "" {
+		return Session{}, tmuxclient.PaneTarget{}, ErrTerminalTargetChanged
+	}
+	owned, err := manager.tmux.HasRawAnchor(ctx, server, row.ID)
+	if err != nil {
+		return Session{}, tmuxclient.PaneTarget{}, err
+	}
+	if owned {
+		return Session{}, tmuxclient.PaneTarget{}, ErrTerminalTargetChanged
+	}
+	s := enrichOwnedSession(server, row, manager.settings.Load(), nil)
+	if s.Agent != nil && s.Agent.WorkerSocket != "" {
+		return Session{}, tmuxclient.PaneTarget{}, managedworker.ErrSessionProtocol
+	}
+	if s.ForegroundFailed() {
+		return Session{}, tmuxclient.PaneTarget{}, ErrTerminalUnavailable
+	}
+	if s.directRoot != target.Root || s.Open().Kind != "direct" {
+		root, err := process.Observe(process.PID(row.PanePID))
+		if err != nil || target.Root != strconv.Itoa(row.PanePID)+"."+string(root.StartIdentity) ||
+			s.Agent != nil || s.Connection != nil || s.foreground == nil ||
+			(root.ExecutableBase() != "bash" && root.ExecutableBase() != "zsh") ||
+			s.foreground.SessionID != root.SessionID || s.foreground.TerminalDevice != root.TerminalDevice ||
+			!process.InteractiveShellProcess(root, root.Executable) {
+			return Session{}, tmuxclient.PaneTarget{}, ErrTerminalTargetChanged
+		}
+	}
+	pane := target.paneTarget()
+	pane.ProcessID = row.PanePID
+	return s, pane, nil
 }
 
 // OpenTerminal uses the admitted pane even if the active pane changed after
