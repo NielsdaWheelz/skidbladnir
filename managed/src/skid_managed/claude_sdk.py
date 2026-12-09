@@ -101,6 +101,8 @@ class ClaudePermissionRequests:
             # A local ledger failure cannot turn a drained success into a second
             # (error) response from the SDK to the same native request.
             asyncio.get_running_loop().call_soon(self.submitted, identifier, answer["behavior"])
+        elif response.get("subtype") == "error":
+            asyncio.get_running_loop().call_soon(self.closed, identifier)
 
 
 def session_client(

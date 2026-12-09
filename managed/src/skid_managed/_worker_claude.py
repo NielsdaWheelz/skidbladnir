@@ -49,6 +49,7 @@ from ._claude_history import (
 )
 from ._claude_project_init import ProjectInit
 from ._claude_resume_dialog import ClaudeResumeDialogs
+from ._claude_stream import ClaudeStream
 from ._claude_work import ClaudeWork, control_work, work_stop_grant, workflow_start_offer
 from ._input_attachments import (
     CLAUDE_TYPES,
@@ -68,7 +69,8 @@ from ._review_items import (
     tool_content,
     visible_text,
 )
-from ._review_steps import State, activity, typed_row
+from ._review_steps import Actor, State, activity, typed_row
+from ._review_view import WINDOW_BYTES
 from ._selection import Selection, selection
 from ._session_interaction import SessionInteraction
 from ._worker_qualification import (
@@ -111,11 +113,11 @@ class _UnboundMessage:
 
 
 @dataclass
-class _Stream:
+class _RequestRow:
     row: dict[str, Any]
-    model_id: str
-    text: dict[int, str] = field(default_factory=dict)
-    raw: bytes | None = None
+    kind: str
+    decision_actor: Actor
+    choice: str = ""
 
 
 def _private_assistant(message: dict[str, Any]) -> bool:
@@ -214,8 +216,9 @@ class ClaudeWorker:
         self.queued_payloads: dict[str, str] = {}
         self.native_queue: set[str] = set()
         self.changed = asyncio.Event()
-        self.streams: dict[tuple[str, str], _Stream] = {}
-        self.request_rows: dict[str, tuple[dict[str, Any], str, str]] = {}
+        self.streams: dict[tuple[str, str], ClaudeStream] = {}
+        self.displaced_streams: dict[tuple[str, str], ClaudeStream] = {}
+        self.request_rows: dict[str, _RequestRow] = {}
         self.hook_rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.portable_window: int | None = None
         self.portable_used: int | None = None
@@ -364,6 +367,11 @@ class ClaudeWorker:
             if name == "ExitPlanMode":
                 # The native tool's proposed plan is displayed in the conversation.
                 # Implementation requires a separate user input, as in T3's adapter.
+                if ask := permissions.tools.get(request_id):
+                    call = worker.figure_calls.get((work_id or "main", context.tool_use_id))
+                    turn = call[1]["source"]["turn"] if call else ""
+                    worker._open_request_row(request_id, turn, work_id, "approval",
+                                             "continue from the proposed plan", ask.raw, interactive=False)
                 return sdk.PermissionResultDeny(
                     message=(
                         "The client captured your proposed plan. Stop here and wait for the "
@@ -477,9 +485,8 @@ class ClaudeWorker:
                 )
 
             permissions.prepare_answer(request_id, enabled)
-            if request_id in worker.request_rows:
-                row, request_kind, _ = worker.request_rows[request_id]
-                worker.request_rows[request_id] = row, request_kind, answer
+            if decision := worker.request_rows.get(request_id):
+                decision.choice = answer
             if init is not None and init_tool and answer == "deny" and enabled():
                 init.denied = True
             if answer in ("deny", "cancel turn"):
@@ -600,6 +607,14 @@ class ClaudeWorker:
             resume_dialogs=resume_dialogs, prompt_suggestions=prompt_suggestions,
         )
         worker = cls(sdk, client, session, thread, cwd, flag_environment)
+        if resume_dialogs is not None:
+            resume_dialogs.bind_ledger(
+                thread,
+                lambda request, raw, interactive: worker._open_request_row(
+                    request, "", "", "question", "compact before continuing", raw, interactive,
+                ),
+                worker._settle_request_row,
+            )
         worker.claude_controls.full_at_launch = allow_full
         worker.fresh_conversation = not (resume or fork_from)
         worker.session_home = session_home
@@ -1223,11 +1238,12 @@ class ClaudeWorker:
                     for tool, work in self.tasks.tool_owners.items()
                     if work in self.tasks.rows
                 }
-            for scope, stream in tuple(self.streams.items()):
-                row = stream.row
-                source = row["source"]
-                if discarded(("claude", self.thread_id, source["turn"], row["id"])):
-                    self.streams.pop(scope)
+            for windows in (self.displaced_streams, self.streams):
+                for scope, stream in tuple(windows.items()):
+                    row = stream.row
+                    source = row["source"]
+                    if discarded(("claude", self.thread_id, source["turn"], row["id"])):
+                        del windows[scope]
             view.invalidate(
                 discarded,
                 kept_children=(self.thread_id, set(children)) if children is not None else None,
@@ -1894,8 +1910,10 @@ class ClaudeWorker:
             self.session.review_view.note_gap("provider_connection_lost")
         finally:
             self.connected = False
-            for scope in tuple(self.streams):
-                self._retain_partial(scope)
+            for windows in (self.displaced_streams, self.streams):
+                for stream in windows.values():
+                    self._retain_partial(stream)
+                windows.clear()
             self._end_hooks()
             for request in tuple(self.request_rows):
                 self._settle_request_row(request, "")
@@ -2411,7 +2429,8 @@ class ClaudeWorker:
             )
 
     def _open_request_row(
-        self, request: str, turn: str, work: str, kind: str, heading: str, raw: bytes | None
+        self, request: str, turn: str, work: str, kind: str, heading: str,
+        raw: bytes | None, interactive: bool = True,
     ) -> None:
         item = "request:" + request
         row = activity(
@@ -2426,16 +2445,17 @@ class ClaudeWorker:
             observed=True,
             app_only=True,
         )
-        row["step"]["requestId"] = request
+        if interactive:
+            row["step"]["requestId"] = request
         self._ledger_child(row, work)
-        self.request_rows[request] = row, kind, ""
+        self.request_rows[request] = _RequestRow(row, kind, "author" if interactive else "harness")
         self.session.review_view.observe(row, retain=True, rendered=True, raw=raw)
 
-    def _settle_request_row(self, request: str, behavior: str) -> None:
+    def _settle_request_row(self, request: str, behavior: str, choice: str = "") -> None:
         entry = self.request_rows.pop(request, None)
         if entry is None:
             return
-        row, kind, choice = entry
+        row = entry.row
         step = {k: v for k, v in row["step"].items() if k != "requestId"}
         step["state"] = (
             "done" if behavior == "allow" else "declined" if behavior == "deny" else "unknown"
@@ -2444,7 +2464,7 @@ class ClaudeWorker:
         view.observe({**row, "step": step}, retain=True, rendered=True)
         if not behavior:
             return
-        verb = "answer" if kind == "question" else "allow" if behavior == "allow" else "deny"
+        verb = "answer" if entry.kind == "question" else "allow" if behavior == "allow" else "deny"
         decision = activity(
             "claude",
             self.thread_id,
@@ -2453,11 +2473,11 @@ class ClaudeWorker:
             "request_decision",
             verb,
             step["object"],
-            text=choice,
+            text=choice or entry.choice,
             observed=True,
             app_only=True,
         )
-        decision["step"]["actor"] = {"kind": "author"}
+        decision["step"]["actor"] = {"kind": entry.decision_actor}
         self._ledger_child(decision, row.get("workId", ""))
         view.observe(decision, retain=True, rendered=True)
 
@@ -2512,20 +2532,10 @@ class ClaudeWorker:
     async def mcp_app_request(self, source: dict, method: str, params: dict) -> dict:
         return await _claude_mcp_apps.request(self, source, method, params)
 
-    def _retain_partial(self, scope: tuple[str, str]) -> str:
-        stream = self.streams.pop(scope, None)
-        if stream is None or not (text := stream.row["visibleText"]):
-            return ""
-        source = stream.row["source"]
-        row = activity("claude", self.thread_id, source["turn"], source["item"], "incomplete_reply",
-                       "other", "incomplete reply", text=text, state="unknown", app_only=True)
-        row["step"].update({key: stream.row["step"][key] for key in ("actor", "at")})
-        if work := stream.row.get("workId"):
-            row["workId"] = work
-        if child := source.get("ledgerChild"):
-            row["source"]["ledgerChild"] = child
-        self.session.review_view.observe(row, retain=True, rendered=True, raw=stream.raw)
-        return text
+    def _retain_partial(self, stream: ClaudeStream, *, include_reply: bool = True) -> str:
+        for row, raw in stream.incomplete(include_reply=include_reply):
+            self.session.review_view.observe(row, retain=True, rendered=True, raw=raw)
+        return stream.row["visibleText"] if include_reply else ""
 
     async def _display(
         self, message: dict[str, Any], echoes: list[str], owner: str, projected_final: str | None = None
@@ -2549,19 +2559,31 @@ class ClaudeWorker:
         if kind == "stream_event":
             if message.get("isReplay") or _private_assistant(message):
                 return
+            if owner and not agent:
+                child = self.tasks.child_for_work(owner)
             match message.get("event"):
                 case {"type": "message_start", "message": {"id": str(model_id)}} if item and model_id:
-                    if any(stream_scope) and not owner:
+                    if any(stream_scope) and not child:
                         if view:
                             view.note_gap("provider_projection_unverified")
                         return
-                    if stream and stream.text and view:
-                        # No protocol witness says whether the replaced window has a later final callback.
-                        view.note_gap("provider_projection_unverified")
+                    earlier = self.displaced_streams.get(stream_scope)
+                    repeated = any(previous and previous.model_id == model_id for previous in (stream, earlier))
+                    if stream and stream.pending:
+                        if earlier:
+                            self._retain_partial(earlier)
+                            if view:
+                                view.note_gap("retained_order_unverified")
+                        self.displaced_streams[stream_scope] = stream
+                    if repeated:
+                        self.streams.pop(stream_scope, None)
+                        if view:
+                            view.note_gap("provider_projection_unverified")
+                        return
                     row = review_block(
                         "claude",
                         self.thread_id,
-                        turn or item,
+                        child or turn or item,
                         f"live:{item}",
                         "assistant",
                         None,
@@ -2572,23 +2594,14 @@ class ClaudeWorker:
                         row["source"]["ledgerChild"] = child
                     typed_row(row, "reply", {"state": "running"}, actor="child" if owner else "agent",
                               timestamp=stamp, observed=True)
-                    self.streams[stream_scope] = _Stream(row, model_id)
-                case (
-                    {"type": "content_block_start", "index": int(index),
-                     "content_block": {"type": "text", "text": str(text)}}
-                    | {"type": "content_block_delta", "index": int(index),
-                       "delta": {"type": "text_delta", "text": str(text)}}
-                ) if stream and type(index) is int and index >= 0 and text:
-                    stream.text[index] = stream.text.get(index, "") + text
-                    stream.row["visibleText"] = visible_text("\n".join(stream.text[i] for i in sorted(stream.text)))
-                    if raw is not None:
-                        stream.raw = raw
+                    self.streams[stream_scope] = ClaudeStream(row, model_id, WINDOW_BYTES)
+                case {"type": "content_block_start" | "content_block_delta"} as event if stream:
+                    if not stream.observe(event, raw, stamp) and view:
+                        view.note_gap("retention_limit")
                 case {"type": str(name)} if view and name and name not in (
                     "message_start", "message_delta", "message_stop",
                     "content_block_start", "content_block_delta", "content_block_stop",
                 ):
-                    if owner and not agent:
-                        child = self.tasks.child_for_work(owner)
                     if any(stream_scope) and not child:
                         view.note_gap("provider_projection_unverified")
                         return
@@ -2603,19 +2616,18 @@ class ClaudeWorker:
             return
         if kind == "assistant":
             native = message.get("message") or {}
-            if _private_assistant(message):
-                if stream and stream.model_id == native.get("id"):
-                    del self.streams[stream_scope]
+            private = _private_assistant(message)
+            if not message.get("isReplay"):
+                for windows in (self.streams, self.displaced_streams):
+                    matched = windows.get(stream_scope)
+                    if matched and matched.model_id == native.get("id"):
+                        if not private:
+                            matched.coalesce(native.get("content"))
+                        if private or not matched.pending:
+                            del windows[stream_scope]
+                        break
+            if private:
                 return  # The diagnostic action projects this private output separately.
-            parts = native.get("content")
-            if (
-                stream and not message.get("isReplay") and stream.model_id == native.get("id")
-                and isinstance(parts, list)
-                and all(0 <= i < len(parts) and isinstance(parts[i], dict)
-                        and parts[i].get("type") == "text" and isinstance(final := parts[i].get("text"), str)
-                        and final.startswith(text) for i, text in stream.text.items())
-            ):
-                del self.streams[stream_scope]
         if not item:
             if kind in ("assistant", "user"):
                 if view is not None:
@@ -2728,22 +2740,21 @@ class ClaudeWorker:
             claimed = message.get("user_message_uuids")
             if not isinstance(claimed, list):
                 claimed = [message.get("user_message_uuid")]
-            for key, observed in tuple(self.streams.items()):
-                root = observed.row["source"]["turn"]
-                addressed = key == stream_scope and (
-                    root in claimed or root == message.get("run_id") or root == agent
-                )
-                if not addressed and not (isinstance(begun, list) and observed.model_id in begun):
-                    continue
-                if private_output or (
-                    key == stream_scope and not failed and visible_answer
-                    and visible_answer.startswith(observed.row["visibleText"])
-                ):
-                    del self.streams[key]
-                else:
-                    partial = self._retain_partial(key)
-                    if key == stream_scope and visible_answer == partial:
-                        unexpected = ""
+            for windows in (self.displaced_streams, self.streams):
+                for key, observed in tuple(windows.items()):
+                    root = observed.row["source"]["turn"]
+                    addressed = key == stream_scope and (
+                        root in claimed or root == message.get("run_id") or root == agent
+                    )
+                    if not addressed and not (isinstance(begun, list) and observed.model_id in begun):
+                        continue
+                    del windows[key]
+                    if not private_output:
+                        current = windows is self.streams and key == stream_scope
+                        covered_reply = current and not failed and visible_answer.startswith(observed.row["visibleText"])
+                        partial = self._retain_partial(observed, include_reply=not covered_reply)
+                        if current and visible_answer == partial:
+                            unexpected = ""
             if not private_output and failed:
                 details = [str(reason or subtype or "provider stopped")]
                 if type(status := message.get("api_error_status")) is int:
