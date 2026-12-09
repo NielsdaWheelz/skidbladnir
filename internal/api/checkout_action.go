@@ -48,29 +48,40 @@ func (r CheckoutCreatePRRequest) MarshalJSON() ([]byte, error) {
 	return json.Marshal(checkoutPullRequestWire{CheckoutCreatePR, r.Action.ID, r.Action.Key, r.Review})
 }
 
-func DecodeCheckoutAction(data []byte) (CheckoutActionRequest, *CheckoutPullRequest, bool) {
+type CheckoutAction interface {
+	checkoutAction()
+	Scope() CheckoutActionRequest
+}
+
+func (CheckoutActionRequest) checkoutAction()                  {}
+func (CheckoutCreatePRRequest) checkoutAction()                {}
+func (r CheckoutActionRequest) Scope() CheckoutActionRequest   { return r }
+func (r CheckoutCreatePRRequest) Scope() CheckoutActionRequest { return r.Action }
+
+func DecodeCheckoutAction(data []byte) (CheckoutAction, bool) {
 	var tag struct{ Kind CheckoutVerb }
 	if json.Unmarshal(data, &tag) != nil {
-		return CheckoutActionRequest{}, nil, false
+		return nil, false
 	}
-	var action CheckoutActionRequest
-	var review *CheckoutPullRequest
+	var action CheckoutAction
 	switch tag.Kind {
 	case CheckoutCreatePR:
 		var wire checkoutPullRequestWire
 		if strictjson.Decode(data, &wire) != nil {
-			return action, nil, false
+			return nil, false
 		}
-		action = CheckoutActionRequest{wire.Verb, wire.ID, wire.Key}
-		review = &wire.Review
+		action = CheckoutCreatePRRequest{CheckoutActionRequest{wire.Verb, wire.ID, wire.Key}, wire.Review}
 	case CheckoutCommit, CheckoutPull, CheckoutPush:
-		if strictjson.Decode(data, &action) != nil {
-			return action, nil, false
+		var request CheckoutActionRequest
+		if strictjson.Decode(data, &request) != nil {
+			return nil, false
 		}
+		action = request
 	default:
-		return action, nil, false
+		return nil, false
 	}
-	return action, review, ValidUUID(action.ID) && action.Key.Valid()
+	scope := action.Scope()
+	return action, ValidUUID(scope.ID) && scope.Key.Valid()
 }
 
 type CheckoutRunRequest struct {

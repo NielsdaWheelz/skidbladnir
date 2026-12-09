@@ -22,11 +22,12 @@ func (g *Gateway) startCheckoutAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	action, review, ok := api.DecodeCheckoutAction(in.Request)
+	command, ok := api.DecodeCheckoutAction(in.Request)
 	if !ok {
 		writeError(w, errorInvalidRequest)
 		return
 	}
+	action := command.Scope()
 	result := api.CheckoutReceipt{Incarnation: in.Incarnation, Target: in.Target, ID: action.ID, Worktree: action.Key.Worktree}
 	refuse := func(reason string) {
 		result.Phase, result.Reason = api.CheckoutRefused, reason
@@ -36,12 +37,13 @@ func (g *Gateway) startCheckoutAction(w http.ResponseWriter, r *http.Request) {
 		refuse(api.CheckoutSubjectChanged)
 		return
 	}
-	switch action.Verb {
-	case api.CheckoutCommit, api.CheckoutPull:
-		refuse(api.CheckoutUnbound)
-		return
-	case api.CheckoutPush:
-		refuse(api.CheckoutUnboundPush)
+	request, canCreate := command.(api.CheckoutCreatePRRequest)
+	if !canCreate {
+		reason := api.CheckoutUnbound
+		if action.Verb == api.CheckoutPush {
+			reason = api.CheckoutUnboundPush
+		}
+		refuse(reason)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -79,7 +81,7 @@ func (g *Gateway) startCheckoutAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil || after.CWD != session.CWD || after.Connection != nil || after.ForegroundFailed() ||
-		g.checkoutProfile(after) != profile || report.ReviewCommand == nil || *report.ReviewCommand != *review {
+		g.checkoutProfile(after) != profile || report.ReviewCommand == nil || *report.ReviewCommand != request.Review {
 		refuse(api.CheckoutSubjectChanged)
 		return
 	}
