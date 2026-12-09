@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"image"
 	"image/color"
 	"slices"
 	"strings"
@@ -45,6 +46,10 @@ func (p *passageView) View() tea.View {
 	return view
 }
 
+func (p *passageView) transcriptRect() image.Rectangle {
+	return image.Rect(p.startX, p.startY, p.startX+p.textW-p.ledgerSideWidth(), p.startY+p.transcriptHeight)
+}
+
 func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
@@ -66,6 +71,7 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 		workHits = panel.hits
 	}
 	frameWidth, frameHeight := p.width, p.height
+	transcript, scope := p.transcriptRect(), p.readingScope()
 	hits := p.pointerHits
 	readButtons := p.readButtons
 	var shell shellViewport
@@ -75,6 +81,10 @@ func (p *passageView) paint(width, height int, ownsKeys bool) stagePaint {
 	pointer := func(msg tea.MouseMsg) tea.Cmd {
 		p.shellHit = shell
 		mouse := msg.Mouse()
+		if _, wheel := msg.(tea.MouseWheelMsg); wheel {
+			cell := image.Pt(mouse.X, mouse.Y)
+			p.wheelTranscript = cell.In(transcript) && cell.In(p.transcriptRect()) && scope == p.readingScope()
+		}
 		p.clickedRead = readingButtonAt(readButtons, mouse.X, mouse.Y)
 		p.pointerPainted = passageHitAt(hits, mouse.X, mouse.Y)
 		click, ok := msg.(tea.MouseClickMsg)
@@ -98,6 +108,8 @@ const readerRows, readerColumns = 6, 12
 func (p *passageView) fitsStage() bool { return p.width >= readerColumns && p.height >= readerRows }
 
 func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *tea.Cursor) {
+	transcriptHeight := 0
+	defer func() { p.setTranscriptHeight(transcriptHeight) }()
 	p.panelHits = nil
 	p.keysPaint = passageKeys{}
 	p.promptHit = promptHint{}
@@ -288,6 +300,9 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			}
 		}
 	}
+	if p.canGoLive() && footer != "" {
+		footer = "ctrl+end live · " + footer
+	}
 	if undo := p.triage.caption(); undo != "" && p.terminalDrawer == nil {
 		footer = strings.TrimSuffix("ctrl+z "+undo+" · "+footer, " · ")
 	}
@@ -313,7 +328,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 			p.startY++
 		}
 		gaps := p.window.Gaps
-		if p.follow && len(gaps) == 0 {
+		if p.following() && len(gaps) == 0 {
 			gaps = p.latest.Gaps
 		}
 		if len(gaps) > 0 {
@@ -330,6 +345,7 @@ func (p *passageView) paintRows(width, height int, ownsKeys bool) ([]string, *te
 				stage(p.startY+i, "  "+row)
 			}
 		} else if height > 0 {
+			transcriptHeight = height
 			p.paintRegion(height, ownsKeys && p.detail == nil, place)
 		}
 	}

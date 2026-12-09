@@ -51,6 +51,14 @@ func (p *passageView) statusForeground() statusForeground {
 	if p.sendAfterEdit != nil {
 		return statusWorking{"saving draft before send…"}
 	}
+	if p.reading != nil {
+		switch seam := p.reading.seam.(type) {
+		case scrollWaiting:
+			return statusProgress{"loading " + seam.pending().dir.label() + " messages…"}
+		case failedScroll:
+			return statusProgress{seam.label()}
+		}
+	}
 	return nil
 }
 
@@ -105,6 +113,11 @@ func (p *passageView) statusConditions() []statusCondition {
 	if p.localUnavailable {
 		add("draft storage", "local draft storage unavailable")
 	}
+	if p.reading != nil {
+		if failed, ok := p.reading.seam.(failedScroll); ok {
+			add("history", failed.label())
+		}
+	}
 	add("recovery", p.recoveryNotice())
 	if p.latestFailure != "" && p.latestFailure != "refreshing" {
 		add("conversation", cmp.Or(p.sourceProblem, p.latestFailure))
@@ -112,4 +125,11 @@ func (p *passageView) statusConditions() []statusCondition {
 		add("conversation", "conversation unavailable")
 	}
 	return out
+}
+
+func (s failedScroll) label() string {
+	if s.reason == scrollUpgrade {
+		return s.reason
+	}
+	return s.dir.label() + " messages unavailable · " + s.reason + " · scroll " + s.dir.retry() + " to retry"
 }

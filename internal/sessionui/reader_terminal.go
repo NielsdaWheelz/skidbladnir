@@ -47,6 +47,31 @@ type acquiredInput struct {
 	msg   tea.Msg
 }
 
+func (m *model) newReaderProgram() *tea.Program {
+	return tea.NewProgram(m, tea.WithContext(m.ctx), tea.WithInput(readerModes{m.inputTTY.input}),
+		tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile), tea.WithFilter(m.inputTTY.admitInput))
+}
+
+// The event loop must admit the concrete mouse event before Bubble Tea asks
+// the last flushed view to route it. The decoder can outlive its tty lease.
+func (t *readerTerminal) admitInput(_ tea.Model, msg tea.Msg) tea.Msg {
+	input, ok := msg.(acquiredInput)
+	if !ok {
+		return msg
+	}
+	if input.lease != t.lease {
+		return nil
+	}
+	switch event := input.msg.(type) {
+	case error:
+		t.err = event
+		return tea.Quit()
+	case tea.BlurMsg:
+		t.reviewInput.WorkBlurHandled()
+	}
+	return input.msg
+}
+
 type leasedTTY struct {
 	tty      *readerTerminal
 	lease    uint64
@@ -168,7 +193,8 @@ func (t *readerTerminal) resumeParkedInput(escaped bool) error {
 
 // Acquisition and release are serialized by the owning event loop. Cancel
 // first, then wait for any physical read to leave the poller before closing it.
-func (t *readerTerminal) Close() error {
+func (m *model) releaseInput() error {
+	t := m.inputTTY
 	source := t.source
 	if source == nil {
 		return nil
@@ -177,6 +203,7 @@ func (t *readerTerminal) Close() error {
 		t.stopInput()
 		t.stopInput = nil
 	}
+	m.cancelPointer()
 	source.Cancel()
 	t.inputMu.Lock()
 	defer t.inputMu.Unlock()
@@ -240,7 +267,7 @@ func runDirect(ctx context.Context, client *fleetclient.Client, input, output *o
 	setup(m)
 	m.recapFocus = startDesktopReviewFocus(ctx, client)
 	m.navOutput = &paneOutput{File: output}
-	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(readerModes{tty.input}), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
+	tty.program = m.newReaderProgram()
 	_, err := tty.program.Run()
 	m.recapFocus.close()
 	cancel()
@@ -250,7 +277,7 @@ func runDirect(ctx context.Context, client *fleetclient.Client, input, output *o
 	if m.directNotice != "" {
 		_, noticeErr = fmt.Fprintln(output, m.directNotice)
 	}
-	err = errors.Join(err, tty.err, tty.Close(), noticeErr)
+	err = errors.Join(err, tty.err, m.releaseInput(), noticeErr)
 	if err != nil && (handoff || m.navOutput.preserveFocus.Load()) {
 		_, resetErr := io.WriteString(output, ansi.ResetModeFocusEvent)
 		err = errors.Join(err, resetErr)

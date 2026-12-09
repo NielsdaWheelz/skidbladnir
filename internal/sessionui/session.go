@@ -196,7 +196,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	m.navOutput = &paneOutput{File: output}
-	tty.program = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(readerModes{tty.input}), tea.WithOutput(m.navOutput), tea.WithColorProfile(m.ground.profile))
+	tty.program = m.newReaderProgram()
 	_, err = tty.program.Run()
 	m.recapFocus.close()
 	cancel()
@@ -204,7 +204,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	m.rail.mutations.Wait()
 	tty.done.Wait()
 	m.closeReaders()
-	return errors.Join(err, m.rail.err, tty.err, tty.Close())
+	return errors.Join(err, m.rail.err, tty.err, m.releaseInput())
 }
 func (m *model) initRoster() {
 	for _, machine := range m.client.Machines() {
@@ -272,19 +272,6 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
-	if input, ok := message.(acquiredInput); ok {
-		if input.lease != m.inputTTY.lease {
-			return m, nil
-		}
-		if err, failed := input.msg.(error); failed {
-			m.inputTTY.err = err
-			return m, tea.Quit
-		}
-		if _, blurred := input.msg.(tea.BlurMsg); blurred {
-			m.inputTTY.reviewInput.WorkBlurHandled()
-		}
-		message = input.msg
-	}
 	switch review := message.(type) {
 	case closeReviewAccepted:
 		m.acceptCloseReview(review)

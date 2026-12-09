@@ -93,7 +93,7 @@ func (d *markdownReader) gap(to int) {
 	for d.at < to {
 		end := min(to, d.lineEnd(d.at))
 		raw := strings.TrimSuffix(strings.TrimSuffix(d.source[d.at:end], "\n"), "\r")
-		l := setLine{}
+		l := setLine{origin: d.at}
 		d.literal(&l, d.at, d.at+len(raw), span{})
 		d.out = append(d.out, l)
 		d.at = end
@@ -187,7 +187,7 @@ func (d *markdownReader) block(n ast.Node, prefix string, marker *setRun) {
 		base--
 	}
 	d.gap(base)
-	l := setLine{prefix: prefix}
+	l := setLine{origin: start, prefix: prefix}
 	if marker != nil {
 		l.runs = append(l.runs, *marker, markRun(" "))
 		l.hang = ansi.StringWidth(marker.text) + 1
@@ -205,7 +205,7 @@ func (d *markdownReader) block(n ast.Node, prefix string, marker *setRun) {
 		if n.Kind() == ast.KindHeading {
 			style.bold = true
 			if len(d.out) > 0 && len(d.out[len(d.out)-1].runs) > 0 {
-				d.out = append(d.out, setLine{})
+				d.out = append(d.out, setLine{origin: start})
 			}
 		}
 		for c := n.FirstChild(); c != nil; c = c.NextSibling() {
@@ -253,7 +253,7 @@ func (d *markdownReader) block(n ast.Node, prefix string, marker *setRun) {
 		token := chroma.Token{}
 		for i := 0; i < segments.Len(); i++ {
 			s := segments.At(i)
-			codeLine := setLine{prefix: prefix + "  "}
+			codeLine := setLine{origin: s.Start, prefix: prefix + "  "}
 			a := s.Start
 			visibleEnd := a + len(strings.TrimSuffix(strings.TrimSuffix(d.source[a:s.Stop], "\n"), "\r"))
 			for a < s.Stop {
@@ -325,7 +325,7 @@ func (d *markdownReader) inline(n ast.Node, font span, l *setLine) (int, int) {
 					tail := strings.TrimSuffix(strings.TrimSuffix(d.source[z:end], "\n"), "\r")
 					d.literal(l, z, z+len(tail), font)
 					d.out = append(d.out, *l)
-					*l = setLine{prose: true, prefix: l.prefix + strings.Repeat(" ", l.hang)}
+					*l = setLine{origin: end, prose: true, prefix: l.prefix + strings.Repeat(" ", l.hang)}
 				} else {
 					font.text = " "
 					l.runs = append(l.runs, setRun{span: font, start: z, end: end, substitute: true})
@@ -341,7 +341,7 @@ func (d *markdownReader) inline(n ast.Node, font span, l *setLine) (int, int) {
 			d.literal(l, at, at+len(shown), font)
 			if stop < z {
 				d.out = append(d.out, *l)
-				*l = setLine{prefix: l.prefix}
+				*l = setLine{origin: stop, prefix: l.prefix}
 			}
 			at = stop
 		}

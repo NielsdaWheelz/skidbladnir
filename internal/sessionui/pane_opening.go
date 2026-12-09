@@ -234,7 +234,7 @@ func (m *model) paneReaderReady(o *paneOpening) bool {
 }
 
 func (m *model) holdOpeningInput(o *paneOpening) tea.Cmd {
-	if err := m.inputTTY.Close(); err != nil {
+	if err := m.releaseInput(); err != nil {
 		m.inputTTY.err = err
 		return tea.Quit
 	}

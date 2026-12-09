@@ -84,6 +84,7 @@ type passageTranscriptResult struct {
 }
 
 func (p *passageView) openTranscript(mode string) tea.Cmd {
+	p.cancelScroll()
 	p.browser.status.begin()
 	scope, ok := p.transcriptScope()
 	if !ok {
@@ -328,6 +329,10 @@ func (p *passageView) findTranscript() tea.Cmd {
 			}
 			cursor := page.OlderCursor
 			if cursor == "" {
+				break
+			}
+			if !scrollWitness(page) {
+				result.omission = scrollUpgrade
 				break
 			}
 			if cycle.repeated(request.Cursor, cursor) {
@@ -632,17 +637,16 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 		return p.openTranscriptMatch(len(state.matches) - 1)
 	case "match":
 		state.index = result.index
-		before := passageReturn{p.book, p.window, p.focus, p.follow}
-		p.showPage(result.page, false)
+		before := p.readerReturn()
+		p.readAt(result.page, false)
 		if !p.highlight([]api.ReviewAnchor{result.match}) {
-			p.book, p.window = before.book, before.window
+			p.restoreReader(before)
 			p.fail("transcript match unavailable · option+, earlier · option+. later")
 			return nil
 		}
 		if p.reveal == nil {
-			p.reveal = &before
+			p.reveal = before
 		}
-		p.follow = false
 		p.receipt(fmt.Sprintf("match %d of %d", state.index+1, len(state.matches)))
 		if state.omission != "" {
 			p.appendResult(" · " + state.omission)
