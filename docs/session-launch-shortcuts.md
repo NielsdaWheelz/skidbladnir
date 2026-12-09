@@ -73,3 +73,11 @@ from `docs/models`, run `java -jar /path/to/tla2tools.jar -workers 1 VisitLaunch
 |---|---|---|
 | `VisitLaunch` | `origin row yield sample cached skip paint repaint resize draft return input gesture retry ready late` | keep `strong` and check `CloneWitness` and `ResizeWitness` separately. one trace clones a directory after `cd` and attaches it. the other keeps a pre-shrink edit, repaints after restore and attaches. |
 | `ShellReceipt` | `sync key resend` | keep `strong` and check `RecoveryWitness`. then use `sync` with `LostReceiptWitness` to see two shells after receipt loss. |
+
+## macbook qualification
+
+the joined production tree at `d16506e9` passed the two outstanding cases. the same saved codex conversation reopened at a new instance and epoch. the stale suffix caused no launch or editor change, and a fresh clone opened in 43 ms. the host qualified the running daemon copy by matching the proved installed executable, without executing the copy.
+
+the warm shell run passed ten launches per entry route. the slowest exact first frame was 282 ms at browser width 109, 379 ms at width 110, and 224 ms in direct entry, rounded up. each next key reached the exact new shell. the fixture used the installed macbook service priorities. busy-host completion is measured separately from prompt feedback.
+
+the reopened evidence index is `skid-session-launch-shortcuts-finish-reopened-evidence-20261208.json` in macbook's dev-server evidence directory. the host checks, checkpoint custody, formal checks, and teardown passed. the temporary journeys were deleted after verification. this is qualification, not deployment.
