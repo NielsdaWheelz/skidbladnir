@@ -92,8 +92,13 @@ func (manager *Manager) OpenTerminal(lifetime, startup context.Context, visit Te
 	target.ProcessID = visit.rootPID
 	switch selected := visit.binding.(type) {
 	case terminal.OwnedBinding:
-		current, err := manager.rawOwner(startup, visit.target, string(selected))
+		// The exact outer pane read already proves the server lifetime.
+		// Reuse that observation for native service admission.
+		current, err := manager.tmux.ReadRawPane(startup, target.Server, target.SessionID, target.PaneID, string(selected))
 		if err != nil {
+			return nil, terminalAdmissionError(err)
+		}
+		if err := manager.requireManaged(startup, tmuxclient.ServerObservation{Identity: target.Server, SessionCount: 1}, true); err != nil {
 			return nil, err
 		}
 		owner = current
