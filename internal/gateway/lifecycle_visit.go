@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -397,7 +398,11 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	if sampleErr != nil {
 		return sample, sampleErr
 	}
-	return sample, g.lifecycle.ReconcileCurrentNative(ctx, revision, rows)
+	if err := g.lifecycle.ReconcileCurrentNative(ctx, revision, rows); err != nil {
+		return sample, err
+	}
+	g.sessions.ObserveWorkspacePlacement(slices.Collect(maps.Keys(sample.observed)))
+	return sample, nil
 }
 
 // Slow settings and exit proofs run on the ordinary maintenance cadence.

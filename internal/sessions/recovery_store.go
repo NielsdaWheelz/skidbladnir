@@ -159,6 +159,8 @@ func (manager *Manager) writeCheckpoint(recipe checkpoint) *recoveryFailure {
 		return &recoveryFailure{phase: api.RecoveryPhaseCheckpointWrite, cause: api.RecoveryCauseLimit, operation: "write"}
 	}
 	if err := privatefile.WriteFile(manager.recovery.path, encoded); err != nil {
+		// The rename may have happened. The prior layout is no longer a readiness proof.
+		manager.recovery.publishCoverage(nil)
 		return osFailure(api.RecoveryPhaseCheckpointWrite, "write", err, api.RecoveryCauseIO)
 	}
 	return nil

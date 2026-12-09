@@ -53,6 +53,10 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 			attrs = append(attrs, "skidbladnir.recovery.dispatch_unknown", true)
 		}
 		gateway.logger.Info("Workspace.RecoveryChanged", attrs...)
+	}, func(coverage sessions.WorkspaceCoverage) {
+		if gateway.current != nil {
+			gateway.current.PublishWorkspaceCoverage(coverage)
+		}
 	})
 	if err != nil {
 		return err

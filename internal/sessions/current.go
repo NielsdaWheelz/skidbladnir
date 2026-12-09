@@ -42,6 +42,7 @@ type CurrentService struct {
 	pages             map[string]currentSnapshot
 	durable, revision uint64
 	agents            map[api.SessionBinding]api.Agent
+	workspace         WorkspaceCoverage
 	changed           chan struct{}
 }
 
@@ -67,6 +68,16 @@ func (s *CurrentService) PublishAgents(agents map[api.SessionBinding]api.Agent) 
 		return
 	}
 	s.agents = agents
+	s.publish()
+}
+
+func (s *CurrentService) PublishWorkspaceCoverage(coverage WorkspaceCoverage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workspace.Equal(coverage) {
+		return
+	}
+	s.workspace = coverage
 	s.publish()
 }
 
@@ -127,7 +138,7 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		s.mu.Unlock()
 		return api.CurrentPage{}, ErrCurrentCursorExpired
 	}
-	agents := s.agents
+	agents, workspace := s.agents, s.workspace
 	s.mu.Unlock()
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b api.CurrentRow) int {
@@ -143,6 +154,12 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 		}
 		if target.Address.Enrollment != enrollment {
 			return api.CurrentPage{}, errors.New("invalid projected current authority")
+		}
+		switch target.Binding.(type) {
+		case api.OwnedBinding, api.ImportedBinding:
+			if row.State.Readiness == api.RecoveryReady && !workspace.Contains(target.Binding) {
+				rows[i].State.Readiness = api.RecoveryCannotOpen
+			}
 		}
 		if agent, ok := agents[target.Binding]; ok {
 			if _, managed := target.Binding.(api.ManagedBinding); managed {

@@ -95,6 +95,7 @@ func tmuxFailure(ctx context.Context, phase api.RecoveryPhase, operation string,
 }
 
 type workspaceRecovery struct {
+	coverage       workspaceCoverageOwner
 	lifecycle      LifecycleWorkspaceRecovery
 	checkpointWake chan tmuxclient.ServerIdentity
 	path           string
@@ -111,7 +112,7 @@ type workspaceRecovery struct {
 // first reconcile before returning. Call it once, after listening and before
 // serving requests; call the returned cleanup once to cancel and join recovery
 // before releasing this process's writer lock.
-func (manager *Manager) StartRecovery(parent context.Context, observe func(RecoveryChange)) (func() error, error) {
+func (manager *Manager) StartRecovery(parent context.Context, observe func(RecoveryChange), coverage func(WorkspaceCoverage)) (func() error, error) {
 	ctx, cancel := context.WithCancel(parent)
 	if err := manager.acquire(ctx); err != nil {
 		cancel()
@@ -120,6 +121,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 	manager.recovery.owner = ctx
 	manager.recovery.checkpointWake = make(chan tmuxclient.ServerIdentity, 1)
 	manager.recovery.observe = observe
+	manager.recovery.coverage.observe = coverage
 	lock, failure := manager.acquireRecoveryLock(false)
 	if failure == nil {
 		manager.recovery.lock = lock
@@ -150,6 +152,10 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 	}
 	if failure != nil {
 		manager.failRecovery(failure, api.RecoveryBroken)
+	} else {
+		// A readable recipe still fences its source. Only a confirmed commit
+		// may publish readiness after a prior writer's uncertain rename.
+		manager.recovery.publishCoverage(nil)
 	}
 	manager.release()
 	if failure == nil {
@@ -260,19 +266,17 @@ func (manager *Manager) finishMutation(mutation context.Context, confirmed *tmux
 
 // A lifecycle birth has its own durable dispatch and exact tmux witness.
 // Schedule the latest confirmed lifetime on the recovery owner's joined loop.
-// The mutation gate serializes producers, so replacing a pending request never
-// blocks. The same lifetime captures all earlier changes when it runs.
+// A confirmed birth replaces a pending census hint. Both producers serialize
+// the send under the short coverage lock; neither waits for checkpoint I/O.
 func (manager *Manager) finishLaunchMutation(ctx context.Context, confirmed *tmuxclient.ServerIdentity, permit *LifecycleLaunchPermit) {
 	if permit == nil {
 		manager.finishMutation(ctx, confirmed)
 		return
 	}
 	if wake := manager.recovery.checkpointWake; confirmed.Epoch != "" && wake != nil {
-		select {
-		case <-wake:
-		default:
-		}
-		wake <- *confirmed
+		manager.recovery.coverage.mu.Lock()
+		manager.recovery.queueCheckpoint(*confirmed)
+		manager.recovery.coverage.mu.Unlock()
 	}
 	manager.release()
 }
@@ -321,7 +325,7 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 	restoreNeeded := recipe != nil && gone && len(recipe.Sessions) != 0
 	switch {
 	case present && recipe != nil && !gone && server.Identity != recipe.Source.Server,
-		present && expected != nil && restoreNeeded:
+		present && expected != nil && server.Identity == *expected && restoreNeeded:
 		// A different live source is a contradiction. A mutation cannot replace
 		// a nonempty recipe even after the original source is proved gone.
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_identity"}, api.RecoveryBroken)
@@ -494,6 +498,7 @@ func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *check
 		return
 	}
 	manager.recovery.recipe = &claimed
+	manager.recovery.publishCoverage(&claimed)
 	cancelPermit = false
 	mapping, err := manager.tmux.WithShell(manager.settings.Load().shellPath).RestoreWorkspace(restore, destination, shell, recipe.workspace(), reservations, omitted)
 	if err != nil {
@@ -631,6 +636,7 @@ func sourceGone(source checkpointSource) (bool, *recoveryFailure) {
 
 func (manager *Manager) commitCheckpoint(recipe checkpoint, state api.RecoveryState, resume *api.RecoveryResume) {
 	manager.recovery.recipe = &recipe
+	manager.recovery.publishCoverage(&recipe)
 	savedAt := recipe.SavedAt
 	manager.publishRecovery(api.Recovery{State: state, SavedAt: &savedAt, Resume: resume}, nil)
 }
