@@ -20,7 +20,7 @@ import (
 // catalogue must come from a writer bound to the exact scope the caller chose.
 func (g *Gateway) modelProfile(key agentruntime.ProfileKey, account string) (agentruntime.Profile, bool) {
 	p, ok := g.sessions.Profile(key)
-	if !ok || !p.Supports(api.LaunchManaged) {
+	if !ok || p.Provider == "" {
 		return p, false
 	}
 	actual := p
