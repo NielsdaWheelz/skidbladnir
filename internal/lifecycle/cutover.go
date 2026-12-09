@@ -14,7 +14,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-const cutoverSchema = `CREATE TABLE IF NOT EXISTS predecessor_cutover(singleton INTEGER PRIMARY KEY CHECK(singleton=1), snapshot BLOB NOT NULL, ledger BLOB NOT NULL, decision TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 0 CHECK(active IN(0,1))) STRICT;` + restoreGuardSchema
+const cutoverSchema = `CREATE TABLE IF NOT EXISTS predecessor_cutover(singleton INTEGER PRIMARY KEY CHECK(singleton=1), snapshot BLOB NOT NULL, ledger BLOB NOT NULL, decision TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 0 CHECK(active IN(0,1))) STRICT;
+CREATE TABLE IF NOT EXISTS predecessor_family_unresolved(slot TEXT NOT NULL REFERENCES recovery_session(id) ON DELETE CASCADE, edge TEXT NOT NULL, PRIMARY KEY(slot,edge)) STRICT;` + restoreGuardSchema
 
 func upgradeCutover(ctx context.Context, tx *sql.Tx, host, enrollment string) error {
 	if _, err := tx.ExecContext(ctx, cutoverSchema); err != nil {

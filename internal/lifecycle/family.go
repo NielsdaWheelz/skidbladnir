@@ -172,7 +172,8 @@ func checkUnfenced(ctx context.Context, tx *sql.Tx, id api.InstanceID) error {
 	err := tx.QueryRowContext(ctx, `WITH members(id) AS (
 	SELECT ? UNION SELECT i.id FROM instance i JOIN instance subject ON subject.id=? AND i.recovery_slot=subject.recovery_slot)
 	SELECT EXISTS(SELECT 1 FROM participant WHERE instance IN members AND phase IN ('prepared','dispatching','unresolved'))
-	    OR EXISTS(SELECT 1 FROM parent_participant WHERE instance IN members AND phase IN ('prepared','applied'))`, id, id).Scan(&fenced)
+	    OR EXISTS(SELECT 1 FROM parent_participant WHERE instance IN members AND phase IN ('prepared','applied'))
+	    OR EXISTS(SELECT 1 FROM predecessor_family_unresolved f JOIN instance i ON i.recovery_slot=f.slot WHERE i.id IN members)`, id, id).Scan(&fenced)
 	if err == nil && fenced {
 		return ErrFamilyPending
 	}

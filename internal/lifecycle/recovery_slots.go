@@ -329,7 +329,8 @@ const chooseRecoveryGuard = ` AND (recovery_session.instance IS NULL OR EXISTS(S
  AND NOT EXISTS(SELECT 1 FROM operation busy WHERE busy.instance=recovery_session.instance AND ` + busyRecoveryOperation + `)
  AND NOT EXISTS(SELECT 1 FROM writer_claim w WHERE w.instance=recovery_session.instance)` + noRecoveryParticipants
 
-const discardRecoveryGuard = chooseRecoveryGuard + ` AND NOT EXISTS(SELECT 1 FROM recovery_family_custody f WHERE f.slot=recovery_session.id)`
+const discardRecoveryGuard = chooseRecoveryGuard + ` AND NOT EXISTS(SELECT 1 FROM recovery_family_custody f WHERE f.slot=recovery_session.id)
+ AND NOT EXISTS(SELECT 1 FROM predecessor_family_unresolved f WHERE f.slot=recovery_session.id)`
 
 func recoverySessionAllows(ctx context.Context, tx *sql.Tx, ref api.RecoverySlotRef, guard string) (bool, error) {
 	if !ref.Valid() {

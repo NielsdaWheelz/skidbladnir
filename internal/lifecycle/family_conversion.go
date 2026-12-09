@@ -27,7 +27,41 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 		request               []byte
 	}
 	links := map[string]link{}
+	type unresolvedEdge struct {
+		slot api.RecoverySessionID
+		key  string
+	}
+	unresolved := map[unresolvedEdge]struct{}{}
+	roster := snapshots[s.host].Roster
+	frozen := api.ValidSHA256(decision) && roster[s.host] == s.enrollment && len(snapshots) == len(roster)
+	for host, enrollment := range roster {
+		c := snapshots[host].Capabilities
+		frozen = frozen && c.Host == host && c.Enrollment == enrollment
+	}
 	prove := func(parent, child api.SessionRef, revision string) error {
+		edge := api.BranchRegistration{Child: child, Revision: revision}
+		pn, parentLive := nodes[parent]
+		cn, childLive := nodes[child]
+		if !parentLive || !childLive {
+			if !frozen || parent == child || parent.Machine != s.host && child.Machine != s.host || roster[parent.Machine] == "" || roster[child.Machine] == "" ||
+				!sessions.ValidSessionRef(parent) || !sessions.ValidBranchRegistration(edge) {
+				return ErrFamilyChanged
+			}
+			// The sealed census proves no exact live endpoint, not a clean exit.
+			// Keep the historical edge and fence the family of any local survivor.
+			survivor := pn
+			if childLive {
+				survivor = cn
+			}
+			if survivor.Live.Address.Host == s.host {
+				raw, err := api.EncodeJSON([]any{parent, child, revision, decision})
+				if err != nil {
+					return err
+				}
+				unresolved[unresolvedEdge{slot: survivor.SessionID, key: "legacy/" + closeDigest(raw)}] = struct{}{}
+			}
+			return nil
+		}
 		var cutover string
 		if parent.Machine != child.Machine {
 			remote := child.Machine
@@ -44,12 +78,10 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 				return fmt.Errorf("cross-host predecessor edge %s/%s → %s/%s needs paired incarnation-qualified adoption", parent.Machine, parent.Address(), child.Machine, child.Address())
 			}
 		}
-		pn, cn := nodes[parent], nodes[child]
 		p, c := pn.Live, cn.Live
 		if !p.Valid() || !c.Valid() || p.Address.Host != parent.Machine || c.Address.Host != child.Machine || p.Address == c.Address {
 			return ErrFamilyChanged
 		}
-		edge := api.BranchRegistration{Child: child, Revision: revision}
 		raw, err := api.EncodeJSON([]any{parent, child, revision})
 		if err != nil {
 			return err
@@ -157,6 +189,11 @@ func (s *Store) stageFamily(ctx context.Context, ledger sessions.PredecessorFami
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		for marker := range unresolved {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO predecessor_family_unresolved(slot,edge) VALUES(?,?) ON CONFLICT DO NOTHING", marker.slot, marker.key); err != nil {
+				return err
+			}
 		}
 		for _, l := range links {
 			for _, local := range []api.LiveTarget{l.parent, l.child} {

@@ -39,7 +39,7 @@ func TestRecoverySlotFences(t *testing.T) {
 		}
 	}
 	exec := func(q string, args ...any) { t.Helper(); _, e := tx.ExecContext(ctx, q, args...); must(e) }
-	exec(hostSchema + closeSchema + reparentSchema + recoverySessionSchema)
+	exec(hostSchema + closeSchema + reparentSchema + recoverySessionSchema + cutoverSchema)
 	exec("INSERT INTO meta(singleton,format,host,generation,incarnation,gated) VALUES (1,?,'macbook','g',?,0)", Format, inc)
 	instance := api.InstanceID(api.NewUUID())
 	exec("INSERT INTO instance(id,phase) VALUES(?,'reserved')", instance)
