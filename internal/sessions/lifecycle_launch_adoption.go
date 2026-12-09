@@ -159,9 +159,20 @@ func (m *Manager) qualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 			continue
 		}
 		if r.State == "created" && b.Conversation != nil {
-			if successor := current[*b.Conversation]; successor != "" && q.Writers[successor].Phase == "active" {
+			successor := current[*b.Conversation]
+			switch q.Writers[successor].Phase {
+			case "active":
 				q.Births[b.ID] = LegacyLaunchProof{Phase: "historical", Generation: successor, Evidence: "qualified successor holds the recorded conversation"}
 				continue
+			case "ended", LegacyLaunchStopped:
+				if stoppedPredecessor && r.Interface == api.LaunchManaged && b.Conversation.MatchesAccount(b.Provider, b.Account) &&
+					r.Target != nil && *r.Target == (api.Target{ConversationID: b.Conversation.Thread}) &&
+					r.Open != nil && r.Open.Kind == "managed" && r.Open.Target != nil && *r.Open.Target == *r.Target &&
+					!b.NativeAssignment && r.Assignment == nil && r.FirstInputID == "" && r.NativeInput == nil && !r.NativeArchiveRestored {
+					q.Births[b.ID] = LegacyLaunchProof{Phase: "historical", Generation: successor,
+						Evidence: "qualified successor ended or stopped; original launch receipt is observation-only"}
+					continue
+				}
 			}
 		}
 		if r.Interface == api.LaunchNative && r.Target != nil && r.Open != nil && r.Open.Kind == "terminal" && r.Open.Generation == b.ID && r.Open.PaneID == r.Target.PaneID && b.Conversation == nil {
