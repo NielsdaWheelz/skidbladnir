@@ -283,25 +283,27 @@ func (m *Manager) qualifyLegacyPane(ctx context.Context, server tmux.ServerIdent
 			}
 			native = proof.NativeThread
 		}
-		if !api.ValidUUID(native) {
-			p.Blocker = "native thread not proven"
-			return
-		}
-		// Native Codex can change thread without changing process identity.
-		// Qualified Linux stock resume has a custody check; another stock
-		// instance must remain a blocker until it can establish the same.
 		if agent.Provider == agentruntime.ProviderCodex && !adopted {
-			p.Blocker = "unregistered native codex writer custody unproved"
-			return
+			// Preserve the pane, not a conversation inferred from its process.
+			// Codex's per-thread lock excludes competing writers in this home.
+			if m.codexWriterDigest(ctx, fg.Executable, fg.PID) == "" {
+				p.Blocker = "native codex writer exclusion unproved"
+				return
+			}
+		} else {
+			if !api.ValidUUID(native) {
+				p.Blocker = "native thread not proven"
+				return
+			}
+			c := api.AgentConversation{Provider: agent.Provider.String(), Account: account, Thread: native}
+			app, alias, e := m.nativeConversationIDs(ctx, c, pane.CWD, true)
+			if e != nil || alias != native {
+				p.Blocker = "native alias unverified"
+				return
+			}
+			c.Thread = app
+			p.Conversation, p.NativeThread = &c, native
 		}
-		c := api.AgentConversation{Provider: agent.Provider.String(), Account: account, Thread: native}
-		app, alias, e := m.nativeConversationIDs(ctx, c, pane.CWD, true)
-		if e != nil || alias != native {
-			p.Blocker = "native alias unverified"
-			return
-		}
-		c.Thread = app
-		p.Conversation, p.NativeThread = &c, native
 	}
 	last, e := process.ObserveForeground(root.PID)
 	rootAfter, rootErr := process.Observe(root.PID)
