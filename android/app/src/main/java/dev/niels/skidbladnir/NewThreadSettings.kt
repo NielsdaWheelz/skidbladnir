@@ -167,8 +167,8 @@ private fun PreferenceEditor(
                 ClaudeCompactionSetting(handle, profile, controller.reviewGateway, editable)
             } else Text("Summary window · update host to edit", color = Muted)
         }
-        var models by remember(choice.profile, choice.account) { mutableStateOf<List<String>>(emptyList()) }
-        var catalogueProblem by remember(choice.profile, choice.account) { mutableStateOf<String?>(null) }
+        var models by remember(handle, choice.profile, choice.account) { mutableStateOf<List<String>>(emptyList()) }
+        var catalogueProblem by remember(handle, choice.profile, choice.account) { mutableStateOf<String?>(null) }
         LaunchedEffect(handle, choice.profile, choice.account) {
             try {
                 models = controller.reviewGateway.models(handle, choice.profile, choice.account)

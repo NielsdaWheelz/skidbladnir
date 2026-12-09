@@ -23,6 +23,14 @@ func registeredProvider(name string) string {
 // ResolveLifecycleManaged reads the runtime record for the already-admitted
 // registry claim. The subsequent worker call still verifies its OS socket peer.
 func (m *Manager) ResolveLifecycleManaged(ctx context.Context, conversation api.ReviewConversation) (Session, error) {
+	return m.ResolveProfileWriter(ctx, conversation, "")
+}
+
+// ErrOtherWriterProfile means a proved birth belongs to another profile.
+var ErrOtherWriterProfile = errors.New("writer belongs to another profile")
+
+// ResolveProfileWriter checks the exact birth profile before inspecting liveness.
+func (m *Manager) ResolveProfileWriter(ctx context.Context, conversation api.ReviewConversation, expected agentruntime.ProfileKey) (Session, error) {
 	conversation.Provider = registeredProvider(conversation.Provider)
 	if ctx.Err() != nil || conversation.Provider == "" || !api.ValidUUID(conversation.Thread) || !api.ValidSHA256(conversation.Account) {
 		return Session{}, errWriterUnavailable
@@ -30,6 +38,14 @@ func (m *Manager) ResolveLifecycleManaged(ctx context.Context, conversation api.
 	held, err := m.readWriter(conversation)
 	if err != nil || held.NotStarted || held.Target == nil || held.Target.ConversationID != conversation.Thread || held.PID <= 0 || held.Start == "" {
 		return Session{}, errWriterUnavailable
+	}
+	birth, err := m.readBirth(held.birthID())
+	if err != nil || birth.Settings == nil || !birth.matchesConversation(conversation) {
+		return Session{}, errWriterUnavailable
+	}
+	settings := birth.Settings
+	if expected != "" && agentruntime.ProfileKey(settings.Profile) != expected {
+		return Session{}, ErrOtherWriterProfile
 	}
 	boot, err := process.BootIdentity()
 	if err != nil || held.Boot != boot {
@@ -39,11 +55,6 @@ func (m *Manager) ResolveLifecycleManaged(ctx context.Context, conversation api.
 	if err != nil || string(marker) != held.LaunchID+"\n" {
 		return Session{}, errWriterUnavailable
 	}
-	birth, err := m.readBirth(held.birthID())
-	if err != nil || birth.Settings == nil || !birth.matchesConversation(conversation) {
-		return Session{}, errWriterUnavailable
-	}
-	settings := birth.Settings
 	profile, ok := m.Profile(agentruntime.ProfileKey(settings.Profile))
 	if !ok || profile.Provider.String() != conversation.Provider {
 		return Session{}, errWriterUnavailable

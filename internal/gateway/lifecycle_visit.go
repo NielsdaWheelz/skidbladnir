@@ -251,6 +251,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 }
 
 type nativeCurrentSample struct {
+	native   sessions.NativeSample
 	existing []api.CurrentRow
 	observed map[api.SessionBinding]bool
 	agy      map[api.SessionBinding]sessions.Session
@@ -265,7 +266,7 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	inventory, sampleErr := g.sessions.ObserveCurrentNative(ctx)
 	authority := g.lifecycle.Capabilities()
 	var rows []api.CurrentRow
-	sample := nativeCurrentSample{existing: existing, observed: make(map[api.SessionBinding]bool),
+	sample := nativeCurrentSample{native: inventory, existing: existing, observed: make(map[api.SessionBinding]bool),
 		agy: make(map[api.SessionBinding]sessions.Session), agents: make(map[api.SessionBinding]api.Agent)}
 	appendObserved := func(row api.CurrentRow, session sessions.Session) {
 		if target, valid := row.Target.BindingTarget(); valid {
@@ -363,7 +364,7 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 		}
 		result = errors.Join(result, err)
 	}
-	return result
+	return errors.Join(result, g.sessions.MaintainNativeNames(ctx, sample.native))
 }
 
 func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.InstanceID, binding api.ManagedBinding) *api.Agent {

@@ -198,34 +198,42 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 	return inventory, ctx.Err()
 }
 
+// NativeSample keeps the guarded naming inputs from the same tmux observation.
+type NativeSample struct {
+	ObservedAt time.Time
+	Sessions   []Session
+	capture    tmuxclient.InventoryCapture
+	owners     map[string][]tmuxclient.RawOwner
+}
+
 // ObserveCurrentNative samples the local terminal service for the background
 // projection. It never reads saved conversations or mutates terminal metadata.
-func (manager *Manager) ObserveCurrentNative(ctx context.Context) (Inventory, error) {
+func (manager *Manager) ObserveCurrentNative(ctx context.Context) (NativeSample, error) {
 	capture, err := manager.tmux.ReadCurrentInventory(ctx, manager.admittedServer())
 	if err != nil {
-		return Inventory{}, err
+		return NativeSample{}, err
 	}
 	if capture.Server == (tmuxclient.ServerIdentity{}) || capture.Server.Epoch == "" {
-		return Inventory{}, terminalServiceUnavailable(false)
+		return NativeSample{}, terminalServiceUnavailable(false)
 	}
 	if err := manager.requireManaged(ctx, tmuxclient.ServerObservation{Identity: capture.Server, SessionCount: len(capture.Rows)}, true); err != nil {
-		return Inventory{}, err
+		return NativeSample{}, err
 	}
 	owners, err := manager.tmux.ReadRawPanes(ctx, capture.Server)
 	if err != nil {
-		return Inventory{}, err
+		return NativeSample{}, err
 	}
 	settings := manager.settings.Load()
 	rows := make([]Session, 0, len(capture.Rows))
 	for _, row := range capture.Rows {
 		if ctx.Err() != nil {
-			return Inventory{}, ctx.Err()
+			return NativeSample{}, ctx.Err()
 		}
 		session := enrichOwnedSession(capture.Server, row, settings, owners[row.ID])
 		session.TerminalStatus = api.UnknownStatus(api.ReasonNativeUnobserved)
 		rows = append(rows, session)
 	}
-	return Inventory{ObservedAt: time.Now().UTC(), Sessions: rows, Server: capture.Server}, nil
+	return NativeSample{ObservedAt: time.Now().UTC(), Sessions: rows, capture: capture, owners: owners}, nil
 }
 
 func (manager *Manager) managedBranchSnapshot(ctx context.Context) (branchStore, error) {

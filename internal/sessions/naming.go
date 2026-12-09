@@ -123,6 +123,25 @@ func (manager *Manager) automaticPaneTitle(ctx context.Context, row tmuxclient.I
 	return title, owner.OuterPID
 }
 
+// MaintainNativeNames runs after publication on the host maintenance cadence.
+// Races with user renames and pane replacement are settled by the tmux guards.
+func (manager *Manager) MaintainNativeNames(ctx context.Context, sample NativeSample) error {
+	if len(sample.capture.Rows) == 0 {
+		return nil
+	}
+	if err := manager.acquire(ctx); err != nil {
+		return err
+	}
+	defer manager.release()
+	scan := manager.scanCapture(sample.capture)
+	rows, err := manager.normalizeCharacters(ctx, scan, sample.capture.Server)
+	if err != nil {
+		return err
+	}
+	_, err = manager.normalizeNames(ctx, rows, scan.names, sample.capture.Server, sample.owners)
+	return err
+}
+
 // normalizeNames applies automatic naming (docs/architecture.md, naming) to
 // rows, normalizeCharacters' copy, in place. A write that tmux applied is
 // projected; a refused or uncertain write keeps the observed row, and the next

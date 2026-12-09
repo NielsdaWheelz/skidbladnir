@@ -320,9 +320,12 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		return nil
 	}
 	child := p.child
-	if response.models != nil {
+	if response.modelProfile.Machine != "" {
 		if response.modelProfile.same(child.Profile) {
 			child.models = response.models
+			if response.err != nil {
+				p.fail(reviewError(response.err))
+			}
 		}
 		return nil
 	}
@@ -770,10 +773,7 @@ func (p *passageView) readChildModels(child *passageChild) tea.Cmd {
 	profile := child.Profile
 	return func() tea.Msg {
 		models, err := p.client.AsideModels(p.ctx, profile.Machine, profile.Profile.Key, profile.Profile.AccountScope)
-		if err != nil {
-			return nil
-		}
-		return passageChildResponse{view: p, child: child, modelProfile: profile, models: models}
+		return passageChildResponse{view: p, child: child, modelProfile: profile, models: models, err: err}
 	}
 }
 
