@@ -303,9 +303,6 @@ internal object GatewayClient {
 
     val reviewHttp = http.newBuilder().readTimeout(40, TimeUnit.SECONDS).build()
 
-    suspend fun listSessions(credential: MachineCredential): GatewayResult<SessionsResponse> =
-        call(credential, "GET", listOf("v1", "sessions"), null, 200, ::decodeSessionsResponse)
-
     suspend fun readPressure(credential: MachineCredential): GatewayResult<PressureResponse> =
         call(credential, "GET", listOf("v1", "pressure"), null, 200, ::decodePressureResponse)
 
