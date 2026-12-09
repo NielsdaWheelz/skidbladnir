@@ -218,6 +218,8 @@ post-review checks on `cad5554b` compared the real reader with `2e88c96a`. holdi
 
 the cut requires worker pages with matching control and editor observations. the two reads share the same exact writer check, and an edit receipt can update the current draft only in its own writer visit. pre-cut workers must be drained and reopened on the new package. nothing was rolled out by these rehearsals.
 
+the final `b4166e89` rehearsal passed all seventy ordinary timing samples. the maximum was 125.983 ms from native turn to frame, and the held-transcript case took 44.952 ms. each of the eleven queue presses had its own exact native receipt. `check-cut`, `review-cut` and `latency-approved` name the final checks. the independent opus review found no further concrete regression in the last cut.
+
 [size](issues/managed-composer-size.md) remains a non-blocking target. [recovery after a first side-chat input that definitely did not send](issues/side-chat-first-input-recovery.md) and [cli send preflight during a slow archive read](issues/managed-send-preflight-history.md) are separate follow-ups.
 
 ## formal check
