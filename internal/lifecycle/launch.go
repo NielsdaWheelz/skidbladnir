@@ -756,7 +756,7 @@ func (s LaunchService) Get(ctx context.Context, owner string, key api.OperationK
 		return api.LifecycleLaunchReceipt{}, ErrLaunchOwner
 	}
 	receipt, err := s.observe(ctx, key, record)
-	if err != nil || receipt.Effects == nil || receipt.Effects.Interface != api.LaunchNative {
+	if err != nil || key.Incarnation != s.Store.incarnation || receipt.Effects == nil || receipt.Effects.Interface != api.LaunchNative {
 		return receipt, err
 	}
 	command, err := api.DecodeCreateCommand(record.request)

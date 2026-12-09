@@ -127,7 +127,11 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 			return nil, &ActionRequired{err}
 		}
 	}
-	rows, err := manager.RetirementInventory(ctx)
+	inventory := manager.RetirementInventory
+	if predecessor && !retire {
+		inventory = manager.PredecessorRetirementInventory
+	}
+	rows, err := inventory(ctx)
 	if err != nil {
 		return nil, err
 	}

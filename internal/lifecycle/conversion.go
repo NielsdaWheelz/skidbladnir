@@ -86,6 +86,12 @@ func (s *Store) StageAdoption(ctx context.Context, adoption Adoption) (map[api.S
 				receipt.Phase, receipt.Reason = api.LaunchRefused, proof.Evidence
 			case "unresolved":
 				receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchUnresolved, proof.Evidence, "held"
+				// The proved pane survives, but an old effect cannot fence current work.
+				if proof.Binding != nil {
+					if _, ok := targets[proof.Binding]; !ok {
+						return fmt.Errorf("unresolved birth %s has no adopted binding", birth.ID)
+					}
+				}
 			default:
 				return fmt.Errorf("birth %s has invalid disposition", birth.ID)
 			}

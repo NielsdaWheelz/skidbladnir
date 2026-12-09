@@ -89,9 +89,14 @@ func (m *Manager) QualifyLegacyWriters(ctx context.Context, manifest LegacyLaunc
 		if held.Socket != "" {
 			sockets[held.Socket] = true
 		}
-		proof := m.qualifyLegacyWriter(ctx, boot, held)
+		var proof LegacyLaunchProof
+		if binding, ok := m.retainedLegacyCodexPane(ctx, boot, held); ok {
+			proof = LegacyLaunchProof{Phase: "unresolved", Binding: binding, Evidence: "original native process retained; selected conversation unverified"}
+		} else {
+			proof = m.qualifyLegacyWriter(ctx, boot, held)
+		}
 		q.Writers[record.Generation] = proof
-		if proof.Phase == "unresolved" {
+		if proof.Phase == "unresolved" && proof.Binding == nil {
 			q.Blockers = append(q.Blockers, record.Generation+": "+proof.Evidence)
 		}
 	}
@@ -309,6 +314,48 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 		}
 	}
 	return LegacyLaunchProof{Phase: "active", Conversation: w.Conversation, Socket: w.Socket, Generation: w.LaunchID, Boot: w.Boot, PID: w.PID, Start: w.Start, Binding: api.ManagedBinding{Conversation: w.Conversation.Thread, Account: account, Epoch: live.Epoch}, NativeThread: native, Evidence: "matching boot, pid/start, peer, journal generation, account, thread and epoch"}
+}
+
+// The predecessor could dispatch Codex without confirming a selected receiver.
+// This admits only the original pane, never the recorded conversation as live.
+func (m *Manager) retainedLegacyCodexPane(ctx context.Context, boot string, w agentWriter) (api.OwnedBinding, bool) {
+	if w.Conversation.Provider != "Codex" || w.NativeGeneration != w.LaunchID || !api.ValidUUID(w.LaunchID) ||
+		w.Socket != "" || w.NotStarted || !strings.EqualFold(w.Boot, boot) || w.PID <= 0 || w.Start == "" {
+		return api.OwnedBinding{}, false
+	}
+	birth, err := m.readBirth(w.LaunchID)
+	if err != nil || !birth.selectedNativeCodex() || !birth.matchesConversation(w.Conversation) ||
+		birth.Settings == nil || birth.Settings.NativeCodexImage != "" || birth.CodexOpenRevision != 0 || !api.ValidUUID(birth.ResumeThread) ||
+		w.NativeThread != "" && w.NativeThread != birth.ResumeThread || birth.Receipt.State != "unknown" && birth.Receipt.State != "created" {
+		return api.OwnedBinding{}, false
+	}
+	target, err := m.rawGenerationTarget(ctx, w.LaunchID)
+	if err != nil || target == nil || w.Target != nil && *w.Target != *target ||
+		birth.Receipt.Target != nil && *birth.Receipt.Target != *target || birth.Receipt.State == "created" && birth.Receipt.Target == nil {
+		return api.OwnedBinding{}, false
+	}
+	server, err := parseLifetime(target.TmuxID, target.IdentityToken)
+	if err != nil || m.requireManagedLifetime(ctx, server) != nil {
+		return api.OwnedBinding{}, false
+	}
+	owner, err := m.tmux.ReadRawPane(ctx, server, target.TmuxID, target.PaneID, w.LaunchID)
+	if err != nil || process.PID(owner.ShellPID) != w.PID {
+		return api.OwnedBinding{}, false
+	}
+	fg, agent, env, err := paneWriter(w.PID)
+	if err != nil || fg == nil || fg.PID != w.PID || fg.StartIdentity != w.Start || agent.Provider != agentruntime.ProviderCodex || agent.WorkerSocket != "" {
+		return api.OwnedBinding{}, false
+	}
+	account, err := agentruntime.ObservedAccountScope(agent.Provider, env)
+	if err != nil || account != w.Conversation.Account || m.codexWriterDigest(ctx, fg.Executable, fg.PID) == "" {
+		return api.OwnedBinding{}, false
+	}
+	route, err := privatefile.Read(m.birthPath(w.LaunchID)+".native-route", 64)
+	after, afterErr := process.ObserveForeground(w.PID)
+	if err != nil || string(route) != fmt.Sprint(w.PID)+"\n" || afterErr != nil || after != *fg {
+		return api.OwnedBinding{}, false
+	}
+	return api.NewOwnedBinding(*target, w.LaunchID), true
 }
 
 func (m *Manager) legacyWorkerNativeThread(w agentWriter) (string, error) {

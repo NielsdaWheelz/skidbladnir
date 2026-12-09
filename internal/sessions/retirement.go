@@ -33,6 +33,16 @@ type RetirementEntry struct {
 }
 
 func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEntry, error) {
+	return manager.retirementInventory(ctx, false)
+}
+
+// PredecessorRetirementInventory inspects a live-preserving installer upgrade.
+// Offline adoption must recheck a surviving unresolved native effect.
+func (manager *Manager) PredecessorRetirementInventory(ctx context.Context) ([]RetirementEntry, error) {
+	return manager.retirementInventory(ctx, true)
+}
+
+func (manager *Manager) retirementInventory(ctx context.Context, preservePredecessor bool) ([]RetirementEntry, error) {
 	server, present, err := manager.tmux.InspectServer(ctx)
 	if err != nil {
 		return nil, err
@@ -142,6 +152,7 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 	if err != nil {
 		return nil, err
 	}
+	retainedBirths := map[string]bool{}
 	for _, saved := range writers {
 		saved, err = manager.readWriter(saved.Conversation)
 		if err != nil {
@@ -155,6 +166,15 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 			row.PaneID = saved.Target.PaneID
 		}
 		if saved.NativeGeneration != "" {
+			if preservePredecessor {
+				binding, ok := manager.retainedLegacyCodexPane(ctx, boot, saved)
+				if ok && binding.Server == strings.TrimSuffix(server.Identity.SessionToken("$0"), ".0") && slices.ContainsFunc(entries, func(row RetirementEntry) bool {
+					return row.Native && !row.ForegroundUnknown && row.PaneID == binding.Pane && row.NativeProcess.PID == saved.PID && row.NativeProcess.StartIdentity == saved.Start
+				}) {
+					retainedBirths[saved.LaunchID] = true
+					continue
+				}
+			}
 			// A saved native claim still needs its same live foreground and generation.
 			target, err := manager.rawGenerationTarget(ctx, saved.NativeGeneration)
 			found := err == nil && target != nil && saved.Target != nil && *target == *saved.Target && slices.ContainsFunc(entries, func(e RetirementEntry) bool {
@@ -189,6 +209,9 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 			continue
 		}
 		id := strings.TrimSuffix(file.Name(), ".json")
+		if retainedBirths[id] {
+			continue
+		}
 		b, err := manager.readBirth(id)
 		if err != nil {
 			return nil, err
