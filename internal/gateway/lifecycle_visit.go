@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,6 +88,17 @@ func (g *Gateway) openLifecycleTerminal(w http.ResponseWriter, r *http.Request) 
 }
 
 func (g *Gateway) admitLifecycleVisit(w http.ResponseWriter, r *http.Request) (api.LiveTarget, bool) {
+	if raw := r.URL.RawQuery; raw != "" {
+		store, ok := strings.CutPrefix(raw, "storeIncarnation=")
+		if !ok || !api.ValidUUID(store) {
+			writeError(w, errorInvalidRequest)
+			return api.LiveTarget{}, false
+		}
+		if api.StoreIncarnation(store) != g.lifecycle.Incarnation() {
+			writeError(w, errorSessionIdentityMismatch)
+			return api.LiveTarget{}, false
+		}
+	}
 	headers := r.Header.Values(terminal.TargetHeader)
 	if len(headers) != 1 {
 		writeError(w, errorInvalidRequest)

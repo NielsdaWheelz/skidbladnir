@@ -105,6 +105,7 @@ type createForm struct {
 }
 
 type createWorld struct {
+	retained    func(string) *api.HostCapabilities
 	peers       []fleetclient.Peer
 	viewGroup   group.Label
 	directories map[string]string
@@ -296,10 +297,10 @@ func parentCandidates(peers []fleetclient.Peer, query string) []formCandidate {
 	return result
 }
 
-func machineChoice(machine fleetclient.Machine, peer *fleetclient.Peer) formCandidate {
+func (w createWorld) machineChoice(machine fleetclient.Machine, peer *fleetclient.Peer) formCandidate {
 	c := formCandidate{key: textValue(machine.Handle), label: machine.Label}
 	switch {
-	case peer != nil && peer.OK:
+	case peer != nil && (peer.OK || w.retained != nil && w.retained(peer.Machine) != nil):
 	case peer != nil && !peer.ObservedAt.IsZero():
 		c.reason = "stale"
 	default:
@@ -330,7 +331,7 @@ func interfaceChoice(p api.Profile, mode api.LaunchMode) formCandidate {
 func (f createForm) current(w createWorld, field formField) formCandidate {
 	switch field {
 	case formMachine:
-		return machineChoice(f.machine, w.peer(f.machine.Handle))
+		return w.machineChoice(f.machine, w.peer(f.machine.Handle))
 	case formProfile:
 		if a := f.agent(); a.profile != "" {
 			if p := f.profile(w); p.Key != "" {
@@ -383,7 +384,7 @@ func (f createForm) candidates(w createWorld) []formCandidate {
 	switch f.focus {
 	case formMachine:
 		for _, p := range w.peers {
-			out = append(out, machineChoice(fleetclient.Machine{Label: p.Label, Handle: p.Machine}, &p))
+			out = append(out, w.machineChoice(fleetclient.Machine{Label: p.Label, Handle: p.Machine}, &p))
 		}
 	case formProfile:
 		if peer != nil {

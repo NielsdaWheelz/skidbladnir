@@ -108,10 +108,11 @@ func (m *model) submitShell(request fleetclient.Request) tea.Cmd {
 		return m.refuseForm(m.form.focus, "checking saved launches · try again when ready")
 	}
 	peer := m.draftPeer()
-	if peer == nil || peer.LifecycleAuthority == nil || peer.Machine != request.MachineID.String() {
+	reviewed := m.reviewedLaunchHost()
+	if reviewed == nil || peer.Machine != request.MachineID.String() {
 		return m.refuseForm(formMachine, "host state unavailable · select the machine again")
 	}
-	caps := *peer.LifecycleAuthority
+	caps := *reviewed
 	key := api.OperationKey{Incarnation: caps.StoreIncarnation, ID: newUUID()}
 	if !key.Valid() || caps.Host != peer.Machine || caps.Protocol != api.LifecycleProtocol || !api.ValidEnrollment(caps.Enrollment) {
 		return m.refuseForm(formMachine, "launch scope changed · select the machine again")

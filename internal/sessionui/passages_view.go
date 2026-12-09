@@ -204,6 +204,7 @@ type passageView struct {
 	book                             transcriptBook
 	window                           api.ReviewPage
 	live                             *api.LiveTarget
+	visitStore                       api.StoreIncarnation
 	latest                           api.ReviewPage
 	shelf                            []api.ReviewCitation
 	row                              int
@@ -413,13 +414,13 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 	if appLatest {
 		request.Conversation = nil
 	}
-	live := p.live
+	live, store := p.live, p.visitStore
 	fence, base := p.composerFence, p.latest.ComposerSequence
 	return func() tea.Msg {
 		var page api.ReviewPage
 		read := func() error {
 			if live != nil {
-				return p.client.ReviewLivePage(ctx, *live, request, &page)
+				return p.client.ReviewScopedPage(ctx, *live, store, request, &page)
 			}
 			return p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
 		}

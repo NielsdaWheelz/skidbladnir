@@ -16,7 +16,7 @@ type inventoryLane struct {
 	lane
 	contextRead      lane
 	settled, writing bool
-	route            string
+	route, epoch     string
 	retryAt          time.Time
 	backoff          time.Duration
 	watch            *currentWatch
@@ -46,6 +46,20 @@ func (m *model) observing() bool {
 
 func (m *model) peerIndex(machine string) int {
 	return slices.IndexFunc(m.peers, func(peer fleetclient.Peer) bool { return peer.Machine == machine })
+}
+
+// retainedAuthority lets an explicit gesture ask the host to admit an exact
+// operation. The retained observation never qualifies a status or a legacy verb.
+func (m *model) retainedAuthority(machine string) *api.HostCapabilities {
+	i := m.peerIndex(machine)
+	if i < 0 || i >= len(m.inventoryLanes) || m.client == nil {
+		return nil
+	}
+	peer, lane := m.peers[i], m.inventoryLanes[i]
+	if peer.OK || peer.Error == nil || accessRejected(peer.Error) || peer.Error.Code == "LifecycleProtocolMismatch" || peer.Current == nil || peer.LifecycleAuthority == nil || lane == nil || lane.writing || lane.route != m.client.CurrentRoute(machine) || lane.epoch != peer.Current.Epoch {
+		return nil
+	}
+	return peer.LifecycleAuthority
 }
 
 // Ordinary ticks skip occupied lanes. Manual refresh keeps one successor.
@@ -151,6 +165,7 @@ func (m *model) acceptCurrentWatch(message currentWatchMsg) tea.Cmd {
 		m.afterInventory(peer.Machine)
 		return nil
 	}
+	owner.epoch = message.revision.Epoch
 	previousHint := watch.seen
 	watch.stream, watch.seen = message.stream, message.revision
 	var refresh tea.Cmd
@@ -272,6 +287,9 @@ func (m *model) afterInventory(machine string) {
 	m.rebuildFromPeers()
 	observed := fleetclient.ObservedGroups(m.peers)
 	if m.fold.kind == foldDraft {
+		if machine == m.form.machine.Handle && m.form.reviewed == nil {
+			m.pinDraftHost()
+		}
 		m.form.createForm = m.form.refreshPick(m.createWorld())
 	}
 	m.reconcileMetadata(machine, observed)

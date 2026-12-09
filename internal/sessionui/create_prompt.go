@@ -140,7 +140,7 @@ func (m *model) editInitialPrompt(change func(string) string) tea.Cmd {
 func (m *model) loadDraftModels() tea.Cmd {
 	p := m.form.send
 	peer := m.draftPeer()
-	if peer == nil || !peer.OK {
+	if peer == nil || !peer.OK && m.retainedAuthority(peer.Machine) == nil {
 		p.notice = "host unavailable"
 		return nil
 	}
@@ -421,7 +421,7 @@ func (m *model) checkNextDraftWorkspace() tea.Cmd {
 	peer := m.draftPeer()
 	for p.next < len(p.requests) {
 		req := p.requests[p.next]
-		if peer == nil || !peer.OK {
+		if peer == nil || !peer.OK && m.retainedAuthority(peer.Machine) == nil {
 			p.notice = "host unavailable"
 			return nil
 		}

@@ -13,7 +13,24 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
+// Plain visit routes on older gateways reject query parameters. A scoped visit
+// therefore fails before admission even when the host runs an older release.
+func visitPath(target api.LiveTarget, surface string, store api.StoreIncarnation) string {
+	path := "/v2/instances/" + string(target.Address.Instance) + "/" + surface
+	if store != "" {
+		path += "?storeIncarnation=" + string(store)
+	}
+	return path
+}
+
 func (client *Client) ReviewLivePage(ctx context.Context, target api.LiveTarget, request api.ReviewPageRequest, page *api.ReviewPage) error {
+	return client.ReviewScopedPage(ctx, target, "", request, page)
+}
+
+func (client *Client) ReviewScopedPage(ctx context.Context, target api.LiveTarget, store api.StoreIncarnation, request api.ReviewPageRequest, page *api.ReviewPage) error {
+	if store != "" && !api.ValidUUID(string(store)) {
+		return Failed("invalid_input", "not_sent").Error
+	}
 	binding, managed := target.Binding.(api.ManagedBinding)
 	if !managed {
 		return Failed("invalid_input", "not_sent").Error
@@ -30,7 +47,7 @@ func (client *Client) ReviewLivePage(ctx context.Context, target api.LiveTarget,
 	if err != nil || len(body) > MaximumInputBytes {
 		return Failed("invalid_input", "not_sent").Error
 	}
-	route := wireRoute{method: http.MethodPost, path: "/v2/instances/" + string(target.Address.Instance) + "/review-pages", status: http.StatusOK}
+	route := wireRoute{method: http.MethodPost, path: visitPath(target, "review-pages", store), status: http.StatusOK}
 	response, failure := client.openBoundResponse(ctx, peer, "managed-visit", route, body, "application/json", exact)
 	if failure != nil {
 		return failure

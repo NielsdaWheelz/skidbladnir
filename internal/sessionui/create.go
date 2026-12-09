@@ -17,6 +17,8 @@ import (
 
 type createDraft struct {
 	createForm
+	reviewed     *api.HostCapabilities
+	route        string
 	defaults     *draftDefaults
 	options      *reviewedLaunchOptions
 	send         *createPrompt
@@ -68,7 +70,7 @@ func (paths directoryDraftList) selected() []string {
 }
 
 func (m *model) createWorld() createWorld {
-	return createWorld{m.peers, m.view.label, m.createRecall.Directories}
+	return createWorld{peers: m.peers, viewGroup: m.view.label, directories: m.createRecall.Directories, retained: m.retainedAuthority}
 }
 
 func (m *model) draftPeer() *fleetclient.Peer { return m.createWorld().peer(m.form.machine.Handle) }
@@ -109,7 +111,29 @@ func profileUnavailable(p api.Profile) string {
 func (m *model) openDraft(form createDraft, seeded bool) tea.Cmd {
 	m.fold = fold{kind: foldDraft, seeded: seeded}
 	m.form = form
+	if m.form.reviewed == nil {
+		m.pinDraftHost()
+	}
 	return nil
+}
+
+func (m *model) pinDraftHost() {
+	peer := m.draftPeer()
+	m.form.reviewed = nil
+	i := m.peerIndex(m.form.machine.Handle)
+	if peer != nil && peer.LifecycleAuthority != nil && i >= 0 && i < len(m.inventoryLanes) && m.inventoryLanes[i] != nil {
+		m.form.reviewed = peer.LifecycleAuthority
+		m.form.route = m.inventoryLanes[i].route
+	}
+}
+
+func (m *model) reviewedLaunchHost() *api.HostCapabilities {
+	peer := m.draftPeer()
+	caps := m.form.reviewed
+	if peer == nil || caps == nil || peer.LifecycleAuthority == nil || *caps != *peer.LifecycleAuthority || m.form.route != m.client.CurrentRoute(peer.Machine) || !peer.OK && m.retainedAuthority(peer.Machine) == nil {
+		return nil
+	}
+	return caps
 }
 
 func (m *model) openNewDraft() tea.Cmd {
@@ -365,6 +389,9 @@ func (m *model) applyForm(next createForm) {
 		m.form.options = nil
 	}
 	m.form.createForm, m.form.defaults, m.form.refusal = next, nil, ""
+	if old.machine.Handle != next.machine.Handle || old.focus == formMachine && (old.text != "" || old.pick.choice != nil) {
+		m.pinDraftHost()
+	}
 }
 
 func (m *model) settleForCreate() string {

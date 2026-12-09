@@ -541,7 +541,7 @@ func (m *model) attachGuard(row fleetclient.Row) string {
 	if row.Session.Ref.SessionEqual(m.shown().ref) {
 		return ""
 	}
-	if m.rowAttachable(row) {
+	if m.rowVisitAllowed(row) {
 		if canVisitManagedSession(row.Session) {
 			_, _, width, height := m.stage()
 			if width < readerColumns || height < readerRows {
@@ -887,8 +887,32 @@ func (m *model) keyMap(width, capacity int) []line {
 	return slices.Concat(lines, keyLines, legend, []line{{{text: note, role: quietRole}}})
 }
 
-func (m *model) rowAttachable(row fleetclient.Row) bool {
-	return row.Available || m.hostChecking(row)
+func (m *model) rowAttachable(row fleetclient.Row) bool { return row.Available || m.hostChecking(row) }
+
+func (m *model) rowVisitAllowed(row fleetclient.Row) bool {
+	if i := m.peerIndex(row.Machine); i >= 0 && i < len(m.inventoryLanes) && m.inventoryLanes[i] != nil && m.client != nil && m.inventoryLanes[i].route != m.client.CurrentRoute(row.Machine) {
+		return false
+	}
+	if m.rowAttachable(row) {
+		return true
+	}
+	caps := m.retainedAuthority(row.Machine)
+	if caps == nil {
+		return false
+	}
+	for _, t := range row.Session.LiveTargets {
+		if !t.Valid() || t.Address.Host != caps.Host || t.Address.Enrollment != caps.Enrollment {
+			continue
+		}
+		if row.Session.Open.Kind == "managed" {
+			live, ok := row.Session.ManagedLiveTarget()
+			return ok && live == t
+		}
+		if _, native := fleetclient.RawTerminalForLive(t); native {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *model) rowRefusal(row fleetclient.Row, action string) string {

@@ -77,7 +77,12 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 	}
 	p := m.reader(ref, s.Name, s.CWD, profile)
 	if target, bound := s.ManagedLiveTarget(); bound {
-		if p.live == nil || *p.live != target {
+		store := p.visitStore
+		if caps := m.retainedAuthority(row.Machine); caps != nil {
+			store = caps.StoreIncarnation
+		}
+		if p.live == nil || *p.live != target || p.visitStore != store || m.retainedAuthority(row.Machine) != nil {
+			p.visitStore = store
 			p.live = &target
 			p.tabWriter = writer
 			p.latestReading, p.workCurrent = false, false
@@ -92,6 +97,12 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 }
 
 func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWorkVisit) tea.Cmd {
+	if !row.Available && !m.hostChecking(*row) {
+		if _, exact := row.Session.ManagedLiveTarget(); !exact || !m.rowVisitAllowed(*row) {
+			m.fail("writer changed · reopen from sessions")
+			return nil
+		}
+	}
 	p := m.readerForSession(row)
 	tab := number
 	if tab == 0 {
@@ -111,7 +122,11 @@ func (m *model) openManagedTab(row *fleetclient.Row, number int, work *passageWo
 		}
 		return nil
 	}
-	return m.requestReader(readerOpen{reader: p, number: number, tab: tab, work: work})
+	open := readerOpen{reader: p, number: number, tab: tab, work: work}
+	if m.retainedAuthority(row.Machine) != nil {
+		open.route = m.client.CurrentRoute(row.Machine)
+	}
+	return m.requestReader(open)
 }
 
 func (p *passageView) visible() bool {
@@ -251,6 +266,7 @@ func managedSession(s fleetclient.Session) bool {
 // A cold reader has no usable page yet. Keep its destination uncommitted
 // until the first normal review read succeeds.
 type readerOpen struct {
+	route       string // opening a retained row requires a new, store-bound host reply
 	operation   statusOperation
 	created     bool // the creation receipt can arrive before the next inventory
 	keepBack    bool // a provider switch replaces the writer within its existing history
@@ -278,7 +294,7 @@ func (m *model) requestReader(request readerOpen) tea.Cmd {
 
 func (m *model) attachReader(open *readerOpen, opening bool) tea.Cmd {
 	p := open.reader
-	ready := m.standalone || p.window.Conversation != nil
+	ready := open.route == "" && (m.standalone || p.window.Conversation != nil)
 	var retired tea.Cmd
 	if v := m.nativeVisit(); v != nil {
 		if !opening {
@@ -306,6 +322,12 @@ func (m *model) attachReader(open *readerOpen, opening bool) tea.Cmd {
 		return tea.Batch(retired, m.showReader(open))
 	}
 	m.rail.waitingReader = open
+	if open.route != "" {
+		request := pageRequest(p.ref, "conversation", nil, "")
+		request.Latest = true
+		p.latestReading = true
+		return tea.Batch(retired, p.readPage(passageLatest, request))
+	}
 	return tea.Batch(retired, p.read(passageLatest, "", nil))
 }
 
@@ -553,8 +575,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			event.parked, event.err = event.view.observeCurrentVisit(event.page)
 			message = event
 		}
-		if event.kind == passageLatest && event.view.window.Conversation == nil && event.view != p && !m.standalone {
-			open := m.rail.waitingReader
+		open := m.rail.waitingReader
+		scoped := open != nil && open.reader == event.view && open.route != ""
+		if event.kind == passageLatest && (scoped || event.view.window.Conversation == nil && !m.standalone) && event.view != p {
 			if open == nil || open.reader != event.view {
 				// The user left before this reader first opened.
 				event.view.latestReading = false
@@ -569,6 +592,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 				sameBinding = live && current == *event.live
 			}
 			switch {
+			case scoped && (open.route != m.client.CurrentRoute(event.view.ref.Machine) || row == nil || !m.rowVisitAllowed(*row)):
+				failure = listingChanged
 			case event.err != nil:
 				failure = reviewError(event.err)
 			case row == nil && !open.created || row != nil && (row.Session.Ref.Reference != event.view.ref || !canVisitManagedSession(row.Session) ||

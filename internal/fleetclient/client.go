@@ -562,7 +562,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 		return nil, Failed("InvalidRequest", "not_sent").Error
 	}
 	encodedTarget, _ := api.EncodeLifecycleReference(*target.Live)
-	path := "/v2/instances/" + string(target.Live.Address.Instance) + "/terminal"
+	path := visitPath(*target.Live, "terminal", target.Store)
 	headers.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
 	headers.Set(terminal.TargetHeader, encodedTarget)
 	headers.Set(terminal.ColumnsHeader, strconv.Itoa(size.Columns))

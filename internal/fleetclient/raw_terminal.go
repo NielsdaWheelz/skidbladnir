@@ -15,8 +15,9 @@ import (
 // process. Session control references continue to identify a pane separately.
 type RawTerminalTarget struct {
 	Reference
-	Generation string          `json:"generation,omitempty"`
-	Live       *api.LiveTarget `json:"live,omitempty"`
+	Generation string               `json:"generation,omitempty"`
+	Live       *api.LiveTarget      `json:"live,omitempty"`
+	Store      api.StoreIncarnation `json:"storeIncarnation,omitempty"`
 }
 
 func RawTerminalForLive(target api.LiveTarget) (RawTerminalTarget, bool) {
@@ -79,6 +80,9 @@ func (row Session) HasTerminal(target RawTerminalTarget) bool {
 // The viewer can be on a different pane from the workspace's active pane.
 // Verify its original binding, then preview closure of the owning session.
 func (target RawTerminalTarget) valid() bool {
+	if target.Store != "" && (target.Live == nil || !api.ValidUUID(string(target.Store))) {
+		return false
+	}
 	if target.Live != nil {
 		exact, ok := RawTerminalForLive(*target.Live)
 		return ok && target.Reference == exact.Reference && target.Generation == exact.Generation
