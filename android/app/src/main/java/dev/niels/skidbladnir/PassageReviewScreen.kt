@@ -548,7 +548,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(when {
-                            drafts.submittingQuestion == attempt.id -> if (attempt.decision == "dismiss") "Dismissing…" else "Sending answers…"
+                            drafts.submittingAnswer == attempt.id -> when (attempt.decision) {
+                                "dismiss" -> "Dismissing…"
+                                null -> "Sending answer…"
+                                else -> "Sending answers…"
+                            }
                             attempt.decision != null -> (if (attempt.status == "claimed") "Answer claimed · awaiting delivery" else "Outcome unknown") +
                                 (attempt.reason?.let { " · $it" } ?: "") +
                                 (if (attempt.winnerActionId != null && attempt.winnerActionId != attempt.actionId) " · another action won" else "")
@@ -557,7 +561,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                                 "Answer recorded · full response unconfirmed after worker replacement"
                             else -> "Answer recorded · full response unconfirmed"
                         }, color = Gold)
-                        if (attempt.decision != null || attempts.size > 1) Text(attempt.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
+                        if (attempt.label.isNotBlank()) Text(attempt.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
                     }
                     TextButton(enabled = !busy && managed && (reader.workCurrent || attempt.decision != null), onClick = {
                         act {

@@ -437,7 +437,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         private set
     var answerFeedback by mutableStateOf<InteractionAnswerFeedback?>(null)
         private set
-    var submittingQuestion by mutableStateOf<String?>(null)
+    var submittingAnswer by mutableStateOf<String?>(null)
         private set
     private var flushing = false
     var readingAttachment by mutableStateOf(false)
@@ -1758,7 +1758,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             }
             put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
         }
-        if (submit && attempt.decision != null) submittingQuestion = attempt.id
+        if (submit) submittingAnswer = attempt.id
         val receipt = try {
             api.read<InteractionAnswerReceipt>(pane.lifetime.machine, if (submit) "PUT" else "POST",
                 listOf("sessions", pane.lifetime.address, "managed", "interactions", attempt.id, "answer"), body)
@@ -1773,7 +1773,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         } catch (_: IllegalArgumentException) {
             return
         } finally {
-            if (submittingQuestion == attempt.id) submittingQuestion = null
+            if (submittingAnswer == attempt.id) submittingAnswer = null
         }
         if (receipt.interactionId != attempt.id || receipt.actionId != attempt.actionId || receipt.epoch != attempt.epoch) return
         if (attempt.decision != null) {
