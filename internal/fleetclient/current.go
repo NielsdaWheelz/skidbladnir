@@ -20,13 +20,8 @@ import (
 // CurrentRoute distinguishes a new enrollment or pinned origin from an old
 // watch even when the user-visible machine label and handle stayed the same.
 func (client *Client) CurrentRoute(handle string) string {
-	client.mu.RLock()
-	defer client.mu.RUnlock()
-	index, ok := client.firstByMachine[handle]
-	if !ok {
-		return ""
-	}
-	return client.quotaLocal.Computer(handle) + "\x00" + client.peers[index].Origin
+	peer, _ := client.peerByMachine(handle)
+	return peer.route
 }
 
 type CurrentWatch struct {
@@ -37,6 +32,15 @@ type CurrentWatch struct {
 }
 
 const currentWatchIdle = 45 * time.Second // the gateway sends a heartbeat every 15 seconds
+
+// The previous gateway rejects unknown paths with 400 InvalidRequest. On a
+// fixed, well-formed current endpoint this and a missing route require an update.
+func currentEndpointFailure(status int, failure *Failure) *Failure {
+	if status == http.StatusNotFound || status == http.StatusBadRequest && failure.Code == "InvalidRequest" {
+		return Failed("LifecycleProtocolMismatch", "not_sent").Error
+	}
+	return failure
+}
 
 func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*CurrentWatch, error) {
 	target, ok := client.peerByMachine(machine)
@@ -59,10 +63,10 @@ func (client *Client) OpenCurrentWatch(ctx context.Context, machine string) (*Cu
 		defer response.Body.Close()
 		if body, err := io.ReadAll(io.LimitReader(response.Body, MaximumControlBytes)); err == nil {
 			if failure := decodeFailure("current-watch", body, "not_sent", machine); failure != nil {
-				return nil, failure
+				return nil, currentEndpointFailure(response.StatusCode, failure)
 			}
 		}
-		return nil, Failed("protocol_error", "not_sent").Error
+		return nil, currentEndpointFailure(response.StatusCode, Failed("protocol_error", "not_sent").Error)
 	}
 	scan := bufio.NewScanner(response.Body)
 	scan.Buffer(make([]byte, 256), 1024)
@@ -103,11 +107,11 @@ func (client *Client) CurrentPeer(ctx context.Context, machine string) Result {
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	client.mu.RLock()
-	enrollment := client.quotaLocal.Computer(machine)
-	client.mu.RUnlock()
 	for attempt := 0; attempt < 2; attempt++ {
-		peer, failure := client.readCurrentPeer(ctx, target, enrollment)
+		peer, failure := client.readCurrentPeer(ctx, target, target.enrollment)
+		if target.route != client.CurrentRoute(machine) {
+			return Failed("authority_changed", "not_sent")
+		}
 		if failure == nil {
 			return success(peer)
 		}
@@ -132,6 +136,9 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		}
 		body, failure := client.exchange(ctx, target, "current", wireRoute{method: http.MethodGet, path: path, status: http.StatusOK}, nil, api.CurrentPageBytes)
 		if failure != nil {
+			if cursor == "" {
+				failure = currentEndpointFailure(failure.HTTPStatus, failure)
+			}
 			return Peer{}, failure
 		}
 		var page api.CurrentPage
@@ -139,7 +146,13 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		if cursor == "" {
-			if page.Authority == nil || page.Authority.Protocol != api.LifecycleProtocol || page.CurrentProtocol != api.CurrentProtocol || page.Authority.Host != target.Machine ||
+			if page.Authority == nil {
+				return Peer{}, Failed("protocol_error", "not_sent").Error
+			}
+			if page.Authority.Protocol != api.LifecycleProtocol || page.CurrentProtocol != api.CurrentProtocol {
+				return Peer{}, Failed("LifecycleProtocolMismatch", "not_sent").Error
+			}
+			if page.Authority.Host != target.Machine ||
 				!api.ValidEnrollment(page.Authority.Enrollment) || enrollment != "" && page.Authority.Enrollment != enrollment ||
 				!api.ValidUUID(string(page.Authority.StoreIncarnation)) || !api.ValidUUID(page.Epoch) {
 				return Peer{}, Failed("MachineIdentityMismatch", "not_sent").Error
@@ -148,7 +161,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 			if peer.Profiles == nil {
 				peer.Profiles = []api.Profile{}
 			}
-		} else if page.CurrentProtocol != "" && page.CurrentProtocol != api.CurrentProtocol || page.CurrentRevision != revision || !peer.ObservedAt.Equal(page.ObservedAt) {
+		} else if page.Authority != nil || page.CurrentProtocol != "" || page.CurrentRevision != revision || !peer.ObservedAt.Equal(page.ObservedAt) {
 			return Peer{}, Failed("protocol_error", "not_sent").Error
 		}
 		for _, row := range page.Rows {
@@ -180,7 +193,7 @@ func (client *Client) readCurrentPeer(ctx context.Context, target peer, enrollme
 		if page.Next == "" {
 			break
 		}
-		if len(page.Rows) == 0 || page.Next == cursor || time.Now().After(page.ExpiresAt) {
+		if len(page.Rows) == 0 || page.Next == cursor {
 			return Peer{}, Failed("CurrentSnapshotExpired", "not_sent").Error
 		}
 		cursor = page.Next

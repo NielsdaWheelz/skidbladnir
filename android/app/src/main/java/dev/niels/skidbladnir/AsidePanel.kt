@@ -66,10 +66,16 @@ import kotlinx.coroutines.launch
     val trust = q.selectedWorkspaceTrust
     val editable = !busy && !q.confirmed && trust?.phase != WorkspaceTrustPhase.AwaitingReceipt
     var models by remember(setup?.machine, setup?.profile, setup?.account) { mutableStateOf(emptyList<String>()) }
+    var catalogueNotice by remember(setup?.machine, setup?.profile, setup?.account) { mutableStateOf<String?>("Reading model suggestions…") }
     LaunchedEffect(setup?.machine, setup?.profile, setup?.account) {
         setup?.let { chosen ->
-            models = try { controller.reviewGateway.models(chosen.machine, chosen.profile, chosen.account) }
-            catch (_: ReviewCallFailure) { emptyList() }
+            models = try {
+                controller.reviewGateway.models(chosen.machine, chosen.profile, chosen.account).also { catalogueNotice = if (it.isEmpty()) "No model suggestions." else null }
+            }
+            catch (failure: ReviewCallFailure) {
+                catalogueNotice = failure.message ?: "Model suggestions unavailable."
+                emptyList()
+            }
         }
     }
     val candidates = q.candidates()
@@ -131,6 +137,7 @@ import kotlinx.coroutines.launch
                 OutlinedTextField(setup?.model.orEmpty(), { model -> setup?.let { q.setup = it.copy(model = model); draftChanged() } },
                     Modifier.fillMaxWidth(), enabled = setup != null && editable, singleLine = true,
                     label = { Text("model · blank uses the profile default") })
+                catalogueNotice?.let { Text(it, color = Muted) }
                 if (models.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
                     TextButton(enabled = editable, onClick = { q.setup = setup?.copy(model = ""); draftChanged() }) { Text("Profile default") }
                     models.forEach { model ->

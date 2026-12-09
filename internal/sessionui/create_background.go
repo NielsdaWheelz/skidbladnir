@@ -99,12 +99,13 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 		return nil
 	}
 	peer := m.draftPeer()
-	if peer == nil || peer.LifecycleAuthority == nil || peer.Machine != requests[0].MachineID.String() {
+	reviewed := m.reviewedLaunchHost()
+	if reviewed == nil || peer.Machine != requests[0].MachineID.String() {
 		m.fail("host state unavailable · select the machine again")
 		return nil
 	}
 	hasInput := prompt != "" || len(files) > 0
-	draft := launchDraft{ID: newUUID(), Machine: peer.Machine, Prompt: prompt, Created: time.Now(), Authority: *peer.LifecycleAuthority, Foreground: !hasInput && !background}
+	draft := launchDraft{ID: newUUID(), Machine: peer.Machine, Prompt: prompt, Created: time.Now(), Authority: *reviewed, Foreground: !hasInput && !background}
 	seen := make(map[[2]string]bool)
 	for _, r := range requests {
 		key, scoped := api.ParseOperationKey(r.ID)

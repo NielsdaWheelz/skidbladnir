@@ -230,7 +230,7 @@ func (stream *statusStream) add(file statusFile) {
 		if !stream.full {
 			file.listed = len(repository.Files)
 			stream.pathBytes += size
-			repository.Files = append(repository.Files, SizedFile{File: file.File})
+			repository.Files = append(repository.Files, SizedFile{Code: file.Code, Path: file.Path, From: file.From})
 		}
 	}
 	if stream.files != nil {

@@ -106,6 +106,9 @@ func TestImportedAlternateShellNavigation(t *testing.T) {
 	if _, err := m.NativeLaunchSetup(ctx, live(target)); !errors.Is(err, ErrTerminalUnavailable) {
 		t.Fatal("an alternate shell inherited launch setup")
 	}
+	if _, err := m.CheckoutTerminal(ctx, live(target)); !errors.Is(err, ErrTerminalTargetChanged) {
+		t.Fatal("an alternate shell inherited checkout setup")
+	}
 	pin := m.nativeClosePin(agentBirth{}, api.Target{Root: target.Root}, pid, "")
 	if pin.Provider || pin.PID != root.PID || pin.Start != root.StartIdentity {
 		t.Fatalf("the exact idle alternate root was not recorded as a shell: %+v", pin)

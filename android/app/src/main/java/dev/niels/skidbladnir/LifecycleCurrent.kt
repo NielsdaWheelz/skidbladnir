@@ -1,13 +1,13 @@
 package dev.niels.skidbladnir
 
 import java.io.IOException
-import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -26,11 +26,13 @@ internal suspend fun GatewayClient.readLifecycleCurrent(credential: MachineCrede
     return GatewayResult.Failure(GatewayFailure.Transport)
 }
 
-internal fun decodeCurrentPage(raw: String): LifecycleCurrentPage {
-    val page = productJson.parseToJsonElement(raw)
+internal fun decodeCurrentPage(raw: String, first: Boolean): LifecycleCurrentPage {
+    val page = productJson.parseToJsonElement(raw).jsonObject
+    val protocol = page["currentProtocol"]
+    if ((first || protocol != null) && protocol != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
     val common = setOf("slot", "state", "scope", "name", "group", "workspace", "observed_at")
     val open = common + setOf("display", "agent", "parent", "status", "parentRevision", "parentUnresolved", "family")
-    for (element in requireNotNull(page.jsonObject["rows"]).jsonArray) {
+    for (element in requireNotNull(page["rows"]).jsonArray) {
         val row = element.jsonObject
         val state = Json.decodeFromJsonElement<RecoveryState>(requireNotNull(row["state"]))
         Json.decodeFromJsonElement<RecoverySlot>(requireNotNull(row["slot"]))
@@ -50,7 +52,7 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
     val host = credential.machine.handle
     while (true) {
         val result = call(credential, "GET", listOf("v2", "current"), null, 200,
-            decode = ::decodeCurrentPage,
+            decode = { decodeCurrentPage(it, cursor == null) },
             query = cursor?.let { mapOf("cursor" to it) } ?: emptyMap(), maximumResponseBytes = 1 shl 20)
         val page = when (result) {
             is GatewayResult.Success -> result.value
@@ -58,8 +60,10 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
         }
         val initial = first ?: page.also { first = it }
         val authority = initial.authority ?: return GatewayResult.Failure(GatewayFailure.Transport)
-        if (initial.currentProtocol != CURRENT_PROTOCOL || page.currentProtocol != null && page.currentProtocol != CURRENT_PROTOCOL ||
-            authority.host != host || initial.version != page.version || initial.observedAt != page.observedAt) {
+        if (authority.host != host) return GatewayResult.Failure(
+            gatewayApiFailure("MachineIdentityMismatch", "machine identity changed"),
+        )
+        if (cursor != null && page.authority != null || initial.version != page.version || initial.observedAt != page.observedAt) {
             return GatewayResult.Failure(GatewayFailure.Transport)
         }
         for (row in page.rows) {
@@ -83,7 +87,7 @@ private suspend fun GatewayClient.collectCurrentPages(credential: MachineCredent
             MachineSummary(host, branchProtocol = 2), initial.observedAt, null, initial.profiles, sessions,
             lifecycleRevision = initial.version, lifecycleAuthority = authority, pendingRecovery = pending,
         ))
-        if (page.rows.isEmpty() || page.next == cursor || Instant.now().isAfter(page.expiresAt)) {
+        if (page.rows.isEmpty() || page.next == cursor) {
             return GatewayResult.Failure(gatewayApiFailure("CurrentSnapshotExpired", "The session list changed. Reload this host."))
         }
         cursor = page.next
@@ -132,6 +136,13 @@ internal fun currentDisplay(
     })
 }
 
+internal fun currentEndpointFailure(status: Int, failure: GatewayFailure): GatewayFailure =
+    if (status == 404 || status == 400 && (failure as? GatewayFailure.Api)?.wireCode == "InvalidRequest")
+        gatewayApiFailure("LifecycleProtocolMismatch", "update required")
+    else failure
+
+internal class WatchFailure(val failure: GatewayFailure) : IOException()
+
 internal fun GatewayClient.watchLifecycleCurrent(credential: MachineCredential) =
     watchGatewayEvents(credential, listOf("v2", "current", "watch"), 45) { event, lines ->
         if (event != "event: revision") throw IOException("invalid current watch event")
@@ -156,7 +167,11 @@ internal fun <T> GatewayClient.watchGatewayEvents(
                 response.use {
                     val body = it.body ?: throw IOException("event stream has no body")
                     val content = body.contentType()
-                    if (!it.isSuccessful || content?.type != "text" || content?.subtype != "event-stream") {
+                    if (!it.isSuccessful) {
+                        val failure = decodeGatewayHttpFailure(it.code, it.readGatewayBody(64 * 1024))
+                        throw WatchFailure(if (path == listOf("v2", "current", "watch")) currentEndpointFailure(it.code, failure) else failure)
+                    }
+                    if (content?.type != "text" || content.subtype != "event-stream") {
                         throw IOException("event stream unavailable")
                     }
                     val lines = body.source()

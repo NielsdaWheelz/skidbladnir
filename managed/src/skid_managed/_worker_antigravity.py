@@ -143,6 +143,7 @@ class AntigravityWorker:
         self._settings = settings
         self._grant = grant
         self.review_workspace = str(cwd)
+        self.check_input_owner: Callable[[str, str | None], None] = lambda _action, _operation: None
         self.thread_id = ""
         self._version_two = False
         self._session_close = False
@@ -749,6 +750,7 @@ class AntigravityWorker:
             cursor = await asyncio.to_thread(begin_prompt, self._home / ".gemini", self.thread_id)
             if not self.connected or self._acp.has_pending_requests:
                 return Outcome("failed", "busy" if self.connected else "unavailable")
+            self.check_input_owner(action, None)
             _, reply = await self._acp.request("session/prompt", {
                 "sessionId": self.thread_id, "prompt": prompt,
             }, on_id=identify, on_reply=seal)

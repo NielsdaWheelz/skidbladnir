@@ -7,14 +7,9 @@ import (
 	"strings"
 )
 
-// PushOffer is independent of the checkout's other action. Its destination is
-// kept on the host and used only after rereading the checkout at admission.
+// PushOffer reports why the current destination cannot accept a skid action.
 type PushOffer struct {
-	Ready  bool   `json:"ready"`
-	Reason string `json:"reason,omitempty"`
-
-	remote string
-	ref    string
+	Reason string `json:"reason"`
 }
 
 func (service *Service) readPush(ctx context.Context, folder string, repo *Repository) *PushOffer {
@@ -180,6 +175,6 @@ func (service *Service) readPush(ctx context.Context, folder string, repo *Repos
 	case behind:
 		return &PushOffer{Reason: "branch has diverged"}
 	default:
-		return &PushOffer{Ready: true, remote: remote, ref: dest}
+		return &PushOffer{Reason: "cannot bind this push destination safely"}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -79,18 +80,19 @@ func success(value any) Result {
 type Client struct {
 	// LegacyStatus selects v0.38 status for existing CLI JSON consumers.
 	// Set it before using the client.
-	LegacyStatus   bool
-	triageSync     atomic.Bool
-	quotaLocal     fleet.Local
-	peers          []peer
-	firstByMachine map[string]int
-	defaultMachine Machine
-	editor         string
-	hub, self      fleet.Target
-	http           *http.Client
-	mu             sync.RWMutex
-	refreshMu      sync.Mutex
-	directory      string
+	LegacyStatus    bool
+	triageSync      atomic.Bool
+	quotaLocal      fleet.Local
+	routeGeneration uint64
+	peers           []peer
+	firstByMachine  map[string]int
+	defaultMachine  Machine
+	editor          string
+	hub, self       fleet.Target
+	http            *http.Client
+	mu              sync.RWMutex
+	refreshMu       sync.Mutex
+	directory       string
 }
 
 // Execute runs one operation once. It never retries a write, including after a
@@ -252,7 +254,13 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			if failure != nil {
 				return Result{Error: failure}
 			}
-			return client.nativeSend(ctx, selection, text, "")
+			if expected := request.ReviewForeground; request.NativeInputCWD != "" {
+				a := selection.Session.Agent
+				if expected == nil || a == nil || (api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}) != *expected {
+					return Failed("TerminalTargetChanged", "not_sent")
+				}
+			}
+			return client.nativeSend(ctx, selection, text, "", request.NativeInputCWD)
 		}
 		return Failed("managed_send_requires_subject", "not_sent")
 	}
@@ -322,29 +330,6 @@ func (client *Client) SearchDirectories(ctx context.Context, handle string, term
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return client.call(ctx, target, "directory_search", "", body)
-}
-
-// Checkout reads the working directory of the selected session.
-func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
-	target, ok := client.peerByMachine(ref.Machine)
-	if !ok {
-		return Failed("machine_unknown", "not_sent")
-	}
-	body, _ := json.Marshal(map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID})
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return client.call(ctx, target, "checkout", ref.SessionRef().Address(), body)
-}
-
-// CheckoutSteps submits one report's steps against its selected session.
-func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree, branch string, steps []string, pullRequestTarget string) Result {
-	body, _ := json.Marshal(api.CheckoutStepsRequest{
-		IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Worktree: worktree, Branch: branch, Steps: steps,
-		PullRequestTarget: pullRequestTarget,
-	})
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return client.callMachine(ctx, ref.Machine, "checkout_steps", ref.SessionRef().Address(), body)
 }
 
 // InventoryMachine reads one gateway directly, without fleet context enrichment.
@@ -578,7 +563,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 		return nil, Failed("InvalidRequest", "not_sent").Error
 	}
 	encodedTarget, _ := api.EncodeLifecycleReference(*target.Live)
-	path := "/v2/instances/" + string(target.Live.Address.Instance) + "/terminal"
+	path := visitPath(*target.Live, "terminal", target.Store)
 	headers.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
 	headers.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
 	headers.Set(terminal.TargetHeader, encodedTarget)
@@ -608,7 +593,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 	return connection, nil
 }
 
-func (client *Client) nativeSend(ctx context.Context, observed ObservedSession, text, initialProfile string) Result {
+func (client *Client) nativeSend(ctx context.Context, observed ObservedSession, text, initialProfile, workspace string) Result {
 	s := observed.Session
 	open := s.Open
 	a := s.Agent
@@ -624,7 +609,8 @@ func (client *Client) nativeSend(ctx context.Context, observed ObservedSession, 
 		Foreground api.PeerForeground `json:"foreground"`
 		Text       string             `json:"text"`
 		Initial    string             `json:"initialProfile,omitempty"`
-	}{ref.IdentityToken, ref.PaneID, open.Generation, ref.Root, api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}, text, initialProfile})
+		Workspace  string             `json:"workspace,omitempty"`
+	}{ref.IdentityToken, ref.PaneID, open.Generation, ref.Root, api.PeerForeground{Provider: a.Provider, PID: a.PID, StartIdentity: a.StartIdentity}, text, initialProfile, workspace})
 	if err != nil || len(body) > MaximumInputBytes {
 		return Failed("input_limit", "not_sent")
 	}
@@ -702,7 +688,6 @@ type wireRoute struct {
 }
 
 var routes = map[string]wireRoute{
-	"list":                 {http.MethodGet, "/v1/sessions", false, http.StatusOK},
 	"quota_redeem":         {http.MethodPost, api.QuotaProfilesPath + "/{id}/redeem", true, http.StatusOK},
 	"terminal_context":     {http.MethodGet, "/v1/terminal-contexts/{id}", false, http.StatusOK},
 	"directory_search":     {http.MethodPost, "/v1/directory-searches", false, http.StatusOK},
@@ -711,14 +696,11 @@ var routes = map[string]wireRoute{
 	"terminal_read":        {http.MethodPost, "/v1/sessions/{id}/terminal/read", false, http.StatusOK},
 	"managed_peer_address": {http.MethodPost, "/v1/sessions/{id}/peer-address", false, http.StatusOK},
 	"terminal_address":     {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
-	"checkout":             {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
-	"checkout_steps":       {http.MethodPost, "/v1/sessions/{id}/checkout/steps", true, http.StatusNoContent},
 	"terminal_stop":        {http.MethodPost, "/v1/sessions/{id}/terminal/stop", true, http.StatusOK},
 	"terminal_send":        {http.MethodPost, "/v1/sessions/{id}/terminal/send", true, http.StatusOK},
 	"terminal_text":        {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},
 	"terminal_keys":        {http.MethodPost, "/v1/sessions/{id}/terminal/keys", true, http.StatusOK},
 	"close":                {http.MethodPost, "/v1/sessions/{id}/terminal/close", true, http.StatusOK},
-	"branch_capability":    {http.MethodGet, "/v1/sessions", false, http.StatusOK},
 	"branch_status":        {http.MethodPost, "/v1/sessions/{id}/branch", false, http.StatusOK},
 	"branch_decide":        {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusOK},
 	"branch_complete_edit": {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusOK},
@@ -740,26 +722,16 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 		panic("unknown gateway operation " + operation) // justify-defect: operations are package literals.
 	}
 	route.path = strings.Replace(route.path, "{id}", id, 1)
-	limit := MaximumControlBytes
-	if operation == "list" || operation == "branch_capability" {
-		limit = MaximumInventoryBytes
-	}
-	encoded, failure := client.exchange(ctx, target, operation, route, body, limit)
+	encoded, failure := client.exchange(ctx, target, operation, route, body, MaximumControlBytes)
 	if failure != nil {
 		return Result{Error: failure}
 	}
 	if route.status == http.StatusNoContent {
 		return success(nil)
 	}
-	receivedAt := time.Now()
 	value, ok := decodeResponse(operation, encoded, target)
 	if !ok {
 		return Failed("protocol_error", route.dispatch())
-	}
-	if operation == "list" {
-		observed := value.(Peer)
-		observed.ReceivedAt = receivedAt
-		value = observed
 	}
 	return success(value)
 }
@@ -786,7 +758,7 @@ func (client *Client) exchangeBound(ctx context.Context, target peer, operation 
 	dispatch := route.dispatch()
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
 	if err != nil {
-		return nil, Failed("unavailable", dispatch).Error
+		return nil, readFailure(operation, dispatch, err)
 	}
 	if len(encoded) > limit {
 		return nil, Failed("output_limit", dispatch).Error
@@ -817,8 +789,11 @@ func (client *Client) openResponse(ctx context.Context, target peer, operation s
 
 func (client *Client) openBoundResponse(ctx context.Context, target peer, operation string, route wireRoute, body []byte, accept, binding string) (*http.Response, *Failure) {
 	dispatch := "not_sent"
+	if visit, ok := ctx.Value(managedVisitKey{}).(*ManagedVisit); ok && !visit.admits(client, target, operation, route, binding) {
+		return nil, Failed("SessionObservationRequired", dispatch).Error
+	}
 	if target.Origin == "" || ctx.Err() != nil {
-		return nil, Failed("unavailable", dispatch).Error
+		return nil, readFailure(operation, dispatch, ctx.Err())
 	}
 	var reader io.Reader
 	if body != nil {
@@ -854,9 +829,16 @@ func (client *Client) openBoundResponse(ctx context.Context, target peer, operat
 	}
 	response, err := httpClient.Do(request)
 	if err != nil {
-		return nil, Failed("unavailable", dispatch).Error
+		return nil, readFailure(operation, dispatch, err)
 	}
 	return response, nil
+}
+
+func readFailure(operation, dispatch string, err error) *Failure {
+	if (operation == "current" || operation == "current-watch") && errors.Is(err, context.DeadlineExceeded) {
+		return Failed("read_timeout", dispatch).Error
+	}
+	return Failed("unavailable", dispatch).Error
 }
 
 // decodeFailure reads one gateway error envelope. dispatch is the call's default: the body's own

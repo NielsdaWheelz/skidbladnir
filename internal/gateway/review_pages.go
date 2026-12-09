@@ -164,7 +164,13 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	session, err := g.resolveCheckout(ctx, in.Target)
+	var session sessions.Session
+	var err error
+	if target := in.Target; target.ConversationID == "" {
+		session, err = g.sessions.ResolveTerminal(ctx, sessions.TerminalTargetFrom(target))
+	} else {
+		session, err = g.sessions.ResolveManaged(ctx, target.ConversationID)
+	}
 	if err != nil {
 		writeError(w, terminalFailure(err))
 		return

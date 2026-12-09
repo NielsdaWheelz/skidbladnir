@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,6 +88,17 @@ func (g *Gateway) openLifecycleTerminal(w http.ResponseWriter, r *http.Request) 
 }
 
 func (g *Gateway) admitLifecycleVisit(w http.ResponseWriter, r *http.Request) (api.LiveTarget, bool) {
+	if raw := r.URL.RawQuery; raw != "" {
+		store, ok := strings.CutPrefix(raw, "storeIncarnation=")
+		if !ok || !api.ValidUUID(store) {
+			writeError(w, errorInvalidRequest)
+			return api.LiveTarget{}, false
+		}
+		if api.StoreIncarnation(store) != g.lifecycle.Incarnation() {
+			writeError(w, errorSessionIdentityMismatch)
+			return api.LiveTarget{}, false
+		}
+	}
 	headers := r.Header.Values(terminal.TargetHeader)
 	if len(headers) != 1 {
 		writeError(w, errorInvalidRequest)
@@ -178,6 +190,7 @@ func (g *Gateway) readLifecycleCurrent(w http.ResponseWriter, r *http.Request) {
 	default:
 		if len(cursor) == 0 {
 			capabilities := g.lifecycle.Capabilities()
+			capabilities.Checkout = api.CheckoutProtocol
 			page.Authority = &capabilities
 			page.CurrentProtocol = api.CurrentProtocol
 			profiles, levels := g.sessions.LaunchProfiles()
@@ -319,6 +332,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 }
 
 type nativeCurrentSample struct {
+	native   sessions.NativeSample
 	existing []lifecycle.LiveRow
 	observed map[api.SessionBinding]bool
 	agy      map[api.SessionBinding]sessions.Session
@@ -333,7 +347,7 @@ func (g *Gateway) reconcileLifecycleCurrent(ctx context.Context) (nativeCurrentS
 	inventory, sampleErr := g.sessions.ObserveCurrentNative(ctx)
 	authority := g.lifecycle.Capabilities()
 	var rows []lifecycle.LiveRow
-	sample := nativeCurrentSample{existing: existing, observed: make(map[api.SessionBinding]bool),
+	sample := nativeCurrentSample{native: inventory, existing: existing, observed: make(map[api.SessionBinding]bool),
 		agy: make(map[api.SessionBinding]sessions.Session), agents: make(map[api.SessionBinding]api.Agent)}
 	appendObserved := func(row lifecycle.LiveRow, session sessions.Session) {
 		if target, valid := row.Target.BindingTarget(); valid {
@@ -433,7 +447,9 @@ func (g *Gateway) maintainCurrentNative(parent context.Context, sample nativeCur
 		}
 		result = errors.Join(result, err)
 	}
-	return result
+	names, cancelNames := context.WithTimeout(parent, time.Second)
+	defer cancelNames()
+	return errors.Join(result, g.sessions.MaintainNativeNames(names, sample.native))
 }
 
 func (g *Gateway) currentManagedAgent(ctx context.Context, instance api.InstanceID, binding api.ManagedBinding) *api.Agent {

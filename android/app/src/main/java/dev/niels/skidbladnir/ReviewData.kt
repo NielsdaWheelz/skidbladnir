@@ -427,7 +427,7 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
             is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
         }
 
-    suspend fun readLifecyclePage(target: LifecycleLiveTarget, body: JsonObject): ConversationPage {
+    suspend fun readLifecyclePage(target: LifecycleLiveTarget, body: JsonObject, storeIncarnation: String? = null): ConversationPage {
         val encoded = body.toString()
         if (encoded.encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
             throw ReviewCallFailure(413, "request exceeds the review transport limit", "RequestTooLarge", notSent = true)
@@ -435,9 +435,10 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         val path = listOf("v2", "instances", target.address.instance, "review-pages")
         return when (val result = GatewayClient.call(paired(target.address.host), "POST", path, encoded, 200,
             { productJson.decodeFromString<ConversationPage>(it) }, client = GatewayClient.reviewHttp,
+            query = storeIncarnation?.let { mapOf("storeIncarnation" to it) }.orEmpty(),
             maximumResponseBytes = PROMPT_RESPONSE_BYTES, linkedFileRead = body.objectAt("linkedFile") != null, lifecycleTarget = target)) {
             is GatewayResult.Success -> result.value
-            is GatewayResult.Failure -> throw result.failure.reviewCallFailure()
+            is GatewayResult.Failure -> throw result.failure.forStoreBoundVisit(storeIncarnation).reviewCallFailure()
         }
     }
 

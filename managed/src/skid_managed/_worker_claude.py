@@ -233,7 +233,7 @@ class ClaudeWorker:
         self.rejected_limits: dict[str, int | None] = {}
         self.limit_root = ""
         self.permits: Callable[[str], bool] = lambda _: False
-        self.check_input_owner: Callable[[str, str], None] = lambda _action, _operation: None
+        self.check_input_owner: Callable[[str, str | None], None] = lambda _action, _operation: None
 
     @staticmethod
     async def check_account(executable: Path, cwd: Path) -> None:
@@ -817,8 +817,7 @@ class ClaudeWorker:
         async def _input() -> AsyncIterator[dict[str, Any]]:
             if before_write is not None:
                 await before_write()
-            if operation == "queue":
-                self.check_input_owner(prompt, operation)
+            self.check_input_owner(prompt, operation if operation == "queue" else None)
             if self.on_input is not None:
                 self.on_input(prompt)
             yield {
@@ -1803,8 +1802,8 @@ class ClaudeWorker:
                     self.root = root
                 try:
                     await self._send(action, text, priority, operation=operation, init=init)
-                except UnsupportedCapability:
-                    if init is not None:
+                except UnsupportedCapability as error:
+                    if init is not None or error.reason == "workspace_changed":
                         raise
                     return Outcome("failed", "provider_refused")
             try:

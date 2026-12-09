@@ -2231,7 +2231,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				}
 			}
 			if !peer.OK {
-				fmt.Fprintf(table, "%s\t\t\t\tunavailable: %s\t\t\n", peer.Label, peer.Error.Code)
+				fmt.Fprintf(table, "%s\t\t\t\t%s (%s)\t\t\n", peer.Label, fleetview.InventoryProblem(peer, time.Now()), peer.Error.Code)
 			} else if len(peer.Sessions) == 0 && len(peer.Pending) == 0 {
 				fmt.Fprintf(table, "%s\tno matching sessions\t\t\t\t\t\n", peer.Label)
 			}
@@ -2275,7 +2275,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			}
 		}
 		if list.Partial {
-			fmt.Fprintln(table, "partial inventory; unavailable hosts are listed above")
+			fmt.Fprintln(table, "partial inventory; see the session-list errors above")
 		} else if len(list.Peers) == 0 {
 			fmt.Fprintln(table, "no machines in this view")
 		}

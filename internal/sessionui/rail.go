@@ -35,6 +35,9 @@ type visit struct {
 	ref              fleetclient.Reference
 	generation       string
 	live             *api.LiveTarget
+	store            api.StoreIncarnation
+	observedStore    api.StoreIncarnation
+	route            string
 	id, name, host   string
 	returnTo         *passageView
 	tab              int
@@ -231,7 +234,7 @@ func (m *model) goToTab(number int) tea.Cmd {
 		return m.returnStageKeys(v.id)
 	}
 	row := m.tabRow(key)
-	if row == nil || !row.Available {
+	if row == nil || !m.rowVisitAllowed(*row) {
 		m.refuse("this tab's session is no longer available")
 		return nil
 	}
@@ -310,7 +313,20 @@ func (m *model) openShellTab(row *fleetclient.Row, pane api.RawPane, number int)
 }
 
 func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerminalTarget, number int) tea.Cmd {
+	if !m.rowVisitAllowed(*row) {
+		m.fail("terminal changed · reopen from sessions")
+		return nil
+	}
 	target = row.Session.BindRawTerminal(target)
+	var route string
+	var observedStore api.StoreIncarnation
+	if i := m.peerIndex(row.Machine); i >= 0 && i < len(m.inventoryLanes) && m.inventoryLanes[i] != nil && m.peers[i].LifecycleAuthority != nil {
+		route = m.inventoryLanes[i].route
+		observedStore = m.peers[i].LifecycleAuthority.StoreIncarnation
+	}
+	if caps := m.retainedAuthority(row.Machine); caps != nil {
+		target.Store = caps.StoreIncarnation
+	}
 	if target.Live == nil {
 		m.fail("terminal changed · reopen from sessions")
 		return nil
@@ -322,6 +338,7 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 	}
 	m.prepareOpen(row, number)
 	if v := m.nativeVisit(); v != nil && v.ref == target.Reference && v.generation == target.Generation &&
+		v.route == route && v.observedStore == observedStore && v.store == target.Store &&
 		(v.live == nil && target.Live == nil || v.live != nil && target.Live != nil && *v.live == *target.Live) {
 		if number != 0 && v.tab != tab {
 			v.returnTo = nil
@@ -338,7 +355,7 @@ func (m *model) openShellTarget(row *fleetclient.Row, target fleetclient.RawTerm
 		}
 		return m.returnStageKeys(v.id)
 	}
-	candidate := &visit{ref: target.Reference, generation: target.Generation, live: target.Live, name: displaytext.SingleLine(row.Session.Name),
+	candidate := &visit{ref: target.Reference, generation: target.Generation, live: target.Live, store: target.Store, route: route, observedStore: observedStore, name: displaytext.SingleLine(row.Session.Name),
 		host: displaytext.SingleLine(row.Label), tab: tab, previous: m.tenant}
 
 	if number == 0 {
@@ -371,7 +388,7 @@ func (m *model) startVisit(candidate *visit, stageKeys bool) tea.Cmd {
 		candidate.previous = nil
 	}
 	client := m.rail.client
-	target := fleetclient.RawTerminalTarget{Reference: candidate.ref, Generation: candidate.generation, Live: candidate.live}
+	target := fleetclient.RawTerminalTarget{Reference: candidate.ref, Generation: candidate.generation, Live: candidate.live, Store: candidate.store}
 	return m.schedulePaneOpening(func() tea.Cmd {
 		candidate.id = client.ReserveVisit()
 		return m.moveKeys(func() movementResult {
@@ -557,8 +574,14 @@ func (m *model) restoreTenant(previous tenant, stageKeys bool) tea.Cmd {
 	if row == nil || !row.Available || old.tab == 0 || m.rail.activeTab != old.tab || m.rail.tabs[old.tab-1] != key {
 		return nil
 	}
+	if old.route != "" {
+		i := m.peerIndex(old.ref.Machine)
+		if i < 0 || m.client.CurrentRoute(old.ref.Machine) != old.route || m.peers[i].LifecycleAuthority == nil || m.peers[i].LifecycleAuthority.StoreIncarnation != old.observedStore {
+			return nil
+		}
+	}
 	prior, _ := m.status.result().(statusFailure)
-	return m.startVisit(&visit{ref: old.ref, generation: old.generation, live: old.live, name: old.name, host: old.host,
+	return m.startVisit(&visit{ref: old.ref, generation: old.generation, live: old.live, store: old.store, route: old.route, observedStore: old.observedStore, name: old.name, host: old.host,
 		returnTo: old.returnTo, tab: old.tab, restoreNotice: prior.text}, stageKeys)
 }
 

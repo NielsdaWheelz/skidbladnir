@@ -8,12 +8,67 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
+// ManagedVisit binds one reader, including its queued commands, to the roster
+// route and live binding that opened it. Inventory alone enables legacy verbs.
+type ManagedVisit struct {
+	Target  api.LiveTarget
+	Store   api.StoreIncarnation
+	Route   string
+	current atomic.Bool
+	exact   string
+}
+
+type managedVisitKey struct{}
+
+func WithManagedVisit(ctx context.Context, target api.LiveTarget, store api.StoreIncarnation, route string) (context.Context, *ManagedVisit) {
+	exact, _ := api.EncodeLifecycleReference(target)
+	visit := &ManagedVisit{Target: target, Store: store, Route: route, exact: exact}
+	return context.WithValue(ctx, managedVisitKey{}, visit), visit
+}
+
+func (visit *ManagedVisit) SetCurrent(current bool) { visit.current.Store(current) }
+func (visit *ManagedVisit) IsCurrent() bool         { return visit.current.Load() }
+func (visit *ManagedVisit) Reference() string       { return visit.exact }
+
+func (visit *ManagedVisit) admits(client *Client, destination peer, operation string, route wireRoute, binding string) bool {
+	host := visit.Target.Address.Host
+	if client.CurrentRoute(host) != visit.Route || destination.Machine == host && destination.route != visit.Route {
+		return false
+	}
+	current := visit.IsCurrent()
+	if operation != "managed-visit" {
+		return current
+	}
+	if destination.Machine != host || binding == "" || binding != visit.exact || route.method != http.MethodPost {
+		return false
+	}
+	return route.path == visitPath(visit.Target, "review-pages", visit.Store) || current && route.path == visitPath(visit.Target, "review-pages", "")
+}
+
+// Plain visit routes on older gateways reject query parameters. A scoped visit
+// therefore fails before admission even when the host runs an older release.
+func visitPath(target api.LiveTarget, surface string, store api.StoreIncarnation) string {
+	path := "/v2/instances/" + string(target.Address.Instance) + "/" + surface
+	if store != "" {
+		path += "?storeIncarnation=" + string(store)
+	}
+	return path
+}
+
 func (client *Client) ReviewLivePage(ctx context.Context, target api.LiveTarget, request api.ReviewPageRequest, page *api.ReviewPage) error {
+	return client.ReviewScopedPage(ctx, target, "", request, page)
+}
+
+func (client *Client) ReviewScopedPage(ctx context.Context, target api.LiveTarget, store api.StoreIncarnation, request api.ReviewPageRequest, page *api.ReviewPage) error {
+	if store != "" && !api.ValidUUID(string(store)) {
+		return Failed("invalid_input", "not_sent").Error
+	}
 	binding, managed := target.Binding.(api.ManagedBinding)
 	if !managed {
 		return Failed("invalid_input", "not_sent").Error
@@ -30,7 +85,7 @@ func (client *Client) ReviewLivePage(ctx context.Context, target api.LiveTarget,
 	if err != nil || len(body) > MaximumInputBytes {
 		return Failed("invalid_input", "not_sent").Error
 	}
-	route := wireRoute{method: http.MethodPost, path: "/v2/instances/" + string(target.Address.Instance) + "/review-pages", status: http.StatusOK}
+	route := wireRoute{method: http.MethodPost, path: visitPath(target, "review-pages", store), status: http.StatusOK}
 	response, failure := client.openBoundResponse(ctx, peer, "managed-visit", route, body, "application/json", exact)
 	if failure != nil {
 		return failure
@@ -46,6 +101,9 @@ func (client *Client) ReviewLivePage(ctx context.Context, target api.LiveTarget,
 			return failure
 		}
 		return Failed("protocol_error", "not_sent").Error
+	}
+	if ctx.Err() != nil || peer.route != client.CurrentRoute(target.Address.Host) {
+		return Failed("SessionIdentityMismatch", "not_sent").Error
 	}
 	if json.Unmarshal(data, page) != nil {
 		return Failed("protocol_error", "not_sent").Error

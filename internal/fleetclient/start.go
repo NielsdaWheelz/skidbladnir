@@ -225,7 +225,7 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 				return success(value)
 			}
 			if opened.Session.Agent != nil {
-				receipt := client.nativeSend(ctx, opened, text, request.Profile)
+				receipt := client.nativeSend(ctx, opened, text, request.Profile, "")
 				if receipt.OK {
 					value.Prompt = receipt.Value.(api.WriteResult).Outcome
 					value.ReplyAddressIncluded = &included

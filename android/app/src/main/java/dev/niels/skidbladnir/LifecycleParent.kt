@@ -2,7 +2,7 @@ package dev.niels.skidbladnir
 
 import kotlinx.serialization.json.decodeFromJsonElement
 
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 
 import kotlinx.serialization.json.jsonObject
 
@@ -52,7 +52,7 @@ private val parentJson = Json(productJson) { explicitNulls = true }
 internal suspend fun GatewayClient.readParentAuthority(credential: MachineCredential): GatewayResult<LifecycleAuthority> =
     call(credential, "GET", listOf("v2", "capabilities"), null, 200, { raw ->
         val body = productJson.parseToJsonElement(raw).jsonObject
-        require(body["currentProtocol"]?.jsonPrimitive?.content == CURRENT_PROTOCOL)
+        if (body["currentProtocol"] != JsonPrimitive(CURRENT_PROTOCOL)) throw LifecycleProtocolMismatch()
         productJson.decodeFromJsonElement<LifecycleAuthority>(body).also { require(it.host == credential.machine.handle) }
     })
 

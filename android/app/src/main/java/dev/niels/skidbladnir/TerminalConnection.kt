@@ -135,7 +135,7 @@ internal class TerminalConnection(
         val refusal = try {
             response?.use { decodeGatewayHttpFailure(it.code, it.readGatewayBody()) }
         } catch (_: IOException) { null }
-        fail(refusal ?: GatewayFailure.Transport)
+        fail((refusal ?: GatewayFailure.Transport).forStoreBoundVisit(target.visitStore))
     }
 
     // After open each Resize goes out at once; OkHttp's queue keeps it ahead of

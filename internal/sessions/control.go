@@ -155,21 +155,21 @@ func (manager *Manager) WatchNativePanes(ctx context.Context, started, changed c
 // Owned input goes to the inner generation. Direct input goes to the
 // observed root of the exact original outer pane.
 func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget, text string) error {
-	return manager.sendToObservedTerminal(ctx, target, text, nil, "")
+	return manager.sendToObservedTerminal(ctx, target, text, nil, "", "")
 }
 
-func (manager *Manager) SendToNativeComposer(ctx context.Context, target TerminalTarget, text string, observed Session, frame tmuxclient.PaneObservation) error {
+func (manager *Manager) SendToNativeComposer(ctx context.Context, target TerminalTarget, text, workspace string, observed Session, frame tmuxclient.PaneObservation) error {
 	if frame.Stamp == "" {
 		return ErrTerminalTargetChanged
 	}
-	return manager.sendToObservedTerminal(ctx, target, text, &observed, frame.Stamp)
+	return manager.sendToObservedTerminal(ctx, target, text, &observed, frame.Stamp, workspace)
 }
-func (manager *Manager) sendToObservedTerminal(ctx context.Context, target TerminalTarget, text string, expected *Session, stamp string) error {
+func (manager *Manager) sendToObservedTerminal(ctx context.Context, target TerminalTarget, text string, expected *Session, stamp, workspace string) error {
 	session, err := manager.writableTerminal(ctx, target)
 	if err != nil {
 		return err
 	}
-	if expected != nil && !sameForeground(*expected, session) {
+	if workspace != "" && session.CWD != workspace || expected != nil && !sameForeground(*expected, session) {
 		return ErrTerminalTargetChanged
 	}
 	recheck := func() error {
@@ -177,7 +177,7 @@ func (manager *Manager) sendToObservedTerminal(ctx context.Context, target Termi
 		if err != nil {
 			return err
 		}
-		if !sameForeground(session, current) || current.directPID != session.directPID {
+		if workspace != "" && current.CWD != workspace || !sameForeground(session, current) || current.directPID != session.directPID {
 			return ErrTerminalTargetChanged
 		}
 		return nil
@@ -186,7 +186,7 @@ func (manager *Manager) sendToObservedTerminal(ctx context.Context, target Termi
 		return manager.tmux.PasteRawTerminal(ctx, *owner, text, stamp, recheck)
 	}
 	pane := target.paneTarget()
-	pane.ProcessID, pane.ScreenStamp = session.directPID, stamp
+	pane.ProcessID, pane.ScreenStamp, pane.Directory = session.directPID, stamp, workspace
 	return manager.tmux.Paste(ctx, pane, text, recheck)
 }
 

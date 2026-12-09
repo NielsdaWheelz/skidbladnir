@@ -204,6 +204,8 @@ type passageView struct {
 	book                             transcriptBook
 	window                           api.ReviewPage
 	live                             *api.LiveTarget
+	visitStore                       api.StoreIncarnation
+	visit                            *fleetclient.ManagedVisit
 	latest                           api.ReviewPage
 	shelf                            []api.ReviewCitation
 	row                              int
@@ -295,7 +297,7 @@ type appReadReply struct {
 func (p *passageView) acknowledgeDisplayed() tea.Cmd {
 	revision := p.readPainted
 	page := p.window
-	if !p.visible() || p.blurred || page.Conversation == nil {
+	if !p.legacyActionsAllowed() || !p.visible() || p.blurred || page.Conversation == nil {
 		return nil
 	}
 	appRead := p.acknowledgeApp(page)
@@ -411,13 +413,13 @@ func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageReque
 	if appLatest {
 		request.Conversation = nil
 	}
-	live := p.live
+	live, store := p.live, p.visitStore
 	fence, base := p.composerFence, p.latest.ComposerSequence
 	return func() tea.Msg {
 		var page api.ReviewPage
 		read := func() error {
 			if live != nil {
-				return p.client.ReviewLivePage(ctx, *live, request, &page)
+				return p.client.ReviewScopedPage(ctx, *live, store, request, &page)
 			}
 			return p.client.Review(ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
 		}

@@ -76,7 +76,7 @@ func (service *Service) Diff(ctx context.Context, folder, worktree string, file 
 	if err != nil {
 		return nil, false, err
 	}
-	if report.Folder != worktree || report.Repository == nil || !slices.ContainsFunc(report.Repository.Files, func(row SizedFile) bool { return row.File == file }) {
+	if report.Folder != worktree || report.Repository == nil || !slices.ContainsFunc(report.Repository.Files, func(row SizedFile) bool { return row.File() == file }) {
 		return nil, false, ErrRowChanged
 	}
 	base := report.Repository.baseOID

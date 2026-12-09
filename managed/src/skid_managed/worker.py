@@ -210,10 +210,17 @@ def _valid_review_input(request: dict[str, Any], public_thread: str) -> bool:
         "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
         "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
         "attachments", "thread_references", "verified_thread_references", "source_segments", "source_offsets",
-        "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive", "author",
+        "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive", "author", "expected_workspace",
         "orchestration_mode", "orchestration_notice", "orchestration_task_return", "orchestration_provenance",
     }:
         return False
+    if "expected_workspace" in request:
+        cwd = request["expected_workspace"]
+        if (not isinstance(cwd, str) or not os.path.isabs(cwd) or os.path.normpath(cwd) != cwd or "\x00" in cwd
+            or len(os.fsencode(cwd)) > 4096 or request.get("mode") != "direct" or request.get("scope") != "note"
+            or any(request.get(key) for key in ("sealed_input", "orchestration_mode", "automatic", "compact_command",
+                                                "goal_command", "compact_before_send", "fresh_context"))):
+            return False
     if "orchestration_provenance" in request:
         stamp = request["orchestration_provenance"]
         if not isinstance(stamp, dict) or stamp.keys() - {"input", "conversation", "sender"}:
@@ -952,8 +959,14 @@ class Worker:
             ) if key in policy},
         }
 
-    def _check_input_owner(self, action: str, operation: str) -> None:
+    def _check_input_owner(self, action: str, operation: str | None) -> None:
         entry = self.inputs.entries.get(action, {})
+        if (cwd := entry.get("expected_workspace")) is not None and (
+            self.provider.review_workspace != cwd or self.editor.epoch != entry["epoch"]
+        ):
+            raise UnsupportedCapability("The selected workspace changed", reason="workspace_changed")
+        if operation is None:
+            return
         if entry.get("orchestration_mode") and (self.retiring or self.closed.is_set()):
             raise UnsupportedCapability("The selected session is closing", reason="session_closing")
         if entry.get("orchestration_mode") and (
@@ -2893,6 +2906,7 @@ class Worker:
                 "busy",
                 "provider_refused",
                 "dispatch_scope_changed",
+                "workspace_changed",
                 "session_closing",
                 "control_unavailable",
                 "compaction_instructions_unsupported",

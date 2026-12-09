@@ -31,7 +31,7 @@ func (p *passageView) pollComposer() tea.Cmd {
 	request.Conversation, request.Epoch = p.latest.Conversation, p.latest.Epoch
 	result := passageComposerRead{view: p, live: p.live, target: *p.latest.Target, epoch: request.Epoch,
 		fence: p.composerFence, base: p.latest.ComposerSequence}
-	live, machine := p.live, p.ref.Machine
+	live, store, machine := p.live, p.visitStore, p.ref.Machine
 	return func() tea.Msg {
 		select {
 		case <-p.ctx.Done():
@@ -41,7 +41,7 @@ func (p *passageView) pollComposer() tea.Cmd {
 		ctx, cancel := context.WithTimeout(p.ctx, 300*time.Millisecond)
 		defer cancel()
 		if live != nil {
-			result.err = p.client.ReviewLivePage(ctx, *live, request, &result.page)
+			result.err = p.client.ReviewScopedPage(ctx, *live, store, request, &result.page)
 		} else {
 			result.err = p.client.Review(ctx, machine, http.MethodPost, "/v1/review-pages", request, &result.page)
 		}

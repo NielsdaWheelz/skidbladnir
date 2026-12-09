@@ -456,6 +456,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	}
 	submit := func(input api.ReviewInput, admitAuthor bool) (api.ReviewReceipt, error) {
 		body := api.ReviewDeliveryRequest{
+			ExpectedWorkspace:   input.ExpectedWorkspace,
 			Orchestration:       input.Orchestration,
 			OrchestrationCaller: request.OrchestrationCaller,
 			CompactBeforeSend:   input.CompactBeforeSend, CompactCommand: input.CompactCommand, GoalCommand: input.GoalCommand,

@@ -150,7 +150,7 @@ internal data class Reveal(val window: ConversationPage?, val follow: Boolean, v
  * One viewer's reading of one managed conversation, with its local shelf of sealed citations.
  * The controller keeps one per session lifetime until the process ends, so the shelf survives child visits.
  */
-internal class ConversationReader(private val api: ReviewGateway, val pane: PaneRef) {
+internal class ConversationReader(private val api: ReviewGateway, val pane: PaneRef, private val visitStore: String? = null) {
     data class ItemDetail(val conversation: ReviewConversation, val epoch: String, val block: ReviewBlock, val publication: ReviewFigure?)
     private var expanded by mutableStateOf<ItemDetail?>(null)
     val itemDetail get() = expanded?.takeIf { latest?.conversation == it.conversation && latest?.epoch == it.epoch }
@@ -218,8 +218,9 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
 
     private suspend fun read(body: JsonObject): ConversationPage = try {
         val target = lifecycleTarget
+        check(visitStore == null || target != null)
         val page = if (target == null) api.read<ConversationPage>(pane.lifetime.machine, "POST", listOf("review-pages"), body)
-            else api.readLifecyclePage(target, body)
+            else api.readLifecyclePage(target, body, visitStore)
         if (lifecycleTarget != target || target?.binding is LifecycleBinding.Managed &&
             (page.epoch != target.binding.epoch || page.session != pane.lifetime ||
                 page.conversation?.thread != target.binding.conversation || page.conversation.account != target.binding.account)

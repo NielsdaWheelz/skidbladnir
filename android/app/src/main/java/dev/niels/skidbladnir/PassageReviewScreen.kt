@@ -72,6 +72,29 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     onAttachmentPick: (ReviewAttachmentPick) -> Unit, onTranscriptPick: (ConversationReader, LocalTranscript) -> Boolean,
     covered: Boolean,
     modifier: Modifier = Modifier) {
+    if (target.visitStore != null) {
+        val live = target.lifecycleTarget() ?: return
+        val reader = remember(live, target.visitStore) {
+            ConversationReader(controller.reviewGateway, target.pane, target.visitStore).also { it.bindLifecycleTarget(live) }
+        }
+        LaunchedEffect(reader) {
+            guarded({ reader.notice = it }) {
+                try { reader.poll(fullPage = true) } catch (failure: ReviewCallFailure) {
+                    controller.observedVisitFailed(target, failure)
+                    throw failure
+                }
+            }
+        }
+        Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("session list is out of date")
+            val page = reader.window
+            val notice = reader.notice
+            if (notice != null) Text(notice)
+            else if (page == null) Text("reading conversation…")
+            else SelectionContainer { Text(reader.reading.text.ifEmpty { "no messages" }) }
+        }
+        return
+    }
     val reader = controller.reader(target)
     val drafts = controller.drafts(target)
     val priorVisit = drafts.priorVisitDraft
