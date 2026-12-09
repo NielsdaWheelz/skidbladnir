@@ -495,7 +495,7 @@ internal object GatewayClient {
             .apply {
                 if (segments.firstOrNull() == "v2") {
                     header(LIFECYCLE_HEADER, LIFECYCLE_PROTOCOL)
-                    if (segments.getOrNull(1) in setOf("capabilities", "current", "launches", "closes")) header(CURRENT_HEADER, CURRENT_PROTOCOL)
+                    header(CURRENT_HEADER, CURRENT_PROTOCOL)
                 }
             }
     }

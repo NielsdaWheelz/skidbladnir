@@ -604,6 +604,7 @@ func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget
 		encodedTarget, _ = api.EncodeLifecycleReference(*target.Live)
 		path = "/v2/instances/" + string(target.Live.Address.Instance) + "/terminal"
 		headers.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
+		headers.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
 		headers.Set(terminal.TargetHeader, encodedTarget)
 		headers.Set(terminal.ColumnsHeader, strconv.Itoa(size.Columns))
 		headers.Set(terminal.RowsHeader, strconv.Itoa(size.Rows))
@@ -862,10 +863,7 @@ func (client *Client) openBoundResponse(ctx context.Context, target peer, operat
 	request.Header.Set(api.PassageProtocolHeader, api.PassageProtocol)
 	if strings.HasPrefix(route.path, "/v2/") {
 		request.Header.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
-		path, _, _ := strings.Cut(route.path, "?")
-		if path == "/v2/capabilities" || path == "/v2/current" || path == "/v2/current/watch" || strings.HasPrefix(path, "/v2/launches/") || strings.HasPrefix(path, "/v2/closes/") {
-			request.Header.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
-		}
+		request.Header.Set(api.CurrentProtocolHeader, api.CurrentProtocol)
 	}
 	if !client.LegacyStatus {
 		request.Header.Set(api.StatusProtocolHeader, api.ScreenStatusProtocol)

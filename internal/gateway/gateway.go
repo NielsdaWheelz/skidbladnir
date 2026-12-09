@@ -272,16 +272,9 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 	if direct && path != "/v2/capabilities" {
 		versions := request.Header.Values(api.LifecycleProtocolHeader)
-		if len(versions) != 1 || versions[0] != api.LifecycleProtocol || gateway.lifecycle == nil || gateway.sessions == nil {
-			tracked.dispatch = "not_sent"
-			writeError(tracked, errorLifecycleVersion)
-			return
-		}
-	}
-	switch route {
-	case "/v2/current", "/v2/current/watch", "/v2/launches/{op}", "/v2/closes/{op}":
-		versions := request.Header.Values(api.CurrentProtocolHeader)
-		if len(versions) != 1 || versions[0] != api.CurrentProtocol {
+		current := request.Header.Values(api.CurrentProtocolHeader)
+		if len(versions) != 1 || versions[0] != api.LifecycleProtocol ||
+			len(current) != 1 || current[0] != api.CurrentProtocol || gateway.lifecycle == nil || gateway.sessions == nil {
 			tracked.dispatch = "not_sent"
 			writeError(tracked, errorLifecycleVersion)
 			return
