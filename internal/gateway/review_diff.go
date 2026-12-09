@@ -251,7 +251,7 @@ func editReviewPage(page api.ReviewPage, turn string) api.ReviewPage {
 	}
 	for _, block := range page.Blocks {
 		if (turn == "" || block.Source.Turn == turn) &&
-			(page.WorkID == "" || block.WorkID == page.WorkID) && block.IsNativeEdit() {
+			(page.WorkID == "" || block.WorkID == page.WorkID) && block.HasPatch() {
 			out.Blocks = append(out.Blocks, block)
 		}
 	}

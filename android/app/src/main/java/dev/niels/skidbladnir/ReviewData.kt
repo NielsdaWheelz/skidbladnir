@@ -3,6 +3,7 @@ package dev.niels.skidbladnir
 import java.security.MessageDigest
 import java.text.BreakIterator
 import java.util.UUID
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -208,7 +209,34 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
 @Serializable internal data class ReviewFigurePage(val kind: String, val ordinal: Int, val status: String,
     val mimeType: String = "", val length: Int = 0, val sha256: String = "", val offset: Int = 0,
     val data: String = "", val reason: String = "", val superseded: Boolean = false)
+@Serializable internal enum class ReviewRole {
+    @SerialName("prompt") Prompt, @SerialName("reply") Reply, @SerialName("step") Step,
+}
+
+@Serializable internal enum class ReviewStepState {
+    @SerialName("running") Running, @SerialName("done") Done, @SerialName("failed") Failed,
+    @SerialName("declined") Declined, @SerialName("stopped") Stopped, @SerialName("unknown") Unknown,
+}
+
+@Serializable internal enum class ReviewTimeSource {
+    @SerialName("provider") Provider, @SerialName("observed") Observed,
+}
+
+@Serializable internal data class ReviewActor(val kind: String, val name: String = "", val device: String = "")
+@Serializable internal data class ReviewAt(val value: String, val source: ReviewTimeSource)
+@Serializable internal data class ReviewDuration(val millis: Long, val source: ReviewTimeSource)
+@Serializable internal data class ReviewCount(val value: Int, val unit: String)
+@Serializable internal data class ReviewPlanProgress(val current: Int, val total: Int)
+@Serializable internal data class ReviewByteRange(val startByte: Int, val endByte: Int)
+@Serializable internal data class ReviewStep(val id: String, val verb: String = "", @SerialName("object") val objectLabel: String = "",
+    val state: ReviewStepState? = null, val actor: ReviewActor? = null, val at: ReviewAt? = null,
+    val took: ReviewDuration? = null, val count: ReviewCount? = null, val plan: ReviewPlanProgress? = null,
+    val exit: Int? = null, val added: Int? = null, val removed: Int? = null, val paths: List<String> = emptyList(),
+    val body: ReviewByteRange? = null, val input: ReviewByteRange? = null, val output: ReviewByteRange? = null,
+    val diff: ReviewByteRange? = null, val child: String? = null, val requestId: String? = null,
+    val directory: String? = null, val sandbox: String? = null, val raw: ReviewItemDetail? = null)
 @Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
+    val role: ReviewRole? = null, val step: ReviewStep? = null, val unplaced: Boolean = false,
     val startByte: Int = 0, val codeIndex: Int = 0, val codeFiles: List<ReviewCodeFile> = emptyList(),
     val sealed: Boolean = false, val workId: String? = null, val moreInItem: Boolean = false,
     val figures: List<ReviewFigure> = emptyList(), val figure: ReviewFigurePage? = null,

@@ -802,13 +802,16 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	}
 	if intent := p.sendAfterEdit; intent != nil {
 		p.sendAfterEdit = nil
-		if p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
-			p.latest.CurrentRoot != intent.root || p.child != nil || p.note || p.freshArm() != intent.arm ||
-			intent.compact != p.compactBeforeSend() || !slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
+		contract, ready := p.composerContract().(contractReady)
+		if !ready || !contract.stillDelivers(intent.mode, intent.compact) ||
+			p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
+			p.latest.CurrentRoot != intent.root || p.note || p.freshArm() != intent.arm ||
+			!slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
 			p.fail("conversation or draft changed before sending · send again")
 			return nil
 		}
-		return p.submit(intent.mode)
+		p.browser.status.begin()
+		return p.dispatchComposer(contract, contract.keyEffect(intent.mode), intent.mode)
 	}
 	return nil
 }
@@ -871,202 +874,62 @@ func modeUnavailableLabel(reason string) string {
 	}
 }
 
-func (p *passageView) deliveryHints() string {
-	if !p.workCurrent {
-		return ""
-	}
-	words, _ := p.editorText()
-	files := *p.composerAttachments(p.note)
-	commands := "ctrl+g commands"
-	if !p.note && len(*words) == 0 && len(p.local.MainThreads) == 0 {
-		commands = "/ commands"
-	}
-	if p.sending || p.local.Switch != nil || p.local.Delivery != nil || !p.note && (p.local.Conflict || p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
-		return commands
-	}
-	fresh := p.freshArm().id != ""
-	if len(*words) == 0 && len(files) == 0 {
-		if fresh {
-			return "next message starts fresh · option+c cancels · " + commands
+func (p *passageView) submit(mode string) tea.Cmd {
+	switch c := p.composerContract().(type) {
+	case contractChild:
+		if mode == "direct" {
+			p.browser.status.begin()
+			return p.submitChild()
 		}
-		if h := p.historyHint; h != nil && p.canCycleHistory() && p.workScope(h.target, h.epoch) && p.latest.Editor.Revision == p.local.Revision {
-			return commands + " · ↑ history"
+	case contractEmpty:
+		if mode == "queue" && c.suggestion != nil {
+			cmd, _ := p.takePrompt(false)
+			return cmd
 		}
-		return commands
-	}
-	if !p.candidatePage() || p.latest.Target == nil {
-		return "sending unavailable · " + commands
-	}
-	direct, queue := p.supportsDelivery("direct"), p.supportsDelivery("queue")
-	if !direct && !queue {
-		directReason, queueReason := p.latest.UnavailableModes["direct"], p.latest.UnavailableModes["queue"]
-		if p.showsPendingApproval() && (directReason == "" || directReason == "dialog") {
-			if queueReason == "" || queueReason == "dialog" {
-				return commands
-			}
-			directReason = queueReason
-		}
-		return cmp.Or(modeUnavailableLabel(cmp.Or(directReason, queueReason)), "sending unavailable") + " · " + commands
-	}
-	if len(files) != 0 {
-		for _, file := range files {
-			if err := file.stashUsable(p.latest.EnvironmentID, p.now()); err != nil {
-				return "option+f reattach file"
-			}
-		}
-		if problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files)); problem != "" {
-			return problem + " · option+f attachments"
-		}
-		direct = direct && p.attachmentsFit("direct", files)
-		queue = queue && p.attachmentsFit("queue", files)
-		if !direct && !queue {
-			return "attachments cannot be sent here · option+f attachments"
+	case contractReady:
+		if chosen := c.keyEffect(mode); chosen != effectNone {
+			p.browser.status.begin()
+			return p.dispatchComposer(c, chosen, mode)
 		}
 	}
-	busy := p.latest.CurrentRoot != ""
-	var hints []string
-	if direct {
-		thread, offer := p.returnCompaction()
-		switch {
-		case offer != nil && !p.browser.keepFullHistory[thread]:
-			return "enter compact and send · option+c keep full history · " + commands
-		case offer != nil:
-			return "enter send · option+c compact first · " + commands
-		case busy && fresh:
-			hints = append(hints, "enter queue fresh turn")
-		case busy && p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "claude"):
-			hints = append(hints, "enter steer if possible")
-		case busy:
-			hints = append(hints, "enter steer")
-		default:
-			hints = append(hints, "enter send")
-		}
-	}
-	if queue && (busy || !direct) {
-		hints = append(hints, "tab queue")
-	}
-	if fresh {
-		hints = append(hints, "option+c cancel fresh context")
-	} else if !busy {
-		hints = append(hints, "shift+enter newline", commands)
-	}
-	return strings.Join(hints, " · ")
+	return nil
 }
 
-func (p *passageView) submit(mode string) tea.Cmd {
-	p.browser.status.begin()
-	if p.child != nil {
-		return p.submitChild()
-	}
-	if p.local.Delivery != nil {
-		p.fail("previous delivery pending · inspect before sending")
+func (p *passageView) dispatchComposer(c contractReady, chosen effect, mode string) tea.Cmd {
+	if chosen == effectCheckDelivery {
 		return p.inspectDelivery()
 	}
-	if p.sending {
+	if h := p.historyCycle; h != nil && h.draft != nil && !p.adoptPromptHistory(h.draft, h.caret) {
 		return nil
 	}
-	if !p.note && (p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
-		return nil
-	}
-	if p.latest.Target == nil || !p.workCurrent || !p.candidatePage() {
-		p.fail("message controls unavailable")
-		return nil
-	}
-	for _, file := range *p.composerAttachments(p.note) {
-		if err := file.stashUsable(p.latest.EnvironmentID, time.Now()); err != nil {
-			p.fail(err.Error())
-			return nil
-		}
-	}
-	if p.latest.EnvironmentID != "" {
-		current, _ := p.editorText()
-		if text, side := sideChatQuestion(*current); side {
-			return p.submitSideChat(mode, *current, text)
-		}
-	}
-	current, _ := p.editorText()
-	if problem := composerProblem(*current); problem != "" {
-		p.fail(problem)
-		return nil
-	}
-	if p.clearCommand(*current) {
-		return p.clearForNextMessage(*current)
-	}
-	plain := api.TrimPromptText(p.plainComposerText())
-	if strings.EqualFold(plain, "/usage-limits") && p.browser != nil && p.latest.Conversation != nil {
+	words, _ := p.editorText()
+	switch chosen {
+	case effectOpenAside:
+		return p.submitSideChat(*words, c.arg)
+	case effectClearNext:
+		return p.clearForNextMessage(*words)
+	case effectOpenUsage:
 		return p.openUsage()
-	}
-	if reason, feedback := api.ComposerFeedbackReason(plain); feedback &&
-		p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "codex") {
-		if p.local.WorkReceipt != nil {
-			p.fail("inspect the pending control first")
-			return nil
+	case effectOpenFeedback:
+		source := &passageFeedbackDraft{Text: p.plainComposerText(), Note: p.note}
+		if !p.note && p.latest.Editor != nil {
+			source.Revision = p.latest.Editor.Revision
 		}
-		for _, offer := range p.latest.AvailableActions {
-			if offer.Operation != "feedback.upload" || offer.Reason != "" {
-				continue
-			}
-			source := &passageFeedbackDraft{Text: p.plainComposerText(), Note: p.note}
-			if !p.note && p.latest.Editor != nil {
-				source.Revision = p.latest.Editor.Revision
-			}
-			return p.openFeedback(offer, reason, source)
-		}
-		p.fail("feedback unavailable for this codex session")
-		return nil
+		return p.openFeedback(*c.offer, c.arg, source)
 	}
-	typedGoal := api.IsGoalCommand(plain)
-	typedCompact := p.explicitCompactCommand()
-	if typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewComposerCompactionCapability) {
-		p.fail("this session cannot run a typed /compact command")
-		return nil
-	}
+	typedGoal, typedCompact := c.command == commandGoal, c.command == commandCompact
 	arm := p.freshArm()
-	if arm.id != "" && !typedGoal && !typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
-		p.fail("fresh context unavailable · option+c cancels")
-		return nil
-	}
-	if !p.supportsDelivery(mode) {
-		if typedGoal && !slices.Contains(p.latest.Capabilities, api.ReviewComposerGoalCapability) {
-			p.fail("this session cannot run a typed /goal command")
-			return nil
-		}
-		p.fail(cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes[mode]), "this session cannot send in that mode"))
-		return nil
-	}
-	recalled := p.recalledMainInput(p.note)
-	if recalled != nil && len(recalled.ThreadReferences) == 0 && !recalled.FreshContext {
-		p.fail("recalled thread selection is unavailable")
-		return nil
-	}
-	threads := matchingThreadReferences(*current, *p.threadReferences(p.note))
-	if len(threads) != 0 && !p.canReferenceThreads() {
-		p.fail("thread references unavailable in this conversation")
-		return nil
-	}
-	files := *p.composerAttachments(p.note)
-	if len(*current) == 0 && len(files) == 0 {
-		return nil
-	}
-	if !p.attachmentsFit(mode, files) {
-		p.fail("attachments unavailable in this send mode")
-		if p.latest.Target != nil {
-			if reason := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files)); reason != "" {
-				p.fail(reason)
-			}
-		}
-		return nil
-	}
+	compact := c.compactionFor(mode)
 	if !p.note && (p.local.Dirty || p.local.Edit != nil) {
 		p.sendAfterEdit = &passageSendIntent{mode: mode, epoch: p.latest.Epoch,
-			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft), arm: arm, compact: p.compactBeforeSend()}
+			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft), arm: arm, compact: compact}
 		return p.flushEditor()
 	}
 	target := *p.latest.Target
 	req := &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session, Scope: "main",
 		Interactive:       target.Foreground.Provider == "Antigravity",
-		CompactBeforeSend: p.compactBeforeSend(), CompactCommand: typedCompact, GoalCommand: typedGoal,
-		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != "" && !typedCompact && !typedGoal}
+		CompactBeforeSend: compact, CompactCommand: typedCompact, GoalCommand: typedGoal,
+		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: c.threads, FreshContext: c.fresh}
 	p.deliveryArm = arm
 	if p.note {
 		req.Scope, req.EditorRevision = "note", 0
@@ -1075,11 +938,7 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		req.ThreadReferences = slices.Clone(p.latest.Editor.ThreadReferences)
 	}
 	id := newUUID()
-	if len(files) != 0 {
-		if !p.note && (p.latest.Editor == nil || p.latest.Editor.Pending != "" || p.latest.Editor.UnknownAction != "") {
-			p.fail("check the current draft delivery before sending")
-			return nil
-		}
+	if files := *p.composerAttachments(p.note); len(files) != 0 {
 		for _, file := range files {
 			req.Attachments = append(req.Attachments, file.Descriptor)
 		}
@@ -1089,6 +948,7 @@ func (p *passageView) submit(mode string) tea.Cmd {
 }
 
 func (p *passageView) sendDelivery(id string, req *api.ReviewDeliveryRequest, operation statusOperation) tea.Cmd {
+	req.Composer = true
 	p.local.DeliveryID, p.local.Delivery = id, req
 	if !p.persist() {
 		p.local.CommandID, p.local.DeliveryID, p.local.Delivery = "", "", nil
@@ -1301,9 +1161,6 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		return p.submit("direct")
 	case "tab":
-		if cmd, handled := p.takePrompt(false); handled {
-			return cmd
-		}
 		return p.submit("queue")
 	case "up", "down":
 		if p.child == nil && !p.note {
@@ -1381,6 +1238,10 @@ func (p *passageView) typedCommand(name, arg string) tea.Cmd {
 		return nil
 	}
 	if name == "clear" {
+		if problem := p.clearProblem(); problem != "" {
+			p.fail(problem)
+			return nil
+		}
 		return p.clearForNextMessage(nil)
 	}
 	if p.sending || p.local.Delivery != nil {

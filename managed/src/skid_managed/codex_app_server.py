@@ -288,6 +288,8 @@ class CodexAppServerConfig:
 class CodexNotification:
     method: str
     params: dict[str, object]
+    raw: bytes = field(default=b"", compare=False, repr=False)
+    emitted_at_ms: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +298,7 @@ class CodexServerRequest:
     method: str
     params: dict[str, object]
     kind: CodexServerRequestKind
+    raw: bytes = field(default=b"", compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -892,11 +895,11 @@ class CodexAppServerClient:
         if "method" in message:
             if "result" in message or "error" in message:
                 raise ProtocolDefect("Codex app-server method message mixed response fields")
-            await self._route_method(message, size=len(line))
+            await self._route_method(message, line)
             return
         self._route_response(message)
 
-    async def _route_method(self, message: dict[str, object], *, size: int) -> None:
+    async def _route_method(self, message: dict[str, object], line: bytes) -> None:
         allowed = {"method", "params", "id" if "id" in message else "emittedAtMs"}
         # justify-defect: admit exactly the pinned server envelope. Its optional
         # i64 emission timestamp is transport metadata, never owned event state.
@@ -915,6 +918,8 @@ class CodexAppServerClient:
             # Worker requests are intentionally left pending for a native TUI. Never
             # turn a subscription race into a competing approval response.
             return
+        size = len(line)
+        raw = line if self.config.managed_session else b""
         self._observe_child(method, params)
         pending_child = False
         if not self._belongs_to_thread(params):
@@ -944,7 +949,9 @@ class CodexAppServerClient:
                         return
                 self._owned_requests.pop(identity, None)
                 self._server_request_ids.discard(identity)
-            self._enqueue(CodexNotification(method=method, params=params), size=size)
+            self._enqueue(
+                CodexNotification(method, params, raw, cast(int | None, emitted_at_ms)), size=size
+            )
             return
         thread = params.get("threadId")
         if (
@@ -957,7 +964,9 @@ class CodexAppServerClient:
         self._require_request_id(request_id)
         identity = (type(request_id), request_id)
         if method == "item/tool/call" and self.config.callbacks:
-            request = CodexServerRequest(cast(CodexRequestId, request_id), method, params, "tool")
+            request = CodexServerRequest(
+                cast(CodexRequestId, request_id), method, params, "tool", raw
+            )
             previous = self._owned_requests.get(identity)
             if previous is not None and previous != request:
                 raise ProtocolDefect("Codex dynamic request changed bytes under one identity")
@@ -975,10 +984,14 @@ class CodexAppServerClient:
         denial = _SERVER_REQUEST_DENIALS.get(method)
         if denial is not None:
             kind, result = denial
-            request = CodexServerRequest(cast(CodexRequestId, request_id), method, params, kind)
-            if method == "mcpServer/elicitation/request" and (
-                thread, params.get("environmentId"), params.get("serverName")
-            ) in self._app_requests.values():
+            request = CodexServerRequest(
+                cast(CodexRequestId, request_id), method, params, kind, raw
+            )
+            if (
+                method == "mcpServer/elicitation/request"
+                and (thread, params.get("environmentId"), params.get("serverName"))
+                in self._app_requests.values()
+            ):
                 await self._write({"id": request_id, "result": result})
                 self._server_request_ids.discard(identity)
                 return
@@ -1003,6 +1016,7 @@ class CodexAppServerClient:
                     method=method,
                     params=params,
                     kind=kind,
+                    raw=raw,
                 ),
                 size=size,
             )
@@ -1017,6 +1031,11 @@ class CodexAppServerClient:
                 "error": {"code": -32601, "message": "unsupported server request"},
             }
         )
+        if self.config.managed_session:
+            self._enqueue(
+                CodexServerRequest(cast(CodexRequestId, request_id), method, params, "tool", raw),
+                size=size,
+            )
         raise ProtocolDefect(f"Codex app-server sent unknown server request {method}")
 
     def _route_response(self, message: dict[str, object]) -> None:

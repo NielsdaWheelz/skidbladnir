@@ -10,7 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // A painted row owns its original offer, even when its screen position is reused.
@@ -266,19 +265,24 @@ func (p *passageView) paintActivity(bottom int, stage func(int, string)) int {
 	for i, r := range rows {
 		y := top + i
 		p.recordActivity(y, r)
-		label := "  " + displaytext.SingleLine(r.label)
-		hint := ""
-		if r.kind == "request" && r.request.Kind == "approval" {
-			hint = "option+i review"
-			if waitingCount > 1 {
-				hint = "option+i requests"
-			}
-			if ansi.StringWidth(label)+1+len(hint) > p.textW {
-				hint = "option+i"
+		label := displaytext.SingleLine(r.label)
+		if r.kind != "request" || r.request.Kind != "approval" {
+			left := line{{text: "  " + label, role: frostRole}}
+			stage(y, p.ground.renderLine(frameLine(left, "", p.textW)))
+			continue
+		}
+		left := line{{text: "  ? ", role: emberRole, bold: true}, {text: label, bold: true}}
+		hint := "option+i review"
+		if waitingCount > 1 {
+			hint = "option+i requests"
+		}
+		if len(hint) > p.textW/2 || left.width()+1+len(hint) > p.textW {
+			hint = "option+i"
+			if len(hint) > p.textW/2 {
+				hint = ""
 			}
 		}
-		left := line{{text: label, role: frostRole}}
-		stage(y, p.ground.renderLine(frameLine(left, hint, p.textW)))
+		stage(y, p.ground.renderLine(frameLine(left, hint, p.textW).filled(p.ground.ask, p.textW)))
 	}
 	return top
 }
@@ -290,157 +294,9 @@ func (p *passageView) recordActivity(y int, row passageActivity) {
 	p.panelHits[y] = answerHit{activity: row}
 }
 
-type requestAnchor struct {
-	target       api.ReviewTarget
-	epoch, block string
-}
-
-// Native message questions have their own retained item. A blocking callback
-// exposes a work id but no transcript item id. Pin its card once, at the work
-// boundary visible on arrival; later output must not move the question.
 func (p *passageView) observeRequest() {
 	if p.answer != nil && p.answer.ResponseMode != "message" {
 		p.answerManaged = p.workScope(p.answerTarget, p.answerEpoch) && p.candidatePage() &&
 			slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, *p.answer) })
 	}
-	if !p.workCurrent || p.latest.Target == nil {
-		return
-	}
-	next := make(map[string]requestAnchor)
-	for _, r := range p.waitingEntries() {
-		key, work := r.anchorKey()
-		if key == "" {
-			continue
-		}
-		if an, ok := p.requestSeen[key]; ok && an.epoch == r.epoch && an.target == r.target {
-			next[key] = an
-			continue
-		}
-		if r.epoch != p.latest.Epoch || r.target != *p.latest.Target {
-			continue
-		}
-		an := requestAnchor{target: r.target, epoch: r.epoch}
-		blocks := p.latest.Blocks
-		if len(blocks) > 0 {
-			an.block = blocks[len(blocks)-1].ID
-			for _, b := range slices.Backward(blocks) {
-				if work != "" && (b.WorkID == work || b.Source.Turn == work) {
-					an.block = b.ID
-					break
-				}
-			}
-		}
-		next[key] = an
-	}
-	p.requestSeen = next
-}
-
-func (r passageActivity) anchorKey() (key, work string) {
-	if r.request != nil && r.request.ResponseMode != "message" {
-		return "request/" + r.request.ID, r.request.WorkID
-	}
-	if r.kind == "workflow question" {
-		return "workflow/" + r.id, r.id
-	}
-	return "", ""
-}
-
-func (p *passageView) requestCardRows(r passageActivity, pos transcriptPos) []transcriptRow {
-	parts := []string{r.label}
-	var scope string
-	var choices []string
-	if q := r.request; q != nil {
-		if _, details, ok := strings.Cut(q.Message, "\n"); ok && details != "" {
-			parts = append(parts, details)
-		}
-		scope = q.WorkID
-		if scope == "" && q.ResponseMode != "message" {
-			parts = append(parts, "provider request · task not reported")
-		}
-		if r.kind == "request" && q.AnswerUnavailableReason == "" {
-			choices = q.Choices
-		}
-		if instructions := questionInstructions(q); instructions != "" {
-			parts = append(parts, instructions)
-		}
-		if q.AnswerUnavailableReason != "" {
-			parts = append(parts, q.AnswerUnavailableReason)
-		}
-	} else if a := r.offer; a != nil {
-		scope = a.Scope
-		for _, f := range a.Forms {
-			for _, field := range f.Fields {
-				if field.Key == "choice" && field.Kind == "choice" && a.Reason == "" {
-					choices = field.Choices
-				}
-			}
-		}
-		if a.Reason != "" {
-			parts = append(parts, a.Reason)
-		}
-	}
-	if scope != "" {
-		parts = append(parts, "scope · "+scope)
-	}
-	if len(choices) > 0 {
-		parts = append(parts, strings.Join(choices, " · "))
-	}
-	var rows []transcriptRow
-	for _, part := range parts {
-		for para := range strings.SplitSeq(part, "\n") {
-			for _, ln := range wrapped(displaytext.SingleLine(para), max(1, p.textW-4)) {
-				rows = append(rows, transcriptRow{at: pos, head: line{{text: ln, role: frostRole}}, activity: r})
-				pos.offset++
-			}
-		}
-	}
-	return rows
-}
-
-func (p *passageView) inlineRequests(rows []transcriptRow) []transcriptRow {
-	page := &p.book.page
-	if !p.workCurrent || p.latest.Target == nil || page.Epoch != p.latest.Epoch || page.Conversation == nil || p.latest.Conversation == nil || *page.Conversation != *p.latest.Conversation {
-		return rows
-	}
-	entries := p.waitingEntries()
-	cards := make(map[string][]passageActivity)
-	for _, r := range entries {
-		if r.kind == "request" && r.request.Kind == "approval" && p.child == nil && p.window.WorkID == "" {
-			continue // The approval has a fixed row above the draft, including while scrolling.
-		}
-		key, _ := r.anchorKey()
-		if an, ok := p.requestSeen[key]; ok && an.target == r.target && an.epoch == r.epoch {
-			cards[an.block] = append(cards[an.block], r)
-		}
-	}
-	out := make([]transcriptRow, 0, len(rows))
-	add := func(block string, pos transcriptPos) {
-		for _, r := range cards[block] {
-			card := p.requestCardRows(r, pos)
-			out = append(out, card...)
-			pos.offset += len(card)
-		}
-	}
-	if !page.ClippedBefore || page.Revision == p.latest.Revision {
-		add("", transcriptPos{0, foldPlace, 0})
-	}
-	for i, b := range page.Blocks {
-		for len(rows) > 0 && rows[0].at.block == i {
-			row := rows[0]
-			rows = rows[1:]
-			if q := row.question; q != nil {
-				row.activity = passageActivity{kind: "saved question", id: q.ID, target: *p.latest.Target, epoch: page.Epoch, request: q}
-				for _, r := range entries {
-					if r.request != nil && r.request.ResponseMode == "message" && r.request.ID == q.ID && r.request.WorkID == q.WorkID {
-						row.activity = r
-						row.head = line{{text: r.label, role: frostRole}}
-						break
-					}
-				}
-			}
-			out = append(out, row)
-		}
-		add(b.ID, transcriptPos{i, requestPlace, 0})
-	}
-	return out
 }

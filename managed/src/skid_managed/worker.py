@@ -209,9 +209,20 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
         "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
         "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
         "attachments", "thread_references", "verified_thread_references", "source_segments", "source_offsets",
-        "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive",
+        "output_schema", "automatic", "home", "mcp_app_source", "message_question", "interactive", "author",
     }:
         return False
+    if "author" in request:
+        author = request["author"]
+        match author:
+            case {"kind": "owner", "device": "desktop" | "phone"} | {"kind": "author", "device": "computer" | "phone"} if len(author) == 2:
+                pass
+            case {"kind": "author", "name": str(name)} if len(author) == 2 and name:
+                pass
+            case {"kind": "author", "name": str(name), "device": "computer"} if len(author) == 3 and name:
+                pass
+            case _:
+                return False
     if "message_question" in request and (
         not _valid_uuid(request["message_question"]) or request.get("scope") != "note"
         or any(request.get(key) for key in (
@@ -710,6 +721,7 @@ class Worker:
                 and history.admit(
                     action, root, item, body,
                     output_schema=entry.get("output_schema"),
+                    author=entry.get("author"),
                     digest=entry["request_digest"],
                     app_context=entry.get("mcp_context"),
                     clear_app_context=bool(entry.get("fresh_context") and entry.get("automatic") != "schedule"),
@@ -2783,23 +2795,31 @@ class Worker:
 
                 page = history.timeline(cursor, direction)
                 if isinstance(self.provider, CodexWorker):
-                    await history.confirm_codex_reply(page, direction, self.provider.app_reply)
+                    await history.confirm_codex_rows(page, self.provider.app_items)
                 return page
-            page = await self.provider.page(cursor, direction)
             if history is not None:
-                page = {**page, "blocks": [history.display(row) for row in page["blocks"]]}
-            return page
-        page = await self.provider.page(cursor, direction, work_id=work_id)
-        for row in page["blocks"]:
-            source = row["source"]
-            if source.get("provider") == "codex":
-                if source.get("nativeThread", source["thread"]) != work_id or source[
-                    "thread"
-                ] not in (thread, work_id):
-                    raise SessionMismatch("The provider returned a different child thread")
-            elif wrapped or row.get("workId") != work_id or source.get("thread") != thread:
-                raise SessionMismatch("The provider returned a different work scope")
-        page = {**page, "blocks": [in_conversation(row, thread) for row in page["blocks"]]}
+                return await history.merged_page(self.provider.page, cursor, direction, "")
+            return await self.provider.page(cursor, direction)
+
+        async def child_page(native: str, walk: str) -> dict[str, Any]:
+            page = await self.provider.page(native, walk, work_id=work_id)
+            for row in page["blocks"]:
+                source = row["source"]
+                if source.get("provider") == "codex":
+                    if source.get("nativeThread", source["thread"]) != work_id or source[
+                        "thread"
+                    ] not in (thread, work_id):
+                        raise SessionMismatch("The provider returned a different child thread")
+                elif wrapped or row.get("workId") != work_id or source.get("thread") != thread:
+                    raise SessionMismatch("The provider returned a different work scope")
+            return {**page, "blocks": [in_conversation(row, thread) for row in page["blocks"]]}
+
+        history = self.conversation.history
+        page = (
+            await history.merged_page(child_page, cursor, direction, work_id)
+            if history
+            else await child_page(cursor, direction)
+        )
         if wrapped:
             for key in ("next_cursor", "previous_cursor"):
                 if position := page.get(key):
@@ -2826,15 +2846,20 @@ class Worker:
         )
 
     async def _view_page(self, request: dict[str, Any], account: str) -> dict[str, Any]:
+        from ._app_history import PRIOR_NATIVE_COVERAGE_UNVERIFIED
         from ._review_items import in_conversation
         from ._worker_feedback import feedback_offers
 
         thread = self.provider.thread_id
         if selection := request.get("detail"):
+            choices = request.keys() & {"raw_offset", "plan_offset", "figure", "linked_file_index"}
+            work = request.get("work_id", "")
             if (
-                set(request) - {"plan_offset", "figure", "linked_file_index"} != {"op", "account", "thread", "epoch", "detail"}
-                or "linked_file_index" in request and (type(request["linked_file_index"]) is not int
-                    or request["linked_file_index"] < 0 or "plan_offset" in request or "figure" in request)
+                set(request) - choices - {"work_id"} != {"op", "account", "thread", "epoch", "detail"}
+                or ("work_id" in request and ("raw_offset" not in choices or not isinstance(work, str) or not work))
+                or len(choices) > 1
+                or any(type(request[key]) is not int or request[key] < 0
+                       for key in choices - {"figure"})
                 or not isinstance(selection, dict)
                 or set(selection) != {"sourceThreadId", "sourceItemId", "revision"}
                 or not all(isinstance(value, str) for value in selection.values())
@@ -2847,11 +2872,16 @@ class Worker:
             history = self.view.history
             if history is None:
                 return {"state": "unavailable"}
+            if "raw_offset" in request:
+                detail = history.record_page(selection, request["raw_offset"])
+                if detail is None or work and detail.get("workId") != work:
+                    return {"state": "position_unavailable"}
+                return {"state": "page", "thread": thread, "epoch": self.editor.epoch, "work_id": work, "blocks": [detail]}
             detail = history.item_detail(selection, link_index=request.get("linked_file_index"))
             if detail is None:
                 return {"state": "position_unavailable"}
             if "figure" in request:
-                if "plan_offset" in request or not isinstance(request["figure"], dict):
+                if not isinstance(request["figure"], dict):
                     return {"state": "invalid"}
                 figure = await _reply_figures.page(history, detail, selection, request["figure"])
                 if account != self.input_account or thread != self.provider.thread_id or history is not self.view.history:
@@ -2921,16 +2951,19 @@ class Worker:
             else:
                 return {"blocks": [], "next_cursor": ""}
             for turn in page.pop("turns", ()):
-                view.observe_turn(turn.pop("nativeThread", thread), turn)
+                view.read_turn(thread, turn)
             return page
 
         def live_rows() -> list[dict[str, Any]]:
             if not self.provider.connected:
                 return []
-            return [
+            rows = [
                 in_conversation({**row, "source": dict(row.get("source", {}))}, thread)
                 for row in self.provider.live_blocks()
             ]
+            if history := self.conversation.history:
+                return [history.display(row) if row.get("role") == "prompt" else row for row in rows]
+            return rows
 
         def controls_revision(controls: dict[str, Any]) -> str:
             # Lifecycle stamps each read, including two reads of the same state.
@@ -2968,8 +3001,11 @@ class Worker:
                         connected = self.provider.connected
                         live = live_rows()
                         before = controls_revision(self._review_controls())
-                        head, gaps = await view.head(read, thread)
+                        history = self.conversation.history
+                        mixed = connected and not self.parked and history is not None and not history.uses_app_timeline()
+                        head, gaps = await view.head(read, thread, reconcile=not mixed)
                         page = await view.page(read, "", account, head=head)
+                        gaps.update(page.get("gaps", ()))
                         controls = self._review_controls()
                         if (
                             generation == view.generation
@@ -2997,17 +3033,21 @@ class Worker:
                     view.stamp_page(page)
                     # A first visit to a retained root lacks a prior local window.
                     # The current native transcript can still be read and drawn.
-                    if read_revision and gaps <= {"native_window_unavailable"}:
+                    if read_revision and gaps <= {"native_window_unavailable", PRIOR_NATIVE_COVERAGE_UNVERIFIED}:
                         page["read_revision"] = read_revision
                     if gaps:
-                        page.update(gaps=sorted(gaps), omitted_before=True)
+                        page["gaps"] = sorted(gaps)
+                        if gaps - {PRIOR_NATIVE_COVERAGE_UNVERIFIED}:
+                            page["omitted_before"] = True
                     if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT - 256:
                         return {"state": "oversize"}
                     return view.snapshot(page, since, delta)
             if seek is not None:
                 head = ""
                 if not seek.get("continuation") and not seek.get("cancel"):
-                    head, _ = await view.head(read, thread)
+                    history = self.conversation.history
+                    mixed = self.provider.connected and not self.parked and history is not None and not history.uses_app_timeline()
+                    head, _ = await view.head(read, thread, reconcile=not mixed)
                 page = await view.seek(read, seek, account, thread, head=head)
             else:
                 page = await view.page(read, cursor, account)
@@ -3069,8 +3109,13 @@ class Worker:
         kind = next((row["kind"] for row in self.provider.work() if row["id"] == work_id), "")
         inspect_work = getattr(self.provider, "work_inspection", None)
         dashboard = kind in ("workflow", "phase") and inspect_work is not None
+        from ._worker_codex import CodexWorker
+
+        # A cold Codex child may not yet be in the live work inventory. Its
+        # selected pager must establish native ancestry before reading any row.
+        cold_child = not kind and isinstance(self.provider, CodexWorker) and _valid_uuid(work_id)
         if not self.provider.connected or (
-            (not dashboard and kind not in ("agent", "child", "subagent"))
+            (not dashboard and not cold_child and kind not in ("agent", "child", "subagent"))
             or (dashboard and not latest)
         ):
             return {"state": "unavailable"}
@@ -3831,7 +3876,7 @@ class Worker:
                         if response["state"] == "page":
                             from ._review_items import projection_version
 
-                            response["codex_projection"] = projection_version("codex")
+                            response["history_projection"] = projection_version(self.conversation.scope["provider"])
                             response["execution_backend"] = _EXECUTION_BACKEND
                     finally:
                         reading.cancel()

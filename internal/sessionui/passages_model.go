@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type passageModelScope struct {
@@ -84,8 +86,12 @@ func (p *passageView) modelOpen() bool {
 func (k *passageModelPicker) load(page api.ReviewPage) {
 	k.offers = modelOffers(page)
 	k.base, k.model, k.effort = page.Model, page.Model, ""
-	if a := k.offers.effort; a != nil && a.Operation == "effort.set" {
-		k.effort = a.Current
+	if a := k.offers.effort; a != nil {
+		if a.Operation == "effort.set" {
+			k.effort = a.Current
+		} else if slices.Contains(k.levels(), page.Effort) {
+			k.effort = page.Effort
+		}
 	}
 }
 
@@ -171,6 +177,34 @@ func stepModelChoice(choices []string, current string, step int) string {
 	return choices[(i+step+len(choices))%len(choices)]
 }
 
+func (k *passageModelPicker) levels() []string {
+	if a := k.offers.effort; a != nil && a.Operation == "settings.update" && k.model == a.Current {
+		return a.CurrentEfforts
+	}
+	return modelChoices(k.offers.effort, "effort", k.model)
+}
+
+func (p *passageView) modelChange(models, levels []string) *api.ReviewAvailableAction {
+	k := p.modelPicker
+	if p.local.WorkReceipt != nil || p.workBusy {
+		return nil
+	}
+	switch {
+	case k.scope.target.Foreground.Provider == "Codex":
+		if (k.model != p.latest.Model || k.effort != p.latest.Effort) && slices.Contains(levels, k.effort) &&
+			slices.Contains(modelChoices(k.offers.effort, "effort", k.model), k.effort) {
+			return k.offers.model
+		}
+	case k.model != k.base:
+		if slices.Contains(models, k.model) {
+			return k.offers.model
+		}
+	case slices.Contains(levels, k.effort) && k.effort != k.offers.effort.Current:
+		return k.offers.effort
+	}
+	return nil
+}
+
 func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 	k := p.modelPicker
 	code := key.String()
@@ -205,7 +239,7 @@ func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	codex := k.scope.target.Foreground.Provider == "Codex"
 	models := modelChoices(k.offers.model, "model", "")
-	efforts := modelChoices(k.offers.effort, "effort", k.model)
+	efforts := k.levels()
 	switch code {
 	case "left", "right":
 		if len(models) == 0 || k.applied != "" {
@@ -220,40 +254,29 @@ func (p *passageView) modelKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		k.model = stepModelChoice(models, k.model, step)
 		if codex {
-			levels := modelChoices(k.offers.effort, "effort", k.model)
+			levels := k.levels()
 			if !slices.Contains(levels, k.effort) {
 				k.effort = stepModelChoice(levels, "", 1)
 			}
 		}
 	case "up", "down":
-		if codex || k.model == k.base {
-			step := 1
-			if code == "up" {
-				step = -1
+		if len(efforts) > 0 && (codex || k.model == k.base) {
+			i := slices.Index(efforts, k.effort)
+			if i >= 0 {
+				if code == "up" {
+					i++
+				} else {
+					i--
+				}
 			}
-			k.effort = stepModelChoice(efforts, k.effort, step)
+			k.effort = efforts[min(len(efforts)-1, max(0, i))]
 		}
 	case "enter":
-		if p.local.WorkReceipt != nil || p.workBusy {
-			k.status, k.statusFailed = "another control is pending", true
+		offer := p.modelChange(models, efforts)
+		if offer == nil {
 			return nil
 		}
-		var offer *api.ReviewAvailableAction
-		values := make(map[string]string)
-		switch {
-		case codex && slices.Contains(efforts, k.effort):
-			offer = k.offers.model
-			values["model"], values["effort"] = k.model, k.effort
-		case !codex && k.model != k.base && slices.Contains(models, k.model):
-			offer = k.offers.model
-			values["model"] = k.model
-		case !codex && k.model == k.base && slices.Contains(efforts, k.effort) && k.effort != k.offers.effort.Current:
-			offer = k.offers.effort
-			values["effort"] = k.effort
-		default:
-			return nil
-		}
-		form := passageActionForm{values: values}
+		form := passageActionForm{values: map[string]string{"model": k.model, "effort": k.effort}}
 		args, problem := form.arguments(*offer)
 		if problem != "" {
 			k.status, k.statusFailed = problem, true
@@ -321,58 +344,125 @@ func (p *passageView) observeModelResult(result passageWorkResult) {
 	p.modelPicker = nil
 }
 
-func (p *passageView) modelPanel() *passagePanel {
-	if !p.modelOpen() {
-		return nil
-	}
+func (p *passageView) modelFoot(width int) [3]line {
 	k := p.modelPicker
-	panel := &passagePanel{title: "model", fill: p.ground.raise, hint: "esc close", status: k.status, statusFailed: k.statusFailed || k.stale}
-	add := func(label string) {
-		panel.rows = append(panel.rows, line{{text: "  " + displaytext.SingleLine(label)}})
-	}
-	if k.applied != "" {
-		add(k.applied)
-	}
-	if k.receipt != nil {
-		if k.stale {
-			add("original writer · " + k.scope.target.Profile)
-		}
-		panel.status = defaultLabel(k.status, "checking result…")
-		add("r  check result")
-		return panel
-	}
-	if k.stale || k.waiting {
-		if p.local.Switch != nil {
-			add("p  check provider handoff")
-		}
-		return panel
-	}
-	movable := len(modelChoices(k.offers.model, "model", "")) > 0 && k.applied == ""
-	label := "model  "
+	models := modelChoices(k.offers.model, "model", "")
+	levels := k.levels()
+	choosing := !k.stale && !k.waiting && k.receipt == nil
+	movable := choosing && k.applied == "" && len(models) > 0
+	model := line{{text: "  model   ", role: quietRole}, {text: displaytext.SingleLine(k.model), bold: true}}
 	if movable {
-		label = "←→ " + label
-	}
-	add(label + defaultLabel(k.model, "unavailable"))
-	levels := modelChoices(k.offers.effort, "effort", k.model)
-	selection := defaultLabel(k.effort, "choose")
-	switch {
-	case k.scope.target.Foreground.Provider == "Claude" && k.model != k.base:
-		add("effort after model change")
-		panel.hint = "enter apply model · esc close"
-	case len(levels) != 0:
-		add("↑↓ effort  " + selection)
-		if slices.Contains(levels, k.effort) && (k.scope.target.Foreground.Provider == "Codex" || k.effort != k.offers.effort.Current) {
-			panel.hint = "enter apply · esc close"
+		if k.base != "" && !slices.Contains(models, k.base) {
+			models = append([]string{k.base}, models...)
 		}
-	case !movable:
-		add("no model changes offered")
+		strip := line{model[0]}
+		var picked span
+		for _, name := range models {
+			part := span{text: displaytext.SingleLine(name), role: quietRole}
+			if name == k.model {
+				part.text, part.role, part.bold = "‹ "+part.text+" ›", goldRole, true
+				picked = part
+			}
+			if len(strip) > 1 {
+				strip = append(strip, span{text: "   "})
+			}
+			strip = append(strip, part)
+		}
+		model = strip
+		if strip.width() > width && picked.text != "" {
+			i := max(0, slices.Index(models, k.model))
+			label := displaytext.SingleLine(k.model)
+			room := width - ansi.StringWidth(model[0].text)
+			if room < 5 {
+				model[0].text, room = "model ", width-6
+			}
+			if room < ansi.StringWidth(picked.text) {
+				picked.text = "‹" + ansi.Truncate(label, room-2, "…") + "›"
+			}
+			model = line{model[0], picked}
+			for _, name := range models[i+1:] {
+				part := "   " + displaytext.SingleLine(name)
+				if model.width()+ansi.StringWidth(part) > width {
+					break
+				}
+				model = append(model, span{text: part, role: quietRole})
+			}
+		}
+	}
+	effort := line{{text: "  effort  ", role: quietRole}}
+	was := ""
+	var keys []string
+	switch {
+	case k.receipt != nil:
+		status := defaultLabel(k.status, "checking result…")
+		if k.stale {
+			status += " · original writer " + k.scope.target.Profile
+		}
+		effort = append(effort, span{text: displaytext.SingleLine(status), role: quietRole})
+		if k.receipt == p.local.WorkReceipt {
+			keys = append(keys, "r check result")
+		}
+	case k.stale || k.waiting:
+		effort = append(effort, span{text: displaytext.SingleLine(k.status), role: quietRole})
+		if p.local.Switch != nil {
+			keys = append(keys, "p check provider handoff")
+		}
 	default:
-		add("effort unavailable")
+		if offer := p.modelChange(models, levels); offer != nil {
+			label := "enter apply"
+			if offer.Operation == "model.set" {
+				label += " model"
+			}
+			keys = append(keys, label)
+		}
+		if movable {
+			keys = append(keys, "←→ model")
+		}
+		switch {
+		case k.scope.target.Foreground.Provider == "Claude" && k.model != k.base:
+			effort = append(effort, span{text: "effort after model change", role: quietRole})
+		case len(levels) == 0:
+			effort = append(effort, span{text: "effort unavailable", role: quietRole})
+		default:
+			if effort.width()+len(levels) > width {
+				effort = nil
+			}
+			pick := slices.Index(levels, k.effort)
+			bars := []rune("▁▂▃▄▅▆▇█")
+			for i := range levels {
+				role := quietRole
+				if i <= pick {
+					role = goldRole
+				}
+				bar := (8*(i+1)+len(levels)-1)/len(levels) - 1
+				effort = append(effort, span{text: string(bars[bar]), role: role})
+			}
+			if k.effort != "" {
+				effort = append(effort, span{text: "  " + displaytext.SingleLine(k.effort), bold: true})
+			}
+			if current := p.latest.Effort; current != "" && current != k.effort {
+				was = "was " + current
+			}
+			if k.statusFailed && k.status != "" {
+				effort = append(effort, span{text: " · " + displaytext.SingleLine(k.status), role: emberRole})
+			}
+			keys = append(keys, "↑↓ effort")
+		}
+		if p.local.Switch != nil {
+			keys = append(keys, "p check provider handoff")
+		} else if len(p.switchOptions()) != 0 {
+			keys = append(keys, "p provider…")
+		}
 	}
-	if p.local.Switch != nil {
-		add("p  check provider handoff")
-	} else if len(p.switchOptions()) > 0 {
-		add("p  change provider…")
+	keys = append(keys, "esc close")
+	for len(keys) > 2 && ansi.StringWidth(strings.Join(keys, " · ")) > width {
+		keys = append(keys[:len(keys)-2], keys[len(keys)-1])
 	}
-	return panel
+	if len(keys) == 2 && ansi.StringWidth(strings.Join(keys, " · ")) > width {
+		keys = keys[:1]
+	}
+	if ansi.StringWidth(was)+effort.width()+1 > width {
+		was = ""
+	}
+	return [3]line{model, frameLine(effort, was, width), keyWords(strings.Join(keys, " · "))}
 }

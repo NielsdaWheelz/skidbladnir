@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (p *passageView) accept(r passageRead) tea.Cmd {
@@ -59,7 +60,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			return nil
 		}
 		p.work.limits = ConversationUsageLines(*profile, p.browser.now)
-		if profile.State == api.QuotaReady && strings.EqualFold(api.TrimPromptText(p.plainComposerText()), "/usage-limits") {
+		if command, _ := p.draftCommand(p.composerDraft()); profile.State == api.QuotaReady && command == commandUsage {
 			words, _ := p.editorText()
 			return p.changeEditor(0, passageDraftSize(*words), nil)
 		}
@@ -128,6 +129,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	switch r.kind {
 	case passageLatest:
 		previous, next := p.latest, &r.page
+		wasCurrent := p.workCurrent
 		p.workCurrent = next.Target != nil && next.Epoch != "" && next.Session == p.ref.SessionRef() &&
 			next.Target.Session == next.Session && next.Target.PaneID == p.ref.PaneID
 		sameLive := p.workCurrent && previous.Target != nil && *next.Target == *previous.Target
@@ -135,6 +137,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			next.Target == nil && previous.Target == nil && next.Activity == "offline" && previous.Activity == "offline"
 		same := (sameLive || samePane) && next.Conversation != nil && previous.Conversation != nil &&
 			*next.Conversation == *previous.Conversation && next.Epoch != "" && next.Epoch == previous.Epoch
+		previousOffer := previous.ResumeCompaction
+		if !same || !wasCurrent {
+			previousOffer = nil
+		}
 		if next.Unchanged || next.RetainBlocks != nil || next.BaseRevision != "" {
 			valid := same && r.req.Since != "" && r.req.Since == previous.Revision
 			switch {
@@ -146,6 +152,8 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.latest.Turns, p.latest.Clock = next.Turns, next.Clock
 				p.latest.RecalledNotes = next.RecalledNotes
 				p.latest.PromptSuggestion = next.PromptSuggestion
+				p.latest.ResumeCompaction = next.ResumeCompaction
+				p.observeCompaction(previousOffer)
 				p.latest.Capabilities = next.Capabilities
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
 				p.latest.ReadRevision = next.ReadRevision
@@ -199,6 +207,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		p.recheckDiff()
 		p.observeEditor(r.page.Editor)
 		p.receiveWorktreeDraft(&r.page)
+		p.observeCompaction(previousOffer)
 		var bindings tea.Cmd
 		if p.visible() && p.follow && !p.drag {
 			p.showPage(r.page, true)
@@ -224,16 +233,18 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 					}
 					*positions[k] = transcriptPos{i, pos.place, pos.offset}
 				}
-				if keep && old.anchor != old.caret {
-					keep = p.book.selectedText() == old.selectedText()
+				if keep {
+					before, after := old.entries[old.top.block].turn, p.book.entries[p.book.top.block].turn
+					if before.live && !after.live && old.turnDepth(before) >= depthWork {
+						p.book.folds[after.key] = old.turnDepth(before)
+					}
+					if old.anchor != old.caret {
+						p.regionRows()
+						keep = p.book.selectedText() == old.selectedText()
+					}
 				}
 				if !keep {
 					p.window, p.book = oldWindow, old
-				} else {
-					before, after := old.entries[old.top.block], p.book.entries[p.book.top.block]
-					if !before.over && after.over {
-						p.book.folds[p.book.page.Blocks[after.stretch].ID] = true
-					}
 				}
 			}
 		}
@@ -317,14 +328,15 @@ func (p *passageView) showPage(page api.ReviewPage, atEnd bool) {
 	old := p.book
 	p.window = page
 	page = capturedPage(page).page
-	b := transcriptBook{page: page, entries: entries(page), cache: make(map[string]blockLayout), folds: old.folds, bodies: old.bodies}
+	b := transcriptBook{page: page, entries: entries(page), cache: make(map[layoutKey]blockLayout), depth: old.depth, folds: old.folds, bodies: old.bodies}
 	if b.folds == nil || p.book.page.Epoch != page.Epoch || p.book.page.WorkID != page.WorkID {
-		b.folds = make(map[string]bool)
-		b.bodies = make(map[string]bool)
+		b.folds = make(map[ledgerTurnKey]ledgerDepth)
+		b.bodies = make(map[stepKey]bool)
 	}
 	for _, block := range page.Blocks {
-		if c, ok := old.cache[block.ID]; ok {
-			b.cache[block.ID] = c
+		key := blockLayoutKey(block)
+		if c, ok := old.cache[key]; ok {
+			b.cache[key] = c
 		}
 	}
 	p.book = b
@@ -366,13 +378,9 @@ func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
 	for i := range picked {
 		b := &p.book
 		e := b.entries[i]
-		if e.work {
-			b.folds[b.page.Blocks[e.stretch].ID] = true
-		}
+		b.folds[e.turn.key] = depthWork
 		if e.step != nil {
-			b.bodies[e.step.ID] = true
-		} else if b.page.Blocks[i].Source.Kind == "pane-output" {
-			b.bodies[b.page.Blocks[i].ID] = true
+			b.bodies[e.step.key] = true
 		}
 	}
 	p.book.laid = nil
@@ -433,6 +441,10 @@ func (p *passageView) sealSelection(toDraft bool) tea.Cmd {
 	total := 0
 	for selected := range p.book.selected {
 		block := p.book.page.Blocks[selected.block]
+		if block.Source.DisplayOnly || block.Source.ExportOnly {
+			p.fail("this ledger row does not travel")
+			return nil
+		}
 		if !block.Sealed || block.Source.Kind != "item" {
 			p.fail("wait for the reply to finish")
 			return nil
@@ -509,17 +521,6 @@ func (p *passageView) scroll(delta int) tea.Cmd {
 		}
 	}
 	index := max(0, min(len(area)-1, next))
-	for area[index].spacer && delta != 0 {
-		if delta > 0 && index+1 < len(area) {
-			index++
-			continue
-		}
-		if delta < 0 && index > 0 {
-			index--
-			continue
-		}
-		break
-	}
 	p.book.top = area[index].pos()
 	p.follow = delta > 0 && next >= len(area)-1 && p.window.NewerCursor == "" && p.reveal == nil
 	return nil
@@ -583,16 +584,12 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		p.drag = true
 		p.save = m.Mod&tea.ModAlt != 0
 		row := p.rows[m.Y-p.startY]
-		if row.spacer {
-			p.drag = false
-			return nil
-		}
-		p.dragStart = p.regionAt(row, m.X-p.startX-2)
+		p.dragStart = p.regionAt(row, m.X-p.startX-ledgerMargin)
 	case tea.MouseMotionMsg:
 		if p.drag && len(p.rows) != 0 {
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
 			p.book.verified = nil
-			p.book.anchor, p.book.caret = p.dragStart, p.regionAt(row, m.X-p.startX-2)
+			p.book.anchor, p.book.caret = p.dragStart, p.regionAt(row, m.X-p.startX-ledgerMargin)
 		}
 	case tea.MouseReleaseMsg:
 		if pressed := p.pressedRead; pressed.key != "" {
@@ -619,6 +616,15 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				if p.previous != nil && p.previous == pressed.history {
 					return p.back()
 				}
+			case pointerPassageModel:
+				if p.modelScope() == pressed.target.modelScope {
+					return p.openModel()
+				}
+			case pointerUsePrompt:
+				if p.promptHit.text.RunID == pressed.target.value {
+					cmd, _ := p.takePrompt(false)
+					return cmd
+				}
 			case pointerAttachPasted:
 				if pressed.target.paste != nil && pressed.target.paste == p.currentPastedFiles() {
 					p.openAttachmentPicker()
@@ -634,7 +640,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				return nil
 			}
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
-			end := p.regionAt(row, m.X-p.startX-2)
+			end := p.regionAt(row, m.X-p.startX-ledgerMargin)
 			if end == p.dragStart {
 				p.book.anchor, p.book.verified, p.copy = p.book.caret, nil, ""
 				return nil
@@ -656,11 +662,12 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 type passagePlace uint8
 
 const (
-	changesPlace passagePlace = iota
+	unplacedPlace passagePlace = iota
 	foldPlace
+	changesPlace
 	linePlace
+	captionPlace
 	bytesPlace
-	requestPlace
 )
 
 type transcriptPos struct {
@@ -674,38 +681,48 @@ func compareTranscript(a, b transcriptPos) int {
 }
 
 type transcriptRow struct {
-	question *api.ReviewInteraction
-	activity passageActivity
-	at       transcriptPos
-	body     setRow
-	head     line
-	outcome  string
-	spacer   bool
-	strip    bool
-	diff     byte
+	at      transcriptPos
+	body    setRow
+	head    line
+	outcome string
+	number  string
+	indent  int
+	strip   bool
+	diff    byte
 }
 
 func (r transcriptRow) pos() transcriptPos { return r.at }
 
 type blockLayout struct {
-	text         string
-	start, width int
-	body         api.ReviewByteRange
-	lines        []setLine
-	rows         []setRow
+	text    string
+	width   int
+	preview int
+	body    api.ReviewByteRange
+	lines   []setLine
+	rows    []setRow
 }
+
+type layoutKey struct {
+	source api.ReviewSource
+	id     string
+	start  int
+}
+
+func blockLayoutKey(b api.ReviewBlock) layoutKey { return layoutKey{b.Source, b.ID, b.StartByte} }
+
 type transcriptBook struct {
 	page               api.ReviewPage
 	entries            []entry
 	anchor, caret, top transcriptPos
-	// Only explicit fold and body choices are stored. Defaults follow the stretch.
+	// Only overrides are stored. A turn otherwise follows the global or activity default.
 	verified map[int]blockSpan
-	folds    map[string]bool
-	bodies   map[string]bool
-	cache    map[string]blockLayout
+	depth    ledgerDepth
+	prefix   byte
+	folds    map[ledgerTurnKey]ledgerDepth
+	bodies   map[stepKey]bool
+	cache    map[layoutKey]blockLayout
 	laid     []transcriptRow
 	width    int
-	lips     bool
 	changes  bool
 }
 
@@ -751,11 +768,11 @@ func (b *transcriptBook) selected(yield func(blockSpan) bool) {
 			return true
 		}
 		block := b.page.Blocks[got.block]
-		got.start, got.end = expandSelection(b.cache[block.ID].lines, got.start, got.end)
+		got.start, got.end = expandSelection(b.cache[blockLayoutKey(block)].lines, got.start, got.end)
 		return yield(got)
 	}
 	for _, r := range b.laid {
-		if r.at.place != bytesPlace || r.spacer {
+		if r.at.place != bytesPlace {
 			continue
 		}
 		lo, hi := b.selectionRange(r.at.block)
@@ -795,16 +812,18 @@ func (b *transcriptBook) selectedText() string {
 
 // Parsed bytes and wrapped rows have a block's lifetime. A changed body
 // window or a same-length replacement cannot reuse the previous projection.
-func (b *transcriptBook) blockLayout(i, width int) blockLayout {
+// preview < 0 retains the last -preview source lines, not their wraps.
+func (b *transcriptBook) blockLayout(i, width, preview int) blockLayout {
 	block := b.page.Blocks[i]
 	var extent api.ReviewByteRange
 	if s := block.Step; s != nil && s.Body != nil {
 		extent = *s.Body
 	}
-	cached := b.cache[block.ID]
-	if cached.lines == nil || cached.text != block.VisibleText || cached.start != block.StartByte || cached.body != extent {
-		cached = blockLayout{text: block.VisibleText, start: block.StartByte, body: extent}
-		if block.Step == nil {
+	key := blockLayoutKey(block)
+	cached := b.cache[key]
+	if cached.lines == nil || cached.text != block.VisibleText || cached.body != extent {
+		cached = blockLayout{text: block.VisibleText, body: extent}
+		if b.entries[i].step == nil {
 			cached.lines = lines(block)
 		} else {
 			start := max(0, extent.StartByte-block.StartByte)
@@ -817,11 +836,29 @@ func (b *transcriptBook) blockLayout(i, width int) blockLayout {
 			}
 		}
 	}
-	if cached.width != width {
-		cached.width = width
-		cached.rows = rows(cached.lines, width)
+	if cached.width != width || cached.preview != preview {
+		cached.width, cached.preview = width, preview
+		shown := cached.lines
+		var before, after int
+		if preview < 0 {
+			if len(shown) > 1 && shown[len(shown)-1].runs[0].text == "" {
+				shown = shown[:len(shown)-1]
+			}
+			before = max(0, len(shown)+preview)
+			shown = shown[before:]
+		} else if preview > 0 && len(shown) > preview {
+			after = len(shown) - preview
+			shown = shown[:preview]
+		}
+		cached.rows = rows(shown, width)
+		if before != 0 {
+			cached.rows = slices.Insert(cached.rows, 0, setRow{runs: []setRun{markRun(fmt.Sprintf("… %d earlier lines", before))}})
+		}
+		if after != 0 {
+			cached.rows = append(cached.rows, setRow{runs: []setRun{markRun(fmt.Sprintf("… %d more lines", after))}})
+		}
 	}
-	b.cache[block.ID] = cached
+	b.cache[key] = cached
 	return cached
 }
 
@@ -885,112 +922,223 @@ func setDiffLines(block api.ReviewBlock, lines []setLine) {
 			}
 		}
 		if a != "" || z != "" {
-			row.runs = append([]setRun{markRun(fmt.Sprintf("%4s %4s %s", a, z, sign))}, row.runs...)
+			gutter := fmt.Sprintf("%4s %4s %s", a, z, sign)
+			row.tabBase = len(gutter)
+			if sign == "" {
+				row.tabBase++ // Hunk lines carry their own leading diff sign.
+			}
+			row.hang = row.tabBase
+			row.runs = append([]setRun{markRun(gutter)}, row.runs...)
 		}
 	}
 }
-func (b *transcriptBook) layout(width int, lips, changes bool) []transcriptRow {
-	width = max(1, width)
-	if b.laid != nil && b.width == width && b.lips == lips && b.changes == changes {
+func (b *transcriptBook) turnDepth(t *ledgerTurn) ledgerDepth {
+	if d := b.folds[t.key]; d != 0 {
+		return d
+	}
+	if b.depth != 0 {
+		return b.depth
+	}
+	if t.live {
+		return depthWork
+	}
+	return depthTalk
+}
+
+func (b *transcriptBook) layout(width int, changes bool) []transcriptRow {
+	width = min(100, max(1, width))
+	if b.laid != nil && b.width == width && b.changes == changes {
 		return b.laid
 	}
-	b.width, b.lips, b.changes = width, lips, changes
+	b.width, b.changes = width, changes
+	var longest int64
+	for _, e := range b.entries {
+		longest = max(longest, e.turn.millis)
+	}
+	unit := max(1, (longest+23)/24)
 	var all []transcriptRow
 	for i, e := range b.entries {
 		block := b.page.Blocks[i]
-		foldKey := b.page.Blocks[e.stretch].ID
-		open := b.folds[foldKey]
-		begin := len(all)
-		if changes && e.changes {
-			all = append(all, transcriptRow{at: transcriptPos{i, changesPlace, 0}, head: line{{text: turnChangesLabel, role: frostRole, under: ansi.UnderlineSingle}}})
+		if block.Unplaced && (i == 0 || !b.page.Blocks[i-1].Unplaced) {
+			all = append(all, transcriptRow{at: transcriptPos{i, unplacedPlace, 0},
+				head: line{{text: "unplaced · order unknown", role: faintRole}}})
 		}
-		if e.fold != "" {
+		d := b.turnDepth(e.turn)
+		turn := e.turn
+		if i == turn.header {
 			glyph := "▸ "
-			if open {
+			if d >= depthWork {
 				glyph = "▾ "
 			}
-			all = append(all, transcriptRow{at: transcriptPos{i, foldPlace, 0}, head: line{{text: glyph + e.fold, role: quietRole}}, outcome: e.detail})
-		}
-		hidden := e.work && e.over && !open
-		if !hidden {
-			pos := transcriptPos{i, linePlace, 0}
-			body := true
-			isPane := block.Source.Kind == "pane-output" && !block.Warning && block.Source.ItemKind != "warning" && block.Source.ItemKind != "error"
-			var showTail int
-			if s := e.step; s != nil {
-				var explicit bool
-				body, explicit = b.bodies[s.ID]
-				hasEdit := s.Verb == "edit" || s.Verb == "write"
-				if !explicit {
-					body = !e.over && hasEdit && (block.IsNativeEdit() || len(block.CodeFiles) > 0)
-					if e.state() == "failed" && s.Verb == "run" {
-						showTail = 5
-					} else if e.state() == "running" && s.Verb == "run" {
-						showTail = 3
-					}
-				}
-				// Repeat a call heading only when another call separated its result.
-				if i == s.first || (body || showTail > 0) && i > 0 && b.entries[i-1].step != s {
-					h, out := e.heading()
-					if s.lineCount > 0 {
-						glyph := "▸ "
-						if body {
-							glyph = "▾ "
-						}
-						h = append(line{{text: glyph, role: quietRole}}, h...)
-					}
-					all = append(all, transcriptRow{at: pos, head: h, outcome: out})
-				}
+			head := line{{text: glyph, role: quietRole}, {text: turn.author, bold: true}}
+			start, a := time.Parse(time.RFC3339Nano, turn.StartedAt)
+			end, z := time.Parse(time.RFC3339Nano, turn.EndedAt)
+			clock, c := time.Parse(time.RFC3339Nano, b.page.Clock)
+			label := "unknown time"
+			switch took := turn.Took; {
+			case took != nil && took.Millis >= 0 && took.Millis <= int64((1<<63-1)/time.Millisecond):
+				label = elapsedLabel(time.Duration(took.Millis) * time.Millisecond)
+			case a == nil && turn.live && c == nil && !clock.Before(start):
+				label = elapsedLabel(clock.Sub(start))
+			case a == nil && z == nil && !end.Before(start):
+				label = elapsedLabel(end.Sub(start))
 			}
-			if body || showTail > 0 {
-				layout := b.blockLayout(i, width)
-				list := layout.rows
-				if isPane && !b.bodies[block.ID] && len(list) > 0 {
-					list = list[:1]
-				}
-				if showTail > 0 {
-					list = list[max(0, len(list)-showTail):]
-				}
-				own := isStrip(block)
-				if own && lips {
-					all = append(all, transcriptRow{at: transcriptPos{i, bytesPlace, 0}, spacer: true, strip: true})
-				}
-				previous := 0
-				for _, set := range list {
-					start, end := set.bounds()
-					if start < 0 {
-						start = previous
+			if turn.live {
+				label = "working · " + label
+			} else if turn.State == "failed" || turn.State == "stopped" {
+				label = string(turn.State) + " · " + label
+			}
+			if d == depthOutline {
+				label += fmt.Sprintf(" · %d steps", turn.steps)
+			} else if turn.tally != "" {
+				label += " · " + turn.tally
+			}
+			head = append(head, span{text: " · " + label, role: quietRole})
+			if d == depthOutline {
+				var elapsed int64
+				head = append(head, span{text: "  "})
+				for _, f := range turn.ticks {
+					ink := quietRole
+					switch {
+					case f.RequestID != "":
+						ink = goldRole
+					case f.State == "failed":
+						ink = emberRole
+					case f.Verb == "think":
+						ink = faintRole
+					case f.Verb == "edit" || f.Verb == "write":
+						ink = mossRole
+					case f.Verb == "run":
+						ink = inkRole
+					}
+					if f.Took == nil {
+						head = append(head, span{text: "·", role: ink})
 					} else {
-						previous = end
+						cells := (elapsed+f.Took.Millis)/unit - elapsed/unit
+						head = append(head, span{text: strings.Repeat("▬", int(cells)), role: ink})
+						elapsed += f.Took.Millis
 					}
-					row := transcriptRow{at: transcriptPos{i, bytesPlace, max(0, start)}, body: set, strip: own}
-					if e.step != nil && (e.step.Verb == "edit" || e.step.Verb == "write") && start >= 0 {
-						for _, run := range set.runs {
-							if run.start < 0 {
-								continue
-							}
-							if run.role == mossRole {
-								row.diff = '+'
-							} else if run.role == emberRole {
-								row.diff = '-'
-							}
-							break
+				}
+			}
+			outcome := ""
+			if turn.changed {
+				outcome = fmt.Sprintf("+%d −%d", turn.added, turn.removed)
+			} else if d == depthOutline && !turn.live {
+				outcome = "no changes"
+			}
+			all = append(all, transcriptRow{at: transcriptPos{i, foldPlace, 0}, head: head, outcome: outcome})
+		}
+		if changes && e.changes && d >= depthWork {
+			all = append(all, transcriptRow{at: transcriptPos{i, changesPlace, 0}, head: line{{text: turnChangesLabel, role: frostRole}}, indent: 2})
+		}
+		var preview, indent int
+		outcome, number := "", ""
+		if f := e.step; f != nil {
+			if d < depthWork && !e.essential() {
+				continue
+			}
+			open, explicit := b.bodies[f.key]
+			if !explicit && f.hasBody {
+				switch {
+				case f.Verb == "run" && e.state() == "running":
+					open, preview = true, -3
+				case f.Verb == "run" && e.state() == "failed":
+					open, preview = true, -5
+				case turn.live && (f.Verb == "edit" || f.Verb == "write"):
+					open = true
+				case d == depthAll || e.state() == "failed" && (f.Verb == "call" || f.Verb == "sys"):
+					open, preview = true, 12
+				}
+			}
+			if i == f.first {
+				head, figure := e.heading()
+				sign := "  "
+				switch {
+				case f.RequestID != "":
+					sign = "? "
+				case open:
+					sign = "▾ "
+				case f.hasBody:
+					sign = "▸ "
+				}
+				all = append(all, transcriptRow{at: transcriptPos{i, linePlace, 0}, head: append(line{{text: sign, role: quietRole}}, head...), outcome: figure, indent: 2})
+				if open && head.width()+5+min(width/2, ansi.StringWidth(figure)) > width {
+					object := f.Object
+					if f.Verb == api.ReviewRun && block.Step.Input != nil {
+						input := block.Step.Input
+						lo, hi := input.StartByte-block.StartByte, input.EndByte-block.StartByte
+						if lo >= 0 && lo < hi && hi <= len(block.VisibleText) {
+							object = displaytext.SingleLine(block.VisibleText[lo:hi])
 						}
 					}
-					all = append(all, row)
-				}
-				if own && lips {
-					all = append(all, transcriptRow{at: transcriptPos{i, bytesPlace, len(block.VisibleText)}, spacer: true, strip: true})
+					for n, text := range wrapped(object, max(1, width-6)) {
+						all = append(all, transcriptRow{at: transcriptPos{i, captionPlace, n}, head: line{{text: text, role: faintRole}}, indent: 6})
+					}
 				}
 			}
-			if q := block.MessageQuestion; q != nil && !block.MoreInItem {
-				all = append(all, transcriptRow{at: transcriptPos{i, bytesPlace, len(block.VisibleText)}, question: q, head: line{{text: messageQuestionCardLabel(q), role: quietRole}}})
+			if !open {
+				continue
 			}
+			indent = 6
+		} else if isStrip(block) {
+			outcome = voiceFigure(block.Step)
+			if d == depthOutline {
+				preview = 1
+				if e.prompt != 0 {
+					number = strconv.Itoa(e.prompt) + " "
+					indent = len(number)
+				}
+			}
+		} else if reply(block) {
+			if d == depthOutline {
+				continue
+			}
+			indent = 2
+		} else {
+			continue
 		}
-		if begin > 0 && len(all) > begin {
-			adjacent := i > 0 && e.step != nil && e.step == b.entries[i-1].step
-			if !adjacent {
-				all = slices.Insert(all, begin, transcriptRow{at: all[begin].at, spacer: true})
+		room := max(1, width-indent)
+		if outcome != "" {
+			room = max(1, room-min(room/2, ansi.StringWidth(outcome))-1)
+		}
+		outline := isStrip(block) && d == depthOutline
+		if outline {
+			room = max(1, room-1)
+		}
+		list := b.blockLayout(i, room, preview).rows
+		if outline && len(list) > 1 {
+			list = []setRow{{runs: append(slices.Clone(list[0].runs), markRun("…"))}}
+		}
+		previous := 0
+		for j, set := range list {
+			start, end := set.bounds()
+			if start < 0 {
+				start = previous
+			} else {
+				previous = end
+			}
+			row := transcriptRow{at: transcriptPos{i, bytesPlace, max(0, start)}, body: set, strip: isStrip(block), indent: indent, number: number}
+			if j == 0 {
+				row.outcome = outcome
+			}
+			if f := e.step; f != nil && (f.Verb == "edit" || f.Verb == "write") {
+				for _, run := range set.runs {
+					if run.start < 0 {
+						continue
+					}
+					if run.role == mossRole {
+						row.diff = '+'
+					} else if run.role == emberRole {
+						row.diff = '-'
+					}
+					break
+				}
+			}
+			all = append(all, row)
+		}
+		if reply(block) && d >= depthWork && (i+1 == len(b.entries) || b.entries[i+1].turn != turn) {
+			if meta := turnMeta(turn); meta != "" {
+				all = append(all, transcriptRow{at: transcriptPos{i, bytesPlace, len(block.VisibleText)}, head: line{{text: meta, role: faintRole}}, indent: 2})
 			}
 		}
 	}
@@ -998,24 +1146,69 @@ func (b *transcriptBook) layout(width int, lips, changes bool) []transcriptRow {
 	return all
 }
 
+func voiceFigure(step *api.ReviewStep) string {
+	var words []string
+	if step != nil {
+		if step.Actor != nil {
+			if step.Actor.Kind == api.ReviewOwner {
+				words = append(words, "you")
+			} else if step.Actor.Name != "" {
+				words = append(words, displaytext.SingleLine(step.Actor.Name))
+			}
+			if step.Actor.Device != "" {
+				words = append(words, displaytext.SingleLine(step.Actor.Device))
+			}
+		}
+		if step.At != nil {
+			if at, err := time.Parse(time.RFC3339Nano, step.At.Value); err == nil {
+				return strings.Join(append(words, at.Local().Format("15:04")), " · ")
+			}
+		}
+	}
+	return strings.Join(append(words, "unknown time"), " · ")
+}
+
+func turnMeta(t *ledgerTurn) string {
+	var words []string
+	for _, label := range []string{t.Model, t.Effort} {
+		if label != "" {
+			words = append(words, displaytext.SingleLine(label))
+		}
+	}
+	if u := t.Usage; u != nil {
+		if u.Input != nil {
+			words = append(words, fmt.Sprintf("%d in", *u.Input))
+		}
+		if u.Output != nil {
+			words = append(words, fmt.Sprintf("%d out", *u.Output))
+		}
+		if u.ContextPercent != nil {
+			words = append(words, fmt.Sprintf("%d%% context", *u.ContextPercent))
+		}
+	}
+	start, a := time.Parse(time.RFC3339Nano, t.StartedAt)
+	end, z := time.Parse(time.RFC3339Nano, t.EndedAt)
+	if a == nil && z == nil {
+		words = append(words, start.Local().Format("15:04")+"–"+end.Local().Format("15:04"))
+	}
+	return strings.Join(words, " · ")
+}
+
 func (p *passageView) regionRows() []transcriptRow {
 	changes := p.canReadDiff("edits") && p.window.Epoch == p.latest.Epoch && p.window.Conversation != nil &&
-		*p.window.Conversation == *p.latest.Conversation
-	return p.inlineRequests(p.book.layout(max(1, p.textW-4), p.height >= 24 && p.ground != nil && p.ground.raise != nil, changes))
+		p.latest.Conversation != nil && *p.window.Conversation == *p.latest.Conversation
+	return p.book.layout(max(1, p.textW-p.ledgerSideWidth()-ledgerMargin-2), changes)
 }
+
 func regionIndex(rows []transcriptRow, at transcriptPos) int {
-	i := sort.Search(len(rows), func(i int) bool { return compareTranscript(rows[i].at, at) > 0 }) - 1
-	i = max(0, i)
-	for i > 0 && rows[i].spacer {
-		i--
-	}
-	return i
+	return max(0, sort.Search(len(rows), func(i int) bool { return compareTranscript(rows[i].at, at) > 0 })-1)
 }
 func (p *passageView) regionAt(r transcriptRow, x int) transcriptPos {
 	pos := r.at
-	if r.spacer || pos.place != bytesPlace {
+	if pos.place != bytesPlace {
 		return pos
 	}
+	x -= r.indent
 	a, z := r.body.bounds()
 	if a < 0 {
 		return pos
@@ -1035,40 +1228,59 @@ func (p *passageView) regionAt(r transcriptRow, x int) transcriptPos {
 	return pos
 }
 func (p *passageView) toggleEntry(pos transcriptPos) bool {
-	if pos.block < 0 || pos.block >= len(p.book.entries) {
+	b := &p.book
+	if pos.block < 0 || pos.block >= len(b.entries) {
 		return false
 	}
-	b := &p.book
 	e := b.entries[pos.block]
-	block := b.page.Blocks[pos.block]
 	switch pos.place {
 	case foldPlace:
-		if e.fold == "" {
+		if pos.block != e.turn.header {
 			return false
 		}
-		key := b.page.Blocks[e.stretch].ID
-		b.folds[key] = !b.folds[key]
-	case bytesPlace:
-		if block.Source.Kind != "pane-output" || pos.offset > len(strings.SplitN(block.VisibleText, "\n", 2)[0]) {
-			return false
+		depth := depthWork
+		if b.turnDepth(e.turn) >= depthWork {
+			depth = depthTalk
 		}
-		b.bodies[block.ID] = !b.bodies[block.ID]
+		b.folds[e.turn.key] = depth
 	case linePlace:
-		if e.step == nil {
+		f := e.step
+		if f == nil || !f.hasBody {
 			return false
 		}
-		key := e.step.ID
-		open, ok := b.bodies[key]
-		if !ok {
-			open = !e.over && (e.step.Verb == "edit" || e.step.Verb == "write") && (block.IsNativeEdit() || len(block.CodeFiles) > 0)
+		open, explicit := b.bodies[f.key]
+		if !explicit {
+			open = e.turn.live && (f.Verb == "edit" || f.Verb == "write") || b.turnDepth(e.turn) == depthAll ||
+				f.Verb == "run" && e.state() == "running" || e.state() == "failed" && (f.Verb == "run" || f.Verb == "call" || f.Verb == "sys")
 		}
-		b.bodies[key] = !open
+		b.bodies[f.key] = !open
 	default:
 		return false
 	}
-	b.laid = nil
+	p.reflowLedger(pos, false)
 	return true
 }
+
+func (p *passageView) reflowLedger(at transcriptPos, chooseNearest bool) {
+	b := &p.book
+	// The old paint is still the geometry of the key the person pressed.
+	y := regionIndex(p.rows, at)
+	b.laid = nil
+	area := p.regionRows()
+	if len(area) == 0 {
+		return
+	}
+	i := regionIndex(area, at)
+	if chooseNearest {
+		if b.depth == depthOutline && at.block >= 0 && at.block < len(b.page.Blocks) && reply(b.page.Blocks[at.block]) {
+			i = regionIndex(area, transcriptPos{b.entries[at.block].turn.header, foldPlace, 0})
+		}
+		at = area[i].at
+	}
+	b.anchor, b.caret, b.top, b.verified = at, at, area[max(0, i-y)].at, nil
+	p.follow, p.copy = false, ""
+}
+
 func (p *passageView) adjacent(pos transcriptPos, dir int) transcriptPos {
 	area := p.regionRows()
 	if len(area) == 0 {
@@ -1076,9 +1288,6 @@ func (p *passageView) adjacent(pos transcriptPos, dir int) transcriptPos {
 	}
 	for i := regionIndex(area, pos); i >= 0 && i < len(area); i += dir {
 		r := area[i]
-		if r.spacer {
-			continue
-		}
 		if r.at.place != bytesPlace {
 			if compareTranscript(r.at, pos)*dir > 0 {
 				return r.at
@@ -1101,7 +1310,7 @@ func (p *passageView) adjacent(pos transcriptPos, dir int) transcriptPos {
 			return candidate
 		}
 		// The last selectable cell has an exclusive end for shift-right at EOF.
-		if dir > 0 && (i+1 == len(area) || area[i+1].at.block != r.at.block || area[i+1].spacer) {
+		if dir > 0 && (i+1 == len(area) || area[i+1].at.block != r.at.block) {
 			_, end := r.body.bounds()
 			if end > pos.offset && r.at.block == pos.block {
 				return transcriptPos{r.at.block, bytesPlace, end}
@@ -1115,36 +1324,62 @@ func (p *passageView) moveCaret(key string) {
 	if len(area) == 0 {
 		return
 	}
-	p.book.verified = nil
-	pos := p.book.caret
+	b := &p.book
 	plain := strings.TrimPrefix(key, "shift+")
+	selecting := plain != key
 	dir := 1
 	if plain == "up" || plain == "left" {
 		dir = -1
 	}
-	if plain == "up" || plain == "down" {
+	pos := b.caret
+	if selecting && pos.place != bytesPlace {
+		for i := regionIndex(area, pos); i < len(area) && area[i].at.block == pos.block; i++ {
+			r := area[i]
+			if lo, _ := r.body.bounds(); r.at.place == bytesPlace && lo >= 0 {
+				pos = r.at
+				b.anchor = pos
+				break
+			}
+		}
+		if pos.place != bytesPlace {
+			return
+		}
+	}
+	switch {
+	case plain == "up" || plain == "down":
 		for i := regionIndex(area, pos) + dir; i >= 0 && i < len(area); i += dir {
 			r := area[i]
-			if first, _ := r.body.bounds(); !r.spacer && (r.at.place != bytesPlace || first >= 0) {
+			if selecting && r.at.block != pos.block {
+				break
+			}
+			if first, _ := r.body.bounds(); r.at.place != bytesPlace || first >= 0 {
 				pos = r.at
 				break
 			}
 		}
-	} else {
-		pos = p.adjacent(pos, dir)
+	case selecting:
+		next := p.adjacent(pos, dir)
+		if next.block == pos.block && next.place == bytesPlace {
+			pos = next
+		}
+	default:
+		return
 	}
 	p.follow = false
-	p.book.caret = pos
-	if len(p.rows) == 0 || compareTranscript(pos, p.rows[0].at) < 0 {
-		p.book.top = pos
-	} else if regionIndex(area, pos) > regionIndex(area, p.rows[len(p.rows)-1].at) {
-		p.book.top = area[max(0, regionIndex(area, pos)-len(p.rows)+1)].at
+	b.caret, b.verified = pos, nil
+	if len(p.rows) > 0 {
+		top := regionIndex(area, p.rows[0].at)
+		at := regionIndex(area, pos)
+		b.top = area[min(at, max(top, at-len(p.rows)+1))].at
+	} else {
+		b.top = pos
 	}
-	if key == plain {
-		p.book.anchor = pos
+	if !selecting {
+		b.anchor = pos
 	}
-	p.copy = p.book.selectedText()
+	p.copy = b.selectedText()
 }
+
 func (p *passageView) liveStep() string {
 	current := p.book.entries
 	if p.window.Revision != p.latest.Revision || p.window.WorkID != "" {
@@ -1152,37 +1387,16 @@ func (p *passageView) liveStep() string {
 	}
 	for i := len(current) - 1; i >= 0; i-- {
 		e := current[i]
-		if !e.over && e.step != nil && e.state() == "running" {
-			return strings.TrimSpace(e.step.Verb + " " + e.step.Object)
+		if e.step != nil && e.state() == "running" {
+			return strings.TrimSpace(string(e.step.Verb) + " " + e.step.Object)
 		}
 	}
 	return "working"
 }
-func (p *passageView) pinnedPrompt(height int) string {
-	if height < 1 {
-		return ""
-	}
-	area := p.regionRows()
-	if len(area) == 0 {
-		return ""
-	}
-	i := regionIndex(area, p.book.top)
-	if p.follow {
-		i = max(0, len(area)-height)
-	}
-	e := p.book.entries[area[i].at.block]
-	if area[i].at.block == e.stretch && (i == 0 || !area[i-1].strip || area[i-1].at.block != e.stretch) {
-		return ""
-	}
-	block := p.book.page.Blocks[e.stretch]
-	if !isStrip(block) {
-		return ""
-	}
-	first, _, _ := strings.Cut(block.VisibleText, "\n")
-	return displaytext.SingleLine(first)
-}
 
-func (p *passageView) paintRegion(height int, place func(int, int, int, string)) {
+const ledgerMargin = 4
+
+func (p *passageView) paintRegion(height int, ownsKeys bool, place func(int, int, int, string)) {
 	area := p.regionRows()
 	if len(area) == 0 || height <= 0 {
 		return
@@ -1196,40 +1410,22 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 		p.book.top = area[top].at
 	}
 	p.revealMessage = false
-	if p.answer != nil {
-		if at := slices.IndexFunc(area, func(r transcriptRow) bool {
-			a := r.activity
-			return a.request != nil && a.request.ID == p.answer.ID && a.target == p.answerTarget && a.epoch == p.answerEpoch
-		}); at >= 0 && (at < top || at >= top+height) {
-			top = max(0, at-height/3)
-		}
+	p.rows = area[top:min(top+height, len(area))]
+	width := p.textW - p.ledgerSideWidth()
+	cursor := -1
+	if ownsKeys && p.focus == passageConversation {
+		cursor = regionIndex(area, p.book.caret)
 	}
-	end := min(top+height, len(area))
-	// Keep a clipped strip out of a followed frame; its pinned first line
-	// supplies the context. A very long prompt still shows its own tail.
-	if p.follow && p.height >= 24 && p.ground.raise != nil && top > 0 && area[top].strip && area[top-1].strip {
-		i := top
-		for i < end && (area[i].strip || area[i].spacer) {
-			i++
-		}
-		if i < end {
-			top = i
-		}
-	}
-	p.rows = area[top:end]
 	for j, row := range p.rows {
-		i := row.at.block
-		y := p.startY + j
-		if row.activity.kind != "" {
-			if p.answer == nil && p.waiting == nil && p.commandsMenu == nil && !p.modelOpen() {
-				p.recordActivity(y, row.activity)
-			}
-			full := append(line{{text: "  "}}, row.head...)
-			place(p.startX, y, p.textW, p.ground.renderLine(full.filled(p.ground.ask, p.textW)))
-			continue
+		i, y := row.at.block, p.startY+j
+		lip := " "
+		if top+j == cursor {
+			lip = "▌"
 		}
 		block := p.book.page.Blocks[i]
-		if !p.blurred && p.window.WorkID == "" && row.at.place == bytesPlace && !row.spacer && len(row.body.runs) > 0 {
+		e := p.book.entries[i]
+		hasText := row.at.place == bytesPlace && len(row.body.runs) > 0
+		if !p.blurred && p.window.WorkID == "" && hasText {
 			if p.follow {
 				p.readPainted = p.window.ReadRevision
 			}
@@ -1238,88 +1434,32 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 			}
 		}
 		var bg color.Color
-		var margin = "  "
-		var content line
-		if !row.spacer {
-			switch row.at.place {
-			case changesPlace:
-				p.addReadingButton("t", i, p.startX+2, y, min(p.textW-2, ansi.StringWidth(turnChangesLabel)))
-			case foldPlace:
-				p.addReadingButton("fold", i, p.startX, y, p.textW)
-			case linePlace:
-				if step := p.book.entries[i].step; step != nil && step.lineCount > 0 {
-					p.addReadingButton("step", i, p.startX, y, p.textW)
-				}
-			case bytesPlace:
-				if block.Source.Kind == "pane-output" && row.at.offset == 0 && len(p.book.cache[block.ID].rows) > 1 {
-					margin = "▸ "
-					if p.book.bodies[block.ID] {
-						margin = "▾ "
-					}
-					p.addReadingButton("output", i, p.startX, y, 2)
-				}
-			}
-		}
+		full := line{{text: lip, role: goldRole}, {text: " "}}
+		mark := span{text: "  "}
+		own := row.strip && block.Step != nil && block.Step.Actor != nil && block.Step.Actor.Kind == api.ReviewOwner
 		if row.strip {
 			bg = p.ground.raise
+			if row.at.offset == 0 {
+				mark = span{text: "› ", role: quietRole}
+				if own {
+					mark.role, mark.bold = goldRole, true
+				}
+			}
+		} else if row.diff == '+' {
+			bg = p.ground.add
 		}
-		switch {
-		case row.spacer:
-			if row.strip {
-				place(p.startX, y, p.textW, p.ground.lip(p.textW, bg, row.at.offset == 0))
-				continue
-			}
-		case row.at.place != bytesPlace || len(row.head) > 0:
-			content = frameLine(row.head, row.outcome, p.book.width)
-			if p.focus == passageConversation && p.book.anchor == p.book.caret && p.book.caret == row.at {
-				for k := range content {
-					content[k].under = ansi.UnderlineSingle
-				}
-			}
-			if row.outcome != "" && len(content) > 0 {
-				last := &content[len(content)-1]
-				if e := p.book.entries[i]; row.at.place == linePlace && e.step != nil && e.state() == "failed" {
-					last.role = emberRole
-				}
-				if at := strings.LastIndex(last.text, "+"); at >= 0 {
-					prefix, plusMinus := last.text[:at], last.text[at:]
-					if plus, minus, ok := strings.Cut(plusMinus, " −"); ok {
-						last.text = prefix
-						content = append(content, span{text: plus, role: mossRole}, span{text: " −" + minus, role: emberRole})
-					}
-				}
-			}
-		default:
+		full = append(full, span{text: row.number, role: faintRole}, mark, span{text: strings.Repeat(" ", row.indent-len(row.number))})
+		content := row.head
+		if hasText {
 			a, z := p.book.selectionRange(i)
-			if p.focus == passageConversation && p.book.anchor == p.book.caret && p.book.caret.block == i && p.book.caret.place == bytesPlace {
-				pos := p.book.caret.offset
-				row.body.cells(func(_, _, at, end int, _ span) bool {
-					if at == pos {
-						a, z = at, end
-						return false
-					}
-					return at <= pos
-				})
-			}
 			content = row.body.cut(a, z)
-			if row.strip && row.at.offset == 0 && len(row.body.runs) > 0 {
-				margin = "› "
-			}
-			if block.Warning || block.Source.ItemKind == "error" || block.Source.ItemKind == "warning" {
-				margin = "! "
-				for k := range content {
-					content[k].role = emberRole
-				}
-			} else if !row.strip && !reply(block) {
-				if row.diff == '+' {
-					bg = p.ground.add
-				} else if row.diff == '-' {
-					bg = p.ground.del
-				} else {
-					for k := range content {
-						if content[k].role == inkRole {
-							content[k].role = faintRole
-						}
+			for k := range content {
+				if own {
+					content[k].bold = true
+				} else if e.step != nil {
+					content[k].italic = e.step.Verb == "think"
+					if content[k].role == inkRole {
+						content[k].role = faintRole
 					}
 				}
 			}
@@ -1328,12 +1468,13 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 				content = nil
 				row.body.cells(func(x, w, start, end int, s span) bool {
 					s.inverse = start >= 0 && start >= a && start < z
+					s.bold = own
 					for k, offset := range binding.Markers {
 						first := offset - block.StartByte
 						label := fmt.Sprintf("[%d]", k+1)
 						if first >= 0 && first+len(label) <= len(block.VisibleText) && start >= first && start < first+len(label) && block.VisibleText[first:first+len(label)] == label {
 							s.under = ansi.UnderlineSingle
-							p.chips = append(p.chips, passageChip{x: p.startX + 2 + x, y: y, width: w, citation: binding.Citations[k]})
+							p.chips = append(p.chips, passageChip{x: p.startX + ledgerMargin + row.indent + x, y: y, width: w, citation: binding.Citations[k]})
 							break
 						}
 					}
@@ -1342,7 +1483,25 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 				})
 			}
 		}
-		full := append(line{{text: margin, role: quietRole}}, content...)
-		place(p.startX, y, p.textW, p.ground.renderLine(full.filled(bg, p.textW)))
+		switch row.at.place {
+		case changesPlace:
+			p.addReadingButton("t", i, p.startX+ledgerMargin+row.indent, y, min(width-ledgerMargin-row.indent, ansi.StringWidth(turnChangesLabel)))
+		case foldPlace:
+			p.addReadingButton("fold", i, p.startX, y, width)
+		case linePlace:
+			if e.step != nil && e.step.RequestID != "" {
+				p.addReadingButton("request", i, p.startX, y, width)
+			} else if e.step != nil && e.step.hasBody {
+				p.addReadingButton("step", i, p.startX, y, width)
+			}
+		}
+		content = frameLine(content, row.outcome, max(1, p.book.width-row.indent))
+		if row.outcome != "" && len(content) > 0 {
+			if row.at.place == linePlace && e.step != nil && (e.state() == "failed" || e.step.RequestID != "") {
+				content[len(content)-1].role = emberRole
+			}
+		}
+		full = append(full, content...)
+		place(p.startX, y, width, p.ground.renderLine(full.filled(bg, width)))
 	}
 }

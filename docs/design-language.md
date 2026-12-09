@@ -529,7 +529,7 @@ second. the full path needs truecolor, both colours before that reply and
 default ink with at least 4.5:1 contrast on both fills. all other cases use plain.
 
 raise mixes seven percent default ink into the ground. it fills the cursor row,
-open folds, the current view label and the author’s message strips. forge mixes ten percent gold into the ground for the composer. a ground darker than its ink uses the dark pigments below.
+open folds, the current view label, the composer and the author’s message strips. forge mixes ten percent gold into the ground for the active tab and new-session fold. a ground darker than its ink uses the dark pigments below.
 quiet takes the first one-percent step from raise toward ink with 4.5:1 contrast
 on both fills and at least half the default ink's contrast on raise. adjust
 each pigment toward white on dark ground, black on light ground, in one-percent
@@ -686,7 +686,9 @@ destination and status carries `starting…`. the first hint is `enter create`.
 
 ### managed conversation
 
-a prompt sits on raise and carries `›`. the reply uses one text column, with a maximum prose measure of 100 cells. completed work folds above the answer. failures remain visible. the forge strip grows with the draft. requests use an 11% ember tint. added and deleted lines use 17% moss and ember respectively. draw each optional surface only if its ink and roles clear 4.5:1. faint is the first one-percent step from raise toward ink with that contrast on raise, forge and the request surface. a terminal with modest contrast can give quiet and faint the same value.
+a transcript prompt sits on raise and carries `›`. the owner has a gold mark when known. the [ledger](managed-history.md) uses one measure of up to 100 cells for headings, figures and prose. a work row reads sign, verb, object, right-aligned figure. its opened body starts four cells in. running work, failures and requests remain visible at every depth. the transcript cursor is a gold `▌` only while history has the keys. requests lead with an ember `?` and use an 11% ember tint. added and deleted lines use 17% moss and ember respectively. draw each optional surface only if its ink and roles clear 4.5:1. faint is the first one-percent step from raise toward ink with that contrast on raise, forge and the request surface. a terminal with modest contrast can give quiet and faint the same value.
+
+the [composer](managed-composer.md) sits on raise. gold is a line, not a surface. a rail runs down the draft, and a 24-row stage earns a quiet lip. a steady terminal bar marks the insertion point while the editor has the keys. the address row names changing verbs and the verified model and effort. the keys row names the editor's fixed bindings. the account stays in the heading.
 
 the live row shows the step, elapsed time when known, and the available stop key. its clock and the usage band’s reveal are the terminal’s two moving readings. neither moves the transcript.
 

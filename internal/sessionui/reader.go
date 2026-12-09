@@ -173,7 +173,6 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 	}
 	m.cancelReaderOpen()
 	if m.chat() != p {
-		p.requestSeen = nil
 		m.hideReader()
 	}
 	m.tenant, m.listKeys = p, false
@@ -593,6 +592,10 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = event.view
 	case codeQuoteResult:
 		owner = m.managedViews[event.view.ref]
+	case ledgerOutputRead:
+		owner = event.view
+	case ledgerRawRead:
+		owner = event.view
 	case passageDetailRead:
 		owner = event.view
 	case passageAppClosed:

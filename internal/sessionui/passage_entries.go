@@ -2,13 +2,13 @@ package sessionui
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func elapsedLabel(d time.Duration) string {
@@ -18,88 +18,149 @@ func elapsedLabel(d time.Duration) string {
 		return fmt.Sprintf("%dh %02dm", s/3600, s/60%60)
 	case s >= 60:
 		return fmt.Sprintf("%dm %02ds", s/60, s%60)
+	case d > 0 && d < 10*time.Second && d%time.Second != 0:
+		return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.3f", d.Seconds()), "0"), ".") + "s"
 	default:
 		return fmt.Sprintf("%ds", s)
 	}
 }
 
-func mainBlock(b api.ReviewBlock) bool {
-	s := b.Source
-	return s.NativeThread == "" && (b.WorkID == "" || s.Provider == "codex" && b.WorkID == s.Turn)
-}
-func isStrip(b api.ReviewBlock) bool { return mainBlock(b) && b.Source.IsPrompt() }
-func reply(b api.ReviewBlock) bool {
-	return mainBlock(b) && b.Step == nil && (b.Source.IsReply() || b.Source.ItemKind == "plan" || b.Source.ItemKind == "proposed_plan")
-}
-
-// Only the native producer can identify bookkeeping; ordinary pane text is opaque.
-func progressRoot(b api.ReviewBlock) string {
-	if b.Warning || b.Source.NativeThread != "" {
-		return ""
-	}
-	switch {
-	case b.Source.Kind == "pane-output" && b.Source.Provider == "codex" && (b.ProgressKind == "usage" || b.ProgressKind == "diff"):
-		return b.WorkID
-	case b.Source.Kind == "item" && b.Source.Provider == "claude" && b.Source.ItemKind == "usage" && mainBlock(b):
-		return b.Source.Turn
-	}
-	return ""
-}
+func mainBlock(b api.ReviewBlock) bool { return b.Source.NativeThread == "" }
+func isStrip(b api.ReviewBlock) bool   { return b.Role == "prompt" }
+func reply(b api.ReviewBlock) bool     { return b.Role == "reply" }
 
 type stepFacts struct {
 	api.ReviewStep
-	first     int
-	files     []string
-	lineCount int
+	key     stepKey
+	first   int
+	files   []string
+	hasBody bool
 }
+
+type ledgerTurnKey struct {
+	origin api.ReviewConversation
+	id     string
+}
+
+type stepKey struct {
+	turn     ledgerTurnKey
+	work, id string
+	unplaced bool
+}
+
+type ledgerDepth uint8
+
+const (
+	depthOutline ledgerDepth = iota + 1
+	depthTalk
+	depthWork
+	depthAll
+)
+
+type ledgerTurn struct {
+	api.ReviewTurn
+	key                   ledgerTurnKey
+	header                int
+	steps                 int
+	added, removed        int
+	changed, live, active bool
+	tally, author         string
+	millis                int64
+	ticks                 []*stepFacts
+}
+
 type entry struct {
-	step                *stepFacts
-	stretch             int
-	over, work, changes bool
-	fold, detail        string
+	step    *stepFacts
+	turn    *ledgerTurn
+	prompt  int
+	changes bool
 }
 
-func phrase(n int, verb, noun string) string {
-	if n != 1 {
-		if strings.HasSuffix(noun, "search") {
-			noun += "es"
-		} else {
-			noun += "s"
-		}
+func (e entry) state() string {
+	if state := string(e.step.State); state != "" && (state != "running" || e.turn == nil || e.turn.live) {
+		return state
 	}
-	return fmt.Sprintf("%s %d %s", verb, n, noun)
+	return "unknown"
 }
 
-// Entries keep native order. Each call and its independently placed results
-// point to the same facts; body extents always belong to the individual block.
+func (e entry) essential() bool {
+	if e.step == nil {
+		return false
+	}
+	return e.step.RequestID != "" || e.state() == "running" || e.state() == "failed"
+}
+
 func entries(page api.ReviewPage) []entry {
-	blocks := page.Blocks
-	out := make([]entry, len(blocks))
-	steps := make(map[string]*stepFacts)
-	edited := make(map[api.ReviewWork]bool)
-	for i, b := range blocks {
-		if b.IsNativeEdit() {
-			if turn, ok := recordedTurn(page, b); ok && !edited[turn] {
-				out[i].changes = true
-				edited[turn] = true
-			}
+	out := make([]entry, len(page.Blocks))
+	steps := make(map[stepKey]*stepFacts)
+	turns := make(map[ledgerTurnKey]*ledgerTurn, len(page.Turns))
+	for _, turn := range page.Turns {
+		key := ledgerTurnKey{id: turn.ID}
+		if turn.Origin != nil {
+			key.origin = *turn.Origin
 		}
-		s := b.Step
-		if s == nil || s.ID == "" {
+		turns[key] = &ledgerTurn{ReviewTurn: turn, key: key, header: -1, live: turn.Origin == nil && turn.State == "running"}
+	}
+	workspace := strings.TrimSuffix(page.WorkspaceCWD, "/") + "/"
+	edited := make(map[api.ReviewWork]bool)
+	var chronological []*ledgerTurn
+	last := &ledgerTurn{header: -1}
+	prompts := 0
+	for i, b := range page.Blocks {
+		turn := last
+		if id := b.Source.Turn; id != "" && (page.WorkID != "" || mainBlock(b)) {
+			key := ledgerTurnKey{id: id}
+			if origin := b.Source.OriginThread; origin != "" {
+				key.origin = api.ReviewConversation{Provider: b.Source.Provider, Account: b.Source.Account, Thread: origin}
+			}
+			turn = turns[key]
+			if turn == nil {
+				turn = &ledgerTurn{key: key, header: -1, live: b.Source.OriginThread == "" && id == page.CurrentRoot}
+				turns[key] = turn
+			}
+			last = turn
+		}
+		out[i].turn = turn
+		if !turn.active {
+			turn.active = true
+			chronological = append(chronological, turn)
+		}
+		if isStrip(b) {
+			if !page.ClippedBefore && !page.OmittedBefore {
+				prompts++
+				out[i].prompt = prompts
+			}
 			continue
 		}
-		f := steps[s.ID]
-		if f == nil {
-			f = &stepFacts{ReviewStep: *s, first: i}
-			steps[s.ID] = f
+		if turn.header < 0 {
+			turn.header = i
 		}
-		if s.Verb != "" {
+		if reply(b) {
+			if b.Step != nil && b.Step.Actor != nil && b.Step.Actor.Name != "" {
+				turn.author = displaytext.SingleLine(b.Step.Actor.Name)
+			}
+			continue
+		}
+		s := b.Step
+		if s == nil {
+			continue
+		}
+		key := stepKey{turn.key, b.Source.NativeThread, s.ID, b.Unplaced}
+		f := steps[key]
+		if f == nil {
+			f = &stepFacts{ReviewStep: *s, key: key, first: i}
+			steps[key] = f
+			turn.ticks = append(turn.ticks, f)
+		}
+		// A result can identify its call without knowing the original verb or object.
+		genericResult := s.Verb == api.ReviewCall && f.Verb != "" && f.Verb != api.ReviewCall
+		if s.Verb != "" && !genericResult {
 			f.Verb = s.Verb
 		}
-		if s.Object != "" {
-			f.Object = s.Object
+		if s.Object != "" && !genericResult {
+			f.Object = displaytext.SingleLine(s.Object)
 			if page.WorkspaceCWD != "" && (f.Verb == "read" || f.Verb == "edit" || f.Verb == "write") {
-				f.Object = strings.TrimPrefix(f.Object, strings.TrimSuffix(page.WorkspaceCWD, "/")+"/")
+				f.Object = strings.TrimPrefix(f.Object, workspace)
 			}
 		}
 		if s.State != "" {
@@ -108,234 +169,133 @@ func entries(page api.ReviewPage) []entry {
 		if s.Exit != nil {
 			f.Exit = s.Exit
 		}
+		if s.Count != nil {
+			f.Count = s.Count
+		}
+		if s.Plan != nil {
+			f.Plan = s.Plan
+		}
+		if s.Took != nil {
+			f.Took = nil
+			if s.Took.Millis >= 0 && s.Took.Millis <= int64((1<<63-1)/time.Millisecond) {
+				f.Took = s.Took
+			}
+		}
 		if s.Added != nil {
 			f.Added = s.Added
 		}
 		if s.Removed != nil {
 			f.Removed = s.Removed
 		}
-		for _, path := range s.Paths {
+		if s.RequestID != "" {
+			f.RequestID = s.RequestID
+		}
+		if s.Child != "" {
+			f.Child = s.Child
+		}
+		for _, path := range slices.Concat(s.Paths, b.EditFiles) {
 			if !slices.Contains(f.files, path) {
 				f.files = append(f.files, path)
 			}
 		}
-		for _, path := range b.EditFiles {
-			if !slices.Contains(f.files, path) {
-				f.files = append(f.files, path)
-			}
-		}
-		for _, cf := range b.CodeFiles {
-			if cf.Path != "" && !slices.Contains(f.files, cf.Path) {
-				f.files = append(f.files, cf.Path)
-			}
-		}
-		if body := s.Body; body != nil && body.StartByte >= b.StartByte && body.EndByte > b.StartByte && body.EndByte <= b.StartByte+len(b.VisibleText) && body.EndByte > body.StartByte {
-			text := b.VisibleText[body.StartByte-b.StartByte : body.EndByte-b.StartByte]
-			f.lineCount += strings.Count(text, "\n")
-			if !strings.HasSuffix(text, "\n") {
-				f.lineCount++
-			}
-		}
+		f.hasBody = f.hasBody || s.Body != nil
 		out[i].step = f
-	}
-	turns := make(map[string]api.ReviewTurn)
-	for _, t := range page.Turns {
-		turns[t.ID] = t
-	}
-	// Pane progress may arrive after several native turns. Attach it by its
-	// native root, even when a newer user message is closer on screen.
-	type root struct{ provider, thread, turn string }
-	type fold struct {
-		first, header int
-	}
-	completed := make(map[root]fold)
-	for first := 0; first < len(blocks); {
-		end := first + 1
-		for end < len(blocks) && !isStrip(blocks[end]) {
-			end++
-		}
-		turn, found := turns[blocks[first].Source.Turn]
-		over := end < len(blocks) || found && turn.State != "running" || !found && page.CurrentRoot == ""
-		// The trailing run of replies survives only if no step follows it.
-		workEnd := end
-		if over {
-			for i := end - 1; i >= first; i-- {
-				if out[i].step != nil || isStrip(blocks[i]) {
-					break
-				}
-				if reply(blocks[i]) {
-					workEnd = i
-					for workEnd > first && reply(blocks[workEnd-1]) {
-						workEnd--
-					}
-					break
-				}
+		if s.Verb == "edit" || s.Verb == "write" {
+			if work, ok := recordedTurn(page, b); ok && !edited[work] {
+				out[i].changes = true
+				edited[work] = true
 			}
 		}
-		foldAt := -1
+	}
+	provider := displaytext.SingleLine(page.TabLabel)
+	if page.Conversation != nil {
+		provider = strings.ToLower(displaytext.SingleLine(page.Conversation.Provider))
+	}
+	var previousModel string
+	for _, turn := range chronological {
+		if turn.author == "" {
+			turn.author = provider
+		}
+		if turn.Model != "" && turn.Model != previousModel {
+			turn.author += " · " + displaytext.SingleLine(turn.Model)
+			previousModel = turn.Model
+		}
 		counts := make(map[string]int)
-		files := make(map[string]bool)
-		added, removed := 0, 0
-		hasDiff := false
-		for i := first; i < end; i++ {
-			b, e := blocks[i], &out[i]
-			e.stretch, e.over = first, over
-			if progressRoot(b) != "" {
-				continue
+		var verbs []string
+		for _, f := range turn.ticks {
+			verb := string(f.Verb)
+			if counts[verb] == 0 {
+				verbs = append(verbs, verb)
 			}
-			f := e.step
-			failure := f != nil && (f.State == "failed" || f.State == "declined")
-			warning := b.Warning || b.Source.ItemKind == "warning" || b.Source.ItemKind == "error"
-			e.work = i < workEnd && !isStrip(b) && !failure && !warning && (b.MessageQuestion == nil || b.MessageQuestion.Status != "")
-			if i < workEnd && !isStrip(b) && foldAt < 0 {
-				foldAt = i
+			counts[verb]++
+			if f.Added != nil {
+				turn.added += *f.Added
+				turn.changed = true
 			}
-			if f != nil && i == f.first {
-				counts[f.Verb]++
-				if (f.Verb == "edit" || f.Verb == "write") && f.State == "done" {
-
-					paths := f.files
-					if len(paths) == 0 && f.Object != "" {
-						paths = []string{f.Object}
-					}
-					for _, path := range paths {
-						if page.WorkspaceCWD != "" {
-							path = strings.TrimPrefix(path, strings.TrimSuffix(page.WorkspaceCWD, "/")+"/")
-						}
-						files[path] = true
-					}
-				}
-				if f.Added != nil {
-					added += *f.Added
-					hasDiff = true
-				}
-				if f.Removed != nil {
-					removed += *f.Removed
-					hasDiff = true
-				}
+			if f.Removed != nil {
+				turn.removed += *f.Removed
+				turn.changed = true
+			}
+			if f.Took != nil {
+				turn.millis += f.Took.Millis
 			}
 		}
-		if over && foldAt >= 0 {
-			e := &out[foldAt]
-			if !isStrip(blocks[first]) {
-				e.fold = "earlier work"
-			} else {
-				e.fold = "worked"
-				last := end == len(blocks) || blocks[end].Source.Turn != turn.ID
-				if last {
-					switch turn.State {
-					case "stopped":
-						e.fold = "■ stopped"
-					case "failed":
-						e.fold = "! failed"
-					}
-					a, err1 := time.Parse(time.RFC3339Nano, turn.StartedAt)
-					z, err2 := time.Parse(time.RFC3339Nano, turn.EndedAt)
-					if err1 == nil && err2 == nil && !z.Before(a) {
-						if turn.State == "failed" || turn.State == "stopped" {
-							e.fold += " after"
-						}
-						e.fold += " " + elapsedLabel(z.Sub(a))
-					}
-				}
-				var desc []string
-				for _, kind := range []struct{ verb, word, noun string }{{"run", "ran", "command"}, {"read", "read", "file"}, {"search", "ran", "search"}, {"web", "ran", "web search"}, {"fetch", "fetched", "resource"}, {"ask", "asked", "agent"}, {"plan", "updated", "plan"}, {"call", "called", "tool"}} {
-					if n := counts[kind.verb]; n != 0 {
-						desc = append(desc, phrase(n, kind.word, kind.noun))
-					}
-				}
-				if len(files) > 0 {
-					desc = append(desc, phrase(len(files), "changed", "file"))
-				}
-				if len(desc) > 0 {
-					e.fold += " · " + strings.Join(desc, ", ")
-				}
-				if hasDiff {
-					e.detail = fmt.Sprintf("+%d −%d", added, removed)
-					if len(files) == 1 {
-						for path := range files {
-							e.detail = displaytext.SingleLine(filepath.Base(path)) + " " + e.detail
-						}
-					}
-				}
-			}
+		turn.steps = len(turn.ticks)
+		var words []string
+		for _, verb := range verbs {
+			words = append(words, fmt.Sprintf("%s %d", verb, counts[verb]))
 		}
-		b := blocks[first]
-		if over && b.Source.Kind == "item" && mainBlock(b) && b.Source.Turn != "" && b.Source.Turn != page.CurrentRoot && (!found || turn.State != "running") {
-			// A retained page may begin at the final answer, with its prompt on
-			// the previous page. The native item still identifies the same root.
-			header := foldAt
-			if header < 0 && workEnd < end && reply(blocks[workEnd]) && blocks[workEnd].Source.Turn == b.Source.Turn {
-				header = workEnd
-			}
-			completed[root{b.Source.Provider, b.Source.Thread, b.Source.Turn}] = fold{first, header}
-		}
-		first = end
-	}
-	for i, b := range blocks {
-		turn := progressRoot(b)
-		if turn == "" {
-			continue
-		}
-		key := root{b.Source.Provider, b.Source.Thread, turn}
-		f, ok := completed[key]
-		if !ok {
-			continue
-		}
-		e := &out[i]
-		e.stretch, e.over, e.work = f.first, true, true
-		if f.header < 0 {
-			f.header = i
-			completed[key] = f
-		}
-		if out[f.header].fold == "" {
-			out[f.header].fold = "turn details"
-		}
+		turn.tally = strings.Join(words, " · ")
 	}
 	return out
 }
 
-func (e entry) state() string {
-	if e.step.Verb == "think" {
-		return ""
-	}
-	state := e.step.State
-	if state == "" || state == "running" {
-		if e.over {
-			return "stopped"
-		}
-		return "running"
-	}
-	return state
-}
-
 func (e entry) heading() (line, string) {
 	s := e.step
-	verb, object := span{text: fmt.Sprintf("%-6s ", s.Verb), role: quietRole}, span{text: s.Object, role: quietRole}
-	outcome := ""
-	switch state := e.state(); state {
+	word := ansi.Truncate(displaytext.SingleLine(string(s.Verb)), 6, "…")
+	verb := span{text: word + strings.Repeat(" ", 7-ansi.StringWidth(word)), role: quietRole}
+	object := span{text: s.Object, role: quietRole}
+	figure := []string{}
+	switch e.state() {
 	case "running":
 		verb.role, object.role = frostRole, inkRole
+		figure = append(figure, "running")
 	case "failed":
 		verb.role, object.role = emberRole, inkRole
-		outcome = "failed"
-		if s.Exit != nil {
-			outcome = fmt.Sprintf("exit %d", *s.Exit)
+		if s.Exit == nil {
+			figure = append(figure, "failed")
 		}
-	case "declined":
-		object.strike = true
-		outcome = "declined"
-	case "stopped":
-		outcome = "stopped"
-	case "done":
-		if s.Added != nil && s.Removed != nil {
-			outcome = fmt.Sprintf("+%d −%d", *s.Added, *s.Removed)
-		} else if s.lineCount > 0 {
-			outcome = fmt.Sprint(s.lineCount, " line")
-			if s.lineCount != 1 {
-				outcome += "s"
-			}
+	case "declined", "stopped", "unknown":
+		figure = append(figure, e.state())
+	}
+	if s.RequestID != "" {
+		verb.role = emberRole
+		return line{verb, object}, "needs you"
+	}
+	if s.Verb == api.ReviewAllow || s.Verb == api.ReviewDeny || s.Verb == api.ReviewAnswer {
+		return line{verb, object}, voiceFigure(&s.ReviewStep)
+	}
+	if s.Exit != nil {
+		if *s.Exit != 0 || e.state() == "failed" {
+			figure = append(figure, fmt.Sprintf("exit %d", *s.Exit))
+		} else {
+			figure = append(figure, "ok")
 		}
 	}
-	return line{verb, object}, outcome
+	if s.Added != nil {
+		figure = append(figure, fmt.Sprintf("+%d", *s.Added))
+	}
+	if s.Removed != nil {
+		figure = append(figure, fmt.Sprintf("−%d", *s.Removed))
+	}
+	if s.Count != nil {
+		figure = append(figure, fmt.Sprintf("%d %s", s.Count.Value, s.Count.Unit))
+	}
+	if s.Plan != nil {
+		figure = append(figure, fmt.Sprintf("%d of %d", s.Plan.Current, s.Plan.Total))
+	}
+	if s.Took != nil {
+		figure = append(figure, elapsedLabel(time.Duration(s.Took.Millis)*time.Millisecond))
+	}
+	return line{verb, object}, strings.Join(figure, " · ")
 }

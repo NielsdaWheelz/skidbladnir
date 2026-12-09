@@ -31,12 +31,14 @@ from ._review_items import (
 from .errors import SessionMismatch
 
 ReadPage = Callable[[str, str], Coroutine[Any, Any, dict[str, Any]]]
+type _TurnKey = tuple[str, str] | tuple[str, str, str, str]
 VIEW_BUDGET = (1 << 20) - (128 << 10)
 WINDOW_BYTES = 8 << 20
 CHILD_SCOPE_BYTES = 128 << 10
 GAP_REASONS = frozenset(
     {
         "native_window_unavailable",
+        "native_history_unavailable",
         "provider_connection_lost",
         "provider_projection_unverified",
         "retained_order_unverified",
@@ -480,6 +482,9 @@ def _prefer_archived(
     row: dict[str, Any], retained: dict[str, Any] | None, gaps: set[str]
 ) -> dict[str, Any]:
     if retained is not None:
+        if row["source"].get("displayOnly") or retained["source"].get("displayOnly"):
+            row = {**row, "source": {**row["source"], "displayOnly": True}}
+            retained = {**retained, "source": {**retained["source"], "displayOnly": True}}
         if not row["sealed"] and retained["sealed"]:
             return retained
         if row["visibleText"] != retained["visibleText"] or (
@@ -489,6 +494,8 @@ def _prefer_archived(
             source = dict(retained["source"])
             source.pop("cutoff", None)
             return {**retained, "source": source, "sealed": False}
+        if (step := retained.get("step")) and step.get("raw") and not (row.get("step") or {}).get("raw"):
+            row = {**row, "step": {**(row.get("step") or step), "raw": step["raw"]}}
     return row
 
 
@@ -508,7 +515,7 @@ class ReviewView:
         self.context: tuple[str, str] | None = None
         self.gaps: set[str] = set()
         self.generation = 0
-        self.turns: OrderedDict[tuple[str, str], dict] = OrderedDict()
+        self.turns: OrderedDict[_TurnKey, dict] = OrderedDict()
         self.heads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.scopes: OrderedDict[str, ReviewView] | None = None
         self.cursor_salt = uuid4().hex
@@ -531,9 +538,18 @@ class ReviewView:
         if self.history and self.history.native == native and previous != facts:
             self.history.remember_turn(facts)
 
+    def read_turn(self, native: str, record: dict) -> None:
+        if origin := record.get("origin"):
+            key = origin["provider"], origin["account"], origin["thread"], record["id"]
+            _remember(self.turns, key, record, 2048)
+        else:
+            self.observe_turn(native, record)
+
     def stamp_page(self, page: dict) -> None:
         roots = dict.fromkeys(
-            (source.get("originThread", source["thread"]), source["turn"])
+            (source["provider"], source["account"], origin, source["turn"])
+            if (origin := source.get("originThread"))
+            else (source["thread"], source["turn"])
             for row in page["blocks"]
             if (source := row["source"]).get("itemKind") in ("user", "userMessage")
             and source.get("turn") and not source.get("nativeThread")
@@ -546,10 +562,7 @@ class ReviewView:
         for key in roots:
             record = self.turns.get(key, {})
             if key == running:
-                turn = {"id": key[1], "state": "running"}
-                if start := record.get("startedAt"):
-                    turn["startedAt"] = start
-                turns.append(turn)
+                turns.append({**record, "id": key[1], "state": "running"})
             elif record.get("state") in ("done", "stopped", "failed"):
                 turns.append(record)
         page.update(turns=turns, clock=datetime.now(UTC).isoformat())
@@ -654,6 +667,7 @@ class ReviewView:
         archival: bool = False,
         history_origin: Literal["native", "live"] | None = None,
         question: list[dict] | None = None,
+        raw: bytes | None = None,
     ) -> None:
         """Accept only a whole projection supplied by the subscribed reader."""
         self.generation += 1
@@ -664,6 +678,8 @@ class ReviewView:
             self.note_gap("provider_projection_unverified")
             return
         if self.history is not None and not archival:
+            if raw is not None:
+                self.history.retain_record(row, raw)
             if question:
                 self.history.observe(row, question=question)
             else:
@@ -673,6 +689,7 @@ class ReviewView:
                     or history_origin is not None
                     or row["sealed"]
                     or row.get("detail")
+                    or raw is not None
                     or row["source"]["itemKind"] in ("user", "userMessage")
                 ):
                     self.history.observe(row, origin=history_origin or "live")
@@ -698,9 +715,7 @@ class ReviewView:
         work_id: str,
         text: str,
         *,
-        warning: str = "",
         recap: tuple[str, str] | None = None,
-        progress_kind: Literal["usage", "diff"] | None = None,
     ) -> bool:
         """Record a public print, atomically with its recap cadence when present."""
         if not conversation or len(work_id.encode()) > 256 or "\0" in work_id:
@@ -718,8 +733,6 @@ class ReviewView:
             "source": {"kind": PANE_OUTPUT, "provider": provider, "thread": conversation},
             "visibleText": visible_text(text),
             **({"workId": work_id} if work_id else {}),
-            **({"progressKind": progress_kind} if progress_kind else {}),
-            **({"codex_warning": warning} if warning else {}),
         }
         if recap is None:
             return window.observe(position, row, True, True)
@@ -803,16 +816,9 @@ class ReviewView:
         window.codex_recap = RecapCheckpoint(thread, reserved, displayed)
 
     def codex_warnings(self, thread: str) -> list[tuple[str, str]]:
-        if (window := self._observe_window(("codex", thread), False)) is None or window.cut_pending:
-            return []
-        return [
-            (kind, entry.row["visibleText"])
-            for key, entry in window.items.items()
-            if key[:3] == ("codex", thread, thread)
-            and len(key) == 4
-            and entry.row is not None
-            and isinstance(kind := entry.row.get("codex_warning"), str)
-        ]
+        if self.history and self.history.native == thread:
+            return self.history.recent_warnings()
+        return []
 
     def remember_child_scope(self, conversation: str, child: str, work: str) -> None:
         if not work or not _valid_child_scope(conversation, child, work):
@@ -860,13 +866,19 @@ class ReviewView:
             self.window.gaps.add(reason)
             self.window.save()
 
+    def observation_id(self, kind: str) -> str:
+        # Called immediately before observing an addressed app-only row, without yielding.
+        if self.history is not None:
+            return f"observed/{kind}/{self.history.observation_position()}"
+        return f"observed/{kind}/live-{self.generation}"
+
     def pin(self, account: str, thread: str) -> None:
         context = (account, thread)
         if self.context is not None and context != self.context:
             raise SessionMismatch("The review conversation changed")
         self.context = context
 
-    async def head(self, read: ReadPage, thread: str) -> tuple[str, set[str]]:
+    async def head(self, read: ReadPage, thread: str, *, reconcile: bool = True) -> tuple[str, set[str]]:
         if self.window is None:
             return "", set(self.gaps)
         if self.window.account and self.context and self.window.account != self.context[0]:
@@ -880,11 +892,17 @@ class ReviewView:
         for key, entry in retained:
             if len(key) == 4 and entry.row is not None:
                 block = dict(entry.row)
-                if block.pop("codex_warning", ""):
-                    block["warning"] = True
                 block.pop("codex_recap", None)
                 output.append(block)
         gaps = self.gaps | self.window.gaps
+        if not reconcile:
+            if not output:
+                return "", gaps
+            page = await read("", "desc")
+            page = {**page, "blocks": output + page["blocks"]}
+            token = "pane:" + _fingerprint(page)
+            _remember(self.heads, token, page, 4)
+            return token, gaps
         children: dict[str, tuple[str, set[tuple[str, ...]]]] = {}
         child_keys = set()
         for key, _ in local:
@@ -1063,12 +1081,14 @@ class ReviewView:
         blocks = []
         budget = VIEW_BUDGET
         omitted = False
+        gaps: set[str] = set()
         pending: Cursor | None = None
         newer = location.newer
         # Fetch a few native pages per view so short turns group together. A seek
         # calls the provider one page at a time instead.
         for _ in range(1 if head else 8):
             page = await self._read(read, native)
+            gaps.update(page.get("gaps", ()))
             rows = page["blocks"]
             if location.digest and not index < len(rows):
                 raise SessionMismatch("The continued provider item disappeared")
@@ -1080,13 +1100,15 @@ class ReviewView:
                 prior = _digest(item)
                 if location.digest and prior != location.digest:
                     raise SessionMismatch("The continued provider item changed")
-                if not newer and location.digest:
+                if not newer and (location.digest or location.newer):
                     newer = self._forward_cursor(
                         native, index, len(raw) - offset, len(raw), prior, cursor
                     )
                 location = Cursor(newer=location.newer)
                 end = len(raw) - offset
                 window = {**item, "startByte": 0, "visibleText": raw[:end].decode()}
+                if offset:
+                    window["moreInItem"] = True
                 cost = _wire_size(window)
                 if cost > budget:
                     if blocks:
@@ -1127,6 +1149,7 @@ class ReviewView:
             "older_cursor": self._cursor(pending) if pending else "",
             "newer_cursor": newer,
             "omitted_before": omitted,
+            **({"gaps": sorted(gaps)} if gaps else {}),
         }
 
     async def _read(self, read: ReadPage, native: str) -> dict[str, Any]:
@@ -1172,6 +1195,7 @@ class ReviewView:
         blocks = []
         budget = VIEW_BUDGET
         omitted = False
+        gaps: set[str] = set()
         pending = ""
         visited = set()
         for _ in range(8):
@@ -1179,6 +1203,7 @@ class ReviewView:
                 raise WindowExpired
             visited.add(native)
             page = await self._read(read, native)
+            gaps.update(page.get("gaps", ()))
             if expected is not None and page["next_cursor"] != expected:
                 raise WindowExpired
             rows = page["blocks"]
@@ -1196,7 +1221,7 @@ class ReviewView:
                 raw = item["visibleText"].encode()
                 if offset > len(raw):
                     raise WindowExpired
-                if offset < len(raw):
+                if offset < len(raw) or not raw:
                     window = {**item, "startByte": offset, "visibleText": raw[offset:].decode()}
                     cost = _wire_size(window)
                     if cost > budget:
@@ -1231,6 +1256,7 @@ class ReviewView:
             "older_cursor": location.older,
             "newer_cursor": pending,
             "omitted_before": omitted,
+            **({"gaps": sorted(gaps)} if gaps else {}),
         }
 
     def _cursor(self, cursor: Cursor | Forward) -> str:
@@ -1468,7 +1494,10 @@ def _fit_window(
     def fit(count: int) -> dict[str, Any]:
         if forward:
             end = grapheme_boundary_before(text, count + 1)
-            return {**window, "visibleText": text[:end]}
+            fitted = {**window, "visibleText": text[:end]}
+            if end < len(text):
+                fitted["moreInItem"] = True
+            return fitted
         left = len(text) - count
         if 0 < left < len(text):
             boundary = grapheme_boundary_before(text, left + 1)
@@ -1508,7 +1537,10 @@ def _center(item: dict[str, Any], start: int, end: int, limit: int) -> dict[str,
     left = grapheme_boundary_before(text, left + 1) if left else 0
     if right < len(text):
         right = max(len(raw[:end].decode()), grapheme_boundary_before(text, right + 1))
-    return {**item, "startByte": len(text[:left].encode()), "visibleText": text[left:right]}
+    window = {**item, "startByte": len(text[:left].encode()), "visibleText": text[left:right]}
+    if right < len(text):
+        window["moreInItem"] = True
+    return window
 
 
 def _valid_parts(
@@ -1533,6 +1565,7 @@ def _valid_parts(
             or type(end) is not int
             or not 0 <= start < end
             or source.get("kind") != "item"
+            or source.get("displayOnly") is True or source.get("exportOnly") is True
             or source.get("projection")
             != item_projection_version(source.get("provider"), source.get("itemKind"))
             or (

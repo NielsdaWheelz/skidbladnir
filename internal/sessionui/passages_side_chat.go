@@ -49,28 +49,23 @@ func sideChatQuestion(draft []api.ReviewSegment) (string, bool) {
 	return strings.TrimSpace(text[end:]), true
 }
 
-func (p *passageView) submitSideChat(mode string, draft []api.ReviewSegment, text string) tea.Cmd {
-	if mode != "direct" {
-		p.fail("side chats open with enter")
-		return nil
+func (p *passageView) sideChatProblem(draft composerDraft) string {
+	switch {
+	case p.sideChatBusy:
+		return "side chat pending · check its result"
+	case p.local.SideChat != nil:
+		return "choose check side chat for the previous request"
+	case !p.workCurrent || p.latest.Target == nil || !api.ValidUUID(p.latest.Epoch) ||
+		!slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability):
+		return "side chat unavailable in this conversation"
+	case draft.words != nil && (len(draft.words) != 1 || len(draft.files) != 0):
+		return "open the side chat, then add passages or files in its draft"
+	default:
+		return ""
 	}
-	if p.sideChatBusy {
-		p.fail("side chat pending · check its result")
-		return nil
-	}
-	if p.local.SideChat != nil {
-		p.fail("choose check side chat for the previous request")
-		return nil
-	}
-	if !p.workCurrent || p.latest.Target == nil || !api.ValidUUID(p.latest.Epoch) ||
-		!slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
-		p.fail("side chat unavailable in this conversation")
-		return nil
-	}
-	if draft != nil && (len(draft) != 1 || len(*p.composerAttachments(p.note)) != 0) {
-		p.fail("open the side chat, then add passages or files in its draft")
-		return nil
-	}
+}
+
+func (p *passageView) submitSideChat(draft []api.ReviewSegment, text string) tea.Cmd {
 	p.local.SideChat = &passageSideChat{
 		Source: api.ReviewSideChatFrom{Target: *p.latest.Target, Epoch: p.latest.Epoch, EnvironmentID: p.latest.EnvironmentID},
 		ID:     newUUID(), InputID: newUUID(), Original: slices.Clone(draft), Question: text, Note: p.note,

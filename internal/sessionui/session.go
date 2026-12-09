@@ -130,7 +130,7 @@ type model struct {
 	parkClose             *paneClosePark
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	dismissedPrompts      map[api.ReviewThreadRef]string
-	keepFullHistory       map[api.ReviewThreadRef]bool
+	compactionAnswers     map[api.ReviewThreadRef]compactionAnswer
 	standalone            bool
 	side                  side
 	inventoryLanes        []*inventoryLane

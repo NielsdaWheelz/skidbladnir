@@ -27,7 +27,7 @@ func (p *passageView) selectedPrompt() *selectedPrompt {
 	row := p.book.page.Blocks[i]
 	s := row.Source
 	if row.EditFromHere == nil || s.Kind != "item" || s.Thread != p.latest.Target.Thread || s.Account != p.latest.Target.Account || s.OriginThread != "" ||
-		(s.ItemKind != "user" && s.ItemKind != "userMessage") || s.Turn == "" || s.Item == "" {
+		!isStrip(row) || s.Turn == "" || s.Item == "" {
 		return nil
 	}
 	selected := &selectedPrompt{target: *p.latest.Target, epoch: p.latest.Epoch, turn: s.Turn, item: s.Item, restoreFiles: row.EditFromHere.RestoreFiles, revision: p.latest.Editor.Revision, existingFiles: len(p.local.MainAttachments)}

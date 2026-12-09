@@ -569,6 +569,8 @@ class ReviewInputs:
             entry.update(action_id=action, request_digest=digest, epoch=request["epoch"])
         if request.get("op") == "review-input":
             entry["input_mode"] = request["mode"]
+            if author := request.get("author"):
+                entry["author"] = author
             if group := request.get("message_question"):
                 entry["message_question"] = group
             if request.get("automatic"):

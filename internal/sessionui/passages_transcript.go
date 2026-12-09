@@ -377,7 +377,7 @@ func (s *transcriptSearch) breakInterval() {
 // Scan newest to oldest. Only a query-sized prefix of the later interval is
 // needed for matches crossing the seam. Retain whole graphemes for sealing.
 func (s *transcriptSearch) add(block api.ReviewBlock) {
-	if !block.Sealed || block.Source.Kind != "item" || block.Source.Cutoff == "" {
+	if !block.Sealed || block.Source.DisplayOnly || block.Source.ExportOnly || block.Source.Kind != "item" || block.Source.Cutoff == "" {
 		s.breakInterval()
 		s.partial = s.partial || block.VisibleText != ""
 		return
@@ -390,7 +390,7 @@ func (s *transcriptSearch) add(block api.ReviewBlock) {
 		s.breakInterval()
 		s.partial = s.partial || block.MoreInItem
 	}
-	if formattedReply(block.Source) {
+	if reply(block) {
 		if s.truncated {
 			s.later = api.ReviewBlock{Source: block.Source, StartByte: block.StartByte, WorkID: block.WorkID}
 			return
@@ -470,7 +470,7 @@ func (s *transcriptSearch) searchReply(block api.ReviewBlock) {
 	var cells cellIndex
 	for _, l := range slices.Backward(content) {
 		row := setRow{runs: l.runs}
-		row.expandControls()
+		row.expandControls(0)
 		var visible strings.Builder
 		ends := make([]int, 0, len(row.runs))
 		for _, r := range row.runs {

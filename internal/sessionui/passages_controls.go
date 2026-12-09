@@ -150,7 +150,7 @@ func (p *passageView) requestAnswer(attempt passageAnswerAttempt, submit bool) t
 		body.Answer, body.Note, body.Decision, body.Mode = "", "", "", ""
 		body.Fields, body.Attachments = nil, nil
 	}
-	path := "/v1/sessions/" + body.Target.Session.TmuxID + "/managed/interactions/" + attempt.InteractionID + "/answer"
+	path := "/v1/sessions/" + body.Target.Session.Address() + "/managed/interactions/" + attempt.InteractionID + "/answer"
 	operation := p.browser.status.begin()
 	return func() tea.Msg {
 		var receipt api.ReviewInteractionReceipt
