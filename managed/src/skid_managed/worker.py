@@ -2951,7 +2951,7 @@ class Worker:
             else:
                 return {"blocks": [], "next_cursor": ""}
             for turn in page.pop("turns", ()):
-                view.observe_turn(turn.pop("nativeThread", thread), turn)
+                view.read_turn(thread, turn)
             return page
 
         def live_rows() -> list[dict[str, Any]]:

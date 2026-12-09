@@ -37,7 +37,10 @@ type stepFacts struct {
 	hasBody bool
 }
 
-type ledgerTurnKey struct{ origin, id string }
+type ledgerTurnKey struct {
+	origin api.ReviewConversation
+	id     string
+}
 
 type stepKey struct {
 	turn     ledgerTurnKey
@@ -92,8 +95,11 @@ func entries(page api.ReviewPage) []entry {
 	steps := make(map[stepKey]*stepFacts)
 	turns := make(map[ledgerTurnKey]*ledgerTurn, len(page.Turns))
 	for _, turn := range page.Turns {
-		key := ledgerTurnKey{turn.OriginThread, turn.ID}
-		turns[key] = &ledgerTurn{ReviewTurn: turn, key: key, header: -1, live: key.origin == "" && turn.State == "running"}
+		key := ledgerTurnKey{id: turn.ID}
+		if turn.Origin != nil {
+			key.origin = *turn.Origin
+		}
+		turns[key] = &ledgerTurn{ReviewTurn: turn, key: key, header: -1, live: turn.Origin == nil && turn.State == "running"}
 	}
 	workspace := strings.TrimSuffix(page.WorkspaceCWD, "/") + "/"
 	edited := make(map[api.ReviewWork]bool)
@@ -103,10 +109,13 @@ func entries(page api.ReviewPage) []entry {
 	for i, b := range page.Blocks {
 		turn := last
 		if id := b.Source.Turn; id != "" && (page.WorkID != "" || mainBlock(b)) {
-			key := ledgerTurnKey{b.Source.OriginThread, id}
+			key := ledgerTurnKey{id: id}
+			if origin := b.Source.OriginThread; origin != "" {
+				key.origin = api.ReviewConversation{Provider: b.Source.Provider, Account: b.Source.Account, Thread: origin}
+			}
 			turn = turns[key]
 			if turn == nil {
-				turn = &ledgerTurn{key: key, header: -1, live: key.origin == "" && id == page.CurrentRoot}
+				turn = &ledgerTurn{key: key, header: -1, live: b.Source.OriginThread == "" && id == page.CurrentRoot}
 				turns[key] = turn
 			}
 			last = turn

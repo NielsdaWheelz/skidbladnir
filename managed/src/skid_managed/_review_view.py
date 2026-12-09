@@ -31,6 +31,7 @@ from ._review_items import (
 from .errors import SessionMismatch
 
 ReadPage = Callable[[str, str], Coroutine[Any, Any, dict[str, Any]]]
+type _TurnKey = tuple[str, str] | tuple[str, str, str, str]
 VIEW_BUDGET = (1 << 20) - (128 << 10)
 WINDOW_BYTES = 8 << 20
 CHILD_SCOPE_BYTES = 128 << 10
@@ -514,7 +515,7 @@ class ReviewView:
         self.context: tuple[str, str] | None = None
         self.gaps: set[str] = set()
         self.generation = 0
-        self.turns: OrderedDict[tuple[str, str], dict] = OrderedDict()
+        self.turns: OrderedDict[_TurnKey, dict] = OrderedDict()
         self.heads: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.scopes: OrderedDict[str, ReviewView] | None = None
         self.cursor_salt = uuid4().hex
@@ -537,9 +538,18 @@ class ReviewView:
         if self.history and self.history.native == native and previous != facts:
             self.history.remember_turn(facts)
 
+    def read_turn(self, native: str, record: dict) -> None:
+        if origin := record.get("origin"):
+            key = origin["provider"], origin["account"], origin["thread"], record["id"]
+            _remember(self.turns, key, record, 2048)
+        else:
+            self.observe_turn(native, record)
+
     def stamp_page(self, page: dict) -> None:
         roots = dict.fromkeys(
-            (source.get("originThread", source["thread"]), source["turn"])
+            (source["provider"], source["account"], origin, source["turn"])
+            if (origin := source.get("originThread"))
+            else (source["thread"], source["turn"])
             for row in page["blocks"]
             if (source := row["source"]).get("itemKind") in ("user", "userMessage")
             and source.get("turn") and not source.get("nativeThread")
@@ -554,7 +564,7 @@ class ReviewView:
             if key == running:
                 turns.append({**record, "id": key[1], "state": "running"})
             elif record.get("state") in ("done", "stopped", "failed"):
-                turns.append(record if key[0] == page["thread"] else {**record, "originThread": key[0]})
+                turns.append(record)
         page.update(turns=turns, clock=datetime.now(UTC).isoformat())
 
     def observe_run(

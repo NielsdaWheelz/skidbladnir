@@ -1150,7 +1150,7 @@ class AppHistory:
             after = 0 if ascending else 2**63 - 1
         compare, order = (">", "ASC") if ascending else ("<", "DESC")
         found = self.db.execute(
-            f"""SELECT m.sequence,m.session,s.account,s.native,m.source,coalesce(a.body,m.body),a.action,m.origin,
+            f"""SELECT m.sequence,m.session,s.provider,s.account,s.native,m.source,coalesce(a.body,m.body),a.action,m.origin,
                    CASE WHEN json_extract(m.source,'$.detail') IS NULL THEN
                       (SELECT json_extract(d.block,'$.detail') FROM details d WHERE d.session=m.session AND d.item=m.item
                        ORDER BY d.rowid DESC LIMIT 1) END
@@ -1162,10 +1162,12 @@ class AppHistory:
         ).fetchall()
         blocks = []
         turns = {}
-        for _, session, account, native, source_json, body, action, origin, detail in found[:16]:
+        for _, session, provider, account, native, source_json, body, action, origin, detail in found[:16]:
             source = json.loads(source_json)
             if turn := source.pop("reviewTurn", None):
-                turns[native, turn["id"]] = {**turn, "nativeThread": native}
+                if session != self.session:
+                    turn["origin"] = {"provider": provider, "account": account, "thread": native}
+                turns[session, turn["id"]] = turn
             step = source.pop("step", None)
             role = source.pop("role", None)
             edits = {key: files for key in ("codeFiles", "editFiles") if (files := source.pop(key, None))}

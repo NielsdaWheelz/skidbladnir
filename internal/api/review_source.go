@@ -338,15 +338,15 @@ type ReviewTurnUsage struct {
 }
 
 type ReviewTurn struct {
-	Took         *ReviewDuration  `json:"took,omitempty"`
-	Model        string           `json:"model,omitempty"`
-	Effort       string           `json:"effort,omitempty"`
-	Usage        *ReviewTurnUsage `json:"usage,omitempty"`
-	ID           string           `json:"id"`
-	OriginThread string           `json:"originThread,omitempty"` // A retained visit, never the active root.
-	State        string           `json:"state"`
-	StartedAt    string           `json:"startedAt,omitempty"`
-	EndedAt      string           `json:"endedAt,omitempty"`
+	Took      *ReviewDuration     `json:"took,omitempty"`
+	Model     string              `json:"model,omitempty"`
+	Effort    string              `json:"effort,omitempty"`
+	Usage     *ReviewTurnUsage    `json:"usage,omitempty"`
+	ID        string              `json:"id"`
+	Origin    *ReviewConversation `json:"origin,omitempty"` // A retained visit, never the active root.
+	State     string              `json:"state"`
+	StartedAt string              `json:"startedAt,omitempty"`
+	EndedAt   string              `json:"endedAt,omitempty"`
 }
 type ReviewBlock struct {
 	Unplaced         bool                  `json:"unplaced,omitempty"` // Observed, without a proved native position.
