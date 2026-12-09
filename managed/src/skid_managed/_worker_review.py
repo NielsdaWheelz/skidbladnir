@@ -324,7 +324,7 @@ class ReviewInputs:
                 QuestionFiles(path.parent, account).abandon(staged["thread"], staged["action_id"])
             if entry["state"] != "claimed":
                 continue
-            if entry.get("input_mode") and not (
+            if not entry.get("dispatch_epoch") and entry.get("input_mode") and not (
                 entry.get("start_dispatched") or entry.get("steer_root") or entry.get("goal_dispatched")
             ):
                 if entry.get("queue_revision") and entry.get("home"):
@@ -340,9 +340,11 @@ class ReviewInputs:
                     entry["reason"] = "recall_unconfirmed"
             if not entry.get("queued") or entry["state"] != "unknown":
                 entry.pop("payload", None)
-        # Reopening a session must not start unattended work from its old queue.
-        if any(entry["state"] == "queued" for entry in self.entries.values()):
-            self.data["queue_paused"] = True
+        # Older and interactive queues retain their existing manual-resume policy.
+        # An explicit pause is never cleared by opening a replacement.
+        for entry in self.entries.values():
+            if entry["state"] == "queued" and entry.get("orchestration_mode") != "independent":
+                entry["restart_paused"] = True
         if pending and (entry := self.entries.get(pending["id"])):
             self._finish_editor(pending["id"], entry["state"])
         self.save()
@@ -569,6 +571,10 @@ class ReviewInputs:
             entry.update(action_id=action, request_digest=digest, epoch=request["epoch"])
         if request.get("op") == "review-input":
             entry["input_mode"] = request["mode"]
+            if kind := request.get("orchestration_mode"):
+                entry["orchestration_mode"] = kind
+                if provenance := request.get("orchestration_provenance"):
+                    entry["orchestration_provenance"] = provenance
             if author := request.get("author"):
                 entry["author"] = author
             if group := request.get("message_question"):
@@ -749,7 +755,21 @@ class ReviewInputs:
         )
         self.save()
 
-    def admit_queue(self, action: str, text: Input, *, first: bool = False) -> None:
+    def claim_queued(self, action: str, scope: dict[str, Any] | None) -> bool:
+        """The journal's sole writer takes the first dispatch claim before yielding."""
+        entry = self.entries[action]
+        if entry["state"] != "queued" or entry.get("dispatch_epoch"):
+            return False
+        if scope is None or scope != entry.get("dispatch_scope"):
+            self.settle(action, "refused", reason="dispatch_scope_changed")
+            return False
+        entry.update(state="claimed", dispatch_epoch=self.epoch)
+        self.save()
+        return True
+
+    def admit_queue(
+        self, action: str, text: Input, *, first: bool = False, dispatch_scope: dict[str, Any] | None = None
+    ) -> None:
         order = self.data.get("next_queue", 0) + 1
         self.data["next_queue"] = order
         if first:
@@ -760,6 +780,8 @@ class ReviewInputs:
             queued=True,
             queue_order=order,
         )
+        if dispatch_scope is not None:
+            entry["dispatch_scope"] = dispatch_scope
         if isinstance(text, str):
             entry.update(payload=text, payload_sha256=composed_digest(text))
         if entry.get("message_question") and "question_original_sha256" not in entry:
@@ -962,6 +984,7 @@ class ReviewInputs:
                 "state",
                 "actual_root",
                 "accepted_item",
+                "dispatch_epoch",
                 "reason",
                 "interaction_id",
                 "native_id",
@@ -969,7 +992,7 @@ class ReviewInputs:
             )
             if k in entry
         }
-        if entry.get("queued") and (
+        if entry.get("queued") and not entry.get("orchestration_mode") and (
             entry["state"] == "claimed"
             or entry["state"] == "unknown"
             and entry.get("native_id")

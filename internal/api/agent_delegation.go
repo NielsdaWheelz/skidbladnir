@@ -104,9 +104,20 @@ type AgentDelegation struct {
 	InputAttempted bool                   `json:"inputAttempted,omitempty"`
 	ProcessedStops []string               `json:"processedStops,omitempty"`
 	StoppedAt      string                 `json:"stoppedAt,omitempty"`
-	StopID         string                 `json:"stopId,omitempty"`
 	Wake           *ReviewDeliveryRequest `json:"wake,omitempty"`
 	// Seal is the verified assignment result whose complete answer the wake
 	// carries. It is retired at the child once the wake is delivered.
 	Seal json.RawMessage `json:"seal,omitempty"`
+
+	// Managed task custody. Older rows and native assignments retain their original delivery contract.
+	FollowupOf     *OrchestrationSubject  `json:"followupOf,omitempty"`
+	ChildLive      *LiveTarget            `json:"childLive,omitempty"`
+	FirstDigest    string                 `json:"firstDigest,omitempty"`
+	TaskClaimant   string                 `json:"taskClaimant,omitempty"`
+	ReleasePending bool                   `json:"releasePending,omitempty"`
+	TaskRef        *OrchestrationSubject  `json:"taskRef,omitempty"`
+	FirstInput     *OrchestrationSubject  `json:"firstInput,omitempty"`
+	TaskOutcome    *OrchestrationOutcome  `json:"taskOutcome,omitempty"`
+	TaskResult     *OrchestrationManifest `json:"taskResult,omitempty"`
+	WakeOrder      uint64                 `json:"wakeOrder,omitempty"`
 }

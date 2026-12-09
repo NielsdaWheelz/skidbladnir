@@ -45,7 +45,8 @@ type Failure struct {
 func (failure *Failure) Error() string { return failure.Code }
 
 type Result struct {
-	OK bool `json:"ok"`
+	OK                bool                      `json:"ok"`
+	OrchestrationTask *api.OrchestrationSubject `json:"-"`
 	// The CLI reports only the selected manifest joined to its verified receipt.
 	SelectedAttachments []api.ReviewAttachment `json:"-"`
 	// Values are decoded at the owning transport boundary.
@@ -99,6 +100,9 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.wait(ctx, request)
 	}
 	if request.Operation == "result" || request.Operation == "ack" {
+		if request.Assignment == nil {
+			return Failed("assignment_required", "not_sent")
+		}
 		return client.managedResult(ctx, request)
 	}
 	timeout := Timeout
@@ -197,8 +201,6 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			result.Error.ActionID = key.String()
 		}
 		return result
-	case "reply":
-		return client.reply(ctx, request)
 	}
 	resolved, failure := client.resolve(ctx, request)
 	if failure != nil {
@@ -245,32 +247,18 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			}
 			selection = exact.observed
 		}
-		agent := selection.Session.Agent
-		text, _, failure := client.withReplyAddress(ctx, request)
-		if failure != nil {
-			return Result{Error: failure}
-		}
 		if selection.Session.Open.Kind == "terminal" || selection.Session.Open.Kind == "direct" {
+			text, _, failure := client.withReplyAddress(ctx, request)
+			if failure != nil {
+				return Result{Error: failure}
+			}
 			return client.nativeSend(ctx, selection, text, "")
 		}
-		if selection.Session.Open.Kind != "managed" || agent == nil {
-			return Failed("ManagedSessionProtocolMismatch", "not_sent")
-		}
-		request.ID, request.Mode, request.Text = newActionID(), "direct", text
-		actor := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
-		if api.ValidPeerForeground(actor) {
-			request.ReviewForeground = &actor
-		}
-		result := client.managedWrite(ctx, request, resolved.ref)
-		if result.Error != nil && result.Error.Dispatch == "unknown" {
-			result.Error.ActionID = request.ID
-			result.Error.Target = Ref{resolved.ref}
-		}
-		return result
+		return Failed("managed_send_requires_subject", "not_sent")
 	}
 	ref := resolved.ref
 	switch request.Operation {
-	case "text", "keys", "stop":
+	case "read", "text", "keys", "stop":
 		if failure := client.requireRawTerminal(ctx, resolved); failure != nil {
 			return Result{Error: failure}
 		}
@@ -671,6 +659,9 @@ func (row Session) controlForeground(terminalOnly bool) (api.PeerForeground, *Fa
 }
 
 func (client *Client) requireRawTerminal(ctx context.Context, target resolved) *Failure {
+	if target.ref.ConversationID != "" {
+		return Failed("terminal_required", "not_sent").Error
+	}
 	managed, failure := client.controlForeground(ctx, target, false)
 	if failure != nil {
 		return failure
@@ -843,6 +834,7 @@ func (client *Client) openBoundResponse(ctx context.Context, target peer, operat
 		request.Header.Set(terminal.TargetHeader, binding)
 	}
 	request.Header.Set(api.PassageProtocolHeader, api.PassageProtocol)
+	request.Header.Set(api.ManagedOrchestrationHeader, api.ManagedOrchestrationProtocol)
 	if strings.HasPrefix(route.path, "/v2/") {
 		request.Header.Set(api.LifecycleProtocolHeader, api.LifecycleProtocol)
 	}

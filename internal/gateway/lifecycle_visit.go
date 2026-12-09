@@ -415,6 +415,7 @@ func (g *Gateway) watchLifecycleCurrent(w http.ResponseWriter, r *http.Request) 
 		if err := controller.Flush(); err != nil {
 			return
 		}
+		_ = controller.SetWriteDeadline(time.Time{})
 		select {
 		case <-ctx.Done():
 			return

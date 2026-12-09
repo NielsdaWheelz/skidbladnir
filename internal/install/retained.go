@@ -1,6 +1,7 @@
 package install
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"os"
@@ -25,6 +26,24 @@ func (i *installer) retainedHostIdentity() (string, error) {
 	return i.dirs.State + "\n" + string(token), nil
 }
 
+func (i *installer) retainedHostWitness() (string, error) {
+	saved, err := privatefile.Read(filepath.Join(i.dirs.Data, "releases", retainedHost), 8192)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	actual, err := i.retainedHostIdentity()
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil || string(saved) != actual {
+		return "", err
+	}
+	return actual, nil
+}
+
 // Once the new release owns the state, its next uninstall must issue a new
 // pair. Do this even if a running worker requires retention of all payloads.
 func (i *installer) clearRetainedHost() error {
@@ -43,16 +62,8 @@ func (i *installer) needsPredecessorCheck(installed releaseManifest) (bool, erro
 	if _, err := os.Lstat(filepath.Join(i.dirs.Data, "current")); !errors.Is(err, os.ErrNotExist) {
 		return false, errors.New("current release is incomplete; inspect the installed files before replacing them")
 	}
-	saved, err := privatefile.Read(filepath.Join(i.dirs.Data, "releases", retainedHost), 8192)
-	if err == nil {
-		actual, err := i.retainedHostIdentity()
-		if err == nil && string(saved) == actual {
-			return false, nil
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false, err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	witness, err := i.retainedHostWitness()
+	if witness != "" || err != nil {
 		return false, err
 	}
 
@@ -76,7 +87,7 @@ func (i *installer) needsPredecessorCheck(installed releaseManifest) (bool, erro
 
 // Only certify the state directory selected by this release's installed gateway.
 // XDG_DATA_HOME and XDG_STATE_HOME may change independently between invocations.
-func (i *installer) recordUninstalledHost() error {
+func (i *installer) recordUninstalledHost(ctx context.Context) error {
 	path := filepath.Join(i.dirs.Data, "releases", retainedHost)
 	current := filepath.Join(i.dirs.Data, "current")
 	manifest, err := readManifest(filepath.Join(current, "release.json"))
@@ -98,7 +109,11 @@ func (i *installer) recordUninstalledHost() error {
 	}
 	// A coherent copy of either store preserves its witness. Restoring an old
 	// state directory at exactly the same path cannot inherit this uninstall.
-	token := rand.Text()
+	protocol, err := runtimeProtocol(ctx, filepath.Join(current, "managed", "bin", "skid-managed-worker"), "--session-protocol")
+	if err != nil {
+		return err
+	}
+	token := rand.Text() + "\n" + strings.TrimSuffix(protocol, "\n")
 	if err := privatefile.WriteFile(filepath.Join(i.dirs.State, retainedHost), []byte(token)); err != nil {
 		return err
 	}

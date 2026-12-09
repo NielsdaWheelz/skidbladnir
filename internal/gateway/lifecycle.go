@@ -41,6 +41,16 @@ func (g *Gateway) registerLifecycleRoutes() {
 	g.routes.HandleFunc("GET /v2/current/watch", g.watchLifecycleCurrent)
 	g.routes.HandleFunc("PUT /v2/launches/{op}", g.lifecycleLaunch)
 	g.routes.HandleFunc("GET /v2/launches/{op}", g.lifecycleLaunch)
+	g.routes.Handle("GET "+orchestrationSubjectPath, endpoint{HandlerFunc: g.observeOrchestration, query: true, notSent: true})
+	g.routes.Handle("GET "+orchestrationSubjectPath+"/result", endpoint{HandlerFunc: g.orchestrationResult, query: true, notSent: true})
+	g.routes.Handle("DELETE "+orchestrationSubjectPath+"/result", endpoint{HandlerFunc: g.orchestrationResult, notSent: true})
+	g.routes.HandleFunc("PUT /v2/orchestration/stops/{op}", g.stopOrchestration)
+	g.routes.Handle("POST /v2/orchestration/history", endpoint{HandlerFunc: g.orchestrationHistory, notSent: true})
+	g.routes.Handle("GET "+orchestrationCallerPath+"{pid}/{started}", endpoint{HandlerFunc: g.readOrchestrationCaller, notSent: true})
+	g.routes.HandleFunc("PUT "+orchestrationPeerNotes+"{id}", g.receiveOrchestrationNote)
+	g.routes.HandleFunc("PUT "+orchestrationSubjectPath+"/replies/{reply}", g.replyOrchestration)
+	g.routes.HandleFunc("PUT "+api.AgentDelegationsPath+"{id}/completion", g.delegatedCompletion)
+	g.routes.HandleFunc("PUT "+api.AgentDelegationsPath+"{id}/followup", g.delegatedFollowup)
 	if g.lifecycle != nil {
 		g.current = sessions.NewCurrentService(g.lifecycle)
 		g.launches = lifecycle.LaunchService{Store: g.lifecycle, Runtime: g.sessions}
@@ -53,6 +63,7 @@ func (g *Gateway) lifecycleCapabilities(w http.ResponseWriter, _ *http.Request) 
 		return
 	}
 	caps := api.LaunchHostCapabilities{HostCapabilities: g.lifecycle.Capabilities()}
+	caps.ManagedOrchestration = api.ManagedOrchestrationProtocol
 	caps.LaunchProfiles = make(map[string]api.EnrollmentScope)
 	for _, profile := range g.sessions.Profiles() {
 		if profile.Provider != "" {
@@ -192,6 +203,28 @@ func (g *Gateway) lifecycleLaunch(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeLifecycleError(w, err)
 		return
+	}
+	// An older receipt may predate the saved address. A still-held writer
+	// can prove it without opening that conversation.
+	if receipt.Saved == nil && receipt.Target != nil {
+		if binding, ok := receipt.Target.Binding.(api.ManagedBinding); ok {
+			if saved, err := g.lifecycle.Writer(r.Context(), receipt.Target.Address.Instance); err == nil && saved.Thread == binding.Conversation && saved.Account == binding.Account.Scope() {
+				receipt.Saved = &api.SavedAddress{Host: receipt.Target.Address.Host, Enrollment: receipt.Target.Address.Enrollment, Conversation: saved}
+			}
+		}
+	}
+	if receipt.FirstInput != nil {
+		inputRequest := r
+		if r.Method == http.MethodPut {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 12*time.Second)
+			defer cancel()
+			inputRequest = r.Clone(ctx)
+		}
+		receipt, err = g.launchFirstInput(inputRequest, receipt)
+		if err != nil {
+			writeLifecycleError(w, err)
+			return
+		}
 	}
 	if receipt.Effects != nil {
 		presented := presentAgentLaunch(*receipt.Effects)

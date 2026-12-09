@@ -31,6 +31,7 @@ type LaunchRuntime interface {
 	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
 	MatchLifecycleWriter(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.SessionBinding) (api.AgentLaunchReceipt, error)
+	ObserveManagedCodexExit(context.Context, sessions.LifecycleLaunchPermit, string, api.ManagedBinding) string
 	RevokeLifecycleLaunch(context.Context, sessions.LifecycleLaunchPermit) (bool, error)
 }
 
@@ -414,7 +415,14 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	if selected.options.Assignment != nil {
 		permit.AssignmentCaller = assignmentCaller
 	}
-	won, err := s.arm(ctx, key, record.instance, permit, selected.admission)
+	var replacement *writerReplacement
+	if predecessor != "" {
+		replacement, err = s.observeWriterReplacement(ctx, predecessor, selected.options.ResumeFrom, permit)
+		if err != nil {
+			return api.LifecycleLaunchReceipt{}, err
+		}
+	}
+	won, err := s.arm(ctx, key, record.instance, permit, selected.admission, replacement)
 	if selected.source != nil && (errors.Is(err, ErrBinding) || errors.Is(err, ErrFamilyPending)) {
 		return s.refuseReservation(ctx, key, record, selected.admission, "the source session changed or is closing")
 	}
@@ -432,6 +440,9 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	}
 	if !won {
 		return s.Get(ctx, owner, key)
+	}
+	if replacement != nil {
+		s.Store.publishCurrent(ctx)
 	}
 	effect, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
@@ -473,6 +484,10 @@ func (s LaunchService) reuseWriter(ctx context.Context, key api.OperationKey, re
 	if effect.State == api.LaunchWriterInUse {
 		receipt.Phase, receipt.Reason = api.LaunchRefused, api.LaunchWriterInUse
 	}
+	if receipt.Phase == api.LaunchOpened {
+		setLaunchConversation(&receipt, *c, options.ManagedBrief != "")
+	}
+
 	body, err := api.EncodeJSON(receipt)
 	if err != nil {
 		return api.LifecycleLaunchReceipt{}, err
@@ -513,7 +528,7 @@ func (s LaunchService) reuseWriter(ctx context.Context, key api.OperationKey, re
 	return receipt, nil
 }
 
-func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission) (won bool, result error) {
+func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission, replacement *writerReplacement) (won bool, result error) {
 	encoded, err := api.EncodeJSON(permit)
 	if err != nil {
 		return false, err
@@ -552,6 +567,11 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 			return err
 		}
 		if c := permit.Conversation; c != nil {
+			if replacement != nil {
+				if err := replacement.release(ctx, tx, *c, permit.NativeThread); err != nil {
+					return err
+				}
+			}
 			claim, err := tx.ExecContext(ctx, `INSERT INTO writer_claim(provider,account,conversation,native_thread,instance)
 				VALUES(?,?,?,NULLIF(?,''),?)`,
 				strings.ToLower(c.Provider), c.Account, c.Thread, permit.NativeThread, id)
@@ -637,9 +657,17 @@ func (s LaunchService) dispatch(ctx context.Context, key api.OperationKey, insta
 	}
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
+	// Exact reopen can end its old claim before the next writer's preflight.
+	// Release the new claim only after its executor can no longer start.
+	preflightRefused := selected.original.Valid() && permit.Server.Epoch == "" && permit.Conversation != nil &&
+		strings.EqualFold(permit.Conversation.Provider, "Codex") && effect.Receipt.LaunchID == "" && effect.Binding == nil &&
+		errors.Is(effectErr, sessions.ErrAgentLaunchPreflightUnavailable)
 	var revoked bool
-	if effect.Receipt.State == "refused" {
+	if effect.Receipt.State == "refused" || preflightRefused {
 		revoked, _ = s.Runtime.RevokeLifecycleLaunch(finish, permit)
+	}
+	if revoked && preflightRefused {
+		effect.Receipt = api.AgentLaunchReceipt{LaunchID: permit.Generation, Interface: api.LaunchManaged, State: "refused", Reason: "writer_unavailable"}
 	}
 	return s.finishLaunch(finish, key, instance, permit, effect, effectErr, display, revoked)
 }
@@ -775,6 +803,15 @@ type launchDisplay struct {
 	name, group, workspace string
 }
 
+func setLaunchConversation(receipt *api.LifecycleLaunchReceipt, conversation api.AgentConversation, prompted bool) {
+	saved := api.SavedAddress{Host: receipt.Target.Address.Host, Enrollment: receipt.Target.Address.Enrollment, Conversation: conversation}
+	receipt.Saved = &saved
+	if prompted {
+		subject := api.InputSubject(saved, api.ManagedLaunchInputKey(receipt.Operation))
+		receipt.FirstInput = &api.OrchestrationReceipt{Subject: subject, Admission: api.ReservedAdmission()}
+	}
+}
+
 func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, instance api.InstanceID, permit sessions.LifecycleLaunchPermit, effect sessions.LifecycleAgentResult, effectErr error, display launchDisplay, revoked bool) (receipt api.LifecycleLaunchReceipt, result error) {
 	receipt = api.LifecycleLaunchReceipt{Operation: key, Phase: api.LaunchUnresolved, Reason: "outcome unknown · check launch", Custody: "held", Placement: permit.Admission}
 	if effect.Receipt.LaunchID != "" {
@@ -860,6 +897,18 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 				receipt.Phase, receipt.Reason, receipt.Custody = api.LaunchUnresolved, "another writer owns this provider thread · check launch", "held"
 				phase = "unresolved"
 			}
+		}
+		if phase == "active" && effect.Conversation != nil {
+			command, err := api.DecodeCreateCommand(prior.request)
+			if err != nil {
+				return err
+			}
+			selection, err := selectCreate(command)
+			if err != nil {
+				return err
+			}
+			setLaunchConversation(&receipt, *effect.Conversation, selection.options.ManagedBrief != "")
+
 		}
 		encoded, err := api.EncodeJSON(receipt)
 		if err != nil {

@@ -80,6 +80,22 @@ test -f "$HOME/.gemini/settings-ready" || exit 83
 	if !profile.Supports(api.LaunchNative) || !profile.Supports(api.LaunchManaged) {
 		t.Fatalf("both modes: %+v", profile)
 	}
+	t.Setenv("SKID_AGY_RESEARCH_HELPER", write("agy-research", "#!/bin/sh\nexit 0\n", 0700))
+	if nativeResearchAvailable() {
+		write("provider-runtime-agy-assignment", `#!/bin/sh
+test "$#" = 2 && test "$1" = --check-assignment-home && test "$2" = "$HOME/.gemini" || exit 1
+printf '%s\n' "$SKID_ASSIGNMENT_TEST_READER_PIN"
+`, 0700)
+		t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("SKID_ASSIGNMENT_TEST_READER_PIN", api.BriefSHA256("native test executable"))
+		if profile = qualify(); !profile.NativeAssignment {
+			t.Fatalf("matching stock and reader pins: %+v", profile)
+		}
+		t.Setenv("SKID_ASSIGNMENT_TEST_READER_PIN", api.BriefSHA256("other native executable"))
+		if profile = qualify(); profile.NativeAssignment || !profile.Supports(api.LaunchNative) {
+			t.Fatalf("reader mismatch must disable only assignments: %+v", profile)
+		}
+	}
 	if _, _, err := manager.qualifiedLaunchCommands(ctx, profile, home, api.AgentLaunchRequest{RunAs: api.UseSelectedLogin()}, ""); err == nil || err.Error() != "workspace_untrusted" {
 		t.Fatalf("interactive workspace refusal: %v", err)
 	}

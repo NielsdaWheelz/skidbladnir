@@ -548,7 +548,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(when {
-                            drafts.submittingQuestion == attempt.id -> if (attempt.decision == "dismiss") "Dismissing…" else "Sending answers…"
+                            drafts.submittingAnswer == attempt.id -> when (attempt.decision) {
+                                "dismiss" -> "Dismissing…"
+                                null -> "Sending answer…"
+                                else -> "Sending answers…"
+                            }
                             attempt.decision != null -> (if (attempt.status == "claimed") "Answer claimed · awaiting delivery" else "Outcome unknown") +
                                 (attempt.reason?.let { " · $it" } ?: "") +
                                 (if (attempt.winnerActionId != null && attempt.winnerActionId != attempt.actionId) " · another action won" else "")
@@ -557,7 +561,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                                 "Answer recorded · full response unconfirmed after worker replacement"
                             else -> "Answer recorded · full response unconfirmed"
                         }, color = Gold)
-                        if (attempt.decision != null || attempts.size > 1) Text(attempt.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
+                        if (attempt.label.isNotBlank()) Text(attempt.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
                     }
                     TextButton(enabled = !busy && managed && (reader.workCurrent || attempt.decision != null), onClick = {
                         act {
@@ -1044,7 +1048,9 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
     val recoveries = drafts.attachmentRecoveries(note)
     var outcome by rememberSaveable(name, composer) { mutableStateOf<String?>(null) }
-    var queuedPreview by remember(drafts, composer) { mutableStateOf<String?>(null) }
+    val queueFeedback = (drafts.phoneQueueFeedback[note] as? PhoneQueueFeedback.Observed)?.takeIf {
+        it.receipt.target == page?.target && it.receipt.epoch == page?.epoch
+    }
     var sendingFiles by remember { mutableStateOf(false) }
     val send: (String) -> Unit = { mode -> act {
         if (usageCommand) {
@@ -1064,6 +1070,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         if (clearCommand) {
             drafts.submitClear()
             outcome = null
+            drafts.clearPhoneQueueFeedback(note)
             return@act
         }
         if (sideCommand) {
@@ -1071,18 +1078,16 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             return@act
         }
         if (mode == "queue" && !unsettled) {
-            val preview = field.segments.firstOrNull()?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }
-            val id = drafts.queueOnPhone(note)
-            val receipt = if (live) drafts.replayOnPhone()?.takeIf { it.actionId == id } else null
-            outcome = receipt?.let { receiptLabel(it, name) }
-            queuedPreview = preview.takeIf { receipt?.state == "queued" }
+            drafts.queueOnPhone(note)
+            outcome = null
+            if (live) drafts.replayOnPhone()
             return@act
         }
+        drafts.clearPhoneQueueFeedback(note)
         sendingFiles = files.isNotEmpty() && !unsettled
         try {
             val receipt = if (note) drafts.sendNote(mode) else drafts.sendMain(mode)
             outcome = receiptLabel(receipt, name)
-            queuedPreview = null
         } finally {
             sendingFiles = false
         }
@@ -1193,21 +1198,30 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 Text(if (drafts.keepingHistory) "Compact first" else "Keep full history")
             }
         }
-        (if (sendingFiles) "sending attachments…" else outcome)?.let {
+        val queueOutcome = queueFeedback?.receipt?.let { receiptLabel(it, name) }
+        (if (sendingFiles) "sending attachments…" else outcome ?: queueOutcome)?.let {
             Text(it, color = Muted, style = MaterialTheme.typography.labelMedium)
-            queuedPreview?.let { line -> Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Bone) }
+            queueFeedback?.preview?.takeIf { outcome == null }?.let { line ->
+                Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Bone)
+            }
         }
         for (message in drafts.outbox.filter { it.note == note }) {
             val sending = drafts.sendingOnPhone == message.send.id
             val removable = !sending && (!message.submitted || message.failure != null)
-            val status = message.failure ?: drafts.outboxWait?.takeIf { it.first == message.send.id }?.second ?: when {
+            val receipt = queueFeedback?.receipt?.takeIf { it.actionId == message.send.id }
+            val waitReason = drafts.outboxWait?.takeIf { it.first == message.send.id }?.second
+            val status = message.failure ?: receipt?.let { receiptLabel(it, name) } ?: waitReason ?: when {
                 message != drafts.outbox.firstOrNull { it.failure == null } -> "waiting for an earlier message"
                 message.submitted -> "checking delivery"
                 sending -> "sending"
                 else -> "queued on this phone"
             }
-            Text("$status · " + (message.words.fieldText().takeIf { it.isNotBlank() }
-                ?: message.files.firstOrNull()?.descriptor?.name.orEmpty()), maxLines = 2, color = Gold)
+            if (receipt == null || outcome != null || sendingFiles) {
+                Text("$status · " + (message.words.fieldText().takeIf { it.isNotBlank() }
+                    ?: message.files.firstOrNull()?.descriptor?.name.orEmpty()), maxLines = 2, color = Gold)
+            } else if (waitReason != null) {
+                Text(waitReason, color = Muted, style = MaterialTheme.typography.labelMedium)
+            }
             if (removable) Row {
                 TextButton(enabled = !busy, onClick = { act { drafts.cancelOnPhone(message) } }) { Text("Cancel queued message") }
                 if (note && field.segments.isEmpty() && files.isEmpty()) {

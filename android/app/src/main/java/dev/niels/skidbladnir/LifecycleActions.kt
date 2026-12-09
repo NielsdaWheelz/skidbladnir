@@ -18,9 +18,19 @@ import kotlinx.serialization.json.put
     val operation: LifecycleOperationKey,
     val phase: String,
     val target: LifecycleLiveTarget? = null,
+    val saved: LifecycleSavedAddress? = null,
     val reason: String? = null,
     val effects: AgentLaunchReceipt? = null,
 )
+
+private fun LifecycleLaunchReceipt.requireSavedIdentity() {
+    val live = target ?: return
+    val managed = live.binding as? LifecycleBinding.Managed ?: return
+    if (phase != "opened") return
+    val address = requireNotNull(saved)
+    require(address.host == live.address.host && address.enrollment == live.address.enrollment &&
+        address.conversation.thread == managed.conversation && address.conversation.account == managed.account)
+}
 
 internal data class SourceShellLaunch(val source: LifecycleLiveTarget, val key: LifecycleOperationKey) {
     fun matchesEnrollment(authority: LifecycleAuthority): Boolean =
@@ -62,6 +72,7 @@ internal suspend fun GatewayClient.passageForkLaunch(
     suspend fun read(body: String?) = call(credential, if (body == null) "GET" else "PUT", route, body, null, { raw ->
         productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
             require(it.operation == key)
+            it.requireSavedIdentity()
             it.target?.let { target ->
                 val binding = target.binding
                 require(binding is LifecycleBinding.Managed && target.address.host == authority.host && target.address.enrollment == authority.enrollment &&
@@ -308,6 +319,7 @@ internal suspend fun GatewayClient.executeLifecycleLaunch(
         input, null, { raw ->
             productJson.decodeFromString<LifecycleLaunchReceipt>(raw).also {
                 require(it.operation == key)
+                it.requireSavedIdentity()
                 require(it.target == null || it.target.address.host == authority.host && it.target.address.enrollment == authority.enrollment)
                 require(prior == null || it.target == null || it.target.binding is LifecycleBinding.Owned)
             }

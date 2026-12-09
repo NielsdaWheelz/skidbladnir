@@ -38,6 +38,14 @@ class PortableContext:
         return replace(prompt, text=body) if isinstance(prompt, ComposedInput) else body
 
 
+def transfer_body(kind: str, role: str, body: str) -> str | None:
+    if role in ("user", "assistant") or kind in ("commandExecution", "error", "run_interrupt_result"):
+        return body
+    if kind in ("fileChange", "file_change"):
+        return "File change recorded. Read the saved item for its details."
+    return None
+
+
 def selection(
     history: AppHistory, environment: str, prompt: Input, *, window: int | None, used: int | None
 ) -> PortableContext | None:
@@ -105,18 +113,12 @@ def selection(
     ):
         kind, role, body, action, provider, account, native, turn, item = row
         public = message_id(history.thread, action, provider, account, native, turn, item)
+        body = transfer_body(kind, role, body)
+        if body is None:
+            omitted.append(public)
+            continue
         if role == "activity":
-            if kind in ("commandExecution", "error", "run_interrupt_result"):
-                role = "assistant"
-            elif kind in ("fileChange", "file_change"):
-                # The saved rendering contains a patch. Transfer the occurrence reference only.
-                role, body = (
-                    "assistant",
-                    "File change recorded. Read the saved item for its details.",
-                )
-            else:
-                omitted.append(public)
-                continue
+            role = "assistant"
         rendered = f"[Historical {role}; {kind}; thread={history.thread}; run={turn}; item={public}; provider-thread={native}]\n{body}"
         candidates.append((public, role, rendered))
     imported_omissions = db.execute("SELECT coalesce(sum(omitted),0) FROM sessions").fetchone()[0]

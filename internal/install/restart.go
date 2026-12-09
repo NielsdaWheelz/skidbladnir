@@ -98,14 +98,19 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 	return restartSettings{config: sessions.Config{NewThreadMaxPermission: local.Settings.NewThreadMaxPermission, Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, WorkerExecutable: filepath.Join(i.dirs.Data, "current", "managed", "bin", "skid-managed-worker"), LaunchRouter: filepath.Join(i.dirs.Data, "current", "providers", "skid-agent-launch"), ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
 }
 
-func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire, predecessor, prepareCheckpoint bool) (map[string]bool, error) {
+func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire bool, generation cutoverGeneration, prepareCheckpoint bool) (map[string]bool, error) {
 	manager, err := sessions.New(settings.config)
 	if err != nil {
 		return nil, err
 	}
+	predecessor, orchestrationCutover := generation.predecessor(), generation.orchestration()
 	if predecessor {
-		err := errors.Join(fleet.CheckPredecessorAdmissions(i.dirs.State),
-			review.New(i.dirs.State, settings.config.Machine.String(), "").CheckPredecessorAdmissions())
+		passage := review.New(i.dirs.State, settings.config.Machine.String(), "")
+		check := passage.CheckPredecessorAdmissions
+		if generation == cutoverManagedThree {
+			check = passage.CheckManagedThreeAdmissions
+		}
+		err := errors.Join(fleet.CheckPredecessorAdmissions(i.dirs.State), check())
 		if err != nil {
 			return nil, &ActionRequired{err}
 		}
@@ -115,7 +120,7 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		return nil, err
 	}
 	preservedSockets := map[string]bool{}
-	if settings.adoptDetached && !retire {
+	if settings.adoptDetached && !retire && !orchestrationCutover {
 		for _, row := range rows {
 			if row.Managed && row.Detached && row.Compatible && row.DetachedSocket != "" {
 				preservedSockets[row.DetachedSocket] = true
@@ -123,7 +128,7 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		}
 	}
 	if predecessor {
-		if err := checkPredecessorWorkers(ctx, i.dirs.State, preservedSockets); err != nil {
+		if err := checkPredecessorWorkers(ctx, i.dirs.State, preservedSockets, generation); err != nil {
 			return nil, &ActionRequired{err}
 		}
 		retainedNative := rows
@@ -133,6 +138,12 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		if err := manager.CheckPredecessorAdmissions(retainedNative); err != nil {
 			return nil, &ActionRequired{err}
 		}
+	} else if orchestrationCutover {
+		if err := checkPredecessorWorkerSockets(ctx, i.dirs.State, nil); err != nil {
+			return nil, &ActionRequired{err}
+		}
+	}
+	if predecessor || orchestrationCutover {
 		if err := checkPredecessorStarts(ctx, rows); err != nil {
 			return nil, &ActionRequired{err}
 		}

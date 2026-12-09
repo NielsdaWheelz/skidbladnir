@@ -228,6 +228,9 @@ func (c *Client) ChildAdmission(ctx context.Context, parent api.LiveTarget, dest
 
 func (c *Client) launchAt(ctx context.Context, caps api.HostCapabilities, request Request) Result {
 	in, parent := request.AgentLaunch(), request.LiveParent
+	if request.Operation == "start" && !request.Delegate && request.Interface == api.LaunchManaged {
+		in.ManagedBrief = request.Text
+	}
 	key, scoped := api.ParseOperationKey(request.ID)
 	if !scoped {
 		return Failed("select_original_operation", "not_sent")
@@ -348,7 +351,7 @@ func (c *Client) presentLifecycleLaunch(ctx context.Context, caps api.HostCapabi
 		failure.Error.ActionID = key.String()
 		return failure
 	}
-	out := ManagedLaunch{Machine: caps.Host, Operation: key, Live: reply.Target}
+	out := ManagedLaunch{Machine: caps.Host, Operation: key, Live: reply.Target, Lifecycle: reply}
 	if reply.Effects != nil {
 		out.AgentLaunchReceipt = *reply.Effects
 	}

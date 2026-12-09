@@ -18,7 +18,7 @@ import (
 func (m *Manager) codexResumeOwner(ctx context.Context, fg processinfo.Observation, home, thread string) (owned, explicitBypass bool) {
 	pid := strconv.Itoa(int(fg.PID))
 	proc := filepath.Join("/proc", pid)
-	if m.codexWriterDigest(ctx, fg.Executable, fg.PID) == "" || !localCodexFilesystem(home) {
+	if m.codexWriterDigest(ctx, fg.Executable, fg.PID, home) == "" || !localCodexFilesystem(home) {
 		return false, false
 	}
 	argv, err := os.ReadFile(filepath.Join(proc, "cmdline"))

@@ -6,6 +6,9 @@ import (
 	"os"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
@@ -32,9 +35,18 @@ func (g *Gateway) appLifecycle(w http.ResponseWriter, r *http.Request) {
 			}
 			change = &in
 		}
-		if change != nil && change.Operation == "delete" {
+		deleting := change != nil && change.Operation == "delete"
+		if deleting {
+			if !api.ValidUUID(id) || !api.ValidUUID(thread) {
+				reviewError(w, review.ErrInvalid)
+				return
+			}
 			g.delegationMu.Lock()
 			defer g.delegationMu.Unlock()
+			if err := g.prepareTaskDeletion(thread, id); err != nil {
+				reviewError(w, err)
+				return
+			}
 		}
 		active, release, e := g.archiveTasks(change != nil && change.Operation == "archive")
 
@@ -46,7 +58,24 @@ func (g *Gateway) appLifecycle(w http.ResponseWriter, r *http.Request) {
 		receipt, actionErr := g.sessions.AppLifecycleAction(r.Context(), thread, id, change, active)
 		release()
 		out, err = receipt, actionErr
-		if err == nil && receipt.State == "applied" && receipt.Lifecycle.State == "deleted" {
+		if deleting && (errors.Is(err, sessions.ErrAppLifecycleWriterLive) || errors.Is(err, sessions.ErrConversationActionInvalid) || errors.Is(err, sessions.ErrConversationActionConflict)) {
+			if e := privatefile.Remove(g.taskDeleteIntent(thread, id)); e != nil {
+				err = errors.Join(err, e)
+			}
+		}
+		if err == nil && (deleting || receipt.State == "applied" && receipt.Lifecycle != nil && receipt.Lifecycle.State == "deleted") {
+			if !deleting {
+				g.delegationMu.Lock()
+			}
+			err = g.recordTaskDeletion(receipt)
+			if !deleting {
+				g.delegationMu.Unlock()
+			}
+			if err != nil {
+				err = errors.Join(sessions.ErrAppLifecycleUnknown, err)
+			}
+		}
+		if err == nil && receipt.State == "applied" && receipt.Lifecycle != nil && receipt.Lifecycle.State == "deleted" {
 			threads := []string{thread}
 			for _, side := range receipt.SideChats {
 				threads = append(threads, side.Thread)

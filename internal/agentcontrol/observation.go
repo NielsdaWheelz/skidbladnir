@@ -97,6 +97,7 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 		controls.Work = value.PublicWork()
 		if controls.SessionProtocol == api.ManagedSessionProtocol {
 			controls.AvailableActions = value.AvailableActions
+			controls.OrchestrationModes = value.OrchestrationModes
 		}
 		if api.ValidUUID(controls.Epoch) {
 			controls.Commands = value.Commands

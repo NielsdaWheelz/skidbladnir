@@ -32,10 +32,11 @@ func ParseOperationKey(value string) (OperationKey, bool) {
 }
 
 type HostCapabilities struct {
-	Protocol         string           `json:"protocol" required:"true"`
-	Host             string           `json:"host" required:"true"`
-	Enrollment       string           `json:"enrollment" required:"true"`
-	StoreIncarnation StoreIncarnation `json:"storeIncarnation" required:"true"`
+	Protocol             string           `json:"protocol" required:"true"`
+	Host                 string           `json:"host" required:"true"`
+	Enrollment           string           `json:"enrollment" required:"true"`
+	StoreIncarnation     StoreIncarnation `json:"storeIncarnation" required:"true"`
+	ManagedOrchestration string           `json:"managedOrchestration,omitempty"`
 }
 
 type LaunchHostCapabilities struct {

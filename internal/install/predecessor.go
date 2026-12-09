@@ -13,11 +13,119 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
+
+type cutoverGeneration uint8
+
+const (
+	cutoverCurrent cutoverGeneration = iota
+	cutoverLegacy
+	cutoverManagedThree
+	cutoverManagedFour
+	cutoverManagedFourLegacy
+)
+
+func (g cutoverGeneration) predecessor() bool {
+	return g == cutoverLegacy || g == cutoverManagedThree || g == cutoverManagedFourLegacy
+}
+func (g cutoverGeneration) orchestration() bool {
+	return g == cutoverManagedThree || g == cutoverManagedFour || g == cutoverManagedFourLegacy
+}
+func (g cutoverGeneration) withPredecessor() cutoverGeneration {
+	switch g {
+	case cutoverCurrent:
+		return cutoverLegacy
+	case cutoverManagedFour:
+		return cutoverManagedFourLegacy
+	default:
+		return g
+	}
+}
+
+func (i *installer) crossesManagedOrchestration(ctx context.Context, installed releaseManifest) (cutoverGeneration, error) {
+	if installed.Version == "" {
+		witness, err := i.retainedHostWitness()
+		if err != nil || witness == "" || strings.HasSuffix(witness, "\n"+api.ManagedSessionProtocol) {
+			return cutoverCurrent, err
+		}
+		// A pre-protocol witness cannot distinguish /3 from older releases.
+		// Use the stronger old census unless the current authority is proved.
+		if _, err := fleet.ReadLocal(i.dirs.State); err == nil {
+			return cutoverManagedFour, nil
+		}
+		if _, err := fleet.ReadPredecessorAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle")); err != nil {
+			return cutoverCurrent, &ActionRequired{fmt.Errorf("verify the retained predecessor authority: %w", err)}
+		}
+		return cutoverLegacy, nil
+	}
+	if installed.predecessor() {
+		return cutoverLegacy, nil
+	}
+	worker := filepath.Join(i.dirs.Data, "current", "managed", "bin", "skid-managed-worker")
+	protocol, err := runtimeProtocol(ctx, worker, "--session-protocol")
+	if err != nil {
+		return cutoverCurrent, &ActionRequired{fmt.Errorf("verify the installed managed worker generation: %w", err)}
+	}
+	switch protocol {
+	case api.ManagedSessionProtocol + "\n":
+		return cutoverCurrent, nil
+	case "managed-session/4\n":
+		return cutoverManagedFour, nil
+	case "managed-session/3\n":
+		if _, err := fleet.ReadPredecessorAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle")); err != nil {
+			return cutoverCurrent, &ActionRequired{fmt.Errorf("verify the predecessor /3 authority: %w", err)}
+		}
+		return cutoverManagedThree, nil
+	default:
+		return cutoverCurrent, &ActionRequired{errors.New("verify the installed managed worker generation before replacing it")}
+	}
+}
+
+func checkManagedOrchestrationCutover(state string) error {
+	if err := review.New(state, "", "").CheckManagedOrchestrationCutover(); err != nil {
+		return &ActionRequired{err}
+	}
+	dir := filepath.Join(state, "agent-delegations")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !api.ValidUUID(id) {
+			continue
+		}
+		raw, err := privatefile.Read(filepath.Join(dir, entry.Name()), api.PromptResponseLimit)
+		if err != nil {
+			return err
+		}
+		var task api.AgentDelegation
+		if json.Unmarshal(raw, &task) != nil || task.ID != id {
+			return &ActionRequired{fmt.Errorf("verify the original managed task record %s", id)}
+		}
+		if task.TaskRef != nil {
+			continue
+		}
+		// A terminal-looking task can still own an unacknowledged result.
+		if task.Seal != nil {
+			return &ActionRequired{fmt.Errorf("settle managed task %s and its return with the original release", id)}
+		}
+		switch task.State {
+		case "failed", "stopped", "disposed":
+			continue
+		case "delivered":
+			continue
+		}
+		return &ActionRequired{fmt.Errorf("settle managed task %s and its return with the original release", id)}
+	}
+	return nil
+}
 
 // A launch accepted into a tmux pane can still be in shell startup when the
 // service exits. Inspect the original argv before trusting its foreground.
@@ -50,7 +158,7 @@ func checkPredecessorStarts(ctx context.Context, rows []sessions.RetirementEntry
 	return nil
 }
 
-func checkPredecessorWorkers(ctx context.Context, state string, preservedSockets map[string]bool) error {
+func checkPredecessorWorkers(ctx context.Context, state string, preservedSockets map[string]bool, generation cutoverGeneration) error {
 	dir := managedworker.ResultDirectory(state)
 	files, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -87,17 +195,21 @@ func checkPredecessorWorkers(ctx context.Context, state string, preservedSockets
 			}
 		} else if key, ok := strings.CutPrefix(base, "managed-"); ok {
 			if _, err := managedworker.SocketKey(state, filepath.Join(managedworker.SocketDirectory(state), key)); err == nil {
-				if err = checkPredecessorEditor(path); err != nil {
+				if err = checkPredecessorEditor(path, state, generation); err != nil {
 					return err
 				}
 			}
 		}
 	}
 
-	// A worker can continue draining its own queue after its gateway or pane
-	// disappears. An empty connection sends no worker request.
+	return checkPredecessorWorkerSockets(ctx, state, preservedSockets)
+}
+
+// A worker can drain its queue after the gateway or pane disappears.
+// An empty connection sends no worker request.
+func checkPredecessorWorkerSockets(ctx context.Context, state string, preservedSockets map[string]bool) error {
 	sockets := managedworker.SocketDirectory(state)
-	files, err = os.ReadDir(sockets)
+	files, err := os.ReadDir(sockets)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -124,7 +236,7 @@ func checkPredecessorWorkers(ctx context.Context, state string, preservedSockets
 	return nil
 }
 
-func checkPredecessorEditor(path string) error {
+func checkPredecessorEditor(path, state string, generation cutoverGeneration) error {
 	var journal struct {
 		Thread string
 		Editor *struct {
@@ -132,10 +244,21 @@ func checkPredecessorEditor(path string) error {
 			UnknownAction string
 		}
 		Entries map[string]struct {
-			Thread string
-			State  string
-			Reason string
-			Root   string `json:"actual_root"`
+			Thread             string
+			State              string
+			Reason             string
+			ActionID           string `json:"action_id"`
+			Epoch              string
+			Digest             string
+			RequestDigest      string          `json:"request_digest"`
+			NativeID           string          `json:"native_id"`
+			InteractionID      string          `json:"interaction_id"`
+			QuestionFileCount  int             `json:"question_file_count"`
+			QuestionImageBytes int             `json:"question_image_bytes"`
+			QuestionSource     json.RawMessage `json:"question_source"`
+			QuestionNames      []string        `json:"question_names"`
+			Root               string          `json:"actual_root"`
+			AcceptedItem       string          `json:"accepted_item"`
 		}
 	}
 	data, err := privatefile.ReadAll(path)
@@ -157,6 +280,32 @@ func checkPredecessorEditor(path string) error {
 		staleRefusal := entry.Thread != "" && entry.State == "refused" &&
 			(entry.Reason == "target_changed" || entry.Reason == "editor_changed")
 		if api.ValidUUID(id) && (entry.Thread == journal.Thread || staleRefusal) {
+			if generation == cutoverManagedThree && (entry.State == "accepted" || entry.State == "steered") &&
+				(entry.ActionID != id || !api.ValidUUID(entry.Epoch) || !api.ValidSHA256(entry.Digest) ||
+					!api.ValidSHA256(entry.RequestDigest) || entry.AcceptedItem == "") {
+				return fmt.Errorf("predecessor worker input %s lacks its /3 binding", id)
+			}
+			if generation == cutoverManagedThree && entry.Thread == journal.Thread && entry.ActionID == id &&
+				api.ValidUUID(entry.Epoch) && api.ValidSHA256(entry.Digest) && api.ValidSHA256(entry.RequestDigest) {
+				switch entry.State {
+				case "submitted", "closed":
+					// The /3 worker sets these only after the native callback was
+					// submitted or closed. File-bearing answers need separate proof.
+					if api.ValidUUID(entry.InteractionID) && entry.NativeID != "" && entry.QuestionFileCount == 0 && entry.QuestionImageBytes == 0 &&
+						len(entry.QuestionSource) == 0 && len(entry.QuestionNames) == 0 {
+						continue
+					}
+				case "applied":
+					claim, _, err := review.New(state, "", "").Input(id, false)
+					socket := filepath.Join(managedworker.SocketDirectory(state), strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "managed-"), ".json"))
+					r := claim.Receipt
+					if err == nil && claim.Mode == "action" && claim.Socket == socket && r.ActionID == id &&
+						r.Target.Thread == entry.Thread && r.Epoch == entry.Epoch && r.Digest == entry.RequestDigest &&
+						r.NativeID != "" && r.NativeID == entry.NativeID && review.ManagedThreeActionSettled(r) {
+						continue
+					}
+				}
+			}
 			switch entry.State {
 			case "refused", "inserted":
 				continue
