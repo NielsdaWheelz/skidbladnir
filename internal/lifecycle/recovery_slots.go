@@ -57,6 +57,10 @@ const recoverySessionSchema = `CREATE TABLE recovery_session (
          kind='native' AND lower(provider)='codex' AND evidence='codex_receiver' OR
          kind='native' AND lower(provider)='claude' AND evidence='claude_registry')))))
 ) STRICT;
+-- Each birth owner stores only the other owner's slot. Its local slot comes
+-- from the permanent association with the exact runtime in its admission.
+ALTER TABLE edge ADD COLUMN child_slot TEXT CHECK(child_slot IS NULL OR length(child_slot)=36);
+ALTER TABLE birth_admission ADD COLUMN parent_slot TEXT CHECK(parent_slot IS NULL OR length(parent_slot)=36);
 ALTER TABLE instance ADD COLUMN recovery_slot TEXT REFERENCES recovery_session(id);
 CREATE INDEX instance_recovery_slot ON instance(recovery_slot) WHERE recovery_slot IS NOT NULL;
 CREATE TRIGGER recovery_family_revision AFTER UPDATE OF family_revision ON instance

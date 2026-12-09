@@ -14,10 +14,10 @@ func validAdmission(a api.ChildAdmission) bool {
 	return api.ValidUUID(a.ID) && a.Parent.Valid() && api.ValidUUID(string(a.ParentIncarnation)) && (api.LiveAddress{Enrollment: a.DestinationEnrollment, Host: a.DestinationHost, Instance: a.Parent.Address.Instance}).Valid() && api.ValidUUID(string(a.Launch.Incarnation)) && api.ValidUUID(a.Launch.ID)
 }
 
-func readDisposition(row *sql.Row, a api.ChildAdmission) (api.ChildDisposition, error) {
+func readDisposition(row *sql.Row, a api.ChildAdmission, more ...any) (api.ChildDisposition, error) {
 	d := api.ChildDisposition{Admission: a}
 	var request, child []byte
-	if err := row.Scan(&request, &d.Phase, &child); err != nil {
+	if err := row.Scan(append([]any{&request, &d.Phase, &child}, more...)...); err != nil {
 		return d, err
 	}
 	b, err := api.EncodeJSON(a)
@@ -33,8 +33,30 @@ func readDisposition(row *sql.Row, a api.ChildAdmission) (api.ChildDisposition, 
 	return d, err
 }
 
-func edgeRow(ctx context.Context, tx *sql.Tx, a api.ChildAdmission) *sql.Row {
-	return tx.QueryRowContext(ctx, "SELECT request,state,child FROM edge WHERE admission=?", a.ID)
+const edgeStatus = `SELECT e.request,e.state,e.child,i.recovery_slot,e.child_slot
+ FROM edge e JOIN instance i ON i.id=e.parent WHERE e.admission=? AND e.parent=?`
+const birthStatus = `SELECT b.request,b.phase,b.child,b.parent_slot,i.recovery_slot
+ FROM birth_admission b LEFT JOIN instance i ON i.id=b.child_instance WHERE b.id=?`
+
+func readBirthEndpoints(row *sql.Row, a api.ChildAdmission) (api.ChildDisposition, error) {
+	var parent, child sql.NullString
+	d, err := readDisposition(row, a, &parent, &child)
+	if err != nil {
+		return d, err
+	}
+	if parent.Valid {
+		d.ParentSession = &api.SessionAddress{Host: a.Parent.Address.Host, Enrollment: a.Parent.Address.Enrollment, SessionID: api.RecoverySessionID(parent.String)}
+		if !d.ParentSession.Valid() {
+			return d, ErrFamilyChanged
+		}
+	}
+	if child.Valid {
+		d.ChildSession = &api.SessionAddress{Host: a.DestinationHost, Enrollment: a.DestinationEnrollment, SessionID: api.RecoverySessionID(child.String)}
+		if !d.ChildSession.Valid() {
+			return d, ErrFamilyChanged
+		}
+	}
+	return d, nil
 }
 
 func (s *CloseService) ReserveChild(ctx context.Context, a api.ChildAdmission) (d api.ChildDisposition, err error) {
@@ -48,7 +70,7 @@ func (s *CloseService) ReserveChild(ctx context.Context, a api.ChildAdmission) (
 		if err := s.Store.checkMutation(ctx, tx, a.ParentIncarnation); err != nil {
 			return err
 		}
-		prior, err := readDisposition(edgeRow(ctx, tx, a), a)
+		prior, err := readBirthEndpoints(tx.QueryRowContext(ctx, edgeStatus, a.ID, a.Parent.Address.Instance), a)
 		if !errors.Is(err, sql.ErrNoRows) {
 			d = prior
 			return err
@@ -78,7 +100,10 @@ func (s *CloseService) ReserveChild(ctx context.Context, a api.ChildAdmission) (
 		if _, err = tx.ExecContext(ctx, "INSERT INTO edge(parent,admission,request,state) VALUES(?,?,?,'reserved')", a.Parent.Address.Instance, a.ID, request); err != nil {
 			return err
 		}
-		d = api.ChildDisposition{Admission: a, Phase: "reserved"}
+		d, err = readBirthEndpoints(tx.QueryRowContext(ctx, edgeStatus, a.ID, a.Parent.Address.Instance), a)
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, "UPDATE instance SET family_revision=family_revision+1 WHERE id=?", a.Parent.Address.Instance)
 		return err
 	})
@@ -89,7 +114,7 @@ func (s *CloseService) ChildStatus(ctx context.Context, a api.ChildAdmission) (a
 	if !validAdmission(a) || !s.local(a.Parent.Address) {
 		return api.ChildDisposition{}, ErrFamilyChanged
 	}
-	d, err := readDisposition(s.Store.db.QueryRowContext(ctx, "SELECT request,state,child FROM edge WHERE admission=?", a.ID), a)
+	d, err := readBirthEndpoints(s.Store.db.QueryRowContext(ctx, edgeStatus, a.ID, a.Parent.Address.Instance), a)
 	if err == nil {
 		d.Historical, err = s.historical(ctx, a.ParentIncarnation)
 	}
@@ -100,7 +125,7 @@ func (s *CloseService) BirthStatus(ctx context.Context, a api.ChildAdmission) (a
 	if !validAdmission(a) || a.DestinationEnrollment != s.Enrollment || a.DestinationHost != s.Host {
 		return api.ChildDisposition{}, ErrFamilyChanged
 	}
-	d, err := readDisposition(s.Store.db.QueryRowContext(ctx, "SELECT request,phase,child FROM birth_admission WHERE id=?", a.ID), a)
+	d, err := readBirthEndpoints(s.Store.db.QueryRowContext(ctx, birthStatus, a.ID), a)
 	if err == nil {
 		d.Historical, err = s.historical(ctx, a.Launch.Incarnation)
 	}
@@ -244,7 +269,9 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 		case proof.CanRetire:
 			state = "retired"
 		case proof.Phase == "ended":
-			return d, ErrFamilyPending
+			// The owner can confirm the birth's logical addresses after a
+			// process exit; only a terminal close can retire its physical edge.
+			state = ""
 		default:
 			state = "linked"
 		}
@@ -260,19 +287,46 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 		if err := s.Store.checkMutation(ctx, tx, a.ParentIncarnation); err != nil {
 			return err
 		}
-		prior, err := readDisposition(edgeRow(ctx, tx, a), a)
+		prior, err := readBirthEndpoints(tx.QueryRowContext(ctx, edgeStatus, a.ID, a.Parent.Address.Instance), a)
 		if err != nil {
 			return err
 		}
-		if prior.Phase == state {
+		if prior.Child != nil && (proof.Child == nil || *prior.Child != *proof.Child) {
+			return ErrFamilyChanged
+		}
+		if proof.ParentSession != nil && (prior.ParentSession == nil || *proof.ParentSession != *prior.ParentSession) {
+			return ErrFamilyChanged
+		}
+		if proof.ChildSession != nil && (!proof.ChildSession.Valid() || proof.ChildSession.Host != a.DestinationHost || proof.ChildSession.Enrollment != a.DestinationEnrollment) {
+			return ErrFamilyChanged
+		}
+		if prior.ChildSession != nil && (proof.ChildSession == nil || *prior.ChildSession != *proof.ChildSession) {
+			return ErrFamilyChanged
+		}
+		transition := state != "" && prior.Phase != state
+		if transition && prior.Phase != "reserved" && !(prior.Phase == "linked" && state == "retired") {
+			return ErrFamilyChanged
+		}
+		// The physical disposition can already be linked, or remain pending after
+		// process loss. Independently settle this owner's logical endpoint once.
+		bindChild := prior.ChildSession == nil && prior.ParentSession != nil && proof.ChildSession != nil &&
+			(prior.Phase == "reserved" || prior.Phase == "linked") && (state == "linked" || state == "")
+		if !transition && !bindChild {
 			d = prior
 			return nil
 		}
-		if prior.Phase != "reserved" && !(prior.Phase == "linked" && state == "retired" && prior.Child != nil && proof.Child != nil && *prior.Child == *proof.Child) {
-			return ErrFamilyChanged
-		}
 		if err := checkUnfenced(ctx, tx, a.Parent.Address.Instance); err != nil {
 			return err
+		}
+		if bindChild {
+			if _, err := tx.ExecContext(ctx, "UPDATE edge SET child_slot=? WHERE admission=? AND child_slot IS NULL", proof.ChildSession.SessionID, a.ID); err != nil {
+				return err
+			}
+			prior.ChildSession = proof.ChildSession
+		}
+		if !transition {
+			d = prior
+			return nil
 		}
 		var child []byte
 		if proof.Child != nil {
@@ -284,10 +338,15 @@ func (s *CloseService) FinishChild(ctx context.Context, a api.ChildAdmission) (d
 		if _, err := tx.ExecContext(ctx, "UPDATE edge SET state=?,child=? WHERE admission=?", state, child, a.ID); err != nil {
 			return err
 		}
-		d = api.ChildDisposition{Admission: a, Phase: state, Child: proof.Child}
+		d = prior
+		d.Phase = state
+		d.Child = proof.Child
 		_, err = tx.ExecContext(ctx, "UPDATE instance SET family_revision=family_revision+1 WHERE id=?", a.Parent.Address.Instance)
 		return err
 	})
+	if err == nil && state == "" {
+		return d, ErrFamilyPending
+	}
 	if err == nil {
 		s.Store.publishCurrent(ctx)
 	}
@@ -357,9 +416,49 @@ type closeParentPeer interface {
 	FinishChild(context.Context, api.ChildAdmission) (api.ChildDisposition, error)
 }
 
-// Reconcile may be called after restart or by the maintenance tick. It can
-// release only a fence whose exact root recorded abort, and can settle only
-// an edge whose exact destination retained an ended birth. It never sends a stop.
+// Reconcile the incoming birth using the original parent owner's settlement.
+// A delayed reply cannot authorize another admission, child slot, or move.
+func (s *CloseService) confirmBirthParent(ctx context.Context, a api.ChildAdmission, d api.ChildDisposition) error {
+	if d.Historical || d.Admission != a {
+		return ErrFamilyChanged
+	}
+	if d.Phase == "retired" {
+		// Terminal settlement runs separately.
+		return nil
+	}
+	if d.Phase != "reserved" && d.Phase != "linked" {
+		return ErrFamilyChanged
+	}
+	if d.ParentSession == nil || d.ChildSession == nil {
+		return ErrFamilyPending
+	}
+	if !d.ParentSession.Valid() || d.ParentSession.Host != a.Parent.Address.Host || d.ParentSession.Enrollment != a.Parent.Address.Enrollment {
+		return ErrFamilyChanged
+	}
+	return closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {
+		if err := s.Store.checkMutation(ctx, tx, a.Launch.Incarnation); err != nil {
+			return err
+		}
+		if err := checkRestoredPeer(ctx, tx, a.Parent.Address.Enrollment, a.ParentIncarnation); err != nil {
+			return err
+		}
+		birth, err := readBirthEndpoints(tx.QueryRowContext(ctx, birthStatus, a.ID), a)
+		if err != nil {
+			return err
+		}
+		if birth.Child == nil || birth.ChildSession == nil || *birth.ChildSession != *d.ChildSession ||
+			(d.Phase == "linked" && d.Child == nil) || (d.Child != nil && *birth.Child != *d.Child) ||
+			(birth.ParentSession != nil && *birth.ParentSession != *d.ParentSession) {
+			return ErrFamilyChanged
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE birth_admission SET parent_slot=? WHERE id=? AND parent_slot IS NULL
+   AND phase IN ('opened','ended') AND parent_settled=0 AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=birth_admission.child_instance)`, d.ParentSession.SessionID, a.ID)
+		return err
+	})
+}
+
+// Reconcile reacquires the owners' decisions after a restart or lost reply.
+// Birth membership and terminal retirement have independent proof conditions.
 func (s *CloseService) Reconcile(ctx context.Context) error {
 	var held []api.MemberReceipt
 	rows, err := s.Store.db.QueryContext(ctx, "SELECT receipt FROM participant WHERE phase='prepared'")
@@ -390,28 +489,40 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
 		}
 		result = errors.Join(result, err)
 	}
-	var pending []api.ChildAdmission
-	rows, err = s.Store.db.QueryContext(ctx, "SELECT request FROM birth_admission WHERE phase IN ('opened','ended') AND parent_settled=0 AND child_instance IN (SELECT instance FROM family_closed_instance)")
+	// Both active births awaiting their reciprocal address and terminal births
+	// awaiting retirement survive a lost client reply. Retry each at its owner.
+	type pendingBirth struct {
+		admission api.ChildAdmission
+		closed    bool
+	}
+	var pending []pendingBirth
+	rows, err = s.Store.db.QueryContext(ctx, `SELECT b.request,closed.instance IS NOT NULL
+        FROM birth_admission b JOIN instance i ON i.id=b.child_instance
+        LEFT JOIN family_closed_instance closed ON closed.instance=i.id
+        WHERE b.phase IN ('opened','ended') AND b.parent_settled=0 AND
+          (closed.instance IS NOT NULL OR (b.parent_slot IS NULL AND i.recovery_slot IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=i.id)))`)
 	if err != nil {
 		return errors.Join(result, err)
 	}
 	for rows.Next() {
 		var b []byte
-		var a api.ChildAdmission
-		if err := rows.Scan(&b); err != nil {
+		var p pendingBirth
+		if err := rows.Scan(&b, &p.closed); err != nil {
 			rows.Close()
 			return err
 		}
-		if err := json.Unmarshal(b, &a); err != nil {
+		if err := json.Unmarshal(b, &p.admission); err != nil {
 			rows.Close()
 			return err
 		}
-		pending = append(pending, a)
+		pending = append(pending, p)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	for _, a := range pending {
+	for _, p := range pending {
+		a := p.admission
 		if a.Launch.Incarnation != s.Store.Incarnation() {
 			continue
 		}
@@ -422,6 +533,24 @@ func (s *CloseService) Reconcile(ctx context.Context) error {
 			d, err = peer.FinishChild(ctx, a)
 		} else {
 			err = ErrCloseUnavailable
+		}
+		if !p.closed {
+			// A failed PUT can have committed. The direct read works for both
+			// a withheld physical disposition and an interrupted remote reply.
+			if err != nil && ctx.Err() == nil {
+				if s.local(a.Parent.Address) {
+					d, err = s.ChildStatus(ctx, a)
+				} else if peer, ok := s.Peers.(interface {
+					LifecycleParentStatus(context.Context, api.ChildAdmission) (api.ChildDisposition, error)
+				}); ok {
+					d, err = peer.LifecycleParentStatus(ctx, a)
+				}
+			}
+			if err == nil {
+				err = s.confirmBirthParent(ctx, a, d)
+			}
+			result = errors.Join(result, err)
+			continue
 		}
 		if err == nil && !d.Historical && d.Admission == a && d.Phase == "retired" {
 			err = closeTx(ctx, s.Store.db, func(tx *sql.Tx) error {

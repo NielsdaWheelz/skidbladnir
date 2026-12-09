@@ -54,6 +54,17 @@ func (a LiveAddress) Valid() bool {
 	return validHostAddress(a.Enrollment, a.Host) && ValidUUID(string(a.Instance))
 }
 
+// SessionAddress names a session across changes of its runtime instance.
+type SessionAddress struct {
+	Host       string            `json:"host" required:"true"`
+	Enrollment string            `json:"enrollment" required:"true"`
+	SessionID  RecoverySessionID `json:"sessionId" required:"true"`
+}
+
+func (a SessionAddress) Valid() bool {
+	return validHostAddress(a.Enrollment, a.Host) && a.SessionID.Valid()
+}
+
 type SavedAddress struct {
 	Enrollment   string             `json:"enrollment" required:"true"`
 	Host         string             `json:"host" required:"true"`

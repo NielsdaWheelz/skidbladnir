@@ -125,6 +125,10 @@ type ChildAdmission struct {
 }
 
 type ChildDisposition struct {
+	// The original birth's logical endpoints, when confirmed by each owner.
+	// Neither address grants authority over a current runtime.
+	ParentSession *SessionAddress `json:"parentSession,omitempty"`
+	ChildSession  *SessionAddress `json:"childSession,omitempty"`
 	// The birth host observed the terminal logical close for this ended child.
 	CanRetire  bool           `json:"canRetire,omitempty"`
 	Historical bool           `json:"historical,omitempty"`
