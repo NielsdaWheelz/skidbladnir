@@ -284,7 +284,7 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, e api.
 		e.Phase = "unresolved"
 		e.Reason = "unverified_exit"
 	}
-	r := api.LifecycleCloseResult{Phase: e.Phase, Effect: &e}
+	r := api.LifecycleCloseResult{Root: target.Address, Phase: e.Phase, Effect: &e}
 	var err error
 	switch {
 	case e.Phase == "closed" || e.Phase == "unresolved" && e.Terminal == "observed_ended" && e.ExitProof != "":
