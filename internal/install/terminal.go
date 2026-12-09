@@ -114,7 +114,7 @@ func (i *installer) checkCheckpoint(observed tmux.ServerObservation, present boo
 	return nil
 }
 
-func (i *installer) waitTerminal(ctx context.Context) (terminalservice.Source, error) {
+func (i *installer) waitTerminal(ctx context.Context, retained *terminalservice.Source) (terminalservice.Source, error) {
 	ready, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	client, err := terminalClient()
@@ -129,11 +129,15 @@ func (i *installer) waitTerminal(ctx context.Context) (terminalservice.Source, e
 		if inspectErr == nil {
 			state, stateErr := terminalservice.Inspect(ready, observed, present)
 			if stateErr == nil && state.State == terminalservice.Managed {
+				source := state.Source(observed)
 				options, optionErr := client.Output(ready, "terminal-service-readiness", "display-message", "-p", "#{version}|#{exit-empty}|#{exit-unattached}")
 				if optionErr == nil {
 					version, flags, valid := strings.Cut(options, "|")
-					if !valid || version != tmux.PinnedVersion {
-						return terminalservice.Source{}, errors.New("the terminal service is running the outgoing tmux. finish the quiet-window activation")
+					if !valid {
+						return terminalservice.Source{}, tmux.WorkspaceProtocolInvalid
+					}
+					if err := checkTerminalReadiness(version, source, retained); err != nil {
+						return terminalservice.Source{}, err
 					}
 					if flags != "0|0" {
 						return terminalservice.Source{}, errors.New("the terminal service requires exit-empty off and exit-unattached off; correct those settings in your tmux configuration, then rerun the installer")
@@ -143,7 +147,7 @@ func (i *installer) waitTerminal(ctx context.Context) (terminalservice.Source, e
 						if err := client.ProbePaneClient(ready, after.Identity); err != nil {
 							return terminalservice.Source{}, err
 						}
-						return state.Source(observed), nil
+						return source, nil
 					}
 				}
 				last = optionErr
@@ -161,6 +165,29 @@ func (i *installer) waitTerminal(ctx context.Context) (terminalservice.Source, e
 		case <-ticker.C:
 		}
 	}
+}
+
+func checkTerminalReadiness(version string, source terminalservice.Source, retained *terminalservice.Source) error {
+	if retained != nil && source != *retained {
+		return tmux.WorkspaceSourceChanged
+	}
+	// Only the offline format conversion can keep this observed process.
+	// New terminal services must always start the current pinned executable.
+	if version != tmux.PinnedVersion && (retained == nil || version != "3.8-skid3") {
+		return errors.New("the terminal service is running the outgoing tmux. finish the quiet-window activation")
+	}
+	return nil
+}
+
+func requirePinnedTerminalClient(ctx context.Context, binary string) error {
+	version, err := exec.CommandContext(ctx, binary, "-V").Output()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(version)) != "tmux "+tmux.PinnedVersion {
+		return errors.New("activate the staged tmux at the terminal service launch path")
+	}
+	return nil
 }
 
 func (i *installer) runtimeChanged(ctx context.Context, payload string, s service) (bool, error) {
@@ -216,12 +243,8 @@ func (i *installer) retireEmptyTerminals(ctx context.Context, outgoing string) e
 	if err != nil {
 		return err
 	}
-	version, err := exec.CommandContext(ctx, current, "-V").Output()
-	if err != nil {
+	if err := requirePinnedTerminalClient(ctx, current); err != nil {
 		return err
-	}
-	if strings.TrimSpace(string(version)) != "tmux "+tmux.PinnedVersion {
-		return errors.New("activate the staged tmux at the terminal service launch path")
 	}
 	oldFile, err := os.Stat(outgoing)
 	if err != nil {
@@ -270,6 +293,6 @@ func (i *installer) retireEmptyTerminals(ctx context.Context, outgoing string) e
 	if err != nil {
 		return err
 	}
-	_, err = i.waitTerminal(ctx)
+	_, err = i.waitTerminal(ctx, nil)
 	return err
 }

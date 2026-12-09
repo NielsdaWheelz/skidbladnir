@@ -97,7 +97,7 @@ func (c Client) ResolveImportedClose(ctx context.Context, pane PaneTarget, inter
 		return ImportedCloseTarget{}, ErrAttachmentCapabilityMissing
 	}
 	conditions := []string{
-		"#{==:#{version}," + PinnedVersion + "}", "#{==:#{pane_spawn_serial}," + serial + "}",
+		"#{==:#{pane_spawn_serial}," + serial + "}",
 		"#{==:#{pane_id}," + pane.PaneID + "}", "#{==:#{pane_pid}," + strconv.Itoa(pane.ProcessID) + "}",
 		soleSessionPane, "#{==:#{window_linked},0}", "#{==:#{session_grouped},0}", "#{==:#{pane_dead},0}",
 	}

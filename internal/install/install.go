@@ -373,7 +373,16 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 	}
 	if !runtimeChange && !*restartTerminals {
-		ready, err := i.waitTerminal(ctx)
+		var retained *terminalservice.Source
+		if (recoveryUpgrade || recoveryFenced) && terminalSource.Present() {
+			// The installed launch path is unchanged. Verify what it will
+			// execute next without retiring the exact server holding work now.
+			if err := requirePinnedTerminalClient(ctx, tmuxPath); err != nil {
+				return err
+			}
+			retained = &terminalSource
+		}
+		ready, err := i.waitTerminal(ctx, retained)
 		if err != nil {
 			return err
 		}
@@ -525,7 +534,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err = i.startService(ctx, terminal); err != nil {
 			return fmt.Errorf("terminal service startup failed: %w", err)
 		}
-		if terminalSource, err = i.waitTerminal(ctx); err != nil {
+		if terminalSource, err = i.waitTerminal(ctx, nil); err != nil {
 			return fmt.Errorf("terminal service readiness failed: %w", err)
 		}
 		completed = "terminal service replaced and ready; gateway stopped"
