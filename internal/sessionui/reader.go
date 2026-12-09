@@ -81,6 +81,8 @@ func (m *model) readerForSession(row *fleetclient.Row) *passageView {
 			p.live = &target
 			p.tabWriter = writer
 			p.latestReading, p.workCurrent = false, false
+			p.latest.ComposerSequence = 0
+			p.composerFence++
 			p.windowGeneration++
 		}
 	} else {

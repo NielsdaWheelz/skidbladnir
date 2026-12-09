@@ -3,6 +3,7 @@ package sessionui
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -1260,6 +1261,7 @@ type passageClock struct{ view *passageView }
 func (p *passageView) receivedPage(previous api.ReviewPage) tea.Cmd {
 	p.heardAt = p.now()
 	p.observeWriter(previous)
+	p.observeRequest()
 	return tea.Batch(p.clockTick(), p.refreshModel())
 }
 
@@ -1270,7 +1272,14 @@ func (p *passageView) observeWriter(previous api.ReviewPage) {
 	if previous.Epoch != p.latest.Epoch || previous.CurrentRoot != p.latest.CurrentRoot {
 		p.lastEscape = time.Time{}
 	}
-	p.observeRequest()
+	if p.answer != nil {
+		if p.answer.ResponseMode != "message" {
+			p.answerManaged = p.workScope(p.answerTarget, p.answerEpoch) && p.candidatePage() &&
+				slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, *p.answer) })
+		} else if p.answerManaged && p.latest.Activity != "offline" {
+			p.answerManaged = p.currentMessageQuestion()
+		}
+	}
 }
 
 func (p *passageView) clockTick() tea.Cmd {

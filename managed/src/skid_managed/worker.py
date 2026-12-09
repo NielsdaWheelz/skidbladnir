@@ -1711,6 +1711,8 @@ class Worker:
         return {
             **controls,
             **feedback_offers(self, account, controls["thread"], controls["epoch"]),
+            "execution_backend": _EXECUTION_BACKEND,
+            "attachment_types": self._attachment_types(),
             "activity": controls["state"],
             "state": state,
         }

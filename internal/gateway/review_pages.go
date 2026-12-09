@@ -264,7 +264,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	case errors.Is(err, managedworker.ErrReviewUpstreamOffline):
 		writeError(w, errorReviewSourceOffline)
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, managedworker.ErrReviewViewOffline):
-		if in.Target.ConversationID != "" || in.Detail != nil || in.UsageLimits {
+		if in.Target.ConversationID != "" || in.Detail != nil || in.UsageLimits || in.ComposerOnly {
 			writeError(w, errorReviewSourceOffline)
 			return
 		}
@@ -366,7 +366,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 				}
 			}
 			var composition managedworker.ReviewComposition
-			if !first {
+			if !first && !in.ComposerOnly {
 				composition, _ = managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch)
 			}
 			if composition.LinkedFile == api.ReviewLinkedFileCapability {
@@ -375,9 +375,13 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			if composition.ComposerCodeQuotes == api.ReviewCodeQuoteCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewCodeQuoteCapability)
 			}
-			if composition.Attachments == api.ReviewAttachmentsCapability && len(composition.Types) != 0 {
+			if in.Latest {
+				out.AttachmentTypes = view.AttachmentTypes
+			} else if composition.Attachments == api.ReviewAttachmentsCapability {
 				out.AttachmentTypes = composition.Types
-				out.AttachmentLimits = api.OfferedAttachmentLimits(actor.Foreground.Provider, composition.Types)
+			}
+			if len(out.AttachmentTypes) != 0 {
+				out.AttachmentLimits = api.OfferedAttachmentLimits(actor.Foreground.Provider, out.AttachmentTypes)
 				out.Capabilities = append(out.Capabilities, api.ReviewAttachmentsCapability)
 			}
 			if composition.ComposerGoal == api.ReviewComposerGoalCapability {
@@ -423,7 +427,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		out.Work = append(view.PublicWork(), automationWork...)
 		if view.SessionProtocol == api.ManagedSessionProtocol && !first {
 			socket := session.Agent.WorkerSocket
-			if in.Latest || out.Editor != nil && out.Editor.RecalledInput != nil {
+			if in.Latest && !in.ComposerOnly || out.Editor != nil && out.Editor.RecalledInput != nil {
 				proofs, _ := managedworker.RecalledInputs(g.stateDir, socket)
 				g.projectRecalledInput(out.Editor, socket, actor, proofs)
 				if in.Latest && !in.ComposerOnly && len(proofs) != 0 {

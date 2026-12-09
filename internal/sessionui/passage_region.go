@@ -134,9 +134,11 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	case passageLatest:
 		previous, next := p.latest, &r.page
 		wasCurrent := p.workCurrent
-		p.workCurrent = next.Target != nil && next.Epoch != "" && next.Session == p.ref.SessionRef() &&
+		bound := next.Target != nil && next.Epoch != "" && next.Session == p.ref.SessionRef() &&
 			next.Target.Session == next.Session && next.Target.PaneID == p.ref.PaneID
-		sameLive := p.workCurrent && previous.Target != nil && *next.Target == *previous.Target
+		p.workCurrent = bound &&
+			(!slices.Contains(next.Capabilities, api.ManagedSessionProtocol) || next.ComposerSequence > 0 && next.Activity != "unavailable")
+		sameLive := bound && previous.Target != nil && *next.Target == *previous.Target
 		samePane := next.Session == p.ref.SessionRef() && next.Session == previous.Session &&
 			next.Target == nil && previous.Target == nil && next.Activity == "offline" && previous.Activity == "offline"
 		same := (sameLive || samePane) && next.Conversation != nil && previous.Conversation != nil &&
@@ -154,6 +156,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			switch {
 			case next.Unchanged && valid && next.Revision == previous.Revision && next.RetainBlocks == nil && next.BaseRevision == "":
 				keepEditorRevision(next, previous)
+				p.latest.Capabilities = next.Capabilities
 				copyComposerControls(&p.latest, *next)
 				p.observeEditor(p.latest.Editor)
 				p.receiveWorktreeDraft(next)
@@ -163,7 +166,6 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.latest.Turns, p.latest.Clock = next.Turns, next.Clock
 				p.latest.RecalledNotes = next.RecalledNotes
 				p.observeCompaction(previousOffer)
-				p.latest.Capabilities = next.Capabilities
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
 				p.latest.ReadRevision = next.ReadRevision
 				p.latest.Lifecycle = next.Lifecycle
@@ -178,7 +180,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 					p.cwd = next.WorkspaceCWD
 				}
 				return tea.Batch(p.receivedPage(previous), p.tick(), p.flushEditor())
-			case p.workCurrent && !next.Unchanged && valid && r.req.Delta && next.BaseRevision == previous.Revision &&
+			case !next.Unchanged && valid && r.req.Delta && next.BaseRevision == previous.Revision &&
 				next.RetainBlocks != nil && *next.RetainBlocks >= 0 && *next.RetainBlocks <= len(previous.Blocks):
 				next.Blocks = append(slices.Clone(previous.Blocks[:*next.RetainBlocks]), next.Blocks...)
 			default:
@@ -205,9 +207,6 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			p.readLocal()
 		}
 		p.rememberRecipient()
-		if p.answer != nil && p.answer.ResponseMode == "message" && p.answerManaged && next.Activity != "offline" {
-			p.answerManaged = p.currentMessageQuestion()
-		}
 		if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil &&
 			(!sameLive || next.Epoch != previous.Epoch || picker.question != nil && !p.questionAllowsFiles()) {
 			picker.cancelCapture()

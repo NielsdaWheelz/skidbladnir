@@ -303,6 +303,7 @@ type View struct {
 	Effort           string                    `json:"effort"`
 	Activity         string                    `json:"activity"`
 	Modes            []string                  `json:"available_modes"`
+	AttachmentTypes  map[string][]string       `json:"attachment_types"`
 	EditorRevision   int64                     `json:"editor_revision"`
 	Editor           *api.ReviewEditor         `json:"editor"`
 	SeekState        string                    `json:"seek_state"`
@@ -394,7 +395,9 @@ func readView(ctx context.Context, path, provider, account string, request api.R
 	case "busy":
 		return View{}, ErrReviewSeekBusy
 	case "ready":
-		if !request.ComposerOnly || result.SessionProtocol != api.ManagedSessionProtocol || result.ComposerSequence == 0 || result.Thread != thread || result.Epoch != request.Epoch {
+		if !request.ComposerOnly || result.SessionProtocol != api.ManagedSessionProtocol || result.ExecutionBackend != ExecutionBackend ||
+			result.ComposerSequence == 0 || result.Thread != thread || result.Epoch != request.Epoch ||
+			result.Editor == nil || !api.ValidUUID(result.Editor.ID) || result.Editor.Revision <= 0 {
 			return View{}, ErrReviewViewIncompatible
 		}
 		return result.View, nil
