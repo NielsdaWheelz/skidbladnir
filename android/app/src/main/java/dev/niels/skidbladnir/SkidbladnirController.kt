@@ -100,6 +100,12 @@ internal fun SkidbladnirUiState.visitsAuthority(changed: Set<MachineHandle>): Bo
     else -> false
 }
 
+internal fun SkidbladnirUiState.retainedVisitFailure(target: SessionTarget, failure: ReviewCallFailure): GatewayFailure.Api? {
+    // Referential identity fences the earlier visit even across a → b → a re-enrollment.
+    if ((this as? SkidbladnirUiState.Conversation)?.target !== target || target.visitStore == null) return null
+    return failure.wireCode?.let { gatewayApiFailure(it, failure.message.orEmpty(), status = failure.status) }
+}
+
 /** One stop admission. A callback can release only its own button. */
 internal class TerminalStop(val machine: MachineHandle)
 
@@ -2118,10 +2124,7 @@ internal class SkidbladnirController(
     }
 
     fun observedVisitFailed(target: SessionTarget, failure: ReviewCallFailure) {
-        // Referential identity fences an old visit even across a → b → a re-enrollment.
-        if ((state as? SkidbladnirUiState.Conversation)?.target !== target || target.visitStore == null) return
-        val code = failure.wireCode ?: return
-        machines.accessFailure(target.machineHandle, gatewayApiFailure(code, failure.message.orEmpty(), status = failure.status))
+        state.retainedVisitFailure(target, failure)?.let { machines.accessFailure(target.machineHandle, it) }
     }
 
     fun openAsideChild(target: SessionTarget): Boolean {
