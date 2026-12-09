@@ -197,8 +197,8 @@ abandon all old passage selections, private review drafts, receipts and unfinish
 retire the old passage-reader bindings and `f6`, the full-screen reader, phone read entry, durable marks on capture, batch editor, native-fork paths and obsolete routes/decoders. preserve direct git diff, terminal copy, parent navigation and shared input/receipt primitives still in use.
 
 1. check the installed worker on both profiles. the examined dev-server pin is `ea10c540` and the observed mac link named `bd3f28e9`. write the red journeys before implementation. qualify gestures and source/delivery identities first, then child transfer. build both clients against the contracts. change defaults and cut legacy last.
-2. get green on macbook with both providers, a second viewer, physical trackpad in ghostty and apple terminal, and a paired android with gboard and hardware keyboard. a swallowed option gesture fails that terminal’s qualification. refactor duplicate range, segment and claim logic at its owner. rerun the journeys on final code.
-3. detached rehearsals use dev-server’s `scripts/rehearse-worktree`. record fixtures, revisions, provider/model and expected/observed effects outside scratch. reopen and hash evidence. inner checks tear down fixtures. report verification and cleanup separately. delete temporary journeys after green/refactor. the retained scenarios and receipts permit recreation, at the cost of continuous regression coverage. use declared deployment hosts.
+2. get green on macos with both providers, a second viewer, physical trackpad in ghostty and apple terminal, and a paired android with gboard and hardware keyboard. a swallowed option gesture fails that terminal’s qualification. refactor duplicate range, segment and claim logic at its owner. rerun the journeys on final code.
+3. record fixtures, revisions, provider/model and expected/observed effects. delete temporary journeys after green/refactor. the retained scenarios and receipts permit recreation, at the cost of continuous regression coverage. use declared deployment hosts.
 
 | temporary red journey | required green |
 | --- | --- |

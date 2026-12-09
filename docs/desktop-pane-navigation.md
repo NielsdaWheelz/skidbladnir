@@ -62,10 +62,10 @@ small dependent prs, one hard cut. remove displaced routes and hints. count bran
 
 ## acceptance
 
-1. **red.** use dev-server’s `scripts/rehearse-worktree` on macbook with disposable sessions. reproduce failing gestures through the actual desktop browser and standalone entry. capture seat input, visible frames, recipient bytes, active tab and action receipts.
+1. **red.** use disposable sessions. reproduce failing gestures through the actual desktop browser and standalone entry. capture seat input, visible frames, recipient bytes, active tab and action receipts.
 2. **green.** cover native and managed codex, claude and agy, a shell and a managed shell drawer. cycle twice each way with a half-written draft. recover caret, attachments and scroll. exercise ordinary native modes/completion, managed suggestions, browser attention jumps, modal input, singleton back/leave and mouse entry. activate a tab, a file and both commit and push against a disposable remote. verify each action runs once.
 3. **races.** exercise the same-read burst, doubled literal, detach with a tail, unknown suffix, marked paste, repeat/release, blur and click during a held key. reuse a tab slot, change a checkout verb, revoke a grant after re-entry and end an origin. inspect old and new destinations. cross 109/110 and 161/162 columns and the tab/footer height thresholds. type before and after a delayed destination’s ready frame.
-4. **latency and finish.** every response must show meaningful feedback in **under 400 ms** from seat input to the first matching visible frame, including sampling uncertainty. take ten observations per applicable path for entry, forward/reverse hop, return, sidebar action and cold open. report local/fleet median and maximum. the maximum decides the gate. time cold readiness separately from progress. refactor and rerun. after final green, delete temporary tests and retain formal specs. store named evidence outside scratch, reopen and hash it, and report teardown separately.
+4. **latency and finish.** every response must show meaningful feedback in **under 400 ms** from seat input to the first matching visible frame, including sampling uncertainty. take ten observations per applicable path for entry, forward/reverse hop, return, sidebar action and cold open. report local/fleet median and maximum. the maximum decides the gate. time cold readiness separately from progress. refactor and rerun. after final green, delete temporary tests and retain formal specs.
 
 ### formal check
 
