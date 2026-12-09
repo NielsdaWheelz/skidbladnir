@@ -36,7 +36,6 @@ android {
     namespace = "dev.niels.skidbladnir"
     compileSdk = 36
     sourceSets.getByName("main").assets.srcDir(rootProject.file("../internal/workspacehtml/assets"))
-    sourceSets.getByName("test").resources.srcDir(rootProject.file("../internal/fleetclient/testdata"))
 
     defaultConfig {
         applicationId = "dev.niels.skidbladnir"
