@@ -127,14 +127,17 @@ func (m *model) sideForeground() statusForeground {
 	return statusWorking{a.verb + " in progress…"}
 }
 
-func (m *model) sideFooter(report *sideReport) line {
+func (m *model) sideFooter(report *sideReport, rowCurrent bool) line {
 	const leftWidth = 21
 	const rightEdge = compositor.SideColumns - 1
 	var slot line
 	if report != nil && report.UnavailableAction != "" {
 		slot = line{{text: " " + report.UnavailableAction + " unavailable", role: quietRole}}
 	}
-	if report != nil && report.CanResolve {
+	if report != nil && report.CanResolve && !rowCurrent {
+		slot = sideWords("resolve · awaiting sessions", quietRole)
+	}
+	if report != nil && report.CanResolve && rowCurrent {
 		conflicts := report.Repository.Conflicts
 		noun := "conflicts"
 		if conflicts == 1 {
@@ -227,6 +230,12 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 		target.checkoutKey != s.report.key {
 		return nil
 	}
+	if target.value == "resolve" {
+		if row := m.rowForReference(target.ref); row == nil || !row.Available {
+			m.fail("resolve · awaiting sessions")
+			return nil
+		}
+	}
 	if target.value == "check-pr" && s.unknownReview != nil && s.unknownReview.key == target.checkoutKey {
 		a := s.unknownReview
 		a.operation = m.status.begin()
@@ -295,8 +304,8 @@ func (m *model) admitSideResolve(ready sideResolveReady) tea.Cmd {
 	if m.side.action != ready.action || m.shown() != ready.shown || m.side.shown != ready.shown {
 		return nil
 	}
-	p := m.chat()
-	if p == nil || p.latest.WorkspaceCWD != ready.workspace {
+	p, row := m.chat(), m.rowForReference(ready.action.ref)
+	if p == nil || row == nil || !row.Available || p.latest.WorkspaceCWD != ready.workspace {
 		m.status.finish(ready.action.operation, statusFailure{listingChanged})
 		m.side.action = nil
 		m.side.owe()

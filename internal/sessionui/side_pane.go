@@ -186,7 +186,7 @@ func (m *model) sideLines(height int, selections sideSection, focused int) []lin
 			}
 		}
 	}
-	button, review := m.sideFooter(report), m.sideReview(report)
+	button, review := m.sideFooter(report, row != nil && row.Available), m.sideReview(report)
 	if report != nil && review == nil {
 		switch report.reviewState {
 		case "pending":

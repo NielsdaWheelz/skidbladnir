@@ -98,7 +98,7 @@ type editorMsg struct {
 
 const (
 	sideText        = compositor.SideColumns - 4 // one blank, the sign cell, one blank, the text, one blank
-	sideUnavailable = "machine unavailable"
+	sideUnavailable = "session binding unverified"
 )
 
 func (s *side) owe() { s.lane.trailing = true }
@@ -161,7 +161,7 @@ func (m *model) sideCheckout(row *fleetclient.Row) (folder, reason string) {
 		return "", "session unavailable"
 	case row.Session.Connection != nil:
 		return "", "ssh or mosh connection"
-	case !m.rowAttachable(*row):
+	case !m.rowVisitAllowed(*row):
 		return "", sideUnavailable
 	}
 	if !current.native {
