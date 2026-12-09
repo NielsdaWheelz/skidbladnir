@@ -285,6 +285,6 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 		return clear
 	}
 	return tea.Batch(clear, func() tea.Msg {
-		return passageOpened{from: p, ref: ref, name: name, cwd: p.cwd, profile: child.Profile}
+		return passageOpened{from: p, ref: ref, live: out.child.Live, name: name, cwd: p.cwd, profile: child.Profile}
 	})
 }

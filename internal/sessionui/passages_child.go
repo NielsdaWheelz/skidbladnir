@@ -92,6 +92,7 @@ type passageOpened struct {
 	forkNotSent  bool
 	err          error
 	conversation *api.ReviewConversation
+	live         *api.LiveTarget
 	profile      string
 	ref          fleetclient.Reference
 	name         string
