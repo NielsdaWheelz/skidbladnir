@@ -307,8 +307,8 @@ func readTranscript(ctx context.Context, in api.ReviewPageRequest, page api.Revi
 				break
 			}
 			if item.oldest.ID == "" || item.key != key {
-				seen, err := index.seen(fmt.Appendf(nil, "item:%q %q %q %q %q %d",
-					key.kind, key.nativeThread, key.turn, key.item, key.itemKind, key.projection))
+				seen, err := index.seen(fmt.Appendf(nil, "item:%q %q %q %q %q %q %d",
+					key.kind, key.originThread, key.nativeThread, key.turn, key.item, key.itemKind, key.projection))
 				if err != nil {
 					return err
 				}

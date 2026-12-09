@@ -328,14 +328,15 @@ func (p *passageView) showPage(page api.ReviewPage, atEnd bool) {
 	old := p.book
 	p.window = page
 	page = capturedPage(page).page
-	b := transcriptBook{page: page, entries: entries(page), cache: make(map[string]blockLayout), depth: old.depth, folds: old.folds, bodies: old.bodies}
+	b := transcriptBook{page: page, entries: entries(page), cache: make(map[layoutKey]blockLayout), depth: old.depth, folds: old.folds, bodies: old.bodies}
 	if b.folds == nil || p.book.page.Epoch != page.Epoch || p.book.page.WorkID != page.WorkID {
 		b.folds = make(map[ledgerTurnKey]ledgerDepth)
 		b.bodies = make(map[stepKey]bool)
 	}
 	for _, block := range page.Blocks {
-		if c, ok := old.cache[block.ID]; ok {
-			b.cache[block.ID] = c
+		key := blockLayoutKey(block)
+		if c, ok := old.cache[key]; ok {
+			b.cache[key] = c
 		}
 	}
 	p.book = b
@@ -693,13 +694,22 @@ type transcriptRow struct {
 func (r transcriptRow) pos() transcriptPos { return r.at }
 
 type blockLayout struct {
-	text         string
-	start, width int
-	preview      int
-	body         api.ReviewByteRange
-	lines        []setLine
-	rows         []setRow
+	text    string
+	width   int
+	preview int
+	body    api.ReviewByteRange
+	lines   []setLine
+	rows    []setRow
 }
+
+type layoutKey struct {
+	source api.ReviewSource
+	id     string
+	start  int
+}
+
+func blockLayoutKey(b api.ReviewBlock) layoutKey { return layoutKey{b.Source, b.ID, b.StartByte} }
+
 type transcriptBook struct {
 	page               api.ReviewPage
 	entries            []entry
@@ -710,7 +720,7 @@ type transcriptBook struct {
 	prefix   byte
 	folds    map[ledgerTurnKey]ledgerDepth
 	bodies   map[stepKey]bool
-	cache    map[string]blockLayout
+	cache    map[layoutKey]blockLayout
 	laid     []transcriptRow
 	width    int
 	changes  bool
@@ -758,7 +768,7 @@ func (b *transcriptBook) selected(yield func(blockSpan) bool) {
 			return true
 		}
 		block := b.page.Blocks[got.block]
-		got.start, got.end = expandSelection(b.cache[block.ID].lines, got.start, got.end)
+		got.start, got.end = expandSelection(b.cache[blockLayoutKey(block)].lines, got.start, got.end)
 		return yield(got)
 	}
 	for _, r := range b.laid {
@@ -809,9 +819,10 @@ func (b *transcriptBook) blockLayout(i, width, preview int) blockLayout {
 	if s := block.Step; s != nil && s.Body != nil {
 		extent = *s.Body
 	}
-	cached := b.cache[block.ID]
-	if cached.lines == nil || cached.text != block.VisibleText || cached.start != block.StartByte || cached.body != extent {
-		cached = blockLayout{text: block.VisibleText, start: block.StartByte, body: extent}
+	key := blockLayoutKey(block)
+	cached := b.cache[key]
+	if cached.lines == nil || cached.text != block.VisibleText || cached.body != extent {
+		cached = blockLayout{text: block.VisibleText, body: extent}
 		if b.entries[i].step == nil {
 			cached.lines = lines(block)
 		} else {
@@ -847,7 +858,7 @@ func (b *transcriptBook) blockLayout(i, width, preview int) blockLayout {
 			cached.rows = append(cached.rows, setRow{runs: []setRun{markRun(fmt.Sprintf("… %d more lines", after))}})
 		}
 	}
-	b.cache[block.ID] = cached
+	b.cache[key] = cached
 	return cached
 }
 
