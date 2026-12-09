@@ -455,7 +455,12 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 	}
 	deliveryPath := "/v1/reviews/" + ref.Handle() + "/deliveries/" + request.ID
-	submit := func(input api.ReviewInput) (api.ReviewReceipt, error) {
+	readDelivery := func(ctx context.Context) (api.ReviewDelivery, error) {
+		var delivery api.ReviewDelivery
+		err := client.Review(ctx, ref.Machine, http.MethodGet, deliveryPath, nil, &delivery)
+		return delivery, err
+	}
+	submit := func(input api.ReviewInput, admitAuthor bool) (api.ReviewReceipt, error) {
 		body := api.ReviewDeliveryRequest{
 			CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand, GoalCommand: input.GoalCommand,
 			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
@@ -475,19 +480,32 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 		var delivery api.ReviewDelivery
 		err := client.Review(ctx, ref.Machine, http.MethodPut, deliveryPath, body, &delivery)
-		if err == nil {
-			if delivery.ID != request.ID || delivery.Receipt == nil || delivery.Digest != delivery.Receipt.Digest || delivery.Input.CompactCommand != input.CompactCommand || delivery.Input.GoalCommand != input.GoalCommand {
-				err = Failed("protocol_error", "unknown").Error
-			} else {
-				return *delivery.Receipt, nil
+		if err != nil && reviewFailure(err).Error.Dispatch == "unknown" {
+			read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			if observed, readErr := readDelivery(read); readErr == nil {
+				delivery, err = observed, nil
 			}
+			cancel()
 		}
-		return api.ReviewReceipt{}, err
+		if err != nil {
+			return api.ReviewReceipt{}, err
+		}
+		if admitAuthor {
+			// The receiving gateway alone binds authorship on first admission.
+			input.Author = delivery.Input.Author
+		}
+		expected, encodeErr := api.EncodeJSON(input)
+		received, receivedErr := api.EncodeJSON(delivery.Input)
+		digest := sha256.Sum256(expected)
+		if delivery.ID != request.ID || delivery.Receipt == nil || delivery.Digest != delivery.Receipt.Digest ||
+			encodeErr != nil || receivedErr != nil || !bytes.Equal(expected, received) || delivery.Digest != hex.EncodeToString(digest[:]) {
+			return api.ReviewReceipt{}, Failed("protocol_error", "unknown").Error
+		}
+		return *delivery.Receipt, nil
 	}
 	var attachments []api.ReviewAttachment
 	if request.Operation == "send" {
-		var prior api.ReviewDelivery
-		err := client.Review(ctx, ref.Machine, http.MethodGet, deliveryPath, nil, &prior)
+		prior, err := readDelivery(ctx)
 		if err == nil {
 			if prior.ID != request.ID || !api.ValidSHA256(prior.Digest) || !matchesTarget(prior.Input.Target) ||
 				request.Epoch != "" && prior.Input.Epoch != request.Epoch || prior.Input.Home != ref.Handle() ||
@@ -538,7 +556,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			if !request.Observe && asideFailure(err, "ReviewNotFound") && prior.Input.Automatic == "" && len(prior.Input.OutputSchema) == 0 {
 				// The home reservation survived before its execution claim.
 				// Resubmit the sealed note under the original action and epoch.
-				out, err = submit(prior.Input)
+				out, err = submit(prior.Input, false)
 			}
 			if err != nil {
 				return Failed("delivery_unresolved", "unknown")
@@ -637,7 +655,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		input.Mode, input.ObservedRoot, input.Payload, input.WantResult = request.Mode, view.CurrentRoot, request.Text, request.WantResult
 		input.ThreadReferences = threadReferences
 		input.PullRequests = pullPositions
-		out, err = submit(input)
+		out, err = submit(input, true)
 	} else {
 		if len(request.Attachments)+len(request.QueueParts) != 0 {
 			if err := client.stageQueueParts(ctx, ref, request, view, &action); err != nil {
@@ -655,20 +673,23 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			Action          api.ReviewAction `json:"action"`
 		}{input.SessionProtocol, input.Target, input.Epoch, action}
 		err = client.Review(ctx, ref.Machine, http.MethodPut, inputPath, body, &out)
-	}
-	encoded, _ := api.EncodeJSON(input)
-	digest := sha256.Sum256(encoded)
-	if err != nil && reviewFailure(err).Error.Dispatch == "unknown" {
-		read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		if observed, readErr := observe(read); readErr == nil {
-			out, err = observed, nil
+		if err != nil && reviewFailure(err).Error.Dispatch == "unknown" {
+			read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			if observed, readErr := observe(read); readErr == nil {
+				out, err = observed, nil
+			}
+			cancel()
 		}
-		cancel()
+		encoded, _ := api.EncodeJSON(input)
+		digest := sha256.Sum256(encoded)
+		if err == nil && out.Digest != hex.EncodeToString(digest[:]) {
+			return Failed("protocol_error", "unknown")
+		}
 	}
 	if err != nil {
 		return reviewFailure(err)
 	}
-	if !validReceipt(out) || out.Target != *view.Target || out.Epoch != view.Epoch || out.Digest != hex.EncodeToString(digest[:]) {
+	if !validReceipt(out) || out.Target != *view.Target || out.Epoch != view.Epoch {
 		return Failed("protocol_error", "unknown")
 	}
 	return attachmentReceipt(out, attachments)
