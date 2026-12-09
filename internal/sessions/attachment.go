@@ -15,13 +15,14 @@ import (
 // TerminalVisit captures the authorized selection before upgrade. It grants
 // no effect until OpenTerminal checks the exact native pane incarnation.
 type TerminalVisit struct {
-	target         TerminalTarget
-	binding        terminal.Binding
-	rootPID        int
-	cwd            string
-	inactiveRawPID processinfo.PID
-	agent          *agentruntime.Agent
-	foreground     *processinfo.Observation
+	target      TerminalTarget
+	binding     terminal.Binding
+	rootPID     int
+	cwd         string
+	panePID     processinfo.PID
+	inactiveRaw bool
+	agent       *agentruntime.Agent
+	foreground  *processinfo.Observation
 }
 
 func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) (TerminalVisit, error) {
@@ -33,7 +34,7 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) 
 	if err != nil {
 		return TerminalVisit{}, err
 	}
-	visit := TerminalVisit{target: TerminalTargetFrom(bound)}
+	visit := TerminalVisit{target: TerminalTargetFrom(bound), panePID: processinfo.PID(row.PanePID)}
 	var owners []tmuxclient.RawOwner
 	switch binding := live.Binding.(type) {
 	case api.OwnedBinding:
@@ -42,8 +43,9 @@ func (manager *Manager) AdmitTerminal(ctx context.Context, live api.LiveTarget) 
 			return TerminalVisit{}, terminalAdmissionError(err)
 		}
 		visit.binding, visit.cwd = terminal.OwnedBinding(binding.Generation), owner.CWD
+		visit.panePID = processinfo.PID(owner.ShellPID)
 		if row.PaneID != bound.PaneID {
-			visit.inactiveRawPID = processinfo.PID(owner.ShellPID)
+			visit.inactiveRaw = true
 			return visit, nil
 		}
 		owners = []tmuxclient.RawOwner{*owner}

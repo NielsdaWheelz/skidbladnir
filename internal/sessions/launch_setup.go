@@ -7,31 +7,42 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
-// NativeLaunchSetup pairs the admitted pane's cwd with its agent birth or
-// foreground, without interpreting a minimal inventory row as a shell.
+// NativeLaunchSetup pairs the admitted pane's cwd and current foreground
+// with its launch profile, if proved.
 func (m *Manager) NativeLaunchSetup(ctx context.Context, target api.LiveTarget) (api.NativeLaunchSetup, error) {
 	visit, err := m.AdmitTerminal(ctx, target)
 	if err != nil {
 		return api.NativeLaunchSetup{}, err
 	}
 	setup := api.NativeLaunchSetup{Target: target, CWD: visit.cwd}
+	settings := m.settings.Load()
 	agent, foreground := visit.agent, visit.foreground
-	if visit.inactiveRawPID != 0 {
-		agent, foreground, err = observeAgent(visit.inactiveRawPID, m.settings.Load().profiles, false)
+	if visit.inactiveRaw {
+		agent, foreground, err = observeAgent(visit.panePID, settings.profiles, false)
 		if err != nil {
 			return api.NativeLaunchSetup{}, ErrTerminalUnavailable
 		}
 	}
-	if foreground != nil && connectionTransport(*foreground) != "" {
-		return api.NativeLaunchSetup{}, ErrTerminalUnavailable
+	if foreground != nil {
+		if connectionTransport(*foreground) != "" {
+			return api.NativeLaunchSetup{}, ErrTerminalUnavailable
+		}
+		// A native agent can return to its login shell without ending the pane.
+		if agent == nil && process.InteractiveRootShell(visit.panePID, *foreground, settings.shellPath) {
+			return setup, nil
+		}
 	}
 	if binding, owned := target.Binding.(api.OwnedBinding); owned {
 		birth, err := m.readBirth(binding.Generation)
 		if err == nil {
+			if foreground != nil && agent == nil {
+				return api.NativeLaunchSetup{}, ErrTerminalUnavailable
+			}
 			setup.Profile, setup.Provider = nativeBirthProfile(binding, birth), birth.Provider
-			profile, known := m.Profile(agentruntime.ProfileKey(setup.Profile))
+			profile, known := settings.byKey[agentruntime.ProfileKey(setup.Profile)]
 			if !known || !profile.Supports(api.LaunchNative) || setup.Provider != profile.Provider.String() ||
 				agent != nil && (birth.Provider != "" && birth.Provider != agent.Provider.String() ||
 					agent.Profile != "" && string(agent.Profile) != setup.Profile) {
