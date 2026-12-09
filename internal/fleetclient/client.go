@@ -80,18 +80,19 @@ func success(value any) Result {
 type Client struct {
 	// LegacyStatus selects v0.38 status for existing CLI JSON consumers.
 	// Set it before using the client.
-	LegacyStatus   bool
-	triageSync     atomic.Bool
-	quotaLocal     fleet.Local
-	peers          []peer
-	firstByMachine map[string]int
-	defaultMachine Machine
-	editor         string
-	hub, self      fleet.Target
-	http           *http.Client
-	mu             sync.RWMutex
-	refreshMu      sync.Mutex
-	directory      string
+	LegacyStatus    bool
+	triageSync      atomic.Bool
+	quotaLocal      fleet.Local
+	routeGeneration uint64
+	peers           []peer
+	firstByMachine  map[string]int
+	defaultMachine  Machine
+	editor          string
+	hub, self       fleet.Target
+	http            *http.Client
+	mu              sync.RWMutex
+	refreshMu       sync.Mutex
+	directory       string
 }
 
 // Execute runs one operation once. It never retries a write, including after a

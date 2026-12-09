@@ -3,8 +3,6 @@ package fleetclient
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,15 +20,8 @@ import (
 // CurrentRoute distinguishes a new enrollment or pinned origin from an old
 // watch even when the user-visible machine label and handle stayed the same.
 func (client *Client) CurrentRoute(handle string) string {
-	client.mu.RLock()
-	defer client.mu.RUnlock()
-	index, ok := client.firstByMachine[handle]
-	if !ok {
-		return ""
-	}
-	target := client.peers[index]
-	credential := sha256.Sum256([]byte(target.Bearer))
-	return client.quotaLocal.Computer(handle) + "\x00" + target.Origin + "\x00" + hex.EncodeToString(credential[:])
+	peer, _ := client.peerByMachine(handle)
+	return peer.route
 }
 
 type CurrentWatch struct {
@@ -107,11 +98,11 @@ func (client *Client) CurrentPeer(ctx context.Context, machine string) Result {
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	client.mu.RLock()
-	enrollment := client.quotaLocal.Computer(machine)
-	client.mu.RUnlock()
 	for attempt := 0; attempt < 2; attempt++ {
-		peer, failure := client.readCurrentPeer(ctx, target, enrollment)
+		peer, failure := client.readCurrentPeer(ctx, target, target.enrollment)
+		if target.route != client.CurrentRoute(machine) {
+			return Failed("authority_changed", "not_sent")
+		}
 		if failure == nil {
 			return success(peer)
 		}
