@@ -119,7 +119,7 @@ func (m *model) openVisitDraft(v *visitLaunch) tea.Cmd {
 		return m.showVisitDraft(v, m.openNewDraft())
 	}
 	if _, native := fleetclient.RawTerminalForLive(v.target); !native {
-		return m.showVisitDraft(v, m.openSeededDraft(*v.seed, v.seed.checkout().path))
+		return m.showSeededVisit(v, m.openSeededDraft(*v.seed, v.seed.checkout().path))
 	}
 	v.status = "checking session setup…"
 	v.sample = true
@@ -131,6 +131,17 @@ func (m *model) showVisitDraft(v *visitLaunch, cmd tea.Cmd) tea.Cmd {
 		return m.leaveVisitLaunch("", false)
 	}
 	return tea.Batch(cmd, m.paintLaunchKeys(v))
+}
+
+func (m *model) showSeededVisit(v *visitLaunch, refusal string) tea.Cmd {
+	if refusal == "" {
+		return m.showVisitDraft(v, nil)
+	}
+	if m.standalone && m.chat() == nil {
+		v.status = refusal + " · esc returns"
+		return nil
+	}
+	return m.leaveVisitLaunch(refusal, false)
 }
 
 func (m *model) paintLaunchKeys(v *visitLaunch) tea.Cmd {
@@ -232,16 +243,12 @@ func (m *model) updateVisitLaunch(message tea.Msg) (tea.Cmd, bool) {
 		}
 		v.status = ""
 		if msg.err != nil || msg.result.Target != v.target {
-			if m.standalone && m.chat() == nil {
-				v.status = "setup unavailable · esc returns"
-				return nil, true
-			}
-			return m.leaveVisitLaunch("setup unavailable", false), true
+			return m.showSeededVisit(v, "setup unavailable"), true
 		}
 		if !m.launchOriginCurrent(v) {
 			return m.leaveVisitLaunch("session changed", false), true
 		}
-		return m.showVisitDraft(v, m.openNativeSeededDraft(*v.seed, msg.result)), true
+		return m.showSeededVisit(v, m.openNativeSeededDraft(*v.seed, msg.result)), true
 	case launchKeys:
 		if msg.visit != v || msg.paint != v.paint {
 			return nil, true
@@ -376,28 +383,25 @@ func (m *model) adoptDraftCreated(key api.OperationKey, value fleetclient.Observ
 		if len(value.Session.LiveTargets) != 1 || !value.Session.LiveTargets[0].Valid() {
 			return m.leaveCreatedLaunch("session created · exact target unavailable")
 		}
-		next := value.Session.LiveTargets[0]
-		if _, raw := fleetclient.RawTerminalForLive(next); raw {
-			t := m.inputTTY
-			if err := t.Close(); err != nil {
-				t.err = err
-				return tea.Quit
-			}
-			parked, err := t.reviewInput.Park(t.ctx, t.input, nil)
-			if err != nil {
-				t.err = err
-				return tea.Quit
-			}
-			if parked.Blurred {
-				if m.chat() != nil {
-					return m.leaveCreatedLaunch("session created · open it from sessions")
-				}
-				m.directNotice = "session created · open it from sessions"
-				return tea.Quit
-			}
-			m.navOutput.preserveFocus.Store(true)
+		t := m.inputTTY
+		if err := t.Close(); err != nil {
+			t.err = err
+			return tea.Quit
 		}
-		m.directNext = next
+		parked, err := t.reviewInput.Park(t.ctx, t.input, nil)
+		if err != nil {
+			t.err = err
+			return tea.Quit
+		}
+		if parked.Blurred {
+			if m.chat() != nil {
+				return m.leaveCreatedLaunch("session created · open it from sessions")
+			}
+			m.directNotice = "session created · open it from sessions"
+			return tea.Quit
+		}
+		m.navOutput.preserveFocus.Store(true)
+		m.directNext = value.Session.LiveTargets[0]
 	}
 	m.launchVisit = nil
 	if v.cancelPaint != nil {

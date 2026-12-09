@@ -345,11 +345,16 @@ func enterView(ctx context.Context, client *fleetclient.Client, command command,
 		} else if _, ok := command.live.Binding.(api.ManagedBinding); ok {
 			row := fleetclient.ObservedLifecycleLaunch(*command.live, "", "", "").Session
 			target, err := sessionui.RunManaged(ctx, client, row, prior, origin.Valid(), input, output)
-			if err != nil {
+			switch {
+			case err == nil:
+				next = directVisit{target: target, origin: *command.live}
+			case origin.Valid() && err == terminalclient.ErrOpeningRevoked:
+				fmt.Fprintln(stderr, "session created · open it from sessions")
+				next = directVisit{target: origin}
+			default:
 				fmt.Fprintln(stderr, err)
 				return 1
 			}
-			next = directVisit{target: target, origin: *command.live}
 		} else {
 			fmt.Fprintln(stderr, "select the exact pane from the browser")
 			return 1

@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -249,6 +250,10 @@ func (m *model) acceptOpeningInput(keys launchKeys) tea.Cmd {
 	}
 	if keys.err != nil {
 		m.inputTTY.err = keys.err
+		return tea.Quit
+	}
+	if keys.input.Blurred && m.standalone {
+		m.rail.err = terminalclient.ErrOpeningRevoked
 		return tea.Quit
 	}
 	if keys.input.Blurred || !m.paneReaderReady(o) {

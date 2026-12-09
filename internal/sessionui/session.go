@@ -280,6 +280,9 @@ func (m *model) Update(message tea.Msg) (_ tea.Model, next tea.Cmd) {
 			m.inputTTY.err = err
 			return m, tea.Quit
 		}
+		if _, blurred := input.msg.(tea.BlurMsg); blurred {
+			m.inputTTY.reviewInput.WorkBlurHandled()
+		}
 		message = input.msg
 	}
 	switch review := message.(type) {

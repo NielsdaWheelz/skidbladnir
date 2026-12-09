@@ -194,7 +194,7 @@ func (t *readerTerminal) restore() error {
 
 // RunManaged opens the chat directly, without a browser compositor.
 func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient.Session, prior *terminalclient.ReviewInput, handoff bool, input, output *os.File) (api.LiveTarget, error) {
-	return runDirect(ctx, client, input, output, prior, func(m *model) {
+	return runDirect(ctx, client, input, output, prior, handoff, func(m *model) {
 		reader := m.readerForSession(&fleetclient.Row{Session: row})
 		m.tenant = reader
 		if handoff {
@@ -206,7 +206,7 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, row fleetclient
 }
 
 func RunNativeLaunch(ctx context.Context, client *fleetclient.Client, target api.LiveTarget, clone bool, peer fleetclient.Peer, prior *terminalclient.ReviewInput, input, output *os.File) (api.LiveTarget, error) {
-	return runDirect(ctx, client, input, output, prior, func(m *model) {
+	return runDirect(ctx, client, input, output, prior, false, func(m *model) {
 		if i := m.peerIndex(peer.Machine); i >= 0 {
 			m.peers[i] = peer
 		}
@@ -223,11 +223,15 @@ func RunNativeLaunch(ctx context.Context, client *fleetclient.Client, target api
 	})
 }
 
-func runDirect(ctx context.Context, client *fleetclient.Client, input, output *os.File, prior *terminalclient.ReviewInput, setup func(*model)) (api.LiveTarget, error) {
+func runDirect(ctx context.Context, client *fleetclient.Client, input, output *os.File, prior *terminalclient.ReviewInput, handoff bool, setup func(*model)) (api.LiveTarget, error) {
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
 	defer cancel()
 	tty := &readerTerminal{ctx: ctx, input: input, output: output, reviewInput: prior}
 	if err := tty.acquireInput(); err != nil {
+		if handoff {
+			_, resetErr := io.WriteString(output, ansi.ResetModeFocusEvent)
+			err = errors.Join(err, resetErr)
+		}
 		return api.LiveTarget{}, err
 	}
 	m := &model{ctx: ctx, client: client, standalone: true, inputTTY: tty, cursor: -1, ground: terminalGround(output)}
@@ -246,10 +250,13 @@ func runDirect(ctx context.Context, client *fleetclient.Client, input, output *o
 	if m.directNotice != "" {
 		_, noticeErr = fmt.Fprintln(output, m.directNotice)
 	}
-	err = errors.Join(err, m.rail.err, tty.err, tty.Close(), noticeErr)
-	if err != nil && m.navOutput.preserveFocus.Load() {
+	err = errors.Join(err, tty.err, tty.Close(), noticeErr)
+	if err != nil && (handoff || m.navOutput.preserveFocus.Load()) {
 		_, resetErr := io.WriteString(output, ansi.ResetModeFocusEvent)
 		err = errors.Join(err, resetErr)
 	}
-	return m.directNext, err
+	if err == nil {
+		return m.directNext, m.rail.err
+	}
+	return m.directNext, errors.Join(err, m.rail.err)
 }

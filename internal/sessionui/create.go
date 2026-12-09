@@ -205,33 +205,31 @@ func (m *model) launchSeed(target api.LiveTarget, drawer bool, origin navBinding
 	return seed, ""
 }
 
-func (m *model) openNativeSeededDraft(seed createForm, setup api.NativeLaunchSetup) tea.Cmd {
+func (m *model) openNativeSeededDraft(seed createForm, setup api.NativeLaunchSetup) string {
 	if setup.Profile == "" {
 		seed.target = terminalTarget{}
 	} else {
 		if _, drawer := seed.target.(terminalTarget); drawer {
-			m.refuse("setup unavailable · drawer is not a shell")
-			return nil
+			return "setup unavailable · drawer is not a shell"
 		}
 		seed.target = agentTarget{profile: setup.Profile, mode: api.LaunchNative}
 		profile := seed.profile(m.createWorld())
 		if profile.Key == "" || !profile.Supports(api.LaunchNative) || profile.Provider != setup.Provider ||
 			profile.Provider != "" && !api.ValidSHA256(profile.AccountScope) {
-			m.refuse("setup unavailable · launch profile unavailable")
-			return nil
+			return "setup unavailable · launch profile unavailable"
 		}
 	}
 	return m.openSeededDraft(seed, setup.CWD)
 }
 
-func (m *model) openSeededDraft(seed createForm, cwd string) tea.Cmd {
+func (m *model) openSeededDraft(seed createForm, cwd string) string {
 	if path, _, _ := parseDirectoryDraft(cwd); path != cwd || !strings.HasPrefix(path, "/") {
-		m.refuse("setup unavailable · directory not proved")
-		return nil
+		return "setup unavailable · directory not proved"
 	}
 	m.createRecall = readCreateRecall(m.createRecallPath())
 	seed.place = folder{path: cwd}
-	return m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, true)
+	m.openDraft(createDraft{createForm: openCreateForm(m.createWorld(), seed)}, true)
+	return ""
 }
 
 func (m *model) parentChoices(query string, excluded *api.SessionRef) []api.SessionRef {

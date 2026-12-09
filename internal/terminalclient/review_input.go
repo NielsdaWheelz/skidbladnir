@@ -27,13 +27,13 @@ type ReviewStroke struct {
 // ReviewInput follows a single tty across its handoff. Its methods require
 // exclusive ownership: join the departing reader before starting Read.
 type ReviewInput struct {
-	keys               visitKeys
-	fragment, question uint64
-	blurred            bool
-	earlyY             bool
-	workY              atomic.Uint64 // acquired by the physical work reader
-	lastPlainY         uint64
-	handledY           uint64 // advanced by the working UI, in delivery order
+	keys                  visitKeys
+	fragment, question    uint64
+	blurred               bool
+	earlyY                bool
+	workY, workBlur       atomic.Uint64 // acquired by the physical work reader
+	lastPlainY            uint64
+	handledY, handledBlur uint64 // advanced by the working UI, in delivery order
 }
 
 // takeFraming transfers only the unfinished event. Grants end with their reader.
@@ -80,6 +80,13 @@ func (r *ReviewInput) WorkYHandled() {
 	}
 }
 
+// WorkBlurHandled acknowledges one focus loss dispatched under the active lease.
+func (r *ReviewInput) WorkBlurHandled() {
+	if r.handledBlur < r.workBlur.Load() {
+		r.handledBlur++
+	}
+}
+
 func (r *ReviewInput) resetWorkCounts() {
 	r.workY.Store(0)
 	r.lastPlainY, r.handledY = 0, 0
@@ -110,7 +117,11 @@ func (r *ReviewInput) Park(ctx context.Context, tty *os.File, queued []byte) (Pa
 		parked.Blurred = parked.Blurred || got.Blurred
 		parked.Ignored = parked.Ignored || got.Ignored
 	})
-	parked.Blurred = parked.Blurred || r.blurred
+	// A refocus cannot erase a blur the departing reader acquired but never
+	// delivered. Dispatched focus changes already belonged to that UI.
+	parked.Blurred = parked.Blurred || r.blurred || r.handledBlur < r.workBlur.Load()
+	r.workBlur.Store(0)
+	r.handledBlur = 0
 	return parked, err
 }
 
@@ -136,6 +147,9 @@ func (r *ReviewInput) acquire(data []byte, grant uint64, work bool, emit func(Re
 		switch t.kind {
 		case focusOut:
 			acquired.Blurred = true
+			if work {
+				r.workBlur.Add(1)
+			}
 			r.blurred, r.question, grant = true, 0, 0
 			key = "blur"
 		case focusIn:
