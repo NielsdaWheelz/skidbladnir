@@ -999,5 +999,8 @@ func (s LaunchService) refuseReservation(ctx context.Context, key api.OperationK
 			WHERE incarnation=? AND id=? AND kind='launch' AND phase='reserved'`, body, key.Incarnation, key.ID)
 		return err
 	})
+	if result == nil {
+		s.Store.publishCurrent(ctx)
+	}
 	return
 }

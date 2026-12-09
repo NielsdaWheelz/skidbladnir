@@ -60,6 +60,9 @@ const recoverySessionSchema = `CREATE TABLE recovery_session (
 CREATE UNIQUE INDEX recovery_placement ON recovery_session(server,pane) WHERE server<>'';
 CREATE TRIGGER recovery_insert AFTER INSERT ON recovery_session BEGIN UPDATE meta SET view_revision=view_revision+1; END;
 CREATE TRIGGER recovery_update AFTER UPDATE ON recovery_session BEGIN UPDATE meta SET view_revision=view_revision+1; END;
+CREATE TRIGGER recovery_launch_view AFTER UPDATE OF phase ON operation
+ WHEN NEW.phase!=OLD.phase AND NEW.kind='launch' AND json_extract(CAST(NEW.request AS TEXT),'$.kind')='resolve_recovery'
+ BEGIN UPDATE meta SET view_revision=view_revision+1; END;
 `
 
 // Server and Pane are the physical keys in the existing layout, shared by

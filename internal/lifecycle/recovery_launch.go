@@ -245,11 +245,18 @@ func (s *Store) recordRecoveryOpen(ctx context.Context, tx *sql.Tx, id api.Insta
 		WHERE id=? AND close_id IS NULL`, server, pane, s.executor, surface, slot.SessionID))
 }
 
+// A refusal can precede binding a successor. Its request still names the
+// exact slot revision that was refused, never a later owner decision.
+const recoveryChoiceForSlot = `json_extract(CAST(o.request AS TEXT),'$.kind')='resolve_recovery'
+	AND json_extract(CAST(o.request AS TEXT),'$.value.sessionId')=r.id
+	AND json_extract(CAST(o.request AS TEXT),'$.value.expectedRevision')=r.revision`
+
 func (s *Store) NativeRecoveryCandidates(ctx context.Context) ([]api.RecoverySlotRef, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.revision FROM recovery_session r JOIN instance i ON i.id=r.instance
 		WHERE r.kind='native' AND r.destination<>'' AND r.reason='' AND r.close_id IS NULL AND i.phase='ended'
-		  AND NOT EXISTS(SELECT 1 FROM operation o WHERE o.instance=r.instance AND o.kind='launch' AND o.phase='refused'
-		    AND json_extract(CAST(o.permit AS TEXT),'$.destination.nonce')=json_extract(r.destination,'$.nonce'))
+		  AND NOT EXISTS(SELECT 1 FROM operation o WHERE o.kind='launch' AND o.phase='refused' AND (
+		    o.instance=r.instance AND json_extract(CAST(o.permit AS TEXT),'$.destination.nonce')=json_extract(r.destination,'$.nonce')
+		    OR `+recoveryChoiceForSlot+`))
 		ORDER BY r.id`)
 	if err != nil {
 		return nil, err

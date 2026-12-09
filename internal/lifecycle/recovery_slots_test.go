@@ -76,6 +76,17 @@ func TestRecoverySlotFences(t *testing.T) {
 	}
 	successor := api.InstanceID(api.NewUUID())
 	exec("INSERT INTO instance(id,phase) VALUES(?,'reserved')", successor)
+	refused := api.OperationKey{Incarnation: inc, ID: api.NewUUID()}
+	op(refused, "launch", "reserved", successor, body)
+	var before, after int64
+	must(tx.QueryRowContext(ctx, "SELECT view_revision FROM meta").Scan(&before))
+	exec("UPDATE operation SET phase='refused' WHERE id=?", refused.ID)
+	must(tx.QueryRowContext(ctx, "SELECT view_revision FROM meta").Scan(&after))
+	state, err := pendingRecoveryState(ctx, tx, pending)
+	must(err)
+	if state.Reason != "reopen_not_admitted" || after != before+1 {
+		t.Fatalf("refusal before binding was hidden from its slot and view: %+v, %d -> %d", state, before, after)
+	}
 	op(choose, "launch", "reserved", successor, body)
 	live.Evidence = "owner_choice"
 	busy := api.OperationKey{Incarnation: inc, ID: api.NewUUID()}
