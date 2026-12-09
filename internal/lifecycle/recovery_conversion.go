@@ -223,9 +223,9 @@ func (s *Store) adoptLocalFamily(ctx context.Context) error {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM edge WHERE state IN ('linked','reserved') AND child_slot IS NULL
 			AND (admission GLOB 'move:*' OR admission GLOB 'legacy/*')) OR EXISTS(
 			SELECT 1 FROM moved_parent m JOIN instance i ON i.id=m.child LEFT JOIN recovery_session r ON r.id=i.recovery_slot
-			WHERE m.cleaned=0 AND m.parent IS NOT NULL AND COALESCE(r.family_edge,'')!=m.revision) OR EXISTS(
+			WHERE (i.phase!='ended' OR r.id IS NOT NULL) AND m.cleaned=0 AND m.parent IS NOT NULL AND COALESCE(r.family_edge,'')!=m.revision) OR EXISTS(
 			SELECT 1 FROM predecessor_parent p JOIN instance i ON i.id=p.child LEFT JOIN recovery_session r ON r.id=i.recovery_slot
-			WHERE p.cleaned=0 AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=p.child)
+			WHERE (i.phase!='ended' OR r.id IS NOT NULL) AND p.cleaned=0 AND NOT EXISTS(SELECT 1 FROM moved_parent m WHERE m.child=p.child)
 			AND NOT EXISTS(SELECT 1 FROM edge e WHERE e.admission=p.edge_key AND e.state='retired') AND COALESCE(r.family_edge,'')!=p.edge_key)`).Scan(&unpaired)
 		if err == nil && unpaired {
 			return errors.New("unpaired recovery family; settle it on the original release before upgrading")

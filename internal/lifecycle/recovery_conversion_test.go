@@ -71,6 +71,9 @@ func TestRecoveryUpgradePreservesWALHistory(t *testing.T) {
 	exec("INSERT INTO edge(parent,admission,request,state,child) VALUES(?,'move:unpaired',x'AB','linked',?)", id, raw)
 	refused("unpaired recovery family")
 	exec("UPDATE edge SET state='retired' WHERE admission='move:unpaired'")
+	archived := api.NewUUID()
+	exec("INSERT INTO instance(id,phase,exit_proof) VALUES(?,'ended','old exit')", archived)
+	exec("INSERT INTO predecessor_parent(child,parent,edge_key,parent_incarnation) VALUES(?,?,?,?)", archived, raw, "legacy/"+strings.Repeat("1", 64), api.NewUUID())
 	digest := func(path string) [32]byte {
 		t.Helper()
 		b, err := os.ReadFile(path)
@@ -107,14 +110,15 @@ func TestRecoveryUpgradePreservesWALHistory(t *testing.T) {
 		t.Fatal("lagging peer lost its original frozen publication")
 	}
 	var got []byte
-	var claims, edges, grants, slots, holds int
+	var claims, edges, grants, archivedParents, slots, holds int
 	var physical string
 	var gated bool
 	must(newStore.db.QueryRowContext(ctx, `SELECT generation,gated,(SELECT receipt FROM operation WHERE incarnation=? AND id=? AND phase='unresolved'),
 		(SELECT count(*) FROM writer_claim WHERE instance=?),(SELECT count(*) FROM edge WHERE admission='child' AND state='reserved'),
-		(SELECT count(*) FROM parent_grant WHERE op=? AND request=x'0123' AND phase='done'),(SELECT count(*) FROM recovery_session),(SELECT count(*) FROM restore_peer WHERE phase='held') FROM meta`,
-		inc, op, id, op).Scan(&physical, &gated, &got, &claims, &edges, &grants, &slots, &holds))
-	if physical != to || gated || string(newStore.Incarnation()) != inc || !bytes.Equal(got, receipt) || claims != 1 || edges != 1 || grants != 1 || slots != 0 || holds != 1 {
+		(SELECT count(*) FROM parent_grant WHERE op=? AND request=x'0123' AND phase='done'),(SELECT count(*) FROM predecessor_parent WHERE child=? AND parent=?),
+		(SELECT count(*) FROM recovery_session),(SELECT count(*) FROM restore_peer WHERE phase='held') FROM meta`,
+		inc, op, id, op, archived, raw).Scan(&physical, &gated, &got, &claims, &edges, &grants, &archivedParents, &slots, &holds))
+	if physical != to || gated || string(newStore.Incarnation()) != inc || !bytes.Equal(got, receipt) || claims != 1 || edges != 1 || grants != 1 || archivedParents != 1 || slots != 0 || holds != 1 {
 		t.Fatal("clone changed identity, custody, gate or receipts, or invented recovery slots")
 	}
 }
