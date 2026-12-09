@@ -464,17 +464,38 @@ func (p *passageView) layoutComposer(width, height int, stop func(int, int)) ([]
 			label := ansi.Truncate("["+displaytext.SingleLine(seg.ReviewComment.Label())+"]", width, "…")
 			write(label, ansi.StringWidth(label), nil, seg.ReviewComment)
 		case seg.Text != nil:
-			for g := graphemes.FromString(*seg.Text); g.Next(); {
+			text, wordEnd := *seg.Text, 0
+			for g := graphemes.FromString(text); g.Next(); {
 				value := g.Value()
 				kind := clusterCell(value, ansi.StringWidth(value))
-				if kind == lineBreak {
+				switch {
+				case kind == lineBreak:
 					record()
 					at++
 					newLine()
 					continue
-				}
-				if kind == tabCell && column+cellWidth(kind, column) > width {
-					newLine()
+				case value == " " && column == width:
+					// The soft separator occupies a draft offset, not a painted cell.
+					record()
+					at++
+					continue
+				case kind == tabCell:
+					if column+cellWidth(kind, column) > width {
+						newLine()
+					}
+				case value != " " && g.Start() >= wordEnd:
+					cells := 0
+					for word := graphemes.FromString(text[g.Start():]); word.Next(); {
+						next := word.Value()
+						if next == " " || next == "\t" || next == "\n" || next == "\r\n" {
+							break
+						}
+						cells += cellWidth(clusterCell(next, ansi.StringWidth(next)), 0)
+						wordEnd = g.Start() + word.End()
+					}
+					if cells <= width && column+cells > width {
+						newLine()
+					}
 				}
 				shown, cells := displayCell(value, kind, column)
 				write(shown, cells, nil, nil)
