@@ -71,7 +71,7 @@ func (s *Service) pullRequestOffer(ctx context.Context, report *Report, profile 
 }
 
 func (s *Service) StartPullRequest(ctx context.Context, report Report, profile agentruntime.Profile, receipt api.CheckoutReceipt) string {
-	a := &s.actions
+	a := s.actions
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key := report.Repository.gitDir
@@ -120,7 +120,7 @@ func (s *Service) StartPullRequest(ctx context.Context, report Report, profile a
 }
 
 func (s *Service) ObserveAction(ctx context.Context, receipt api.CheckoutReceipt, reconcile bool) api.CheckoutReceipt {
-	a := &s.actions
+	a := s.actions
 	var current run
 	var key string
 	a.mu.Lock()

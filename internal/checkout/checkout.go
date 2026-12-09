@@ -106,14 +106,14 @@ type Standing struct {
 const maximumSharers = 8
 
 type Service struct {
-	actions     actions
+	actions     *actions
 	home        string
 	gitPath     string // "": no git on this host
 	environment []string
 }
 
 func New(home, gitPath string) *Service {
-	return &Service{home: home, gitPath: gitPath, environment: []string{
+	return &Service{actions: &actions{}, home: home, gitPath: gitPath, environment: []string{
 		"HOME=" + home, "PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_CEILING_DIRECTORIES=" + home,
 	}}
 }
