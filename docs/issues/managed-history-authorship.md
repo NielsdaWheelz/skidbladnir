@@ -1,14 +1,16 @@
-# managed input custody does not prove the person's identity
+# verify managed prompt attribution through the submitting clients
 
-the worker binds an admitted action to the exact prompt bytes and native
-occurrence. `authored` and `prompt_sources` do not record a person, an originating
-device, or a peer author. the authenticated gateway member is not by itself a
-human authorship claim. a retry may come from a different enrolled client.
+a fleet credential does not prove who typed the words. the reader should mark
+an explicit owner composer submission, a named live peer, and a host operation
+differently. a retry may come from a different client.
 
-the reader can draw a provider prompt apart from a reply. it cannot honestly
-give every app prompt the gold owner mark or invent `you · phone`.
+`7bdb0b01` freezes the submitting actor at the first durable reservation.
+macbook tests covered both composer device classes, peer and schedule labels,
+a foreign peer claim refusal, retry with a changed origin, and cold storage
+in all three adapters. the app's author mark describes the submitting seat,
+not a person's identity or who wrote every word of a shared draft.
 
-resolved when the originating actor and any observed device are bound at the
-first durable admission and survive queueing, steering, lost replies and cold
-reopen. compare an owner on desktop, the owner on the phone, a named peer and a
-scheduled input. a later observer or retry must not rewrite the actor.
+the signed codex terminal at `43f16f2c` displayed `you · desktop` on the
+actual admitted prompt. the remaining qualification is a named peer and a
+phone composer routed through the ordinary gateway, then reopening each
+label. the model and storage checks do not substitute for those routes.

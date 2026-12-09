@@ -1,14 +1,22 @@
 # managed history live qualification remains open
 
-recorded streams and source-level paint probes do not establish the place of a
-row in a real terminal frame or prove that using the native tui as a backup is
-no longer necessary.
+signed codex passed actual desktop submission, owner painting and failed
+command display at three widths in plain and no-color. the full-color
+terminal requested by the harness negotiated plain. the harness's
+back-to-back escape and ctrl-up did not re-enter the reader after the depth
+checks, so those runs did not exercise later failure navigation, inspector
+paging or cold reopen through the desktop.
 
-close when private macbook journeys exercise signed codex, claude and agy
-through the ordinary gateway and reader. cover live and cold reopen, exact raw
-and output paging, every depth and mandatory row, active request identity,
-child entry and return, all transcript widths and colour modes, and unchanged
-export and handoff. record seat-to-meaningful-frame maxima including sampling
-uncertainty under 400 ms and time remote readiness separately. remove temporary
-test sources only after green and refactor. record fixture teardown and
-detached worktree cleanup separately. the owner judges the backup tui test.
+signed claude separately passed ordinary desktop send and cold reopen at
+`5e106701`. the gateway returned byte-identical raw tool and result records
+on both sides of the reopen. existing permissions ran the test read without
+a callback, so this does not qualify the pending-request interaction.
+
+the fixed saving-draft notice passes a controlled delayed-response check.
+retime it on the real terminal. cover the remaining full-color frames, raw
+and output paging, active request identity, child entry and return, cold
+reopen and unchanged export and handoff through the ordinary reader. measure
+visible feedback under 400 ms separately from remote readiness. signed agy
+accepted its input after the scoped trust fix but inference failed before
+producing a tool row. its exact error was not retained. the owner judges
+whether the backup tui is still necessary.

@@ -213,7 +213,7 @@ evidence is in [history totality](issues/history-totality.md).
 | slice | files | proves |
 |---|---|---|
 | 1 · total rows | `_review_steps.py`, the three `_worker_*.py`, `_claude_history.py`, `_app_history.py`, `internal/api/review_source.go`, `internal/managedworker` | a recorded stream per provider, holding every record kind its pinned version declares, projects with none absent. an unknown kind becomes `other`. export and handoff carry the records they carried before |
-| 2 · grammar | `passage_entries.go`, `passage_region.go`, the transcript half of `passages_paint.go` | the designer's frames at 80, 120 and 180 columns on full, plain and `NO_COLOR`. toggling any row keeps the cursor's row. [paint findings](issues/managed-reader-paint-findings.md) 1 to 5 are gone |
+| 2 · grammar | `passage_entries.go`, `passage_region.go`, the transcript half of `passages_paint.go` | the designer's frames at 80, 120 and 180 columns on full, plain and `NO_COLOR`. toggling any row keeps the cursor's row. the five [paint findings](managed-history-qualification.md#verified-checks) are gone |
 | 3 · depths and inspector | `internal/sessionui` | each depth on a turn with a failure, a request, a child and a compaction. raw equals the provider's record byte for byte |
 | 4 · outline and time | `internal/sessionui`, the adapters' clocks | strip lengths match recorded times. unknown is drawn as unknown |
 | 5 · android | the android reader | the same rows decode. an unknown verb draws as its own word |
