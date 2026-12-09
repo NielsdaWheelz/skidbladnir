@@ -405,6 +405,9 @@ func (m *model) sideError() string {
 	if s.reason == "" && (s.unknownReview != nil || s.report != nil && s.report.PullRequestOutcomeUnknown) {
 		return "pull request outcome unknown"
 	}
+	if s.reason == "" && s.report != nil && s.report.UnavailableAction != "" {
+		return "cannot bind this worktree safely"
+	}
 	return s.reason
 }
 
