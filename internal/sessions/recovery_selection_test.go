@@ -12,7 +12,7 @@ import (
 
 func TestRecoverySelectionNoticesAtomicReplacementWithoutTitleOrActivity(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "receiver")
+	path := filepath.Join(dir, "registry")
 	b := RecoverySelectionBatch{files: map[string]os.FileInfo{path: nil}}
 	if b.Changed() {
 		t.Fatal("unchanged absence")
@@ -45,27 +45,32 @@ func TestRecoverySelectionNoticesAtomicReplacementWithoutTitleOrActivity(t *test
 	}
 }
 
-func TestRecoverySelectionOriginBindsProducerAndPhysicalPane(t *testing.T) {
+func TestRecoverySelectionOriginBindsTitleAndPhysicalPane(t *testing.T) {
 	original := RecoverySelection{Observed: true, Foreground: process.Observation{PID: 72, StartIdentity: "32"}, Pane: "%3", Root: process.Observation{PID: 71, StartIdentity: "31"},
 		Bindings: []api.SessionBinding{api.OwnedBinding{Generation: "generation", Session: "one"}},
-		Producer: "producer", Revision: 2, Thread: "A", Mode: "writable"}
+		Report:   "old", Mode: "title"}
 	linked := original
 	linked.Bindings = []api.SessionBinding{api.OwnedBinding{Generation: "generation", Session: "two"}}
 	if linked.Origin() != original.Origin() {
 		t.Fatal("another link duplicated a physical selection")
 	}
 	failed := original
-	failed.Observed, failed.Reason = false, "receiver_unverified"
+	failed.Observed, failed.Reason = false, "foreground_unavailable"
 	if failed.Origin() != "" || failed.Subject() != original.Subject() {
 		t.Fatal("a failed read fabricated an observation or lost the known subject")
 	}
 	displaced := original
-	displaced.Thread, displaced.Mode, displaced.Report, displaced.Reason = "", "", "missing", "receiver_missing"
+	displaced.Thread, displaced.Mode, displaced.Report, displaced.Reason = "", "", "missing", "title_missing"
 	if displaced.Origin() == "" || displaced.Origin() == original.Origin() {
 		t.Fatal("registered disappearance failed to invalidate the source")
 	}
-	linked.Revision++
+	linked.CWD = "/other"
 	if linked.Origin() == original.Origin() {
-		t.Fatal("same-thread producer transition did not advance the origin")
+		t.Fatal("title layout cwd change retained stale origin")
+	}
+	linked.CWD = original.CWD
+	linked.Report = "new"
+	if linked.Origin() == original.Origin() {
+		t.Fatal("new pane title did not advance the origin")
 	}
 }

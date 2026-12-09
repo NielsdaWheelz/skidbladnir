@@ -764,10 +764,6 @@ func validate(ctx context.Context, payload, version, sourceSHA string) (releaseM
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0755 {
 		return manifest, errors.New("release provider launcher is missing or not executable")
 	}
-	pin, err := os.Stat(filepath.Join(filepath.Dir(router), "codex-receiver.sha256"))
-	if err != nil || !pin.Mode().IsRegular() || pin.Mode().Perm() != 0644 || sessions.CodexReceiverPin(router) == "" {
-		return manifest, errors.New("signed release is missing its qualified Codex receiver digest")
-	}
 	worker := filepath.Join(payload, "managed", "bin", "skid-managed-worker")
 	if err := runtimeIdentity(ctx, worker, managedworker.ExecutionBackend, "--managed-execution"); err != nil {
 		return manifest, fmt.Errorf("release managed worker identity check failed: %w", err)

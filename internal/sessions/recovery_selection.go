@@ -14,7 +14,6 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -36,11 +35,9 @@ type RecoverySelection struct {
 	Provider                 agentruntime.Provider
 	Account                  string
 	Thread                   string
-	Mode                     string // writable, read_only, unavailable, registry, shell
-	Producer                 string // Codex launch nonce, scoped to this foreground birth
-	Revision                 uint64 // Codex producer revision
+	Mode                     string // title, registry, shell
 	Observed                 bool   // positive surface or report evidence, including an observed displacement
-	Report                   string // Codex bytes digest or Claude selected id; missing is a positive absence
+	Report                   string // Codex OSC title or Claude registry selection
 	Reason                   string
 	// A verified public birth or a bounded argument set witnessed in the
 	// installed manual wrapper. Empty values leave replay settings unknown.
@@ -160,6 +157,8 @@ func (m *Manager) collectRecoverySelections(ctx context.Context, wantPane string
 		currentRoot, rootErr := process.Observe(process.PID(p.PID))
 		if q.PaneID == "" || rootErr != nil {
 			s.Reason, s.Observed = "pane_unavailable", false
+		} else if s.Mode == "title" && (q.CWD != p.CWD || codexObservedTitle(q.Title) != codexObservedTitle(p.Title)) {
+			s.Report, s.Thread, s.Reason, s.Observed = "", "", "selection_changed", true
 		} else if q.PID != p.PID || q.Generation != p.Generation || currentRoot != s.Root {
 			s.Reason, s.Observed = "pane_changed", true
 		}
@@ -207,7 +206,7 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 		} else if path != "" && changedSelectionFile(path, files[path]) {
 			s.Thread, s.Mode, s.SettingsLaunch, s.ManualCWD, s.Reason, s.Observed = "", "", "", "", "selection_changed", true
 		}
-		if s.Thread == "" || !s.Observed {
+		if (s.Thread == "" && s.Mode != "title") || !s.Observed {
 			s.WaitKey, s.LaunchWaitKey = "", ""
 		}
 	}()
@@ -242,55 +241,12 @@ func (m *Manager) observePaneSelection(ctx context.Context, settings *runtimeSet
 		}
 		s.Mode = "registry"
 	} else {
-		s.Producer = env["CODEX_TUI_RECEIVER_LAUNCH"]
-		path = env["CODEX_TUI_RECEIVER_FILE"]
-		pid := strconv.Itoa(int(fg.PID))
-		manual := filepath.Join(profile.Home, "skid-receivers", pid+".json")
-		born = born && s.Producer == pane.Generation && path == m.birthPath(pane.Generation)+".receiver"
-		// The manual wrapper may spell the enrolled account with a symlink.
-		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-		if !validWorkspacePath(path) || !api.ValidUUID(s.Producer) || !born && (err != nil || env["SKID_NATIVE_RECEIVER_PID"] != pid || filepath.Join(dir, filepath.Base(path)) != manual) {
-			s.Reason, s.Observed = "receiver_not_enrolled", true
-			return
+		s.Mode, s.Report, s.Observed = "title", codexObservedTitle(pane.Title), true
+		if host, _ := os.Hostname(); s.Report == host {
+			s.Report = ""
 		}
-		files[path], _ = os.Lstat(path)
-		if info := files[path]; info != nil && info.Size() > 4096 {
-			s.Reason, s.Report, s.Observed = "receiver_invalid", "oversize", true
-			return
-		}
-		body, readErr := privatefile.Read(path, 4096)
-		view, err := parseCodexReceiver(body, s.Producer, fg.PID)
-		if os.IsNotExist(readErr) {
-			s.Reason, s.Report, s.Observed = "receiver_missing", "missing", true
-			return
-		}
-		if readErr != nil {
-			s.Reason = "receiver_unverified"
-			return
-		}
-		digest := sha256.Sum256(body)
-		s.Report, s.Observed = hex.EncodeToString(digest[:]), true
-		if err != nil {
-			s.Reason = "receiver_invalid"
-			return
-		}
-		s.Mode, s.Thread, s.Revision = view.Kind, view.Thread, view.Revision
-		image, err := os.Stat(fg.Executable)
-		switch {
-		case err != nil || !api.ValidSHA256(m.codexReceiverImage) || !process.SameMappedImage(fg.PID, image):
-			s.Reason = "receiver_image_unsupported"
-		case view.Kind == "read_only":
-			s.Reason = "receiver_read_only"
-		case view.Kind == "unavailable":
-			s.Reason = "receiver_unavailable"
-		default:
-			switch m.cachedCodexImage(image) {
-			case "":
-				s.Reason = "receiver_image_unverified"
-			case m.codexReceiverImage:
-			default:
-				s.Reason = "receiver_image_unsupported"
-			}
+		if s.Report == "" {
+			s.Reason = "title_missing"
 		}
 	}
 	s.SettingsLaunch, s.ManualCWD = m.recoveryNativeSettings(server, pane, profile, s, env, born)
@@ -319,7 +275,7 @@ func (m *Manager) recoveryNativeSettings(server tmux.ServerIdentity, p tmux.Pane
 			r.Target.IdentityToken != server.SessionToken(r.Target.TmuxID) || r.Open == nil || r.Open.Generation != p.Generation ||
 			birth.Account != s.Account || birth.Settings == nil || birth.Settings.Profile != string(s.Profile) {
 			born = false
-		} else if _, ok := birth.codexBirthBinding(); ok && birth.Settings.NativeCodexExplicitBypass && s.Revision >= birth.CodexOpenRevision {
+		} else if _, ok := birth.codexBirthBinding(); ok && birth.Settings.NativeCodexExplicitBypass {
 			held, err := m.readWriter(*birth.Conversation)
 			dispatch, _ := m.nativeCodexRoute(p.Generation)
 			if err == nil && held.NativeGeneration == p.Generation && held.PID == fg.PID && held.Start == fg.StartIdentity &&
@@ -380,7 +336,7 @@ func nativeArgvDigest(args []string) string {
 func (s RecoverySelection) Subject() string {
 	if s.Root.PID <= 0 || s.Foreground.PID <= 0 || !s.Observed &&
 		(s.Provider == agentruntime.ProviderClaude || s.Provider == agentruntime.ProviderCodex) &&
-		(s.Profile == "" || s.Account == "" || s.Provider == agentruntime.ProviderCodex && s.Producer == "") {
+		(s.Profile == "" || s.Account == "") {
 		return ""
 	}
 	var generation string
@@ -390,8 +346,7 @@ func (s RecoverySelection) Subject() string {
 		}
 	}
 	data, _ := json.Marshal([]any{s.Server, s.Pane, generation, s.Root.PID, s.Root.StartIdentity,
-		s.Foreground.PID, s.Foreground.StartIdentity, s.Foreground.Executable, s.Provider, s.Profile, s.Account,
-		s.Producer})
+		s.Foreground.PID, s.Foreground.StartIdentity, s.Foreground.Executable, s.Provider, s.Profile, s.Account})
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -403,7 +358,11 @@ func (s RecoverySelection) Origin() string {
 	if !s.Observed {
 		return ""
 	}
-	data, _ := json.Marshal([]any{s.Subject(), s.Report, s.Revision, s.Mode, s.Thread})
+	var titleCWD string
+	if s.Mode == "title" {
+		titleCWD = s.CWD
+	}
+	data, _ := json.Marshal([]any{s.Subject(), s.Report, s.Mode, s.Thread, titleCWD})
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -411,6 +370,7 @@ func (s RecoverySelection) Origin() string {
 type RecoveryLaunchSettings = agentLaunchSettings
 
 type ResolvedRecoverySelection struct {
+	Reason         string // verified launch settings may survive an unresolved stock title
 	Conversation   api.AgentConversation
 	NativeThread   string
 	SettingsLaunch string                 // original Skid authority when present
@@ -421,8 +381,9 @@ type ResolvedRecoverySelection struct {
 // method is read-only. The caller commits a result with its observation CAS.
 func (m *Manager) ResolveRecoverySelection(parent context.Context, s RecoverySelection) (ResolvedRecoverySelection, error) {
 	var out ResolvedRecoverySelection
-	if s.Reason != "" && s.Reason != "receiver_image_unverified" || len(s.Bindings) == 0 || !api.ValidUUID(s.Thread) ||
-		(s.Provider != agentruntime.ProviderCodex || s.Mode != "writable") && (s.Provider != agentruntime.ProviderClaude || s.Mode != "registry") {
+	if !s.Observed || len(s.Bindings) == 0 ||
+		!(s.Provider == agentruntime.ProviderCodex && s.Mode == "title" && (s.Reason == "" || s.Reason == "title_missing") ||
+			s.Provider == agentruntime.ProviderClaude && s.Mode == "registry" && s.Reason == "" && api.ValidUUID(s.Thread)) {
 		return out, ErrRetainedUnavailable
 	}
 	profile, ok := m.Profile(s.Profile)
@@ -431,12 +392,6 @@ func (m *Manager) ResolveRecoverySelection(parent context.Context, s RecoverySel
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	if s.Reason == "receiver_image_unverified" {
-		if m.codexWriterDigest(ctx, s.Foreground.Executable, s.Foreground.PID, "") != m.codexReceiverImage {
-			return out, errCodexReceiverUnverified
-		}
-		s.Reason = ""
-	}
 	settings := agentLaunchSettings{Profile: string(s.Profile), CWD: s.ManualCWD}
 	if s.SettingsLaunch != "" {
 		birth, err := m.readBirth(s.SettingsLaunch)
@@ -448,31 +403,53 @@ func (m *Manager) ResolveRecoverySelection(parent context.Context, s RecoverySel
 	if !validWorkspacePath(settings.CWD) {
 		return out, errors.New("original_launch_settings_unverified")
 	}
-	selected := api.AgentConversation{Provider: s.Provider.String(), Account: s.Account, Thread: s.Thread}
-	app, native, err := m.conversationIDs(ctx, selected.Provider, selected.Account, settings.CWD, s.Thread, true)
-	if err != nil || native != s.Thread {
-		return out, ErrRetainedUnavailable
-	}
-	selected.Thread = app
-	var command string
-	if s.Provider == agentruntime.ProviderCodex {
-		command, settings.NativeCodexImage, err = m.qualifiedCodexResume(ctx, profile, TerminalInput{Model: settings.Model, Effort: settings.Effort}, native)
-		settings.NativeCodexExplicitBypass = true
-	} else {
-		command, err = nativeProfileCommand(profile, settings.Model, settings.Effort)
-		command = claudeResumeCommand(profile.Command, command, native, true)
-		settings.NativeClaudeExplicitBypass = true
-	}
-	if err != nil {
-		return out, err
-	}
-	digest := sha256.Sum256([]byte(command))
-	settings.CommandDigest = hex.EncodeToString(digest[:])
-	settings.RouteDigest = launchRouteDigest(api.LaunchNative, profile, s.Account, native)
 	settings.RecoveryRouteDigest = launchRouteDigest(api.LaunchNative, profile, s.Account, "")
+	thread := s.Thread
+	if s.Mode == "title" {
+		settings.NativeCodexImage = m.codexWriterDigest(ctx, s.Foreground.Executable, s.Foreground.PID, "")
+		if settings.NativeCodexImage == "" {
+			return out, ErrRetainedUnavailable
+		}
+		settings.NativeCodexExplicitBypass = true // recoveryNativeSettings witnessed the original argv
+		if s.Report == "" {
+			out.Reason = "title_missing"
+		} else {
+			var err error
+			thread, err = m.recoveryCodexTitle(ctx, profile, s.Account, RecoveryTitle{Text: s.Report, CWD: s.CWD})
+			if errors.Is(err, ErrRecoveryTitleChanged) {
+				out.Reason = "title_not_unique"
+			} else if err != nil {
+				out.Reason = "title_catalog_unavailable"
+			}
+		}
+	}
+	if out.Reason == "" {
+		app, native, err := m.conversationIDs(ctx, s.Provider.String(), s.Account, settings.CWD, thread, true)
+		if err != nil || native != thread {
+			if s.Mode != "title" {
+				return out, ErrRetainedUnavailable
+			}
+			out.Reason = "conversation_unverified"
+		} else {
+			out.Conversation = api.AgentConversation{Provider: s.Provider.String(), Account: s.Account, Thread: app}
+			out.NativeThread = native
+			settings.RouteDigest = launchRouteDigest(api.LaunchNative, profile, s.Account, native)
+			if s.Provider == agentruntime.ProviderClaude {
+				command, err := nativeProfileCommand(profile, settings.Model, settings.Effort)
+				if err != nil {
+					return out, err
+				}
+				command = claudeResumeCommand(profile.Command, command, native, true)
+				settings.NativeClaudeExplicitBypass = true
+				digest := sha256.Sum256([]byte(command))
+				settings.CommandDigest = hex.EncodeToString(digest[:])
+			}
+		}
+	}
 	last, err := m.observeRecoverySelections(ctx, s.Pane)
 	if err != nil || len(last.Selections) != 1 || !reflect.DeepEqual(s, last.Selections[0]) {
 		return out, ErrTerminalTargetChanged
 	}
-	return ResolvedRecoverySelection{Conversation: selected, NativeThread: native, SettingsLaunch: s.SettingsLaunch, Settings: settings}, nil
+	out.SettingsLaunch, out.Settings = s.SettingsLaunch, settings
+	return out, nil
 }

@@ -228,6 +228,9 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 		if e != nil || fg == nil || agent.WorkerSocket != "" || fg.PID != w.PID || fg.StartIdentity != w.Start || agent.Provider.String() != w.Conversation.Provider {
 			return unresolved("native writer foreground changed")
 		}
+		if agent.Provider == agentruntime.ProviderCodex {
+			return unresolved("the stock codex terminal does not prove a live writer")
+		}
 		activeScope := ""
 		birth, birthErr := m.readBirth(w.NativeGeneration)
 		if birthErr == nil && birth.Settings != nil && birth.Settings.ActiveAntigravity && birth.matchesConversation(w.Conversation) {
@@ -238,16 +241,6 @@ func (m *Manager) qualifyLegacyWriter(ctx context.Context, boot string, w agentW
 			return unresolved("native writer account or thread unproved")
 		}
 		app, canonical, e := m.nativeConversationIDs(ctx, w.Conversation, "", true)
-		if agent.Provider == agentruntime.ProviderCodex {
-			if birthErr != nil || birth.Settings == nil || !birth.matchesConversation(w.Conversation) {
-				return unresolved("native codex birth unproved")
-			}
-			receiver, err := m.readCodexReceiver(ctx, w.NativeGeneration, *fg, birth.Settings.NativeCodexImage)
-			if err != nil || receiver.Kind != "writable" {
-				return unresolved("native codex writer custody unproved")
-			}
-			native = receiver.Thread
-		}
 		after, afterErr := process.ObserveForeground(process.PID(owner.ShellPID))
 		if e != nil || native != w.NativeThread || app != w.Conversation.Thread || canonical != native || afterErr != nil || after != *fg {
 			return unresolved("native alias or foreground changed")
@@ -325,7 +318,7 @@ func (m *Manager) retainedLegacyCodexPane(ctx context.Context, boot string, w ag
 	}
 	birth, err := m.readBirth(w.LaunchID)
 	if err != nil || !birth.selectedNativeCodex() || !birth.matchesConversation(w.Conversation) ||
-		birth.Settings == nil || birth.Settings.NativeCodexImage != "" || birth.CodexOpenRevision != 0 || !api.ValidUUID(birth.ResumeThread) ||
+		birth.Settings == nil || birth.Settings.NativeCodexImage != "" || !api.ValidUUID(birth.ResumeThread) ||
 		w.NativeThread != "" && w.NativeThread != birth.ResumeThread || birth.Receipt.State != "unknown" && birth.Receipt.State != "created" {
 		return api.OwnedBinding{}, false
 	}

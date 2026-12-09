@@ -15,7 +15,7 @@ import (
 )
 
 func TestRecoveryCensusCannotOverwriteLaterVerifiedOpen(t *testing.T) {
-	for _, reason := range []string{"receiver_missing", "receiver_invalid", "absent_pane", "new_slot"} {
+	for _, reason := range []string{"title_missing", "selection_changed", "absent_pane", "new_slot"} {
 		t.Run(reason, func(t *testing.T) {
 			ctx := t.Context()
 			must := func(err error) {
@@ -37,14 +37,14 @@ func TestRecoveryCensusCannotOverwriteLaterVerifiedOpen(t *testing.T) {
 			binding := api.NewOwnedBinding(api.Target{TmuxID: "$1", PaneID: "%1", IdentityToken: server.SessionToken("$1")}, generation)
 			account := strings.Repeat("a", 64)
 			chat := api.AgentConversation{Provider: "Codex", Account: account, Thread: api.NewUUID()}
-			proof := sessions.RecoverySelection{Server: server, Pane: binding.Pane, CWD: "/work", Observed: true, Mode: "writable",
-				Provider: agentruntime.ProviderCodex, Profile: "work", Account: account, Thread: chat.Thread,
-				Bindings: []api.SessionBinding{binding}, Producer: generation, Revision: 2, Report: account, SettingsLaunch: generation,
+			proof := sessions.RecoverySelection{Server: server, Pane: binding.Pane, CWD: "/work", Observed: true, Mode: "title",
+				Provider: agentruntime.ProviderCodex, Profile: "work", Account: account,
+				Bindings: []api.SessionBinding{binding}, Report: "successor chat", SettingsLaunch: generation,
 				Root: process.Observation{PID: 16, StartIdentity: "17"}, Foreground: process.Observation{PID: 16, StartIdentity: "17"}}
 			missing := proof
-			missing.Mode, missing.Thread, missing.Revision, missing.Report, missing.Reason = "", "", 0, "bad file", reason
+			missing.Mode, missing.Thread, missing.Report, missing.Reason = "title", "", "", reason
 			if reason == "new_slot" {
-				missing.Reason = "receiver_missing"
+				missing.Reason = "title_missing"
 			}
 			batch := sessions.RecoverySelectionBatch{Source: source, Selections: []sessions.RecoverySelection{missing}}
 			if reason == "absent_pane" {
@@ -68,7 +68,7 @@ func TestRecoveryCensusCannotOverwriteLaterVerifiedOpen(t *testing.T) {
 			register := func(tx *sql.Tx) error {
 				return insertRecoverySession(ctx, tx, slot, instance, 1, account, recoveryIntent{Kind: "native", CWD: proof.CWD,
 					Server: binding.Server, Pane: binding.Pane, Profile: string(proof.Profile), Provider: chat.Provider,
-					Account: account, Settings: generation, AppThread: chat.Thread, NativeThread: chat.Thread, Evidence: "codex_receiver"})
+					Account: account, Settings: generation, AppThread: chat.Thread, NativeThread: chat.Thread, Evidence: "codex_title", Title: "predecessor chat"})
 			}
 			if reason != "new_slot" {
 				must(closeTx(ctx, store.db, register))
@@ -81,7 +81,7 @@ func TestRecoveryCensusCannotOverwriteLaterVerifiedOpen(t *testing.T) {
 						}
 					}
 					return store.recordRecoveryOpen(ctx, tx, instance, proof.CWD, sessions.LifecycleAgentResult{Receipt: api.AgentLaunchReceipt{
-						Interface: api.LaunchNative, State: "created", LaunchID: generation}, Binding: binding, Conversation: &chat, NativeThread: chat.Thread,
+						Interface: api.LaunchNative, State: "created", LaunchID: generation}, Binding: binding,
 						RecoveredNative: &sessions.RecoveredNativeSelection{Source: source, Selection: proof}})
 				}))
 			}
@@ -93,7 +93,7 @@ func TestRecoveryCensusCannotOverwriteLaterVerifiedOpen(t *testing.T) {
 				return v
 			}
 			_, _, e := store.observeRecovery(ctx, collect, false)
-			if after := read(); after.Intent.NativeThread != chat.Thread || after.LiveSurface != api.RecoveryChat || after.PaneMissing {
+			if after := read(); after.Intent.NativeThread != "" || after.Origin != proof.Origin() || after.LiveSurface != api.RecoveryTerminal || after.PaneMissing {
 				t.Fatalf("stale %s displaced verified open: reason=%q surface=%q", reason, after.Intent.Reason, after.LiveSurface)
 			}
 			if !errors.Is(e, ErrCurrentChanged) {

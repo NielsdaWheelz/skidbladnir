@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 func TestInstalledCodexRouteBindsProfileAndForwarders(t *testing.T) {
@@ -17,7 +21,7 @@ func TestInstalledCodexRouteBindsProfileAndForwarders(t *testing.T) {
 	profile := "codex-team"
 	account := filepath.Join(home, "team-account")
 	dir := filepath.Join(home, ".local/share/dev-server")
-	for _, path := range []string{dir, account, filepath.Join(home, "bin")} {
+	for _, path := range []string{dir, account, filepath.Join(home, "bin"), filepath.Join(home, ".local/bin")} {
 		if err := os.MkdirAll(path, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -45,6 +49,20 @@ func TestInstalledCodexRouteBindsProfileAndForwarders(t *testing.T) {
 	}
 	if _, ok := installedCodexRoute(home, profile, home); ok {
 		t.Fatal("accepted a different account")
+	}
+	t.Setenv("HOME", home)
+	stock := filepath.Join(home, ".local/bin/codex")
+	checker := filepath.Join(home, "managed-worker")
+	for path, body := range map[string]string{stock: "#!/bin/sh\nexit 92\n", checker: "#!/bin/sh\nprintf 'codex-writer-locks/1\\n'\n"} {
+		if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selected := api.NewUUID()
+	m := &Manager{launchRouter: filepath.Join(home, "router"), workerExecutable: checker}
+	command, image, err := m.qualifiedCodexResume(t.Context(), agentruntime.Profile{Command: profile, Home: account, Provider: agentruntime.ProviderCodex}, TerminalInput{}, selected)
+	if err != nil || !api.ValidSHA256(image) || !strings.HasSuffix(command, " resume "+quoteLaunchArgument(selected)) {
+		t.Fatalf("stock exact resume without a pinned patched receiver = %q, %q, %v", command, image, err)
 	}
 	if err := os.WriteFile(wrapper, []byte("different forwarding program"), 0700); err != nil {
 		t.Fatal(err)

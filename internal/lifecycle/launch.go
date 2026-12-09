@@ -27,12 +27,11 @@ type LaunchRuntime interface {
 	CreateLifecycleTerminal(context.Context, sessions.LifecycleLaunchPermit, sessions.TerminalInput) (sessions.ObservedSession, error)
 	ObserveLifecycleTerminalDisplay(context.Context, sessions.LifecycleLaunchPermit) (api.OwnedBinding, sessions.Session, error)
 	PrepareLifecycleAgent(context.Context, api.StoreIncarnation, string, api.AgentLaunchRequest, bool, bool) (sessions.LifecycleLaunchPermit, error)
-	PrepareRecoveryAgent(context.Context, api.OperationKey, string, api.LaunchMode, api.AgentConversation, string, sessions.RecoveryLaunchSettings) (sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, error)
+	PrepareRecoveryAgent(context.Context, api.OperationKey, string, api.LaunchMode, api.AgentConversation, string, sessions.RecoveryTitle, sessions.RecoveryLaunchSettings) (sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, error)
 	CreateLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, group.Label) (sessions.LifecycleAgentResult, error)
 	CreateLifecycleAside(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.ReviewAsideLaunch) (sessions.LifecycleAgentResult, error)
 	ObserveLifecycleAgent(context.Context, sessions.LifecycleLaunchPermit) (sessions.LifecycleAgentResult, error)
 	PresentCodexOpen(context.Context, api.AgentConversation, api.LifecycleLaunchReceipt) api.LifecycleLaunchReceipt
-	ReleasedCodexWriter(context.Context, api.OwnedBinding, api.AgentConversation, string) bool
 	MatchLifecycleWriter(context.Context, sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, api.SessionBinding) (api.AgentLaunchReceipt, error)
 	ObserveManagedCodexExit(context.Context, sessions.LifecycleLaunchPermit, string, api.ManagedBinding) string
 	RevokeLifecycleLaunch(context.Context, sessions.LifecycleLaunchPermit) (bool, error)
@@ -390,9 +389,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 		auto := owner == backgroundLaunchOwner
 		slot, permit, selected.options, err = s.prepareRecoveryChoice(ctx, key, record.generation.String, *selected.choice, auto, managed)
 		choice = &recoveryAdmission{slot: slot, auto: auto, managed: managed}
-		if err == nil && !auto && slot.Intent.Kind == "native" && strings.EqualFold(slot.Intent.Provider, "Codex") {
-			choice.released, err = s.releasedRecoveryCodexWriter(ctx, slot)
-		}
+
 	} else if selected.shell != nil {
 		permit, err = s.Runtime.PrepareLifecycleTerminal(ctx, key.Incarnation, record.generation.String)
 		permit.Background = owner == backgroundLaunchOwner
@@ -467,14 +464,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 			return api.LifecycleLaunchReceipt{}, err
 		}
 	}
-	var released *releasedCodexWriter
-	if predecessor != "" && permit.Conversation != nil && strings.EqualFold(permit.Conversation.Provider, "Codex") {
-		released, err = s.releasedCodexWriter(ctx, predecessor, *permit.Conversation, permit.NativeThread)
-		if err != nil {
-			return api.LifecycleLaunchReceipt{}, err
-		}
-	}
-	won, err := s.arm(ctx, key, record.instance, permit, selected.admission, replacement, released, choice)
+	won, err := s.arm(ctx, key, record.instance, permit, selected.admission, replacement, choice)
 	if choice != nil && (errors.Is(err, ErrFamilyChanged) || errors.Is(err, errRecoverySessionChanged) || errors.Is(err, ErrBinding)) {
 		return s.refuseReservation(ctx, key, record, nil, "the recovery session or its writer changed")
 	}
@@ -496,7 +486,7 @@ func (s LaunchService) put(ctx context.Context, owner, assignmentCaller string, 
 	if !won {
 		return s.Get(ctx, owner, key)
 	}
-	if choice != nil || replacement != nil || released != nil {
+	if choice != nil || replacement != nil {
 		s.Store.publishCurrent(ctx)
 	}
 	effect, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
@@ -583,7 +573,7 @@ func (s LaunchService) reuseWriter(ctx context.Context, key api.OperationKey, re
 	return receipt, nil
 }
 
-func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission, replacement *writerReplacement, released *releasedCodexWriter, choice *recoveryAdmission) (won bool, result error) {
+func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.InstanceID, permit sessions.LifecycleLaunchPermit, admission *api.ChildAdmission, replacement *writerReplacement, choice *recoveryAdmission) (won bool, result error) {
 	encoded, err := api.EncodeJSON(permit)
 	if err != nil {
 		return false, err
@@ -632,13 +622,7 @@ func (s LaunchService) arm(ctx context.Context, key api.OperationKey, id api.Ins
 		}
 		if c := permit.Conversation; c != nil {
 			var predecessor api.InstanceID
-			switch {
-			case released != nil:
-				if err := released.retire(ctx, tx); err != nil {
-					return err
-				}
-				predecessor = released.instance
-			case replacement != nil:
+			if replacement != nil {
 				if err := replacement.release(ctx, tx, *c, permit.NativeThread); err != nil {
 					return err
 				}
@@ -977,6 +961,15 @@ func (s LaunchService) finishLaunch(ctx context.Context, key api.OperationKey, i
 		if receipt.Target != nil {
 			binding, err = api.EncodeSessionBinding(receipt.Target.Binding)
 			if err != nil {
+				return err
+			}
+		}
+		if phase == "active" && receipt.Phase == api.LaunchOpened && effect.Receipt.Interface == api.LaunchNative &&
+			effect.Conversation == nil && permit.Conversation != nil && strings.EqualFold(permit.Conversation.Provider, "Codex") {
+			// The pre-dispatch reservation serialized this open. A stock terminal
+			// receipt cannot turn it into a verified live provider writer.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM writer_claim WHERE instance=? AND provider='codex' AND account=? AND conversation=? AND native_thread=?`,
+				instance, permit.Conversation.Account, permit.Conversation.Thread, permit.NativeThread); err != nil {
 				return err
 			}
 		}

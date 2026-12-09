@@ -346,11 +346,9 @@ func (m *Manager) nativeClosePin(birth agentBirth, target api.Target, root int, 
 		return pin
 	}
 	if isAgent && a.Provider == agentruntime.ProviderCodex {
-		// Stock can otherwise attach to a process shared by other threads.
-		args, err := processinfo.ObserveForegroundArguments(processinfo.PID(root), foreground)
-		if err != nil || len(args) < 2 || args[1] != "--no-daemon" {
-			return pin
-		}
+		// The tmux marker proves closure of this terminal. Exiting stock
+		// Codex does not prove which conversation released its writer, if any.
+		return nativeClosePin{}
 	}
 	if isAgent && foreground.PID == processinfo.PID(root) {
 		pin.PID, pin.Start = foreground.PID, foreground.StartIdentity

@@ -14,10 +14,12 @@ import unicodedata
 from bisect import bisect_right
 from collections.abc import Callable
 from datetime import UTC, datetime
-from itertools import product
+from itertools import islice, product
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+
+from wcwidth import iter_graphemes
 
 from ._archive_codec import object_value, string
 from ._codex_archive import conversation
@@ -127,6 +129,124 @@ def _row(
         "archived": archived,
         "updatedAt": updated.isoformat(),
     }
+
+
+def _codex_title_part(text: str, limit: int) -> str:
+    # Stock Codex truncates before OSC sanitization. Several distinct names
+    # may therefore emit exactly the same bytes.
+    clusters = list(islice(iter_graphemes(text.strip()), limit + 1))
+    if len(clusters) > limit:
+        clusters = [*clusters[:limit - 3], "..."]
+    chars = []
+    for char in "".join(clusters):
+        point = ord(char)
+        if char.isspace():
+            chars.append(" ")
+        elif not (unicodedata.category(char) == "Cc" or point in (0xAD, 0x34F, 0x61C, 0x180E, 0xFEFF)
+                  or 0x200B <= point <= 0x200F or 0x202A <= point <= 0x202E or 0x2060 <= point <= 0x206F
+                  or 0xFE00 <= point <= 0xFE0F or 0xFFF9 <= point <= 0xFFFB or 0x1BCA0 <= point <= 0x1BCA3
+                  or 0xE0100 <= point <= 0xE01EF):
+            chars.append(char)
+    return " ".join("".join(chars).split())
+
+
+def _title_phase(title: str) -> str:
+    prefix = "● " if title.startswith("● ") else ""
+    rest = title[len(prefix):]
+    word, space, tail = rest.partition(" ")
+    if space and word in tuple("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"):
+        return prefix + "⠋ " + tail
+    if rest.startswith("[ . ] Action Required | "):
+        return prefix + "[ ! ]" + rest[len("[ . ]"):]
+    return title
+
+
+async def _codex_title_thread(client: CodexAppServerClient, title: str, observed_cwd: Path) -> str | None:
+    # The foreground may use a project-only or custom title. A similarly
+    # named thread elsewhere in its account cannot supply the missing name.
+    if len(title) >= 240:
+        return None  # the whole OSC may already have been cut mid-grapheme
+    account = await account_observation(client)
+    config = object_value(await client.request("config/read", {"cwd": str(observed_cwd), "includeLayers": True}))
+    tui = object_value(object_value(config.get("config")).get("tui") or {})
+    template = tui.get("terminal_title")
+    if template is None:
+        template = ["activity", "thread-name", "project-name"]
+    if not isinstance(template, list) or not all(isinstance(item, str) for item in template):
+        raise ArchiveError("source_conflict")
+    activity = template[:1] in (["activity"], ["spinner"])
+    items = template[1:] if activity else template
+    if not items or items[0] not in ("thread-name", "thread-title", "thread") or items[1:] not in ([], ["project-name"], ["project"]):
+        return None
+    labels = {title}  # a literal indicator is a possible part of the actual thread name
+    if activity:
+        stripped = title.removeprefix("● ")
+        labels.add(stripped.removeprefix("⠋ ").removeprefix("[ ! ] Action Required | "))
+    projects: dict[Path, str] = {}
+
+    async def project(cwd: Path) -> str:
+        if cwd not in projects:
+            base = cwd if cwd.is_dir() else cwd.parent
+            root = next((p for p in (base, *base.parents) if (g := p / ".git").exists()
+                         and (not g.is_dir() or (g / "HEAD").exists())), None)
+            if root is None:
+                layers = (config if cwd == observed_cwd else object_value(await client.request(
+                    "config/read", {"cwd": str(cwd), "includeLayers": True}
+                ))).get("layers")
+                if not isinstance(layers, list):
+                    raise ArchiveError("source_conflict")
+                # The API sends high-to-low layers; the TUI picks low-to-high.
+                root = cwd
+                for layer in reversed(layers):
+                    source = object_value(object_value(layer).get("name"))
+                    if source.get("type") == "project":
+                        folder = Path(string(source.get("dotCodexFolder")))
+                        if not folder.is_absolute():
+                            raise ArchiveError("source_conflict")
+                        root = folder.parent
+                        break
+            projects[cwd] = _codex_title_part(root.name or str(root), 24)
+        return projects[cwd]
+
+    if items[1:] and await project(observed_cwd) in labels:
+        return None
+    match = None
+    supported = False
+    seen: set[str] = set()
+    ambiguous = False
+    for archived in (False, True):
+        found: dict[str, Occurrence] = {}
+        async for _ in membership_pages(client, {
+            "archived": archived, "currentAccountOnly": True, "modelProviders": [],
+            "sourceKinds": list(CODEX_THREAD_SOURCES), "limit": PAGE, "sortKey": "updated_at",
+        }, found, None):
+            pass
+        for ident, occurrence in found.items():
+            row = occurrence.row
+            if not uuid(ident) or ident in seen or not row or row.get("id") != ident:
+                raise ArchiveError("source_conflict")
+            seen.add(ident)
+            name = row.get("name")
+            if name is not None and not isinstance(name, str):
+                raise ArchiveError("source_conflict")
+            label = _title_phase(_codex_title_part(name or (ident if items[0] != "thread-name" else ""), 48))
+            if not label or not any(value == label or value.startswith(label + " | ") for value in labels):
+                continue
+            cwd = Path(string(row.get("cwd")))
+            if not cwd.is_absolute():
+                raise ArchiveError("source_conflict")
+            full = f"{label} | {await project(cwd)}" if items[1:] else label
+            if label not in labels and full not in labels:
+                continue
+            # A direct literal can veto an indistinguishable composite, but
+            # only the configured title shape can establish a destination.
+            supported = full in labels
+            if match is not None or archived:
+                ambiguous = True
+            match = ident
+    if await account_observation(client) != account:
+        raise ArchiveError("source_conflict")
+    return match if supported and not ambiguous else None
 
 
 async def codex_rows(
@@ -701,6 +821,24 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     query, thread = options.query.strip(), options.thread
     if not thread and uuid(query):
         query, thread = "", query
+    if provider == "Codex":
+        environment = {
+            key: os.environ[key]
+            for key in ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR")
+            if key in os.environ
+        }
+        environment["CODEX_HOME"] = str(home)
+        os.environ["CODEX_HOME"] = str(home)
+        # This observer only reads. The account-action route separately qualifies each effect.
+        endpoint = CodexStdioEndpoint(options.executable, environment, 2 if options.operation else 0.15)
+        observer = CodexAppServerClient(CodexAppServerConfig(
+            endpoint=endpoint, request_policy="observe_only", experimental_api=True
+        ))
+    if options.recovery_title is not None:
+        if provider != "Codex" or not Path(options.cwd).is_absolute() or not options.recovery_title or len(options.recovery_title) > 240:
+            raise ArchiveError("unsupported")
+        async with asyncio.timeout_at(deadline), observer as client:
+            return {"native": await _codex_title_thread(client, options.recovery_title, Path(options.cwd))}
     from . import _app_lifecycle, _thread_order
     from ._app_history import AppHistory, _path
     from ._conversations import _current_row, _records, find_conversation
@@ -1056,23 +1194,10 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         if options.page_kind:
             return await read_history(ArchiveHome("claude", home), page)
         return project(page)
-    environment = {
-        key: os.environ[key]
-        for key in ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR")
-        if key in os.environ
-    }
-    environment["CODEX_HOME"] = str(home)
-    os.environ["CODEX_HOME"] = str(home)
     grants = load_qualification(options.executable, "codex", options) & CODEX_ACCOUNT_OPERATIONS
     if options.operation and options.operation not in grants:
         return {"state": "refused"}
-    # Teardown of this private observer is part of the host's six-second read budget.
-    endpoint = CodexStdioEndpoint(options.executable, environment, 2 if options.operation else 0.15)
-    async with CodexAppServerClient(
-        CodexAppServerConfig(
-            endpoint=endpoint, request_policy="observe_only", experimental_api=True
-        ),
-    ) as client:
+    async with observer as client:
         if options.operation:
             effect = await codex_account_action(
                 client,
@@ -1133,6 +1258,7 @@ def main(arguments: list[str]) -> None:
     parser.add_argument("--move", default="")
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--closed-only", action="store_true")
+    parser.add_argument("--recovery-title")
     parser.add_argument("--after-activity", default="")
     parser.add_argument("--after-thread", default="")
     parser.add_argument("--live-thread", action="append", default=[])

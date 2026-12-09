@@ -196,7 +196,7 @@ type managedRecoveryProbe struct {
 	binding api.ManagedBinding
 }
 
-func (managedRecoveryProbe) PrepareRecoveryAgent(_ context.Context, _ api.OperationKey, generation string, mode api.LaunchMode, saved api.AgentConversation, native string, settings sessions.RecoveryLaunchSettings) (sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
+func (managedRecoveryProbe) PrepareRecoveryAgent(_ context.Context, _ api.OperationKey, generation string, mode api.LaunchMode, saved api.AgentConversation, native string, _ sessions.RecoveryTitle, settings sessions.RecoveryLaunchSettings) (sessions.LifecycleLaunchPermit, api.AgentLaunchRequest, error) {
 	if mode != api.LaunchManaged {
 		return sessions.LifecycleLaunchPermit{}, api.AgentLaunchRequest{}, errors.New("unexpected launch mode")
 	}
