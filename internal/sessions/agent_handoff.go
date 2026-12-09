@@ -34,6 +34,24 @@ func (m *Manager) handoffDirectory() string {
 	return managedworker.ResultDirectory(filepath.Dir(m.recovery.path))
 }
 
+func (m *Manager) OrchestrationHistory(ctx context.Context, q api.OrchestrationReadRequest, scope string) api.OrchestrationPage {
+	identity := q.Conversation.Conversation
+	binding, err := m.describeConversation(ctx, identity.Thread, true)
+	if err != nil || !identity.MatchesAccount(binding.Provider, binding.Account) {
+		return api.GapPage("saved_conversation_unavailable", "")
+	}
+	request := struct {
+		api.OrchestrationReadRequest
+		Scope string `json:"scope"`
+	}{q, scope}
+	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "orchestrationRead": request})
+	var page api.OrchestrationPage
+	if err != nil || m.readConversationCatalog(ctx, data, &page) != nil {
+		return api.GapPage("saved_projection_unavailable", "")
+	}
+	return page
+}
+
 func (m *Manager) AppHistory(ctx context.Context, q api.AppHistoryRequest) (api.ThreadReferencePage, error) {
 	var out api.ThreadReferencePage
 	if !api.ValidUUID(q.Thread) || (q.Item != "" && !api.ValidUUID(q.Item)) || len(q.After) > 4096 {

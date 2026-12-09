@@ -137,8 +137,10 @@ def _role(kind: str) -> str:
     return "activity"
 
 
-def _message_source(row: dict[str, Any]) -> str:
+def _message_source(row: dict[str, Any], item_complete: bool | None = None) -> str:
     source = {**row["source"], **{k: row[k] for k in ("detail", "shellLines", "figures", "authoredAction", "step", "role") if row.get(k)}}
+    if item_complete is not None:
+        source["itemComplete"] = item_complete
     if isinstance(row, _reply_figures.ReplyMarkdown) and row.link_catalog:
         source["linkedFileCatalog"] = row.link_catalog
     return _json(source)
@@ -368,6 +370,16 @@ class AppHistory:
         with self.db:
             self._insert_detail(row, text)
 
+    def completed_occurrence(self, row: dict[str, Any]) -> bool:
+        address = self._native_address(row)
+        if address is None or address[0]:
+            return False
+        return self.db.execute(
+            """SELECT 1 FROM messages WHERE session=? AND turn=? AND item=? AND kind=?
+               AND (json_type(source,'$.itemComplete')='true' OR json_type(source,'$.cutoff')='text')""",
+            (self.session, *address[1:]),
+        ).fetchone() is not None
+
     def retain_record(self, row: dict[str, Any], raw: bytes) -> None:
         source = row["source"]
         if source["thread"] != self.native or source["provider"] != self.provider or source.get("originThread"):
@@ -529,6 +541,7 @@ class AppHistory:
         body: str,
         *,
         output_schema: dict[str, Any] | None = None,
+        orchestration_origin: dict[str, Any] | None = None,
         author: dict[str, str] | None = None,
         digest: str = "",
         app_context: dict | None = None,
@@ -560,12 +573,15 @@ class AppHistory:
                                     "prompt", {}, actor="author", observed=True)
                     if author is not None:
                         row["step"]["actor"] = author
+                    if orchestration_origin is not None:
+                        row["source"]["orchestrationOrigin"] = orchestration_origin
                     self.db.execute(
                         """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                            VALUES (coalesce(?,(SELECT sequence FROM next_message)),?,?,?,?,'user',?,?,'live') ON CONFLICT(session,turn,item,kind)
-                           DO UPDATE SET body=excluded.body,source=CASE WHEN ?
-                             THEN json_set(messages.source,'$.step.actor',json_extract(excluded.source,'$.step.actor'))
-                             ELSE messages.source END""",
+                           DO UPDATE SET body=excluded.body,source=json_patch(
+                               CASE WHEN ? THEN json_set(messages.source,'$.step.actor',json_extract(excluded.source,'$.step.actor'))
+                                   ELSE messages.source END,
+                               json_patch('{}',json_object('orchestrationOrigin',json_extract(excluded.source,'$.orchestrationOrigin'))))""",
                         (self.reserved_positions.get(item), self.session, turn, item, kind, body, _message_source(row), author is not None),
                     )
                     self.reserved_positions.pop(item, None)
@@ -673,7 +689,7 @@ class AppHistory:
             rows = source.execute(
                 """WITH members AS (SELECT session,turn FROM messages GROUP BY session,turn HAVING min(sequence)<=?)
                    SELECT s.provider,s.account,s.native,m.turn,m.item,m.kind,m.role,coalesce(a.body,m.body),
-                          m.source,f.public_id,coalesce(a.action,f.action)
+                          m.source,f.public_id,coalesce(a.action,f.action),m.origin
                    FROM messages m JOIN members USING(session,turn) JOIN sessions s ON s.id=m.session
                    LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
                    LEFT JOIN fork_items f ON f.sequence=m.sequence
@@ -693,6 +709,7 @@ class AppHistory:
                 original,
                 inherited_id,
                 action,
+                origin,
             ) in rows:
                 if kind in ("questionAttachments", "promptAttachments"):
                     if copied := copied_questions.get(item):
@@ -707,6 +724,8 @@ class AppHistory:
                     ).lastrowid
                 visit = visits[address]
                 copied = json.loads(original)
+                if origin != "fork":
+                    copied.setdefault("orchestrationSourceApp", parent["thread"])
                 if step := copied.get("step"):
                     step.pop("raw", None)
                 if catalog := copied.get("linkedFileCatalog"):
@@ -1164,6 +1183,9 @@ class AppHistory:
         turns = {}
         for _, session, provider, account, native, source_json, body, action, origin, detail in found[:16]:
             source = json.loads(source_json)
+            source.pop("itemComplete", None)
+            source.pop("orchestrationOrigin", None)
+            source.pop("orchestrationSourceApp", None)
             if turn := source.pop("reviewTurn", None):
                 if session != self.session:
                     turn["origin"] = {"provider": provider, "account": account, "thread": native}
@@ -1393,7 +1415,8 @@ class AppHistory:
             ).fetchone()[0]
         self.reserved_positions.update(zip(new, range(last - len(new) + 1, last + 1), strict=True))
 
-    def observe(self, row: dict[str, Any], *, origin: str = "live", question: list[dict] | None = None) -> None:
+    def observe(self, row: dict[str, Any], *, origin: str = "live", question: list[dict] | None = None,
+                item_complete: bool | None = None) -> None:
         if not self._root(row):
             if origin == "live" and (address := self._native_address(row)) is not None:
                 work, turn, item, kind = address
@@ -1424,9 +1447,13 @@ class AppHistory:
             changed = self.db.execute(
                 """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                    VALUES (coalesce(?,(SELECT sequence FROM next_message)),?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
-                   DO UPDATE SET body=excluded.body,source=CASE WHEN json_type(messages.source,'$.reviewTurn') IS NULL
-                      THEN excluded.source ELSE json_set(excluded.source,'$.reviewTurn',json_extract(messages.source,'$.reviewTurn')) END
-                   WHERE (messages.body<>excluded.body OR messages.source<>excluded.source)
+                   DO UPDATE SET body=excluded.body,source=json_patch(excluded.source,
+                      json_object('reviewTurn',json_extract(messages.source,'$.reviewTurn'),
+                                  'orchestrationOrigin',json_extract(messages.source,'$.orchestrationOrigin'),
+                                  'itemComplete',json(coalesce(excluded.source->'$.itemComplete',
+                                      CASE WHEN messages.body=excluded.body THEN messages.source->'$.itemComplete' END))))
+                   WHERE json_type(excluded.source,'$.itemComplete') IS NOT 'false'
+                     AND (messages.body<>excluded.body OR messages.source<>excluded.source)
                    AND json_type(messages.source,'$.messageQuestion') IS NULL""",
                 (
                     reserved,
@@ -1436,7 +1463,7 @@ class AppHistory:
                     kind,
                     _role(kind),
                     row["visibleText"],
-                    _message_source(row),
+                    _message_source(row, item_complete),
                     origin,
                 ),
             )

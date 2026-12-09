@@ -308,10 +308,10 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provid
 	}
 	if !exact {
 		e.Phase, e.Reason = "unresolved", "target_changed"
-		return api.LifecycleCloseResult{Phase: api.CloseUnresolved, Effect: &e}, nil
+		return api.LifecycleCloseResult{Root: target.Address, Phase: api.CloseUnresolved, Effect: &e}, nil
 	}
 	if e.Phase == api.EffectPending {
-		return api.LifecycleCloseResult{Phase: api.CloseClosing}, nil
+		return api.LifecycleCloseResult{Root: target.Address, Phase: api.CloseClosing}, nil
 	}
 	needWriterExit := provider != "" || pendingInput
 	switch e.Phase {
@@ -332,7 +332,7 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provid
 		e.Phase = "unresolved"
 		e.Reason = "unverified_exit"
 	}
-	r := api.LifecycleCloseResult{Phase: api.ClosePhase(e.Phase), Effect: &e}
+	r := api.LifecycleCloseResult{Root: target.Address, Phase: api.ClosePhase(e.Phase), Effect: &e}
 	switch {
 	case e.Phase == "closed" || !needWriterExit && e.Phase == "unresolved" && e.Terminal == "observed_ended" && e.ExitProof != "":
 		if _, err = tx.ExecContext(ctx, "UPDATE instance SET phase='ended',exit_proof=? WHERE id=?", e.ExitProof, id); err != nil {

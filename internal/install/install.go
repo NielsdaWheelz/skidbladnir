@@ -195,7 +195,19 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err != nil {
 			return err
 		}
-		_, err = i.preflightWorkers(ctx, settings, true, predecessor, false)
+		generation, err := i.crossesManagedOrchestration(ctx, installed)
+		if err != nil {
+			return err
+		}
+		if predecessor {
+			generation = generation.withPredecessor()
+		}
+		if generation != cutoverCurrent {
+			if err := checkManagedOrchestrationCutover(i.dirs.State); err != nil {
+				return err
+			}
+		}
+		_, err = i.preflightWorkers(ctx, settings, true, generation, false)
 		return err
 	}
 	if err = os.MkdirAll(dirs.State, 0700); err != nil {
@@ -369,14 +381,28 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		return statErr
 	}
 	predecessor = predecessor || lifecycleMigration
-	if *restartTerminals || installed.Version != "" || predecessor {
+	generation, err := i.crossesManagedOrchestration(ctx, installed)
+	if err != nil {
+		return err
+	}
+	if predecessor {
+		generation = generation.withPredecessor()
+	}
+	predecessor = generation.predecessor()
+	orchestrationCutover := generation.orchestration()
+	if generation != cutoverCurrent {
+		if err := checkManagedOrchestrationCutover(i.dirs.State); err != nil {
+			return err
+		}
+	}
+	if *restartTerminals || installed.Version != "" || predecessor || orchestrationCutover {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
 		}
 		restartConfig.adoptDetached = lifecycleMigration
 		// A native daemon can hold its conversation after the terminal server exits.
-		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor, false); err != nil {
+		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, generation, false); err != nil {
 			return err
 		}
 	}
@@ -393,7 +419,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 	}()
 	if err = i.stopGateway(ctx); err != nil {
-		if predecessor {
+		if predecessor || orchestrationCutover {
 			return fmt.Errorf("gateway shutdown incomplete: %w; keep callers paused, repair the shutdown error and rerun the verified bootstrap: %s", err, retry)
 		}
 		return fmt.Errorf("gateway shutdown failed: %w", err)
@@ -408,7 +434,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if result == nil {
 			return
 		}
-		if predecessor {
+		if predecessor || orchestrationCutover {
 			switch {
 			case reopenGateway:
 				result = fmt.Errorf("%w; previous gateway remains stopped with its release and service definitions in place. keep callers paused. to recover, run %s, verify the original version with skid status --json, settle any reported ids and retry", result, i.reopenCommands())
@@ -434,17 +460,22 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}()
 	final := filepath.Join(releases, manifest.Version+"-"+manifest.SourceSHA)
 	var retained map[string]bool
-	if predecessor {
+	if predecessor || orchestrationCutover {
 		// The old gateway could have admitted work after the online inventory.
 		// Keep it stopped on refusal. Only the operator can reopen old intake.
 		if err = gatewayAddressFree(); err != nil {
 			return err
 		}
 	}
-	if reopenGateway || predecessor || *restartTerminals {
+	if reopenGateway || predecessor || orchestrationCutover || *restartTerminals {
 		// Check again with intake stopped, including when only tmux will restart.
 		prepareCheckpoint := predecessor && !runtimeChange && !*restartTerminals
-		if retained, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor, prepareCheckpoint); err != nil {
+		if retained, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, generation, prepareCheckpoint); err != nil {
+			return err
+		}
+	}
+	if predecessor || orchestrationCutover {
+		if err := checkManagedOrchestrationCutover(i.dirs.State); err != nil {
 			return err
 		}
 	}
@@ -693,21 +724,26 @@ func validate(ctx context.Context, payload, version, sourceSHA string) (releaseM
 }
 
 func runtimeIdentity(ctx context.Context, executable, expected string, args ...string) error {
+	output, err := runtimeProtocol(ctx, executable, args...)
+	if err != nil {
+		return err
+	}
+	if output != expected+"\n" {
+		return errors.New("unexpected execution protocol")
+	}
+	return nil
+}
+
+func runtimeProtocol(ctx context.Context, executable string, args ...string) (string, error) {
 	check, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(check, executable, args...)
 	command.Env = []string{"PATH=/usr/bin:/bin"}
 	output, err := command.Output()
 	if check.Err() != nil {
-		return check.Err()
+		return "", check.Err()
 	}
-	if err != nil {
-		return err
-	}
-	if string(output) != expected+"\n" {
-		return errors.New("unexpected execution protocol")
-	}
-	return nil
+	return string(output), err
 }
 
 func (i *installer) uninstall(ctx context.Context) (result error) {
@@ -786,7 +822,7 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 	if err = removeShellBlocks(i.dirs.Home, zdir); err != nil {
 		return err
 	}
-	if err := i.recordUninstalledHost(); err != nil {
+	if err := i.recordUninstalledHost(ctx); err != nil {
 		return err
 	}
 	paths = []string{filepath.Join(i.dirs.Bin, "skid"), filepath.Join(i.dirs.Data, "current")}

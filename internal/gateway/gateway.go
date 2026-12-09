@@ -43,6 +43,7 @@ type Config struct {
 	Checkout      *checkout.Service
 	Pressure      *pressure.Monitor
 	Fleet         *fleet.Service
+	Peers         *fleetclient.Client
 	Notifications *notifier.Observer
 	Logger        *slog.Logger // the process's one logging.New; its doc is the event-line contract
 	Machine       machine.Handle
@@ -111,6 +112,7 @@ func New(host context.Context, config Config) *Gateway {
 		schedules:        automation.New(config.StateDir, incarnation),
 		pressure:         config.Pressure,
 		fleet:            config.Fleet,
+		peers:            config.Peers,
 		notifications:    config.Notifications,
 		logger:           config.Logger,
 		machine:          config.Machine,
@@ -130,7 +132,6 @@ func New(host context.Context, config Config) *Gateway {
 	gateway.workflows = automation.NewWorkflows(config.StateDir, managedLibexec, gateway.workflowAgent)
 	if config.Fleet != nil {
 		local, _ := config.Fleet.Watch()
-		gateway.peers = fleetclient.New(config.StateDir, local)
 		if config.Sessions != nil {
 			gateway.AdoptQuotaSettings(local)
 		}
@@ -147,7 +148,6 @@ func New(host context.Context, config Config) *Gateway {
 	gateway.routes.HandleFunc("GET /v1/conversations/{conversationId}/predecessor", gateway.managedPredecessor)
 	mutation("PUT "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
 	gateway.routes.HandleFunc("GET "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
-	mutation("PUT "+api.AgentDelegationsPath+"{id}/interrupt", gateway.interruptDelegatedInput)
 	mutation("PUT /v1/agent-sessions/{launchId}/stops/{stopId}", gateway.putAssignmentStop)
 	gateway.routes.Handle("GET /v1/agent-assignments/{input}/attention", endpoint{HandlerFunc: gateway.assignmentAttention, query: true})
 	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
@@ -276,6 +276,13 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		if len(versions) != 1 || versions[0] != api.LifecycleProtocol || gateway.lifecycle == nil || gateway.sessions == nil {
 			tracked.dispatch = "not_sent"
 			writeError(tracked, errorLifecycleVersion)
+			return
+		}
+	}
+	switch {
+	case strings.HasPrefix(path, "/v2/orchestration/"), route == "/v2/launches/{op}",
+		route == "/v1/review-input/{a}", route == "/v1/reviews/{r}/deliveries/{a}", route == questionAnswerRoute:
+		if !requireOrchestrationProtocol(tracked, request) {
 			return
 		}
 	}

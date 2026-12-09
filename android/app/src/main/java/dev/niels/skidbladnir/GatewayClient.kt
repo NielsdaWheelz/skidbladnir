@@ -487,6 +487,7 @@ internal object GatewayClient {
             .header("Accept", "application/json")
             .header("Skidbladnir-Machine", credential.machine.handle.encoded)
             .header("Skidbladnir-Passage-Protocol", "1")
+            .header("Skidbladnir-Orchestration-Protocol", MANAGED_SESSION_PROTOCOL)
             .header("Skidbladnir-Status-Protocol", "screen/1")
             .apply { if (segments.firstOrNull() == "v2") header(LIFECYCLE_HEADER, LIFECYCLE_PROTOCOL) }
     }

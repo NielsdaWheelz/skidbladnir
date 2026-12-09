@@ -88,6 +88,7 @@ func ValidAgentThread(id string) bool {
 // AgentLaunchRequest describes one birth. Its UUID is in the route; first input
 // has its own identity and is never part of this operation.
 type AgentLaunchRequest struct {
+	ManagedBrief     string             `json:"-"` // frozen only in the lifecycle create command
 	LaunchProtocol   string             `json:"launchProtocol,omitempty"`
 	Interface        LaunchMode         `json:"interface,omitempty"`
 	SessionProtocol  string             `json:"sessionProtocol"`

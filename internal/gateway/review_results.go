@@ -1,13 +1,11 @@
 package gateway
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
@@ -17,6 +15,102 @@ import (
 func resultPageOffset(query string) (int, bool) {
 	offset, valid := pageOffset(query)
 	return offset, valid && offset <= api.ReviewResultLimit
+}
+
+func (g *Gateway) orchestrationResult(w http.ResponseWriter, r *http.Request) {
+	subject, valid := orchestrationSubject(r)
+	offset, validOffset := resultPageOffset(r.URL.RawQuery)
+	if !valid || !validOffset {
+		reviewError(w, review.ErrInvalid)
+		return
+	}
+	if !g.ownsOrchestration(subject) {
+		reviewError(w, review.ErrStale)
+		return
+	}
+	if subject.Kind() == "task" {
+		if r.Method == http.MethodDelete {
+			manifest, ok := decodeJSON[api.OrchestrationManifest](w, r)
+			if !ok {
+				return
+			}
+			if err := g.ackOrchestrationTask(r.Context(), subject, manifest, g.lifecycleOwner(r)); err != nil {
+				if errors.Is(err, errOrchestrationDisposed) {
+					err = review.ErrMissing
+				}
+				if errors.Is(err, errTaskReturnPending) {
+					err = review.ErrReturnPending
+				}
+				reviewError(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		page, err := g.orchestrationTaskPage(r.Context(), subject, offset)
+		if errors.Is(err, errOrchestrationDisposed) {
+			err = review.ErrMissing
+		}
+		reviewResult(w, page, err)
+		return
+	}
+	if err := g.checkInputAvailable(r.Context(), subject); err != nil {
+		if errors.Is(err, errOrchestrationDisposed) {
+			err = review.ErrMissing
+		}
+		reviewError(w, err)
+		return
+	}
+	delivery, err := g.orchestrationInput(subject)
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	receipt, err := g.orchestrationInputReceipt(r.Context(), subject, delivery)
+	if errors.Is(err, review.ErrMissing) {
+		err = review.ErrResultPending // the home reservation exists
+	}
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	binding, ok := receipt.OrchestrationBinding(subject.Address())
+	if !ok {
+		reviewError(w, review.ErrResultPending)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		manifest, ok := decodeJSON[api.OrchestrationManifest](w, r)
+		if !ok {
+			return
+		}
+		if manifest.Subject != subject || manifest.Input != subject || manifest.Binding != binding || manifest.Digest != receipt.Digest ||
+			delivery.OrchestrationClaimant != g.lifecycleOwner(r) {
+			reviewError(w, review.ErrStale)
+			return
+		}
+		if err := g.retainTaskInputBeforeAck(receipt); err != nil {
+			reviewError(w, err)
+			return
+		}
+		if err := g.reviews.AckInputResult(receipt, manifest.Result); err != nil {
+			reviewError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	page, err := g.reviews.InputResult(receipt, offset)
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	manifest := api.OrchestrationManifest{Subject: subject, Input: subject, Binding: binding, Digest: receipt.Digest, Result: page.Result()}
+	if page.Binding == nil || !manifest.Valid() {
+		reviewError(w, review.ErrResultPending)
+		return
+	}
+	reviewResult(w, api.OrchestrationResultPage{Manifest: manifest, Offset: page.Offset, Page: page.Page}, nil)
 }
 
 func pageOffset(query string) (int, bool) {
@@ -71,6 +165,14 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 		g.assignmentResult(w, r, id, offset, ack)
 		return
 	}
+	if ack.Assignment != nil || ack.NoticeCount != nil || ack.FinalItem != "" {
+		reviewError(w, review.ErrMissing)
+		return
+	}
+	if claim, _, err := g.reviews.Input(id, true); err == nil && claim.Orchestrated {
+		reviewError(w, review.ErrMissing)
+		return
+	}
 	receipt, err := g.currentReviewInput(r.Context(), id, true)
 	if err != nil {
 		reviewError(w, err)
@@ -107,41 +209,16 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-	live := g.register(ctx.Value(deviceContextKey{}).(string), "", "", cancel)
-	if live == nil {
-		cancel()
-		writeError(w, errorUnauthenticated)
-		return
-	}
-	defer g.unregister(live, nil)
-	defer cancel()
-	// Workers atomically publish immutable per-action results.
-	ticks := time.NewTicker(350 * time.Millisecond)
-	defer ticks.Stop()
-	checkedArchive := false
-	for {
-		p, err := g.reviews.InputResult(receipt, offset)
-		if !checkedArchive && (errors.Is(err, review.ErrResultPending) || err == nil && p.State == api.ReviewResultUnknown && p.Reason == "worker_exited_before_result") {
-			checkedArchive = true
-			// An archive can commit just before the worker publishes its bound result.
-			claim, _, readErr := g.reviews.Input(id, true)
-			if readErr == nil {
-				prior, readErr := g.sessions.ArchivedOrSettledInput(ctx, receipt.Target.Thread, claim.Socket, id)
-				if readErr == nil && prior.Digest == receipt.Digest && prior.Epoch == receipt.Epoch && prior.Root == receipt.ActualRoot {
-					p, err = g.reviews.InputResult(receipt, offset)
-				}
+	page, err := g.reviews.InputResult(receipt, offset)
+	if errors.Is(err, review.ErrResultPending) || err == nil && page.State == api.ReviewResultUnknown && page.Reason == "worker_exited_before_result" {
+		// An archive can commit just before the worker publishes its bound result.
+		claim, _, readErr := g.reviews.Input(id, true)
+		if readErr == nil {
+			prior, readErr := g.sessions.ArchivedOrSettledInput(r.Context(), receipt.Target.Thread, claim.Socket, id)
+			if readErr == nil && prior.Digest == receipt.Digest && prior.Epoch == receipt.Epoch && prior.Root == receipt.ActualRoot {
+				page, err = g.reviews.InputResult(receipt, offset)
 			}
 		}
-		if !errors.Is(err, review.ErrResultPending) {
-			reviewResult(w, p, err)
-			return
-		}
-		select {
-		case <-ctx.Done():
-			reviewError(w, review.ErrResultPending)
-			return
-		case <-ticks.C:
-		}
 	}
+	reviewResult(w, page, err)
 }

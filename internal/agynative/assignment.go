@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,6 +19,27 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
+
+// CheckAssignmentReader returns the resolved reader and the exact stock digest
+// it qualified for this home. An empty result grants no assignment capability.
+func CheckAssignmentReader(ctx context.Context, home string) (string, string) {
+	reader, err := exec.LookPath("provider-runtime-agy-assignment")
+	if err != nil || !filepath.IsAbs(reader) || !filepath.IsAbs(home) {
+		return "", ""
+	}
+	reader, err = filepath.EvalSymlinks(reader)
+	if err != nil {
+		return "", ""
+	}
+	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(check, reader, "--check-assignment-home", home).Output()
+	digest, terminated := strings.CutSuffix(string(output), "\n")
+	if err != nil || !terminated || !api.ValidSHA256(digest) {
+		return "", ""
+	}
+	return reader, digest
+}
 
 // AssignmentEvent is one lifecycle callback, bound to the stock process and
 // pane that proved to be its origin. It keeps digests, never prompt text.

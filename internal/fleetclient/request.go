@@ -21,6 +21,9 @@ const (
 
 // Request is shared by command parsing and the session browser. It is never a wire DTO.
 type Request struct {
+	Orchestration        *api.ReviewOrchestration
+	OrchestrationCaller  *api.OrchestrationCaller
+	SteerTurn            string
 	Interface            api.LaunchMode `json:"interface,omitempty"`
 	PullRequestUntil     string
 	PullRequestSelection *api.PullWatchSelection
@@ -91,7 +94,6 @@ type Request struct {
 	Ref              Reference       // the exact captured target; zero means resolve Handle
 	ReplyTo          Reference       // an explicit return destination
 	PeerSource       PeerSource      // automatic return destination
-	ReplyAddress     ReplyAddress
 	Kind             LaunchKind
 	Profile          string
 	DefaultsRevision string

@@ -146,7 +146,14 @@ func (r ReviewReceipt) CancelledByArchive() bool {
 }
 
 func (r ReviewReceipt) ResultBinding() ReviewResultBinding {
-	return ReviewResultBinding{Digest: r.Digest, Thread: r.Target.Thread, Epoch: r.Epoch, AcceptedItem: r.AcceptedItem}
+	return ReviewResultBinding{Digest: r.Digest, Thread: r.Target.Thread, Epoch: r.WriterEpoch(), AcceptedItem: r.AcceptedItem}
+}
+
+func (r ReviewReceipt) WriterEpoch() string {
+	if r.DispatchEpoch != "" {
+		return r.DispatchEpoch
+	}
+	return r.Epoch
 }
 
 // Page is base64. Binding is present for a result sealed by the execution worker.

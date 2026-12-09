@@ -24,9 +24,11 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 	if failure != nil {
 		return Result{Error: failure}
 	}
+	if failure := client.requireRawTerminal(ctx, resolved); failure != nil {
+		return Result{Error: failure}
+	}
 	captured := resolved.ref
 	result := WaitResult{Target: Ref{captured}, Outcome: "timeout"}
-	var writer api.PeerForeground
 	// justify-polling: one foreground waiter watches one captured target. Each
 	// sample finishes before the next five-second cadence; no work is mutated.
 	for {
@@ -46,7 +48,7 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 			return success(result)
 		}
 		if !sampled.OK {
-			if sampled.Error.Code == "TerminalTargetChanged" || sampled.Error.Code == "SessionNotFound" || sampled.Error.Code == "SessionIdentityMismatch" || captured.ConversationID != "" && sampled.Error.Code == "ReviewSourceOffline" {
+			if sampled.Error.Code == "TerminalTargetChanged" || sampled.Error.Code == "SessionNotFound" || sampled.Error.Code == "SessionIdentityMismatch" {
 				result.Outcome = "target_changed"
 				return success(result)
 			}
@@ -54,14 +56,6 @@ func (client *Client) wait(parent context.Context, request Request) Result {
 		}
 		matched := false
 		inspected := sampled.Value.(api.Inspect)
-		if captured.ConversationID != "" {
-			current := inspected.Review.Target.Foreground
-			if writer.PID != 0 && current != writer {
-				result.Outcome = "target_changed"
-				return success(result)
-			}
-			writer = current
-		}
 		status := inspected.TerminalStatus
 		if status.Source == api.SourceUnavailable {
 			return Failed("TerminalUnavailable", "not_sent")

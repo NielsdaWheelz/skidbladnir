@@ -10,7 +10,7 @@ import (
 const PassageProtocolHeader = "Skidbladnir-Passage-Protocol"
 const PassageProtocol = "1"
 const ReviewScrollProtocol = "review-scroll/1"
-const ManagedSessionProtocol = "managed-session/4"
+const ManagedSessionProtocol = ManagedOrchestrationProtocol
 
 const AgentLaunchProtocol = "agent-launch/2"
 
@@ -49,22 +49,23 @@ func (target ReviewTarget) Address() Target {
 }
 
 type ReviewControls struct {
-	EnvironmentID       string                  `json:"environmentId,omitempty"`
-	Capabilities        []string                `json:"capabilities,omitempty"`
-	SessionProtocol     string                  `json:"sessionProtocol,omitempty"`
-	Epoch               string                  `json:"epoch,omitempty"`
-	Editor              *ReviewEditor           `json:"editor,omitempty"`
-	PendingInteraction  *ReviewInteraction      `json:"pendingInteraction,omitempty"`
-	PendingInteractions []ReviewInteraction     `json:"pendingInteractions,omitempty"`
-	Target              ReviewTarget            `json:"target"`
-	Activity            string                  `json:"activity"`
-	CurrentRoot         string                  `json:"currentRoot,omitempty"`
-	EditorRevision      int64                   `json:"editorRevision,omitempty"`
-	AvailableModes      []string                `json:"availableModes"`
-	UnavailableModes    map[string]string       `json:"unavailableModes,omitempty"`
-	Work                []ReviewWork            `json:"work,omitempty"`
-	AvailableActions    []ReviewAvailableAction `json:"availableActions,omitempty"`
-	Commands            []ReviewCommand         `json:"commands,omitempty"`
+	OrchestrationModes  []OrchestrationDeliveryMode `json:"orchestrationModes,omitempty"`
+	EnvironmentID       string                      `json:"environmentId,omitempty"`
+	Capabilities        []string                    `json:"capabilities,omitempty"`
+	SessionProtocol     string                      `json:"sessionProtocol,omitempty"`
+	Epoch               string                      `json:"epoch,omitempty"`
+	Editor              *ReviewEditor               `json:"editor,omitempty"`
+	PendingInteraction  *ReviewInteraction          `json:"pendingInteraction,omitempty"`
+	PendingInteractions []ReviewInteraction         `json:"pendingInteractions,omitempty"`
+	Target              ReviewTarget                `json:"target"`
+	Activity            string                      `json:"activity"`
+	CurrentRoot         string                      `json:"currentRoot,omitempty"`
+	EditorRevision      int64                       `json:"editorRevision,omitempty"`
+	AvailableModes      []string                    `json:"availableModes"`
+	UnavailableModes    map[string]string           `json:"unavailableModes,omitempty"`
+	Work                []ReviewWork                `json:"work,omitempty"`
+	AvailableActions    []ReviewAvailableAction     `json:"availableActions,omitempty"`
+	Commands            []ReviewCommand             `json:"commands,omitempty"`
 }
 
 // ReviewCommand describes a discovered native command. Execution requires a qualified action.
@@ -169,6 +170,40 @@ type ReviewWorkflowSource struct {
 	Digest  string `json:"digest"`
 }
 
+type OrchestrationDeliveryMode string
+
+const (
+	OrchestrationIndependent OrchestrationDeliveryMode = "independent"
+	OrchestrationSteer       OrchestrationDeliveryMode = "steer"
+)
+
+// ReviewOrchestration freezes the public operation identity in the home reservation.
+// The provider's execution action is still keyed by the operation's UUID.
+type ReviewOrchestration struct {
+	Key               OperationKey              `json:"key" required:"true"`
+	Mode              OrchestrationDeliveryMode `json:"mode" required:"true"`
+	Origin            *SavedAddress             `json:"origin,omitempty"`
+	OriginIncarnation StoreIncarnation          `json:"originIncarnation,omitempty"`
+	OriginTurn        *OrchestrationTurn        `json:"originTurn,omitempty"`
+	Return            bool                      `json:"return,omitempty"`
+	Notice            *OrchestrationPeerNote    `json:"notice,omitempty"`
+}
+
+type OrchestrationCaller struct {
+	PID     int64  `json:"pid" required:"true"`
+	Started string `json:"started" required:"true"`
+}
+
+type OrchestrationSender struct {
+	Address     SavedAddress       `json:"address" required:"true"`
+	Incarnation StoreIncarnation   `json:"storeIncarnation" required:"true"`
+	Turn        *OrchestrationTurn `json:"turn,omitempty"`
+}
+
+func (c OrchestrationCaller) Valid() bool {
+	return (PeerForeground{PID: c.PID, StartIdentity: c.Started}).ValidProcess()
+}
+
 type ReviewPeerOrigin struct {
 	Session    SessionRef     `json:"session"`
 	PaneID     string         `json:"paneId,omitempty"`
@@ -176,17 +211,21 @@ type ReviewPeerOrigin struct {
 }
 
 type ReviewDeliveryRequest struct {
-	Author            *ReviewActor      `json:"-"`                    // Frozen by the admitting gateway, never a caller claim.
-	Composer          bool              `json:"composer,omitempty"`   // An explicit send from the owner's composer.
-	PeerOrigin        *ReviewPeerOrigin `json:"peerOrigin,omitempty"` // Resolved at the authenticated source host.
-	MessageQuestionID string            `json:"-"`                    // Set only after the question owner validates the reply.
-	MCPAppSource      string            `json:"-"`                    // Bound by the receiving app route.
-	GoalCommand       bool              `json:"goalCommand,omitempty"`
-	CompactCommand    bool              `json:"compactCommand,omitempty"`
-	CompactBeforeSend string            `json:"compactBeforeSend,omitempty"`
-	Interactive       bool              `json:"interactive,omitempty"`
+	LaunchFirst           OperationKey         `json:"-"` // set only by the owner of the frozen launch
+	OrchestrationCaller   *OrchestrationCaller `json:"orchestrationCaller,omitempty"`
+	OrchestrationClaimant string               `json:"-"`                    // stamped by the authenticated gateway
+	Author                *ReviewActor         `json:"-"`                    // Frozen by the admitting gateway, never a caller claim.
+	Composer              bool                 `json:"composer,omitempty"`   // An explicit send from the owner's composer.
+	PeerOrigin            *ReviewPeerOrigin    `json:"peerOrigin,omitempty"` // Resolved at the authenticated source host.
+	MessageQuestionID     string               `json:"-"`                    // Set only after the question owner validates the reply.
+	MCPAppSource          string               `json:"-"`                    // Bound by the receiving app route.
+	GoalCommand           bool                 `json:"goalCommand,omitempty"`
+	CompactCommand        bool                 `json:"compactCommand,omitempty"`
+	CompactBeforeSend     string               `json:"compactBeforeSend,omitempty"`
+	Interactive           bool                 `json:"interactive,omitempty"`
 
 	WorkflowSource   ReviewWorkflowSource    `json:"-"` // supplied by the authenticated receiving gateway
+	Orchestration    *ReviewOrchestration    `json:"orchestration,omitempty"`
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
@@ -205,6 +244,8 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	OrchestrationStop string                    `json:"orchestrationStop,omitempty"`
+	Orchestration     *ReviewOrchestration      `json:"orchestration,omitempty"`
 	Author            *ReviewActor              `json:"author,omitempty"`
 	ReviewComments    []PositionedReviewComment `json:"reviewComments,omitempty"`
 	MessageQuestionID string                    `json:"messageQuestionId,omitempty"`
@@ -239,6 +280,7 @@ const ReviewGoalClearQueued = "goal_clear_queued"
 
 type ReviewReceipt struct {
 	Epoch         string       `json:"epoch,omitempty"`
+	DispatchEpoch string       `json:"dispatchEpoch,omitempty"`
 	NativeID      string       `json:"nativeId,omitempty"`
 	SavedForkRoot string       `json:"savedForkRoot,omitempty"`
 	AcceptedItem  string       `json:"acceptedItem,omitempty"`
@@ -250,15 +292,52 @@ type ReviewReceipt struct {
 	Reason        string       `json:"reason,omitempty"`
 }
 
+func (r ReviewReceipt) OrchestrationBinding(address SavedAddress) (OrchestrationBinding, bool) {
+	binding := OrchestrationBinding{Conversation: address, WriterEpoch: r.DispatchEpoch, AcceptedItem: r.AcceptedItem, ReceivingTurn: r.ActualRoot}
+	return binding, binding.valid()
+}
+
+func (r ReviewReceipt) OrchestrationAdmission(address SavedAddress) OrchestrationAdmission {
+	switch r.State {
+	case "claimed":
+		return ReservedAdmission()
+	case "queued":
+		return QueuedAdmission(r.ActionID)
+	case "accepted", "steered":
+		binding, ok := r.OrchestrationBinding(address)
+		if !ok {
+			return UncertainAdmission("receiving_binding_unproved")
+		}
+		if r.State == "steered" {
+			return SteeredAdmission(binding)
+		}
+		return AcceptedAdmission(binding)
+	case "refused", "invalid", "conflict":
+		if reason := strings.TrimSpace(r.Reason); reason != "" {
+			return RefusedAdmission(reason)
+		}
+		return RefusedAdmission("input_refused")
+	default:
+		if reason := strings.TrimSpace(r.Reason); reason != "" {
+			return UncertainAdmission(reason)
+		}
+		return UncertainAdmission("acceptance_unproved")
+	}
+}
+
 type ReviewDelivery struct {
-	EditedQueue    *ReviewQueuedMessage `json:"editedQueue,omitempty"`
-	WorkflowSource ReviewWorkflowSource `json:"workflowSource,omitzero"`
-	RecalledNote   *[]ReviewSegment     `json:"recalledNote,omitempty"`
-	RefusedNote    *[]ReviewSegment     `json:"refusedNote,omitempty"`
-	Markers        []int                `json:"markers,omitempty"`
-	Citations      []ReviewCitation     `json:"citations,omitempty"`
-	ID             string               `json:"id"`
-	Digest         string               `json:"digest"`
-	Input          ReviewInput          `json:"input"`
-	Receipt        *ReviewReceipt       `json:"receipt,omitempty"`
+	LaunchFirst           OperationKey          `json:"launchFirst,omitzero"`
+	ReturnSettled         bool                  `json:"returnSettled,omitempty"`
+	Task                  *OrchestrationSubject `json:"task,omitempty"`
+	OrchestrationClaimant string                `json:"orchestrationClaimant,omitempty"`
+	EditedQueue           *ReviewQueuedMessage  `json:"editedQueue,omitempty"`
+	WorkflowSource        ReviewWorkflowSource  `json:"workflowSource,omitzero"`
+	RecalledNote          *[]ReviewSegment      `json:"recalledNote,omitempty"`
+	RefusedNote           *[]ReviewSegment      `json:"refusedNote,omitempty"`
+	Markers               []int                 `json:"markers,omitempty"`
+	Citations             []ReviewCitation      `json:"citations,omitempty"`
+	ID                    string                `json:"id"`
+	Digest                string                `json:"digest"`
+	Input                 ReviewInput           `json:"input"`
+	Receipt               *ReviewReceipt        `json:"receipt,omitempty"`
 }

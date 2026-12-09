@@ -362,6 +362,16 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		if view.SessionProtocol == api.ManagedSessionProtocol || !exact && managedworker.CheckSessionProtocol(ctx, session.Agent.WorkerSocket) == nil {
 			out.Capabilities = append(out.Capabilities, api.ManagedSessionProtocol)
 			out.AvailableActions = view.AvailableActions
+			if g.lifecycle != nil && actor.Session.ConversationID == view.Thread {
+				caps := g.lifecycle.Capabilities()
+				address := api.SavedAddress{Host: caps.Host, Enrollment: caps.Enrollment, Conversation: *out.Conversation}
+				out.SavedRef, _ = api.EncodeLifecycleReference(address)
+				out.OrchestrationModes = view.OrchestrationModes
+				if view.CurrentRoot != "" {
+					turn := api.OrchestrationTurn{Conversation: address, WriterEpoch: view.Epoch, ReceivingTurn: view.CurrentRoot}
+					out.RunningTurnRef, _ = turn.Ref()
+				}
+			}
 			out.Lifecycle = view.Lifecycle
 			if in.Latest && in.WorkID == "" {
 				out.ResumeCompaction = view.ResumeCompaction

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
@@ -70,7 +71,7 @@ func openResultSeal(path string, receipt api.ReviewReceipt) (workerResult, error
 		return fail(errors.New("invalid review result seal"))
 	}
 	if seal.ActionID != receipt.ActionID || seal.Digest != receipt.Digest ||
-		seal.Thread != receipt.Target.Thread || seal.Epoch != receipt.Epoch ||
+		seal.Thread != receipt.Target.Thread || seal.Epoch != receipt.WriterEpoch() ||
 		seal.ActualRoot != receipt.ActualRoot || seal.AcceptedItem != receipt.AcceptedItem {
 		return fail(ErrStale)
 	}
@@ -111,6 +112,10 @@ func openWorkerResult(path string, receipt api.ReviewReceipt) (workerResult, err
 	if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
+	if receipt.DispatchEpoch != "" && receipt.DispatchEpoch != receipt.Epoch {
+		// The reservation's process cannot prove the replacement writer exited.
+		return workerResult{}, ErrResultPending
+	}
 	// The accepting process may still publish. A changed pane or a lost
 	// socket says nothing about that process's lifetime.
 	f := receipt.Target.Foreground
@@ -131,10 +136,49 @@ func openWorkerResult(path string, receipt api.ReviewReceipt) (workerResult, err
 }
 
 const resultRetirementPrefix = "aside-result/"
+const disposedResult = "disposed"
 
 // A result belongs to the accepting action even when two actions share a root.
 func (s *Store) workerResultPath(action string) string {
 	return filepath.Join(managedworker.ResultDirectory(filepath.Dir(s.path)), "review-"+action+".result")
+}
+
+func (s *Store) OrchestratedResults(threads []string) (receipts []api.ReviewReceipt, err error) {
+	err = s.read(func(d *document) error {
+		for _, claim := range d.Inputs {
+			if claim.Orchestrated && claim.WantResult && slices.Contains(threads, claim.Receipt.Target.Thread) {
+				receipts = append(receipts, claim.Receipt)
+			}
+		}
+		return nil
+	})
+	return
+}
+
+func (s *Store) DisposeOrchestratedResults(receipts []api.ReviewReceipt) error {
+	if len(receipts) == 0 {
+		return nil
+	}
+	return s.read(func(d *document) error {
+		for _, r := range receipts {
+			claim, found := d.Inputs[r.ActionID]
+			if !found || !claim.Orchestrated || !claim.WantResult || claim.Receipt != r || !api.ValidUUID(r.ActionID) {
+				return ErrStale
+			}
+			d.Retired[resultRetirementPrefix+r.ActionID] = disposedResult
+		}
+		s.resultRetirements = nil
+		if err := s.write(d); err != nil {
+			return err
+		}
+		for _, r := range receipts {
+			// The worker only publishes where this path is absent.
+			if err := privatefile.WriteFile(s.workerResultPath(r.ActionID), nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) InputResult(receipt api.ReviewReceipt, offset int) (api.ReviewAsidePage, error) {
@@ -174,6 +218,19 @@ func (s *Store) AckInputResult(receipt api.ReviewReceipt, m api.ReviewAsideResul
 		claim, ok := d.Inputs[action]
 		if !ok || !claim.WantResult || claim.Receipt != receipt || (receipt.ActualRoot == "" && !receipt.CancelledByArchive()) {
 			return ErrStale
+		}
+		if claim.Orchestrated {
+			collection, err := d.collection(claim.Home)
+			if err != nil {
+				return err
+			}
+			entry := collection.reservation(action)
+			if entry == nil || entry.Delivery.Input.Orchestration == nil {
+				return ErrStale
+			}
+			if entry.Delivery.Input.Orchestration.Return && !entry.Delivery.ReturnSettled && entry.Delivery.Task == nil {
+				return ErrReturnPending
+			}
 		}
 		result, resultErr := openWorkerResult(path, receipt)
 		sealed := result.file != nil

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agynative"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/catalog"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
@@ -83,18 +84,21 @@ func (manager *Manager) qualifyProfiles(ctx context.Context, configured []agentr
 	for i := range profiles {
 		p := &profiles[i]
 		if p.Provider == agentruntime.ProviderAntigravity {
+			p.NativeAssignment = false
 			if reason := p.AntigravityEnrollment(); reason != "" {
 				p.NativeAntigravity, p.ManagedAntigravity = false, false
 				p.NativeUnavailable, p.ManagedUnavailable = reason, reason
 			} else {
 				if p.NativeAntigravity {
-					if _, _, err := manager.checkNative(ctx, *p, nil); err != nil {
+					if _, digest, err := manager.checkNative(ctx, *p, nil); err != nil {
 						p.NativeAntigravity, p.NativeUnavailable = false, err.Error()
+					} else if nativeResearchAvailable() {
+						_, readerPin := agynative.CheckAssignmentReader(ctx, p.Home)
+						p.NativeAssignment = readerPin == digest
 					}
 				} else if p.NativeUnavailable == "" {
 					p.NativeUnavailable = "observer_unavailable"
 				}
-				p.NativeAssignment = p.NativeAntigravity && nativeResearchAvailable()
 				_, err := manager.qualifiedProfile(ctx, *p, false, []string{"--agy-active"})
 				p.ManagedAntigravity = err == nil
 				if err != nil {

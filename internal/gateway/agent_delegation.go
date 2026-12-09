@@ -30,6 +30,7 @@ func (g *Gateway) taskPath(id string) string {
 }
 
 var errDelegationCheckout = fmt.Errorf("%w: missing or invalid delegated checkout", review.ErrStale)
+var errRetiredManagedTask = fmt.Errorf("%w: task predates managed orchestration", review.ErrStale)
 
 func recordedDelegationCheckout(task api.AgentDelegation) bool {
 	if !task.NewWorktree {
@@ -47,6 +48,17 @@ func (g *Gateway) readDelegation(id string) (task api.AgentDelegation, err error
 	err = json.Unmarshal(data, &task)
 	if err == nil && task.ID != id {
 		err = review.ErrStale
+	}
+	if err == nil && task.TaskRef == nil && task.Assignment == nil {
+		return task, errRetiredManagedTask
+	}
+	if err == nil && task.TaskRef != nil && api.ValidUUID(task.Parent.Thread) {
+		if _, e := os.Stat(g.taskDeletedPath(task.Parent.Thread)); e == nil && task.State != "disposed" {
+			task.State, task.Reason = "disposed", "return_destination_disposed"
+			task.ReleasePending = task.FirstInput != nil && (task.TaskOutcome == nil || task.ReleasePending)
+		} else if e != nil && !errors.Is(e, os.ErrNotExist) {
+			err = e
+		}
 	}
 	if err == nil && !recordedDelegationCheckout(task) {
 		err = errDelegationCheckout
@@ -81,7 +93,7 @@ func (g *Gateway) archiveTasks(archive bool) (map[string]bool, func(), error) {
 			continue
 		}
 		task, e := g.readDelegation(id)
-		if errors.Is(e, errDelegationCheckout) {
+		if errors.Is(e, errDelegationCheckout) || errors.Is(e, errRetiredManagedTask) {
 			continue
 		}
 		if e != nil {
@@ -110,6 +122,9 @@ func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		task, err := g.readDelegation(id)
+		if err == nil && task.TaskRef != nil && !requireOrchestrationProtocol(w, r) {
+			return
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			err = review.ErrMissing
 		}
@@ -120,6 +135,9 @@ func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 	if !ok || !requireManagedReviewProtocol(w, in.SessionProtocol) {
 		return
 	}
+	if in.Assignment == nil && !requireOrchestrationProtocol(w, r) {
+		return
+	}
 	if _, err := machine.Parse(in.Machine); err != nil || !api.ValidUUID(in.Epoch) || !api.ValidReviewWorkID(in.Run) || in.Parent.Session.Machine != g.machine.String() || in.Profile == "" {
 		reviewError(w, review.ErrInvalid)
 		return
@@ -128,7 +146,7 @@ func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
-	task, err := g.admitDelegation(r.Context(), id, in)
+	task, err := g.admitDelegation(r.Context(), id, in, g.lifecycleOwner(r))
 	if choice, ok := err.(delegationWorkspaceError); ok {
 		writeError(w, apiError{api.Error{Code: choice.code, Message: choice.message}, choice.status})
 		return
@@ -140,7 +158,7 @@ func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 	reviewResult(w, task, err)
 }
 
-func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDelegationRequest) (api.AgentDelegation, error) {
+func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDelegationRequest, claimant string) (api.AgentDelegation, error) {
 	g.delegationMu.Lock()
 	defer g.delegationMu.Unlock()
 	if in.Assignment == nil {
@@ -159,7 +177,7 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 		if previous.Assignment == nil {
 			previous.Prompt = api.TrimPromptText(previous.Prompt)
 		}
-		if !reflect.DeepEqual(in, previous) {
+		if !reflect.DeepEqual(in, previous) || task.TaskRef != nil && task.TaskClaimant != claimant {
 			return task, delegationWorkspaceError{"DelegationIdConflict", "this task id already names a different request or an earlier turn's request. read it with skid start --delegate --id ID --observe.", http.StatusConflict}
 		}
 		return task, nil
@@ -213,22 +231,12 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	if c.SessionProtocol != api.ManagedSessionProtocol || c.Thread != in.Parent.Thread || c.CurrentRoot != in.Run || c.Epoch != in.Epoch || !c.DelegationModes.Valid() {
 		return task, review.ErrStale
 	}
+	if err := g.delegationRunOpen(ctx, in.Parent, in.Epoch, in.Run); err != nil {
+		return task, err
+	}
 	selected, ok := c.DelegationModes.Select(in.RuntimeMode, in.InteractionMode)
 	if !ok {
 		return task, review.ErrInvalid
-	}
-	pending, e := os.ReadDir(g.stopPath(in.Parent, in.Run))
-	if e != nil && !errors.Is(e, os.ErrNotExist) {
-		return task, e
-	}
-	for _, stop := range pending {
-		if !api.ValidUUID(stop.Name()) {
-			continue
-		}
-		r, e := g.currentReviewInput(ctx, stop.Name(), false)
-		if e != nil || (r.State != "refused" && r.State != "conflict" && r.State != "invalid") {
-			return task, review.ErrStale
-		}
 	}
 	cwd := in.CWD
 	if in.Machine == g.machine.String() && !in.Scratch {
@@ -264,7 +272,40 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 		cwd = "~"
 	}
 	task = api.AgentDelegation{AgentDelegationRequest: in, EnrollmentScope: api.EnrollmentScope(profile.AccountScope), LaunchCWD: cwd, Worktree: c.DelegatedWorktree, ID: id, InputID: api.WorkflowID("delegated input", id), WakeID: api.WorkflowID("delegated return", id), Modes: selected, State: "starting"}
+	if in.Assignment == nil {
+		subject := api.TaskSubject(g.savedTaskConversation(in.Parent), api.OperationKey{Incarnation: g.lifecycle.Incarnation(), ID: id})
+		if !subject.Valid() {
+			return task, review.ErrStale
+		}
+		if claimant == "" {
+			return task, review.ErrInvalid
+		}
+		task.TaskClaimant, task.TaskRef = claimant, &subject
+	}
 	return task, g.saveDelegation(task)
+}
+
+// Called with delegationMu held by both delegated birth and follow-up admission.
+func (g *Gateway) delegationRunOpen(ctx context.Context, parent api.ReviewTarget, epoch, run string) error {
+	if _, closed := os.Stat(g.taskRunPath(parent, epoch, run)); closed == nil {
+		return review.ErrStale
+	} else if !errors.Is(closed, os.ErrNotExist) {
+		return closed
+	}
+	pending, e := os.ReadDir(g.stopPath(parent, run))
+	if e != nil && !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	for _, stop := range pending {
+		if !api.ValidUUID(stop.Name()) {
+			continue
+		}
+		r, e := g.currentReviewInput(ctx, stop.Name(), false)
+		if e != nil || (r.State != "refused" && r.State != "conflict" && r.State != "invalid") {
+			return review.ErrStale
+		}
+	}
+	return nil
 }
 
 // Only an actual application-task birth can consume the parent's recorded modes.
@@ -289,6 +330,7 @@ func (g *Gateway) runDelegations(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
+		g.publishOrchestrationReturns(ctx)
 		entries, _ := os.ReadDir(filepath.Dir(g.taskPath("")))
 		for _, entry := range entries {
 			id := strings.TrimSuffix(entry.Name(), ".json")
@@ -299,7 +341,7 @@ func (g *Gateway) runDelegations(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			if task.State == "delivered" && task.Seal == nil || task.State == "failed" || task.State == "stopped" || task.State == "disposed" {
+			if task.State == "delivered" && task.Seal == nil && !task.ReleasePending || task.State == "failed" || task.State == "stopped" || (task.State == "disposed" || task.State == "return_stopped") && !task.ReleasePending {
 				claims, err := g.pendingTaskStops(task)
 				if err != nil || len(claims) == 0 {
 					continue
@@ -349,26 +391,24 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	}
 	uncertain := false
 	for _, claim := range claims {
-		if !claim.Confirmed {
-			r, e := g.currentReviewInput(ctx, claim.ID, false)
-			if e != nil {
-				uncertain = true
-				continue
-			}
-			switch r.State {
-			case "applied":
-			case "refused", "conflict", "invalid":
-				t.ProcessedStops = append(t.ProcessedStops, claim.ID)
-				if err := g.saveDelegation(*t); err != nil {
-					return err
-				}
-				continue
-			default:
-				uncertain = true
-				continue
-			}
+		r, e := g.currentReviewInput(ctx, claim.ID, false)
+		if e != nil {
+			uncertain = true
+			continue
 		}
-		if t.Assignment != nil && t.InputAttempted {
+		switch r.State {
+		case "applied":
+		case "refused", "conflict", "invalid":
+			t.ProcessedStops = append(t.ProcessedStops, claim.ID)
+			if err := g.saveDelegation(*t); err != nil {
+				return err
+			}
+			continue
+		default:
+			uncertain = true
+			continue
+		}
+		if t.InputAttempted {
 			// A native assignment has no targeted stop. Its child keeps running.
 			t.ProcessedStops, t.Reason = append(t.ProcessedStops, claim.ID), "assignment stop unsupported; the child continues"
 			if err := g.saveDelegation(*t); err != nil {
@@ -376,21 +416,8 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 			}
 			continue
 		}
-		t.StopID = claim.ID
-		if err := g.saveDelegation(*t); err != nil {
-			return err
-		}
-		detail := "parent stopped before task input"
-		if t.InputAttempted || t.Input != nil {
-			if err := g.peers.Review(ctx, t.Machine, http.MethodPut, api.AgentDelegationsPath+t.ID+"/interrupt", map[string]string{"source": g.machine.String()}, &detail); err != nil {
-				return fmt.Errorf("child stop unconfirmed: %w", err)
-			}
-			if detail != "ended" && detail != "stopped" {
-				return review.ErrStale
-			}
-		}
 		t.ProcessedStops = append(t.ProcessedStops, claim.ID)
-		t.StoppedAt, t.Reason = claim.ID, detail
+		t.StoppedAt, t.Reason = claim.ID, "parent stopped before task input"
 		if t.State != "delivered" {
 			t.State = "stopped"
 		}
@@ -399,7 +426,10 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	if uncertain {
 		return errors.New("parent stop unconfirmed")
 	}
-	if t.State == "delivered" && t.Seal == nil || t.State == "failed" || t.State == "stopped" || t.State == "disposed" {
+	if (t.State == "delivered" || t.State == "disposed" || t.State == "return_stopped") && t.ReleasePending {
+		return g.releaseTaskClaims(ctx, t)
+	}
+	if t.State == "delivered" && t.Seal == nil || t.State == "failed" || t.State == "stopped" || t.State == "disposed" || t.State == "return_stopped" {
 		return nil
 	}
 	m, err := machine.Parse(t.Machine)
@@ -412,6 +442,9 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		}
 	}
 	if t.State == "sending" {
+		if t.TaskRef == nil || t.Child == nil || t.ChildLive == nil || t.FirstInput == nil {
+			return review.ErrStale
+		}
 		var page fleetclient.ManagedView
 		err := g.peers.Review(ctx, t.Machine, http.MethodPost, "/v1/review-pages", api.ReviewPageRequest{Kind: "conversation", Target: *t.Child, Latest: true}, &page)
 		if err != nil {
@@ -421,48 +454,35 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 			return review.ErrStale
 		}
 		ref := fleetclient.Reference{Machine: t.Machine, ConversationID: t.Child.ConversationID, TmuxID: t.Child.TmuxID, IdentityToken: t.Child.IdentityToken, PaneID: t.Child.PaneID}
-		expected := api.ReviewConversation{Provider: page.Target.Foreground.Provider, Account: page.Target.Account, Thread: t.ID}
+		saved := t.FirstInput.Address()
+		binding, managed := t.ChildLive.Binding.(api.ManagedBinding)
+		if !managed || binding.Account.Scope() != saved.Conversation.Account || binding.Conversation != saved.Conversation.Thread || !conversationMatches(saved, *page.Target) {
+			return review.ErrStale
+		}
 		if !t.InputAttempted {
 			t.InputAttempted = true
 			if err := g.saveDelegation(*t); err != nil {
 				return err
 			}
 		}
-		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "send", ID: t.InputID, Ref: ref, Conversation: &expected, Text: t.Prompt, Mode: "queue", WantResult: true})
-		var receipt api.ReviewReceipt
-		if result.OK {
-			receipt = result.Value.(api.ReviewReceipt)
-		} else if e := g.peers.Review(ctx, t.Machine, http.MethodGet, "/v1/review-input/"+t.InputID, nil, &receipt); e != nil {
-			var lookup *fleetclient.Failure
-			if result.Error.Dispatch == "not_sent" && errors.As(e, &lookup) && lookup.Code == "ReviewNotFound" {
-				// A legacy task or an older destination can refuse this exact prompt.
-				// Once the input is confirmed absent, retries cannot change that.
-				switch result.Error.Code {
-				case "invalid_input", "input_limit", "RequestTooLarge", "InvalidRequest":
-					t.State, t.Reason = "returning", result.Error.Code
-					t.Notice = fmt.Sprintf("Delegated task %s could not send its prompt (%s).", t.ID, t.Reason)
-					return nil
-				}
-			}
+		orchestration := &api.ReviewOrchestration{Mode: api.OrchestrationIndependent, Key: t.FirstInput.Key()}
+		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "send", ID: t.InputID, Ref: ref, Conversation: &saved.Conversation, Text: t.Prompt, Mode: "queue", WantResult: true, Orchestration: orchestration})
+		if !result.OK {
 			return result.Error
 		}
+		receipt := result.Value.(api.ReviewReceipt)
 		if receipt.Target != *page.Target || receipt.ActionID != t.InputID {
 			return review.ErrStale
 		}
 		t.Input, t.State, t.Reason = &receipt, "running", ""
+		t.FirstDigest = receipt.Digest
 		return nil
 	}
-	if t.State == "running" && t.Assignment == nil {
-		var r api.ReviewReceipt
-		if e := g.peers.Review(ctx, t.Machine, http.MethodGet, "/v1/review-input/"+t.InputID, nil, &r); e == nil && r.ActionID == t.InputID && r.Target.Thread == t.ID {
-			switch r.State {
-			case "refused", "conflict", "invalid", "failed", "interrupted":
-				t.State, t.Notice = "returning", fmt.Sprintf("Delegated task %s %s. %s", t.ID, r.State, r.Reason)
-			}
-		}
+	if t.State == "running" && t.TaskRef != nil {
+		return g.adoptDelegatedCompletion(ctx, t)
 	}
 	if t.State == "running" {
-		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "result", ID: t.InputID, MachineID: m})
+		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "result", ID: t.InputID, MachineID: m, Assignment: nativeDelegationAssignment(t)})
 		if !result.OK {
 			switch result.Error.Code {
 			case "JobPending":
@@ -475,17 +495,30 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		}
 		answer := result.Value.(fleetclient.ManagedResult)
 		message := fmt.Sprintf("Delegated task %s %s.\n%s", t.ID, answer.State, answer.Answer)
-		if len(message) > api.ReviewTextLimit || t.Assignment != nil && api.TrimPromptText(message) != message {
+		if len(message) > api.ReviewTextLimit || api.TrimPromptText(message) != message {
 			// The parent's prompt must preserve the whole answer before an automatic ack.
-			message = fmt.Sprintf("Delegated task %s %s. Read the complete result with skid result %s --machine-id %s, then retire it with skid ack %s --machine-id %s.", t.ID, answer.State, t.InputID, t.Machine, t.InputID, t.Machine)
-		} else if t.Assignment != nil {
+			message = fmt.Sprintf("Delegated task %s %s. Read with skid result --assignment-id %s --machine-id %s --json, then pass that result to skid ack --assignment-id %s --machine-id %s --stdin.", t.ID, answer.State, t.InputID, t.Machine, t.InputID, t.Machine)
+		} else {
 			if t.Seal, err = json.Marshal(answer); err != nil {
 				return err
 			}
 		}
 		t.State, t.Notice = "returning", message
 	}
-	if t.State == "returning" || t.State == "waking" {
+	if t.TaskRef != nil && t.State == "returning" && t.TaskOutcome == nil {
+		out := api.RefusedOutcome(receiptReason(t.Reason, "task_launch_refused"))
+		t.TaskOutcome = &out
+		setTaskNotice(t)
+	}
+	if t.TaskRef != nil && t.TaskOutcome != nil && (t.State == "returning" || t.State == "waking") {
+		if stopped, err := g.taskWakeStopped(*t); err != nil {
+			return err
+		} else if stopped {
+			t.State, t.Reason = "return_stopped", "return_withdrawn_by_task_stop"
+			return g.saveDelegation(*t)
+		}
+	}
+	if t.State == "returning" || t.State == "waking" || t.State == "return_refused" {
 		owner, err := g.sessions.CurrentConversation(ctx, t.Parent.Thread)
 		if errors.Is(err, sessions.ErrConversationDeleted) {
 			t.State, t.Reason = "disposed", "completion delivery ended because the parent conversation was deleted"
@@ -510,6 +543,16 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 			}
 		}
 		t.Wake = &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: mode, ObservedRoot: c.CurrentRoot, Scope: "note", Segments: []api.ReviewSegment{{Text: &t.Notice}}}
+		if t.TaskRef != nil {
+			t.Wake.Mode, t.Wake.ObservedRoot, t.Wake.WantResult = "queue", "", true
+			note := api.OrchestrationFinal(*t.TaskRef, t.TaskRef.Address(), *t.TaskOutcome)
+			t.Notice = note.Text()
+			t.Wake.Orchestration = &api.ReviewOrchestration{Mode: api.OrchestrationIndependent, Key: api.OperationKey{Incarnation: t.TaskRef.Key().Incarnation, ID: t.WakeID}, Notice: &note}
+			if t.FirstInput != nil {
+				sender := t.FirstInput.Address()
+				t.Wake.Orchestration.Origin = &sender
+			}
+		}
 		t.State, t.Reason = "waking", ""
 		if err := g.saveDelegation(*t); err != nil {
 			return err
@@ -525,10 +568,29 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 				if e == nil {
 					c, e = managedworker.Call(ctx, sock, managedworker.Request{Op: "review-controls"})
 				}
-				if e != nil || c.Epoch != t.Wake.Epoch || c.CurrentRoot != t.Wake.ObservedRoot {
+				if e != nil || c.Epoch != t.Wake.Epoch || t.Wake.Orchestration == nil && c.CurrentRoot != t.Wake.ObservedRoot {
 					t.State, t.Wake = "returning", nil
 					return g.saveDelegation(*t)
 				}
+			}
+		}
+		if t.TaskRef != nil {
+			if err := g.orderTaskWake(t); err != nil {
+				return err
+			}
+			t.Wake.OrchestrationClaimant = t.TaskRef.Address().Enrollment
+		}
+		if t.TaskRef != nil {
+			g.delegationMu.Lock()
+			defer g.delegationMu.Unlock()
+			if stopped, err := g.taskWakeStopped(*t); err != nil {
+				return err
+			} else if stopped {
+				t.State, t.Reason = "return_stopped", "return_withdrawn_by_task_stop"
+				return g.saveDelegation(*t)
+			}
+			if err := g.checkTaskDestination(ctx, *t.TaskRef); err != nil {
+				return err
 			}
 		}
 		wake := *t.Wake
@@ -541,8 +603,15 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		if err != nil {
 			return err
 		}
+		if t.TaskRef != nil && (receipt.State == "refused" || receipt.State == "conflict" || receipt.State == "invalid" || receipt.State == "interrupted") {
+			t.State, t.Reason = "return_refused", receiptReason(receipt.Reason, "return_refused")
+			return g.saveDelegation(*t)
+		}
 		if receipt.State != "accepted" && receipt.State != "steered" && receipt.State != "queued" {
 			return errors.New("parent completion delivery unconfirmed")
+		}
+		if t.TaskRef != nil && receipt.State == "steered" {
+			return review.ErrStale
 		}
 		t.State, t.Reason = "delivered", ""
 		if err := g.saveDelegation(*t); err != nil {
@@ -552,7 +621,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	if t.State == "delivered" && t.Seal != nil {
 		// The parent's delivered wake holds the exact answer. Retire the child's
 		// seal with the same bytes; a repeat after a lost answer observes it.
-		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "ack", ID: t.InputID, MachineID: m, Text: string(t.Seal)})
+		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "ack", ID: t.InputID, MachineID: m, Assignment: nativeDelegationAssignment(t), Text: string(t.Seal)})
 		if !result.OK {
 			return result.Error
 		}
@@ -585,11 +654,13 @@ func (g *Gateway) bindParentStop(ctx context.Context, socket string, in api.Revi
 }
 
 type delegationStopClaim struct {
-	ID        string `json:"id"`
-	Confirmed bool   `json:"confirmed,omitempty"`
+	ID string `json:"id"`
 }
 
 func (g *Gateway) pendingTaskStops(t api.AgentDelegation) ([]delegationStopClaim, error) {
+	if t.Assignment == nil {
+		return nil, nil
+	}
 	dir := filepath.Join(g.stateDir, "agent-delegation-stops", "task-"+t.ID)
 	rows, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -616,8 +687,7 @@ func (g *Gateway) pendingTaskStops(t api.AgentDelegation) ([]delegationStopClaim
 	return claims, nil
 }
 
-// Grouping and side-chat edges never enter this ledger. Include tasks from
-// earlier parent runs and completed children that may own active descendants.
+// Native assignments retain the parent stop receipt they were admitted under.
 func (g *Gateway) stopChildTasks(parent api.ReviewTarget, claim delegationStopClaim) error {
 	entries, err := os.ReadDir(filepath.Dir(g.taskPath("")))
 	if errors.Is(err, os.ErrNotExist) {
@@ -633,142 +703,17 @@ func (g *Gateway) stopChildTasks(parent api.ReviewTarget, claim delegationStopCl
 			continue
 		}
 		t, err := g.readDelegation(id)
-		if errors.Is(err, errDelegationCheckout) {
+		if errors.Is(err, errDelegationCheckout) || errors.Is(err, errRetiredManagedTask) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if t.Parent.Thread == parent.Thread && t.Parent.Account == parent.Account && t.Parent.Profile == parent.Profile && t.Parent.Foreground.Provider == parent.Foreground.Provider {
+		if t.Assignment != nil && t.Parent.Thread == parent.Thread && t.Parent.Account == parent.Account && t.Parent.Profile == parent.Profile && t.Parent.Foreground.Provider == parent.Foreground.Provider {
 			if err := privatefile.WriteFile(filepath.Join(g.stateDir, "agent-delegation-stops", "task-"+id, claim.ID), raw); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
-}
-
-func (g *Gateway) interruptDelegatedInput(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !api.ValidUUID(id) {
-		reviewError(w, review.ErrInvalid)
-		return
-	}
-	in, ok := decodeJSON[struct {
-		Source string `json:"source"`
-	}](w, r)
-	if !ok {
-		return
-	}
-	if _, err := machine.Parse(in.Source); err != nil {
-		reviewError(w, review.ErrInvalid)
-		return
-	}
-	member, authErr := g.fleet.Authenticate(r)
-	if authErr != nil || member.Kind != "computer" || member.Machine != in.Source {
-		writeError(w, errorUnauthenticated)
-		return
-	}
-	var task api.AgentDelegation
-	err := g.peers.Review(r.Context(), in.Source, http.MethodGet, api.AgentDelegationsPath+id, nil, &task)
-	if err != nil || task.ID != id || !recordedDelegationCheckout(task) || !api.ValidUUID(task.StopID) || task.Machine != g.machine.String() || task.InputID != api.WorkflowID("delegated input", id) || task.Parent.Session.Machine != in.Source {
-		reviewError(w, review.ErrStale)
-		return
-	}
-	// Bind the issuer to the locally recorded birth as well as its peer signature.
-	data, err := privatefile.Read(filepath.Join(managedworker.ResultDirectory(g.stateDir), "delegation-"+id+".json"), 4096)
-	var birth struct{ Parent api.SessionRef }
-	if err != nil || json.Unmarshal(data, &birth) != nil || birth.Parent != task.Parent.Session {
-		reviewError(w, review.ErrStale)
-		return
-	}
-	input, err := g.currentReviewInput(r.Context(), task.InputID, false)
-	if err != nil || input.Target.Thread != id {
-		reviewError(w, review.ErrStale)
-		return
-	}
-	g.delegationMu.Lock()
-	err = g.stopChildTasks(input.Target, delegationStopClaim{ID: task.StopID, Confirmed: true})
-	g.delegationMu.Unlock()
-	if err != nil {
-		reviewError(w, err)
-		return
-	}
-	state, err := g.stopOwnedChild(r.Context(), task, input)
-	reviewResult(w, state, err)
-}
-
-type delegatedChildStop struct {
-	Original bool             `json:"original,omitempty"`
-	Action   *api.ReviewInput `json:"action,omitempty"`
-}
-
-// Freeze the child selection before touching the worker. A retry of a lost
-// stop answer must never advance to a later turn in the same delegated thread.
-func (g *Gateway) stopOwnedChild(ctx context.Context, t api.AgentDelegation, r api.ReviewReceipt) (string, error) {
-	key := api.WorkflowID("delegated child stop", t.ID+"/"+t.StopID)
-	path := filepath.Join(g.stateDir, "agent-delegation-interrupts", key+".json")
-	var plan delegatedChildStop
-	raw, err := privatefile.Read(path, 8192)
-	if errors.Is(err, os.ErrNotExist) {
-		_, resultErr := g.reviews.InputResult(r, 0)
-		if errors.Is(resultErr, review.ErrResultPending) && r.State != "interrupted" && r.State != "failed" && r.State != "refused" && r.State != "invalid" && r.State != "conflict" {
-			plan.Original = true
-		} else if resultErr != nil && !errors.Is(resultErr, review.ErrResultAcknowledged) && !errors.Is(resultErr, review.ErrResultPending) {
-			return "", resultErr
-		} else {
-			owner, e := g.sessions.CurrentConversation(ctx, t.ID)
-			if e != nil || owner.Provider != r.Target.Foreground.Provider || owner.Account != r.Target.Account || owner.Profile != r.Target.Profile {
-				return "", review.ErrStale
-			}
-			scope := scheduleScope(r.Target)
-			scope.CWD = owner.CWD
-			pane := scope.Terminal
-			if selected, ok := g.sessions.RecordedConversationPane(api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: t.ID}); ok {
-				pane = selected
-			}
-			target, c, e := g.scheduledTarget(ctx, pane, scope)
-			if e != nil {
-				return "", e
-			}
-			if c.CurrentRoot != "" {
-				if !slices.ContainsFunc(c.AvailableActions, func(a api.ReviewAvailableAction) bool {
-					return a.Operation == "work.stop" && a.Target == c.CurrentRoot && a.Reason == ""
-				}) {
-					return "", errors.New("owned child follow-up stop unavailable")
-				}
-				plan.Action = &api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Epoch: c.Epoch, Target: target, Action: &api.ReviewAction{Operation: "work.stop", TargetID: c.CurrentRoot}}
-			}
-		}
-		g.delegationMu.Lock()
-		stored, e := privatefile.Read(path, 8192)
-		if errors.Is(e, os.ErrNotExist) {
-			stored, e = json.Marshal(plan)
-			if e == nil {
-				e = privatefile.WriteFile(path, stored)
-			}
-		}
-		g.delegationMu.Unlock()
-		raw, err = stored, e
-	}
-	if err != nil {
-		return "", err
-	}
-	if err := json.Unmarshal(raw, &plan); err != nil {
-		return "", err
-	}
-	if plan.Original {
-		return g.interruptWorkflowAgent(ctx, stepTurn{ThreadID: t.ID, TurnID: t.InputID})
-	}
-	if plan.Action == nil {
-		return "ended", nil
-	}
-	receipt, err := g.submitReviewInput(ctx, key, *plan.Action)
-	if err != nil {
-		return "", err
-	}
-	if receipt.State != "applied" {
-		return "", errors.New("the owned follow-up stop was not confirmed")
-	}
-	return "stopped", nil
 }

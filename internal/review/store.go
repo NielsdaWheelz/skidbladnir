@@ -51,6 +51,8 @@ type collection struct {
 }
 
 type InputClaim struct {
+	OrchestrationStop  string                      `json:"orchestrationStop,omitempty"`
+	Orchestrated       bool                        `json:"orchestrated,omitempty"`
 	GoalClear          bool                        `json:",omitempty"`
 	QueueEditUpload    bool                        `json:"queueEditUpload,omitempty"`
 	QueueEditAttempted bool                        `json:",omitempty"`

@@ -53,6 +53,8 @@ func reviewError(w http.ResponseWriter, err error) {
 		writeError(w, apiError{api.Error{Code: "JobPending", Message: "The review action has no saved outcome yet."}, http.StatusRequestTimeout})
 	case errors.Is(err, review.ErrResultAcknowledged):
 		writeError(w, apiError{api.Error{Code: "JobAcknowledged", Message: "The requester has already acknowledged that result."}, http.StatusGone})
+	case errors.Is(err, review.ErrReturnPending):
+		writeError(w, apiError{api.Error{Code: "return_pending", Message: "the requested return still awaits destination custody"}, http.StatusConflict})
 	case errors.Is(err, review.ErrStale):
 		writeError(w, apiError{api.Error{Code: "ReviewStale", Message: "review changed. reopen to see its current state."}, http.StatusConflict})
 	default:
@@ -198,6 +200,28 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req.Orchestration != nil {
+		if !requireOrchestrationProtocol(w, r) {
+			return
+		}
+		if req.Orchestration.Notice != nil {
+			reviewError(w, review.ErrInvalid)
+			return
+		}
+		exact := req.Orchestration
+		if exact.Origin != nil && (req.OrchestrationCaller == nil || !g.verifyOrchestrationSender(r,
+			api.OrchestrationSender{Address: *exact.Origin, Incarnation: exact.OriginIncarnation, Turn: exact.OriginTurn}, *req.OrchestrationCaller)) ||
+			exact.Origin == nil && (exact.Return || exact.OriginIncarnation != "" || exact.OriginTurn != nil || req.OrchestrationCaller != nil) {
+			reviewError(w, review.ErrInvalid)
+			return
+		}
+		if g.lifecycle == nil || req.Orchestration.Key.Incarnation != g.lifecycle.Incarnation() {
+			reviewError(w, review.ErrStale)
+			return
+		}
+		req.OrchestrationClaimant = g.lifecycleOwner(r)
+	}
+	req.OrchestrationCaller = nil
 	if req.Automatic != "" || len(req.OutputSchema) != 0 || req.Composer && req.PeerOrigin != nil {
 		writeError(w, errorInvalidRequest)
 		return

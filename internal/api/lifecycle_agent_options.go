@@ -9,6 +9,7 @@ import (
 var errLaunchSelection = errors.New("invalid launch selection")
 
 type lifecycleAgentOptions struct {
+	ManagedBrief          string             `json:"managedBrief,omitempty"`
 	Interface             string             `json:"interface" required:"true"`
 	CWD                   string             `json:"cwd" required:"true"`
 	Selection             lifecycleSelection `json:"selection" required:"true"`
@@ -63,6 +64,7 @@ type lifecycleResumeCreate struct {
 func (o lifecycleAgentOptions) request() (AgentLaunchRequest, error) {
 	s := o.Selection
 	r := AgentLaunchRequest{
+		ManagedBrief:   o.ManagedBrief,
 		LaunchProtocol: AgentLaunchProtocol, CWD: o.CWD,
 		Model: s.Model, Effort: s.Effort, OptionalTmuxName: o.OptionalTmuxName,
 		Objective: o.Objective, Group: o.Group, ForkFrom: o.ForkFrom, Scratch: o.Scratch,
@@ -128,15 +130,19 @@ func (o lifecycleAgentOptions) request() (AgentLaunchRequest, error) {
 	default:
 		return r, errLaunchSelection
 	}
-	if !r.ValidInterface() {
+	if !r.ValidInterface() || !r.validManagedBrief() {
 		return r, errLaunchSelection
 	}
 	return r, nil
 }
 
 func lifecycleOptions(r AgentLaunchRequest) (lifecycleAgentOptions, error) {
+	if !r.validManagedBrief() {
+		return lifecycleAgentOptions{}, errLaunchSelection
+	}
 	o := lifecycleAgentOptions{
-		CWD: r.CWD, OptionalTmuxName: r.OptionalTmuxName, Objective: r.Objective,
+		ManagedBrief: r.ManagedBrief,
+		CWD:          r.CWD, OptionalTmuxName: r.OptionalTmuxName, Objective: r.Objective,
 		Group: r.Group, ForkFrom: r.ForkFrom, Scratch: r.Scratch, NewWorktree: r.NewWorktree,
 		RestoreArchive: r.RestoreArchive, SelectedRetained: r.SelectedRetained, DelegationModes: r.DelegationModes,
 		DelegatedWorktree: r.DelegatedWorktree, RequireGitProject: r.RequireGitProject,
@@ -188,4 +194,9 @@ func lifecycleOptions(r AgentLaunchRequest) (lifecycleAgentOptions, error) {
 	o.Selection = s
 	_, err := o.request()
 	return o, err
+}
+
+func (r AgentLaunchRequest) validManagedBrief() bool {
+	return r.ManagedBrief == "" || r.Interface == LaunchManaged && r.Assignment == nil &&
+		r.DelegationModes == nil && r.FirstInputID == "" && ValidPromptText(r.ManagedBrief) && TrimPromptText(r.ManagedBrief) != ""
 }
