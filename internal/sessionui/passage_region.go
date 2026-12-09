@@ -171,7 +171,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.rememberRecipient()
 				if p.visible() && p.following() && !p.drag {
 					p.window.Turns, p.window.Clock = next.Turns, next.Clock
-					p.window.Capabilities = next.Capabilities
+					p.window.Capabilities, p.book.page.Capabilities = next.Capabilities, next.Capabilities
 					p.window.ReadRevision = next.ReadRevision
 					p.window.Lifecycle = next.Lifecycle
 				}
@@ -376,6 +376,7 @@ func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
 	if len(picked) > 1 {
 		p.book.verified = picked
 	}
+	p.copy = p.book.selectedText()
 	return true
 }
 
@@ -565,11 +566,10 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
 			end := p.regionAt(row, m.X-p.startX-ledgerMargin)
 			if end == p.dragStart {
-				p.book.anchor, p.book.verified, p.copy = p.book.caret, nil, ""
+				p.clearSelection()
 				return nil
 			}
-			p.book.anchor, p.book.caret, p.book.verified = p.dragStart, end, nil
-			p.copy = p.book.selectedText()
+			p.selectRange(p.dragStart, end)
 			if p.copy == "" {
 				return nil
 			}
@@ -756,6 +756,13 @@ func (b *transcriptBook) selected(yield func(blockSpan) bool) {
 	}
 	flush()
 }
+
+func (p *passageView) selectRange(anchor, caret transcriptPos) {
+	p.book.anchor, p.book.caret, p.book.verified, p.book.detached = anchor, caret, nil, nil
+	p.copy = p.book.selectedText()
+}
+
+func (p *passageView) clearSelection() { p.selectRange(p.book.caret, p.book.caret) }
 
 type scrollSelection struct {
 	api.ReviewAnchor
@@ -1426,7 +1433,7 @@ func (p *passageView) toggleEntry(pos transcriptPos) bool {
 		if b.turnDepth(e.turn) >= depthWork {
 			depth = depthTalk
 		}
-		p.reflowLedger(pos, false, func() { b.folds[e.turn.key] = depth })
+		p.reflowLedger(pos, false, depth == depthWork, func() { b.folds[e.turn.key] = depth })
 	case linePlace:
 		f := e.step
 		if f == nil || !f.hasBody {
@@ -1437,23 +1444,25 @@ func (p *passageView) toggleEntry(pos transcriptPos) bool {
 			open = e.turn.live && (f.Verb == "edit" || f.Verb == "write") || b.turnDepth(e.turn) == depthAll ||
 				f.Verb == "run" && e.state() == "running" || e.state() == "failed" && (f.Verb == "run" || f.Verb == "call" || f.Verb == "sys")
 		}
-		p.reflowLedger(pos, false, func() { b.bodies[f.key] = !open })
+		p.reflowLedger(pos, false, !open, func() { b.bodies[f.key] = !open })
 	default:
 		return false
 	}
 	return true
 }
 
-func (p *passageView) reflowLedger(at transcriptPos, chooseNearest bool, change func()) {
+func (p *passageView) reflowLedger(at transcriptPos, chooseNearest, revealing bool, change func()) {
 	b := &p.book
 	// The old paint is still the geometry of the key the person pressed.
 	y := regionIndex(p.rows, at)
-	reopened, ok := p.reopenScrollFold(at)
-	if !ok {
-		p.fail("cannot reopen fold across this history boundary")
-		return
+	if revealing {
+		reopened, ok := p.reopenScrollFold(at)
+		if !ok {
+			p.fail("cannot reopen fold across this history boundary")
+			return
+		}
+		at = reopened
 	}
-	at = reopened
 	change()
 	b.laid = nil
 	area := p.regionRows()
@@ -1470,10 +1479,9 @@ func (p *passageView) reflowLedger(at transcriptPos, chooseNearest bool, change 
 			}
 		}
 	}
-	b.anchor, b.caret, b.verified, b.detached = at, at, nil, nil
+	p.selectRange(at, at)
 	p.cancelScroll()
 	p.holdTop(area, i-y)
-	p.copy = ""
 }
 
 func (p *passageView) adjacent(pos transcriptPos, dir int) transcriptPos {
@@ -1561,7 +1569,7 @@ func (p *passageView) moveCaret(key string) {
 		return
 	}
 	p.cancelScroll()
-	b.caret, b.verified = pos, nil
+	b.caret, b.verified, b.detached = pos, nil, nil
 	top := p.viewportTop(area, p.transcriptHeight)
 	at := regionIndex(area, pos)
 	p.holdTop(area, min(at, max(top, at-max(1, p.transcriptHeight)+1)))

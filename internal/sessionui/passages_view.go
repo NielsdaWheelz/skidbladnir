@@ -64,6 +64,7 @@ type passageReturn struct {
 	window  api.ReviewPage
 	focus   passageFocus
 	reading *readingTranscript
+	copy    string
 }
 
 type passageChip struct {

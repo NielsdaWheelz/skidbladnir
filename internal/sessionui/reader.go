@@ -18,7 +18,6 @@ type passageHistory struct {
 	reveal   *passageReturn
 	citation bool
 	row      int
-	copy     string
 }
 
 func (p *passageView) back() tea.Cmd {
@@ -29,7 +28,7 @@ func (p *passageView) back() tea.Cmd {
 func (p *passageView) history() *passageHistory {
 	return &passageHistory{
 		reader: p, previous: p.previous, position: p.readerReturn(),
-		reveal: p.reveal, citation: p.jumpBack, row: p.row, copy: p.copy,
+		reveal: p.reveal, citation: p.jumpBack, row: p.row,
 	}
 }
 
@@ -442,7 +441,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			h := p.previous
 			next, position := h.reader, h.position
 			next.previous, next.reveal, next.jumpBack = h.previous, h.reveal, h.citation
-			next.row, next.copy = max(0, min(len(next.shelf)-1, h.row)), h.copy
+			next.row = max(0, min(len(next.shelf)-1, h.row))
 			next.restoreReader(position)
 			return m.resumeReader(next), true
 		}

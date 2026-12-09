@@ -73,7 +73,8 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 		if current {
 			cmd, inserted := p.replaceEditor(*caret, *caret, []api.ReviewSegment{{Citation: c}})
 			if inserted {
-				p.book.anchor, p.book.verified, p.copy, p.focus = p.book.caret, nil, "", passageEditor
+				p.clearSelection()
+				p.focus = passageEditor
 				return cmd
 			}
 		}
@@ -83,7 +84,7 @@ func (p *passageView) receiveSelection(r passageRead) tea.Cmd {
 	}
 	p.shelf = append(p.shelf, *c)
 	p.row = len(p.shelf) - 1
-	p.book.anchor, p.book.verified, p.copy = p.book.caret, nil, ""
+	p.clearSelection()
 	return nil
 }
 
@@ -239,8 +240,10 @@ func (p *passageView) messageKey(key string) (bool, tea.Cmd) {
 		b.prefix = key[0]
 		return true, nil
 	case "1", "2", "3", "4":
-		p.reflowLedger(b.caret, true, func() {
-			b.depth = ledgerDepth(key[0] - '0')
+		depth := ledgerDepth(key[0] - '0')
+		revealing := depth > b.depth || len(b.folds) != 0 || len(b.bodies) != 0
+		p.reflowLedger(b.caret, true, revealing, func() {
+			b.depth = depth
 			clear(b.folds)
 			clear(b.bodies)
 		})
@@ -329,8 +332,7 @@ func (p *passageView) ledgerRowText(quote bool) tea.Cmd {
 		block := b.page.Blocks[r.at.block]
 		return p.browser.status.copy(p.ctx, block.VisibleText[lo:hi], "row")
 	}
-	b.anchor, b.caret, b.verified = r.at, transcriptPos{r.at.block, bytesPlace, hi}, nil
-	p.copy = b.selectedText()
+	p.selectRange(r.at, transcriptPos{r.at.block, bytesPlace, hi})
 	return p.sealSelection(true)
 }
 
@@ -423,10 +425,10 @@ func (p *passageView) selectMessage(page api.ReviewPage, i int) {
 	if size := max(1, p.transcriptHeight); index >= top+size {
 		top = index - size + 1
 	}
-	b.anchor, b.caret, b.verified = pos, pos, nil
+	p.selectRange(pos, pos)
 	p.cancelScroll()
 	p.holdTop(area, top)
-	p.focus, p.copy = passageConversation, ""
+	p.focus = passageConversation
 }
 
 type readingMessageResult struct {

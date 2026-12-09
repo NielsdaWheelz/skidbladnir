@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -157,12 +158,19 @@ func (p *passageView) holdTop(rows []transcriptRow, i int) {
 
 func (p *passageView) readerReturn() *passageReturn {
 	p.cancelScroll()
-	return &passageReturn{p.book, p.window, p.focus, p.reading}
+	book := p.book
+	book.folds, book.bodies = maps.Clone(book.folds), maps.Clone(book.bodies)
+	var reading *readingTranscript
+	if p.reading != nil {
+		place := *p.reading
+		reading = &place
+	}
+	return &passageReturn{book, p.window, p.focus, reading, p.copy}
 }
 
 func (p *passageView) restoreReader(saved *passageReturn) {
 	p.cancelScroll()
-	p.book, p.window, p.focus, p.reading = saved.book, saved.window, saved.focus, saved.reading
+	p.book, p.window, p.focus, p.reading, p.copy = saved.book, saved.window, saved.focus, saved.reading, saved.copy
 	if p.following() {
 		p.showLive(p.latestSnapshot())
 	}
@@ -188,6 +196,7 @@ func (p *passageView) showLive(page api.ReviewPage) {
 		}
 		p.book.restoreSelection(old)
 	}
+	p.copy = p.book.selectedText()
 }
 
 func (p *passageView) latestSnapshot() api.ReviewPage {
@@ -200,6 +209,7 @@ func (p *passageView) latestSnapshot() api.ReviewPage {
 func (p *passageView) readAt(page api.ReviewPage, end bool) {
 	p.cancelScroll()
 	p.showPage(page)
+	p.copy = ""
 	p.reading = &readingTranscript{chunks: []scrollChunk{{page: page}}}
 	if end {
 		rows := p.regionRows()
@@ -272,7 +282,7 @@ func (p *passageView) advance(dir scrollDirection, rows int, debt scrollDebt, br
 	liveEnd := sameRoot && latest.Revision != "" && p.window.NewerCursor == "" && !p.window.ClippedAfter &&
 		p.reading != nil && p.reading.liveRevision == latest.Revision
 	cursor := dir.edge(p.window)
-	clipped := dir == earlier && p.window.ClippedBefore || dir == later && p.window.ClippedAfter
+	clipped := dir == earlier && (p.window.ClippedBefore || p.window.OmittedBefore) || dir == later && p.window.ClippedAfter
 	next, remaining, dest := scrollMotion(top, bottom, dir, rows, cursor, clipped, liveEnd, bridge && dir == later && sameRoot)
 	if dest == scrollHere && next == top && p.following() {
 		return nil
@@ -290,6 +300,9 @@ func (p *passageView) advance(dir scrollDirection, rows int, debt scrollDebt, br
 	case scrollBridge:
 		return p.bridgeLatest(debt)
 	case scrollUnavailable:
+		if dir == earlier && p.window.OmittedBefore {
+			return p.scrollFailure(dir, "source text omitted")
+		}
 		if !scrollWitness(p.window) {
 			return p.scrollFailure(dir, scrollUpgrade)
 		}
@@ -595,6 +608,10 @@ func (p *passageView) installScrollChunks(chunks []scrollChunk, prepending bool)
 	rows := p.regionRows()
 	top := p.viewportTop(rows, p.transcriptHeight)
 	visible := min(len(rows)-top, p.transcriptHeight)
+	if visible > 0 {
+		at := p.book.anchorRow(rows, top)
+		anchor = &at
+	}
 	if prepending {
 		for i := top; i < min(len(rows), top+p.transcriptHeight); i++ {
 			if rows[i].at.place == bytesPlace {
@@ -624,6 +641,7 @@ func (p *passageView) installScrollChunks(chunks []scrollChunk, prepending bool)
 	}
 	p.reading.chunks = chunks
 	p.book.restoreSelection(old)
+	p.copy = p.book.selectedText()
 	return fill, true
 }
 
