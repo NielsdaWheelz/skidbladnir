@@ -202,9 +202,10 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	if parked {
 		return p.accept(passageRead{view: p, kind: passageLatest, page: *page, originEpoch: p.readEpoch(), parked: true})
 	}
-	p.parkedEpoch = ""
+	p.parkedEpoch, p.parkedRoot = "", nil
 	p.profile, p.tabWriter = attempt.Profile, page.Target.Foreground
-	p.work, p.reveal, p.follow, p.reading = nil, nil, true, false
+	p.cancelScroll()
+	p.work, p.reveal, p.reading = nil, nil, nil
 	p.windowGeneration++
 	if p.visible() && m.rail.client != nil {
 		m.setTab(m.currentTab(), p.tabTarget())

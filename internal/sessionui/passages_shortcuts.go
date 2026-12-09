@@ -75,12 +75,16 @@ func (p *passageView) commands() []passageCommand {
 		}
 	}
 	chat := p.child == nil
+	add("live", "jump to live · ctrl+end", p.canGoLive(), func() tea.Cmd {
+		p.goLive()
+		return p.cancelSeek()
+	})
 	main := p.candidatePage() && chat
 	editable := p.focus == passageEditor && chat && p.answer == nil
 	if scope, ok := p.transcriptScope(); ok {
 		add("find", "find in transcript", true, func() tea.Cmd { return p.openTranscript("find") })
 		copyName := "copy"
-		for range p.book.selected {
+		for range p.book.selectionParts {
 			add("copy", "copy selected text", true, func() tea.Cmd { return p.copyTranscript(p.book.selectedText()) })
 			copyName = "copy-last"
 			break

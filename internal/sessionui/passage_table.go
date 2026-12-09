@@ -24,7 +24,8 @@ func (d *markdownReader) table(node *ext.Table, first setLine, style span) {
 	for row := node.FirstChild(); row != nil; row = row.NextSibling() {
 		line := first
 		header := row == node.FirstChild()
-		line.table, line.header = columns, header
+		line.table, line.header, line.origin = columns, header, row.Pos()
+		rowEnd := d.lineEnd(row.Pos())
 		if !header {
 			line.runs = nil
 			line.prefix += strings.Repeat(" ", first.hang)
@@ -37,7 +38,7 @@ func (d *markdownReader) table(node *ext.Table, first setLine, style span) {
 			if i > 0 {
 				line.runs = append(line.runs, markRun("  "))
 			}
-			cell := tableCell{first: len(line.runs)}
+			cell := tableCell{first: len(line.runs), start: rowEnd, end: rowEnd}
 			if parts := c.Lines(); parts.Len() > 0 {
 				seg := parts.At(0)
 				cell.start, cell.end = seg.Start, seg.Stop
@@ -63,7 +64,7 @@ func (d *markdownReader) table(node *ext.Table, first setLine, style span) {
 			line.cells = append(line.cells, cell)
 		}
 		d.out = append(d.out, line)
-		d.at = d.lineEnd(row.Pos())
+		d.at = rowEnd
 		if header {
 			d.at = d.lineEnd(d.at) // the Markdown alignment line
 		}
@@ -112,7 +113,7 @@ func (l setLine) tableRows(width int) []setRow {
 	for _, w := range l.table.width {
 		total += w
 	}
-	line := setLine{prefix: l.prefix, hang: l.hang}
+	line := setLine{origin: l.origin, prefix: l.prefix, hang: l.hang}
 	if len(l.cells) > 0 {
 		line.runs = append(line.runs, l.runs[:l.cells[0].first]...)
 	}
@@ -126,6 +127,7 @@ func (l setLine) tableRows(width int) []setRow {
 	for i, c := range l.cells {
 		data := l.runs[c.first:c.limit]
 		if total > width {
+			line.origin = c.start
 			// Stack fields in source order. Labels repeat as reader-owned
 			// marks, so dragging across wrapped values still copies source.
 			if l.table.labels[i] != "" {

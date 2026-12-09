@@ -14,11 +14,10 @@ import (
 type passageHistory struct {
 	reader   *passageView
 	previous *passageHistory
-	position passageReturn
+	position *passageReturn
 	reveal   *passageReturn
 	citation bool
 	row      int
-	copy     string
 }
 
 func (p *passageView) back() tea.Cmd {
@@ -28,8 +27,8 @@ func (p *passageView) back() tea.Cmd {
 
 func (p *passageView) history() *passageHistory {
 	return &passageHistory{
-		reader: p, previous: p.previous, position: passageReturn{p.book, p.window, p.focus, p.follow},
-		reveal: p.reveal, citation: p.jumpBack, row: p.row, copy: p.copy,
+		reader: p, previous: p.previous, position: p.readerReturn(),
+		reveal: p.reveal, citation: p.jumpBack, row: p.row,
 	}
 }
 
@@ -159,6 +158,7 @@ func (m *model) hideReader() {
 		}
 		p.lastEscape = time.Time{}
 		p.sendAfterEdit, p.drag = nil, false
+		p.cancelScroll()
 		m.tenant = nil
 		if !m.standalone && !m.rail.state.Live {
 			m.width = m.rail.state.Columns
@@ -183,8 +183,8 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 		m.selectVisit(p.ref)
 	}
 	p.readPainted, p.appPainted, p.appRun = "", "", ""
-	if p.parkedEpoch == "" && p.follow && p.latest.Revision != "" && (p.window.Revision != p.latest.Revision || p.window.Epoch != p.latest.Epoch) {
-		p.showPage(p.latest, true)
+	if p.parkedEpoch == "" && p.following() && p.latest.Revision != "" && (p.window.Revision != p.latest.Revision || p.window.Epoch != p.latest.Epoch) {
+		p.showLive(p.latest)
 	}
 	if m.rail.client != nil {
 		m.setTab(m.currentTab(), p.tabTarget())
@@ -359,10 +359,10 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	}
 	next := m.readerForSession(&observed)
 	history := p.history()
-	window, book := next.window, next.book
-	next.showPage(result.page, false)
+	before := next.readerReturn()
+	next.readAt(result.page, false)
 	if !next.highlight(result.citation.Parts) {
-		next.window, next.book = window, book
+		next.restoreReader(before)
 		p.fail("original position unavailable")
 		return nil
 	}
@@ -371,7 +371,7 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 		next.latest.Conversation = result.page.Conversation
 	}
 	p.sendAfterEdit = nil
-	next.follow, next.focus, next.jumpBack, next.reveal = false, passageConversation, true, nil
+	next.focus, next.jumpBack, next.reveal = passageConversation, true, nil
 	return tea.Batch(m.resumeReader(next), next.readBindings())
 }
 
@@ -441,8 +441,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			h := p.previous
 			next, position := h.reader, h.position
 			next.previous, next.reveal, next.jumpBack = h.previous, h.reveal, h.citation
-			next.row, next.copy = max(0, min(len(next.shelf)-1, h.row)), h.copy
-			next.book, next.window, next.focus, next.follow = position.book, position.window, position.focus, position.follow
+			next.row = max(0, min(len(next.shelf)-1, h.row))
+			next.restoreReader(position)
 			return m.resumeReader(next), true
 		}
 	case passageSwitchResult:
@@ -518,8 +518,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		if p == event.from {
 			p.book.folds = nil
 			p.book.bodies = nil
-			p.follow = true
-			p.showPage(p.latest, true)
+			p.goLive()
 			p.copy = ""
 			p.reveal = nil
 			p.focus = passageEditor
@@ -545,6 +544,10 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			return nil, false
 		}
 		owner = p
+	case scrollReply:
+		if event.view == p {
+			owner = p
+		}
 	case passageRead:
 		if event.view.ctx.Err() != nil || event.originEpoch != event.view.readEpoch() || event.live != event.view.live {
 			return nil, true

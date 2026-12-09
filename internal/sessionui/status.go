@@ -19,10 +19,12 @@ type statusQuestion struct {
 	consequence string
 }
 type statusWorking struct{ text string }
+type statusProgress struct{ text string }
 type statusResize struct{ text string }
 
 func (statusQuestion) foregroundStatus() {}
 func (statusWorking) foregroundStatus()  {}
+func (statusProgress) foregroundStatus() {}
 func (statusResize) foregroundStatus()   {}
 
 func (q statusQuestion) prompt() string {
@@ -266,6 +268,10 @@ func (s *windowStatus) frame(foreground statusForeground, conditions []statusCon
 	}
 	if resize, ok := foreground.(statusResize); ok {
 		shown.row = statusLine(resize.text, goldRole, width)
+		return shown
+	}
+	if progress, ok := foreground.(statusProgress); ok {
+		shown.row = statusLine(progress.text, quietRole, width)
 		return shown
 	}
 	if pending, ok := s.slot.(statusPending); ok && !s.now.Before(pending.deadline) {

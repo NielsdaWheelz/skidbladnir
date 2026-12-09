@@ -285,6 +285,7 @@ var ErrReviewWindowExpired = errors.New("reading position expired · reopen the 
 var ErrReviewSeekBusy = errors.New("source busy · try again")
 
 type View struct {
+	ScrollProtocol   string           `json:"scroll_protocol"`
 	Turns            []api.ReviewTurn `json:"turns"`
 	Clock            string           `json:"clock"`
 	ExecutionBackend string           `json:"execution_backend"`

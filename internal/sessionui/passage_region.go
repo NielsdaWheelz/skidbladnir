@@ -27,25 +27,25 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		if r.parked {
 			// Keep the original editor and effects bound to their visit. The
 			// read-only transcript can still follow the app on its new writer.
-			p.parkedEpoch, p.workCurrent = r.page.Epoch, false
+			if p.parkedRoot == nil || !sameTranscript(*p.parkedRoot, r.page) {
+				p.cancelScroll()
+			}
+			p.parkedEpoch, p.workCurrent, p.parkedRoot = r.page.Epoch, false, &r.page
 			p.composerFence++
 			p.fail("provider changed · following read-only · check the original action")
 			if p.canKeepParkedDraft() {
 				p.fail("provider changed · following read-only · /stash keeps your unsent draft")
 			}
-			if p.follow && !p.drag && (p.visible() || p.window.Conversation == nil) {
-				p.showPage(r.page, true)
+			if p.following() && !p.drag && (p.visible() || p.window.Conversation == nil) {
+				p.showLive(r.page)
 			}
 			return p.tick()
 		}
 		if r.currentVisit && r.err == nil {
-			p.parkedEpoch = ""
+			p.parkedEpoch, p.parkedRoot = "", nil
 		}
 	}
-	if r.kind == passageOlder || r.kind == passageNewer {
-		p.reading = false
-	}
-	if (r.kind == passageOlder || r.kind == passageNewer || r.kind == passageWorkLatest || r.kind == passageQueueEdit || r.kind == passageUsageLimits) && r.window != p.windowGeneration {
+	if (r.kind == passageWorkLatest || r.kind == passageQueueEdit || r.kind == passageUsageLimits) && r.window != p.windowGeneration {
 		return nil
 	}
 	if r.kind == passageUsageLimits {
@@ -169,8 +169,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.latest.ReadRevision = next.ReadRevision
 				p.latest.Lifecycle = next.Lifecycle
 				p.rememberRecipient()
-				if p.visible() && p.follow && !p.drag {
+				if p.visible() && p.following() && !p.drag {
 					p.window.Turns, p.window.Clock = next.Turns, next.Clock
+					p.window.Capabilities, p.book.page.Capabilities = next.Capabilities, next.Capabilities
 					p.window.ReadRevision = next.ReadRevision
 					p.window.Lifecycle = next.Lifecycle
 				}
@@ -194,6 +195,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		keepEditorObservation(next, previous)
 		p.latest = r.page
+		if !same {
+			p.cancelScroll()
+		}
 		if p.journal == "" && !p.localUnavailable && p.workCurrent && p.latest.Editor != nil {
 			p.readLocal()
 		}
@@ -203,57 +207,18 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		p.receiveWorktreeDraft(&r.page)
 		p.observeCompaction(previousOffer)
 		var bindings tea.Cmd
-		if p.visible() && p.follow && !p.drag {
-			p.showPage(r.page, true)
+		if p.visible() && p.following() && !p.drag {
+			p.showLive(r.page)
 			bindings = p.readBindings()
 		}
-		// A reader inspecting the latest window keeps addresses across deltas.
-		// If the live page drops an endpoint, its frozen page still owns that text.
-		if p.visible() && !p.follow && !p.drag && same && p.reveal == nil && p.window.WorkID == "" && p.window.Revision == previous.Revision {
-			old := p.book
-			if len(old.entries) > 0 {
-				oldWindow := p.window
-				p.showPage(*next, false)
-				positions := []*transcriptPos{&p.book.top, &p.book.caret, &p.book.anchor}
-				keep := true
-				for k, pos := range []transcriptPos{old.top, old.caret, old.anchor} {
-					was := old.page.Blocks[pos.block]
-					i := slices.IndexFunc(p.book.page.Blocks, func(v api.ReviewBlock) bool {
-						return v.Source == was.Source && v.ID == was.ID && v.StartByte == was.StartByte && len(v.VisibleText) >= pos.offset
-					})
-					if i < 0 {
-						keep = false
-						break
-					}
-					*positions[k] = transcriptPos{i, pos.place, pos.offset}
-				}
-				if keep {
-					before, after := old.entries[old.top.block].turn, p.book.entries[p.book.top.block].turn
-					if before.live && !after.live && old.turnDepth(before) >= depthWork {
-						p.book.folds[after.key] = old.turnDepth(before)
-					}
-					if old.anchor != old.caret {
-						p.regionRows()
-						keep = p.book.selectedText() == old.selectedText()
-					}
-				}
-				if !keep {
-					p.window, p.book = oldWindow, old
-				}
-			}
-		}
-
 		var rendered tea.Cmd
-		if p.visible() && p.follow && r.page.ReadRevision != "" && r.page.ReadRevision != p.readAttempted {
+		if p.visible() && p.following() && r.page.ReadRevision != "" && r.page.ReadRevision != p.readAttempted {
 			rendered = func() tea.Msg { return passageRendered{p} }
 		}
 		if p.workCurrent && next.WorkspaceCWD != "" {
 			p.cwd = next.WorkspaceCWD
 		}
 		return tea.Batch(p.receivedPage(previous), p.tick(), p.flushEditor(), bindings, rendered)
-	case passageOlder, passageNewer:
-		p.showPage(r.page, r.kind == passageOlder)
-		return p.readBindings()
 	case passageWorkLatest:
 		if p.work != nil {
 			if p.work.id != r.req.WorkID || !p.workScope(p.work.target, p.work.epoch) {
@@ -262,10 +227,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			p.work = nil
 		}
 		if p.reveal == nil {
-			p.reveal = &passageReturn{p.book, p.window, p.focus, p.follow}
+			p.reveal = p.readerReturn()
 		}
-		p.showPage(r.page, true)
-		p.follow, p.focus = false, passageConversation
+		p.readAt(r.page, true)
+		p.focus = passageConversation
 		if len(r.page.Blocks) == 0 && r.page.WorkInspection == nil {
 			p.fail("no output retained for this work")
 		}
@@ -282,17 +247,17 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				return p.receiveSelection(r)
 			}
 			if r.kind == passageJump {
-				before := passageReturn{p.book, p.window, p.focus, p.follow}
-				p.showPage(r.page, false)
+				before := p.readerReturn()
+				p.readAt(r.page, false)
 				if p.highlight(r.req.Seek.Parts) {
 					if p.reveal == nil {
-						p.reveal = &before
+						p.reveal = before
 					}
-					p.follow, p.focus = false, passageConversation
+					p.focus = passageConversation
 
 					return p.readBindings()
 				}
-				p.book, p.window = before.book, before.window
+				p.restoreReader(before)
 			}
 		}
 		p.fail("original position unavailable")
@@ -315,7 +280,7 @@ func (p *passageView) matchesWorkPage(page api.ReviewPage, request api.ReviewPag
 		!slices.ContainsFunc(page.Blocks, func(block api.ReviewBlock) bool { return block.WorkID != request.WorkID })
 }
 
-func (p *passageView) showPage(page api.ReviewPage, atEnd bool) {
+func (p *passageView) showPage(page api.ReviewPage) {
 	if p.window.WorkID != page.WorkID || page.WorkInspection == nil {
 		p.inspectionTop = 0
 	}
@@ -334,11 +299,6 @@ func (p *passageView) showPage(page api.ReviewPage, atEnd bool) {
 		}
 	}
 	p.book = b
-	if atEnd && len(page.Blocks) > 0 {
-		last := len(page.Blocks) - 1
-		p.book.top = transcriptPos{last, bytesPlace, len(page.Blocks[last].VisibleText)}
-	}
-
 }
 
 func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
@@ -410,12 +370,13 @@ func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
 	if p.book.anchor == p.book.caret {
 		p.book.caret = p.adjacent(p.book.caret, 1)
 	}
-	p.book.top = p.book.anchor
+	p.holdTop(area, regionIndex(area, p.book.anchor))
 	// Revealing a fold may expose additional text between two cited blocks.
 	// Only the explicitly verified intervals belong to the saved excerpt.
 	if len(picked) > 1 {
 		p.book.verified = picked
 	}
+	p.copy = p.book.selectedText()
 	return true
 }
 
@@ -433,22 +394,17 @@ func (p *passageView) sealSelection(toDraft bool) tea.Cmd {
 	}
 	var parts []api.ReviewAnchor
 	total := 0
-	for selected := range p.book.selected {
-		block := p.book.page.Blocks[selected.block]
-		if block.Source.DisplayOnly || block.Source.ExportOnly {
+	for selected := range p.book.selectionParts {
+		if selected.Source.DisplayOnly || selected.Source.ExportOnly {
 			p.fail("this ledger row does not travel")
 			return nil
 		}
-		if !block.Sealed || block.Source.Kind != "item" {
+		if !selected.sealed || selected.Source.Kind != "item" {
 			p.fail("wait for the reply to finish")
 			return nil
 		}
-		excerpt := block.VisibleText[selected.start:selected.end]
-		total += len(excerpt)
-		parts = append(parts, api.ReviewAnchor{
-			Source: block.Source, StartByte: block.StartByte + selected.start,
-			EndByte: block.StartByte + selected.end, Text: excerpt,
-		})
+		total += len(selected.Text)
+		parts = append(parts, selected.ReviewAnchor)
 	}
 	if len(parts) == 0 {
 		return nil
@@ -473,6 +429,7 @@ func (p *passageView) jump(citation api.ReviewCitation) tea.Cmd {
 		return nil
 	}
 	p.sendAfterEdit = nil
+	p.cancelScroll()
 	cancel := p.cancelSeek()
 	p.windowGeneration++
 	source := citation.Parts[0].Source
@@ -487,39 +444,6 @@ func (p *passageView) jump(citation api.ReviewCitation) tea.Cmd {
 	return tea.Batch(cancel, p.readScoped(passageJump, "", &api.ReviewSeek{Parts: citation.Parts}, citation.WorkID))
 }
 
-func (p *passageView) scroll(delta int) tea.Cmd {
-	if p.window.WorkInspection != nil {
-		p.inspectionTop = max(0, p.inspectionTop+delta)
-		return nil
-	}
-	if len(p.book.page.Blocks) == 0 || p.drag {
-		return nil
-	}
-	area := p.regionRows()
-	if len(area) == 0 {
-		return nil
-	}
-	at := regionIndex(area, p.book.top)
-	if p.follow && len(p.rows) > 0 {
-		at = regionIndex(area, p.rows[0].pos())
-	}
-	next := at + delta
-	if !p.reading {
-		switch {
-		case next < 0 && p.window.OlderCursor != "":
-			p.follow = false
-			return p.read(passageOlder, p.window.OlderCursor, nil)
-		case next > len(area)-1 && p.window.NewerCursor != "":
-			p.follow = false
-			return p.read(passageNewer, p.window.NewerCursor, nil)
-		}
-	}
-	index := max(0, min(len(area)-1, next))
-	p.book.top = area[index].pos()
-	p.follow = delta > 0 && next >= len(area)-1 && p.window.NewerCursor == "" && p.reveal == nil
-	return nil
-}
-
 func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 	m := msg.Mouse()
 	painted := p.pointerPainted
@@ -530,6 +454,9 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 	}
 	switch event := msg.(type) {
 	case tea.MouseWheelMsg:
+		if p.window.WorkInspection == nil {
+			return nil
+		}
 		if event.Button == tea.MouseWheelUp {
 			return p.scroll(-3)
 		}
@@ -575,6 +502,9 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		if m.Y < p.startY || m.Y >= p.startY+len(p.rows) || m.X < p.startX || m.X >= p.startX+p.textW {
 			return nil
 		}
+		p.cancelScroll()
+		area := p.regionRows()
+		p.holdTop(area, p.viewportTop(area, p.transcriptHeight))
 		p.drag = true
 		p.save = m.Mod&tea.ModAlt != 0
 		row := p.rows[m.Y-p.startY]
@@ -582,7 +512,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 	case tea.MouseMotionMsg:
 		if p.drag && len(p.rows) != 0 {
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
-			p.book.verified = nil
+			p.book.verified, p.book.detached = nil, nil
 			p.book.anchor, p.book.caret = p.dragStart, p.regionAt(row, m.X-p.startX-ledgerMargin)
 		}
 	case tea.MouseReleaseMsg:
@@ -636,15 +566,14 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
 			end := p.regionAt(row, m.X-p.startX-ledgerMargin)
 			if end == p.dragStart {
-				p.book.anchor, p.book.verified, p.copy = p.book.caret, nil, ""
+				p.clearSelection()
 				return nil
 			}
-			p.book.anchor, p.book.caret, p.book.verified = p.dragStart, end, nil
-			p.copy = p.book.selectedText()
+			p.selectRange(p.dragStart, end)
 			if p.copy == "" {
 				return nil
 			}
-			p.book.top, p.follow, p.focus = p.rows[0].pos(), false, passageConversation
+			p.focus = passageConversation
 			if p.save {
 				return p.saveSelection()
 			}
@@ -661,7 +590,10 @@ const (
 	changesPlace
 	linePlace
 	captionPlace
+	previewBeforePlace
 	bytesPlace
+	previewAfterPlace
+	turnMetaPlace
 )
 
 type transcriptPos struct {
@@ -688,12 +620,13 @@ type transcriptRow struct {
 func (r transcriptRow) pos() transcriptPos { return r.at }
 
 type blockLayout struct {
-	text    string
-	width   int
-	preview int
-	body    api.ReviewByteRange
-	lines   []setLine
-	rows    []setRow
+	before, after int // omitted lines at the edges of a preview
+	text          string
+	width         int
+	preview       int
+	body          api.ReviewByteRange
+	lines         []setLine
+	rows          []setRow
 }
 
 type layoutKey struct {
@@ -705,11 +638,12 @@ type layoutKey struct {
 func blockLayoutKey(b api.ReviewBlock) layoutKey { return layoutKey{b.Source, b.ID, b.StartByte} }
 
 type transcriptBook struct {
-	page               api.ReviewPage
-	entries            []entry
-	anchor, caret, top transcriptPos
+	page          api.ReviewPage
+	entries       []entry
+	anchor, caret transcriptPos
 	// Only overrides are stored. A turn otherwise follows the global or activity default.
 	verified map[int]blockSpan
+	detached []scrollSelection
 	depth    ledgerDepth
 	prefix   byte
 	folds    map[ledgerTurnKey]ledgerDepth
@@ -739,16 +673,51 @@ func (b *transcriptBook) selectionRange(block int) (int, int) {
 		return -1, -1
 	}
 	a, z := 0, len(b.page.Blocks[block].VisibleText)
-	if block == lo.block && lo.place == bytesPlace {
-		a = lo.offset
-	}
-	if block == hi.block {
-		if hi.place != bytesPlace {
+	if block == lo.block {
+		if lo.place > bytesPlace {
 			return -1, -1
 		}
-		z = hi.offset
+		if lo.place == bytesPlace {
+			a = lo.offset
+		}
+	}
+	if block == hi.block {
+		if hi.place < bytesPlace {
+			return -1, -1
+		}
+		if hi.place == bytesPlace {
+			z = hi.offset
+		}
 	}
 	return a, z
+}
+
+// Authored line breaks occupy no terminal cell. A selection ending on the
+// next line still owns those bytes, including both bytes of CRLF.
+func (r transcriptRow) selectedBytes(text string, lo, hi int) (int, int) {
+	first, last := -1, -1
+	intersect := func(a, z int) {
+		a, z = max(a, lo), min(z, hi)
+		if a < z {
+			if first < 0 {
+				first = a
+			}
+			last = z
+		}
+	}
+	end := r.at.offset
+	for _, run := range r.body.runs {
+		if run.start >= 0 {
+			intersect(run.start, run.end)
+			end = run.end
+		}
+	}
+	if strings.HasPrefix(text[end:], "\r\n") {
+		intersect(end, end+2)
+	} else if strings.HasPrefix(text[end:], "\n") {
+		intersect(end, end+1)
+	}
+	return first, last
 }
 
 func (b *transcriptBook) selected(yield func(blockSpan) bool) {
@@ -773,35 +742,141 @@ func (b *transcriptBook) selected(yield func(blockSpan) bool) {
 		if lo >= hi {
 			continue
 		}
-		for _, run := range r.body.runs {
-			a, z := max(lo, run.start), min(hi, run.end)
-			if a >= z {
-				continue
-			}
+		start, end := r.selectedBytes(b.page.Blocks[r.at.block].VisibleText, lo, hi)
+		if start >= 0 {
 			if got.block != r.at.block {
 				if !flush() {
 					return
 				}
-				got = blockSpan{r.at.block, a, z}
+				got = blockSpan{r.at.block, start, end}
 			} else {
-				got.end = z
+				got.end = end
 			}
 		}
 	}
 	flush()
 }
+
+func (p *passageView) selectRange(anchor, caret transcriptPos) {
+	p.book.anchor, p.book.caret, p.book.verified, p.book.detached = anchor, caret, nil, nil
+	p.copy = p.book.selectedText()
+}
+
+func (p *passageView) clearSelection() { p.selectRange(p.book.caret, p.book.caret) }
+
+type scrollSelection struct {
+	api.ReviewAnchor
+	sealed bool
+}
+
+func (b *transcriptBook) selectionParts(yield func(scrollSelection) bool) {
+	if b.detached != nil {
+		for _, part := range b.detached {
+			if !yield(part) {
+				break
+			}
+		}
+		return
+	}
+	for s := range b.selected {
+		block := b.page.Blocks[s.block]
+		if !yield(scrollSelection{api.ReviewAnchor{Source: block.Source,
+			StartByte: block.StartByte + s.start, EndByte: block.StartByte + s.end,
+			Text: block.VisibleText[s.start:s.end]}, block.Sealed}) {
+			return
+		}
+	}
+}
+
 func (b *transcriptBook) selectedText() string {
 	var text strings.Builder
 	var previous api.ReviewSource
-	for s := range b.selected {
-		block := b.page.Blocks[s.block]
-		if text.Len() != 0 && previous != block.Source {
+	for part := range b.selectionParts {
+		if text.Len() != 0 && previous != part.Source {
 			text.WriteByte('\n')
 		}
-		text.WriteString(block.VisibleText[s.start:s.end])
-		previous = block.Source
+		text.WriteString(part.Text)
+		previous = part.Source
 	}
 	return text.String()
+}
+
+func (b *transcriptBook) restoreSelection(old transcriptBook) {
+	caret, ok := b.remapPosition(old, old.caret)
+	if ok {
+		b.caret, b.anchor = caret, caret
+	}
+	parts := slices.Collect(old.selectionParts)
+	if len(parts) == 0 {
+		return
+	}
+	if anchor, anchored := b.remapPosition(old, old.anchor); old.detached == nil && anchored && ok {
+		b.anchor = anchor
+		if old.verified != nil {
+			b.verified = make(map[int]blockSpan, len(old.verified))
+			for _, span := range old.verified {
+				at, found := b.remapPosition(old, transcriptPos{span.block, bytesPlace, span.start})
+				if found {
+					b.verified[at.block] = blockSpan{at.block, at.offset, at.offset + span.end - span.start}
+				}
+			}
+		}
+		if slices.Equal(slices.Collect(b.selectionParts), parts) {
+			return
+		}
+		b.anchor, b.verified = b.caret, nil
+	}
+	length := len(parts) - 1
+	for i := range parts {
+		length += len(parts[i].Text)
+		parts[i].Text = strings.Clone(parts[i].Text)
+	}
+	if len(parts) <= api.ReviewSeekPartsLimit && length <= api.ReviewTextLimit {
+		b.detached = parts
+	}
+}
+
+func projectSourceByte(previous, candidate *api.ReviewBlock, at absoluteSourceByte) (int, bool) {
+	if previous.ID != candidate.ID || previous.Source != candidate.Source || previous.WorkID != candidate.WorkID {
+		return 0, false
+	}
+	offset := int(at) - candidate.StartByte
+	if offset < 0 || offset > len(candidate.VisibleText) {
+		return 0, false
+	}
+	lo := max(previous.StartByte, candidate.StartByte)
+	hi := min(previous.StartByte+len(previous.VisibleText), candidate.StartByte+len(candidate.VisibleText))
+	if lo >= hi {
+		return offset, previous.StartByte == candidate.StartByte && previous.VisibleText == candidate.VisibleText
+	}
+	return offset, previous.VisibleText[lo-previous.StartByte:hi-previous.StartByte] == candidate.VisibleText[lo-candidate.StartByte:hi-candidate.StartByte]
+}
+
+func (b *transcriptBook) remapPosition(old transcriptBook, pos transcriptPos) (transcriptPos, bool) {
+	if pos.block < 0 || pos.block >= len(old.page.Blocks) {
+		return transcriptPos{}, false
+	}
+	if pos.place != bytesPlace && len(old.laid) != 0 {
+		a := old.anchorRow(old.laid, regionIndex(old.laid, pos))
+		if pos == a.row.at {
+			if i, ok := b.resolveRow(b.laid, a); ok {
+				return b.laid[i].at, true
+			}
+		}
+		return transcriptPos{}, false
+	}
+	was := &old.page.Blocks[pos.block]
+	at := absoluteSourceByte(was.StartByte + pos.offset)
+	match := transcriptPos{block: -1}
+	for i := range b.page.Blocks {
+		if off, ok := projectSourceByte(was, &b.page.Blocks[i], at); ok {
+			if match.block >= 0 {
+				return transcriptPos{}, false
+			}
+			match = transcriptPos{i, pos.place, off}
+		}
+	}
+	return match, match.block >= 0
 }
 
 // Parsed bytes and wrapped rows have a block's lifetime. A changed body
@@ -845,12 +920,7 @@ func (b *transcriptBook) blockLayout(i, width, preview int) blockLayout {
 			shown = shown[:preview]
 		}
 		cached.rows = rows(shown, width)
-		if before != 0 {
-			cached.rows = slices.Insert(cached.rows, 0, setRow{runs: []setRun{markRun(fmt.Sprintf("… %d earlier lines", before))}})
-		}
-		if after != 0 {
-			cached.rows = append(cached.rows, setRow{runs: []setRun{markRun(fmt.Sprintf("… %d more lines", after))}})
-		}
+		cached.before, cached.after = before, after
 	}
 	b.cache[key] = cached
 	return cached
@@ -1099,19 +1169,21 @@ func (b *transcriptBook) layout(width int, changes bool) []transcriptRow {
 		if outline {
 			room = max(1, room-1)
 		}
-		list := b.blockLayout(i, room, preview).rows
-		if outline && len(list) > 1 {
-			list = []setRow{{runs: append(slices.Clone(list[0].runs), markRun("…"))}}
+		layout := b.blockLayout(i, room, preview)
+		list := layout.rows
+		if layout.before > 0 {
+			all = append(all, transcriptRow{at: transcriptPos{i, previewBeforePlace, 0}, indent: indent,
+				head: line{{text: fmt.Sprintf("… %d earlier lines", layout.before), role: quietRole}}})
 		}
-		previous := 0
+		if outline && (len(list) > 1 || layout.after > 0) {
+			list = []setRow{{runs: append(slices.Clone(list[0].runs), markRun("…")), origin: list[0].origin}}
+		}
 		for j, set := range list {
-			start, end := set.bounds()
+			start, _ := set.bounds()
 			if start < 0 {
-				start = previous
-			} else {
-				previous = end
+				start = set.origin
 			}
-			row := transcriptRow{at: transcriptPos{i, bytesPlace, max(0, start)}, body: set, strip: isStrip(block), indent: indent, number: number}
+			row := transcriptRow{at: transcriptPos{i, bytesPlace, start}, body: set, strip: isStrip(block), indent: indent, number: number}
 			if j == 0 {
 				row.outcome = outcome
 			}
@@ -1130,9 +1202,13 @@ func (b *transcriptBook) layout(width int, changes bool) []transcriptRow {
 			}
 			all = append(all, row)
 		}
+		if layout.after > 0 && !outline {
+			all = append(all, transcriptRow{at: transcriptPos{i, previewAfterPlace, 0}, indent: indent,
+				head: line{{text: fmt.Sprintf("… %d more lines", layout.after), role: quietRole}}})
+		}
 		if reply(block) && d >= depthWork && (i+1 == len(b.entries) || b.entries[i+1].turn != turn) {
 			if meta := turnMeta(turn); meta != "" {
-				all = append(all, transcriptRow{at: transcriptPos{i, bytesPlace, len(block.VisibleText)}, head: line{{text: meta, role: faintRole}}, indent: 2})
+				all = append(all, transcriptRow{at: transcriptPos{i, turnMetaPlace, 0}, head: line{{text: meta, role: faintRole}}, indent: 2})
 			}
 		}
 	}
@@ -1197,6 +1273,127 @@ func (p *passageView) regionRows() []transcriptRow {
 func regionIndex(rows []transcriptRow, at transcriptPos) int {
 	return max(0, sort.Search(len(rows), func(i int) bool { return compareTranscript(rows[i].at, at) > 0 })-1)
 }
+
+// A visual index is valid for exactly one projection. Reflow and adjacent
+// windows recover the source line, or the owner of a generated ledger row.
+type layoutRowIndex int
+type absoluteSourceByte int
+
+type rowAnchor struct {
+	row        *transcriptRow
+	index      layoutRowIndex
+	block      *api.ReviewBlock
+	byteAt     absoluteSourceByte
+	occurrence int
+	turn       ledgerTurnKey
+	step       stepKey
+}
+
+func (b *transcriptBook) anchorRow(rows []transcriptRow, index int) rowAnchor {
+	if index < 0 || index >= len(rows) {
+		return rowAnchor{}
+	}
+	r := &rows[index]
+	block := &b.page.Blocks[r.at.block]
+	e := b.entries[r.at.block]
+	a := rowAnchor{row: r, index: layoutRowIndex(index), block: block, byteAt: absoluteSourceByte(block.StartByte + r.at.offset), turn: e.turn.key}
+	if e.step != nil {
+		a.step = e.step.key
+	}
+	// A generated label in an empty table field can share its source boundary.
+	for i := index - 1; i >= 0 && rows[i].at == r.at; i-- {
+		a.occurrence++
+	}
+	return a
+}
+
+func (b *transcriptBook) resolveRow(rows []transcriptRow, a rowAnchor) (int, bool) {
+	if a.row == nil || len(rows) == 0 {
+		return 0, false
+	}
+	if int(a.index) < len(rows) && a.row == &rows[a.index] {
+		return int(a.index), true
+	}
+	pos := a.row.at
+	match := -1
+	for i, block := range b.page.Blocks {
+		e := b.entries[i]
+		target := transcriptPos{i, pos.place, pos.offset}
+		switch {
+		case pos.place == bytesPlace:
+			var ok bool
+			if target.offset, ok = projectSourceByte(a.block, &block, a.byteAt); !ok {
+				continue
+			}
+		case (pos.place == foldPlace || pos.place == turnMetaPlace || pos.place == changesPlace) && a.turn.id != "":
+			if e.turn.key != a.turn {
+				continue
+			}
+		case (pos.place == linePlace || pos.place == captionPlace) && a.step.id != "":
+			if e.step == nil || e.step.key != a.step {
+				continue
+			}
+		default:
+			if block.ID != a.block.ID || block.WorkID != a.block.WorkID || block.Source != a.block.Source {
+				continue
+			}
+		}
+		j := regionIndex(rows, target)
+		found := rows[j].at
+		if found == target {
+			for j > 0 && rows[j-1].at == target {
+				j--
+			}
+			j += a.occurrence
+			if j >= len(rows) || rows[j].at != target {
+				continue
+			}
+		} else {
+			if found.block != i || found.place != bytesPlace || pos.place != bytesPlace {
+				continue
+			}
+			lo, hi := rows[j].body.bounds()
+			if target.offset < lo || target.offset >= hi {
+				continue
+			}
+		}
+		if match >= 0 {
+			return 0, false
+		}
+		match = j
+	}
+	return match, match >= 0
+}
+
+// nearestRow is only for reflow of the same book. A caption may disappear
+// when its command fits on one line, and a fold can hide an entire body.
+func (b *transcriptBook) nearestRow(rows []transcriptRow, at transcriptPos) int {
+	i := regionIndex(rows, at)
+	if len(rows) == 0 || at.block < 0 || at.block >= len(b.entries) {
+		return i
+	}
+	if rows[i].at == at || at.place == bytesPlace && rows[i].at.place == bytesPlace && rows[i].at.block == at.block {
+		return i
+	}
+	if i+1 < len(rows) && at.place == bytesPlace && rows[i+1].at.place == bytesPlace && rows[i+1].at.block == at.block {
+		return i + 1
+	}
+	e := b.entries[at.block]
+	if e.step != nil {
+		head := transcriptPos{e.step.first, linePlace, 0}
+		if j := regionIndex(rows, head); rows[j].at == head {
+			return j
+		}
+	}
+	if e.turn.header >= 0 {
+		head := transcriptPos{e.turn.header, foldPlace, 0}
+		if j := regionIndex(rows, head); rows[j].at == head {
+			return j
+		}
+	}
+	return i
+}
+
 func (p *passageView) regionAt(r transcriptRow, x int) transcriptPos {
 	pos := r.at
 	if pos.place != bytesPlace {
@@ -1236,7 +1433,7 @@ func (p *passageView) toggleEntry(pos transcriptPos) bool {
 		if b.turnDepth(e.turn) >= depthWork {
 			depth = depthTalk
 		}
-		b.folds[e.turn.key] = depth
+		p.reflowLedger(pos, false, depth == depthWork, func() { b.folds[e.turn.key] = depth })
 	case linePlace:
 		f := e.step
 		if f == nil || !f.hasBody {
@@ -1247,32 +1444,44 @@ func (p *passageView) toggleEntry(pos transcriptPos) bool {
 			open = e.turn.live && (f.Verb == "edit" || f.Verb == "write") || b.turnDepth(e.turn) == depthAll ||
 				f.Verb == "run" && e.state() == "running" || e.state() == "failed" && (f.Verb == "run" || f.Verb == "call" || f.Verb == "sys")
 		}
-		b.bodies[f.key] = !open
+		p.reflowLedger(pos, false, !open, func() { b.bodies[f.key] = !open })
 	default:
 		return false
 	}
-	p.reflowLedger(pos, false)
 	return true
 }
 
-func (p *passageView) reflowLedger(at transcriptPos, chooseNearest bool) {
+func (p *passageView) reflowLedger(at transcriptPos, chooseNearest, revealing bool, change func()) {
 	b := &p.book
 	// The old paint is still the geometry of the key the person pressed.
 	y := regionIndex(p.rows, at)
+	if revealing {
+		reopened, ok := p.reopenScrollFold(at)
+		if !ok {
+			p.fail("cannot reopen fold across this history boundary")
+			return
+		}
+		at = reopened
+	}
+	change()
 	b.laid = nil
 	area := p.regionRows()
 	if len(area) == 0 {
 		return
 	}
-	i := regionIndex(area, at)
+	i := b.nearestRow(area, at)
 	if chooseNearest {
-		if b.depth == depthOutline && at.block >= 0 && at.block < len(b.page.Blocks) && reply(b.page.Blocks[at.block]) {
-			i = regionIndex(area, transcriptPos{b.entries[at.block].turn.header, foldPlace, 0})
-		}
 		at = area[i].at
+		// A folded heading may already have been visible above the old caret.
+		if len(p.rows) > 0 && (at.place == foldPlace || at.place == linePlace) {
+			if j := regionIndex(p.rows, at); p.rows[j].at == at {
+				y = j
+			}
+		}
 	}
-	b.anchor, b.caret, b.top, b.verified = at, at, area[max(0, i-y)].at, nil
-	p.follow, p.copy = false, ""
+	p.selectRange(at, at)
+	p.cancelScroll()
+	p.holdTop(area, i-y)
 }
 
 func (p *passageView) adjacent(pos transcriptPos, dir int) transcriptPos {
@@ -1359,15 +1568,11 @@ func (p *passageView) moveCaret(key string) {
 	default:
 		return
 	}
-	p.follow = false
-	b.caret, b.verified = pos, nil
-	if len(p.rows) > 0 {
-		top := regionIndex(area, p.rows[0].at)
-		at := regionIndex(area, pos)
-		b.top = area[min(at, max(top, at-len(p.rows)+1))].at
-	} else {
-		b.top = pos
-	}
+	p.cancelScroll()
+	b.caret, b.verified, b.detached = pos, nil, nil
+	top := p.viewportTop(area, p.transcriptHeight)
+	at := regionIndex(area, pos)
+	p.holdTop(area, min(at, max(top, at-max(1, p.transcriptHeight)+1)))
 	if !selecting {
 		b.anchor = pos
 	}
@@ -1395,15 +1600,7 @@ func (p *passageView) paintRegion(height int, ownsKeys bool, place func(int, int
 	if len(area) == 0 || height <= 0 {
 		return
 	}
-	top := regionIndex(area, p.book.top)
-	if p.follow {
-		top = max(0, len(area)-height)
-	} else if p.revealMessage {
-		i := regionIndex(area, p.book.caret)
-		top = min(i, max(top, i-height+1))
-		p.book.top = area[top].at
-	}
-	p.revealMessage = false
+	top := p.viewportTop(area, height)
 	p.rows = area[top:min(top+height, len(area))]
 	width := p.textW - p.ledgerSideWidth()
 	cursor := -1
@@ -1420,7 +1617,7 @@ func (p *passageView) paintRegion(height int, ownsKeys bool, place func(int, int
 		e := p.book.entries[i]
 		hasText := row.at.place == bytesPlace && len(row.body.runs) > 0
 		if !p.blurred && p.window.WorkID == "" && hasText {
-			if p.follow {
+			if p.following() {
 				p.readPainted = p.window.ReadRevision
 			}
 			if life := p.window.Lifecycle; life != nil && life.Read != nil && block.Sealed && block.Source.Turn == life.LatestRunID && reply(block) {

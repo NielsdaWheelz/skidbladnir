@@ -117,7 +117,7 @@ func (p *passageView) observeCurrentVisit(page api.ReviewPage) (bool, error) {
 		return false, &fleetclient.Failure{Code: "ReviewWorkScopeUnavailable", Message: "could not save the receiving draft"}
 	}
 	p.profile, p.tabWriter = recipient.Profile, page.Target.Foreground
-	p.reading = false
+	p.cancelScroll()
 	p.windowGeneration++
 	return false, nil
 }

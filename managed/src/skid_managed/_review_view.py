@@ -64,14 +64,15 @@ class Cursor:
     index: int = 0
     offset: int = 0  # projected bytes already shown, counting back from the end
     digest: str = ""
-    newer: str = ""
+    newer: str | None = None  # None derives the return link at this source boundary.
+    single_chunk: bool = False  # a reconciled head already groups native chunks
 
 
 @dataclass(frozen=True)
 class Forward:
     native: str
     index: int  # -1 starts at the oldest block in the native page
-    offset: int  # projected byte offset, counting from the start
+    offset: int | None  # byte offset from the start; None means after the whole item
     older: str
     digest: str = ""
     expected_next: str | None = None
@@ -84,7 +85,7 @@ class Seek:
     next_part: int
     verified: list[dict[str, Any]] = field(default_factory=list)
     blocks: list[dict[str, Any]] = field(default_factory=list)
-    pending: asyncio.Task[dict[str, Any]] | None = None
+    pending: asyncio.Task[tuple[str, dict[str, Any]]] | None = None
     expiry: asyncio.TimerHandle | None = None
     right: tuple[str, int, int, int, str] | None = None
     context: list[dict] | None = field(default_factory=list)
@@ -516,7 +517,7 @@ class ReviewView:
         self.gaps: set[str] = set()
         self.generation = 0
         self.turns: OrderedDict[_TurnKey, dict] = OrderedDict()
-        self.heads: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.heads: OrderedDict[str, dict[str, Any] | str] = OrderedDict()
         self.scopes: OrderedDict[str, ReviewView] | None = None
         self.cursor_salt = uuid4().hex
         self.revisions: OrderedDict[str, tuple[str, tuple[str, ...]]] = OrderedDict()
@@ -904,6 +905,8 @@ class ReviewView:
                 return "", gaps
             page = await read("", "desc")
             page = {**page, "blocks": output + page["blocks"]}
+            if _wire_size(page) > 2 * WINDOW_BYTES:
+                return "", gaps | {"retention_limit"}
             token = "pane:" + _fingerprint(page)
             _remember(self.heads, token, page, 4)
             return token, gaps
@@ -1076,7 +1079,7 @@ class ReviewView:
     async def page(
         self, read: ReadPage, cursor: str, account: str, *, head: str = ""
     ) -> dict[str, Any]:
-        location = self.cursors.get(cursor, Cursor(head))
+        location = self.cursors.get(cursor, Cursor(head, newer="", single_chunk=bool(head)))
         if cursor and cursor not in self.cursors:
             raise WindowExpired
         if isinstance(location, Forward):
@@ -1090,10 +1093,16 @@ class ReviewView:
         newer = location.newer
         # Fetch a few native pages per view so short turns group together. A seek
         # calls the provider one page at a time instead.
-        for _ in range(1 if head else 8):
-            page = await self._read(read, native)
+        single_chunk = location.single_chunk
+        for chunk in range(1 if single_chunk else 8):
+            native, page = await self._read(read, native)
+            if chunk == 0:
+                head = native
             gaps.update(page.get("gaps", ()))
             rows = page["blocks"]
+            if newer is None and not rows:
+                # A seek can cross a whole group of empty native chunks.
+                newer = self._forward_cursor(native, 0, 0, 0, "", cursor)
             if location.digest and not index < len(rows):
                 raise SessionMismatch("The continued provider item disappeared")
             while index < len(rows):
@@ -1104,11 +1113,11 @@ class ReviewView:
                 prior = _digest(item)
                 if location.digest and prior != location.digest:
                     raise SessionMismatch("The continued provider item changed")
-                if not newer and (location.digest or location.newer):
+                if newer is None:
                     newer = self._forward_cursor(
                         native, index, len(raw) - offset, len(raw), prior, cursor
                     )
-                location = Cursor(newer=location.newer)
+                location = Cursor()
                 end = len(raw) - offset
                 window = {**item, "startByte": 0, "visibleText": raw[:end].decode()}
                 if offset:
@@ -1146,48 +1155,75 @@ class ReviewView:
             pending = Cursor(native)
         if pending:
             # A cursor can be revisited until its bounded lease is evicted.
-            cursor = cursor or self._cursor(Cursor(head))
+            cursor = cursor or self._cursor(Cursor(head, newer="", single_chunk=single_chunk))
             pending = Cursor(pending.native, pending.index, pending.offset, pending.digest, cursor)
         return {
             "blocks": list(reversed(blocks)),
             "older_cursor": self._cursor(pending) if pending else "",
-            "newer_cursor": newer,
+            "newer_cursor": newer or "",
             "omitted_before": omitted,
             **({"gaps": sorted(gaps)} if gaps else {}),
         }
 
-    async def _read(self, read: ReadPage, native: str) -> dict[str, Any]:
+    async def _read(self, read: ReadPage, native: str) -> tuple[str, dict[str, Any]]:
         salt = self.cursor_salt
+        head = ""
         if native.startswith("pane:"):
             digest, _, cursor = native.removeprefix("pane:").partition(":")
             head = f"pane:{digest}"
-            # The pane label routes backward links to their original head.
-            # Only that head needs cached bytes. The archive owns its positions.
-            if not cursor and head not in self.heads:
-                raise WindowExpired
-            page = dict(await read(cursor, "desc") if cursor else self.heads[head])
+            if cursor:
+                page = await read(cursor, "desc")
+            else:
+                frozen = self.heads.get(head)
+                if frozen is None:
+                    raise WindowExpired
+                if isinstance(frozen, str):
+                    page = await read(frozen, "desc")
+                    if _fingerprint(page) != digest:
+                        raise WindowExpired
+                else:
+                    page = frozen
+        else:
+            page = await read(native, "desc")
+            if not native or native.startswith("child:") and not json.loads(native[6:])[1]:
+                if salt != self.cursor_salt:
+                    raise WindowExpired
+                # Both the root and a child can start at a moving native head.
+                # Reverse links must return to this chunk even after another poll.
+                head = "pane:" + _fingerprint(page)
+                frozen = page if _wire_size(page) <= 2 * WINDOW_BYTES else native
+                _remember(self.heads, head, frozen, 4)
+                native = head
+        if head:
+            page = dict(page)
             for field in ("next_cursor", "previous_cursor"):
                 if position := page.get(field):
                     page[field] = f"{head}:{position}"
-        else:
-            page = await read(native, "desc")
         if salt != self.cursor_salt:
             raise WindowExpired
-        if previous := page.get("previous_cursor"):
-            if native not in self.previous:
-                _remember(self.previous, native, (previous, None), 2048)
+        if not head and (previous := page.get("previous_cursor")) and native not in self.previous:
+            _remember(self.previous, native, (previous, None), 2048)
         if following := page["next_cursor"]:
-            if following == native:
+            known = self.previous.get(following)
+            if following == native or head and known and known[0] != native:
                 raise SessionMismatch("The provider repeated its page cursor")
             _remember(self.previous, following, (native, following), 2048)
-        return page
+        return native, page
+
+    def _previous(self, native: str) -> tuple[str, str | None] | None:
+        edge = self.previous.get(native)
+        # Only the frozen head is the end of this walk. Its descendants
+        # get their reverse links from the same walk, until the lease expires.
+        if edge is None and native.startswith("pane:") and ":" in native[5:]:
+            raise WindowExpired
+        return edge
 
     def _forward_cursor(
         self, native: str, index: int, offset: int, size: int, digest: str, older: str
     ) -> str:
         if index or offset < size:
-            return self._cursor(Forward(native, index, offset, older, digest))
-        if previous := self.previous.get(native):
+            return self._cursor(Forward(native, index, offset if offset < size else None, older, digest))
+        if previous := self._previous(native):
             return self._cursor(Forward(previous[0], -1, 0, older, expected_next=previous[1]))
         return ""
 
@@ -1206,7 +1242,7 @@ class ReviewView:
             if native in visited:
                 raise WindowExpired
             visited.add(native)
-            page = await self._read(read, native)
+            native, page = await self._read(read, native)
             gaps.update(page.get("gaps", ()))
             if expected is not None and page["next_cursor"] != expected:
                 raise WindowExpired
@@ -1223,6 +1259,10 @@ class ReviewView:
                     raise WindowExpired
                 digest = ""
                 raw = item["visibleText"].encode()
+                if offset is None:
+                    index -= 1
+                    offset = 0
+                    continue
                 if offset > len(raw):
                     raise WindowExpired
                 if offset < len(raw) or not raw:
@@ -1248,7 +1288,7 @@ class ReviewView:
                 offset = 0
             if pending:
                 break
-            previous = self.previous.get(native)
+            previous = self._previous(native)
             if previous is None:
                 break
             native, expected = previous
@@ -1319,7 +1359,10 @@ class ReviewView:
                 # A fresh seek must use the currently reconciled pane window.
                 if native and native.startswith("pane:"):
                     native = None
-                if head and any(item_position(row) == key for row in self.heads[head]["blocks"]):
+                head_page = self.heads.get(head)
+                if isinstance(head_page, dict) and any(
+                    item_position(row) == key for row in head_page["blocks"]
+                ):
                     native = head
                 elif source["provider"] == "codex" and native and native not in self.previous:
                     native = None
@@ -1342,7 +1385,7 @@ class ReviewView:
             if not seek.pending:
                 seek.pending = asyncio.create_task(self._read(read, seek.cursor))
             try:
-                page = await asyncio.wait_for(asyncio.shield(seek.pending), 0.7)
+                seek.cursor, page = await asyncio.wait_for(asyncio.shield(seek.pending), 0.7)
             except asyncio.CancelledError:
                 if salt != self.cursor_salt:
                     raise WindowExpired from None
@@ -1417,14 +1460,13 @@ class ReviewView:
                     if remaining:
                         raw_text = item["visibleText"].encode()
                         older = self._cursor(
-                            Cursor(
-                                seek.cursor, index, len(raw_text) - remaining, _digest(item), jump
-                            )
+                            Cursor(seek.cursor, index, len(raw_text) - remaining, _digest(item))
                         )
                     elif index + 1 < len(rows):
-                        older = self._cursor(Cursor(seek.cursor, index + 1, newer=jump))
+                        neighbor = _scope(rows[index + 1], account)
+                        older = self._cursor(Cursor(seek.cursor, index + 1, digest=_digest(neighbor)))
                     elif page["next_cursor"]:
-                        older = self._cursor(Cursor(page["next_cursor"], newer=jump))
+                        older = self._cursor(Cursor(page["next_cursor"]))
                     return {
                         "seek_state": "found",
                         "blocks": list(reversed(seek.context if seek.context is not None else seek.blocks)),
@@ -1524,6 +1566,8 @@ def _fit_window(
     if fitted["visibleText"]:
         return fitted, len(fitted["visibleText"].encode())
     # Keep stepping if a single grapheme cannot be represented within the wire bound.
+    if not text:
+        return None, 0
     if forward:
         return None, len(next(iter_graphemes(text)).encode())
     return None, len(text[grapheme_boundary_before(text, len(text)) :].encode())

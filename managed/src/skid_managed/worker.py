@@ -99,6 +99,7 @@ if TYPE_CHECKING:
     from ._session_interaction import Interaction
     from ._worker_codex import CodexWorker
 
+_SCROLL_PROTOCOL = "review-scroll/1"
 _WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WORKER_WIRE_LIMIT)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
@@ -3197,8 +3198,7 @@ class Worker:
                         page["read_revision"] = read_revision
                     if gaps:
                         page["gaps"] = sorted(gaps)
-                        if gaps - {PRIOR_NATIVE_COVERAGE_UNVERIFIED}:
-                            page["omitted_before"] = True
+                    page["scroll_protocol"] = _SCROLL_PROTOCOL
                     if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT - 256:
                         return {"state": "oversize"}
                     return self._stamp_composer(view.snapshot(page, since, delta))
@@ -3216,7 +3216,7 @@ class Worker:
             if view.cut_pending:
                 return {"state": "unavailable"}
             controls = self._review_controls()
-            page.update(controls, activity=controls["state"], state="page")
+            page.update(controls, activity=controls["state"], state="page", scroll_protocol=_SCROLL_PROTOCOL)
             page["model"] = self.provider.model
             view.stamp_page(page)
             if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT:
@@ -3312,7 +3312,10 @@ class Worker:
                 page = await view.seek(read, seek, account, thread)
             else:
                 page = await view.page(read, cursor, account)
-            page.update(state="page", thread=thread, work_id=work_id, epoch=self.editor.epoch)
+            page.update(
+                state="page", thread=thread, work_id=work_id, epoch=self.editor.epoch,
+                scroll_protocol=_SCROLL_PROTOCOL,
+            )
             return view.snapshot(page, since, delta) if latest else page
 
     async def _read_input_history(self, path: Path, query: str, scope: str) -> dict[str, Any]:
