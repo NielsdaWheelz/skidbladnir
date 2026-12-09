@@ -28,11 +28,7 @@ func (o RecoveryObservation) Ref() api.RecoverySlotRef { return o.slot.RecoveryS
 
 // Only the offline installer may populate a gated, unpublished generation.
 func (s *Store) StageRecoveryCensus(ctx context.Context, manager *sessions.Manager) error {
-	batch, err := manager.ObserveRecoverySelections(ctx)
-	if err != nil {
-		return err
-	}
-	work, err := s.observeRecovery(ctx, batch, true)
+	_, work, err := s.observeRecovery(ctx, manager.ObserveRecoverySelections, true)
 	if err != nil {
 		return err
 	}
@@ -89,8 +85,24 @@ func (s *Store) stageUnobservedRecoverySlots(ctx context.Context) error {
 	})
 }
 
-func (s *Store) ObserveRecovery(ctx context.Context, batch sessions.RecoverySelectionBatch) ([]RecoveryObservation, error) {
-	return s.observeRecovery(ctx, batch, false)
+func (s *Store) ObserveRecovery(ctx context.Context, manager *sessions.Manager) (sessions.RecoverySelectionBatch, []RecoveryObservation, error) {
+	return s.observeRecovery(ctx, manager.ObserveRecoverySelections, false)
+}
+
+func recoveryPaneRevisions(rows *sql.Rows, err error) (map[api.RecoverySessionID]int64, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	revisions := make(map[api.RecoverySessionID]int64)
+	for rows.Next() {
+		var ref api.RecoverySlotRef
+		if err := rows.Scan(&ref.SessionID, &ref.Revision); err != nil {
+			return nil, err
+		}
+		revisions[ref.SessionID] = ref.Revision
+	}
+	return revisions, rows.Err()
 }
 
 func (s *Store) checkRecoveryCensus(ctx context.Context, tx *sql.Tx, staged bool) error {
@@ -105,11 +117,22 @@ func (s *Store) checkRecoveryCensus(ctx context.Context, tx *sql.Tx, staged bool
 	return err
 }
 
-func (s *Store) observeRecovery(ctx context.Context, batch sessions.RecoverySelectionBatch, staged bool) ([]RecoveryObservation, error) {
+func (s *Store) observeRecovery(ctx context.Context, collect func(context.Context) (sessions.RecoverySelectionBatch, error), staged bool) (sessions.RecoverySelectionBatch, []RecoveryObservation, error) {
+	// A missing or malformed file has no producer revision. Bind even that
+	// observation to the slot revision before the first runtime read.
+	before, err := recoveryPaneRevisions(s.db.QueryContext(ctx, "SELECT id,revision FROM recovery_session WHERE server<>'' AND close_id IS NULL"))
+	if err != nil {
+		return sessions.RecoverySelectionBatch{}, nil, err
+	}
+	batch, err := collect(ctx)
+	if err != nil {
+		return batch, nil, err
+	}
 	boot, err := process.BootIdentity()
 	if err != nil {
-		return nil, err
+		return batch, nil, err
 	}
+	resample := false
 	at := time.Now().UnixMilli()
 	var work []RecoveryObservation
 	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
@@ -132,6 +155,12 @@ func (s *Store) observeRecovery(ctx context.Context, batch sessions.RecoverySele
 				return err
 			}
 			if old.Close.Valid() {
+				continue
+			}
+			// A newly committed slot has no entry in before. Only a pane
+			// still without a slot may be registered by this census.
+			if old.SessionID.Valid() && before[old.SessionID] != old.Revision {
+				resample = true
 				continue
 			}
 			subject, origin := sample.Subject(), sample.Origin()
@@ -226,19 +255,32 @@ func (s *Store) observeRecovery(ctx context.Context, batch sessions.RecoverySele
 				return err
 			}
 			server := strings.TrimSuffix(batch.Source.Server.SessionToken("$0"), ".0")
-			if _, err := tx.ExecContext(ctx, `UPDATE recovery_session SET pane_missing=1,live_executor='',revision=revision+1
+			missing, err := recoveryPaneRevisions(tx.QueryContext(ctx, `SELECT id,revision FROM recovery_session
 				WHERE server=? AND destination='' AND close_id IS NULL AND pane_missing=0
-				  AND pane NOT IN (SELECT value FROM json_each(CAST(? AS TEXT)))`, server, panes); err != nil {
+				  AND pane NOT IN (SELECT value FROM json_each(CAST(? AS TEXT)))`, server, panes))
+			if err != nil {
 				return err
+			}
+			for id, revision := range missing {
+				if before[id] != revision {
+					resample = true
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE recovery_session SET pane_missing=1,live_executor='',revision=revision+1 WHERE id=?`, id); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return batch, nil, err
 	}
 	s.publishCurrent(ctx)
-	return work, nil
+	if resample {
+		return batch, work, ErrCurrentChanged
+	}
+	return batch, work, nil
 }
 
 func observedPaneIntent(previous recoveryIntent, server string, sample sessions.RecoverySelection) recoveryIntent {

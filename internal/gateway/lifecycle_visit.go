@@ -269,11 +269,10 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 		cancel()
 		if recoveryDue {
 			read, cancel := context.WithTimeout(ctx, time.Second)
-			batch, observeErr := g.sessions.ObserveRecoverySelections(read)
-			if observeErr == nil {
+			batch, jobs, observeErr := g.lifecycle.ObserveRecovery(read, g.sessions)
+			recoveryDue = errors.Is(observeErr, lifecycle.ErrCurrentChanged)
+			if observeErr == nil || recoveryDue {
 				recovery = batch
-				jobs, err := g.lifecycle.ObserveRecovery(read, batch)
-				observeErr = err
 				for _, job := range jobs {
 					key := job.Ref()
 					if _, active := settlements.LoadOrStore(key, struct{}{}); active {
@@ -286,10 +285,9 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 				}
 			}
 			cancel()
-			if observeErr != nil && !errors.Is(observeErr, lifecycle.ErrGated) && ctx.Err() == nil {
+			if observeErr != nil && !recoveryDue && !errors.Is(observeErr, lifecycle.ErrGated) && ctx.Err() == nil {
 				g.logger.Debug("Recovery.ObservationFailed", "error", observeErr)
 			}
-			recoveryDue = false
 		}
 		if err != nil && ctx.Err() == nil {
 			if message := err.Error(); message != previousError {
@@ -317,7 +315,7 @@ func (g *Gateway) runLifecycleCurrent(ctx context.Context) {
 			case <-recoverySweep.C:
 				recoveryDue = true
 			case <-selectionTick.C:
-				if !recovery.Changed() {
+				if !recoveryDue && !recovery.Changed() {
 					continue
 				}
 				recoveryDue = true
