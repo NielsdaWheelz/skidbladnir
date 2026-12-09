@@ -54,7 +54,15 @@ func (s *Service) HistorySubject(ctx context.Context, r Report) *HistorySubject 
 	if !known {
 		return nil
 	}
-	return &HistorySubject{target.origin, target.base, target.head, r.Repository.defaultOID, r.Repository.upstreamOID}
+	r.reviewTarget = target
+	return r.ReviewSubject()
+}
+
+// The forge response belongs to the target passed to gh before the call.
+// Re-reading a configured remote afterwards could misattribute the response.
+func (r *Report) ReviewSubject() *HistorySubject {
+	t := r.reviewTarget
+	return &HistorySubject{t.origin, t.base, t.head, r.Repository.defaultOID, r.Repository.upstreamOID}
 }
 
 func (s *Service) Review(ctx context.Context, r *Report, profile agentruntime.Profile) (bool, error) {

@@ -2,12 +2,15 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/lifecycle"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
@@ -16,7 +19,17 @@ func (g *Gateway) checkoutSession(ctx context.Context, incarnation api.StoreInca
 	if g.lifecycle == nil || !target.Valid() || incarnation != g.lifecycle.Incarnation() {
 		return sessions.Session{}, checkout.ErrChanged
 	}
+	host := g.lifecycle.Capabilities()
+	if target.Address.Host != host.Host || target.Address.Enrollment != host.Enrollment {
+		return sessions.Session{}, checkout.ErrChanged
+	}
 	current, err := g.lifecycle.Target(ctx, target.Address.Instance)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, lifecycle.ErrEnded) || errors.Is(err, lifecycle.ErrBinding) {
+		return sessions.Session{}, checkout.ErrChanged
+	}
+	if errors.Is(err, lifecycle.ErrPendingBinding) {
+		return sessions.Session{}, sessions.ErrTerminalUnavailable
+	}
 	if err != nil {
 		return sessions.Session{}, err
 	}
@@ -115,7 +128,7 @@ func (g *Gateway) readCheckoutObservation(w http.ResponseWriter, r *http.Request
 		if session.Connection != nil || session.ForegroundFailed() {
 			report.ReviewCommand = nil
 		}
-		result.State, result.Report, result.History = "ready", &report, g.checkout.HistorySubject(ctx, report)
+		result.State, result.Report, result.History = "ready", &report, report.ReviewSubject()
 		if !ready || err != nil {
 			result.State, result.Reason = "unavailable", "pull request status unavailable"
 		}

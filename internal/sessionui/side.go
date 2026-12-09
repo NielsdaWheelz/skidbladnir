@@ -197,7 +197,7 @@ func (m *model) followSide() tea.Cmd {
 			s.key = 0
 			m.fail(reason)
 		}
-	} else if (s.lane.trailing || s.key != 0 || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
+	} else if (s.lane.trailing || s.key != 0 && (s.report == nil || s.report.detailState != "pending") || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
 		client := m.client
 		authority := m.checkoutAuthority(current.ref.Machine)
 		read = s.lane.read(m.ctx, false, func(ctx context.Context, generation uint64) tea.Msg {
@@ -259,14 +259,15 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 		}
 		r := &sideReport{Report: *observation.Report, shown: msg.shown, authority: msg.authority}
 		s.report, s.reason = r, ""
+		var parts []tea.Cmd
 		if observation.Key == nil || s.key == sideEditor {
 			key := s.key
 			s.key = 0
 			if key != 0 && m.admitsClick(pointerTarget{}) {
-				return m.runSideKey(key, r)
+				parts = append(parts, m.runSideKey(key, r))
 			}
 			if observation.Key == nil {
-				return nil
+				return tea.Batch(parts...)
 			}
 		}
 		r.key = *observation.Key
@@ -275,7 +276,6 @@ func (m *model) acceptCheckout(msg checkoutMsg) tea.Cmd {
 		s.sections = cancel
 		client := m.client
 		subject := r.key
-		var parts []tea.Cmd
 		for _, part := range []string{"detail", "sharing", "review"} {
 			parts = append(parts, func() tea.Msg {
 				return checkoutMsg{shown: msg.shown, authority: msg.authority, generation: msg.generation, part: part, result: client.CheckoutObservation(ctx, msg.authority, msg.shown.live, part, &subject)}

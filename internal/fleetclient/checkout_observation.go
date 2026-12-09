@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -37,6 +38,14 @@ func (c *Client) CheckoutObservation(ctx context.Context, authority api.HostCapa
 	var o checkout.Observation
 	if strictjson.Decode(body, &o) != nil || o.Incarnation != authority.StoreIncarnation || o.Target != target || o.Part != part || o.ObservedAt.IsZero() || key != nil && (o.Key == nil || *key != *o.Key) || !o.Valid() {
 		return Failed("protocol_error", "not_sent")
+	}
+	if o.Part == "detail" && o.State == "ready" {
+		for _, f := range o.Report.Repository.Files {
+			if !slices.Contains([]string{"M", "A", "D", "R", "N", "U"}, f.Code) {
+				return Failed("protocol_error", "not_sent")
+			}
+		}
+		normalizeLineCounts(o.Report.Repository)
 	}
 	return success(o)
 }
