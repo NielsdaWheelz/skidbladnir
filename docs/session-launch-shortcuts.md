@@ -80,4 +80,4 @@ the joined production tree at `d16506e9` passed the two outstanding cases. the s
 
 the warm shell run passed ten launches per entry route. the slowest exact first frame was 282 ms at browser width 109, 379 ms at width 110, and 224 ms in direct entry, rounded up. each next key reached the exact new shell. the fixture used the installed macbook service priorities. busy-host completion is measured separately from prompt feedback.
 
-the reopened evidence index is `skid-session-launch-shortcuts-finish-reopened-evidence-20261208.json` in macbook's dev-server evidence directory. the host checks, checkpoint custody, formal checks, and teardown passed. the temporary journeys were deleted after verification. this is qualification, not deployment.
+the host checks, checkpoint custody, formal checks, and teardown passed. the temporary journeys were deleted after verification. this is qualification, not deployment.
