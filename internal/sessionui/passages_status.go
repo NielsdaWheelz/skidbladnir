@@ -48,6 +48,9 @@ func (p *passageView) statusForeground() statusForeground {
 	if p.sending && p.deliveryOperation == p.browser.status.operation {
 		return statusWorking{"sending…"}
 	}
+	if p.sendAfterEdit != nil {
+		return statusWorking{"saving draft before send…"}
+	}
 	return nil
 }
 
