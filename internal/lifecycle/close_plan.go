@@ -220,10 +220,15 @@ func (s *CloseService) finishMember(ctx context.Context, q api.CloseParticipant,
 		if err != nil {
 			return err
 		}
-		if current.Phase == "closed" || current.Phase == "refused" || !newCloseEvidence(current.Effect, effect) ||
+		if current.Phase == "closed" || current.Phase == "refused" ||
 			current.Phase == api.MemberDispatching && effect.Phase == api.EffectPending {
 			r = current
 			return nil
+		}
+		advance, err := newCloseEvidence(ctx, tx, target, current.Effect, effect)
+		if err != nil || !advance {
+			r = current
+			return err
 		}
 		result, err := finishEffect(ctx, tx, target, provider, effect)
 		if err != nil {
@@ -252,7 +257,27 @@ func saveMember(ctx context.Context, tx *sql.Tx, r api.MemberReceipt) error {
 	}
 	args := append(memberKey(r.Participant), r.Participant.Attempt.Digest, r.Phase, b)
 	_, err = tx.ExecContext(ctx, `INSERT INTO participant(root,plan_incarnation,plan,attempt,instance,digest,phase,receipt) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(root,plan_incarnation,plan,attempt,instance) DO UPDATE SET phase=excluded.phase,receipt=excluded.receipt`, args...)
-	return err
+	if err != nil || r.Phase != "dispatching" && r.Phase != "refused" {
+		return err
+	}
+	who := r.Participant
+	slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+" WHERE instance=?", who.Instance))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if slot.Close == who.Attempt.Plan && slot.MemberRoot == who.Attempt.Root.Host && slot.MemberAttempt == who.Attempt.ID {
+		if r.Phase == "refused" {
+			return restoreRefusedRecoveryMember(ctx, tx, slot.RecoverySlotRef, who)
+		}
+		return nil
+	}
+	if r.Phase == "dispatching" {
+		return closeRecoveryMember(ctx, tx, slot.RecoverySlotRef, who)
+	}
+	return nil
 }
 
 func containsChild(m api.CloseMember, t api.LiveTarget) bool {
@@ -383,6 +408,9 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 			}
 			node.Mode = m.Mode
 			node.Name = m.Name
+			// Each child independently prepares its own exact execution. This
+			// owner rechecks the logical links, not another owner's binding.
+			node.Children = m.Children
 			got, err := api.EncodeJSON(node)
 			if err != nil {
 				return err
@@ -428,10 +456,23 @@ func (s *CloseService) Participant(ctx context.Context, q api.CloseParticipant, 
 				return err
 			}
 		}
-		return saveMember(ctx, tx, r)
+		if err := saveMember(ctx, tx, r); err != nil {
+			return err
+		}
+		// Taking the prepare fence, or releasing it before dispatch, can hide
+		// or reveal an incoming link while the endpoint remains active.
+		if r.Phase == "prepared" || prior.Phase == "prepared" && (r.Phase == "aborted" || r.Phase == "refused") {
+			_, err := tx.ExecContext(ctx, "UPDATE meta SET view_revision=view_revision+1")
+			return err
+		}
+		return nil
 	})
-	if err != nil || !dispatch {
+	if err != nil {
 		return r, err
+	}
+	s.store.publishCurrent(context.WithoutCancel(ctx))
+	if !dispatch {
+		return r, nil
 	}
 	effect := s.dispatchClose(ctx, k, m.Target, m.Mode, provider)
 	return s.finishMember(context.WithoutCancel(ctx), q, m.Target, provider, effect, r)

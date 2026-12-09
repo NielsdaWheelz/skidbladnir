@@ -93,10 +93,12 @@ find_apkanalyzer() {
 verify_archive_metadata() {
   python3 - "$1" "$2" <<'PY'
 import pathlib
+import re
 import sys
 import tarfile
 
-required = {"skidbladnir", "release-v3.json", "providers/shell-init", "providers/terminal-context-init",
+pin = "providers/codex-receiver.sha256"
+required = {"skidbladnir", "release-v4.json", "providers/shell-init", "providers/terminal-context-init", pin,
             "providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
             "managed/libexec/skid-workflow-node", "managed/libexec/skid-workflow.mjs", "managed/libexec/skid-document-text.cjs", "managed/libexec/skid-html-preview.mjs",
             "managed/libexec/skid-image-prepare", "managed/libexec/check-imports.py", "managed/libexec/skid-workflow-NOTICES.txt", "managed/licenses/LICENSE.node.txt",
@@ -130,12 +132,15 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
         path = pathlib.PurePosixPath(name)
         if path.is_absolute() or ".." in path.parts or name in seen:
             sys.exit("release archive has unsafe or duplicate members")
-        if path.parts[0] not in {"skidbladnir", "release-v3.json", "providers", "managed", "third-party-notices.txt", "Skid.app", "terminal-runtime"}:
+        if path.parts[0] not in {"skidbladnir", "release-v4.json", "providers", "managed", "third-party-notices.txt", "Skid.app", "terminal-runtime"}:
             sys.exit("release archive has unexpected members")
         if path.parts[0] == "terminal-runtime" and (sys.argv[2] != "darwin-arm64" or name not in runtime_members):
             sys.exit("release archive has unexpected terminal runtime resources")
         if name in required and not member.isfile():
             sys.exit("required release member is not a regular file")
+        if name == pin and (member.mode != 0o644 or member.size != 65 or
+                            not re.fullmatch(rb"[a-f0-9]{64}\n", archive.extractfile(member).read(66))):
+            sys.exit("release Codex receiver digest is invalid")
         if path.parts[0] == "managed" or name in executables:
             expected_mode = 0o755 if member.isdir() or name in executables else 0o644
             if member.mode != expected_mode:
@@ -302,15 +307,18 @@ verify_archive() (
     printf '%s does not contain one mode-0755 regular binary\n' "$(basename "$archive")" >&2
     return 1
   }
-  [[ -f "$staging_dir/release-v3.json" && "$(file_mode "$staging_dir/release-v3.json")" == 644 ]] || {
-    printf '%s member release-v3.json is not a mode-0644 regular file\n' "$(basename "$archive")" >&2
+  [[ -f "$staging_dir/release-v4.json" && "$(file_mode "$staging_dir/release-v4.json")" == 644 ]] || {
+    printf '%s member release-v4.json is not a mode-0644 regular file\n' "$(basename "$archive")" >&2
     return 1
   }
-  validate_manifest_file "$staging_dir/release-v3.json" "$tag" "$sha" "$platform" || {
+  validate_manifest_file "$staging_dir/release-v4.json" "$tag" "$sha" "$platform" || {
     printf '%s has an invalid release manifest\n' "$(basename "$archive")" >&2
     return 1
   }
   cmp "$source_dir/deployment/providers/skid-agent-launch" "$staging_dir/providers/skid-agent-launch" || return 1
+  local receiver_pin="$source_dir/deployment/providers/codex-receiver-$platform.sha256"
+  [[ -f "$receiver_pin" && ! -L "$receiver_pin" ]] &&
+    cmp "$receiver_pin" "$staging_dir/providers/codex-receiver.sha256" || return 1
   # Different workers can speak the same protocol. Check every shipped Python
   # module and resource even outside full dependency reproduction.
   diff -qr -x __pycache__ "$source_dir/managed/src/skid_managed" \

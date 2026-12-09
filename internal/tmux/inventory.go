@@ -38,6 +38,7 @@ var rowFormat = "S" + inventoryFields("session_id", "session_name", "pane_id", "
 // PaneProcess is a session's link to a live pane. Linked windows may yield
 // multiple rows for one pane. This observation also covers inactive windows.
 type PaneProcess struct {
+	Generation             string // verified raw owner; empty on an ordinary outer pane
 	WindowID               string
 	WindowIndex, PaneIndex int
 	SessionID              string
@@ -120,7 +121,7 @@ func (client Client) ReadPaneProcesses(ctx context.Context, expected ServerIdent
 	}
 	for i, pane := range panes {
 		if owner, ok := anchors[pane.PID]; ok && owner.PaneID == pane.PaneID {
-			panes[i].PID, panes[i].CWD = owner.ShellPID, owner.CWD
+			panes[i].PID, panes[i].CWD, panes[i].Generation = owner.ShellPID, owner.CWD, owner.Generation
 		}
 	}
 	return panes, nil
@@ -264,7 +265,20 @@ func (client Client) ReadInventory(ctx context.Context, expected ServerIdentity)
 // The bracket names the server that produced the row or proved it absent.
 // A zero server means the client found no server. A failed read proves neither.
 func (client Client) ReadSession(ctx context.Context, id string) (InventoryCapture, error) {
-	server, transcript, err := client.batch(ctx, sessionScript(id, commandText("display-message", "-p", "-t", id, rowFormat)))
+	return client.readSessionTarget(ctx, id, id)
+}
+
+// ReadSessionPane reads the exact pane with its containing session metadata,
+// without selecting it or changing the user's active window.
+func (client Client) ReadSessionPane(ctx context.Context, d RecoveryDestination) (InventoryCapture, error) {
+	if !d.Valid() {
+		return InventoryCapture{}, WorkspaceProtocolInvalid
+	}
+	return client.readSessionTarget(ctx, d.Session, d.target())
+}
+
+func (client Client) readSessionTarget(ctx context.Context, id, target string) (InventoryCapture, error) {
+	server, transcript, err := client.batch(ctx, sessionScript(id, commandText("display-message", "-p", "-t", target, rowFormat)))
 	if err != nil {
 		return InventoryCapture{}, err
 	}
@@ -548,7 +562,14 @@ func (client Client) lost(ctx context.Context, expected ServerIdentity, err erro
 func inventoryFields(names ...string) string {
 	var result strings.Builder
 	for _, name := range names {
-		result.WriteString("#{q:" + name + "}|")
+		switch name {
+		case "pane_pid":
+			result.WriteString("#{?pane_empty_serial,0,#{q:pane_pid}}|")
+		case "pane_current_path":
+			result.WriteString("#{?pane_empty_serial,#{q:pane_start_path},#{q:pane_current_path}}|")
+		default:
+			result.WriteString("#{q:" + name + "}|")
+		}
 	}
 	return result.String()
 }

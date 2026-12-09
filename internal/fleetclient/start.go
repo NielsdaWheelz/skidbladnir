@@ -83,7 +83,7 @@ func ObservedLifecycleLaunch(target api.LiveTarget, name, workspace, group strin
 		}
 	}
 	now := time.Now()
-	row, _ := currentSession(api.CurrentRow{Target: target, Name: name, Workspace: workspace, Group: group, ObservedAt: now})
+	row, _ := currentSession(api.CurrentRow{Name: name, Workspace: workspace, Group: group, ObservedAt: now}, target)
 	row.LiveTargets = []api.LiveTarget{target}
 	return ObservedSession{Machine: target.Address.Host, ObservedAt: now.UTC().Format(time.RFC3339Nano), Session: row}
 }

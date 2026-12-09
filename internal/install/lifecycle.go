@@ -14,11 +14,20 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 )
 
 // convertSessionLifecycle runs after the old gateway and its request executors
 // have stopped. The boolean marks the point at which reopening it is unsafe.
-func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions.Config) (publishing bool, result error) {
+func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions.Config, expected terminalservice.Source) (publishing bool, result error) {
+	return i.withOfflineLifecycle(ctx, func(ctx context.Context) (bool, error) {
+		return i.stagePredecessor(ctx, config, expected)
+	})
+}
+
+// The install lock is already held. Both conversions exclude a live service or
+// workspace writer before taking a byte snapshot of either authority.
+func (i *installer) withOfflineLifecycle(ctx context.Context, convert func(context.Context) (bool, error)) (publishing bool, result error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := gatewayAddressFree(); err != nil {
@@ -37,9 +46,16 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err := gatewayAddressFree(); err != nil {
 		return false, err
 	}
+	return convert(ctx)
+}
+
+func (i *installer) stagePredecessor(ctx context.Context, config sessions.Config, expected terminalservice.Source) (publishing bool, result error) {
 	old, err := fleet.ReadPredecessorAuthority(i.dirs.State, filepath.Join(i.dirs.Config, "machine-handle"))
 	if err != nil {
 		return false, err
+	}
+	if err := i.requireTerminalSource(ctx, expected); err != nil {
+		return old.PendingGeneration != "", err
 	}
 	if err := review.New(i.dirs.State, old.Local.Machine, "").CheckLifecycleAsideBirths(); err != nil {
 		return false, err
@@ -112,17 +128,6 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil {
 		return false, err
 	}
-	snapshot, err := frozenFamily(ctx, old, store, generation, targets, family, manager)
-	if err != nil {
-		return false, err
-	}
-	snapshot.Roster = old.Local.ComputerRoster()
-	if err := old.CheckParentGrants(ctx); err != nil {
-		return false, err
-	}
-	if err := store.StagePredecessorSnapshot(ctx, snapshot, family); err != nil {
-		return false, err
-	}
 	if err = store.Verify(ctx); err != nil {
 		return false, err
 	}
@@ -155,6 +160,20 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err != nil || finalFamily.SHA256 != family.SHA256 {
 		return false, errors.Join(err, errors.New("family evidence changed before publication"))
 	}
+	if err := store.StageRecoveryCensus(ctx, manager, &expected); err != nil {
+		return false, err
+	}
+	snapshot, err := frozenFamily(ctx, old, store, generation, targets, family, manager)
+	if err != nil {
+		return false, err
+	}
+	snapshot.Roster = old.Local.ComputerRoster()
+	if err := old.CheckParentGrants(ctx); err != nil {
+		return false, err
+	}
+	if err := store.StagePredecessorSnapshot(ctx, snapshot, family); err != nil {
+		return false, err
+	}
 	if len(snapshot.Roster) == 1 {
 		p, _, err := store.PredecessorPublication(ctx)
 		if err != nil {
@@ -170,7 +189,15 @@ func (i *installer) convertSessionLifecycle(ctx context.Context, config sessions
 	if err = store.Seal(ctx, i.dirs.State); err != nil {
 		return false, err
 	}
-	return true, old.Publish(generation)
+	if err := i.requireTerminalSource(ctx, expected); err != nil {
+		return old.PendingGeneration != "", err
+	}
+	return true, old.Publish(generation, func() error {
+		if err := manager.ConvertRecoveryLayout(); err != nil {
+			return err
+		}
+		return i.requireTerminalSource(ctx, expected)
+	})
 }
 
 func runtimeAdoption(manifest sessions.LegacyLaunchManifest, writers sessions.LegacyLaunchQualification, panes []sessions.LegacyPaneProof) (lifecycle.Adoption, error) {

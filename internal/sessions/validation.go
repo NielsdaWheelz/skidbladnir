@@ -209,11 +209,11 @@ func (manager *Manager) checkNative(ctx context.Context, profile agentruntime.Pr
 // The returned command excludes additional-directory consent. The caller
 // attaches that decision only to the dispatch it authorizes.
 func (manager *Manager) launchCommand(ctx context.Context, profile agentruntime.Profile, cwd string, request api.AgentLaunchRequest, homeTrustLaunch string) (string, error) {
-	start, _, err := manager.qualifiedLaunchCommands(ctx, profile, cwd, request, homeTrustLaunch)
+	start, _, err := manager.qualifiedLaunchCommands(ctx, profile, cwd, request, request.RunAs.UsesSelectedLogin(), homeTrustLaunch)
 	return start, err
 }
 
-func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile agentruntime.Profile, cwd string, request api.AgentLaunchRequest, homeTrustLaunch string) (start, reopen string, err error) {
+func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile agentruntime.Profile, cwd string, request api.AgentLaunchRequest, activeAntigravity bool, homeTrustLaunch string) (start, reopen string, err error) {
 	var options []string
 	for _, option := range []struct {
 		name    string
@@ -238,7 +238,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 			request.DelegatedWorktree != nil || request.NewWorktree || request.ForkFrom != nil {
 			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "managed antigravity requires a qualified direct subscriber session")
 		}
-		if request.RunAs.UsesSelectedLogin() {
+		if activeAntigravity {
 			options = append(options, "--agy-active")
 		} else {
 			account, err := agentruntime.AccountScope(profile)
@@ -313,7 +313,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	}
 	provider := strings.ToLower(profile.Provider.String())
 	checkOptions := options
-	if profile.Provider == agentruntime.ProviderClaude || profile.Provider == agentruntime.ProviderAntigravity && request.RunAs.UsesSelectedLogin() {
+	if profile.Provider == agentruntime.ProviderClaude || profile.Provider == agentruntime.ProviderAntigravity && activeAntigravity {
 		checkOptions = append([]string{"--workspace", cwd}, options...)
 	}
 	if request.TrustAdditionalDirs {
@@ -468,6 +468,14 @@ func nativeProfileCommand(profile agentruntime.Profile, model, effort *string) (
 	}) {
 		return "", newSessionError(ErrorLaunchOptionsInvalid, "model and effort options require one plain profile command that forwards native provider arguments.")
 	}
+	arguments := nativeProfileArguments(profile, model, effort)
+	for index, argument := range arguments {
+		arguments[index] = quoteLaunchArgument(argument)
+	}
+	return profile.Command + " " + strings.Join(arguments, " "), nil
+}
+
+func nativeProfileArguments(profile agentruntime.Profile, model, effort *string) []string {
 	var arguments []string
 	if model != nil {
 		arguments = append(arguments, "--model", *model)
@@ -481,8 +489,5 @@ func nativeProfileCommand(profile agentruntime.Profile, model, effort *string) (
 			arguments = append(arguments, "--effort", *effort)
 		}
 	}
-	for index, argument := range arguments {
-		arguments[index] = quoteLaunchArgument(argument)
-	}
-	return profile.Command + " " + strings.Join(arguments, " "), nil
+	return arguments
 }

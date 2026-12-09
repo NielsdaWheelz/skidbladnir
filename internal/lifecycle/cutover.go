@@ -79,7 +79,9 @@ func (s *Store) PredecessorPublication(ctx context.Context) (p api.PredecessorPu
 	if err = json.Unmarshal(raw, &p.Snapshot); err != nil {
 		return
 	}
-	if p.Snapshot.Capabilities != s.Capabilities() || p.Snapshot.Generation != s.generation {
+	// A format upgrade can move an already sealed vote to a new physical
+	// generation. Its exact original bytes still identify the peer decision.
+	if p.Snapshot.Capabilities != s.Capabilities() || !api.ValidUUID(p.Snapshot.Generation) || !active && p.Snapshot.Generation != s.generation {
 		err = ErrIncarnation
 	}
 	return

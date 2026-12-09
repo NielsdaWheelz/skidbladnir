@@ -1,185 +1,180 @@
 package lifecycle
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
-// Each value is an exact predecessor instance. An empty id means that the
-// checkpoint's session was durably ended and must be omitted.
-func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sources map[string]sessions.WorkspacePaneSource) (map[string]api.InstanceID, error) {
-	source := make(map[string]api.InstanceID, len(sources))
+// Runtime calls this only after proving loss of the source server. The
+// workspace operation owns layout admission, not provider custody.
+func (s *Store) BeginWorkspaceRestore(ctx context.Context, operation string, sources map[string]sessions.WorkspacePaneSource) (map[string]sessions.WorkspacePanePlan, error) {
 	if !api.ValidUUID(operation) || len(sources) == 0 {
 		return nil, ErrFamilyChanged
 	}
+	plan := make(map[string]sessions.WorkspacePanePlan, len(sources))
 	err := closeTx(ctx, s.db, func(tx *sql.Tx) error {
 		if err := s.checkMutation(ctx, tx, s.incarnation); err != nil {
 			return err
 		}
-		var pending bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance WHERE phase IN ('reserved','dispatching','unresolved') AND binding IS NULL) OR EXISTS(SELECT 1 FROM parent_participant WHERE phase IN ('prepared','applied'))`).Scan(&pending); err != nil {
-			return err
-		}
-		if pending {
-			return ErrFamilyPending
-		}
-		for pane, saved := range sources {
-			tokens := saved.Sessions
-			if len(tokens) == 0 {
-				return ErrFamilyChanged
+		for pane, source := range sources {
+			if len(source.Sessions) == 0 {
+				return ErrBinding
 			}
-			tokenServer := func(token string) string {
-				n := strings.LastIndexByte(token, '.')
-				if n < 1 {
-					return ""
-				}
-				return token[:n]
+			token := slices.Min(source.Sessions)
+			dot := strings.LastIndexByte(token, '.')
+			if dot < 1 {
+				return ErrBinding
 			}
-			server := tokenServer(tokens[0])
-			if server == "" {
-				return ErrFamilyChanged
-			}
-			for _, token := range tokens {
-				if tokenServer(token) != server {
-					return ErrFamilyChanged
+			server := token[:dot]
+			for _, link := range source.Sessions {
+				if dot := strings.LastIndexByte(link, '.'); dot < 1 || link[:dot] != server {
+					return ErrBinding
 				}
 			}
-			rows, err := tx.QueryContext(ctx, `SELECT id,phase,exit_proof,kind,json_extract(CAST(binding AS TEXT),'$.value.session') FROM instance WHERE pane_id=? AND server_lifetime=?`, pane, server)
+			slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+" WHERE server=? AND pane=?", server, pane))
+			if errors.Is(err, sql.ErrNoRows) {
+				// The layout proves a pane existed, not what ran in it.
+				// Preserve this cell without guessing or stopping its siblings.
+				id := api.InstanceID(api.NewUUID())
+				if _, err := tx.ExecContext(ctx, "INSERT INTO instance(id,phase,exit_proof) VALUES(?,'ended',?)", id, "workspace_source_exited/"+operation); err != nil {
+					return err
+				}
+				ref := api.RecoverySessionID(api.NewUUID())
+				intent := recoveryIntent{Kind: "unclassified", Server: server, Pane: pane, Reason: "checkpoint_slot_unidentified"}
+				if err := insertRecoverySession(ctx, tx, ref, id, time.Now().UnixMilli(), closeDigest([]byte(id)), intent); err != nil {
+					return err
+				}
+				plan[token+"/"+pane] = sessions.WorkspacePanePlan{Instance: id, Reservation: api.NewUUID()}
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			var found bool
-			var token string
-			var id api.InstanceID
-			for rows.Next() {
-				var current api.InstanceID
-				var phase, kind string
-				var proof sql.NullString
-				if err := rows.Scan(&current, &phase, &proof, &kind, &token); err != nil {
-					rows.Close()
-					return err
-				}
-				if (kind == "owned") != saved.Owned {
-					rows.Close()
-					return fmt.Errorf("checkpoint pane %s changed custody kind: %w", pane, ErrFamilyPending)
-				}
-				if found {
-					rows.Close()
-					return fmt.Errorf("checkpoint %s has multiple instance generations: %w", token, ErrFamilyPending)
-				}
-				found = true
-				switch {
-				case phase == "active":
-					id = current
-				case phase == "ended" && proof.Valid && proof.String != "":
-				default:
-					rows.Close()
-					return ErrFamilyPending
+			if slot.Close.Valid() {
+				plan[token+"/"+pane] = sessions.WorkspacePanePlan{}
+				continue
+			}
+			if slot.Instance == "" {
+				return ErrBinding
+			}
+			if slot.Destination != "" {
+				// A pane id and a local nonce survive manual reswap. Only
+				// the exact empty birth can carry stale pending intent on.
+				var old tmux.RecoveryDestination
+				err := strictjson.Decode([]byte(slot.Destination), &old)
+				if err != nil || !old.Valid() || old.Server != source.Origin.Server || old.Window != source.Window ||
+					old.Pane != pane || old.Serial != source.EmptySerial || old.Nonce != source.Nonce ||
+					!slices.Contains(source.Sessions, old.Server.SessionToken(old.Session)) {
+					next := slot.Intent
+					next.AppThread, next.NativeThread, next.Evidence, next.Reason = "", "", "", "reservation_replaced"
+					origin := closeDigest([]byte(operation + "/" + pane))
+					if err := invalidateRecoveryObservation(ctx, tx, slot, time.Now().UnixMilli(), origin, next); err != nil {
+						return err
+					}
 				}
 			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			var original string
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(CAST(binding AS TEXT),'$.value.session'),'') FROM instance WHERE id=?`, slot.Instance).Scan(&original); err != nil {
 				return err
 			}
-			if !found {
-				return fmt.Errorf("checkpoint pane %s is not registered: %w", pane, ErrFamilyPending)
+			if slices.Contains(source.Sessions, original) {
+				token = original
 			}
-			if id != "" {
-				if err := checkUnfenced(ctx, tx, id); err != nil {
-					return err
-				}
-				var linked bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM edge WHERE parent=? AND state IN ('reserved','linked')) OR
-                    EXISTS(SELECT 1 FROM birth_admission WHERE child_instance=? AND phase='opened') OR
-                    EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL) OR EXISTS(SELECT 1 FROM writer_claim WHERE instance=?) OR EXISTS(SELECT 1 FROM instance WHERE id=? AND profile!='')`, id, id, id, id, id, id).Scan(&linked); err != nil {
-					return err
-				}
-				if linked {
-					return fmt.Errorf("checkpoint instance %s still owns a family or writer claim: %w", id, ErrFamilyPending)
-				}
+			entry := sessions.WorkspacePanePlan{Instance: slot.Instance}
+			if slot.Intent.Kind != "shell" {
+				entry.Reservation = api.NewUUID()
 			}
-			// A moved window retains its physical pane. If its registering
-			// session no longer links it, preserve the pane under a saved link.
-			if !slices.Contains(tokens, token) {
-				token = slices.Min(tokens)
-			}
-			source[token+"/"+pane] = id
+			plan[token+"/"+pane] = entry
 		}
-		plan, err := api.EncodeJSON(source)
+		body, err := api.EncodeJSON(plan)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO workspace_restore(singleton,operation,incarnation,plan) VALUES(1,?,?,?)", operation, s.incarnation, plan)
+		_, err = tx.ExecContext(ctx, "INSERT INTO workspace_restore(singleton,operation,incarnation,plan) VALUES(1,?,?,?)", operation, s.incarnation, body)
 		return err
 	})
-	return source, err
+	return plan, err
 }
 
-// FinishWorkspaceRestore records all reopened births and retires all source
-// lifetimes before releasing this operation's permit. An interrupted restore
-// retains the separate workspace gate across restart.
-func (s *Store) FinishWorkspaceRestore(ctx context.Context, operation string, bindings map[string]api.SessionBinding) error {
-	err := closeTx(ctx, s.db, func(tx *sql.Tx) error {
-		var data []byte
-		if err := tx.QueryRowContext(ctx, "SELECT plan FROM workspace_restore WHERE operation=? AND incarnation=?", operation, s.incarnation).Scan(&data); err != nil {
+type workspaceCommit struct {
+	Bindings     map[string]json.RawMessage          `json:"bindings" required:"true"`
+	Destinations map[string]tmux.RecoveryDestination `json:"destinations" required:"true"`
+}
+
+func encodeWorkspaceCommit(bindings map[string]api.SessionBinding, destinations map[string]tmux.RecoveryDestination) ([]byte, error) {
+	bound := workspaceCommit{
+		Bindings:     make(map[string]json.RawMessage, len(bindings)),
+		Destinations: make(map[string]tmux.RecoveryDestination, len(destinations)),
+	}
+	for source, binding := range bindings {
+		body, err := api.EncodeSessionBinding(binding)
+		if err != nil {
+			return nil, err
+		}
+		bound.Bindings[source] = body
+	}
+	for source, to := range destinations {
+		if !to.Valid() {
+			return nil, ErrBinding
+		}
+		bound.Destinations[source] = to
+	}
+	return api.EncodeJSON(bound)
+}
+
+// Commit verified shell bindings and inert reservations together.
+func (s *Store) FinishWorkspaceRestore(ctx context.Context, operation string, bindings map[string]api.SessionBinding, destinations map[string]tmux.RecoveryDestination) error {
+	actual, err := encodeWorkspaceCommit(bindings, destinations)
+	if err != nil {
+		return err
+	}
+	err = closeTx(ctx, s.db, func(tx *sql.Tx) error {
+		var encoded, prepared []byte
+		if err := tx.QueryRowContext(ctx, "SELECT plan,bindings FROM workspace_restore WHERE operation=? AND incarnation=?", operation, s.incarnation).Scan(&encoded, &prepared); err != nil {
 			return err
 		}
-		source := map[string]api.InstanceID{}
-		if err := json.Unmarshal(data, &source); err != nil {
+		if !bytes.Equal(actual, prepared) {
+			return ErrBinding
+		}
+		var plan map[string]sessions.WorkspacePanePlan
+		if err := strictjson.Decode(encoded, &plan); err != nil {
 			return err
 		}
-		remaining := len(bindings)
-		for token, id := range source {
-			if id == "" {
+		left := len(bindings) + len(destinations)
+		for source, entry := range plan {
+			if entry.Instance == "" {
 				continue
 			}
-			b, ok := bindings[token]
-			if !ok {
-				return ErrFamilyPending
-			}
-			priorSession, _, _ := strings.Cut(token, "/") // previously committed single-pane plans used a bare session token.
-			switch v := b.(type) {
-			case api.OwnedBinding:
-				if v.Session == priorSession {
-					return ErrFamilyChanged
-				}
-			case api.ImportedBinding:
-				if v.Session == priorSession {
-					return ErrFamilyChanged
-				}
-			default:
-				return ErrFamilyChanged
-			}
-			data, err := api.EncodeSessionBinding(b)
+			slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+" WHERE instance=?", entry.Instance))
 			if err != nil {
 				return err
 			}
-			res, err := tx.ExecContext(ctx, "UPDATE instance SET phase='ended',exit_proof=? WHERE id=? AND phase='active'", "workspace_source_exited/"+operation, id)
-			if err != nil {
+			session, pane, ok := strings.Cut(source, "/")
+			if slot.Close.Valid() || !ok || pane != slot.Intent.Pane || !strings.HasPrefix(session, slot.Intent.Server+".") {
+				return ErrBinding
+			}
+			if err := changedRecoverySession(tx.ExecContext(ctx, `UPDATE instance SET phase='ended',exit_proof=coalesce(exit_proof,?)
+				WHERE id=? AND phase IN ('active','ended')`, "workspace_source_exited/"+operation, entry.Instance)); err != nil {
 				return err
 			}
-			n, err := res.RowsAffected()
-			if err != nil {
+			if err := s.bindWorkspacePane(ctx, tx, source, entry, slot, bindings, destinations); err != nil {
 				return err
 			}
-			if n != 1 {
-				return ErrFamilyChanged
-			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO instance(id,phase,binding,profile,name,group_name,workspace) SELECT ?,'active',?,profile,name,group_name,workspace FROM instance WHERE id=?`, api.NewUUID(), data, id)
-			if err != nil {
-				return err
-			}
-			remaining--
+			left--
 		}
-		if remaining != 0 {
-			return ErrFamilyChanged
+		if left != 0 {
+			return ErrBinding
 		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM workspace_restore WHERE operation=? AND incarnation=?", operation, s.incarnation)
 		return err
@@ -190,60 +185,86 @@ func (s *Store) FinishWorkspaceRestore(ctx context.Context, operation string, bi
 	return err
 }
 
-// A failed preflight is known not to have launched a workspace or worker.
-// The caller must retain the permit after the durable attempted checkpoint.
-func (s *Store) CancelWorkspaceRestore(ctx context.Context, operation string) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM workspace_restore WHERE operation=? AND incarnation=?", operation, s.incarnation)
-	return err
-}
-
-// PrepareWorkspaceCommit saves independently verifiable bindings and the
-// successor checkpoint before the external checkpoint file is replaced.
-func (s *Store) PrepareWorkspaceCommit(ctx context.Context, operation string, bindings map[string]api.SessionBinding, checkpoint []byte) error {
-	bound := map[string]json.RawMessage{}
-	for source, b := range bindings {
-		raw, err := api.EncodeSessionBinding(b)
+func (s *Store) bindWorkspacePane(ctx context.Context, tx *sql.Tx, source string, entry sessions.WorkspacePanePlan, slot recoverySession, bindings map[string]api.SessionBinding, destinations map[string]tmux.RecoveryDestination) error {
+	if entry.Reservation != "" {
+		to, ok := destinations[source]
+		if !ok || to.Nonce != entry.Reservation || slot.Intent.Kind == "shell" {
+			return ErrBinding
+		}
+		server := strings.TrimSuffix(to.Server.SessionToken("$0"), ".0")
+		if server == slot.Intent.Server {
+			return ErrBinding
+		}
+		data, err := api.EncodeJSON(to)
 		if err != nil {
 			return err
 		}
-		bound[source] = raw
+		return changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET server=?,pane=?,destination=?,
+			revision=revision+1,observation_revision=observation_revision+1,live_executor='' WHERE id=? AND revision=? AND close_id IS NULL`,
+			server, to.Pane, string(data), slot.SessionID, slot.Revision))
 	}
-	raw, err := api.EncodeJSON(bound)
+	b := bindings[source]
+	var server, pane string
+	switch target := b.(type) {
+	case api.OwnedBinding:
+		server, pane = target.Server, target.Pane
+	case api.ImportedBinding:
+		server, pane = target.Server, target.Pane
+	}
+	if server == "" || server == slot.Intent.Server || slot.Intent.Kind != "shell" {
+		return ErrBinding
+	}
+	data, err := api.EncodeSessionBinding(b)
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE workspace_restore SET bindings=?,checkpoint=? WHERE operation=? AND incarnation=? AND (bindings IS NULL OR (bindings=? AND checkpoint=?))`, raw, checkpoint, operation, s.incarnation, raw, checkpoint)
-	if err != nil {
+	id := api.InstanceID(api.NewUUID())
+	if _, err := tx.ExecContext(ctx, `INSERT INTO instance(id,phase,binding,profile,name,group_name,workspace)
+		SELECT ?,'active',?,profile,name,group_name,workspace FROM instance WHERE id=?`, id, data, slot.Instance); err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err == nil && n != 1 {
-		return ErrCloseConflict
+	if err := bindRecoveryInstance(ctx, tx, slot, id); err != nil {
+		return err
 	}
+	return changedRecoverySession(tx.ExecContext(ctx, `UPDATE recovery_session SET server=?,pane=?,destination='',live_executor=?,live_surface='shell' WHERE id=?`,
+		server, pane, s.executor, slot.SessionID))
+}
+
+func (s *Store) CancelWorkspaceRestore(ctx context.Context, operation string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM workspace_restore WHERE operation=? AND incarnation=? AND bindings IS NULL", operation, s.incarnation)
 	return err
 }
 
-func (s *Store) PendingWorkspaceCommit(ctx context.Context) (string, map[string]api.SessionBinding, []byte, error) {
+func (s *Store) PrepareWorkspaceCommit(ctx context.Context, operation string, bindings map[string]api.SessionBinding, destinations map[string]tmux.RecoveryDestination, checkpoint []byte) error {
+	body, err := encodeWorkspaceCommit(bindings, destinations)
+	if err != nil {
+		return err
+	}
+	return changedRecoverySession(s.db.ExecContext(ctx, `UPDATE workspace_restore SET bindings=?,checkpoint=?
+		WHERE operation=? AND incarnation=? AND (bindings IS NULL OR (bindings=? AND checkpoint=?))`, body, checkpoint, operation, s.incarnation, body, checkpoint))
+}
+
+func (s *Store) PendingWorkspaceCommit(ctx context.Context) (string, map[string]api.SessionBinding, map[string]tmux.RecoveryDestination, []byte, error) {
 	var op string
 	var raw, checkpoint []byte
 	err := s.db.QueryRowContext(ctx, "SELECT operation,bindings,checkpoint FROM workspace_restore WHERE singleton=1 AND incarnation=?", s.incarnation).Scan(&op, &raw, &checkpoint)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil, nil, nil
+		return "", nil, nil, nil, nil
 	}
 	if err != nil || len(raw) == 0 {
-		return op, nil, nil, err
+		return op, nil, nil, nil, err
 	}
-	var bound map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &bound); err != nil {
-		return op, nil, nil, err
+	var prepared workspaceCommit
+	if err := strictjson.Decode(raw, &prepared); err != nil {
+		return op, nil, nil, nil, err
 	}
-	result := map[string]api.SessionBinding{}
-	for key, encoded := range bound {
+	bindings := make(map[string]api.SessionBinding, len(prepared.Bindings))
+	for key, encoded := range prepared.Bindings {
 		b, err := api.DecodeSessionBinding(encoded)
 		if err != nil {
-			return op, nil, nil, err
+			return op, nil, nil, nil, err
 		}
-		result[key] = b
+		bindings[key] = b
 	}
-	return op, result, checkpoint, nil
+	return op, bindings, prepared.Destinations, checkpoint, nil
 }

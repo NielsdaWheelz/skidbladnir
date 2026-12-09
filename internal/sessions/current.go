@@ -26,7 +26,7 @@ const (
 )
 
 type CurrentSource interface {
-	// ReadCurrent returns one consistent revision and its active rows. No
+	// ReadCurrent returns one consistent revision and its recovery slots. No
 	// provider or terminal probes run inside this read.
 	ReadCurrent(context.Context) (uint64, []api.CurrentRow, error)
 	// WatchCurrent atomically samples the revision and its change signal.
@@ -131,15 +131,21 @@ func (s *CurrentService) Snapshot(ctx context.Context, enrollment, cursor string
 	s.mu.Unlock()
 	rows = slices.Clone(rows)
 	slices.SortFunc(rows, func(a, b api.CurrentRow) int {
-		return compareCurrentRow(a, string(b.Target.Address.Instance))
+		return compareCurrentRow(a, string(b.Slot.SessionID))
 	})
 	for i, row := range rows {
-		if !row.Target.Valid() || row.Target.Address.Enrollment != enrollment ||
-			i > 0 && row.Target.Address.Instance == rows[i-1].Target.Address.Instance {
+		if !row.Valid() || i > 0 && row.Slot.SessionID == rows[i-1].Slot.SessionID {
 			return api.CurrentPage{}, errors.New("invalid projected current row")
 		}
-		if agent, ok := agents[row.Target.Binding]; ok {
-			if _, managed := row.Target.Binding.(api.ManagedBinding); managed {
+		target := row.State.Target
+		if target == nil {
+			continue
+		}
+		if target.Address.Enrollment != enrollment {
+			return api.CurrentPage{}, errors.New("invalid projected current authority")
+		}
+		if agent, ok := agents[target.Binding]; ok {
+			if _, managed := target.Binding.(api.ManagedBinding); managed {
 				rows[i].ManagedAgent = &agent
 			} else {
 				rows[i].Display = currentNativeDisplay(row.Display, agent)
@@ -183,7 +189,7 @@ func currentNativeDisplay(display *api.Session, agent api.Agent) *api.Session {
 }
 
 func compareCurrentRow(row api.CurrentRow, id string) int {
-	return cmp.Compare(string(row.Target.Address.Instance), id)
+	return cmp.Compare(string(row.Slot.SessionID), id)
 }
 
 func (s currentSnapshot) page(key string, start int) (api.CurrentPage, error) {
@@ -207,7 +213,7 @@ func (s currentSnapshot) page(key string, start int) (api.CurrentPage, error) {
 		page.Rows = append(page.Rows, s.rows[end])
 	}
 	if start+len(page.Rows) < len(s.rows) {
-		page.Next = key + "." + string(page.Rows[len(page.Rows)-1].Target.Address.Instance)
+		page.Next = key + "." + string(page.Rows[len(page.Rows)-1].Slot.SessionID)
 	}
 	return page, nil
 }

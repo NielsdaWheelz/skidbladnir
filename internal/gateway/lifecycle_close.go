@@ -25,7 +25,7 @@ func (g *Gateway) registerLifecycleClose(host context.Context) {
 	g.registerReparent()
 	g.routes.HandleFunc("GET /v2/closes/{op}", g.lifecycleClose)
 	g.routes.HandleFunc("PUT /v2/closes/{op}", g.lifecycleClose)
-	g.routes.Handle("GET /v2/instances/{instance}/family", endpoint{HandlerFunc: g.lifecycleFamily, query: true})
+	g.routes.Handle("GET /v2/family", endpoint{HandlerFunc: g.lifecycleFamily, query: true})
 	g.routes.Handle("GET /v2/plans/{plan}", endpoint{HandlerFunc: g.lifecyclePlan, query: true})
 	g.routes.Handle("GET /v2/plans/{plan}/participants/{instance}", endpoint{HandlerFunc: g.lifecycleParticipant, query: true})
 	g.routes.HandleFunc("PUT /v2/plans/{plan}/participants/{instance}", g.lifecycleParticipant)
@@ -105,19 +105,15 @@ func (g *Gateway) lifecycleClose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) lifecycleFamily(w http.ResponseWriter, r *http.Request) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	values := query["target"]
-	if err != nil || len(query) != 1 || len(values) != 1 {
+	slot, ok := lifecycleQuery[api.SessionAddress](w, r)
+	if !ok {
+		return
+	}
+	if !slot.Valid() || g.closes == nil {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	ref, err := api.DecodeLifecycleReference(values[0])
-	target, ok := ref.(api.LiveTarget)
-	if err != nil || !ok || string(target.Address.Instance) != r.PathValue("instance") {
-		writeError(w, errorInvalidRequest)
-		return
-	}
-	result, err := g.closes.Family(r.Context(), target)
+	result, err := g.closes.Family(r.Context(), slot)
 	replyLifecycle(w, result, err)
 }
 

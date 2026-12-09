@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	attachmentExitLimit = 2 * time.Second
-	maximumControlBytes = 32 * 1024
+	attachmentExitLimit     = 2 * time.Second
+	maximumControlBytes     = 32 * 1024
+	RetainedBasePaneVersion = "3.8-skid1"
 )
 
 var (
@@ -30,9 +31,10 @@ var (
 )
 
 type Attachment struct {
-	workspace  Client
-	target     PaneTarget
-	generation string
+	workspace           Client
+	target              PaneTarget
+	generation          string
+	clipboardForwarding bool
 
 	pty         *os.File
 	controls    *os.File
@@ -52,7 +54,7 @@ func (client Client) AttachPane(lifetime, startup context.Context, workspace Pan
 		renderer, target = client.rawServer(), owner.shellTarget()
 		target.ProcessID = owner.ShellPID
 	}
-	args, err := renderer.paneAttachArguments(startup, target, touch)
+	args, clipboard, err := renderer.paneAttachArguments(startup, target, touch)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +76,7 @@ func (client Client) AttachPane(lifetime, startup context.Context, workspace Pan
 		return nil, fmt.Errorf("start tmux pane client: %w", err)
 	}
 	attachment := &Attachment{
-		workspace: client, target: workspace, generation: target.Generation,
+		workspace: client, target: workspace, generation: target.Generation, clipboardForwarding: clipboard,
 		pty: terminalPTY, controls: control, control: bufio.NewReaderSize(control, maximumControlBytes),
 		command: command, processDone: make(chan struct{}),
 	}
@@ -126,53 +128,75 @@ func (client Client) AttachPane(lifetime, startup context.Context, workspace Pan
 	return nil, err
 }
 
+func (attachment *Attachment) ClipboardForwarding() bool { return attachment.clipboardForwarding }
+
+type paneSpawnInfo struct {
+	window, serial, version string
+}
+
 // Pair the server's spawn serial with its pane pid before consulting the
 // kernel birth. Once sampled, only this serial may authorize the queued act.
-func (client Client) paneSpawn(ctx context.Context, target PaneTarget) (window, serial string, err error) {
-	fields := inventoryFields("window_id", "pane_id", "pane_pid", "pane_spawn_serial", "session_name")
+func (client Client) paneSpawn(ctx context.Context, target PaneTarget) (paneSpawnInfo, error) {
+	fields := inventoryFields("window_id", "pane_id", "pane_pid", "pane_spawn_serial", "session_name", "version")
 	server, data, err := client.batch(ctx, commandText("display-message", "-p", "-t", target.PaneID, fields))
 	if err != nil {
-		return "", "", err
+		return paneSpawnInfo{}, err
 	}
 	if server != target.Server || len(data) == 0 {
-		return "", "", ErrTargetChanged
+		return paneSpawnInfo{}, ErrTargetChanged
 	}
-	f, rest, err := parseInventoryFields(data, 5, "pane_attachment")
+	f, rest, err := parseInventoryFields(data, 6, "pane_attachment")
 	if err != nil {
-		return "", "", err
+		return paneSpawnInfo{}, err
 	}
 	pid, pidErr := strconv.Atoi(f[2])
 	if len(rest) != 0 || !ValidID(f[0], '@') || f[1] != target.PaneID || pidErr != nil || pid < 1 {
-		return "", "", ErrTargetChanged
+		return paneSpawnInfo{}, ErrTargetChanged
 	}
 	if target.Generation != "" && f[4] != target.Generation || target.ProcessID != 0 && pid != target.ProcessID {
-		return "", "", ErrTargetChanged
+		return paneSpawnInfo{}, ErrTargetChanged
 	}
 	if !target.originalProcess() {
-		return "", "", ErrTargetChanged
+		return paneSpawnInfo{}, ErrTargetChanged
 	}
 	if f[3] != "" && !positivePattern.MatchString(f[3]) {
-		return "", "", WorkspaceProtocolInvalid
+		return paneSpawnInfo{}, WorkspaceProtocolInvalid
 	}
-	return f[0], f[3], nil
+	return paneSpawnInfo{window: f[0], serial: f[3], version: f[5]}, nil
 }
 
-func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget, touch bool) ([]string, error) {
-	window, serial, err := client.paneSpawn(ctx, target)
+func (client Client) paneAttachArguments(ctx context.Context, target PaneTarget, touch bool) ([]string, bool, error) {
+	spawn, err := client.paneSpawn(ctx, target)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if serial == "" {
-		// Probe the guarded command even when its format is absent. Zero cannot bind.
-		serial = "0"
+	if spawn.serial == "" {
+		return nil, false, ErrAttachmentCapabilityMissing
 	}
-	binding := target.SessionID + ":" + window + "." + target.PaneID
+	// Both callers already admit the workspace service and exact renderer.
+	// The renderer's version was observed in that pane's guarded server batch.
+	// All supported versions use the same guarded pane-client/1 protocol.
+	var clipboard bool
+	switch spawn.version {
+	case PinnedVersion, "3.8-skid3":
+		clipboard = !touch
+	case RetainedBasePaneVersion:
+	default:
+		return nil, false, ErrAttachmentCapabilityMissing
+	}
+	binding := target.SessionID + ":" + spawn.window + "." + target.PaneID
 	epoch := strings.Join([]string{target.Server.PID, target.Server.StartTime, target.Server.Epoch}, "|")
-	features, mode := "RGB,clipboard", "-W"
-	if touch {
-		features, mode = "RGB", "-T"
+	features := "RGB"
+	if clipboard {
+		features = "RGB,clipboard"
 	}
-	return []string{features, "attach-pane", "-t", binding, "-s", serial, "-e", epoch, mode}, nil
+	args := []string{features, "attach-pane", "-t", binding, "-s", spawn.serial, "-e", epoch}
+	if touch {
+		args = append(args, "-T")
+	} else if clipboard {
+		args = append(args, "-W")
+	}
+	return args, clipboard, nil
 }
 
 func (attachment *Attachment) readControl() (terminal.PaneControl, error) {

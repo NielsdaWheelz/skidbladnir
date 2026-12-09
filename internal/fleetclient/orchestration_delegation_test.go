@@ -82,6 +82,11 @@ func TestManagedDelegationUsesScopedCaller(t *testing.T) {
 					}
 				}
 				path := r.URL.Path
+				if strings.HasPrefix(path, "/v2/") &&
+					(r.Header.Get(api.CurrentProtocolHeader) != api.CurrentProtocol ||
+						r.Header.Get(api.ManagedOrchestrationHeader) != api.ManagedOrchestrationProtocol) {
+					t.Error("request omitted a negotiated protocol")
+				}
 				if strings.HasPrefix(path, "/v2/orchestration/callers/") {
 					path = "/callers"
 				}
@@ -102,7 +107,7 @@ func TestManagedDelegationUsesScopedCaller(t *testing.T) {
 					encode(api.LaunchHostCapabilities{HostCapabilities: api.HostCapabilities{
 						Host: address.Host, Enrollment: address.Enrollment, StoreIncarnation: key.Incarnation,
 						Protocol: api.LifecycleProtocol, ManagedOrchestration: api.ManagedOrchestrationProtocol,
-					}})
+					}, CurrentProtocol: api.CurrentProtocol})
 				case "POST /v1/review-pages":
 					var in api.ReviewPageRequest
 					if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Conversation == nil || *in.Conversation != address.Conversation ||

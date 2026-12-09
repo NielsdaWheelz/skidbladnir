@@ -13,6 +13,14 @@ import (
 
 func frozenFamily(ctx context.Context, old fleet.PredecessorAuthority, store *lifecycle.Store, generation string, targets map[api.SessionBinding]api.LiveTarget, ledger sessions.PredecessorFamily, manager *sessions.Manager) (api.PredecessorSnapshot, error) {
 	snapshot := api.PredecessorSnapshot{Fleet: old.Local.FleetID, Capabilities: store.Capabilities(), Generation: generation, Ledger: ledger.SHA256}
+	_, rows, err := store.ReadLiveRows(ctx)
+	if err != nil {
+		return snapshot, err
+	}
+	slots := make(map[api.LiveTarget]api.RecoverySessionID, len(rows))
+	for _, row := range rows {
+		slots[row.Target] = row.SessionID
+	}
 	remotes := map[string]bool{}
 	add := func(ref api.SessionRef) {
 		if ref.Machine != old.Local.Machine {
@@ -28,6 +36,10 @@ func frozenFamily(ctx context.Context, old fleet.PredecessorAuthority, store *li
 		}
 	}
 	for _, t := range targets {
+		slot := slots[t]
+		if !slot.Valid() {
+			return snapshot, lifecycle.ErrFamilyChanged
+		}
 		var ref api.SessionRef
 		if b, ok := t.Binding.(api.ManagedBinding); ok {
 			ref = api.SessionRef{Machine: old.Local.Machine, ConversationID: b.Conversation}
@@ -49,7 +61,7 @@ func frozenFamily(ctx context.Context, old fleet.PredecessorAuthority, store *li
 		for _, c := range node.Children {
 			add(c.Child)
 		}
-		snapshot.Nodes = append(snapshot.Nodes, api.PredecessorNode{Node: node, Live: t})
+		snapshot.Nodes = append(snapshot.Nodes, api.PredecessorNode{Node: node, Live: t, SessionID: slot})
 	}
 	sort.Slice(snapshot.Nodes, func(i, j int) bool {
 		return snapshot.Nodes[i].Live.Address.Instance < snapshot.Nodes[j].Live.Address.Instance

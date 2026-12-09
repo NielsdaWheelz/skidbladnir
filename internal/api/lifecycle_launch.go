@@ -42,12 +42,25 @@ type ExactResumeCreate struct {
 	RunAs    *LaunchAuthority `json:"runAs,omitempty"`
 }
 
-func (ShellCreate) createCommand()       {}
-func (ShellFromCreate) createCommand()   {}
-func (AsideCreate) createCommand()       {}
-func (AgentCreate) createCommand()       {}
-func (ResumeCreate) createCommand()      {}
-func (ExactResumeCreate) createCommand() {}
+// ResolveRecoveryCreate selects a conversation. The slot, not the request,
+// supplies account, launch settings, and destination.
+type ResolveRecoveryCreate struct {
+	SessionID        RecoverySessionID `json:"sessionId" required:"true"`
+	ExpectedRevision int64             `json:"expectedRevision" required:"true"`
+	Saved            SavedAddress      `json:"saved" required:"true"`
+}
+
+func (c ResolveRecoveryCreate) Valid() bool {
+	return c.SessionID.Valid() && c.ExpectedRevision > 0 && c.Saved.Valid()
+}
+
+func (ShellCreate) createCommand()           {}
+func (ShellFromCreate) createCommand()       {}
+func (AsideCreate) createCommand()           {}
+func (AgentCreate) createCommand()           {}
+func (ResumeCreate) createCommand()          {}
+func (ExactResumeCreate) createCommand()     {}
+func (ResolveRecoveryCreate) createCommand() {}
 
 func DecodeCreateCommand(data []byte) (CreateCommand, error) {
 	var tagged lifecycleVariant
@@ -88,6 +101,15 @@ func DecodeCreateCommand(data []byte) (CreateCommand, error) {
 		var command ExactResumeCreate
 		err := strictjson.Decode(tagged.Value, &command)
 		return command, err
+	case "resolve_recovery":
+		var command ResolveRecoveryCreate
+		if err := strictjson.Decode(tagged.Value, &command); err != nil {
+			return nil, err
+		}
+		if !command.Valid() {
+			return nil, errLaunchSelection
+		}
+		return command, nil
 	default:
 		return nil, errors.New("invalid create command")
 	}
@@ -118,6 +140,11 @@ func EncodeCreateCommand(command CreateCommand) ([]byte, error) {
 		return encodeLifecycleVariant("resume", lifecycleResumeCreate{Saved: c.Saved, Options: options, Placement: c.Placement})
 	case ExactResumeCreate:
 		return encodeLifecycleVariant("resume_exact", c)
+	case ResolveRecoveryCreate:
+		if !c.Valid() {
+			return nil, errLaunchSelection
+		}
+		return encodeLifecycleVariant("resolve_recovery", c)
 	default:
 		return nil, errors.New("invalid create command")
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,6 +19,56 @@ type savedOpenRead struct {
 	picker  *conversationPicker
 	writer  *fleetclient.Row
 	problem string
+}
+
+func (m *model) openRecoveryChoice(row browserRow) tea.Cmd {
+	i := m.peerIndex(row.key.scope.machine)
+	if row.recovery == nil || row.recovery.State.Kind != "choose" || row.recovery.Scope == nil || i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil {
+		return nil
+	}
+	m.savedBrowser.recovery = &recoveryChoice{row.recovery.Slot, row.key.scope, *m.peers[i].LifecycleAuthority}
+	return m.openScopedHistory("recent", false, row.key.scope)
+}
+
+type recoverySubmitted struct {
+	host, message string
+	err           error
+}
+
+func (m *model) submitRecovery(choice recoveryChoice, c *api.ReviewConversation) tea.Cmd {
+	i := m.peerIndex(choice.scope.machine)
+	if i < 0 || !m.peers[i].OK || m.peers[i].LifecycleAuthority == nil || *m.peers[i].LifecycleAuthority != choice.authority ||
+		!slices.ContainsFunc(m.peers[i].Pending, func(r api.CurrentRow) bool {
+			return r.Slot == choice.slot && (c == nil || r.State.Kind == "choose" && c.MatchesAccount(choice.scope.provider, choice.scope.account))
+		}) {
+		m.fail("recovery changed · select the session again")
+		return nil
+	}
+	key := api.OperationKey{Incarnation: choice.authority.StoreIncarnation, ID: api.NewUUID()}
+	m.fold = fold{}
+	var back tea.Cmd
+	if m.view.kind == viewResume {
+		back = m.leaveSavedBrowser()
+	}
+	m.receipt("checking recovery…")
+	client := m.client
+	ctx := m.ctx
+	return tea.Batch(back, func() tea.Msg {
+		bounded, cancel := context.WithTimeout(ctx, fleetclient.Timeout)
+		defer cancel()
+		result := recoverySubmitted{host: choice.scope.machine}
+		if c == nil {
+			r, err := client.DiscardRecovery(bounded, choice.authority, key, choice.slot)
+			result.message, result.err = r.Reason, err
+		} else {
+			r, err := client.ResolveRecovery(bounded, choice.authority, key, choice.slot, *c)
+			result.message, result.err = r.Reason, err
+			if r.Phase == api.LaunchOpened {
+				result.message = "conversation reopened"
+			}
+		}
+		return result
+	})
 }
 
 func (m *model) checkSavedWriter(p *conversationPicker) tea.Cmd {
@@ -144,7 +195,7 @@ type savedLiveRead struct {
 }
 
 func (m *model) savedVisibility(row *browserRow) tea.Cmd {
-	if row == nil {
+	if m.savedBrowser.recovery != nil || row == nil {
 		return nil
 	}
 	if row.saved != nil {
@@ -262,6 +313,16 @@ func (m *model) updateSavedBrowser(msg tea.Msg) (tea.Cmd, bool) {
 			} else {
 				r.view.accept(r)
 			}
+		}
+		return nil, true
+	case recoverySubmitted:
+		if r.err != nil {
+			m.fail(reviewError(r.err))
+		} else {
+			m.receipt(strings.ReplaceAll(r.message, "_", " "))
+		}
+		if i := m.peerIndex(r.host); i >= 0 {
+			return m.refreshInventory(i, true), true
 		}
 		return nil, true
 	case savedOpenRead:

@@ -3,9 +3,62 @@ package lifecycle
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
+
+type releasedCodexWriter struct {
+	instance     api.InstanceID
+	binding      []byte
+	exit         string
+	conversation api.AgentConversation
+	native       string
+}
+
+func (s LaunchService) releasedCodexWriter(ctx context.Context, id api.InstanceID, conversation api.AgentConversation, native string) (*releasedCodexWriter, error) {
+	var raw []byte
+	err := s.Store.db.QueryRowContext(ctx, `SELECT i.binding FROM instance i JOIN writer_claim w ON w.instance=i.id
+		WHERE i.id=? AND i.kind='owned' AND i.phase IN ('active','ended') AND w.provider='codex'
+		  AND w.account=? AND w.conversation=? AND w.native_thread=?`, id, conversation.Account, conversation.Thread, native).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	binding, err := api.DecodeSessionBinding(raw)
+	owned, ok := binding.(api.OwnedBinding)
+	if err != nil || !ok {
+		return nil, ErrBinding
+	}
+	if !s.Runtime.ReleasedCodexWriter(ctx, owned, conversation, native) {
+		return nil, nil
+	}
+	return &releasedCodexWriter{instance: id, binding: raw, exit: sessions.NativeOwnerWriterExitProof(owned), conversation: conversation, native: native}, nil
+}
+
+// Transfer only the exact claim we proved dead. The caller inserts the
+// successor claim in this same transaction, before any runtime dispatch.
+func (r releasedCodexWriter) retire(ctx context.Context, tx *sql.Tx) error {
+	if err := checkUnfenced(ctx, tx, r.instance); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM writer_claim
+		WHERE instance=? AND provider='codex' AND account=? AND conversation=? AND native_thread=?
+		  AND EXISTS(SELECT 1 FROM instance WHERE id=writer_claim.instance AND binding=? AND phase IN ('active','ended'))
+		  AND NOT EXISTS(SELECT 1 FROM operation WHERE instance=writer_claim.instance AND kind='close' AND phase IN ('closing','unresolved','partial'))`,
+		r.instance, r.conversation.Account, r.conversation.Thread, r.native, r.binding)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(err, ErrWriterClaim)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE instance SET phase='ended',exit_proof=coalesce(exit_proof,?) WHERE id=?`, r.exit, r.instance)
+	return err
+}
 
 // Writer returns the current claim's provider coordinates. The worker owner
 // still verifies the process, socket and epoch before admitting a live visit.

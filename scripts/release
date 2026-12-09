@@ -80,17 +80,25 @@ git -C "$source_dir" checkout --quiet --detach "$sha"
 mkdir -m 0700 "$assets"
 
 for platform in linux-amd64 darwin-arm64; do
+  receiver_pin="$source_dir/deployment/providers/codex-receiver-$platform.sha256"
+  if ! { [[ -f "$receiver_pin" && ! -L "$receiver_pin" && "$(wc -c <"$receiver_pin")" -eq 65 ]] &&
+    IFS= read -r receiver_digest <"$receiver_pin" && [[ "$receiver_digest" =~ ^[a-f0-9]{64}$ ]]; }; then
+    refuse "Release requires the qualified Codex receiver digest for $platform"
+  fi
+done
+for platform in linux-amd64 darwin-arm64; do
   root="$staging/$platform"
   install -d -m 0755 "$root/providers"
+  install -m 0644 "$source_dir/deployment/providers/codex-receiver-$platform.sha256" "$root/providers/codex-receiver.sha256"
   "$repo_dir/scripts/build-host-binary" "$source_dir" "$tag" "$sha" "$platform" ./cmd/skidbladnir "$root/skidbladnir"
   jq -n --arg platform "$platform" --arg sha "$sha" --arg version "$tag" \
-    '{platform:$platform,sourceSha:$sha,version:$version}' >"$root/release-v3.json"
-  chmod 0644 "$root/release-v3.json"
+    '{platform:$platform,sourceSha:$sha,version:$version}' >"$root/release-v4.json"
+  chmod 0644 "$root/release-v4.json"
   install -m 0644 "$source_dir/deployment/providers/shell-init" \
     "$source_dir/deployment/providers/terminal-context-init" "$root/providers"
   install -m 0755 "$source_dir/deployment/providers/skid-agent-launch" "$root/providers"
   "$source_dir/scripts/build-managed-worker" "$source_dir" "$platform" "$root/managed"
-  members=(skidbladnir release-v3.json providers managed third-party-notices.txt)
+  members=(skidbladnir release-v4.json providers managed third-party-notices.txt)
   binaries=("$root/skidbladnir")
   if [[ "$platform" == darwin-arm64 ]]; then
     codesign --force --sign "$SKIDBLADNIR_MAC_SIGNING_IDENTITY" --timestamp=none --options runtime \

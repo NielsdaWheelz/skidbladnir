@@ -39,6 +39,7 @@ import (
 	"os"
 	"strconv"
 	"syscall"
+	"time"
 )
 
 func SameMappedImage(pid PID, file os.FileInfo) bool {
@@ -52,4 +53,10 @@ func accountProcessStart(pid PID) (StartIdentity, error) {
 		return "", classifyDarwinError(syscall.Errno(rc), "observe account process")
 	}
 	return StartIdentity(strconv.FormatUint(uint64(start), 10)), nil
+}
+
+// PublishedDuringBirth rejects a PID registry entry left by an older process.
+func PublishedDuringBirth(start StartIdentity, updated time.Time) bool {
+	micros, err := strconv.ParseInt(string(start), 10, 64)
+	return err == nil && micros > 0 && updated.After(time.UnixMicro(micros)) && !updated.After(time.Now())
 }

@@ -1,6 +1,8 @@
 package sessionui
 
 import (
+	"slices"
+
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
@@ -24,6 +26,8 @@ func (l sessionLineage) relatedNode(ref api.SessionRef) *treeNode {
 
 func projectLineage(peers []fleetclient.Peer) sessionLineage {
 	l := sessionLineage{tree: make(map[api.SessionRef]*treeNode), former: make(map[api.SessionRef]*treeNode)}
+	stable := make(map[api.SessionAddress]*treeNode)
+	addresses := make(map[*treeNode]api.SessionAddress)
 	for _, peer := range peers {
 		l.incomplete = l.incomplete || !peer.OK
 		for _, s := range peer.Sessions {
@@ -34,6 +38,11 @@ func projectLineage(peers []fleetclient.Peer) sessionLineage {
 			node := &treeNode{row: peer.Row(s), heading: s.Group, queueRank: -1}
 			l.tree[id] = node
 			l.nodes = append(l.nodes, node)
+			if peer.OK && s.Family != nil && s.Slot != nil && len(s.LiveTargets) == 1 {
+				a := s.LiveTargets[0].Address
+				address := api.SessionAddress{Host: a.Host, Enrollment: a.Enrollment, SessionID: s.Slot.SessionID}
+				stable[address], addresses[node] = node, address
+			}
 		}
 	}
 	for _, node := range l.nodes {
@@ -50,7 +59,18 @@ func projectLineage(peers []fleetclient.Peer) sessionLineage {
 	}
 	var disputed map[api.SessionRef]bool
 	for _, node := range l.nodes {
-		s := node.row.Session
+		s := &node.row.Session
+		if s.Family != nil && s.Family.Parent != nil {
+			link := *s.Family.Parent
+			if parent := stable[link.Session]; parent != nil && node.row.Available &&
+				slices.Contains(parent.row.Session.Family.Children, api.FamilyLink{Session: addresses[node], Revision: link.Revision}) {
+				s.ParentUnresolved, s.Revision = false, link.Revision
+				ref := parent.row.Session.Ref.SessionRef()
+				s.Parent = &ref
+			} else {
+				s.Parent, s.Revision, s.ParentUnresolved = nil, "", true
+			}
+		}
 		switch {
 		case s.ParentUnresolved || s.Revision == "":
 			node.unresolved, l.incomplete = true, true

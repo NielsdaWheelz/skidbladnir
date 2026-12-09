@@ -21,6 +21,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -306,7 +307,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		return err
 	}
 	// Installed metadata keeps its stable path for diagnosis and recovery.
-	if err = os.Rename(filepath.Join(payload, "release-v3.json"), filepath.Join(payload, "release.json")); err != nil {
+	if err = os.Rename(filepath.Join(payload, "release-v4.json"), filepath.Join(payload, "release.json")); err != nil {
 		return err
 	}
 	// An empty installed version (nothing installed) is never newer.
@@ -344,6 +345,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}
 	var before tmux.ServerObservation
 	var present bool
+	var terminalSource terminalservice.Source
 	var restartConfig restartSettings
 	predecessor, err := i.needsPredecessorCheck(installed)
 	if err != nil {
@@ -360,12 +362,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		selection = &chosen
 		before, present = chosen.observed, chosen.process.PID != 0
 	} else {
-		before, present, err = i.inspectTerminal(ctx, runtimeChange)
+		before, terminalSource, err = i.inspectTerminal(ctx, runtimeChange)
 		if err != nil {
 			return err
 		}
+		present = terminalSource.Present()
 	}
 	lifecycleMigration := false
+	var recoveryUpgrade, recoveryFenced bool
+	handlePath := filepath.Join(i.dirs.Config, "machine-handle")
 	if _, statErr := os.Stat(filepath.Join(i.dirs.State, "fleet.json")); statErr == nil {
 		state, readErr := fleet.ReadLocal(i.dirs.State)
 		if readErr != nil || state.LifecycleGeneration == "" {
@@ -376,9 +381,20 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			if runtimeChange || *restartTerminals {
 				return &ActionRequired{errors.New("this upgrade must preserve the running terminal service; install without replacing the terminal runtime")}
 			}
+		} else {
+			authority, err := fleet.ReadRecoveryAuthority(i.dirs.State, handlePath)
+			if err != nil {
+				return &ActionRequired{err}
+			}
+			recoveryUpgrade, recoveryFenced = authority.Upgrade, authority.Fenced
+			if (recoveryUpgrade || recoveryFenced) && *restartTerminals {
+				return &ActionRequired{errors.New("convert session recovery with the existing terminal service before requesting a terminal restart")}
+			}
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return statErr
+	} else if err := fleet.CheckMissingFleet(handlePath); err != nil {
+		return &ActionRequired{err}
 	}
 	predecessor = predecessor || lifecycleMigration
 	generation, err := i.crossesManagedOrchestration(ctx, installed)
@@ -395,7 +411,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
-	if *restartTerminals || installed.Version != "" || predecessor || orchestrationCutover {
+	if *restartTerminals || installed.Version != "" || predecessor || orchestrationCutover || recoveryUpgrade || recoveryFenced {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
@@ -406,10 +422,32 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
+	var retainedBasePane bool
 	if !runtimeChange && !*restartTerminals {
-		if err = i.waitTerminal(ctx); err != nil {
+		var retained *retainedTerminal
+		if terminalSource.Present() {
+			switch {
+			case lifecycleMigration && installed.Version == "v0.40.2" && installed.SourceSHA == "75380f8092dba3994246003528853e1487107aaf":
+				retained = &retainedTerminal{source: terminalSource, version: tmux.RetainedBasePaneVersion}
+			case recoveryUpgrade || recoveryFenced:
+				retained = &retainedTerminal{source: terminalSource, version: "3.8-skid3"}
+			}
+		}
+		if retained != nil {
+			// The installed launch path is unchanged. Verify what it will
+			// execute next without retiring the exact server holding work now.
+			if err := requirePinnedTerminalClient(ctx, tmuxPath); err != nil {
+				return err
+			}
+		}
+		ready, err := i.waitTerminal(ctx, retained)
+		if err != nil {
 			return err
 		}
+		if (lifecycleMigration || recoveryUpgrade) && ready.source != terminalSource {
+			return tmux.WorkspaceSourceChanged
+		}
+		retainedBasePane = ready.version == tmux.RetainedBasePaneVersion
 	}
 	completed := ""
 	retry := fmt.Sprintf("bash install %s --source-sha %s", manifest.Version, manifest.SourceSHA)
@@ -426,7 +464,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}
 	completed = "gateway stopped"
 	var restartCheckpoint *sessions.RuntimeRestart
-	reopenGateway := installed.Version != ""
+	reopenGateway := installed.Version != "" && !recoveryFenced
 	defer func() {
 		if restartCheckpoint != nil {
 			result = cleanupError(result, restartCheckpoint.Close(), "checkpoint writer release failed")
@@ -467,7 +505,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
-	if reopenGateway || predecessor || orchestrationCutover || *restartTerminals {
+	if reopenGateway || predecessor || orchestrationCutover || recoveryUpgrade || recoveryFenced || *restartTerminals {
 		// Check again with intake stopped, including when only tmux will restart.
 		prepareCheckpoint := predecessor && !runtimeChange && !*restartTerminals
 		if retained, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, generation, prepareCheckpoint); err != nil {
@@ -479,12 +517,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
-	if !*restartTerminals && (reopenGateway || predecessor) {
+	if !*restartTerminals && (reopenGateway || predecessor || orchestrationCutover || recoveryUpgrade || recoveryFenced) {
 		// An admitted shell can still need its original router even across
 		// several updates before a worker becomes visible.
-		after, _, err := i.inspectTerminal(ctx, false)
+		after, currentSource, err := i.inspectTerminal(ctx, false)
 		if err != nil {
 			return err
+		}
+		if (lifecycleMigration || recoveryUpgrade) && currentSource != terminalSource {
+			return tmux.WorkspaceSourceChanged
 		}
 		if after.SessionCount != 0 {
 			client, err := terminalClient()
@@ -515,7 +556,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if runtimeChange || *restartTerminals {
 		if *restartTerminals {
 			capture, cancel := context.WithTimeout(ctx, 10*time.Second)
-			restartCheckpoint, err = sessions.PrepareRuntimeRestart(capture, restartConfig.config, before, present)
+			restartCheckpoint, err = i.prepareRuntimeRestart(capture, restartConfig.config, before, present, predecessor)
 			cancel()
 			if err != nil {
 				return err
@@ -530,15 +571,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			completed = "gateway and checkpointed terminal source stopped"
 		} else {
 			// The stopped gateway cannot repopulate the checkpoint after this read.
-			after, stillPresent, inspectErr := i.inspectTerminal(ctx, true)
+			after, drained, inspectErr := i.inspectTerminal(ctx, true)
 			if inspectErr != nil {
 				return inspectErr
 			}
-			if stillPresent != present || present && after.Identity != before.Identity {
+			if drained != terminalSource {
 				return errors.New("the drained tmux server lifetime changed; " + drainInstructions)
 			}
 			reopenGateway = false
-			if err = i.stopTerminal(ctx, terminal, after, stillPresent); err != nil {
+			if err = i.stopTerminal(ctx, terminal, after, drained.Present()); err != nil {
 				return fmt.Errorf("terminal service shutdown failed: %w", err)
 			}
 			completed = "gateway and drained terminal service stopped"
@@ -557,17 +598,22 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err = i.startService(ctx, terminal); err != nil {
 			return fmt.Errorf("terminal service startup failed: %w", err)
 		}
-		if err = i.waitTerminal(ctx); err != nil {
-			return fmt.Errorf("terminal service readiness failed: %w", err)
+		ready, readyErr := i.waitTerminal(ctx, nil)
+		if readyErr != nil {
+			return fmt.Errorf("terminal service readiness failed: %w", readyErr)
 		}
+		terminalSource = ready.source
 		completed = "terminal service replaced and ready; gateway stopped"
 	}
 
+	releaseRouter := filepath.Join(payload, "providers", "skid-agent-launch")
 	if lifecycleMigration {
 		// A stopped predecessor has no protocol for invalidating delayed
 		// admissions. Keep it offline on any uncertain conversion result.
 		reopenGateway = false
-		publishing, convertErr := i.convertSessionLifecycle(ctx, restartConfig.config)
+		config := restartConfig.config
+		config.LaunchRouter = releaseRouter
+		publishing, convertErr := i.convertSessionLifecycle(ctx, config, terminalSource)
 		if publishing {
 			completed = "session lifecycle authority publication started"
 		}
@@ -575,6 +621,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return &ActionRequired{fmt.Errorf("session lifecycle conversion needs attention: %w", convertErr)}
 		}
 		completed = "session lifecycle authority published · existing runtimes preserved"
+	}
+	if recoveryUpgrade || recoveryFenced {
+		publishing, convertErr := i.convertRecoverySessions(ctx, releaseRouter, terminalSource)
+		if publishing {
+			reopenGateway = false
+			completed = "session recovery authority publication started"
+		}
+		if convertErr != nil {
+			return &ActionRequired{fmt.Errorf("session recovery conversion needs attention: %w", convertErr)}
+		}
+		completed = "session recovery authority published"
 	}
 	if err = os.MkdirAll(dirs.Config, 0700); err != nil {
 		return err
@@ -654,6 +711,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	} else {
 		fmt.Fprintf(stdout, "updated gateway to %s; terminal service unchanged; gateway ready\n", manifest.Version)
 	}
+	if retainedBasePane {
+		fmt.Fprintln(stdout, "desktop clipboard forwarding is unavailable on the retained terminal server; it returns with the next terminal service start")
+	}
 	fmt.Fprintln(stdout, "local shells need no provider or tailscale login")
 	// The installer's PATH is the invoking shell's.
 	if !slices.Contains(filepath.SplitList(os.Getenv("PATH")), dirs.Bin) {
@@ -666,12 +726,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 // proves the contents; this proves the host can run them.
 func validate(ctx context.Context, payload, version, sourceSHA string) (releaseManifest, error) {
 	// Predecessor installers require one of these manifests before they stop services.
-	for _, predecessor := range []string{"release.json", "release-v2.json"} {
+	for _, predecessor := range []string{"release.json", "release-v2.json", "release-v3.json"} {
 		if _, err := os.Lstat(filepath.Join(payload, predecessor)); !errors.Is(err, os.ErrNotExist) {
 			return releaseManifest{}, errors.Join(errors.New("unexpected predecessor archive manifest"), err)
 		}
 	}
-	manifest, err := readManifest(filepath.Join(payload, "release-v3.json"))
+	manifest, err := readManifest(filepath.Join(payload, "release-v4.json"))
 	if err != nil {
 		return manifest, err
 	}
@@ -699,9 +759,14 @@ func validate(ctx context.Context, payload, version, sourceSHA string) (releaseM
 	if err != nil || string(output) != manifest.Version+" "+manifest.SourceSHA+"\n" {
 		return manifest, errors.New("release executable identity check failed")
 	}
-	router, err := os.Stat(filepath.Join(payload, "providers", "skid-agent-launch"))
-	if err != nil || !router.Mode().IsRegular() || router.Mode().Perm() != 0755 {
+	router := filepath.Join(payload, "providers", "skid-agent-launch")
+	info, err := os.Stat(router)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0755 {
 		return manifest, errors.New("release provider launcher is missing or not executable")
+	}
+	pin, err := os.Stat(filepath.Join(filepath.Dir(router), "codex-receiver.sha256"))
+	if err != nil || !pin.Mode().IsRegular() || pin.Mode().Perm() != 0644 || sessions.CodexReceiverPin(router) == "" {
+		return manifest, errors.New("signed release is missing its qualified Codex receiver digest")
 	}
 	worker := filepath.Join(payload, "managed", "bin", "skid-managed-worker")
 	if err := runtimeIdentity(ctx, worker, managedworker.ExecutionBackend, "--managed-execution"); err != nil {
@@ -780,7 +845,7 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 		return nil
 	}
 	// No route, service or file changes precede the drain and checkpoint proof.
-	before, present, err := i.inspectTerminal(ctx, true)
+	_, before, err := i.inspectTerminal(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -793,11 +858,11 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 		return fmt.Errorf("gateway shutdown failed; removal incomplete: %w", err)
 	}
 	completed = "gateway stopped"
-	after, stillPresent, err := i.inspectTerminal(ctx, true)
+	after, drained, err := i.inspectTerminal(ctx, true)
 	if err != nil {
 		return fmt.Errorf("gateway stopped; removal refused: %w", err)
 	}
-	if stillPresent != present || present && after.Identity != before.Identity {
+	if drained != before {
 		return errors.New("gateway stopped; the drained tmux server lifetime changed; " + drainInstructions)
 	}
 	tmuxPath, err := exec.LookPath("tmux")
@@ -805,7 +870,7 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 		return err
 	}
 	terminal := i.terminalService(tmuxPath)
-	if err = i.stopTerminal(ctx, terminal, after, stillPresent); err != nil {
+	if err = i.stopTerminal(ctx, terminal, after, drained.Present()); err != nil {
 		return fmt.Errorf("gateway stopped; terminal service shutdown failed; removal incomplete: %w", err)
 	}
 	completed = "gateway and drained terminal service stopped"

@@ -47,7 +47,7 @@ private fun nativeNotificationReference(encoded: String): LifecycleLiveTarget? =
 
 internal fun nativeNotificationTarget(encoded: String): SessionTarget? {
     val live = nativeNotificationReference(encoded) ?: return null
-    val pane = currentDisplay(LifecycleCurrentRow(live, "terminal")) ?: return null
+    val pane = currentDisplay(live, "terminal") ?: return null
     return SessionTarget(live.address.host, pane.copy(lifecycleTargets = listOf(live)))
 }
 

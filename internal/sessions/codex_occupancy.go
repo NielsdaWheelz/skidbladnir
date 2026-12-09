@@ -127,18 +127,12 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 			return ""
 		}
 	}
-	cache := &m.codexImages
-	cache.Lock()
-	for _, file := range cache.files {
-		if file.info != nil && os.SameFile(file.info, info) && file.info.ModTime() == info.ModTime() && file.info.Size() == info.Size() {
-			cache.Unlock()
-			if qualifier != path && file.digest != m.codexWriterDigest(ctx, qualifier, 0, "") {
-				return ""
-			}
-			return file.digest
+	if digest := m.cachedCodexImage(info); digest != "" {
+		if qualifier != path && digest != m.codexWriterDigest(ctx, qualifier, 0, "") {
+			return ""
 		}
+		return digest
 	}
-	cache.Unlock()
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
 		return ""
@@ -156,11 +150,24 @@ func (m *Manager) codexWriterDigest(ctx context.Context, path string, pid proces
 		pid != 0 && !processinfo.SameMappedImage(pid, current) || profilePackage != "" && !selectedCodexDaemonImage(profilePackage, path) {
 		return ""
 	}
+	cache := &m.codexImages
 	cache.Lock()
 	cache.files[cache.next].info, cache.files[cache.next].digest = info, digest
 	cache.next = (cache.next + 1) % len(cache.files)
 	cache.Unlock()
 	return digest
+}
+
+func (m *Manager) cachedCodexImage(info os.FileInfo) string {
+	cache := &m.codexImages
+	cache.Lock()
+	defer cache.Unlock()
+	for _, file := range cache.files {
+		if file.info != nil && os.SameFile(file.info, info) && file.info.ModTime() == info.ModTime() && file.info.Size() == info.Size() {
+			return file.digest
+		}
+	}
+	return ""
 }
 
 // A profile's native daemon updater owns this pin and its versioned receipt.

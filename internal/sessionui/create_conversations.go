@@ -24,6 +24,7 @@ type retainedSelection struct {
 // The worktree picker owns a new-session draft. A browser detail owns an
 // exact row key instead, including when that row disappears behind the fold.
 type conversationPicker struct {
+	recovery       *recoveryChoice
 	opening        string
 	draft          fold
 	scope          retainedScope

@@ -50,7 +50,11 @@ func ReadPredecessorAuthority(directory, handlePath string) (PredecessorAuthorit
 	}
 	if strings.TrimSuffix(string(a.handleBefore), "\n") != id {
 		var fence handleEnvelope
-		if err := strictjson.Decode(a.handleBefore, &fence); err != nil || fence.ID != id || fence.Minimum != LifecycleFormat ||
+		decodeErr := strictjson.Decode(a.handleBefore, &fence)
+		if decodeErr == nil && fence.Minimum == 2 && fence.ID == id && api.ValidUUID(fence.Conversion) {
+			return a, errors.New("finish the interrupted format-3 lifecycle conversion with its original installer before upgrading")
+		}
+		if decodeErr != nil || fence.ID != id || fence.Minimum != LifecycleFormat ||
 			!api.ValidUUID(fence.Conversion) || fence.Bootstrap != "" {
 			return a, errors.New("predecessor installation handle does not match a staged conversion")
 		}
@@ -72,23 +76,15 @@ func ReadPredecessorAuthority(directory, handlePath string) (PredecessorAuthorit
 	return a, nil
 }
 
-// Publish changes only the machine field, after installing the separate
-// downgrade fence. The caller must finish offline if any publication is uncertain.
-func (a PredecessorAuthority) Publish(generation string) error {
-	if !api.ValidUUID(generation) || a.PendingGeneration != "" && a.PendingGeneration != generation {
-		return errors.New("invalid lifecycle generation")
+// Publish seals the installation fence before converting the layout. The fleet
+// rename, after conversion, is the single publication of the new authority.
+// The owner holds the install, fleet and workspace locks throughout.
+func (a PredecessorAuthority) Publish(generation string, convertLayout func() error) error {
+	if !api.ValidUUID(generation) || a.PendingGeneration != "" && a.PendingGeneration != generation || convertLayout == nil {
+		return errors.New("invalid lifecycle publication")
 	}
-	for _, file := range []struct {
-		path string
-		want []byte
-	}{{a.fleetPath, a.fleetBefore}, {a.handlePath, a.handleBefore}} {
-		actual, err := privatefile.ReadAll(file.path)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(actual, file.want) {
-			return errors.New("predecessor authority changed during conversion")
-		}
+	if err := a.verifyPair(a.fleetBefore, a.handleBefore); err != nil {
+		return err
 	}
 	fence, err := api.EncodeJSON(handleEnvelope{ID: a.Local.Machine, Minimum: LifecycleFormat, Conversion: generation})
 	if err != nil {
@@ -106,17 +102,16 @@ func (a PredecessorAuthority) Publish(generation string) error {
 	if err := privatefile.WriteAuthority(a.handlePath, fence); err != nil {
 		return err
 	}
+	if err := convertLayout(); err != nil {
+		return err
+	}
+	if err := a.verifyPair(a.fleetBefore, fence); err != nil {
+		return err
+	}
 	if err := privatefile.WriteAuthority(a.fleetPath, published); err != nil {
 		return err
 	}
-	confirmed, err := privatefile.ReadAll(a.fleetPath)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(confirmed, published) {
-		return errors.New("published fleet authority did not reopen unchanged")
-	}
-	return nil
+	return a.verifyPair(published, fence)
 }
 
 // ActiveFormat checks the persistent installation fence without ever minting it.
@@ -154,13 +149,17 @@ func (a PredecessorAuthority) Backup(directory string) error {
 		}
 		return nil
 	}
+	return a.backupBytes(directory, a.handleBefore)
+}
+
+func (a PredecessorAuthority) backupBytes(directory string, handle []byte) error {
 	if err := os.Mkdir(directory, 0700); err != nil {
 		return err
 	}
 	for _, file := range []struct {
 		name string
 		data []byte
-	}{{"fleet.json", a.fleetBefore}, {"machine-handle", a.handleBefore}} {
+	}{{"fleet.json", a.fleetBefore}, {"machine-handle", handle}} {
 		path := filepath.Join(directory, file.name)
 		if err := privatefile.WriteAuthority(path, file.data); err != nil {
 			return err
@@ -173,5 +172,7 @@ func (a PredecessorAuthority) Backup(directory string) error {
 			return errors.New("predecessor backup did not reopen unchanged")
 		}
 	}
-	return nil
+	// Seal the new backup directory's entry in the state directory before the
+	// handle fence can become durable in the independent config directory.
+	return privatefile.SealAuthority(a.fleetPath)
 }

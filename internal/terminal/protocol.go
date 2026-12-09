@@ -53,7 +53,10 @@ func (Resize) clientFrame() {}
 
 type ServerFrame interface{ serverFrame() }
 
-type Hello struct{ AttachedClients int }
+type Hello struct {
+	AttachedClients      int
+	ClipboardUnavailable bool
+}
 type Presence struct{ AttachedClients int }
 type Failure struct{ Error ErrorFrame }
 type OpenLink struct{ URL string }
@@ -74,14 +77,19 @@ func ValidSize(columns, rows int) bool {
 	return columns >= MinimumColumns && columns <= MaximumColumns && rows >= MinimumRows && rows <= MaximumRows
 }
 
-func EncodeHello(attachedClients int) []byte    { return encodeCount("Hello", attachedClients) }
-func EncodePresence(attachedClients int) []byte { return encodeCount("Presence", attachedClients) }
+func EncodeHello(attachedClients int, clipboardUnavailable bool) []byte {
+	return encodeCount("Hello", attachedClients, clipboardUnavailable)
+}
+func EncodePresence(attachedClients int) []byte {
+	return encodeCount("Presence", attachedClients, false)
+}
 
-func encodeCount(kind string, attachedClients int) []byte {
+func encodeCount(kind string, attachedClients int, clipboardUnavailable bool) []byte {
 	payload, _ := json.Marshal(struct {
-		Kind            string `json:"kind"`
-		AttachedClients int    `json:"attachedClients"`
-	}{kind, attachedClients})
+		Kind                 string `json:"kind"`
+		AttachedClients      int    `json:"attachedClients"`
+		ClipboardUnavailable bool   `json:"clipboardUnavailable,omitempty"`
+	}{kind, attachedClients, clipboardUnavailable})
 	return payload
 }
 
@@ -172,14 +180,18 @@ func ParseServerText(encoded []byte) ServerFrame {
 	switch kind.Kind {
 	case "Hello", "Presence":
 		var frame struct {
-			Kind            string `json:"kind"`
-			AttachedClients *int   `json:"attachedClients"`
+			Kind                 string          `json:"kind"`
+			AttachedClients      *int            `json:"attachedClients"`
+			ClipboardUnavailable json.RawMessage `json:"clipboardUnavailable"`
 		}
 		if strictjson.Decode(encoded, &frame) == nil && frame.AttachedClients != nil && *frame.AttachedClients >= 0 {
-			if kind.Kind == "Hello" {
-				return Hello{AttachedClients: *frame.AttachedClients}
+			unavailable := string(frame.ClipboardUnavailable) == "true"
+			if kind.Kind == "Hello" && (unavailable || len(frame.ClipboardUnavailable) == 0) {
+				return Hello{AttachedClients: *frame.AttachedClients, ClipboardUnavailable: unavailable}
 			}
-			return Presence{AttachedClients: *frame.AttachedClients}
+			if kind.Kind == "Presence" && len(frame.ClipboardUnavailable) == 0 {
+				return Presence{AttachedClients: *frame.AttachedClients}
+			}
 		}
 	case "Error":
 		var frame struct {

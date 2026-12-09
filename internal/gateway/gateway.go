@@ -129,11 +129,9 @@ func New(host context.Context, config Config) *Gateway {
 		})
 	}
 	gateway.workflows = automation.NewWorkflows(config.StateDir, managedLibexec, gateway.workflowAgent)
-	if config.Fleet != nil {
+	if config.Fleet != nil && config.Sessions != nil {
 		local, _ := config.Fleet.Watch()
-		if config.Sessions != nil {
-			gateway.AdoptQuotaSettings(local)
-		}
+		gateway.AdoptQuotaSettings(local)
 	}
 	// Each pattern without its method is the route name in the request log.
 	gateway.routes = http.NewServeMux()
@@ -270,7 +268,9 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 	if direct && path != "/v2/capabilities" {
 		versions := request.Header.Values(api.LifecycleProtocolHeader)
-		if len(versions) != 1 || versions[0] != api.LifecycleProtocol || gateway.lifecycle == nil || gateway.sessions == nil {
+		current := request.Header.Values(api.CurrentProtocolHeader)
+		if len(versions) != 1 || versions[0] != api.LifecycleProtocol ||
+			len(current) != 1 || current[0] != api.CurrentProtocol || gateway.lifecycle == nil || gateway.sessions == nil {
 			tracked.dispatch = "not_sent"
 			writeError(tracked, errorLifecycleVersion)
 			return

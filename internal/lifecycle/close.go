@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -18,6 +19,8 @@ func validClose(c api.CloseCommand) bool {
 			c.Target != nil && c.Target.Valid() && validCloseMode(*c.Target, c.Mode) && c.Plan == "" && c.Digest == ""
 	case "confirm":
 		return c.Target == nil && c.Mode == "" && api.ValidUUID(c.Plan) && api.ValidSHA256(c.Digest)
+	case api.DiscardRecovery:
+		return c.Pending != nil && c.Pending.Valid()
 	}
 	return false
 }
@@ -156,6 +159,18 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			}
 			return insertClose(ctx, tx, key, owner, request, "", r)
 		}
+		if cmd.Pending != nil {
+			r = api.LifecycleCloseResult{Phase: "closed", Reason: "recovery_discarded"}
+			if err := insertClose(ctx, tx, key, owner, request, "", r); err != nil {
+				return err
+			}
+			err := closeRecoverySession(ctx, tx, *cmd.Pending, key)
+			if !errors.Is(err, errRecoverySessionChanged) {
+				return err
+			}
+			r = api.LifecycleCloseResult{Phase: "refused", Reason: "recovery_changed_or_custody_unsettled"}
+			return updateClose(ctx, tx, key, r)
+		}
 		id := cmd.Target.Address.Instance
 		node, err := s.family(ctx, tx, *cmd.Target)
 		if err == nil {
@@ -168,7 +183,7 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			r = api.LifecycleCloseResult{Phase: "refused", Reason: "target_changed"}
 		case err != nil:
 			return err
-		case cmd.Kind == "preview" || len(node.Children) > 0:
+		case cmd.Kind == "preview" || len(node.Membership.Children) > 0:
 			node.Mode = cmd.Mode
 			preview = &node
 			r = api.LifecycleCloseResult{Phase: "closing", Reason: "checking_family"}
@@ -199,10 +214,16 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 		if r.Phase == "refused" {
 			id = ""
 		}
-		return insertClose(ctx, tx, key, owner, request, id, r)
+		if err := insertClose(ctx, tx, key, owner, request, id, r); err != nil || !dispatch {
+			return err
+		}
+		return advanceRecoveryClose(ctx, tx, id, key, "closing")
 	})
 	if err != nil {
 		return r, err
+	}
+	if dispatch || cmd.Pending != nil && !replay {
+		s.store.publishCurrent(ctx)
 	}
 	if preview != nil {
 		plan, previewErr := s.preview(ctx, key, *preview, cmd.RunAs)
@@ -269,7 +290,10 @@ func (s *CloseService) Put(ctx context.Context, owner string, key api.OperationK
 			return err
 		}
 		r = result
-		return updateClose(ctx, tx, key, r)
+		if err := updateClose(ctx, tx, key, r); err != nil {
+			return err
+		}
+		return advanceRecoveryClose(ctx, tx, cmd.Target.Address.Instance, key, r.Phase)
 	})
 	if err == nil {
 		s.store.publishCurrent(ctx)
@@ -289,9 +313,29 @@ func provedTerminalClose(e api.CloseEffect) bool {
 	return e.Phase == api.EffectUnresolved && e.Terminal == "outer_closed" && e.ExitProof != ""
 }
 
-func newCloseEvidence(prior *api.CloseEffect, next api.CloseEffect) bool {
-	return prior == nil || *prior != next && (!provedTerminalClose(*prior) ||
-		next.Phase == api.EffectClosed && next.Writer == "provider_released" && next.ExitProof != "")
+func newCloseEvidence(ctx context.Context, tx *sql.Tx, target api.LiveTarget, prior *api.CloseEffect, next api.CloseEffect) (bool, error) {
+	if prior == nil || !provedTerminalClose(*prior) {
+		return prior == nil || *prior != next, nil
+	}
+	if next.Phase != api.EffectClosed || next.ExitProof == "" {
+		return false, nil
+	}
+	if next.Writer == "provider_released" {
+		return true, nil
+	}
+	// Only the retained imported shell can strengthen its original marker
+	// with the observed exit of the exact pane root, without releasing a writer.
+	b, ok := target.Binding.(api.ImportedBinding)
+	if !ok || prior.Reason != "shell_exit_unconfirmed" || prior.Writer != "" ||
+		next.Writer != "" || next.Terminal != "closed" || next.Interrupt != prior.Interrupt ||
+		next.ExitProof != prior.ExitProof+"/"+strings.Replace(b.Birth, ".", "/", 1) {
+		return false, nil
+	}
+	var free bool
+	err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM writer_claim WHERE instance=?)
+		AND NOT EXISTS(SELECT 1 FROM native_first_input WHERE instance=? AND state='unresolved')`,
+		target.Address.Instance, target.Address.Instance).Scan(&free)
+	return free, err
 }
 
 func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provider string, e api.CloseEffect) (api.LifecycleCloseResult, error) {
@@ -351,27 +395,10 @@ func finishEffect(ctx context.Context, tx *sql.Tx, target api.LiveTarget, provid
 		if err := settleEndedFirstInput(ctx, tx, id); err != nil {
 			return r, err
 		}
-		res, err := tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended' WHERE child_instance=? AND phase='opened'", id)
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE birth_admission SET phase='ended' WHERE child_instance=? AND phase='opened'", id); err != nil {
 			return r, err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return r, err
-		}
-		var historical bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM predecessor_parent WHERE child=?) OR EXISTS(SELECT 1 FROM moved_parent WHERE child=? AND parent IS NOT NULL)", id, id).Scan(&historical); err != nil {
-			return r, err
-		}
-		if n > 0 || historical {
-			settled, err := settleLocalParent(ctx, tx, id)
-			if err != nil {
-				return r, err
-			}
-			if !settled {
-				r.ParentCleanup = "pending"
-			}
-		}
+		r.ParentCleanup, err = readParentCleanup(tx.QueryRowContext(ctx, parentCleanupQuery, id))
 	case provedTerminalClose(e) && closeMode(target) == "terminal":
 		// Hide the ended terminal without asserting writer exit or advancing a family.
 		_, err = tx.ExecContext(ctx, "UPDATE instance SET phase='unresolved' WHERE id=? AND phase='closing'", id)
@@ -448,7 +475,15 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 		if err != nil {
 			return err
 		}
-		if !newCloseEvidence(latest.Effect, e) || latest.Phase != "closing" && latest.Phase != "unresolved" {
+		if latest.Phase != "closing" && latest.Phase != "unresolved" {
+			prior = latest
+			return nil
+		}
+		advance, err := newCloseEvidence(ctx, tx, *cmd.Target, latest.Effect, e)
+		if err != nil {
+			return err
+		}
+		if !advance {
 			prior = latest
 			return nil
 		}
@@ -456,7 +491,10 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 		if err != nil {
 			return err
 		}
-		return updateClose(ctx, tx, key, prior)
+		if err := updateClose(ctx, tx, key, prior); err != nil {
+			return err
+		}
+		return advanceRecoveryClose(ctx, tx, cmd.Target.Address.Instance, key, prior.Phase)
 	})
 	if errors.Is(err, ErrGated) {
 		return prior, nil
@@ -465,4 +503,27 @@ func (s *CloseService) observeLeaf(ctx context.Context, owner string, key api.Op
 		s.store.publishCurrent(ctx)
 	}
 	return prior, err
+}
+
+func advanceRecoveryClose(ctx context.Context, tx *sql.Tx, id api.InstanceID, key api.OperationKey, phase api.ClosePhase) error {
+	if phase != "closing" && phase != "refused" {
+		return nil
+	}
+	slot, err := scanRecoverySession(tx.QueryRowContext(ctx, selectRecoverySession+" WHERE instance=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if phase == "closing" {
+		if slot.Close == key && slot.MemberRoot == "" {
+			return nil
+		}
+		return closeRecoverySession(ctx, tx, slot.RecoverySlotRef, key)
+	}
+	if slot.Close != key || slot.MemberRoot != "" {
+		return nil
+	}
+	return restoreRefusedRecoveryClose(ctx, tx, slot.RecoverySlotRef, key)
 }

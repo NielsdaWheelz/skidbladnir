@@ -58,7 +58,7 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 		workers.Wait()
 	}()
 
-	if connection.Write(startup, websocket.MessageText, terminal.EncodeHello(0)) != nil {
+	if connection.Write(startup, websocket.MessageText, terminal.EncodeHello(0, !touch && !attachment.ClipboardForwarding())) != nil {
 		return nil
 	}
 	cancelStartup()

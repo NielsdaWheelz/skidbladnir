@@ -16,7 +16,7 @@ func (s *Store) AcceptReparent(ctx context.Context, c api.ReparentParticipant, a
 	r, p := c.Grant, c.Member
 	k := r.Operation
 	ack = api.ReparentAck{Operation: k, Member: p}
-	if !k.Valid() || !r.Request.Valid() || !slices.Contains(r.Request.Members(), p) || r.Historical || r.Hub != r.Request.Hub || r.Hub.StoreIncarnation != k.Incarnation || !sameParentValue(r, authority) || p.Target.Address.Host != s.host || p.Target.Address.Enrollment != s.enrollment {
+	if !k.Valid() || !r.Request.Addressed() || !slices.Contains(r.Request.Members(), p) || r.Historical || r.Hub != r.Request.Hub || r.Hub.StoreIncarnation != k.Incarnation || !sameParentValue(r, authority) || p.Target.Address.Host != s.host || p.Target.Address.Enrollment != s.enrollment {
 		return ack, ErrFamilyChanged
 	}
 	body, err := api.EncodeJSON(r.Request)
@@ -104,48 +104,31 @@ func (s *Store) AcceptReparent(ctx context.Context, c api.ReparentParticipant, a
 }
 
 func prepareParent(ctx context.Context, tx *sql.Tx, s *Store, r api.ReparentReceipt, p api.ParentEndpoint) error {
-	phase, err := parentEndpointPhase(ctx, tx, s, p)
+	m, err := s.familyMembership(ctx, tx, p.Target)
 	if err != nil {
 		return err
 	}
-	if phase != "active" && (r.Request.Expected.Parent == nil || *r.Request.Expected.Parent != p) {
+	if m.Endpoint != p {
 		return ErrFamilyChanged
-	}
-	id := p.Target.Address.Instance
-	if err := checkUnfenced(ctx, tx, id); err != nil {
-		return err
-	}
-	var pending bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM edge WHERE parent=? AND state='reserved')", id).Scan(&pending); err != nil {
-		return err
-	}
-	if pending {
-		return ErrFamilyPending
 	}
 	e := r.Request.Expected
 	if p == e.Child {
-		b, err := readParent(ctx, tx, p)
-		if err != nil {
-			return err
-		}
-		if !sameParentValue(b, e) {
+		if m.Revision != e.Revision || (m.Parent == nil) != (e.Parent == nil) ||
+			m.Parent != nil && m.Parent.Session != e.Parent.Session() {
 			return ErrFamilyChanged
 		}
 		return nil
 	}
-	child, err := api.EncodeJSON(e.Child.Target)
-	if err != nil {
-		return err
-	}
-	var count, matching int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE admission=?) FROM edge WHERE parent=? AND state='linked' AND child=?`, e.Revision, id, child).Scan(&count, &matching); err != nil {
-		return err
-	}
-	if e.Parent != nil && p == *e.Parent {
-		if count != 1 || matching != 1 {
-			return ErrFamilyChanged
+	seen := false
+	for _, link := range m.Children {
+		if link.Session == e.Child.Session() {
+			if seen || link.Revision != e.Revision {
+				return ErrFamilyChanged
+			}
+			seen = true
 		}
-	} else if count != 0 {
+	}
+	if seen != (e.Parent != nil && p == *e.Parent) {
 		return ErrFamilyChanged
 	}
 	return nil
@@ -157,8 +140,32 @@ func applyParent(ctx context.Context, tx *sql.Tx, r api.ReparentReceipt, p api.P
 	key := "move:" + r.Operation.String()
 	switch {
 	case p == e.Child:
+		var logical []byte
+		if r.Request.Next != nil {
+			if !r.Request.Next.Session().Valid() {
+				return ErrFamilyChanged
+			}
+			var err error
+			logical, err = api.EncodeJSON(r.Request.Next.Session())
+			if err != nil {
+				return err
+			}
+		}
+		change, err := tx.ExecContext(ctx, `UPDATE recovery_session SET family_parent=?,family_edge=?,revision=revision+1
+			WHERE id=? AND coalesce(nullif(family_edge,''),?)=?`, logical, key, p.SessionID, api.BaseParentRevision, e.Revision)
+		if err := changedRecoverySession(change, err); err != nil {
+			return err
+		}
+		// A replacement keeps the original move receipt until the new decision supersedes it.
+		if _, err := tx.ExecContext(ctx, `UPDATE moved_parent SET cleaned=1 WHERE child IN
+			(SELECT id FROM instance WHERE recovery_slot=?) AND cleaned=0`, p.SessionID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE predecessor_parent SET cleaned=1 WHERE edge_key=? AND child IN
+			(SELECT id FROM instance WHERE recovery_slot=?)`, e.Revision, p.SessionID); err != nil {
+			return err
+		}
 		var parent []byte
-		var err error
 		if r.Request.Next != nil {
 			parent, err = api.EncodeJSON(r.Request.Next)
 			if err != nil {
@@ -176,11 +183,11 @@ func applyParent(ctx context.Context, tx *sql.Tx, r api.ReparentReceipt, p api.P
 		}
 		// The original birth remains observable. Its superseded parent no
 		// longer owns cleanup of the new edge.
-		if _, err = tx.ExecContext(ctx, "UPDATE birth_admission SET parent_settled=1 WHERE child_instance=?", id); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE birth_admission SET parent_settled=1 WHERE child_instance IN (SELECT id FROM instance WHERE recovery_slot=?)", p.SessionID); err != nil {
 			return err
 		}
 	case e.Parent != nil && p == *e.Parent:
-		res, err := tx.ExecContext(ctx, "UPDATE edge SET state='retired' WHERE parent=? AND admission=? AND state='linked'", id, e.Revision)
+		res, err := tx.ExecContext(ctx, `UPDATE edge SET state='retired' WHERE parent IN (SELECT id FROM instance WHERE recovery_slot=?) AND admission=? AND child_slot=? AND state IN ('linked','reserved')`, p.SessionID, e.Revision, e.Child.SessionID)
 		if err != nil {
 			return err
 		}
@@ -196,7 +203,7 @@ func applyParent(ctx context.Context, tx *sql.Tx, r api.ReparentReceipt, p api.P
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO edge(parent,admission,request,state,child) VALUES(?,?,?,'linked',?)", id, key, expected, child); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO edge(parent,admission,request,state,child,child_slot) VALUES(?,?,?,'linked',?,?)", id, key, expected, child, e.Child.SessionID); err != nil {
 			return err
 		}
 	}

@@ -91,12 +91,23 @@ func (target PaneTarget) refusal(marker string) string {
 // maxBytes, or the visible screen of an alternate-screen program, under the
 // exact target guard. The gateway bounds maxBytes.
 func (client Client) CapturePane(ctx context.Context, target PaneTarget, maxBytes int) (Capture, error) {
+	condition := target.condition()
+	if target.Root != "" {
+		spawn, err := client.paneSpawn(ctx, target)
+		if err != nil {
+			return Capture{}, err
+		}
+		if spawn.serial == "" {
+			return Capture{}, ErrAttachmentCapabilityMissing
+		}
+		condition = andFormatConditions([]string{condition, "#{==:#{pane_spawn_serial}," + spawn.serial + "}"})
+	}
 	pane := commandToken(target.PaneID)
 	branch := "display-message -p -t " + pane + " '#{alternate_on} #{history_size} #{?history_collected,1,0}' ; " + commandText("if-shell", "-F", "-t", target.PaneID, "#{alternate_on}",
 		"capture-pane -p -J -t "+pane, "capture-pane -p -J -t "+pane+" -S -"+strconv.Itoa(maxBytes))
 	tail := captureTail{limit: maxBytes + 1} // capture-pane terminates its output with one framing newline
 	output := captureOutput{body: &tail}
-	command := client.command(ctx, nil, "if-shell", "-F", "-t", target.SessionID, target.condition(), branch, "display-message -p -l '"+identityMismatchMarker+"'")
+	command := client.command(ctx, nil, "if-shell", "-F", "-t", target.SessionID, condition, branch, "display-message -p -l '"+identityMismatchMarker+"'")
 	command.Stdout = &output
 	if err := command.Run(); err != nil {
 		return Capture{}, ErrUnavailable

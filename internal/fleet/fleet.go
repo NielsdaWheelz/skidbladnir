@@ -30,7 +30,7 @@ const (
 	LocalOrigin  = "http://" + LocalAddress
 
 	maximumStateBytes = 4 << 20
-	LifecycleFormat   = 2
+	LifecycleFormat   = 3
 )
 
 type Machine struct {
