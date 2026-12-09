@@ -243,6 +243,7 @@ internal sealed class MachineRestriction(
 
 private fun inventoryReadProblem(cause: GatewayFailure, retained: Boolean): String = when ((cause as? GatewayFailure.Api)?.wireCode) {
     "read_timeout" -> "session list timed out"
+    "SessionStoreChanged" -> "session store changed · refreshing sessions"
     "LifecycleProtocolMismatch" -> "update required"
     else -> if (retained) "could not refresh sessions" else "could not load sessions"
 }

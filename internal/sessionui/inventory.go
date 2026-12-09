@@ -206,10 +206,15 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			owner.backoff, owner.retryAt = 0, time.Time{}
 			received.Label = m.peers[index].Label
 			previous := m.peers[index]
-			if prev := previous.LifecycleAuthority; prev != nil && (prev.Enrollment != received.LifecycleAuthority.Enrollment || prev.StoreIncarnation != received.LifecycleAuthority.StoreIncarnation) {
-				m.invalidateAccess(machine, fleetclient.Failed("MachineIdentityMismatch", "not_sent").Error)
-				m.afterInventory(machine)
-				return nil
+			if prev := previous.LifecycleAuthority; prev != nil {
+				if prev.Enrollment != received.LifecycleAuthority.Enrollment {
+					m.clearHostObservation(index, fleetclient.Failed("MachineIdentityMismatch", "not_sent").Error)
+					return nil
+				}
+				if prev.StoreIncarnation != received.LifecycleAuthority.StoreIncarnation {
+					m.clearHostObservation(index, fleetclient.Failed("SessionStoreChanged", "not_sent").Error)
+					return m.refreshInventory(index, true)
+				}
 			}
 			for i := range received.Sessions {
 				session := &received.Sessions[i]

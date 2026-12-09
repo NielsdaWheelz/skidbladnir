@@ -2629,7 +2629,7 @@ internal class SkidbladnirController(
     /** The machine is already downgraded and unpolled; this routes the ui away from it. */
     private fun machineAccessLost(handle: MachineHandle, failure: GatewayFailure.Api) {
         val machine = machines[handle] ?: return
-        val message = machineAccessMessage(machine)
+        val message = if (failure.wireCode == "SessionStoreChanged") "${machine.machine.label.text} · ${failure.message}" else machineAccessMessage(machine)
         invalidateQuotaRoutes(setOf(handle))
         when (val current = state) {
             is SkidbladnirUiState.Dashboard -> {

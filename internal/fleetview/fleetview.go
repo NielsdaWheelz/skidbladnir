@@ -21,6 +21,8 @@ func InventoryProblem(peer fleetclient.Peer, now time.Time) string {
 		return "pairing required"
 	case "MachineIdentityMismatch":
 		return "machine identity changed"
+	case "SessionStoreChanged":
+		return "session store changed · refreshing sessions"
 	case "LifecycleProtocolMismatch":
 		return "update required"
 	}

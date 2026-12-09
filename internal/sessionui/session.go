@@ -895,6 +895,10 @@ func (m *model) invalidateAccess(machine string, failure *fleetclient.Failure) {
 	if index < 0 {
 		return
 	}
+	m.clearHostObservation(index, failure)
+}
+
+func (m *model) clearHostObservation(index int, failure *fleetclient.Failure) {
 	m.fenceInventory(index)
 	owner := m.inventoryLanes[index]
 	if owner.watch != nil {
@@ -904,8 +908,7 @@ func (m *model) invalidateAccess(machine string, failure *fleetclient.Failure) {
 	owner.trailing, owner.ready = false, nil
 	peer := &m.peers[index]
 	*peer = fleetclient.Peer{Machine: peer.Machine, Label: peer.Label, Error: failure}
-	m.retireSavedMachine(machine)
-	m.rebuildFromPeers()
+	m.afterInventory(peer.Machine)
 }
 func (m *model) selectedRow() *fleetclient.Row {
 	if m.cursor < 0 || m.cursor >= len(m.rows) {

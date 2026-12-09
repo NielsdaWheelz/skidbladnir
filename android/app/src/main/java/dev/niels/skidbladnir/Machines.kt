@@ -319,12 +319,16 @@ internal class Machines(
             else -> return false
         }
         beforeDrop?.invoke(api)
+        clearObservation(handle, access, api)
+        return true
+    }
+
+    private fun clearObservation(handle: MachineHandle, access: MachineAccess, failure: GatewayFailure.Api) {
         stopPoll(handle)
         update(handle) {
             MachineState(it.machine, access, InventoryState.Unreachable(failure), PressureState(failed = true))
         }
-        listener.accessLost(handle, api)
-        return true
+        listener.accessLost(handle, failure)
     }
 
     /** A definite rejection: the reserved mutation changed nothing. */
@@ -462,9 +466,12 @@ internal class Machines(
                 is GatewayResult.Success -> {
                     val previous = states[handle]?.inventory?.lastSnapshot()?.lifecycleAuthority
                     val current = result.value.lifecycleAuthority
-                    if (result.value.machine.handle != handle || previous != null &&
-                        (previous.enrollment != current?.enrollment || previous.storeIncarnation != current?.storeIncarnation)
-                    ) accessFailure(handle, identityMismatch())
+                    if (result.value.machine.handle != handle || previous != null && previous.enrollment != current?.enrollment)
+                        accessFailure(handle, identityMismatch())
+                    else if (previous != null && previous.storeIncarnation != current?.storeIncarnation) {
+                        clearObservation(handle, MachineAccess.Ready, gatewayApiFailure("SessionStoreChanged", "session store changed · refreshing sessions"))
+                        startPoll(poll.credential)
+                    }
                 }
             }
             currentCoroutineContext().ensureActive()
